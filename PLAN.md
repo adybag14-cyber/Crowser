@@ -146,7 +146,7 @@ All 50,743 files are [accounted for](bench/wpt/0.3.0-dev.8/README.md). The remai
 
 ### Next comparison
 
-- [ ] Measure dev.12 as a single native build. Recheck table layout, global attributes, selector invalidation and scaled SVGs against the complete baseline. Compare the identities of new failures, including any new timeouts.
+- [x] Measure dev.12 as a single native build. Recheck table layout, global attributes, selector invalidation and scaled SVGs against the complete baseline. Compare the identities of new failures, including any new timeouts.
 - [ ] Improve wrapping around floats, computed style and embedded documents. Keep the per-file limits fixed. Verify actual pixels even on groups where Crowser reports more passes than Chromium.
 
 ### Geometry and image selection
@@ -166,3 +166,9 @@ All 50,743 files are [accounted for](bench/wpt/0.3.0-dev.8/README.md). The remai
 - [x] Apply line edge trimming and final-line alignment, pass paragraph direction to the shaper, then recheck earlier alignment failures.
 - [ ] Connect same-origin storage to the frame lifecycle, including session isolation, notification delivery and navigation. Verify independently from the WPT totals.
 - [ ] Work through remaining script timing, iframe API and CSS object model failures. Keep native comparison branches tied to exact commits.
+
+### Verified at 2b105b1
+
+[Dev.12 results](bench/wpt/0.3.0-dev.12/README.md) cover all 50,743 IDs. Another 2,619 functional and 2,882 visual passes would give a strict lead over Blood if previous passes hold. Chromium passes 6,989 functional, 9,207 visual and four crash files that this build misses.
+
+- [ ] Align vector rasterization for fitted images and their backgrounds. The CSS Images group accounts for 97 of 105 previous visual passes lost at 2b105b1.
