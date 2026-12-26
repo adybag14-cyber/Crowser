@@ -29,9 +29,17 @@ def verify(run, reference):
 
 def main():
     label = sys.argv[1]
-    run = json.loads((ROOT / f"{label}.json").read_text())
+    repeat = len(sys.argv) == 3 and sys.argv[2] == "--repeat"
+    stem = label + ("-repeat" if repeat else "")
+    run = json.loads((ROOT / f"{stem}.json").read_text())
     reference = json.loads((ROOT.parent / "replication.json").read_text())
     verify(run, reference)
+    if repeat:
+        original=json.loads((ROOT / f"{label}.json").read_text())
+        if run["binaries"] != original["binaries"] or run["warmup"] != original["warmup"]:
+            raise ValueError("Changed binaries or warmup")
+        if run["runs"] != 1000 or original["runs"] != 100:
+            raise ValueError("Unexpected number of pairs")
     binary = run["binaries"][1]
     if binary["name"] != "crowser " + label:
         raise ValueError("Version mismatch")
@@ -39,9 +47,10 @@ def main():
     if wpt.exists() and json.loads(wpt.read_text())["crowser_sha256"] != binary["sha256"]:
         raise ValueError("Timing and WPT used different builds")
     counts = Counter(row["winner"] for row in run["jobs"])
+    verdict = "result" if counts["Unclear"]==1 else "results"
     lines = [
-        f"# Crowser {label} native browser timings", "",
-        f"On {run['cpu']}, {run['runs']} pairs per job gave **{counts['Crowser']} Crowser wins**, **{counts['Blood']} Blood wins** and **{counts['Unclear']} inconclusive results** out of 24 comparable jobs. The two PDF jobs check document structure but produce different output, so both remain unranked.", "",
+        f"# Crowser {label} native browser timings with {run['runs']:,} pairs per job", "",
+        f"On {run['cpu']}, {run['runs']:,} pairs per job gave **{counts['Crowser']} Crowser wins**, **{counts['Blood']} Blood wins** and **{counts['Unclear']} inconclusive {verdict}** out of 24 comparable jobs. The two PDF jobs check document structure but produce different output, so both remain unranked.", "",
         "The previous 0.2.2 measurement is a separate run. Its outcomes do not carry forward to this executable. These are browser timings for fixed inputs. The standalone language microbenchmarks do not measure Crowser.", "",
         "## Medians", "",
         "| Mode | Job | Blood ms | Crowser ms | Blood / Crowser | 95% interval | Result |",
@@ -55,8 +64,16 @@ def main():
         "The Linux x64 build used optimization level 3, fat LTO, one codegen unit, panic abort and target-cpu=native. These timings apply only to this native executable. Portable archives use different CPU settings.", "",
         f"- {binary['name']} SHA-256 `{binary['sha256']}`",
         f"- {run['binaries'][0]['name']} SHA-256 `{run['binaries'][0]['sha256']}`",
-        "", f"[Samples and environment]({label}.json) · [Stable release results](../REPLICATION.md)", ""])
-    (ROOT / f"{label}.md").write_text("\n".join(lines),encoding="utf8")
+        "", f"[Samples and environment]({stem}.json) · [Stable release results](../REPLICATION.md)", ""])
+    if repeat:
+        lines.extend(["## Comparison with the 100-pair run","",
+            "All jobs were rerun in the same order with the same executables. The two trials are shown separately. Both PDF outputs are still unranked.", "",
+            "| Mode | Job | 100 pairs | 1,000 pairs | 100-pair ratio | 1,000-pair ratio |",
+            "| --- | --- | --- | --- | ---: | ---: |"])
+        for one, two in zip(original["jobs"],run["jobs"]):
+            lines.append(f"| {one['mode']} | {one['name']} | {one['winner']} | {two['winner']} | {one['ratio']:.3f} | {two['ratio']:.3f} |")
+        lines.extend(["",f"[100-pair results]({label}.md) · [100-pair samples]({label}.json)", ""])
+    (ROOT / f"{stem}.md").write_text("\n".join(lines),encoding="utf8")
     print(lines[2])
 
 if __name__ == "__main__":
