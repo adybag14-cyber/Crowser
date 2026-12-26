@@ -98,12 +98,18 @@ impl Axes {
 
 /// A wrapper struct for anything that `Deref`s to a [`stylo::ComputedValues`](ComputedValues) (can be pointed to by an `&` reference, [`Arc`](std::sync::Arc),
 /// [`Ref`](std::cell::Ref), etc). It implements [`taffy`]'s [layout traits](taffy::traits) and can used with Taffy's [layout algorithms](taffy::compute).
-pub struct TaffyStyloStyle<T: Deref<Target = ComputedValues>>(pub T, pub Axes, pub bool);
+pub struct TaffyStyloStyle<T: Deref<Target = ComputedValues>>(
+    pub T,
+    pub Axes,
+    pub bool,
+    /// Used half-border widths from collapsed table grid resolution.
+    pub Option<taffy::Rect<f32>>,
+);
 
 // Deref<stylo::ComputedValues> impl
 impl<T: Deref<Target = ComputedValues>> From<T> for TaffyStyloStyle<T> {
     fn from(value: T) -> Self {
-        Self(value, Axes::Horizontal, false)
+        Self(value, Axes::Horizontal, false, None)
     }
 }
 
@@ -257,6 +263,9 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> 
 
     #[inline]
     fn border(&self) -> taffy::Rect<taffy::LengthPercentage> {
+        if let Some(widths) = self.3 {
+            return self.1.logical(widths.map(taffy::style_helpers::length));
+        }
         let border_styles = self.0.get_border();
         self.1.logical(taffy::Rect {
             left: convert::border(

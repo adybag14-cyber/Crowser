@@ -3322,3 +3322,38 @@ fn stream_cancellation_clones_only_own_error_message_data() {
     ]);
     assert_eq!(result, json!([0, "", true, ""]));
 }
+
+#[test]
+fn collapsed_table_tracks_reserve_only_the_winning_half_borders() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+         body{margin:0}main{display:table;table-layout:fixed;width:80px;border-collapse:collapse}
+         header{display:table-row-group;border:4px solid blue}
+         section{display:table-row}i{display:table-cell;height:10px}
+         </style><main><header><section><i></i><i></i></section><section><i></i><i></i></section></header></main>"#,
+        "--script",
+        r#"
+        const table=document.querySelector("main"), group=document.querySelector("header"),
+          first=document.querySelector("i");
+        function geometry(){
+          const b=table.getBoundingClientRect(),cell=first.getBoundingClientRect();
+          return [b.width,b.height,cell.left,cell.top,cell.width,cell.height];
+        }
+        const before=geometry();
+        group.style.borderWidth="8px";
+        const changed=geometry();
+        group.style.borderStyle="hidden";
+        [before,changed,geometry()]
+        "#,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            [84, 28, 2, 2, 40, 12],
+            [88, 36, 4, 4, 40, 14],
+            [80, 20, 0, 0, 40, 10]
+        ])
+    );
+}

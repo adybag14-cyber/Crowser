@@ -2,6 +2,8 @@
 //! boxes for paint, DOM geometry, and hit testing. Only the table assigns
 //! column widths and row heights, including cells which span several tracks.
 
+mod collapse;
+
 use super::*;
 use style::computed_values::{border_collapse, caption_side, direction, table_layout};
 use style::values::generics::box_::{BaselineShift, BaselineShiftKeyword};
@@ -106,11 +108,17 @@ impl LayoutTree {
         let mut children = self.boxes[id].children.clone();
         children.sort_by_key(
             |&child| match self.boxes[child].style.clone_display().inside() {
-                Inside::TableHeaderGroup => 0,
-                Inside::TableFooterGroup => 2,
-                _ => 1,
+                Inside::TableColumn | Inside::TableColumnGroup => 0,
+                Inside::TableHeaderGroup => 1,
+                Inside::TableFooterGroup => 3,
+                _ => 2,
             },
         );
+        if inputs.run_mode == RunMode::PerformLayout {
+            // Column backgrounds are below every row, even when the
+            // column box comes after rows in the document.
+            self.boxes[id].children.clone_from(&children);
+        }
         for child in children {
             let b = &self.boxes[child];
             if matches!(
@@ -219,6 +227,11 @@ impl LayoutTree {
         let count = occupied.len();
         let table = self.boxes[id].style.clone();
         let rtl = table.clone_direction() == direction::T::Rtl;
+        let collapsed = if table.clone_border_collapse() == border_collapse::T::Collapse {
+            collapse::Grid::resolve(self, id, &rows, &columns, &cells, count, rtl)
+        } else {
+            None
+        };
         let spacing = table.clone_border_spacing();
         let (gx, gy) =
             if table.clone_border_collapse() == border_collapse::T::Collapse || count == 0 {
@@ -233,10 +246,14 @@ impl LayoutTree {
         let border = style
             .border()
             .resolve_or_zero(inputs.parent_size.width, resolve_calc_value);
-        let pb = border
-            + style
-                .padding()
-                .resolve_or_zero(inputs.parent_size.width, resolve_calc_value);
+        let pb = if collapsed.is_some() {
+            border
+        } else {
+            border
+                + style
+                    .padding()
+                    .resolve_or_zero(inputs.parent_size.width, resolve_calc_value)
+        };
         let edges = pb.sum_axes();
         let specified = self.preferred_box(id, inputs.parent_size);
         // An absolutely positioned table wrapper with auto width uses
@@ -248,6 +265,10 @@ impl LayoutTree {
             );
         let forced = if positioned_auto {
             None
+        } else if collapsed.is_some() && specified.width.is_some() {
+            // The enclosing block measured the table before the winning
+            // perimeter widths were known.
+            specified.width
         } else {
             inputs.known_dimensions.width.or(specified.width)
         };
@@ -437,6 +458,57 @@ impl LayoutTree {
         let outer = Size { width, height };
         if inputs.run_mode == RunMode::PerformLayout {
             let left = pb.left + gx;
+            if let Some(grid) = collapsed {
+                self.table_edges
+                    .insert(id, grid.paint_edges(&xs, &ys, left, top));
+            }
+            // Column groups and columns cover the grid's rows. Child
+            // column offsets are relative to their group's start.
+            let grid_height = (ys[rows.len()] - gy).max(0.);
+            let mut ranges = Vec::<(BoxId, usize, usize)>::new();
+            let mut groups = Vec::<(BoxId, usize, usize)>::new();
+            let mut start = 0;
+            for &col in &columns {
+                let end = (start + usize::from(self.boxes[col].spans.0)).min(count);
+                if start == end {
+                    break;
+                }
+                ranges.push((col, start, end));
+                if let Some(group) = self.boxes[col].parent.filter(|&p| p != id) {
+                    if let Some((_, _, stop)) = groups.last_mut().filter(|(p, _, _)| *p == group) {
+                        *stop = end;
+                    } else {
+                        groups.push((group, start, end));
+                    }
+                }
+                start = end;
+            }
+            for (col, start, end) in groups.into_iter().chain(ranges) {
+                let w = (xs[end] - xs[start] - gx).max(0.);
+                let dx = if rtl {
+                    grid_width - xs[start] - w
+                } else {
+                    xs[start]
+                };
+                let mut at = Point {
+                    x: left + dx,
+                    y: top,
+                };
+                if let Some(group) = self.boxes[col].parent.filter(|&p| p != id) {
+                    at.x -= self.boxes[group].layout.location.x;
+                    at.y = 0.;
+                }
+                self.set_child_layout(
+                    col,
+                    at,
+                    Size {
+                        width: w,
+                        height: grid_height,
+                    },
+                    Some(inner),
+                    taffy::Rect::ZERO,
+                );
+            }
             let mut group_origin = vec![0f32; rows.len()];
             let mut i = 0;
             while i < rows.len() {

@@ -204,5 +204,10 @@ The [dev.13 native comparison](bench/wpt/0.3.0-dev.13/README.md) needs another 2
 
 ### Tables and layout
 
-- [ ] Resolve shared table border conflicts, account for the winning edges during cell measurement and paint them once per grid edge.
-- [ ] Recheck CSS2 borders, table layout, empty tracks and spanning cells.
+- [x] Resolve shared table border conflicts, account for the winning edges during cell measurement and paint them once per grid edge.
+- [x] Recheck CSS2 borders, table layout, empty tracks and spanning cells.
+
+### Counter styles
+
+- [ ] Enable the existing Stylo rule parser, connect effective styles to generated content and implement the predefined numbering systems.
+- [ ] Verify the counter() and counters() functions, list markers, range, padding, fallback and extends cycles.

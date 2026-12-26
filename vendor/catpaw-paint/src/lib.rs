@@ -15,7 +15,7 @@
 //! the size of the output serves them all: opaque, with a clip cut into it
 //! only around a draw that crosses the clip's edge.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use catpaw_dom::{Dom, NodeId};
@@ -188,6 +188,7 @@ fn render_counting(
         scale: options.scale,
         clip: None,
         clip_mask: ClipMask::default(),
+        grid_backgrounds: HashSet::new(),
         glyphs: HashMap::new(),
         font_boxes: HashMap::new(),
         replaced: content.replaced,
@@ -245,6 +246,7 @@ struct Painter<'a> {
     /// The mask draws under the clip go through.
     clip_mask: ClipMask,
     /// Glyph outlines at a size, by font, glyph and size.
+    grid_backgrounds: HashSet<BoxId>,
     glyphs: HashMap<(u64, u32, u32, u32), Option<Rc<Path>>>,
     /// The box around every glyph of a font, by font.
     font_boxes: HashMap<(u64, u32), Option<[f32; 4]>>,
@@ -749,7 +751,7 @@ impl Painter<'_> {
             .draw_pixmap(0, 0, layer.as_ref(), &paint, transform, mask.as_ref());
     }
 
-    fn paint_subtree(&mut self, id: BoxId) {
+    fn paint_decoration(&mut self, id: BoxId) {
         let tree = self.tree;
         let b = tree.get(id);
         let style: &ComputedValues = &b.style;
@@ -793,10 +795,86 @@ impl Painter<'_> {
                 if b.node.is_some() {
                     painter.background_layers(style, border_box, padding_box, content);
                 }
-                painter.paint_borders(id, border_box, padding_box, style);
+                if !tree.has_collapsed_border(id) {
+                    painter.paint_borders(id, border_box, padding_box, style);
+                }
             });
         }
+    }
 
+    fn paint_table_base(&mut self, id: BoxId, fixed: bool) {
+        let tree = self.tree;
+        // The table, column, row and cell backgrounds come first. A
+        // foreground child can then paint over the shared grid lines.
+        let mut todo: Vec<_> = tree.children(id).iter().rev().copied().collect();
+        while let Some(child) = todo.pop() {
+            if !self.table_background(child) {
+                continue;
+            }
+            self.paint_decoration(child);
+            self.grid_backgrounds.insert(child);
+            if !tree.clips_overflow(child) {
+                todo.extend(tree.children(child).iter().rev().copied());
+            }
+        }
+        // Paint grid winners once, over both cell and column backgrounds.
+        // A shared edge may extend beyond either participating cell.
+        for edge in tree.table_edges(id) {
+            let source = &tree.get(edge.source).style;
+            if source.get_inherited_box().visibility
+                != style::computed_values::visibility::T::Visible
+            {
+                continue;
+            }
+            let b = source.get_border();
+            let color = [
+                &b.border_top_color,
+                &b.border_right_color,
+                &b.border_bottom_color,
+                &b.border_left_color,
+            ][edge.side];
+            let color = Rgba::from_style(&color.resolve_to_absolute(&source.clone_color()));
+            let table = tree.border_box(id);
+            let mut rect = edge.rect;
+            rect.x += table.x;
+            rect.y += table.y;
+            self.fill_rect(backgrounds::snap(self.to_output(rect, fixed)), color);
+        }
+    }
+
+    fn table_background(&self, id: BoxId) -> bool {
+        // Keep effects and transforms in their own paint layers.
+        let b = self.tree.get(id);
+        use catpaw_layout::Positioning;
+        use style::values::specified::box_::{DisplayInside, DisplayOutside};
+        let display = b.style.clone_display();
+        let in_flow_block = display.outside() == DisplayOutside::Block
+            && display.inside() == DisplayInside::Flow
+            && b.positioning == Positioning::Static
+            && !b.style.get_box().float.is_floating();
+        (self.tree.has_collapsed_border(id) || in_flow_block)
+            && !matches!(b.positioning, Positioning::Absolute | Positioning::Fixed)
+            && !self.tree.is_collapsed_table(id)
+            && b.style.clone_opacity() == 1.
+            && b.style.get_effects().filter.0.is_empty()
+            && self.tree.local_transform(id).is_none()
+    }
+
+    fn paint_subtree(&mut self, id: BoxId) {
+        let tree = self.tree;
+        let b = tree.get(id);
+        let style: &ComputedValues = &b.style;
+        let visible =
+            style.get_inherited_box().visibility == style::computed_values::visibility::T::Visible;
+        let fixed = tree.fixed_ancestor(id).is_some();
+        let border_box = backgrounds::snap(self.to_output(tree.border_box(id), fixed));
+        let padding_box = backgrounds::snap(self.to_output(tree.padding_box(id), fixed));
+        if !self.grid_backgrounds.remove(&id) {
+            self.paint_decoration(id);
+        }
+        if !tree.table_edges(id).is_empty() {
+            self.paint_table_base(id, fixed);
+        }
         if style.clone_content_visibility() == style::values::computed::ContentVisibility::Hidden {
             return;
         }

@@ -66,3 +66,7 @@ The [html5ever library](html5ever/) is the source from the html5ever 0.40.1 crat
 The [catpaw-js interface](catpaw-js/) is from the catpaw-js 0.2.1 crate, SHA-256 `2a686603220383e58217a3bad9b0ecd71f3d16264c63b0954c84c6d52c5dc757`, under the [CatPaw MIT licence](catpaw-js/LICENSE-MIT). The local ScriptHost passes serialized graphs with owned byte payloads, and can return a list of transferred local ports. The Boa adapter checks whether an ArrayBuffer accepts the ordinary transfer key before detaching it.
 
 In dev.18 the graph encoder returns private handles for stream transport. CatPaw Web moves port endpoints between pages on the same browser thread. The [stream adapter](catpaw-bindings-boa/src/extensions/stream-transfer.js) runs inside the JS realm and uses the existing bundled Streams implementation. Service worker messages use native transferable endpoints.
+
+## Collapsed table borders
+
+Crowser's CatPaw layout and painting changes share a grid of resolved border segments. The Stylo to Taffy wrapper accepts optional per-side used widths. Computed CSS values remain available to script. No extra rendering dependency is required.

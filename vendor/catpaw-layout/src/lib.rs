@@ -186,6 +186,14 @@ pub struct BuildInput<'a> {
     pub scroll_offsets: &'a HashMap<NodeId, (f32, f32)>,
 }
 
+/// A single winning collapsed border, relative to its table.
+pub struct TableEdge {
+    pub rect: Rect,
+    pub source: BoxId,
+    /// Top, right, bottom or left, in clockwise order.
+    pub side: usize,
+}
+
 /// A laid-out box tree.
 pub struct LayoutTree {
     /// Active containing block axes while Taffy is measuring the tree.
@@ -199,6 +207,8 @@ pub struct LayoutTree {
     /// A viewport-positioned box can still be part of a nested paint
     /// group. Its layout parent and coordinates remain unchanged.
     pub(crate) viewport_layers: HashMap<BoxId, Vec<BoxId>>,
+    collapsed: HashMap<BoxId, taffy::Rect<f32>>,
+    table_edges: HashMap<BoxId, Vec<TableEdge>>,
     needs_backdrop: bool,
     has_text_trim: bool,
     /// The principal box of each element that has one.
@@ -231,6 +241,18 @@ pub struct Reused {
 }
 
 impl LayoutTree {
+    pub fn has_collapsed_border(&self, id: BoxId) -> bool {
+        self.collapsed.contains_key(&id)
+    }
+
+    pub fn is_collapsed_table(&self, id: BoxId) -> bool {
+        self.table_edges.contains_key(&id)
+    }
+
+    pub fn table_edges(&self, id: BoxId) -> &[TableEdge] {
+        self.table_edges.get(&id).map(Vec::as_slice).unwrap_or(&[])
+    }
+
     /// Builds and lays out the tree for the document.
     pub fn build(input: BuildInput<'_>) -> Self {
         Self::build_reusing(input, None)
@@ -254,6 +276,8 @@ impl LayoutTree {
             root: None,
             oof_root: Vec::new(),
             viewport_layers: HashMap::new(),
+            collapsed: HashMap::new(),
+            table_edges: HashMap::new(),
             needs_backdrop: false,
             has_text_trim: false,
             node_box: SecondaryMap::new(),

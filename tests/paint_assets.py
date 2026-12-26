@@ -320,3 +320,20 @@ with tempfile.TemporaryDirectory() as root:
     }.items():
         assert image.getpixel(point)==expected,(point,image.getpixel(point),expected)
     print("Contain, cover and fill preserve SVG edges at the final object size")
+
+    page.write_text("""<!doctype html><style>
+       body{margin:0}table{border-collapse:collapse;border:2px solid red}
+       td{width:32px;height:18px;padding:0;border:4px solid blue;background:lime}
+       tr+tr td{border-top:6px solid green}
+       col{border-left:8px solid black}
+       tr:first-child td:first-child{border-right-style:hidden}
+       tr:last-child td:last-child{border-bottom-style:hidden}
+       </style><table><col><col><tr><td></td><td></td></tr><tr><td></td><td></td></tr></table>""")
+    image=capture(page.as_uri())
+    for point,expected in {
+        (2,10):(0,0,0), (7,10):(0,0,0), (8,10):lime,
+        (20,0):blue, (20,22):(0,128,0), (20,27):(0,128,0), (20,28):lime,
+        (41,10):lime, (41,35):(0,0,0), (12,48):blue, (56,48):white,
+    }.items():
+        assert image.getpixel(point)==expected,(point,image.getpixel(point),expected)
+    print("Collapsed grid edges, hidden sides and column conflict priority passed")

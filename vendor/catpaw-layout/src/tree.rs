@@ -106,8 +106,14 @@ fn to_taffy(id: &BoxId) -> NodeId {
 
 impl LayoutTree {
     fn style_of(&self, id: NodeId) -> TaffyStyloStyle<&ComputedValues> {
-        let b = &self.boxes[BoxId::from_taffy(id)];
-        TaffyStyloStyle(&*b.style, self.axes, b.kind == BoxKind::Replaced)
+        let id = BoxId::from_taffy(id);
+        let b = &self.boxes[id];
+        TaffyStyloStyle(
+            &*b.style,
+            self.axes,
+            b.kind == BoxKind::Replaced,
+            self.collapsed.get(&id).copied(),
+        )
     }
 
     fn dispatch(

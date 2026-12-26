@@ -89,7 +89,10 @@ fn fingerprint_of(tree: &LayoutTree, id: BoxId) -> u64 {
 /// new box's shaped text came from the old box).
 fn same_box(new: &LayoutTree, n: BoxId, old: &LayoutTree, o: BoxId) -> bool {
     let (a, b) = (&new.boxes[n], &old.boxes[o]);
-    a.fingerprint == b.fingerprint
+    // A reused grid would refer to old BoxIds and could miss a change
+    // in a neighboring cell's winning borders.
+    !old.has_collapsed_border(o)
+        && a.fingerprint == b.fingerprint
         && a.node == b.node
         && a.kind == b.kind
         && a.positioning == b.positioning
