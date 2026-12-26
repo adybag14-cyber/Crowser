@@ -16,6 +16,7 @@ All rows use the [same selection](../../tests/wpt/README.md) of 50,743 Web Platf
 | [Crowser 0.3.0-dev.9](0.3.0-dev.9/README.md) | 11,884 | 14,397 | 489 | 1,678 |
 | [Crowser 0.3.0-dev.11](0.3.0-dev.11/README.md) | 12,150 | 14,648 | 501 | 1,678 |
 | [Crowser 0.3.0-dev.12](0.3.0-dev.12/README.md) | 12,265 | 14,887 | 501 | 1,678 |
+| [Crowser 0.3.0-dev.13](0.3.0-dev.13/README.md) | 12,429 | 15,277 | 500 | 1,678 |
 | [Blood 0.1.1](blood-0.1.1/summary.json) | 14,883 | 17,768 | 139 | 1,682 |
 | Chromium 151.0.7922.108 | 18,710 | 23,543 | 128 | 1,641 |
 
@@ -25,8 +26,8 @@ The goal requires a strict lead on both functional and visual totals. A tie is i
 
 | Suite | Crowser only | Blood only | Net | More passes to lead |
 | --- | ---: | ---: | ---: | ---: |
-| Functional files | 1,331 | 3,949 | -2,618 | 2,619 |
-| Visual references | 1,626 | 4,507 | -2,881 | 2,882 |
+| Functional files | 1,387 | 3,841 | -2,454 | 2,455 |
+| Visual references | 1,674 | 4,165 | -2,491 | 2,492 |
 | Crash checks | 0 | 4 | -4 | n/a |
 
 ## Gained and lost since each preceding checkpoint
@@ -60,16 +61,19 @@ The goal requires a strict lead on both functional and visual totals. A tie is i
 | 0.3.0-dev.12 | Functional files | 124 | 9 | +115 | 6,989 | 3,441 |
 | 0.3.0-dev.12 | Visual references | 344 | 105 | +239 | 9,207 | 4,272 |
 | 0.3.0-dev.12 | Crash checks | 0 | 0 | +0 | 4 | 4 |
+| 0.3.0-dev.13 | Functional files | 181 | 17 | +164 | 6,825 | 3,334 |
+| 0.3.0-dev.13 | Visual references | 440 | 50 | +390 | 8,828 | 3,939 |
+| 0.3.0-dev.13 | Crash checks | 0 | 0 | +0 | 4 | 4 |
 
 ## What remains
 
 A pass unique to Crowser cannot compensate for a missing Chromium pass. The counter below further distinguishes features lost from the original implementation from behaviour neither independent browser implements successfully. This is an outcome comparison. Test infrastructure differences and timeouts can also cause a mismatch.
 
-- Functional files still miss **6,989** Chromium passes. Blood passes 3,441 of these. Crowser has 544 passes that Chromium lacks.
-- Visual references still miss **9,207** Chromium passes. Blood passes 4,272 of these. Crowser has 551 passes that Chromium lacks.
+- Functional files still miss **6,825** Chromium passes. Blood passes 3,334 of these. Crowser has 544 passes that Chromium lacks.
+- Visual references still miss **8,828** Chromium passes. Blood passes 3,939 of these. Crowser has 562 passes that Chromium lacks.
 - Crash checks still miss **4** Chromium passes. Blood passes 4 of these. Crowser has 41 passes that Chromium lacks.
 
-The engines both passed 11,721 functional files. They reported an equal subtest count on 11,717 of these. Comparing totals cannot establish equal subtest identity. References compare an engine with its own expected rendering. White matches and crash-only checks are weak evidence of feature support.
+The engines both passed 11,885 functional files. They reported an equal subtest count on 11,881 of these. Comparing totals cannot establish equal subtest identity. References compare an engine with its own expected rendering. White matches and crash-only checks are weak evidence of feature support.
 
 ## Largest remaining groups
 
@@ -77,42 +81,42 @@ The engines both passed 11,721 functional files. They reported an equal subtest 
 
 | Group | Missing Chromium passes | Of these, Blood passes | New vs 0.2.2 | Lost vs 0.2.2 |
 | --- | ---: | ---: | ---: | ---: |
-| html/semantics/embedded-content | 451 | 157 | 32 | 8 |
-| html/semantics/scripting-1 | 254 | 126 | 65 | 1 |
+| html/semantics/embedded-content | 435 | 143 | 48 | 7 |
+| html/semantics/scripting-1 | 253 | 125 | 66 | 1 |
 | html/browsers/browsing-the-web | 239 | 148 | 8 | 0 |
-| css/css-anchor-position | 208 | 13 | 1 | 0 |
-| html/semantics/forms | 146 | 90 | 145 | 0 |
+| css/css-anchor-position | 209 | 14 | 1 | 1 |
+| html/semantics/forms | 145 | 90 | 146 | 0 |
 | css/css-conditional/container-queries | 116 | 41 | 66 | 0 |
 | css/cssom | 116 | 81 | 4 | 0 |
-| css/cssom-view | 116 | 75 | 6 | 0 |
-| html/canvas/offscreen | 115 | 88 | 610 | 8 |
-| css/css-grid/alignment | 110 | 21 | 128 | 1 |
 | websockets | 109 | 5 | 44 | 0 |
-| html/canvas/element | 108 | 76 | 358 | 0 |
+| css/css-grid/alignment | 108 | 19 | 130 | 1 |
+| css/cssom-view | 108 | 68 | 16 | 2 |
+| html/canvas/offscreen | 107 | 80 | 617 | 8 |
+| html/canvas/element | 102 | 70 | 363 | 0 |
 | html/cross-origin-opener-policy | 98 | 8 | 0 | 0 |
-| html/browsers/origin | 91 | 60 | 2 | 0 |
-| xhr | 91 | 61 | 46 | 0 |
+| xhr | 93 | 63 | 46 | 2 |
+| html/browsers/origin | 75 | 45 | 18 | 0 |
 
 ### Visual references
 
 | Group | Missing Chromium passes | Of these, Blood passes | New vs 0.2.2 | Lost vs 0.2.2 |
 | --- | ---: | ---: | ---: | ---: |
-| css/css-writing-modes | 601 | 298 | 351 | 10 |
-| css/css-break | 388 | 43 | 27 | 1 |
-| css/css-multicol | 338 | 139 | 31 | 1 |
-| css/css-break/flexbox | 253 | 22 | 15 | 0 |
+| css/css-writing-modes | 562 | 303 | 396 | 16 |
+| css/css-break | 386 | 41 | 29 | 1 |
+| css/css-multicol | 339 | 138 | 30 | 1 |
+| css/css-break/flexbox | 252 | 21 | 16 | 0 |
 | css/css-view-transitions | 248 | 5 | 1 | 0 |
-| css/css-shapes/shape-outside | 212 | 110 | 6 | 0 |
-| css/css-flexbox | 198 | 154 | 295 | 12 |
-| css/css-anchor-position | 197 | 6 | 6 | 1 |
+| css/css-anchor-position | 199 | 6 | 7 | 4 |
+| css/css-flexbox | 192 | 149 | 300 | 11 |
 | css/css-fonts | 164 | 98 | 6 | 2 |
-| css/filter-effects | 160 | 99 | 73 | 41 |
-| css/CSS2/normal-flow | 159 | 79 | 329 | 5 |
 | css/css-gaps/grid | 159 | 0 | 3 | 0 |
-| css/css-transforms | 150 | 138 | 166 | 24 |
-| css/css-pseudo | 138 | 63 | 21 | 33 |
-| css/css-text/white-space | 129 | 51 | 151 | 12 |
+| css/filter-effects | 157 | 96 | 77 | 40 |
+| css/CSS2/normal-flow | 155 | 75 | 333 | 5 |
+| css/css-transforms | 144 | 132 | 172 | 24 |
+| css/css-pseudo | 138 | 63 | 22 | 33 |
+| css/css-text/white-space | 129 | 51 | 152 | 13 |
+| css/css-shapes/shape-outside | 121 | 27 | 101 | 2 |
 
 ## Reproduction
 
-Run `python3 tests/wpt/history.py --through 0.3.0-dev.12` from the checkout to validate and compare the published results. The [driver and setup](../../tests/wpt/README.md) describe the pinned WPT checkout, custom runner and origin configuration. Linux x64 runs differ in system load and scheduling. The [engine notes](../../ENGINE.md) explain the scope of the Rust port.
+Run `python3 tests/wpt/history.py --through 0.3.0-dev.13` from the checkout to validate and compare the published results. The [driver and setup](../../tests/wpt/README.md) describe the pinned WPT checkout, custom runner and origin configuration. Linux x64 runs differ in system load and scheduling. The [engine notes](../../ENGINE.md) explain the scope of the Rust port.

@@ -10,15 +10,15 @@ The port implements eleven page commands and the surrounding automation protocol
 
 ### Web Platform Tests
 
-[The complete native run at 2b105b1](bench/wpt/0.3.0-dev.12/README.md) covers the same 50,743 files as the Blood control. Since 79dc205, Crowser gained 115 functional files and 239 visual references on net. Reaching a strict lead over Blood still needs **2,619 more functional and 2,882 more visual passes**. Chromium passes 6,989 functional and 9,207 visual files that this build misses.
+[The complete native run at 249d7d1](bench/wpt/0.3.0-dev.13/README.md) covers the same 50,743 files as the Blood control. Since 2b105b1, Crowser gained 164 functional files and 390 visual references on net. Reaching a strict lead over Blood still needs **2,455 more functional and 2,492 more visual passes**. Chromium passes 6,825 functional and 8,828 visual files that this build misses.
 
-| Group | Files | Crowser 0.3.0-dev.11 | Crowser 0.3.0-dev.12 | Blood 0.1.1 | Chromium |
+| Group | Files | Crowser 0.3.0-dev.12 | Crowser 0.3.0-dev.13 | Blood 0.1.1 | Chromium |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Functional | 21,686 | 12,150 | 12,265 | 14,883 | 18,710 |
-| Visual | 27,375 | 14,648 | 14,887 | 17,768 | 23,543 |
+| Functional | 21,686 | 12,265 | 12,429 | 14,883 | 18,710 |
+| Visual | 27,375 | 14,887 | 15,277 | 17,768 | 23,543 |
 | Crash checks | 1,682 | 1,678 | 1,678 | 1,682 | 1,641 |
 
-The visual count includes 501 fully white matches. Later scrolling, shapes, responsive images, text trimming, forms, storage and CSSOM work are outside this run.
+The visual count includes 500 fully white matches. Later XML, controls, CSSOM, SVG and messaging changes are outside this run.
 
 [Results by version and feature](bench/wpt/PROGRESS.md) include gained and lost passes, fully white images and per-file outcomes. A crash check asks only whether capture finished within budget. The [earlier releases](bench/wpt/README.md) use the same controls.
 
@@ -28,7 +28,7 @@ The [controller at db9b616](bench/dev/CONTROLLER.md) passed **244 of 360** upstr
 
 ### Native Linux performance
 
-The [1,000-pair repeat](bench/dev/0.3.0-dev.3-repeat.md) on aa66453 gave Crowser **23 wins in 24 comparable jobs**. Fresh CLI HTML was inconclusive. The fresh loopback fetch narrowly led at 7.137 ms versus 7.337 ms. The [first 100 pairs](bench/dev/0.3.0-dev.3.md) had 24 wins. The two PDF jobs produce different output and remain unranked. The [earlier e031853 timings](bench/dev/0.3.0-dev.2.md) are separate. This benchmark uses CPU-specific executables. Portable downloads have different code generation.
+The [100-pair run at 249d7d1](bench/dev/0.3.0-dev.13.md) gave Crowser **19 wins out of 24 comparable jobs** and Blood zero. The intervals overlapped a tie on fresh HTML, links, metadata and loopback fetch, and on a resident JS job that creates and queries 200 nodes. The two PDF jobs produce different documents and remain unranked. The [earlier 1,000-pair repeat at aa66453](bench/dev/0.3.0-dev.3-repeat.md) was a separate measurement. Portable downloads use different CPU settings.
 
 ## Downloads
 

@@ -79,8 +79,8 @@ def goal_report(results):
 
 def main():
     p=argparse.ArgumentParser()
-    p.add_argument("--version",default="0.3.0-dev.12")
-    p.add_argument("--previous",default="0.3.0-dev.11")
+    p.add_argument("--version",default="0.3.0-dev.13")
+    p.add_argument("--previous",default="0.3.0-dev.12")
     p.add_argument("--require-parity",action="store_true",help="Exit unsuccessfully when a Chromium pass is missing")
     p.add_argument("--require-blood-lead",action="store_true",
                    help="Require more functional and visual file passes than Blood on this inventory")
@@ -91,6 +91,9 @@ def main():
     before,latest,control=previous[0],current[0],blood[0]
     gaps=any(row["need"] for row in results.values())
     extra=[]
+    if args.version=="0.3.0-dev.17":
+        extra.append("- The 00ca656 comparison uses 12 functional, eight visual and two crash workers. The file inventory and deadlines match 249d7d1. Background activity can affect timeouts.")
+        extra.append("- This combines dev.14 through dev.17, including XML, Shadow DOM parts, text metrics, form lists, storage, CSS rule editing, vector fitting, scripts and messaging. Portable builds override the CPU flags and are outside this measurement.")
     if args.version=="0.3.0-dev.13":
         extra.append("- The 249d7d1 run uses 12 functional, eight visual and two crash workers under the same limits as 2b105b1. Concurrent builds and scheduling can affect timeouts.")
         extra.append("- This checkpoint covers float wrapping, scrollports, sticky positioning, compositing, responsive images, Origins and canvas dimensions. Subsequent XML changes are outside this comparison.")

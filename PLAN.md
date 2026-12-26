@@ -192,3 +192,11 @@ All 50,743 files are [accounted for](bench/wpt/0.3.0-dev.8/README.md). The remai
 - [x] Allow same-origin synchronous calls for serializable arguments. Reject calls into detached frames and block sandboxed access.
 - [ ] Share live DOM state across same-origin frames and implement cross-realm MessagePort and stream transfers.
 - [ ] Build and verify a portable preview including the message changes. Compare the native build separately.
+
+### Verified at 249d7d1
+
+The [dev.13 native comparison](bench/wpt/0.3.0-dev.13/README.md) needs another 2,455 functional and 2,492 visual passes to lead Blood. Chromium passes 6,825 functional, 8,828 visual and four crash files that this build misses.
+
+- [x] Verify the speed and output of the same dev.13 executable on every paired browser job.
+- [ ] Recheck dev.17 with the same 50,743 IDs and fresh timing samples.
+- [ ] Move queued port messages between workers and frames. Check channel identity, transferred byte buffers and transfer rollback.
