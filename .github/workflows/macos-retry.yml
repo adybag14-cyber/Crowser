@@ -1,0 +1,65 @@
+name: Retry portable macOS ARM64 archive
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Full Git revision of the portable build
+        required: true
+      runner:
+        description: Apple silicon environment
+        type: choice
+        options:
+          - macos-26
+          - macos-15
+        required: true
+permissions:
+  contents: read
+jobs:
+  package:
+    name: macos-arm64
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 110
+    env:
+      TARGET: aarch64-apple-darwin
+      TOOLCHAIN: 1.99.1
+      CARGO_BUILD_JOBS: '3'
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+      RUSTFLAGS: '-C debuginfo=0'
+      REVISION: ${{ inputs.revision }}
+    steps:
+      - name: Confirm revision and architecture
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$REVISION" =~ ^[a-f0-9]{40}$ ]]
+          test "$(uname -m)" = arm64
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.revision }}
+      - name: Select native toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          rustup toolchain install "$TOOLCHAIN-$TARGET" --profile minimal --no-self-update
+          echo "RUSTUP_TOOLCHAIN=$TOOLCHAIN-$TARGET" >> "$GITHUB_ENV"
+          rustc "+$TOOLCHAIN-$TARGET" -Vv
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: target
+          key: portable-2-${{ env.TARGET }}-${{ env.TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: portable-2-${{ env.TARGET }}-${{ env.TOOLCHAIN }}-
+      - name: Compile and test the archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked --release --target "$TARGET"
+          python3 packaging/archive.py macos-arm64 "$TARGET"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: crowser-macos-arm64
+          path: dist/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
