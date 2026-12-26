@@ -83,5 +83,6 @@ See [the WPT report](bench/wpt/README.md), [client results](bench/protocol-resul
 - [x] Measure 0.3.0-dev.3 with the full original WPT inventory and verify the controls.
 - [ ] Finish the portable 0.3.0-dev.3 packages, verifying the Apple silicon build separately.
 - [x] Run all 40 direct upstream protocol cases on the revised controller, including concurrent clients, timeouts, events and context lifetimes.
-- [ ] Verify the full client matrix on the optimized controller and preserve unresolved failures.
+- [x] Verify the full client matrix on the optimized controller and preserve unresolved failures.
+- [ ] Measure ef8747c across the full paired WPT selection and archive any regressions.
 - [ ] Reach Chromium coverage with the independent Rust engine. Keep gaps open until verified.

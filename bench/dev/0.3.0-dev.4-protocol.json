@@ -1,0 +1,2163 @@
+[
+  {
+    "lib": "playwright",
+    "case": "$eval, $$eval and $",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "Content Security Policy: scripts, eval, styles, requests, sockets, and the events",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "HAR recording",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "JSHandle properties",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "WebSocket events",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "XHR",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "a CDP session",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "a POST form",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "a cross-origin frame",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "a device",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "a fragment link",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "a frame's nodes: MutationObserver",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "a frame's nodes: ResizeObserver and IntersectionObserver",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "a frame's nodes: TreeWalker and XPath",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "a frame's nodes: XMLSerializer",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "a frame's nodes: dispatchEvent",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "a frame's nodes: getComputedStyle",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "a frame's nodes: prototype methods and arrays",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "a frame: a library works in it from outside",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "a locator times out with a log",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "a page keeps a clock",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "a page that posts to itself forever still answers",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "a page with a worker",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "a request through the context",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "a sheet of a nameless type is used, one of another type is not",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "a single-page app",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "a target=_blank link",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "addInitScript",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "addScriptTag and addStyleTag",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "ariaSnapshot",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "beforeunload dialog",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "boundingBox",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "browser.startTracing",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "bypassCSP",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "check, uncheck and radio",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "chrome://crash",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "click",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "click refuses a covered element",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "click scrolls",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "click waits until enabled",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "clicking a link",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "clip and JPEG screenshots",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "clipboard",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "clock control",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "close events",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "color scheme and reduced motion",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "console",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "contentFrame and ownerFrame",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "context tracing with snapshots",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "cookies",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "coverage",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "debugger retains named empty eval scripts across sessions",
+    "blood": false,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "device scale and mobile options",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "dialogs",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "dialogs are dismissed without a listener",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "dispatchEvent",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "double click",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "download a blob",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "download by attachment",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "download by attribute and saveAs",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "drag with the mouse",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "dragTo",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "evaluate an expression string",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "evaluate awaits",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "evaluate errors",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "evaluate many times",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "evaluate returns a cycle",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "evaluate returns odd values",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "evaluate returns structured values",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "evaluate takes arguments",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "evaluate takes handles inside arguments",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "exposeFunction and exposeBinding",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "file chooser",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "files: headers, and sheets that scripts cannot read",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "fill",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "fill and type in contenteditable",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "focus and blur",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "frame navigation",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "frameLocator",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "frames by name and url",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "frames: a hundred navigations of one frame",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "full page and element screenshots",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "geolocation",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "getAttribute, innerHTML, inputValue",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "getByLabel, placeholder, title, alt, test id",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "getByRole",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "getByRole in a table",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "getByText",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "going back within a document whose address stays",
+    "blood": true,
+    "crowser": false,
+    "crowser_note": "client RSS limit"
+  },
+  {
+    "lib": "playwright",
+    "case": "goto a 500 page",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "goto and title",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "goto fails when nobody listens",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "goto follows redirects",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "goto times out",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "goto until commit and networkidle",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "hover",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "httpCredentials",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "initial script URL attaches a frame without a blank navigation",
+    "blood": false,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "isolated worlds: the page cannot disturb a library",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "javaScriptEnabled: false",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "keyboard events",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "keyboard insertText",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "localStorage is shared in a context",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "locator filter and chaining",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "locator states",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "locator text, count, nth",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "locator.evaluateAll and boundingBox after scroll",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "mouse wheel",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "offline",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "pageerror",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "pause on a dialog does not block other pages",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "pdf",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "pdf outline is opt-in per print",
+    "blood": false,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "popup",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "popup: messages both ways, and it survives its opener navigating",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "popup: opener, writing into it, closing it",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "pressSequentially and press",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "reload, back and forward",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "request and response events",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "request timing and sizes",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "requestfailed",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "response bodies",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "right click and modifiers",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "route on a context, and unroute",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "route: abort",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "route: continue with changes",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "route: fetch and patch",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "route: fulfill",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "route: fulfill JSON for a fetch",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "screencast updates do not consume child resize events",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "screencast updates layout without a screenshot or geometry read",
+    "blood": false,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "screenshot",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "screenshot with a mask",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "scrollIntoViewIfNeeded inside a scroll container",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "scrollIntoViewIfNeeded scrolls the page around a frame",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "selectOption",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "selectors see into shadow roots",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "serverAddr",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "service worker: clients of navigations, fetches and other origins",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "setContent and content",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "setContent loads subresources",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "setExtraHTTPHeaders",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "setInputFiles",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "several contexts and pages",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "sheets of a document that is written again",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "storageState",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "strict mode",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "submit a form",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "timezone option",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "trace category filter in traceConfig",
+    "blood": false,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "trace category selection",
+    "blood": false,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "trace category toplevel reports timed tasks",
+    "blood": false,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "user agent, locale, viewport options",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "viewport size",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "waitForEvent with a predicate",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "waitForFunction",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "waitForLoadState",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "waitForResponse and waitForRequest",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "waitForSelector states",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "waitForURL with pushState",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "waiting for a locator",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "playwright",
+    "case": "worker: evaluate, console, and its end",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "playwright",
+    "case": "xpath and nth-match selectors",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "protocol",
+    "case": "/json/new, activate and close",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "protocol",
+    "case": "DOM whitespace is a per-session tree option",
+    "blood": false,
+    "crowser": true
+  },
+  {
+    "lib": "protocol",
+    "case": "DOM whitespace: explicit text references and edits",
+    "blood": false,
+    "crowser": true
+  },
+  {
+    "lib": "protocol",
+    "case": "DOM.getDocument and queries",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "protocol",
+    "case": "Enter with a separate char event inserts one newline",
+    "blood": false,
+    "crowser": true
+  },
+  {
+    "lib": "protocol",
+    "case": "a client may connect to a page directly",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "protocol",
+    "case": "a client that leaves takes nothing with it",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "protocol",
+    "case": "a command without an id",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "protocol",
+    "case": "a context closes its pages",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "protocol",
+    "case": "a context disposed with its client",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "protocol",
+    "case": "a crashed page says so",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "protocol",
+    "case": "a cycle cannot be returned by value",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "protocol",
+    "case": "a large answer arrives whole",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "protocol",
+    "case": "a large command arrives whole",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "protocol",
+    "case": "a link to this URL reloads without a same-document event",
+    "blood": false,
+    "crowser": true
+  },
+  {
+    "lib": "protocol",
+    "case": "a page stuck in a loop can be closed",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "protocol",
+    "case": "a rebound host name is refused",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "protocol",
+    "case": "a web page may not connect",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "protocol",
+    "case": "an unknown session gets an error",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "protocol",
+    "case": "auto-attach holds a page until it is let go",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "protocol",
+    "case": "buttonless mouse presses do not activate controls",
+    "blood": false,
+    "crowser": true
+  },
+  {
+    "lib": "protocol",
+    "case": "buttonless mouse release leaves explicit touches alone",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "protocol",
+    "case": "buttonless release clears a pending drag without clicking",
+    "blood": false,
+    "crowser": true
+  },
+  {
+    "lib": "protocol",
+    "case": "collapsed DOM parents get child counts rather than unknown IDs",
+    "blood": false,
+    "crowser": true
+  },
+  {
+    "lib": "protocol",
+    "case": "discovery endpoints",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "protocol",
+    "case": "discovery tells of targets",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "protocol",
+    "case": "evaluate with a timeout stops a loop",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "protocol",
+    "case": "events go only to sessions that asked",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "protocol",
+    "case": "exceptions carry a stack",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "protocol",
+    "case": "file chooser observation and interception are independent per session",
+    "blood": false,
+    "crowser": true
+  },
+  {
+    "lib": "protocol",
+    "case": "kinds of remote objects",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "protocol",
+    "case": "many commands at once keep their order",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "protocol",
+    "case": "missing parameters are errors",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "protocol",
+    "case": "navigation tells its story in order",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "protocol",
+    "case": "remote objects and properties",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "protocol",
+    "case": "sessions attach and detach",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "protocol",
+    "case": "text that is not JSON",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "protocol",
+    "case": "tracing answers rather than hangs",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "protocol",
+    "case": "twenty pages at once",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "protocol",
+    "case": "unknown methods get the standard error",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "$ and $$",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "$eval and $$eval",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "$eval fails without a match",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "CSS coverage",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "puppeteer",
+    "case": "Enter submits a form",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "JS coverage",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "puppeteer",
+    "case": "Tab moves the focus",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "a CDP session",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "a POST form",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "a WebSocket page",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "puppeteer",
+    "case": "a button submits a form",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "a context survives a crashed page",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "a cross-origin frame",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "puppeteer",
+    "case": "a disposed handle is refused",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "a module script",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "a page with a worker",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "a single-page app",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "puppeteer",
+    "case": "a target=_blank link makes a page",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "puppeteer",
+    "case": "a trace",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "puppeteer",
+    "case": "accessibility snapshot",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "addScriptTag",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "addStyleTag",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "puppeteer",
+    "case": "alert",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "asElement",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "authenticate",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "puppeteer",
+    "case": "back and forward",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "back with no history fails",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "boundingBox",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "boxModel",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "browser version and user agent",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "puppeteer",
+    "case": "click",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "click a checkbox and a label",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "click a radio button",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "click and type in a frame",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "puppeteer",
+    "case": "click fails on a hidden element",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "click scrolls to its target",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "clicking a link navigates",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "confirm and prompt",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "puppeteer",
+    "case": "console arguments are handles",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "puppeteer",
+    "case": "console events",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "contentFrame and frameElement",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "puppeteer",
+    "case": "contexts do not share cookies",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "cookies of a page",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "dialogs on pages that follow each other in one process",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "document.cookie",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "double click",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "drag and drop",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "puppeteer",
+    "case": "element handles outlive changes",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "emulate a device",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "puppeteer",
+    "case": "emulateMediaType and features",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "emulateTimezone",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "puppeteer",
+    "case": "evaluate an expression",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "evaluate awaits promises",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "evaluate handles a long string",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "evaluate handles unicode",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "evaluate in a frame",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "evaluate of a node gives an empty object",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "evaluate reports a rejection",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "evaluate reports a syntax error",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "evaluate reports a thrown string",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "evaluate reports an exception",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "evaluate reports the name of an exception",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "evaluate returns JSON values",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "evaluate returns a bigint",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "evaluate returns odd numbers",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "evaluate survives a navigation error",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "puppeteer",
+    "case": "evaluate takes arguments",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "evaluate takes odd numbers",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "evaluateHandle and properties",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "exposeFunction",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "puppeteer",
+    "case": "extra headers",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "file chooser",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "puppeteer",
+    "case": "focus",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "frame attached and detached",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "puppeteer",
+    "case": "frames",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "goto a data URL",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "goto answers with the response",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "goto domcontentloaded",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "goto fails on an invalid address",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "goto fails when nobody listens",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "puppeteer",
+    "case": "goto fails when the server hangs up",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "puppeteer",
+    "case": "goto follows redirects and keeps the chain",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "puppeteer",
+    "case": "goto networkidle0",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "goto shows a 404 page",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "goto the same page with a fragment",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "goto times out",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "puppeteer",
+    "case": "goto with a referer",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "handle toString",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "handles go back in",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "hover",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "puppeteer",
+    "case": "infinite scroll",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "interception: abort images",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "interception: change headers",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "interception: change method and body",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "interception: continue",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "interception: fail the document",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "puppeteer",
+    "case": "interception: mock an API",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "interception: respond",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "isIntersectingViewport and scrollIntoView",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "isVisible and isHidden",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "load and domcontentloaded events",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "location.href navigates",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "locator click and fill",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "metrics",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "mouse events in order",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "mouse wheel",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "nested queries",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "new document scripts can be removed",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "new document scripts run first",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "offline",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "puppeteer",
+    "case": "pageerror",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "puppeteer",
+    "case": "pages of a context share cookies",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "pdf",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "post data of a request",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "puppeteer",
+    "case": "press edits",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "puppeteer",
+    "case": "press with modifiers",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "pushState changes the address",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "reload",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "request and response events",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "puppeteer",
+    "case": "requestfailed",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "puppeteer",
+    "case": "response headers, text and buffer",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "response of an image",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "puppeteer",
+    "case": "right click",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "scrape a table",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "screenshot as JPEG and base64",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "screenshot at a device scale",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "screenshot of a clip",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "screenshot of an element",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "screenshot of the full page",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "screenshot of the viewport",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "screenshot without a background",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "select",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "select all and replace",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "puppeteer",
+    "case": "set and delete cookies",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "puppeteer",
+    "case": "setContent and content",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "setContent runs scripts",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "setContent waits for images",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "setViewport",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "several pages",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "tap",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "type fires input events",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "type into a textarea",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "type into an input",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "type into contenteditable",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "type unicode",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "puppeteer",
+    "case": "uploadFile",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "puppeteer",
+    "case": "user agent",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "waitForFunction",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "waitForFunction polling and arguments",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "waitForNavigation sees pushState",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "waitForNetworkIdle",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "waitForRequest and waitForResponse",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "puppeteer",
+    "case": "waitForSelector",
+    "blood": true,
+    "crowser": true
+  },
+  {
+    "lib": "puppeteer",
+    "case": "waitForSelector times out",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "puppeteer",
+    "case": "waitForSelector visible and hidden",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "puppeteer",
+    "case": "window.open makes a page",
+    "blood": true,
+    "crowser": false
+  },
+  {
+    "lib": "puppeteer",
+    "case": "xpath, text and aria selectors",
+    "blood": true,
+    "crowser": false
+  }
+]

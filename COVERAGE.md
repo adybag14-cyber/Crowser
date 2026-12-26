@@ -2,6 +2,12 @@
 
 Baseline source [7930f96](https://github.com/context-dot-dev/blood-browser/tree/7930f96fe879378198cea02b83ea434246986418) and [released Blood Browser 0.1.1](https://github.com/context-dot-dev/blood-browser/releases/tag/v0.1.1). Crowser implements the application and reading logic in Rust. It uses external Rust engine components instead of translating the original VM, rendering engine and networking stack line by line. The application contains no fallback to the Blood executable.
 
+## Independent engine development
+
+The [engine guide](ENGINE.md) maps implemented features to source files and identifies which features shipped in each preview. The [WPT progress report](bench/wpt/PROGRESS.md) compares the complete selected files against Blood and Chromium. Its missing-pass counts exclude extra passes on different tests.
+
+The [full controller comparison](bench/dev/CONTROLLER.md) for db9b616 shows 244 of 360 passes, up from 222 in 0.2.2. The controller passed all 40 direct CDP cases. It still missed 73 Playwright and 43 Puppeteer cases, including the Playwright history case that reached the client memory limit. The table below documents the older stable release.
+
 ## 0.2.2 changes
 
 The page caches its lazy properties in a per-realm table. It leaves the active getter intact when returning a value. This fixes a repeated `new Image(...)` loop failing after the first pass. HTML editing states now inherit from the nearest valid ancestor. The standard page viewport comes directly from the engine. The capture and emulation paths retain their scale and explicit preference support. Linux builds share an allocator choice across glibc and musl. See the [mimalloc notice](licenses/mimalloc.txt).
