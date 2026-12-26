@@ -61,15 +61,17 @@ impl Default for AlignmentOptions {
 pub(crate) fn align<B: Brush>(
     layout: &mut LayoutData<B>,
     alignment: Alignment,
+    last: Option<Alignment>,
     options: AlignmentOptions,
 ) {
     #[cfg(feature = "accesskit")]
     {
         layout.alignment = Some(alignment);
     }
-    layout.is_aligned_justified = alignment == Alignment::Justify;
+    layout.justification = (alignment == Alignment::Justify || last == Some(Alignment::Justify))
+        .then_some((alignment, last));
 
-    align_impl::<_, false>(layout, alignment, options);
+    align_impl::<_, false>(layout, alignment, last, options);
 }
 
 /// Removes previous justification applied to clusters.
@@ -77,9 +79,8 @@ pub(crate) fn align<B: Brush>(
 /// This is part of resetting state in preparation for re-line-breaking or re-aligning the same
 /// layout.
 pub(crate) fn unjustify<B: Brush>(layout: &mut LayoutData<B>) {
-    if layout.is_aligned_justified {
-        align_impl::<_, true>(layout, Alignment::Justify, AlignmentOptions::default());
-        layout.is_aligned_justified = false;
+    if let Some((alignment, last)) = layout.justification.take() {
+        align_impl::<_, true>(layout, alignment, last, AlignmentOptions::default());
     }
 }
 
@@ -95,6 +96,7 @@ pub(crate) fn unjustify<B: Brush>(layout: &mut LayoutData<B>) {
 fn align_impl<B: Brush, const UNDO_JUSTIFICATION: bool>(
     layout: &mut LayoutData<B>,
     alignment: Alignment,
+    last: Option<Alignment>,
     options: AlignmentOptions,
 ) {
     // Whether the text base direction is right-to-left.
@@ -102,16 +104,31 @@ fn align_impl<B: Brush, const UNDO_JUSTIFICATION: bool>(
 
     // Apply alignment to line items
     for line in &mut layout.lines {
+        let final_line = matches!(line.break_reason, BreakReason::None | BreakReason::Explicit);
+        let alignment = if final_line {
+            last.unwrap_or(alignment)
+        } else {
+            alignment
+        };
+        if UNDO_JUSTIFICATION && alignment != Alignment::Justify {
+            continue;
+        }
         let indent = line.indent;
 
-        if is_rtl {
-            // In RTL text, trailing whitespace is on the left. As we hang that whitespace, offset
-            // the line to the left. Note: indent is not subtracted here because `free_space` below
-            // already accounts for it.
-            line.metrics.offset = -line.metrics.trailing_whitespace;
+        // An RTL paragraph can consist entirely of Latin runs. Hang
+        // trailing space off the left edge only when it is on that
+        // visual edge, not when it ends an LTR run at the right edge.
+        let left_hang = is_rtl
+            && layout.line_items[line.item_range.clone()]
+                .first()
+                .is_some_and(|item| item.is_rtl() || item.is_whitespace);
+        line.metrics.offset = if left_hang {
+            -line.metrics.trailing_whitespace
+        } else if is_rtl {
+            0.
         } else {
-            line.metrics.offset = indent;
-        }
+            indent
+        };
 
         // Compute free space.
         let line_width = line.metrics.inline_max_coord - line.metrics.inline_min_coord;
@@ -146,9 +163,7 @@ fn align_impl<B: Brush, const UNDO_JUSTIFICATION: bool>(
                 // (`BreakReason::None`), (`BreakReason::Explicit`) or if there are no whitespace
                 // gaps to adjust. In that case, start-align, i.e., left-align for LTR text and
                 // right-align for RTL text.
-                if matches!(line.break_reason, BreakReason::None | BreakReason::Explicit)
-                    || line.num_spaces == 0
-                {
+                if (final_line && last.is_none()) || line.num_spaces == 0 {
                     if is_rtl {
                         line.metrics.offset += free_space;
                     }

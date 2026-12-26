@@ -77,7 +77,9 @@ fn snapshot_attrs(attrs: &[Attr]) -> Vec<(AttrIdentifier, AttrValue)> {
             };
             let plain = attr.name.ns.is_empty();
             let value = match &*attr.name.local {
-                "class" if plain => AttrValue::from_serialized_tokenlist(attr.value.clone()),
+                "class" | "part" if plain => {
+                    AttrValue::from_serialized_tokenlist(attr.value.clone())
+                }
                 "id" if plain => AttrValue::from_atomic(attr.value.clone()),
                 _ => AttrValue::String(attr.value.clone()),
             };
@@ -446,7 +448,7 @@ impl StyleEngine {
     fn element_changed(&mut self, dom: &Dom, el: NodeId) {
         let change = self.refresh_slot(dom, el);
         if change.attrs.as_ref().is_some_and(|old| {
-            ["dir", "lang"]
+            ["dir", "lang", "part", "exportparts"]
                 .iter()
                 .any(|name| attr_of(old, name) != dom.attr(el, name))
         }) {
@@ -518,7 +520,9 @@ impl StyleEngine {
         // A fieldset's `disabled` decides the state of the controls in it.
         let disabled_changed =
             attr_of(&old_attrs, "disabled").is_some() != dom.attr(el, "disabled").is_some();
-        if disabled_changed && dom.is_html_element(el, "fieldset") {
+        if disabled_changed
+            && (dom.is_html_element(el, "fieldset") || dom.is_html_element(el, "optgroup"))
+        {
             let descendants: Vec<NodeId> =
                 dom.descendants(el).filter(|&d| dom.is_element(d)).collect();
             for d in descendants {

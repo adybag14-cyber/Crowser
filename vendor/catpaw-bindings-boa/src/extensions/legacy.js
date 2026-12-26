@@ -1,4 +1,4 @@
-(name, proto) => {
+(name, proto, initializeOption) => {
   const factories = {
     Image: (width, height) => {
       const img = document.createElement("img");
@@ -17,7 +17,7 @@
       if (text !== undefined && String(text) !== "") option.textContent = String(text);
       if (value !== undefined) option.setAttribute("value", String(value));
       if (defaultSelected) option.setAttribute("selected", "");
-      if (selected) option.selected = true;
+      initializeOption(option,!!selected);
       return option;
     },
   };

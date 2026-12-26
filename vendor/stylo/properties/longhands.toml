@@ -2593,10 +2593,7 @@ affects = "layout"
 type = "TextBoxEdge"
 initial = "computed::TextBoxEdge::Auto"
 struct = "inherited_text"
-engine = "gecko"
 animation_type = "discrete"
-gecko_pref = "layout.css.text-box.enabled"
-has_effect_on_gecko_scrollbars = false
 spec = "https://drafts.csswg.org/css-inline/#text-box-edge"
 affects = "layout"
 
@@ -2604,10 +2601,7 @@ affects = "layout"
 type = "TextBoxTrim"
 initial = "computed::TextBoxTrim::none()"
 struct = "text"
-engine = "gecko"
 animation_type = "discrete"
-gecko_pref = "layout.css.text-box.enabled"
-has_effect_on_gecko_scrollbars = false
 spec = "https://drafts.csswg.org/css-inline/#text-box-trim"
 affects = "layout"
 

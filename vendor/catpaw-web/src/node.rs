@@ -18,6 +18,7 @@ use crate::{Web, mutation_observer, scripting};
 pub const ELEMENT_NODE: u16 = 1;
 pub const ATTRIBUTE_NODE: u16 = 2;
 pub const TEXT_NODE: u16 = 3;
+pub const CDATA_SECTION_NODE: u16 = 4;
 pub const PROCESSING_INSTRUCTION_NODE: u16 = 7;
 pub const COMMENT_NODE: u16 = 8;
 pub const DOCUMENT_NODE: u16 = 9;
@@ -479,6 +480,7 @@ pub(crate) fn append(cx: &mut Cx<'_>, node: NodeId, parent: NodeId) -> Fallible<
 pub(crate) fn remove(cx: &mut Cx<'_>, node: NodeId, suppress_observers: bool) {
     if cx.dom().contains(node) && cx.dom().parent(node).is_some() {
         crate::traversal::before_removal(cx.page, node);
+        crate::forms::options_changed(cx.page, &[node]);
         if cx.dom().is_connected(node) {
             let active = cx.page.document_state.borrow().focused.filter(|&f| {
                 let d = cx.dom();
@@ -490,7 +492,6 @@ pub(crate) fn remove(cx: &mut Cx<'_>, node: NodeId, suppress_observers: bool) {
             }
             crate::custom_elements::subtree_removed(cx.page, node);
             crate::frames::subtree_removed(cx.page, node);
-            crate::forms::options_changed(cx.page, &[node]);
             if crate::document::has_nameable(&cx.dom(), node) {
                 cx.page.document_names.changed();
             }
@@ -646,7 +647,9 @@ pub(crate) fn clone_node(cx: &Cx<'_>, node: NodeId, deep: bool) -> Fallible<Node
     };
     let is_template = matches!(&kind, NodeKind::Element(el)
         if el.is_html() && &*el.name.local == "template");
+    let cdata = dom.node(node).cdata;
     let new = dom.create(kind);
+    dom.node_mut(new).cdata = cdata;
     if is_template {
         let contents = dom.create_fragment(FragmentKind::TemplateContents { host: new });
         if let Some(el) = dom.element_mut(new) {
@@ -662,6 +665,9 @@ pub(crate) fn clone_node(cx: &Cx<'_>, node: NodeId, deep: bool) -> Fallible<Node
 }
 
 fn nodes_equal(dom: &Dom, a: NodeId, b: NodeId) -> bool {
+    if dom.node(a).cdata != dom.node(b).cdata {
+        return false;
+    }
     let same = match (dom.kind(a), dom.kind(b)) {
         (NodeKind::Doctype(x), NodeKind::Doctype(y)) => x == y,
         (NodeKind::Element(x), NodeKind::Element(y)) => {
@@ -817,6 +823,7 @@ impl web::NodeImpl for Web {
         check(cx, this)?;
         Ok(match cx.dom().kind(this) {
             NodeKind::Element(_) => ELEMENT_NODE,
+            NodeKind::Text(_) if cx.dom().node(this).cdata => CDATA_SECTION_NODE,
             NodeKind::Text(_) => TEXT_NODE,
             NodeKind::ProcessingInstruction { .. } => PROCESSING_INSTRUCTION_NODE,
             NodeKind::Comment(_) => COMMENT_NODE,
@@ -838,6 +845,7 @@ impl web::NodeImpl for Web {
                     name
                 }
             }
+            NodeKind::Text(_) if dom.node(this).cdata => "#cdata-section".to_string(),
             NodeKind::Text(_) => "#text".to_string(),
             NodeKind::ProcessingInstruction { target, .. } => target.clone(),
             NodeKind::Comment(_) => "#comment".to_string(),
@@ -961,7 +969,7 @@ impl web::NodeImpl for Web {
         let texts: Vec<NodeId> = {
             let dom = cx.dom();
             dom.descendants(this)
-                .filter(|&n| dom.node(n).is_text())
+                .filter(|&n| dom.node(n).is_text() && !dom.node(n).cdata)
                 .collect()
         };
         for text in texts {
@@ -977,7 +985,7 @@ impl web::NodeImpl for Web {
                     (data, Vec::new())
                 } else {
                     let merged: Vec<NodeId> = following_siblings(&dom, text)
-                        .take_while(|&n| dom.node(n).is_text())
+                        .take_while(|&n| dom.node(n).is_text() && !dom.node(n).cdata)
                         .collect();
                     for &n in &merged {
                         data.push_str(dom.node(n).as_text().unwrap_or_default());
@@ -992,8 +1000,29 @@ impl web::NodeImpl for Web {
             if merged.is_empty() {
                 continue;
             }
-            set_char_data(cx, text, data)?;
+            let (parent, index, mut prefix) = {
+                let dom = cx.dom();
+                let Some(parent) = dom.parent(text) else {
+                    continue;
+                };
+                let index = dom
+                    .children(parent)
+                    .position(|n| n == text)
+                    .unwrap_or_default() as u32
+                    + 1;
+                (
+                    parent,
+                    index,
+                    utf16_len(dom.node(text).as_text().unwrap_or_default()),
+                )
+            };
+            set_char_data_span(cx, text, data, prefix, 0)?;
             for n in merged {
+                let length = utf16_len(cx.dom().node(n).as_text().unwrap_or_default());
+                if length != 0 {
+                    crate::range::merge_text(cx.page, parent, index, n, text, prefix);
+                    prefix = prefix.saturating_add(length);
+                }
                 remove(cx, n, false);
             }
         }
@@ -1490,7 +1519,13 @@ impl web::TextImpl for Web {
         }
         let tail = substring_utf16(&data, offset, length - offset)?;
         let head = substring_utf16(&data, 0, offset)?;
-        let new = cx.dom_mut().create_text(tail);
+        let new = {
+            let mut dom = cx.dom_mut();
+            let owner = dom.owner_document(this);
+            let new = dom.create_text(tail);
+            dom.adopt_subtree(new, owner);
+            new
+        };
         let position = {
             let dom = cx.dom();
             dom.parent(this).map(|p| (p, dom.next_sibling(this)))

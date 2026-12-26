@@ -293,6 +293,19 @@ impl Iterator for CatChildren {
     }
 }
 
+/// A comma-separated mapping. A bare identifier forwards itself.
+/// Names are case-sensitive and each side holds a single token.
+fn part_map(raw: &str) -> impl Iterator<Item = (&str, &str)> {
+    raw.split(',').filter_map(|entry| {
+        let (inner, outer) = entry.split_once(':').unwrap_or((entry, entry));
+        let (inner, outer) = (inner.trim_ascii(), outer.trim_ascii());
+        let token = |s: &str| {
+            !s.is_empty() && !s.contains(':') && !s.bytes().any(|b| b.is_ascii_whitespace())
+        };
+        (token(inner) && token(outer)).then_some((inner, outer))
+    })
+}
+
 impl Element for CatNode {
     type Impl = SelectorImpl;
 
@@ -504,12 +517,23 @@ impl Element for CatNode {
         })
     }
 
-    fn imported_part(&self, _name: &AtomIdent) -> Option<AtomIdent> {
-        None
+    fn imported_part(&self, name: &AtomIdent) -> Option<AtomIdent> {
+        let raw = self.element()?.attr("exportparts")?;
+        part_map(raw).find_map(|(inner, outer)| {
+            CaseSensitivity::CaseSensitive
+                .eq_atom(&Atom::from(outer), name)
+                .then(|| GenericAtomIdent(Atom::from(inner)))
+        })
     }
 
-    fn is_part(&self, _name: &AtomIdent) -> bool {
-        false
+    fn is_part(&self, name: &AtomIdent) -> bool {
+        self.element()
+            .and_then(|el| el.attr("part"))
+            .is_some_and(|parts| {
+                parts
+                    .split_ascii_whitespace()
+                    .any(|token| CaseSensitivity::CaseSensitive.eq_atom(&Atom::from(token), name))
+            })
     }
 
     fn is_empty(&self) -> bool {
@@ -583,11 +607,29 @@ impl TElement for CatNode {
     }
 
     fn has_part_attr(&self) -> bool {
-        false
+        self.element().is_some_and(|el| el.has_attr("part"))
     }
 
     fn exports_any_part(&self) -> bool {
-        false
+        self.element().is_some_and(|el| el.has_attr("exportparts"))
+    }
+
+    fn each_part<F: FnMut(&AtomIdent)>(&self, mut callback: F) {
+        if let Some(tokens) = self.element().and_then(|el| el.attr("part")) {
+            for token in tokens.split_ascii_whitespace() {
+                callback(AtomIdent::cast(&Atom::from(token)));
+            }
+        }
+    }
+
+    fn each_exported_part<F: FnMut(&AtomIdent)>(&self, name: &AtomIdent, mut callback: F) {
+        if let Some(raw) = self.element().and_then(|el| el.attr("exportparts")) {
+            for (inner, outer) in part_map(raw) {
+                if CaseSensitivity::CaseSensitive.eq_atom(&Atom::from(inner), name) {
+                    callback(AtomIdent::cast(&Atom::from(outer)));
+                }
+            }
+        }
     }
 
     fn id(&self) -> Option<&Atom> {

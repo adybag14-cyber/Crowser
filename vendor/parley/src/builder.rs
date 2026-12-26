@@ -244,6 +244,11 @@ impl<'b, B: Brush> TreeBuilder<'b, B> {
             .set_white_space_mode(white_space_collapse);
     }
 
+    /// Supply a paragraph direction or infer it from the text.
+    pub fn set_paragraph_rtl(&mut self, rtl: Option<bool>) {
+        self.lcx.paragraph_level = rtl.map(u8::from);
+    }
+
     /// Set the callback which will be called as a first provider of line breaking decisions.
     ///
     /// See [`LineBreakOverrideFn`] for more details.

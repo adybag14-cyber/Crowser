@@ -535,14 +535,14 @@ pub(crate) fn analyze_text<B: Brush>(
             next_mandatory_linebreak
         });
 
-    if needs_bidi_resolution {
+    if needs_bidi_resolution || lcx.paragraph_level == Some(1) {
         lcx.bidi.resolve(
             text.chars().zip(
                 lcx.info
                     .iter()
                     .map(|info| (info.0.bidi_class, info.0.bracket)),
             ),
-            None,
+            lcx.paragraph_level,
         );
     }
 }

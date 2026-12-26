@@ -483,6 +483,9 @@ pub struct FormControlState {
     pub checked: Option<bool>,
     /// An option's selectedness, once script or the user set it.
     pub selected: Option<bool>,
+    /// The Option constructor can give the initial selectedness a
+    /// different value from the attribute without setting dirtiness.
+    pub initial_selection: Option<bool>,
     /// A select whose selectedness script set: no option is shown
     /// selected on its behalf until the selectedness setting algorithm
     /// runs again (options change, `multiple`/`size` change).

@@ -85,6 +85,7 @@ pub struct Sink {
     scratch: bool,
     errors: RefCell<Vec<Cow<'static, str>>>,
     current_line: Cell<u64>,
+    xml_cdata: Cell<bool>,
 }
 
 impl Sink {
@@ -108,6 +109,7 @@ impl Sink {
             scratch: false,
             errors: RefCell::new(Vec::new()),
             current_line: Cell::new(1),
+            xml_cdata: Cell::new(false),
         }
     }
 
@@ -120,6 +122,7 @@ impl Sink {
             scratch: true,
             errors: RefCell::new(Vec::new()),
             current_line: Cell::new(1),
+            xml_cdata: Cell::new(false),
         }
     }
 
@@ -139,6 +142,7 @@ impl Sink {
 
 fn append_text(dom: &mut Dom, parent: NodeId, text: &str) {
     if let Some(last) = dom.last_child(parent)
+        && !dom.node(last).cdata
         && let NodeKind::Text(s) = &mut dom.node_mut(last).kind
     {
         s.push_str(text);
@@ -226,6 +230,10 @@ impl TreeSink for Sink {
     fn append(&self, parent: &NodeId, child: NodeOrText<NodeId>) {
         self.with(|dom| match child {
             NodeOrText::AppendNode(n) => dom.append_child(*parent, n),
+            NodeOrText::AppendText(t) if self.xml_cdata.get() => {
+                let node = dom.create_cdata(&*t);
+                dom.append_child(*parent, node);
+            }
             NodeOrText::AppendText(t) => append_text(dom, *parent, &t),
         })
     }
@@ -508,8 +516,29 @@ pub fn parse_xml_into(
     input: &str,
 ) -> Vec<Cow<'static, str>> {
     let sink = Sink::for_document(dom.clone(), document);
-    let result =
-        xml5ever::driver::parse_document(sink, Default::default()).one(StrTendril::from(input));
+    use xml5ever::tokenizer::{Token, TokenSink};
+    let mut parser = xml5ever::driver::parse_document(sink, Default::default());
+    // xml5ever normally emits ordinary character tokens for CDATA. Use
+    // XML token boundaries (including empty and adjacent sections), so
+    // comments and processing instructions cannot masquerade as sections.
+    // The same tree builder handles namespace and insertion state.
+    let mut cursor = 0;
+    if input.contains("<![CDATA[") {
+        for token in xmlparser::Tokenizer::from(input).map_while(Result::ok) {
+            let xmlparser::Token::Cdata { text, span } = token else {
+                continue;
+            };
+            parser.process(StrTendril::from(&input[cursor..span.start()]));
+            let builder = &parser.tokenizer.sink;
+            let value = text.as_str().replace("\r\n", "\n").replace('\r', "\n");
+            builder.sink.xml_cdata.set(true);
+            let _ = builder.process_token(Token::Characters(StrTendril::from(value.as_str())));
+            builder.sink.xml_cdata.set(false);
+            cursor = span.end();
+        }
+    }
+    parser.process(StrTendril::from(&input[cursor..]));
+    let result = parser.finish();
     dom.borrow_mut().adopt_subtree(document, document);
     result.errors
 }

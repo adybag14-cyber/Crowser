@@ -184,7 +184,29 @@ impl<B: Brush> Layout<B> {
     /// struct then each line will be aligned individually within its line box.
     pub fn align(&mut self, alignment: Alignment, options: AlignmentOptions) {
         unjustify(&mut self.data);
-        align(&mut self.data, alignment, options);
+        align(&mut self.data, alignment, None, options);
+    }
+
+    /// Align final lines and lines before forced breaks independently.
+    pub fn align_with_last(
+        &mut self,
+        alignment: Alignment,
+        last: Option<Alignment>,
+        options: AlignmentOptions,
+    ) {
+        unjustify(&mut self.data);
+        align(&mut self.data, alignment, last, options);
+    }
+
+    /// Translate all baselines and line bounds after trimming line edges.
+    /// Line breaking regenerates these coordinates on every reflow.
+    pub fn trim_edges(&mut self, start: f32, end: f32) {
+        for line in &mut self.data.lines {
+            line.metrics.baseline -= start;
+            line.metrics.block_min_coord -= start;
+            line.metrics.block_max_coord -= start;
+        }
+        self.data.height = (self.data.height - start - end).max(0.);
     }
 
     /// Returns the index and `Line` object for the line containing the

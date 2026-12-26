@@ -124,7 +124,23 @@ fn attribute_changed(
         && namespace.unwrap_or_default().is_empty()
         && cx.dom().is_html_element(el, "select")
     {
+        if local == "multiple" && old.is_some() && new.is_none() {
+            crate::forms::select_became_single(cx.page, el);
+        }
         crate::forms::selectedness_reset(cx.page, el);
+    }
+    if matches!(local, "selected" | "disabled")
+        && namespace.unwrap_or_default().is_empty()
+        && cx.dom().is_html_element(el, "option")
+    {
+        if local == "selected"
+            && let Some(state) = cx.page.form_state.borrow_mut().get_mut(&el)
+        {
+            state.initial_selection = None;
+        }
+        if let Some(owner) = cx.dom().option_owner(el) {
+            crate::forms::selectedness_reset(cx.page, owner);
+        }
     }
     // An input that stops being a file input lets go of its files: made
     // one again, it has none chosen.
@@ -1981,6 +1997,7 @@ pub fn interface_for_node(dom: &Dom, id: NodeId) -> InterfaceId {
         NodeKind::Document(data) if data.is_xml => InterfaceId::XMLDocument,
         NodeKind::Document(_) => InterfaceId::Document,
         NodeKind::Doctype(_) => InterfaceId::DocumentType,
+        NodeKind::Text(_) if dom.node(id).cdata => InterfaceId::CDATASection,
         NodeKind::Text(_) => InterfaceId::Text,
         NodeKind::Comment(_) => InterfaceId::Comment,
         NodeKind::ProcessingInstruction { .. } => InterfaceId::ProcessingInstruction,

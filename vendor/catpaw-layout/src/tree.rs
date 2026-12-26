@@ -332,6 +332,98 @@ impl LayoutTree {
         }
     }
 
+    /// A block's trim applies to its first/last formatted line, which
+    /// may be in an in-flow descendant sharing the formatting context.
+    fn trim_line_edges(
+        &self,
+        id: BoxId,
+        layout: &parley::Layout<catpaw_text::Brush>,
+        own_edges: taffy::Rect<f32>,
+    ) -> (f32, f32) {
+        use style::values::specified::text::{TextBoxEdge, TextBoxTrim, TextEdgeKeyword as Edge};
+        let mut trim = self.boxes[id].style.clone_text_box_trim();
+        let (mut first, mut last) = (true, true);
+        let mut at = id;
+        while let Some(parent) = self.boxes[at].parent {
+            let current = &self.boxes[at];
+            if !matches!(
+                current.positioning,
+                crate::Positioning::Static | crate::Positioning::Relative
+            ) || current.style.get_box().float.is_floating()
+                || self.is_scroll_container(at)
+                || current.style.clone_display().outside()
+                    == style::values::specified::box_::DisplayOutside::Inline
+            {
+                break;
+            }
+            let container = &self.boxes[parent];
+            if container.kind != BoxKind::Block {
+                break;
+            }
+            let mut flow = container.children.iter().filter(|&&id| {
+                matches!(
+                    self.boxes[id].positioning,
+                    crate::Positioning::Static | crate::Positioning::Relative
+                ) && !self.boxes[id].style.get_box().float.is_floating()
+            });
+            let edges = if at == id {
+                own_edges
+            } else {
+                let style = self.style_of(at.to_taffy());
+                let basis = Some(self.viewport.width);
+                style.padding().resolve_or_zero(basis, resolve_calc_value)
+                    + style.border().resolve_or_zero(basis, resolve_calc_value)
+            };
+            first &= edges.top == 0. && flow.clone().next() == Some(&at);
+            last &= edges.bottom == 0. && flow.next_back() == Some(&at);
+            if !first && !last {
+                break;
+            }
+            let outer = container.style.clone_text_box_trim();
+            if first {
+                trim |= outer & TextBoxTrim::TRIM_START;
+            }
+            if last {
+                trim |= outer & TextBoxTrim::TRIM_END;
+            }
+            at = parent;
+        }
+        if trim.is_empty() {
+            return (0., 0.);
+        }
+        let (over, under) = match self.boxes[id].style.clone_text_box_edge() {
+            TextBoxEdge::Auto => (Edge::Text, Edge::Text),
+            TextBoxEdge::TextEdge(edge) => (edge.over, edge.under),
+        };
+        let mut start = 0.;
+        let mut end = 0.;
+        if trim.contains(TextBoxTrim::TRIM_START)
+            && let Some(line) = layout.lines().next()
+            && let Some(run) = line.runs().next()
+        {
+            let metrics = run.metrics();
+            let top = match over {
+                Edge::Cap => metrics.cap_height.unwrap_or(metrics.ascent),
+                Edge::Ex => metrics.x_height.unwrap_or(run.font_size() * 0.5),
+                _ => metrics.ascent,
+            };
+            let m = line.metrics();
+            start = m.ascent + m.leading * 0.5 - top;
+        }
+        if trim.contains(TextBoxTrim::TRIM_END)
+            && let Some(line) = layout.lines().filter(|l| !l.text_range().is_empty()).last()
+            && let Some(run) = line.runs().next()
+        {
+            let bottom = match under {
+                Edge::Alphabetic => 0.,
+                _ => run.metrics().descent,
+            };
+            let m = line.metrics();
+            end = m.descent + m.leading * 0.5 - bottom;
+        }
+        (start, end)
+    }
+
     /// Lays out an inline root: shapes its text against the width it gets,
     /// places its atomic boxes where Parley put them.
     fn compute_inline_layout(
@@ -497,24 +589,38 @@ impl LayoutTree {
             layout: &mut parley::Layout<catpaw_text::Brush>,
             pb: taffy::Rect<f32>,
             width: f32,
-        ) -> f32 {
+            clears: &[(usize, taffy::Clear)],
+        ) -> (f32, f32) {
             if outer.is_bfc_root() {
                 outer.set_width(width + pb.left + pb.right);
             }
             let ctx = outer.sub_context(pb.top, [pb.left, pb.right]);
             let shapes = shapes::Wrap::new(tree, &ctx, width);
-            break_lines_around_floats(layout, &ctx, width, shapes.as_ref())
+            break_lines_around_floats(layout, &ctx, width, shapes.as_ref(), clears)
         }
-        context.height = match block_ctx {
-            Some(ctx) if !is_scroll_container => {
-                break_in(self, ctx, &mut context.layout, pb, width)
-            }
+        let (height, clearance) = match block_ctx {
+            Some(ctx) if !is_scroll_container => break_in(
+                self,
+                ctx,
+                &mut context.layout,
+                pb,
+                width,
+                &context.ops.clear_breaks,
+            ),
             _ => {
                 let mut own = taffy::BlockFormattingContext::new();
                 let mut root = own.root_block_context();
-                break_in(self, &mut root, &mut context.layout, pb, width)
+                break_in(
+                    self,
+                    &mut root,
+                    &mut context.layout,
+                    pb,
+                    width,
+                    &context.ops.clear_breaks,
+                )
             }
         };
+        context.height = height;
         let (alignment, last_line) = {
             let style = &self.boxes[id].style;
             (
@@ -522,13 +628,21 @@ impl LayoutTree {
                 text_align_last(style.clone_text_align_last()),
             )
         };
-        context.layout.align(
+        context.layout.align_with_last(
             alignment,
+            last_line,
             parley::AlignmentOptions {
                 align_when_overflowing: false,
             },
         );
-        let _ = last_line;
+        if self.has_text_trim && !context.text.is_empty() {
+            let (start, end) = self.trim_line_edges(id, &context.layout, pb);
+            if start != 0. || end != 0. {
+                context.layout.trim_edges(start, end);
+                context.height = (context.height - start - end).max(0.);
+            }
+        }
+        context.height = context.height.max(clearance);
         let has_content = !context.text.is_empty() || !atomic.is_empty();
         let content_height = if has_content { context.height } else { 0.0 };
         let measured = Size {
@@ -852,7 +966,9 @@ fn break_lines_around_floats(
     ctx: &BlockContext<'_>,
     width: f32,
     shapes: Option<&shapes::Wrap>,
-) -> f32 {
+    clears: &[(usize, taffy::Clear)],
+) -> (f32, f32) {
+    let mut clearance = 0f32;
     // A band the floats leave no room in is passed over for the space
     // below all of them.
     let usable = |ctx: &BlockContext<'_>, slot: taffy::ContentSlot| {
@@ -957,6 +1073,16 @@ fn break_lines_around_floats(
                     measured = false;
                     attempts = 0;
                 }
+                if !clears.is_empty()
+                    && let Ok(i) =
+                        clears.binary_search_by_key(&breaker.prior_text_end(), |(end, _)| *end)
+                    && let Some(bottom) = ctx.cleared_threshold(clears[i].1)
+                {
+                    clearance = clearance.max(bottom);
+                    if bottom > data.line_y_end as f32 {
+                        breaker.state_mut().set_line_y(f64::from(bottom));
+                    }
+                }
                 bottoms.push(data.line_y_end as f32);
                 let state = breaker.state_mut();
                 if let Some(wrap) = shapes {
@@ -992,10 +1118,13 @@ fn break_lines_around_floats(
     if last_is_empty && layout.len() >= 2 {
         bottoms.pop();
     }
-    bottoms
-        .into_iter()
-        .fold(0.0_f32, f32::max)
-        .max(layout.height().min(0.0))
+    (
+        bottoms
+            .into_iter()
+            .fold(0.0_f32, f32::max)
+            .max(layout.height().min(0.0)),
+        clearance,
+    )
 }
 
 fn text_align(align: style::values::computed::TextAlign) -> parley::Alignment {

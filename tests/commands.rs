@@ -2499,3 +2499,266 @@ fn hit_testing_tracks_paint_order_across_static_tables() {
     ]);
     assert_eq!(out, json!(["td", "i"]));
 }
+
+#[test]
+fn cdata_nodes_keep_their_type_when_moved_cloned_normalized_and_serialized() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><div></div>",
+        "--script",
+        r#"
+        const xml=new Document(), box=document.querySelector('div');
+        const section=xml.createCDATASection('a<b&'), second=section.cloneNode();
+        const errors=[];
+        try{ document.createCDATASection("x"); }catch(e){ errors.push(e.name); }
+        try{ xml.createCDATASection("x]]>"); }catch(e){ errors.push(e.name); }
+        box.append("one",section,second,"end","!");
+        box.normalize();
+        const iter=document.createNodeIterator(box,NodeFilter.SHOW_CDATA_SECTION);
+        const range=new Range();range.setStart(section,1);range.setEnd(second,1);
+        [section instanceof Text,section instanceof CDATASection,section.nodeType,section.nodeName,
+         section.ownerDocument===document,section.wholeText,box.childNodes.length,box.cloneNode(true).childNodes[1].nodeType,
+         iter.nextNode()===section,iter.nextNode()===second,range.toString(),new XMLSerializer().serializeToString(second),errors]
+        "#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true,
+            true,
+            4,
+            "#cdata-section",
+            true,
+            "onea<b&a<b&end!",
+            4,
+            4,
+            true,
+            true,
+            "<b&a",
+            "<![CDATA[a<b&]]>",
+            ["NotSupportedError", "InvalidCharacterError"]
+        ])
+    );
+}
+
+#[test]
+fn xml_parser_preserves_adjacent_empty_cdata_and_literal_markup() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"
+        const input='<root>a<![CDATA[<one>]]><![CDATA[]]>b<!--<![CDATA[skip]]>--></root>';
+        const doc=new DOMParser().parseFromString(input,"application/xml");
+        const root=doc.documentElement;
+        root.normalize();
+        [root.textContent,Array.from(root.childNodes,n=>n.nodeType),new XMLSerializer().serializeToString(root)===input]
+        "#,
+    ]);
+    assert_eq!(out, json!(["a<one>b", [3, 4, 4, 3, 8], true]));
+}
+
+#[test]
+fn line_edge_trimming_and_final_alignment_survive_reflow() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>body{margin:0}div{font:20px/80px serif;width:160px}
+         i{display:inline-block;width:20px;height:20px}
+         </style><div>sample</div><div style="text-align-last:right"><i></i></div>"#,
+        "--script",
+        r#"
+        const a=document.querySelector("div"),i=document.querySelector("i");
+        const rect=()=>a.getBoundingClientRect();
+        const initial=rect().height;
+        a.style.textBox="trim-both text";
+        const trimmed=rect().height;
+        const result=[initial,trimmed>0 && trimmed<40,getComputedStyle(a).textBoxTrim,
+          i.getBoundingClientRect().left];
+        a.style.lineHeight="90px";i.parentElement.style.textAlignLast="center";
+        result.push(Math.abs(rect().height-trimmed)<0.1,i.getBoundingClientRect().left);
+        a.style.textBox="normal";result.push(rect().height);
+        result
+        "#,
+    ]);
+    assert_eq!(out, json!([80, true, "trim-both", 140, true, 70, 90]));
+}
+
+#[test]
+fn select_and_options_share_indexed_mutations_and_live_selection() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<select><option id=one>First</option><option>Second</option></select>",
+        "--script",
+        r#"
+        const s=document.querySelector("select"), options=s.options, selected=s.selectedOptions;
+        const a=s[0];
+        const r=[a===options[0],a===s.namedItem('one'),a.selected,selected[0]===a,options===s.options,selected===s.selectedOptions];
+        options.selectedIndex=1;
+        r.push(s.value,selected[0]===options[1]);
+        options.add(new Option('Inserted','i'),0);
+        r.push(options.length,s.selectedIndex,options[0].value);
+        options[1]=new Option('other','replaced');
+        s[4]=new Option('last','z');
+        r.push(s[1].value,s[3].text,options[4].value,s.length);
+        options.remove(3);s[0]=null;
+        r.push(s.length,options.selectedIndex);
+        options.length=1;r.push(s.length,selected[0]===s[0]);
+        r
+        "#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true, true, true, true, true, true, "Second", true, 3, 2, "i", "replaced", "", "z", 5,
+            3, 1, 1, true
+        ])
+    );
+}
+
+#[test]
+fn options_follow_wrappers_disabled_groups_and_listbox_size() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<select size=3></select>",
+        "--script",
+        r#"
+        const s=document.querySelector("select"),g=document.createElement("optgroup"),d=document.createElement("div");
+        const a=new Option("A"),b=new Option("B");
+        g.disabled=true;d.append(a);g.append(d);s.append(g,b);
+        const r=[s.length,s.selectedIndex,a.matches(":disabled")];
+        s.size=1;r.push(s.selectedIndex,b.selected);
+        g.disabled=false;r.push(a.matches(":enabled"));
+        s.multiple=true; b.selected=true; a.selected=true;
+        r.push(s.selectedOptions.length);
+        r
+        "#,
+    ]);
+    assert_eq!(out, json!([2, -1, true, 1, true, true, 2]));
+}
+
+#[test]
+fn shadow_parts_resolve_through_exported_names_and_live_tokens() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<style>main::part(title){color:green}main::part(alt){color:red}</style><main></main>",
+        "--script",
+        r#"
+        const outer=document.querySelector('main').attachShadow({mode:'open'});
+        const inner=outer.appendChild(document.createElement('div'));
+        inner.setAttribute('exportparts','heading: title, danger: alt');
+        const label=inner.attachShadow({mode:'open'}).appendChild(document.createElement('span'));
+        const parts=label.part;
+        parts.add('heading');
+        const c=getComputedStyle(label);
+        const result=[label.part===parts,label.getAttribute('part'),c.color];
+        label.part='danger';
+        result.push(c.color,parts.contains('danger'));
+        inner.setAttribute('exportparts','danger: title');
+        result.push(c.color);
+        result
+        "#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true,
+            "heading",
+            "rgb(0, 128, 0)",
+            "rgb(255, 0, 0)",
+            true,
+            "rgb(0, 128, 0)"
+        ])
+    );
+}
+
+#[test]
+fn normalize_relocates_live_utf16_boundaries_and_detached_splits_clamp() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<div></div>",
+        "--script",
+        r#"
+        const element=document.querySelector('div');
+        const a=document.createTextNode('ab'), b=document.createTextNode('😀'), c=document.createTextNode('xyz');
+        element.append(a,b,c);
+        const range=document.createRange(), gap=new Range();
+        range.setStart(a,1);range.setEnd(c,2);gap.setStart(element,1);gap.setEnd(element,2);
+        element.normalize();
+        const d=new Document(), t=d.createTextNode('ABC'), detached=d.createRange();
+        detached.selectNodeContents(t);
+        const suffix=t.splitText(1);
+        [range.toString(),range.endOffset,range.endContainer===a,gap.toString(),gap.startOffset,gap.endOffset,
+         suffix.ownerDocument===d,detached.endContainer===t,detached.endOffset]
+        "#,
+    ]);
+    assert_eq!(out, json!(["b😀xy", 6, true, "😀", 2, 4, true, true, 1]));
+}
+
+#[test]
+fn option_text_selection_and_growth_work_on_detached_controls() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"
+        const s=document.createElement('select'), o=new Option("First");
+        const span=document.createElement('span'),img=document.createElement('img');
+        img.append("unreadable");span.append("  a",img,"b","  c d  ");
+        o.append(span);s.append(o,new Option("Other"));
+        const values=[o.text,o.label,o.value];
+        o.label="";values.push(o.label);
+        s.options[1].selected=true;s.options[1].selected=false;
+        values.push(s.selectedIndex);
+        s.options.length=300;s.options[200].selected=true;s.options.length=4;
+        values.push(s.selectedIndex,s.options.length);
+        s.options.length=-1;values.push(s.options.length);
+        const b=new Option("B","b",true);
+        values.push(b.defaultSelected,b.selected);
+        values
+        "#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            "First ab c d",
+            "First ab c d",
+            "First ab c d",
+            "",
+            0,
+            0,
+            4,
+            4,
+            true,
+            false
+        ])
+    );
+}
+
+#[test]
+fn option_constructor_and_attribute_selection_have_separate_state() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<select multiple><option selected>A</option><option selected>B</option></select>",
+        "--script",
+        r#"
+         const o=new Option("value","v",false,true),s=document.querySelector('select');
+         const r=[o.selected,o.defaultSelected];
+         o.setAttribute('selected','');o.removeAttribute('selected');
+         s.removeAttribute('multiple');
+         r.push(o.selected,s.selectedIndex,s[0].selected,s[1].selected);
+         o.selected=true;o.defaultSelected=false;
+         r.push(o.selected);
+         r
+        "#,
+    ]);
+    assert_eq!(out, json!([true, false, false, 0, true, false, true]));
+}

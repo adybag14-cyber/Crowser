@@ -241,6 +241,9 @@ pub struct Node {
     /// The node document. A document is its own.
     owner: NodeId,
     pub kind: NodeKind,
+    /// A CDATASection has the data, traversal and range behavior of
+    /// Text but different XML serialization and normalization semantics.
+    pub cdata: bool,
 }
 
 impl Node {
@@ -253,6 +256,7 @@ impl Node {
             last_child: None,
             owner: NodeId::default(),
             kind,
+            cdata: false,
         }
     }
 
@@ -500,6 +504,42 @@ impl Dom {
         self.nodes.get(id).and_then(Node::as_element)
     }
 
+    /// Non-semantic wrappers do not interrupt the relationship between
+    /// an option and its select or optgroup. A nested list does.
+    pub fn option_owner(&self, option: NodeId) -> Option<NodeId> {
+        let mut group = false;
+        for id in self.ancestors(option) {
+            let Some(el) = self.element(id).filter(|e| e.is_html()) else {
+                continue;
+            };
+            match &*el.name.local {
+                "option" | "datalist" => return None,
+                "optgroup" if group => return None,
+                "optgroup" => group = true,
+                "select" => return Some(id),
+                _ => (),
+            }
+        }
+        None
+    }
+
+    pub fn disabled_by_group(&self, option: NodeId) -> bool {
+        if !self.is_html_element(option, "option") {
+            return false;
+        }
+        for n in self.ancestors(option) {
+            let Some(el) = self.element(n).filter(|e| e.is_html()) else {
+                continue;
+            };
+            match &*el.name.local {
+                "option" | "datalist" | "select" => return false,
+                "optgroup" => return el.has_attr("disabled"),
+                _ => (),
+            }
+        }
+        false
+    }
+
     /// A disabled fieldset exempts descendants of its first legend.
     pub fn disabled_by_fieldset(&self, element: NodeId) -> bool {
         self.ancestors(element).any(|field| {
@@ -675,6 +715,12 @@ impl Dom {
 
     pub fn create_text(&mut self, text: impl Into<String>) -> NodeId {
         self.create(NodeKind::Text(text.into()))
+    }
+
+    pub fn create_cdata(&mut self, data: impl Into<String>) -> NodeId {
+        let id = self.create_text(data);
+        self.nodes[id].cdata = true;
+        id
     }
 
     pub fn create_comment(&mut self, text: impl Into<String>) -> NodeId {
@@ -1091,6 +1137,7 @@ impl Dom {
         let owner = self.nodes[id].owner;
         let new = self.create(kind);
         self.nodes[new].owner = if is_document { new } else { owner };
+        self.nodes[new].cdata = self.nodes[id].cdata;
         if let Some(contents) = template_contents {
             let new_contents = self.create_fragment(FragmentKind::TemplateContents { host: new });
             self.nodes[new_contents].owner = owner;

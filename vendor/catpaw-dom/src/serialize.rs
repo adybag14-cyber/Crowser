@@ -257,6 +257,9 @@ fn write_xml(
             }
             out.push('>');
         }
+        NodeKind::Text(t) if dom.node(id).cdata => {
+            let _ = write!(out, "<![CDATA[{t}]]>");
+        }
         NodeKind::Text(t) => out.push_str(&escape_xml(t, false)),
         NodeKind::Comment(t) => {
             let _ = write!(out, "<!--{t}-->");

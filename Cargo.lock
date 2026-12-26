@@ -542,6 +542,7 @@ dependencies = [
  "unicode-bidi",
  "url",
  "xml5ever",
+ "xmlparser",
 ]
 
 [[package]]
@@ -992,7 +993,7 @@ checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
 name = "crowser"
-version = "0.3.0-dev.13"
+version = "0.3.0-dev.14"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -5088,6 +5089,12 @@ dependencies = [
  "log",
  "markup5ever",
 ]
+
+[[package]]
+name = "xmlparser"
+version = "0.13.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "66fee0b777b0f5ac1c69bb06d361268faafa61cd4682ae064a171c16c433e9e4"
 
 [[package]]
 name = "xmlwriter"

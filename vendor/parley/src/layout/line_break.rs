@@ -390,6 +390,11 @@ impl<'a, B: Brush> BreakLines<'a, B> {
         &mut self.state
     }
 
+    /// Source byte offset following the last committed line.
+    pub fn prior_text_end(&self) -> usize {
+        self.lines.lines.last().map_or(0, |l| l.text_range.end)
+    }
+
     /// Advance remaining after hanging whitespace, before alignment.
     /// An inline formatting context may retry this line next to a float.
     pub fn prior_trimmed_advance(&self) -> f32 {

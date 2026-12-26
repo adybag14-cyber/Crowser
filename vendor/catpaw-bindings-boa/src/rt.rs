@@ -449,6 +449,27 @@ impl Runtime {
 
     /// The exotic behavior of `iface`, its own or inherited.
     fn exotic(&self, iface: I) -> Option<&'static ExoticDef> {
+        if iface == I::HTMLSelectElement {
+            use catpaw_web::{Web, generated::HTMLSelectElementImpl};
+            static OPTIONS: ExoticDef = ExoticDef {
+                length: Some(|h, ctx| {
+                    with_cx(ctx, |cx| Web::length(cx, h.node()))
+                        .map_err(|e| exception_to_js(e, ctx))
+                }),
+                indexed_get: Some(|h, index, ctx| {
+                    let result = with_cx(ctx, |cx| Web::item(cx, h.node(), index));
+                    ret_opt(result, ctx)
+                }),
+                named_get: None,
+                named_properties: None,
+                named_set: None,
+                named_delete: None,
+                override_builtins: false,
+                attribute_like: false,
+                unenumerable_names: false,
+            };
+            return Some(&OPTIONS);
+        }
         let mut current = Some(iface);
         while let Some(i) = current {
             if let Some(def) = self.defs[i as usize]
@@ -1664,9 +1685,36 @@ fn trap_set(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<Js
     let key = arg(args, 1);
     let value = arg(args, 2);
     if let Some(name) = trap_key(key) {
-        if array_index(&name).is_some() && t.def.indexed_get.is_some() {
-            // No interface here has an indexed setter.
-            return Ok(JsValue::new(false));
+        if let Some(index) = array_index(&name)
+            && t.def.indexed_get.is_some()
+        {
+            let select = match t.handle {
+                Handle::Node(n)
+                    if t.target
+                        .downcast_ref::<NodeWrapper>()
+                        .is_some_and(|w| w.iface == I::HTMLSelectElement) =>
+                {
+                    Some(n)
+                }
+                Handle::Object(id) => catpaw_web::options_owner(&runtime(ctx).page, id),
+                _ => None,
+            };
+            let Some(select) = select else {
+                return Ok(JsValue::new(false));
+            };
+            let option = if value.is_null_or_undefined() {
+                None
+            } else {
+                Some(node_from_js(value, I::HTMLOptionElement, ctx)?)
+            };
+            return with_ce_reactions(ctx, |ctx| {
+                let result = with_cx(ctx, |cx| {
+                    catpaw_web::set_option_at(cx, select, index, option)
+                });
+                result
+                    .map(|_| JsValue::new(true))
+                    .map_err(|e| exception_to_js(e, ctx))
+            });
         }
         if let Some(named_set) = t.def.named_set {
             let shadowed =
@@ -2308,6 +2356,51 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
             },
         );
     }
+    if def.id == I::Document {
+        let make = NativeFunction::from_copy_closure(|this, args, ctx| {
+            let document = this_node(this, I::Document, ctx)?;
+            require_args(args, 1, "createCDATASection")?;
+            let data = string_from_js(arg(args, 0), ctx)?;
+            let result = with_cx(ctx, |cx| {
+                catpaw_web::create_cdata_section(cx, document, data)
+            });
+            ret(result, ctx)
+        });
+        member_holder.insert_property(
+            js_string!("createCDATASection"),
+            method_descriptor(function(ctx, make, "createCDATASection", 1, false)),
+        );
+    }
+    if def.id == I::Element {
+        let get = NativeFunction::from_copy_closure(|this, _, ctx| {
+            let node = this_node(this, I::Element, ctx)?;
+            if let Some(list) = cached(this, "part", ctx) {
+                return Ok(list);
+            }
+            let rt = runtime(ctx);
+            let id = rt.page.alloc(catpaw_web::TokenListObject {
+                element: node,
+                attr: "part".to_string(),
+            });
+            let list = rt.wrap_object(id, ctx)?;
+            cache(this, "part", &list, ctx);
+            Ok(list)
+        });
+        let set = NativeFunction::from_copy_closure(|this, args, ctx| {
+            this_node(this, I::Element, ctx)?;
+            put_forwards(this, "part", "value", arg(args, 0), ctx)?;
+            Ok(JsValue::undefined())
+        });
+        member_holder.insert_property(
+            js_string!("part"),
+            PropertyDescriptor::builder()
+                .get(function(ctx, get, "get part", 0, false))
+                .set(function(ctx, set, "set part", 1, false))
+                .enumerable(true)
+                .configurable(true)
+                .build(),
+        );
+    }
     if matches!(def.id, I::HTMLElement | I::Document) {
         let iface = def.id;
         let element = move |this: &JsValue, ctx: &mut Context| -> JsResult<Option<NodeId>> {
@@ -2785,7 +2878,15 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
             ctx,
         )?;
     }
+    if def.id == I::HTMLSelectElement {
+        extension_call(
+            ctx,
+            include_str!("extensions/select.js"),
+            &[proto.clone().into(), JsString::from(def.name).into()],
+        )?;
+    }
     let extra = match def.name {
+        "HTMLOptionsCollection" => include_str!("extensions/select.js"),
         "HTMLTableRowElement"
         | "HTMLTableSectionElement"
         | "HTMLTableElement"
@@ -2826,6 +2927,14 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
             runtime(ctx).wrap_object(id, ctx)
         });
         function(ctx, list, "tableCollection", 2, false).into()
+    } else if def.id == I::HTMLOptionsCollection {
+        let owner = NativeFunction::from_copy_closure(|_, args, ctx| {
+            let id = object_from_js(arg(args, 0), I::HTMLOptionsCollection, ctx)?;
+            let rt = runtime(ctx);
+            let select = catpaw_web::options_owner(&rt.page, id).ok_or_else(illegal_invocation)?;
+            Ok(rt.wrap_node(select, ctx))
+        });
+        function(ctx, owner, "optionsOwner", 1, false).into()
     } else if def.id == I::HTMLImageElement {
         let read = NativeFunction::from_copy_closure(|_, args, ctx| {
             let node = node_from_js(arg(args, 0), I::HTMLImageElement, ctx)?;
@@ -2902,10 +3011,16 @@ fn legacy_constructor(ctx: &mut Context, key: &'static str) -> JsResult<JsValue>
     let proto = rt
         .proto(iface)
         .ok_or_else(|| type_error("Unavailable prototype"))?;
+    let init = NativeFunction::from_copy_closure(|_, args, ctx| {
+        let option = node_from_js(arg(args, 0), I::HTMLOptionElement, ctx)?;
+        catpaw_web::initialize_option(&runtime(ctx).page, option, arg(args, 1).to_boolean());
+        Ok(JsValue::undefined())
+    });
+    let init = function(ctx, init, "initializeOption", 2, false);
     extension_call(
         ctx,
         include_str!("extensions/legacy.js"),
-        &[JsString::from(key).into(), proto.into()],
+        &[JsString::from(key).into(), proto.into(), init.into()],
     )
 }
 

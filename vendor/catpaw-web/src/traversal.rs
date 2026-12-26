@@ -47,6 +47,7 @@ pub(crate) struct Traversers {
 fn node_type(dom: &Dom, id: NodeId) -> u32 {
     u32::from(match dom.kind(id) {
         NodeKind::Element(_) => node::ELEMENT_NODE,
+        NodeKind::Text(_) if dom.node(id).cdata => node::CDATA_SECTION_NODE,
         NodeKind::Text(_) => node::TEXT_NODE,
         NodeKind::ProcessingInstruction { .. } => node::PROCESSING_INSTRUCTION_NODE,
         NodeKind::Comment(_) => node::COMMENT_NODE,

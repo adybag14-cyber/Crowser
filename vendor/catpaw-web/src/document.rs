@@ -48,6 +48,23 @@ pub(crate) fn is_html_document(dom: &Dom, document: NodeId) -> bool {
     dom.document_data_of(document).is_none_or(|d| !d.is_xml)
 }
 
+/// DOM createCDATASection is available on Document, including when
+/// the receiver must reject the call because it is an HTML document.
+pub fn create_cdata_section(cx: &Cx<'_>, document: NodeId, data: String) -> Fallible<NodeId> {
+    if is_html_document(&cx.dom(), document) {
+        return Err(Exception::not_supported(
+            "CDATA sections require an XML document",
+        ));
+    }
+    if data.contains("]]>") {
+        return Err(Exception::invalid_character(
+            "CDATA cannot contain its closing delimiter",
+        ));
+    }
+    let node = cx.dom_mut().create_cdata(data);
+    Ok(created(cx, document, node))
+}
+
 /// Whether `document` is the page's own: the one with a window.
 fn has_window(cx: &Cx<'_>, document: NodeId) -> bool {
     document == cx.document()

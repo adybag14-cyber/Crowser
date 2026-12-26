@@ -200,6 +200,7 @@ pub struct LayoutTree {
     /// group. Its layout parent and coordinates remain unchanged.
     pub(crate) viewport_layers: HashMap<BoxId, Vec<BoxId>>,
     needs_backdrop: bool,
+    has_text_trim: bool,
     /// The principal box of each element that has one.
     pub(crate) node_box: SecondaryMap<NodeId, BoxId>,
     /// The inline formatting context each inline element and text node
@@ -254,6 +255,7 @@ impl LayoutTree {
             oof_root: Vec::new(),
             viewport_layers: HashMap::new(),
             needs_backdrop: false,
+            has_text_trim: false,
             node_box: SecondaryMap::new(),
             inline_owner: SecondaryMap::new(),
             inline_styles: SecondaryMap::new(),
@@ -272,6 +274,7 @@ impl LayoutTree {
             reuse.as_mut().map(|r| &mut r.shaped),
         );
         for b in tree.boxes.values_mut() {
+            tree.has_text_trim |= !b.style.clone_text_box_trim().is_empty();
             tree.needs_backdrop |=
                 b.style.clone_mix_blend_mode() != style::computed_values::mix_blend_mode::T::Normal;
             if b.kind == BoxKind::Replaced

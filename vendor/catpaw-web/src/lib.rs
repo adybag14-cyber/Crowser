@@ -90,10 +90,11 @@ mod xhr;
 pub use xhr::response_document;
 mod xpath;
 
-pub use collections::table_collection;
-pub use element::interface_for_node;
+pub use collections::{options_owner, table_collection};
+pub use document::create_cdata_section;
+pub use element::{TokenListObject, interface_for_node};
 pub use fetch::{clone_with_tee, existing_body_stream, set_body_stream};
-pub use forms::{form_indexed, form_named, form_names};
+pub use forms::{form_indexed, form_named, form_names, initialize_option, set_option_at};
 pub use generated::InterfaceId;
 pub use layout::{capture_scroll_offsets, check_visibility};
 pub use node::move_before;

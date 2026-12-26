@@ -1016,7 +1016,8 @@ pub(crate) fn element_state(dom: &Dom, id: NodeId) -> ElementState {
         local,
         "button" | "input" | "select" | "textarea" | "optgroup" | "option" | "fieldset"
     ) {
-        let disabled = el.has_attr("disabled") || dom.disabled_by_fieldset(id);
+        let disabled =
+            el.has_attr("disabled") || dom.disabled_by_fieldset(id) || dom.disabled_by_group(id);
         state.insert(if disabled {
             ElementState::DISABLED
         } else {

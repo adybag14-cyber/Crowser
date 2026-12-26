@@ -9,7 +9,7 @@ use catpaw_dom::{Dom, NodeId};
 use catpaw_js::{EventTargetRef, Exception, Fallible, ObjectId};
 
 use crate::collections::{self, ListSource};
-use crate::element::{self, child_text_content};
+use crate::element;
 use crate::events::{self, Event, EventData};
 use crate::generated::{self as web, InterfaceId};
 use crate::page::{Cx, NavigationRequest, PageState};
@@ -121,22 +121,15 @@ fn is_submittable(dom: &Dom, el: NodeId) -> bool {
 }
 
 pub(crate) fn is_disabled(dom: &Dom, el: NodeId) -> bool {
-    dom.attr(el, "disabled").is_some() || dom.disabled_by_fieldset(el)
+    dom.attr(el, "disabled").is_some() || dom.disabled_by_fieldset(el) || dom.disabled_by_group(el)
 }
 
 // ---------------------------------------------------------------- options
 
 /// The options of a select, in tree order (those in `optgroup`s too).
 pub(crate) fn options_of(dom: &Dom, select: NodeId) -> Vec<NodeId> {
-    dom.children(select)
-        .flat_map(|child| {
-            if is_html(dom, child, "optgroup") {
-                dom.children(child).collect::<Vec<_>>()
-            } else {
-                vec![child]
-            }
-        })
-        .filter(|&n| is_html(dom, n, "option"))
+    dom.descendants(select)
+        .filter(|&n| is_html(dom, n, "option") && dom.option_owner(n) == Some(select))
         .collect()
 }
 
@@ -150,8 +143,33 @@ pub(crate) fn option_selected(page: &PageState, option: NodeId) -> bool {
         .form_state
         .borrow()
         .get(&option)
-        .and_then(|s| s.selected);
+        .and_then(|s| s.selected.or(s.initial_selection));
     dirty.unwrap_or_else(|| page.dom.borrow().attr(option, "selected").is_some())
+}
+
+pub fn initialize_option(page: &PageState, option: NodeId, selected: bool) {
+    page.form_state
+        .borrow_mut()
+        .entry(option)
+        .or_default()
+        .initial_selection = Some(selected);
+}
+
+pub(crate) fn select_became_single(page: &PageState, select: NodeId) {
+    let options = options_of(&page.dom.borrow(), select);
+    let mut kept = false;
+    for option in options {
+        if option_selected(page, option) {
+            if kept {
+                page.form_state
+                    .borrow_mut()
+                    .entry(option)
+                    .or_default()
+                    .selected = Some(false);
+            }
+            kept = true;
+        }
+    }
 }
 
 fn set_selectedness(cx: &Cx<'_>, option: NodeId, value: bool) {
@@ -203,6 +221,9 @@ pub(crate) fn options_changed(page: &PageState, nodes: &[NodeId]) {
 pub(crate) fn select_option(cx: &Cx<'_>, option: NodeId, selected: bool) {
     set_selectedness(cx, option, selected);
     if !selected {
+        if let Some(owner) = cx.dom().option_owner(option) {
+            selectedness_reset(cx.page, owner);
+        }
         return;
     }
     let others: Vec<NodeId> = {
@@ -230,11 +251,14 @@ pub(crate) fn selected_options(cx: &Cx<'_>, select: NodeId) -> Vec<NodeId> {
 }
 
 pub(crate) fn displayed_options(page: &PageState, select: NodeId) -> Vec<NodeId> {
-    let (options, multiple) = {
+    let (options, multiple, single_row) = {
         let dom = page.dom.borrow();
         (
             options_of(&dom, select),
             dom.attr(select, "multiple").is_some(),
+            dom.attr(select, "size")
+                .and_then(catpaw_dom::parse_integer)
+                .is_none_or(|n| n <= 1),
         )
     };
     let mut selected: Vec<NodeId> = options
@@ -247,14 +271,14 @@ pub(crate) fn displayed_options(page: &PageState, select: NodeId) -> Vec<NodeId>
         .borrow()
         .get(&select)
         .is_some_and(|s| s.no_fallback);
-    if selected.is_empty() && !multiple && !no_fallback {
+    if selected.is_empty() && !multiple && single_row && !no_fallback {
         let dom = page.dom.borrow();
         if let Some(first) = options.iter().copied().find(|&o| !is_disabled(&dom, o)) {
             selected.push(first);
         }
     }
     if !multiple && selected.len() > 1 {
-        selected.truncate(1);
+        selected.drain(..selected.len() - 1);
     }
     selected
 }
@@ -268,10 +292,24 @@ pub(crate) fn option_value(dom: &Dom, option: NodeId) -> String {
 }
 
 pub(crate) fn option_text(dom: &Dom, option: NodeId) -> String {
-    child_text_content(dom, option)
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+    let mut text = String::new();
+    let mut stack: Vec<_> = dom.children(option).collect();
+    stack.reverse();
+    while let Some(n) = stack.pop() {
+        if let Some(s) = dom.node(n).as_text() {
+            text.push_str(s);
+        } else if let Some(el) = dom.element(n) {
+            if (el.is_html() && matches!(&*el.name.local, "script" | "img"))
+                || (el.name.ns == catpaw_dom::ns!(svg) && &*el.name.local == "script")
+            {
+                continue;
+            }
+            let start = stack.len();
+            stack.extend(dom.children(n));
+            stack[start..].reverse();
+        }
+    }
+    text.split_ascii_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 // ------------------------------------------------------------- validation
@@ -775,6 +813,32 @@ impl web::HTMLFormElementImpl for Web {
     }
 }
 
+/// Both a select and its options collection have the same indexed setter.
+pub fn set_option_at(
+    cx: &mut Cx<'_>,
+    select: NodeId,
+    index: u32,
+    option: Option<NodeId>,
+) -> Fallible<()> {
+    node::check(cx, select)?;
+    let options = options_of(&cx.dom(), select);
+    let old = options.get(index as usize).copied();
+    if let Some(value) = option {
+        if let Some(old) = old {
+            let parent = cx.dom().parent(old).unwrap_or(select);
+            if value != old {
+                node::replace(cx, old, value, parent)?;
+            }
+        } else if index < 100_000 {
+            <Web as web::HTMLSelectElementImpl>::set_length(cx, select, index)?;
+            node::append(cx, value, select)?;
+        }
+    } else if let Some(old) = old {
+        node::remove(cx, old, false);
+    }
+    Ok(())
+}
+
 impl web::HTMLSelectElementImpl for Web {
     fn type_(cx: &mut Cx<'_>, this: NodeId) -> Fallible<String> {
         node::check(cx, this)?;
@@ -843,15 +907,28 @@ impl web::HTMLSelectElementImpl for Web {
     fn set_length(cx: &mut Cx<'_>, this: NodeId, length: u32) -> Fallible<()> {
         node::check(cx, this)?;
         let options = options_of(&cx.dom(), this);
+        // Bound generated nodes in sparse assignments and gigantic
+        // length writes. Shrinking an existing list is always allowed.
+        if length > 100_000 && length as usize > options.len() {
+            return Ok(());
+        }
         if (length as usize) < options.len() {
             for option in &options[length as usize..] {
                 <Web as web::ChildNodeImpl>::remove(cx, *option)?;
             }
-        } else {
-            for _ in options.len()..length as usize {
-                let option = cx.dom_mut().create_html_element("option", Vec::new());
-                <Web as web::NodeImpl>::append_child(cx, this, option)?;
-            }
+        } else if length as usize > options.len() {
+            // Insert all new options in one operation. Extending the
+            // list one element at a time recounts all earlier children.
+            let fragment = {
+                let mut dom = cx.dom_mut();
+                let fragment = dom.create_fragment(catpaw_dom::FragmentKind::Plain);
+                for _ in options.len()..length as usize {
+                    let option = dom.create_html_element("option", Vec::new());
+                    dom.append_child(fragment, option);
+                }
+                fragment
+            };
+            node::append(cx, fragment, this)?;
         }
         Ok(())
     }
@@ -863,8 +940,10 @@ impl web::HTMLSelectElementImpl for Web {
 
     fn selected_options(cx: &mut Cx<'_>, this: NodeId) -> Fallible<ObjectId> {
         node::check(cx, this)?;
-        let selected = selected_options(cx, this);
-        Ok(collections::static_html_collection(cx.page, selected))
+        Ok(collections::html_collection(
+            cx.page,
+            ListSource::SelectedOptions(this),
+        ))
     }
 
     /// <https://html.spec.whatwg.org/#dom-htmloptionscollection-add>
@@ -932,7 +1011,11 @@ impl web::HTMLSelectElementImpl for Web {
 impl web::HTMLOptionElementImpl for Web {
     fn selected(cx: &mut Cx<'_>, this: NodeId) -> Fallible<bool> {
         node::check(cx, this)?;
-        Ok(is_selected(cx, this))
+        let owner = cx.dom().option_owner(this);
+        Ok(owner.map_or_else(
+            || is_selected(cx, this),
+            |select| displayed_options(cx.page, select).contains(&this),
+        ))
     }
 
     fn set_selected(cx: &mut Cx<'_>, this: NodeId, value: bool) -> Fallible<()> {

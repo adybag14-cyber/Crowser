@@ -52,3 +52,7 @@ Stylo's servo animation implementation now exposes iteration seeking and resolve
 ## Float geometry
 
 The library source under [taffy](taffy/) is from the taffy 0.14.0 crate, SHA-256 `639627c87f43b9181c811f40a6296409e093a17bc761214cba3c15df74f86b99`. The [MIT licence](taffy/LICENSE) comes from [the corresponding upstream revision](https://github.com/DioxusLabs/taffy/tree/77f385683c1d698c91a23a259f87fdddf26925fb). The copy omits examples and development dependencies. The [block context](taffy/src/compute/block.rs) exposes placed floats and their box edges to the inline layout code. Stylo supplies `shape-outside` and `shape-margin` for computing line intersections.
+
+## Text and XML
+
+Crowser enables Stylo text-box values and passes direction and final-line alignment to Parley. The changed layout code keeps line metrics, ink and hit testing in the same coordinates. CatPaw DOM uses xmlparser 0.13.6 from crates.io for CDATA token boundaries alongside its existing XML tree builder.

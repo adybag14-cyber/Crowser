@@ -154,8 +154,15 @@ All 50,743 files are [accounted for](bench/wpt/0.3.0-dev.8/README.md). The remai
 - [x] Wrap lines against CSS shapes, preserve scroll positions in screenshots and implement sticky constraints. Verify CSS positioning, composition, canvas sizing, image selection and table alignment separately.
 - [x] Resolve the lost reparenting transition and test atomic moves separately. Restore both previously lost sticky references.
 - [ ] Verify the combined dev.13 engine on the complete selection, including image and path shapes that were still failing in focused runs.
-- [ ] Implement missing XML document operations that prevent DOM Range tests from reaching their assertions.
+- [x] Implement missing XML document operations that prevent DOM Range tests from reaching their assertions.
 
 ### Verified at 79dc205
 
 [Dev.11 results](bench/wpt/0.3.0-dev.11/README.md) cover all 50,743 IDs. The lead check requires another 2,734 functional and 3,121 visual passes. Crowser lacks 7,103 functional and 9,413 visual passes that Chromium records, including 3,545 and 4,507 that Blood also records. Compare the missing files with the next two builds. Recheck the nested frame and script changes separately.
+
+### Text, XML and controls
+
+- [x] Preserve CDATA boundaries, update live ranges on text splits and merges, expose part names and maintain selected option collections.
+- [x] Apply line edge trimming and final-line alignment, pass paragraph direction to the shaper, then recheck earlier alignment failures.
+- [ ] Connect same-origin storage to the frame lifecycle, including session isolation, notification delivery and navigation. Verify independently from the WPT totals.
+- [ ] Work through remaining script timing, iframe API and CSS object model failures. Keep native comparison branches tied to exact commits.

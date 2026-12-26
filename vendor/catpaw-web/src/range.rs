@@ -274,6 +274,31 @@ pub(crate) fn data_replaced(
     });
 }
 
+/// Normalize moves endpoints inside the following text and those at
+/// the gap before it into the surviving text node. Offsets are UTF-16.
+pub(crate) fn merge_text(
+    page: &PageState,
+    parent: NodeId,
+    index: u32,
+    old: NodeId,
+    into: NodeId,
+    prefix: u32,
+) {
+    for_each_live(page, |bp| {
+        if bp.node == old {
+            *bp = Boundary {
+                node: into,
+                offset: prefix.saturating_add(bp.offset),
+            };
+        } else if bp.node == parent && bp.offset == index {
+            *bp = Boundary {
+                node: into,
+                offset: prefix,
+            };
+        }
+    });
+}
+
 /// After `new_node` was inserted after `node` (at `index + 1`) in a
 /// `splitText(offset)`, before `node`'s data is cut.
 pub(crate) fn text_split(
@@ -284,6 +309,11 @@ pub(crate) fn text_split(
     parent: Option<NodeId>,
     index: u32,
 ) {
+    // A detached split only changes character data. Ranges stay on
+    // the original node and are clamped when its tail is removed.
+    if parent.is_none() {
+        return;
+    }
     for_each_live(page, |bp| {
         if bp.node == node && bp.offset > offset {
             *bp = Boundary {

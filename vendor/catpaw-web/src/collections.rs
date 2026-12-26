@@ -17,7 +17,10 @@ pub enum ListSource {
     /// `parent.children`.
     ChildElements(NodeId),
     /// `getElementsByTagName`: the qualified name as given.
-    TagName { root: NodeId, name: String },
+    TagName {
+        root: NodeId,
+        name: String,
+    },
     /// `getElementsByTagNameNS`: `*` matches any namespace or local name.
     TagNameNS {
         root: NodeId,
@@ -25,19 +28,35 @@ pub enum ListSource {
         local: String,
     },
     /// `getElementsByClassName`: the class tokens.
-    ClassNames { root: NodeId, classes: Vec<String> },
+    ClassNames {
+        root: NodeId,
+        classes: Vec<String>,
+    },
     /// `document.getElementsByName`.
-    Name { root: NodeId, name: String },
+    Name {
+        root: NodeId,
+        name: String,
+    },
     /// `document.images` and the other collections of a document.
-    DocumentKind { root: NodeId, kind: DocumentKind },
+    DocumentKind {
+        root: NodeId,
+        kind: DocumentKind,
+    },
     /// `document[name]` when several elements share the name.
-    DocumentNamed { root: NodeId, name: String },
+    DocumentNamed {
+        root: NodeId,
+        name: String,
+    },
     /// `form.elements`.
     FormControls(NodeId),
     /// `select.options`.
     Options(NodeId),
+    SelectedOptions(NodeId),
     /// Rows, cells and body sections in the HTML table model.
-    Table { root: NodeId, bodies: bool },
+    Table {
+        root: NodeId,
+        bodies: bool,
+    },
     /// A snapshot (`querySelectorAll`).
     Static,
 }
@@ -129,7 +148,7 @@ fn table_items(dom: &Dom, root: NodeId, bodies: bool) -> Vec<NodeId> {
 
 fn compute(dom: &Dom, source: &ListSource) -> Vec<NodeId> {
     match source {
-        ListSource::Static => Vec::new(),
+        ListSource::Static | ListSource::SelectedOptions(_) => Vec::new(),
         ListSource::Table { root, bodies } => table_items(dom, *root, *bodies),
         ListSource::ChildNodes(node) => {
             if dom.contains(*node) {
@@ -329,6 +348,17 @@ pub fn html_collection_as(page: &PageState, source: ListSource, iface: Interface
     ))
 }
 
+/// Find the select backing an HTMLOptionsCollection without consulting
+/// a mutable JavaScript property on the collection.
+pub fn options_owner(page: &PageState, id: ObjectId) -> Option<NodeId> {
+    page.with::<HtmlCollectionObject, _>(id, |c| match c.0.source {
+        ListSource::Options(node) => Some(node),
+        _ => None,
+    })
+    .ok()
+    .flatten()
+}
+
 /// The items of a node list or collection, whichever `id` is.
 pub(crate) fn items_of(cx: &Cx<'_>, id: ObjectId) -> Fallible<Vec<NodeId>> {
     match with_items::<HtmlCollectionObject, _>(cx, id, |items| items.to_vec()) {
@@ -347,10 +377,20 @@ fn with_items<T: HasList, R>(
     let stale = cx.page.with::<T, _>(id, |o| {
         let list = o.list();
         let is_static = matches!(list.source, ListSource::Static);
-        (!is_static && list.version != version).then(|| list.source.clone())
+        (!is_static
+            && (list.version != version || matches!(list.source, ListSource::SelectedOptions(_))))
+        .then(|| list.source.clone())
     })?;
     if let Some(source) = stale {
-        let items = compute(&cx.dom(), &source);
+        let items = if let ListSource::SelectedOptions(select) = source {
+            if cx.dom().contains(select) {
+                crate::forms::displayed_options(cx.page, select)
+            } else {
+                vec![]
+            }
+        } else {
+            compute(&cx.dom(), &source)
+        };
         cx.page.with::<T, _>(id, |o| {
             let list = o.list();
             list.items = items;

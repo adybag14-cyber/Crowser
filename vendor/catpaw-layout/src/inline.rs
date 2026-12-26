@@ -123,6 +123,7 @@ pub(crate) struct Ops {
     /// The style and brush of the root.
     root: (Arc<ComputedValues>, Brush),
     items: Vec<Op>,
+    pub clear_breaks: Vec<(usize, taffy::Clear)>,
     /// The text of the `Text` items, end to end.
     text: String,
     /// A hash of all of it, filled in by `finish`.
@@ -134,6 +135,7 @@ impl PartialEq for Ops {
         self.hash == other.hash
             && Arc::ptr_eq(&self.root.0, &other.root.0)
             && self.root.1 == other.root.1
+            && self.clear_breaks == other.clear_breaks
             && self.items == other.items
             && self.text == other.text
     }
@@ -144,6 +146,7 @@ impl Ops {
         Self {
             root: (style, brush),
             items: Vec::new(),
+            clear_breaks: Vec::new(),
             text: String::new(),
             hash: 0,
         }
@@ -219,6 +222,9 @@ impl Ops {
         let Fonts { font_cx, layout_cx } = fonts;
         let root = text_style(&self.root.0, self.root.1);
         let mut builder = layout_cx.tree_builder(font_cx, 1.0, true, &root);
+        let infer =
+            self.root.0.clone_unicode_bidi() == style::computed_values::unicode_bidi::T::Plaintext;
+        builder.set_paragraph_rtl((!infer).then_some(!self.root.0.writing_mode.is_bidi_ltr()));
         // White space is collapsed before, by the CSS rules; Parley gets
         // the text as it should be shown.
         builder.set_white_space_mode(WhiteSpaceCollapse::Preserve);
@@ -536,6 +542,10 @@ impl Pusher<'_> {
                     // those after it.
                     self.pending_space = false;
                     self.ops.push_text("\n");
+                    let clear = stylo_taffy::convert::clear(style.clone_clear());
+                    if clear != taffy::Clear::None {
+                        self.ops.clear_breaks.push((self.ops.text.len(), clear));
+                    }
                     self.prev_space = true;
                 } else if self.dom.is_html_element(node, "wbr") {
                     self.ops.push_text("\u{200B}");
