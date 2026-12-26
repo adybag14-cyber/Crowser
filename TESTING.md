@@ -146,6 +146,7 @@ Use the test files from the same commit as the executable. Later checks cover fu
 
 ```sh
 python3 tests/http_cache.py "$CROWSER"
+python3 tests/frame_order.py "$CROWSER"
 python3 tests/paint_assets.py "$CROWSER"
 python3 tests/wpt/test_goal.py
 ```

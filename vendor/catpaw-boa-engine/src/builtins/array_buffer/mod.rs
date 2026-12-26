@@ -324,6 +324,10 @@ impl ArrayBuffer {
     pub(crate) fn is_fixed_len(&self) -> bool {
         self.max_byte_len.is_none()
     }
+
+    pub(crate) fn can_transfer_to_message(&self) -> bool {
+        self.detach_key.is_undefined() && !self.is_detached()
+    }
 }
 
 impl IntrinsicObject for ArrayBuffer {

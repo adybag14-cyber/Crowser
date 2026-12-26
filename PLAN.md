@@ -183,4 +183,12 @@ All 50,743 files are [accounted for](bench/wpt/0.3.0-dev.8/README.md). The remai
 
 - [x] Recover the 97 CSS Images regressions in a paired diagnostic. Check contain, cover, fill and clipping at exact output pixels.
 - [x] Pause the HTML parser at SVG script boundaries. Run script execution and clone checks.
-- [ ] Carry cyclic objects, collections and typed arrays across frame and worker boundaries with transfer validation.
+- [x] Carry cyclic objects, collections and typed arrays across frame and worker boundaries with transfer validation.
+
+### Frame and worker messages
+
+- [x] Transfer ArrayBuffers between independent worker and window realms. Check duplicate rejection before detachment, view offsets and shared backing stores.
+- [x] Move local MessagePort queues and entanglement. Check identity in MessageEvent.ports.
+- [x] Allow same-origin synchronous calls for serializable arguments. Reject calls into detached frames and block sandboxed access.
+- [ ] Share live DOM state across same-origin frames and implement cross-realm MessagePort and stream transfers.
+- [ ] Build and verify a portable preview including the message changes. Compare the native build separately.

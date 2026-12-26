@@ -60,3 +60,7 @@ Crowser enables Stylo text-box values and passes direction and final-line alignm
 ## Inline SVG script handling
 
 The [html5ever library](html5ever/) is the source from the html5ever 0.40.1 crate with SHA-256 `456a1a377e608e555d22ddab27ac0114bc7a7b4199078108e34c2aeae6c9b130`. The [upstream revision](https://github.com/servo/html5ever/tree/d7232d746d3112f08926d169591576bd12fe2fdf/html5ever) is available under the [MIT](html5ever/LICENSE-MIT) or [Apache](html5ever/LICENSE-APACHE) licence. The library copy omits examples, tests, benchmarks and development dependencies. The tree builder yields completed inline SVG script elements to the document scheduler, including self-closing scripts with an external source.
+
+## Cross-realm messages
+
+The [catpaw-js interface](catpaw-js/) is from the catpaw-js 0.2.1 crate, SHA-256 `2a686603220383e58217a3bad9b0ecd71f3d16264c63b0954c84c6d52c5dc757`, under the [CatPaw MIT licence](catpaw-js/LICENSE-MIT). The local ScriptHost passes serialized graphs with owned byte payloads, and can return a list of transferred local ports. The Boa adapter checks whether an ArrayBuffer accepts the ordinary transfer key before detaching it.

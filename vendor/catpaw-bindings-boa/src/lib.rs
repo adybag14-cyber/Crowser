@@ -102,7 +102,7 @@ impl HostHooks for Hooks {
 
 /// A Boa context set up as the script environment of one page.
 pub struct BoaPage {
-    context: Context,
+    context: Rc<std::cell::RefCell<Context>>,
     runtime: Rc<Runtime>,
 }
 
@@ -202,6 +202,7 @@ impl BoaPage {
             dom_exception: export("DOMException")?,
             make_cloner: export("makeCloner")?,
             structured_clone: None,
+            message_codec: None,
             json_parse: export("jsonParse")?,
             json_stringify: export("jsonStringify")?,
         });
@@ -222,6 +223,10 @@ impl BoaPage {
                 .unwrap_or(false)
         );
         catpaw_web::crypto::seed_realm(&runtime.page, seed);
+        let context = Rc::new(std::cell::RefCell::new(context));
+        if realm == Realm::Window {
+            runtime.page.frames.publish_realm(&context);
+        }
         Ok(Self { context, runtime })
     }
 
@@ -230,7 +235,7 @@ impl BoaPage {
         scope: &url::Url,
         client: &url::Url,
     ) -> Result<JsObject, String> {
-        let context = &mut self.context;
+        let context = &mut *self.context.borrow_mut();
         let factory = context
             .eval(Source::from_bytes(include_str!(
                 "extensions/service-scope.js"
@@ -259,7 +264,7 @@ impl BoaPage {
             return Err(error.clone());
         }
         start
-            .call(&JsValue::undefined(), &[], &mut self.context)
+            .call(&JsValue::undefined(), &[], &mut self.context.borrow_mut())
             .map_err(|e| e.to_string())?;
         self.with_cx(|cx| cx.checkpoint());
         Ok(())
@@ -267,6 +272,7 @@ impl BoaPage {
 
     pub fn init_shared_worker(&mut self) -> Result<(), String> {
         self.context
+            .borrow_mut()
             .eval(Source::from_bytes(include_str!(
                 "extensions/shared-global.js"
             )))
@@ -282,7 +288,7 @@ impl BoaPage {
         document: Option<(url::Url, Rc<std::cell::RefCell<catpaw_dom::Dom>>)>,
     ) {
         use boa_engine::property::PropertyDescriptor;
-        let ctx = &mut self.context;
+        let ctx = &mut *self.context.borrow_mut();
         let rt = &self.runtime;
         let Some(element) = rt.wrap_node(owner, ctx).as_object() else {
             return;
@@ -355,14 +361,14 @@ impl BoaPage {
     }
 
     /// The underlying engine context.
-    pub fn context(&mut self) -> &mut Context {
-        &mut self.context
+    pub fn context(&mut self) -> std::cell::RefMut<'_, Context> {
+        self.context.borrow_mut()
     }
 
     /// Runs `f` with the page context: the entry point for everything the
     /// embedder does to the page (loading, running the event loop, ...).
     pub fn with_cx<R>(&mut self, f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
-        rt::with_cx(&mut self.context, f)
+        rt::with_cx(&mut self.context.borrow_mut(), f)
     }
 
     /// Evaluates `source` as a classic script and returns its completion
@@ -385,7 +391,7 @@ impl BoaPage {
     pub fn display(&mut self, value: &JsValue) -> String {
         inspect::display(
             std::slice::from_ref(value),
-            &mut self.context,
+            &mut self.context.borrow_mut(),
             &rt::describe_native,
         )
     }

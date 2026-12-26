@@ -1734,19 +1734,26 @@ impl Page {
                 url: info.url.clone(),
             });
         }
-        self.frames.push(Frame {
-            id,
-            parent,
-            element,
-            depth,
-            boa,
-            net,
-            origin,
-            report: idle_report(),
-            virtual_used: 0.0,
-            load_reported: false,
-            navigations: 0,
-        });
+        // The scheduler and window indexes use the same stable order.
+        // A faster network response must not permanently move a later
+        // sibling ahead of frames that were opened before it.
+        let position = self.frames.partition_point(|f| f.id < id);
+        self.frames.insert(
+            position,
+            Frame {
+                id,
+                parent,
+                element,
+                depth,
+                boa,
+                net,
+                origin,
+                report: idle_report(),
+                virtual_used: 0.0,
+                load_reported: false,
+                navigations: 0,
+            },
+        );
     }
 
     /// Closes a frame and the frames inside it.

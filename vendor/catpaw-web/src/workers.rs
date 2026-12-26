@@ -3,9 +3,9 @@
 //!
 //! A worker is a page state and script realm of its own, run by the
 //! embedder (on the page's thread, in turns with the page and its frames).
-//! The page and its workers only ever exchange messages, which cross as
-//! JSON (see `frames`); the embedder spawns and terminates workers and
-//! routes what they post.
+//! The page and its workers exchange owned messages through the frame
+//! transport. The embedder creates and terminates workers and routes
+//! what they post.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -407,9 +407,20 @@ pub fn receive_port(
         let Some(port) = id else { return };
         let data = match data {
             Some(MessageData::Value(value)) => value,
-            Some(MessageData::Json(text)) => {
-                cx.script.parse_json(&text).unwrap_or(Value::Undefined)
-            }
+            Some(MessageData::Local(..)) => return,
+            Some(MessageData::Packet(packet)) => match cx.script.decode_message(packet) {
+                Ok(v) => v,
+                Err(_) => {
+                    crate::events::fire(
+                        cx,
+                        catpaw_js::EventTargetRef::Object(port),
+                        "messageerror",
+                        false,
+                        false,
+                    );
+                    return;
+                }
+            },
             None => {
                 crate::channels::close_port(cx, port);
                 return;
@@ -490,10 +501,10 @@ impl web::WorkerImpl for Web {
         cx: &mut Cx<'_>,
         this: ObjectId,
         message: Value,
-        _transfer: Vec<Value>,
+        transfer: Vec<Value>,
     ) -> Fallible<()> {
         let (id, terminated) = worker_of(cx, this)?;
-        let data = frames::portable(cx, &message)?;
+        let data = frames::portable(cx, &message, transfer)?;
         if !terminated {
             cx.page
                 .workers
@@ -506,9 +517,9 @@ impl web::WorkerImpl for Web {
         cx: &mut Cx<'_>,
         this: ObjectId,
         message: Value,
-        _options: web::StructuredSerializeOptions,
+        options: web::StructuredSerializeOptions,
     ) -> Fallible<()> {
-        Self::post_message(cx, this, message, Vec::new())
+        Self::post_message(cx, this, message, options.transfer)
     }
 }
 
@@ -605,8 +616,8 @@ impl web::DedicatedWorkerGlobalScopeImpl for Web {
         Ok(cx.page.workers.role().map(|r| r.name).unwrap_or_default())
     }
 
-    fn post_message(cx: &mut Cx<'_>, message: Value, _transfer: Vec<Value>) -> Fallible<()> {
-        let data = frames::portable(cx, &message)?;
+    fn post_message(cx: &mut Cx<'_>, message: Value, transfer: Vec<Value>) -> Fallible<()> {
+        let data = frames::portable(cx, &message, transfer)?;
         if !cx.page.workers.closed.get() {
             cx.page.workers.push(WorkerCommand::ToOwner { data });
         }
@@ -616,9 +627,9 @@ impl web::DedicatedWorkerGlobalScopeImpl for Web {
     fn post_message_overload2(
         cx: &mut Cx<'_>,
         message: Value,
-        _options: web::StructuredSerializeOptions,
+        options: web::StructuredSerializeOptions,
     ) -> Fallible<()> {
-        Self::post_message(cx, message, Vec::new())
+        Self::post_message(cx, message, options.transfer)
     }
 
     fn close(cx: &mut Cx<'_>) -> Fallible<()> {

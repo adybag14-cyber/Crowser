@@ -50,6 +50,38 @@ impl Namespace {
 }
 
 impl FrameTree {
+    /// Return a peer only for two active documents of the same tuple
+    /// origin. Opaque and sandboxed frames have no shared principal.
+    /// Replacing either document invalidates outstanding method handles.
+    pub fn same_origin_realm<T: 'static>(
+        &self,
+        caller: &PageState,
+        peer: FrameId,
+    ) -> Option<(u64, Rc<RefCell<T>>)> {
+        let id = caller.frames.id()?;
+        let principal = caller.storage_origin.as_ref()?;
+        if !self.contains(id) || !self.contains(peer) || peer == id || caller.storage_denied {
+            return None;
+        }
+        if !std::ptr::eq(self.storage.documents.get(&id)?.as_ptr(), caller) {
+            return None;
+        }
+        // Detachment is synchronous, but the embedder closes a frame
+        // on the next turn. Reject it during that interval too.
+        for mut child in [id, peer] {
+            while let Some(parent) = self.parent_of(child) {
+                let owner = self.storage.documents.get(&parent)?.upgrade()?;
+                owner.frames.element_of(child)?;
+                child = parent;
+            }
+        }
+        let document = self.storage.documents.get(&peer)?.upgrade()?;
+        if document.storage_denied || document.storage_origin.as_ref() != Some(principal) {
+            return None;
+        }
+        document.frames.script_realm()
+    }
+
     fn top_level(&self, mut id: FrameId) -> FrameId {
         while let Some(parent) = self.parent_of(id) {
             id = parent;

@@ -58,6 +58,19 @@ def test(exe, version):
     assert json.loads(run(str(exe),"eval","--html",doc,"--script",script)) == ["18px",10,31,12,3]
     loop = "Array.from({length:3},(_,i)=>[new Image(i+2).width,CSS.px(i).value])"
     assert json.loads(run(str(exe),"eval","--html",doc,"--script",loop)) == [[2,0],[3,1],[4,2]]
+    live = """<!doctype html><style>@media all {p{width:8px}}</style><p>preview</p>
+      <script>window.results=[];function note(v){results.push(v)}</script>
+      <iframe srcdoc="&lt;script>parent.note('ready')&lt;/script>"></iframe>"""
+    probe = """(() => {
+      const el=document.querySelector("p");
+      document.styleSheets[0].cssRules[0].cssRules[0].style.width="21px";
+      const c = new MessageChannel();
+      const copied = structuredClone({p:c.port1},{transfer:[c.port1]});
+      const xml = new Document().createCDATASection("ok");
+      return [results.join(","), el.offsetWidth, copied.p instanceof MessagePort, xml.nodeType];
+    })()"""
+    assert json.loads(run(str(exe),"eval","https://example.test/","--html",live,"--script",probe)) == [
+        "ready",21,True,4]
     png = subprocess.check_output([str(exe),"screenshot","--html",doc,
                                    "--viewport","320x200"],timeout=60)
     assert png[:8] == b"\x89PNG\r\n\x1a\n"

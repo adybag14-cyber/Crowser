@@ -257,6 +257,12 @@ impl JsArrayBuffer {
         GcRef::try_map(self.inner.borrow(), |o| o.data().bytes())
     }
 
+    /// Validate a structured transfer without changing the buffer.
+    #[must_use]
+    pub fn can_transfer_to_message(&self) -> bool {
+        self.inner.borrow().data().can_transfer_to_message()
+    }
+
     /// Copies the contents of this [`JsArrayBuffer`] into a new [`Vec<u8>`].
     ///
     /// Returns `None` if the buffer has been detached.

@@ -198,6 +198,7 @@ pub(crate) struct Prelude {
     pub dom_exception: JsObject,
     pub make_cloner: JsObject,
     pub structured_clone: Option<JsObject>,
+    pub message_codec: Option<JsObject>,
     pub json_parse: JsObject,
     pub json_stringify: JsObject,
 }
@@ -563,6 +564,13 @@ impl Runtime {
                 .or(proto);
         }
         let target = JsObject::from_proto_and_data(proto, ObjectWrapper { id, iface });
+        if iface == I::CatPawRemoteWindow {
+            return Ok(JsProxy::builder(target)
+                .get(peer::read)
+                .set(peer::write)
+                .build(ctx)?
+                .into());
+        }
         if self.exotic(iface).is_none() {
             return Ok(target);
         }
@@ -3111,6 +3119,9 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
     Ok(())
 }
 
+#[path = "peer.rs"]
+mod peer;
+
 #[path = "typed.rs"]
 mod typed;
 
@@ -3314,7 +3325,7 @@ fn init_legacy_event(
 
 pub fn structured_clone(args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let rt = runtime(ctx);
-    BoaHost::new(ctx, rt).clone_js(args)
+    BoaHost::new(ctx, rt).clone_js(&args[..args.len().min(2)])
 }
 
 pub fn post_local(args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -3337,8 +3348,9 @@ pub fn post_local(args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     };
     let target = catpaw_web::frames::checked_target_origin(&rt.page, target)
         .map_err(|e| exception_to_js(e, ctx))?;
-    let data = structured_clone(&[args[0].clone(), options.into()], ctx)?;
-    catpaw_web::frames::post_local_cloned(&rt.page, &target, Value::Opaque(root(data)));
+    let (data, ports) =
+        BoaHost::new(ctx, rt.clone()).clone_message(args[0].clone(), options.into())?;
+    catpaw_web::frames::post_local_cloned(&rt.page, &target, Value::Opaque(root(data)), ports);
     Ok(JsValue::undefined())
 }
 

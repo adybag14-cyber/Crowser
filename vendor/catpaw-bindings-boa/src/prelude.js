@@ -81,7 +81,7 @@
 
   return {
     DOMException,
-    makeCloner: (factory) => factory(DOMException, objectToString, errorConstructors),
+    makeCloner: (factory, port) => factory(DOMException, objectToString, errorConstructors, port),
     jsonParse: JSON.parse,
     jsonStringify: JSON.stringify,
   };

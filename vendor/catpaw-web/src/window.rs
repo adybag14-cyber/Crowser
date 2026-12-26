@@ -305,9 +305,9 @@ impl web::WindowImpl for Web {
         cx: &mut Cx<'_>,
         message: Value,
         target_origin: String,
-        _transfer: Vec<Value>,
+        transfer: Vec<Value>,
     ) -> Fallible<()> {
-        crate::frames::post_to_frame(cx, None, message, target_origin)
+        crate::frames::post_to_frame(cx, None, message, target_origin, transfer)
     }
 
     fn post_message_overload2(
@@ -315,7 +315,7 @@ impl web::WindowImpl for Web {
         message: Value,
         options: web::WindowPostMessageOptions,
     ) -> Fallible<()> {
-        crate::frames::post_to_frame(cx, None, message, options.target_origin)
+        crate::frames::post_to_frame(cx, None, message, options.target_origin, options.transfer)
     }
 
     fn navigator(cx: &mut Cx<'_>) -> Fallible<ObjectId> {

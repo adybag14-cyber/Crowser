@@ -11700,8 +11700,14 @@ pub mod message_event {
 
     fn get_ports(this_js: &JsValue, _args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         let this = rt::this_object(this_js, I::MessageEvent, ctx)?;
+        if let Some(ports)=rt::cached(this_js,"ports",ctx){return Ok(ports);}
         let r = rt::with_cx(ctx, |cx| <Web as web::MessageEventImpl>::ports(cx, this));
-        rt::ret(r, ctx)
+        let ports=rt::ret(r,ctx)?;
+        if let Some(array)=ports.as_object() {
+            array.set_integrity_level(boa_engine::object::IntegrityLevel::Frozen,ctx)?;
+        }
+        rt::cache(this_js,"ports",&ports,ctx);
+        Ok(ports)
     }
 
     fn ctor(new_target: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {

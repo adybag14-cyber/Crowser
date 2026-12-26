@@ -2981,3 +2981,163 @@ fn inappropriate_resource_types_do_not_execute_as_scripts() {
     ]);
     assert_eq!(out, json!(["blocked", "wrong-module", "module"]));
 }
+
+#[test]
+fn structured_messages_keep_worker_graphs_and_transfer_array_buffers() {
+    let out = json(&[
+        "eval",
+        "https://example.test/",
+        "--html",
+        r#"<!doctype html><script>
+        const code=`onmessage=async e=>{
+          const d=e.data;
+          d.result=[d.self===d,d.map instanceof Map,d.map.get(d)===d.set,d.set.has(d),
+             d.view instanceof Uint16Array,d.view.buffer===d.bytes.buffer,d.bytes.byteOffset,
+             d.view[1],d.date.getTime(),d.pattern.flags,await d.file.text(),d.file.name,
+             d.num===9007199254740999n,Object.is(d.zero,-0),Number.isNaN(d.nan)];
+          d.view[1]+=1;
+          postMessage(d,{transfer:[d.view.buffer]});
+        }`;
+        const worker=new Worker(URL.createObjectURL(new Blob([code],{type:"text/javascript"})));
+        const buffer=new ArrayBuffer(12), view=new Uint16Array(buffer,2,3), bytes=new Uint8Array(buffer,3,4);
+        view[1]=513;
+        const packet={view,bytes,map:new Map(),set:new Set(),date:new Date(42),pattern:/ab/gi,
+           num:9007199254740999n,nan:NaN,zero:-0,file:new File(["data"],"demo.txt")};
+        packet.self=packet; packet.map.set(packet,packet.set);packet.set.add(packet);
+        worker.onmessage=e=>{const d=e.data;self.output=[...d.result,
+           d.self===d,d.view[1],d.bytes.buffer===d.view.buffer,buffer.byteLength]};
+        worker.onmessageerror=()=>self.output="decode failed";
+        worker.onerror=e=>self.output=e.message;
+        worker.postMessage(packet,[buffer]);
+        </script>"#,
+        "--wait-function",
+        "self.output!==undefined",
+        "--script",
+        "self.output",
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true, true, true, true, true, true, 3, 513, 42, "gi", "data", "demo.txt", true, true,
+            true, true, 514, true, 0
+        ])
+    );
+}
+
+#[test]
+fn worker_transfer_list_is_atomic_for_duplicates_and_failed_serialization() {
+    let out = json(&[
+        "eval",
+        "https://example.test/",
+        "--html",
+        "<body>",
+        "--script",
+        r#"
+        const w=new Worker(URL.createObjectURL(new Blob(["onmessage=()=>{}"],{type:'text/javascript'})));
+        const a=new ArrayBuffer(4),b=new ArrayBuffer(6),r=[];
+        try{w.postMessage({a,b},[a,b,a])}catch(e){r.push(e.name)}
+        try{w.postMessage({a,method(){}},{transfer:[a,b]})}catch(e){r.push(e.name)}
+        try{w.postMessage({a,b},[a,new Uint8Array(1)])}catch(e){r.push(e.name)}
+        r.push(a.byteLength,b.byteLength);w.terminate();r
+        "#,
+    ]);
+    assert_eq!(
+        out,
+        json!(["DataCloneError", "DataCloneError", "DataCloneError", 4, 6])
+    );
+}
+
+#[test]
+fn same_origin_frame_messages_use_the_receivers_prototypes() {
+    let out = json(&[
+        "eval",
+        "https://example.test/",
+        "--html",
+        r#"<!doctype html><body><script>
+        const f=document.createElement('iframe');
+        f.srcdoc='<script>onmessage=e=>{const v=e.data;parent.postMessage([v instanceof Map,v.get(v).buffer],"*",[v.get(v).buffer])}<\/script>';
+        const a=new Uint8Array([4,12,9]), map=new Map();map.set(map,a);
+        onmessage=e=>self.output=[e.source===f.contentWindow,e.data[0],e.data[1] instanceof ArrayBuffer,new Uint8Array(e.data[1])[1],a.byteLength];
+        f.onload=()=>f.contentWindow.postMessage(map,"*",[a.buffer]);
+        document.body.appendChild(f);
+        </script>"#,
+        "--wait-function",
+        "!!self.output",
+        "--script",
+        "self.output",
+    ]);
+    assert_eq!(out, json!([true, true, true, 12, 0]));
+}
+
+#[test]
+fn same_origin_child_calls_use_an_active_document_and_expire_on_removal() {
+    let out = json(&[
+        "eval",
+        "https://host.test/",
+        "--html",
+        r#"<!doctype html><body>
+        <script>window.calls=[];function record(v){calls.push(v);return {n:calls.length}}</script>
+        <iframe srcdoc="&lt;script>window.count=parent.record('child').n; function add(n){return window.count+n;}&lt;/script>"></iframe>
+        <iframe sandbox="allow-scripts" srcdoc="&lt;script>parent.record('sandboxed')&lt;/script>"></iframe>
+        "#,
+        "--script",
+        r#"
+        const [f,g]=document.querySelectorAll('iframe'), w=f.contentWindow;
+        const add=w.add;
+        const result=[calls.join(','),w.count,add(4),typeof g.contentWindow.add];
+        w.count=6;result.push(w.add(4));
+        f.remove();try {add(5);result.push("still callable")}catch(e){result.push("expired")}
+        result
+        "#,
+    ]);
+    assert_eq!(out, json!(["child", 1, 5, "undefined", 10, "expired"]));
+}
+
+#[test]
+fn transferred_ports_move_queues_and_keep_event_payload_identity() {
+    let out = json(&[
+        "eval",
+        "https://host.test/",
+        "--html",
+        r#"<!doctype html><script>
+        const bus=new MessageChannel(), channel=new MessageChannel();
+        const result=[];
+        bus.port2.onmessage=event=>{
+            const port=event.ports[0];
+            result.push(port===event.data.p,event.ports===event.ports,Object.isFrozen(event.ports));
+            port.onmessage=e=>{result.push(e.data);port.postMessage('pong')};
+        };
+        channel.port2.onmessage=e=>{result.push(e.data);window.finished=true};
+        channel.port2.postMessage("queued");
+        bus.port1.postMessage({p:channel.port1},[channel.port1]);
+        try{structuredClone(null,{transfer:[channel.port1]})}catch(e){result.push(e.name)}
+        </script>"#,
+        "--wait-function",
+        "!!window.finished",
+        "--script",
+        "result",
+    ]);
+    assert_eq!(
+        out,
+        json!(["DataCloneError", true, true, true, "queued", "pong"])
+    );
+}
+
+#[test]
+fn sender_port_is_rejected_and_target_port_becomes_detached() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<body>",
+        "--script",
+        r#"
+        const c=new MessageChannel(), bytes=new ArrayBuffer(8),result=[];
+        try{c.port1.postMessage(0,[bytes,c.port1])}catch(e){result.push(e.name)}
+        result.push(bytes.byteLength);
+        c.port1.postMessage(1,{transfer:[c.port2]});
+        try{structuredClone(c.port2,{transfer:[c.port2]})}catch(e){result.push(e.name)}
+        result
+        "#,
+    ]);
+    assert_eq!(out, json!(["DataCloneError", 8, "DataCloneError"]));
+}

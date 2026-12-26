@@ -60,6 +60,11 @@ pub(crate) fn blob_contents(cx: &Cx<'_>, id: ObjectId) -> Fallible<(Rc<Vec<u8>>,
     blob(cx, id, |b| (b.bytes.clone(), b.type_.clone()))
 }
 
+/// Read a Blob or File from its owning page while serializing a message.
+pub fn message_blob_bytes(page: &crate::page::PageState, id: ObjectId) -> Fallible<Rc<Vec<u8>>> {
+    page.with::<BlobObject, _>(id, |b| b.bytes.clone())
+}
+
 /// Makes a blob of `bytes`.
 pub(crate) fn new_blob(cx: &Cx<'_>, bytes: Vec<u8>, type_: &str) -> ObjectId {
     cx.page.alloc(BlobObject {

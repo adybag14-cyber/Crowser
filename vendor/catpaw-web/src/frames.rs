@@ -2,15 +2,12 @@
 //! it hands the embedder to grow it.
 //!
 //! Every frame is a page of its own (its own document, scripts and event
-//! loop), run by the embedder on the same thread. A page sees other
-//! frames' windows as remote windows: `iframe.contentWindow`, `parent`,
-//! `top` and a message's `source` offer what a cross-origin window does
-//! (messages, the frame tree, focus) and no document, whatever the
-//! origins. The embedder opens frames, routes messages and reports loads.
+//! loop), run by the embedder on the same thread. Window proxies support
+//! messaging and traversal across origins. Readable document views and
+//! calls to author globals require a separate same-origin check.
 //!
-//! Messages between frames are carried as JSON: what `JSON.stringify`
-//! cannot represent (functions, cycles, `Map`s) does not cross. Within
-//! one page the structured clone is used.
+//! Inter-frame messages carry graph metadata and owned binary payloads.
+//! They are materialized in the receiving realm with local prototypes.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -34,8 +31,10 @@ pub struct FrameId(pub u32);
 pub enum MessageData {
     /// A primitive, or a value already of this page's realm.
     Value(Value),
-    /// A JSON text, parsed in the receiving realm.
-    Json(String),
+    /// Ports transferred between objects within this document.
+    Local(Value, Vec<ObjectId>),
+    /// The graph and binary attachments, with no realm-specific handles.
+    Packet(catpaw_js::MessagePacket),
 }
 
 /// The shape of the frame tree, shared by every frame of a page: who is
@@ -185,6 +184,9 @@ pub struct FrameState {
     /// This page's frame; `None` until the embedder places it (the top
     /// page is frame 0).
     id: Cell<Option<FrameId>>,
+    /// Only this page's thread-local script backend knows the concrete
+    /// context type. Publication is weak and cannot keep a document alive.
+    realm: RefCell<Option<(u64, std::rc::Weak<dyn std::any::Any>)>>,
     /// The tree the page is part of.
     tree: RefCell<Rc<RefCell<FrameTree>>>,
     /// The child frames by their `iframe` element.
@@ -209,6 +211,20 @@ pub struct FrameState {
 }
 
 impl FrameState {
+    pub fn publish_realm<T: 'static>(&self, context: &Rc<RefCell<T>>) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static EPOCH: AtomicU64 = AtomicU64::new(1);
+        let ctx: Rc<dyn std::any::Any> = context.clone();
+        *self.realm.borrow_mut() =
+            Some((EPOCH.fetch_add(1, Ordering::Relaxed), Rc::downgrade(&ctx)));
+    }
+
+    pub(crate) fn script_realm<T: 'static>(&self) -> Option<(u64, Rc<RefCell<T>>)> {
+        let slot = self.realm.borrow();
+        let (epoch, weak) = slot.as_ref()?;
+        Some((*epoch, weak.upgrade()?.downcast::<RefCell<T>>().ok()?))
+    }
+
     fn clear_view(&self, element: NodeId) {
         if let Some(Some(doc)) = self.views.borrow_mut().remove(&element) {
             self.input.borrow_mut().remove(&doc);
@@ -508,11 +524,22 @@ pub(crate) fn dispatch_message(
     origin: String,
     source: Option<WindowRef>,
 ) {
-    let data = match data {
-        MessageData::Value(v) => v,
-        MessageData::Json(text) => cx.script.parse_json(&text).unwrap_or(Value::Undefined),
+    let mut ports = Vec::new();
+    let (kind, data) = match data {
+        MessageData::Local(v, list) => {
+            ports = list;
+            for &id in &ports {
+                cx.pin(id);
+            }
+            ("message", v)
+        }
+        MessageData::Value(v) => ("message", v),
+        MessageData::Packet(packet) => match cx.script.decode_message(packet) {
+            Ok(v) => ("message", v),
+            Err(_) => ("messageerror", Value::Null),
+        },
     };
-    let mut event = Event::new("message", false, false, cx.page.clock.peek());
+    let mut event = Event::new(kind, false, false, cx.page.clock.peek());
     event.iface = InterfaceId::MessageEvent;
     event.trusted = true;
     event.data = EventData::Message {
@@ -520,7 +547,7 @@ pub(crate) fn dispatch_message(
         origin,
         last_event_id: String::new(),
         source: source.map(web::WindowProxyOrMessagePort::WindowProxy),
-        ports: Vec::new(),
+        ports,
     };
     let event = cx.page.alloc(event);
     cx.pin(event);
@@ -543,16 +570,22 @@ pub fn deliver_message(
 }
 
 /// `data` as it crosses to another realm.
-pub(crate) fn portable(cx: &mut Cx<'_>, data: &Value) -> Fallible<MessageData> {
-    Ok(match data {
-        Value::Undefined | Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {
-            MessageData::Value(data.clone())
-        }
-        other => match cx.script.stringify_json(other)? {
-            Some(text) => MessageData::Json(text),
-            None => MessageData::Value(Value::Undefined),
-        },
-    })
+pub(crate) fn portable(
+    cx: &mut Cx<'_>,
+    data: &Value,
+    transfer: Vec<Value>,
+) -> Fallible<MessageData> {
+    if transfer.is_empty()
+        && matches!(
+            data,
+            Value::Undefined | Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_)
+        )
+    {
+        return Ok(MessageData::Value(data.clone()));
+    }
+    cx.script
+        .encode_message(data, transfer)
+        .map(MessageData::Packet)
 }
 
 /// The sender's own origin stands in for `/`.
@@ -578,10 +611,15 @@ pub fn checked_target_origin(page: &PageState, target_origin: String) -> Fallibl
 
 /// Enqueue a message already structured-cloned in this realm. Inter-frame
 /// messages still travel through the embedder and cannot share JS handles.
-pub fn post_local_cloned(page: &PageState, target_origin: &str, data: Value) {
+pub fn post_local_cloned(page: &PageState, target_origin: &str, data: Value, ports: Vec<ObjectId>) {
     let origin = origin_of(&page.url.borrow());
     if origin_allows(target_origin, &origin) {
-        deliver_message(page, MessageData::Value(data), origin, page.frames.id());
+        deliver_message(
+            page,
+            MessageData::Local(data, ports),
+            origin,
+            page.frames.id(),
+        );
     }
 }
 
@@ -591,6 +629,7 @@ pub(crate) fn post_to_frame(
     frame: Option<FrameId>,
     data: Value,
     target_origin: String,
+    transfer: Vec<Value>,
 ) -> Fallible<()> {
     let target_origin = checked_target_origin(cx.page, target_origin)?;
     let me = cx.page.frames.id();
@@ -599,11 +638,16 @@ pub(crate) fn post_to_frame(
         if !origin_allows(&target_origin, &origin_of(&url)) {
             return Ok(());
         }
-        let data = cx.script.structured_clone(&data)?;
-        deliver_message(cx.page, MessageData::Value(data), origin_of(&url), me);
+        let (data, ports) = cx.script.clone_with_transfer(&data, transfer)?;
+        deliver_message(
+            cx.page,
+            MessageData::Local(data, ports),
+            origin_of(&url),
+            me,
+        );
         return Ok(());
     }
-    let data = portable(cx, &data)?;
+    let data = portable(cx, &data, transfer)?;
     cx.page.frames.push(FrameCommand::PostMessage {
         to: frame.unwrap_or(FrameId(0)),
         data,
@@ -897,10 +941,10 @@ impl web::CatPawRemoteWindowImpl for Web {
         this: ObjectId,
         message: Value,
         target_origin: String,
-        _transfer: Vec<Value>,
+        transfer: Vec<Value>,
     ) -> Fallible<()> {
         let frame = frame_of(cx, this)?;
-        post_to_frame(cx, Some(frame), message, target_origin)
+        post_to_frame(cx, Some(frame), message, target_origin, transfer)
     }
 
     fn post_message_overload2(
@@ -910,7 +954,13 @@ impl web::CatPawRemoteWindowImpl for Web {
         options: web::WindowPostMessageOptions,
     ) -> Fallible<()> {
         let frame = frame_of(cx, this)?;
-        post_to_frame(cx, Some(frame), message, options.target_origin)
+        post_to_frame(
+            cx,
+            Some(frame),
+            message,
+            options.target_origin,
+            options.transfer,
+        )
     }
 
     fn closed(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<bool> {

@@ -577,8 +577,6 @@ dependencies = [
 [[package]]
 name = "catpaw-js"
 version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2a686603220383e58217a3bad9b0ecd71f3d16264c63b0954c84c6d52c5dc757"
 dependencies = [
  "catpaw-dom",
  "slotmap",
@@ -993,7 +991,7 @@ checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
 name = "crowser"
-version = "0.3.0-dev.16"
+version = "0.3.0-dev.17"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

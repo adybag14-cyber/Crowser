@@ -1,4 +1,4 @@
-(DOMException, objectToString, errorConstructors) => {
+(DOMException, objectToString, errorConstructors, port) => {
   "use strict";
   // The structured clone algorithm for values that stay in this realm.
   const transfer = ArrayBuffer.prototype.transfer;
@@ -9,7 +9,8 @@
     Int32Array, Uint32Array, BigInt64Array, BigUint64Array, Float32Array, Float64Array
   };
   if (typeof Float16Array === "function") typedArrays.Float16Array = Float16Array;
-  function structuredClone(value, options) {
+  function structuredClone(value, options, collectPorts = false) {
+    const ports = [];
     const seen = new Map(), commit = [];
     const tagOf = value => objectToString.call(value).slice(8, -1);
     const copyProperties = (input, output) => {
@@ -35,6 +36,9 @@
     function validate(item) {
       if (Object(item) !== item) throw new TypeError("A transferable must be an object");
       switch (tagOf(item)) {
+        case "MessagePort":
+          if (!port(item)) fail("A detached MessagePort");
+          break;
         case "ArrayBuffer":
           if (detached.call(item)) fail("A detached ArrayBuffer");
           break;
@@ -115,6 +119,13 @@
     }
     for (const item of transfers) {
       switch (tagOf(item)) {
+        case "MessagePort": {
+          const dest = port(item, null);
+          ports.push(dest);
+          seen.set(item, dest);
+          commit.push(() => port(item, dest));
+          break;
+        }
         case "ArrayBuffer":
           commit.push(() => transfer.call(item, 0));
           break;
@@ -215,7 +226,7 @@
     const result = clone(value);
     for (const item of transfers) validate(item);
     for (const action of commit) action();
-    return result;
+    return collectPorts ? [result, ports] : result;
   }
 
   return structuredClone;

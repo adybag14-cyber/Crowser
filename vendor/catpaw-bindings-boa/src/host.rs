@@ -159,8 +159,27 @@ impl<'a> BoaHost<'a> {
         } else {
             let source = Source::from_bytes(include_str!("extensions/clone.js"));
             let factory = self.ctx.eval(source)?;
+            let port = NativeFunction::from_copy_closure(|_, args, ctx| {
+                use catpaw_web::{channels, generated::InterfaceId};
+                let Ok(id) = rt::object_from_js(rt::arg(args, 0), InterfaceId::MessagePort, ctx)
+                else {
+                    return Ok(false.into());
+                };
+                let to = rt::arg(args, 1);
+                if to.is_undefined() {
+                    return Ok(channels::transferable(&rt::runtime(ctx).page, id).into());
+                }
+                if to.is_null() {
+                    let prepared = rt::with_cx(ctx, |cx| channels::prepare_transfer(cx));
+                    return rt::runtime(ctx).wrap_object(prepared, ctx);
+                }
+                let dest = rt::object_from_js(to, InterfaceId::MessagePort, ctx)?;
+                let result = rt::with_cx(ctx, |cx| channels::commit_transfer(cx, id, dest));
+                rt::ret(result, ctx)
+            })
+            .to_js_function(self.ctx.realm());
             let function = self
-                .prelude_call(|p| &p.make_cloner, &[factory])?
+                .prelude_call(|p| &p.make_cloner, &[factory, port.into()])?
                 .as_object()
                 .ok_or_else(|| rt::type_error("Missing clone algorithm"))?;
             if let Some(prelude) = self.rt.prelude.borrow_mut().as_mut() {
@@ -169,6 +188,46 @@ impl<'a> BoaHost<'a> {
             function
         };
         function.call(&JsValue::undefined(), args, self.ctx)
+    }
+
+    pub(crate) fn clone_message(
+        &mut self,
+        data: JsValue,
+        options: JsValue,
+    ) -> Result<(JsValue, Vec<ObjectId>), JsError> {
+        let output = self
+            .clone_js(&[data, options, true.into()])?
+            .as_object()
+            .ok_or_else(|| rt::type_error("Missing message data"))?;
+        let data = output.get(0u32, self.ctx)?;
+        let ports = output.get(1u32, self.ctx)?;
+        let ports = rt::sequence_from_js(&ports, self.ctx, |v, ctx| {
+            rt::object_from_js(v, catpaw_web::generated::InterfaceId::MessagePort, ctx)
+        })?;
+        Ok((data, ports))
+    }
+
+    fn message_codec(&mut self) -> Result<boa_engine::JsObject, JsError> {
+        let existing = self
+            .rt
+            .prelude
+            .borrow()
+            .as_ref()
+            .and_then(|p| p.message_codec.clone());
+        if let Some(codec) = existing {
+            return Ok(codec);
+        }
+        let factory = self.ctx.eval(Source::from_bytes(include_str!(
+            "extensions/message-codec.js"
+        )))?;
+        let codec = self
+            .prelude_call(|p| &p.make_cloner, &[factory])?
+            .as_object()
+            .ok_or_else(|| rt::type_error("Message codec unavailable"))?;
+        if let Some(prelude) = self.rt.prelude.borrow_mut().as_mut() {
+            prelude.message_codec = Some(codec.clone());
+        }
+        Ok(codec)
     }
 
     fn prelude_call(
@@ -486,6 +545,136 @@ impl ScriptHost for BoaHost<'_> {
         self.finish(result)
     }
 
+    fn clone_with_transfer(
+        &mut self,
+        value: &Value,
+        transfer: Vec<Value>,
+    ) -> Fallible<(Value, Vec<ObjectId>)> {
+        let data = self.js_value(value);
+        let options = self.js_value(&Value::Record(vec![(
+            "transfer".to_owned(),
+            Value::Array(transfer),
+        )]));
+        let (value, ports) = self
+            .clone_message(data, options)
+            .map_err(|e| rt::exception_from_js(e, self.ctx))?;
+        Ok((self.value_of(&value), ports))
+    }
+
+    fn encode_message(
+        &mut self,
+        value: &Value,
+        transfer: Vec<Value>,
+    ) -> Fallible<catpaw_js::MessagePacket> {
+        use boa_engine::object::builtins::{JsArray, JsArrayBuffer};
+        use boa_engine::{JsObject, js_string};
+        let invalid = || Exception::data_clone("Invalid, duplicate or detached transferable");
+        let mut buffers = Vec::with_capacity(transfer.len());
+        let mut seen = std::collections::HashSet::<JsObject>::new();
+        for item in &transfer {
+            let object = self
+                .js_value(item)
+                .as_object()
+                .ok_or_else(|| Exception::type_error("A transferable must be an object"))?;
+            if !seen.insert(object.clone()) {
+                return Err(invalid());
+            }
+            let buffer = JsArrayBuffer::from_object(object).map_err(|_| invalid())?;
+            if !buffer.can_transfer_to_message() {
+                return Err(invalid());
+            }
+            buffers.push(buffer);
+        }
+        let message = self.js_value(value);
+        let codec = self
+            .message_codec()
+            .map_err(|e| rt::exception_from_js(e, self.ctx))?;
+        let encoder = codec
+            .get(js_string!("encode"), self.ctx)
+            .map_err(|e| rt::exception_from_js(e, self.ctx))?
+            .as_callable()
+            .ok_or_else(invalid)?;
+        let encoded = encoder
+            .call(&JsValue::undefined(), &[message], self.ctx)
+            .map_err(|e| rt::exception_from_js(e, self.ctx))?
+            .as_object()
+            .ok_or_else(invalid)?;
+        let records = encoded
+            .get(0u32, self.ctx)
+            .map_err(|e| rt::exception_from_js(e, self.ctx))?;
+        let payload = encoded
+            .get(1u32, self.ctx)
+            .map_err(|e| rt::exception_from_js(e, self.ctx))?
+            .as_object()
+            .ok_or_else(invalid)?;
+        let payload = JsArray::from_object(payload).map_err(|_| invalid())?;
+        let text = self
+            .prelude_call(|p| &p.json_stringify, &[records])
+            .map_err(|e| rt::exception_from_js(e, self.ctx))?
+            .as_string()
+            .ok_or_else(invalid)?
+            .to_std_string_lossy();
+        let mut attachments = Vec::new();
+        let mut total = text.len();
+        let len = payload.length(self.ctx).map_err(|_| invalid())?;
+        for i in 0..len {
+            let data = payload
+                .get(i, self.ctx)
+                .map_err(|e| rt::exception_from_js(e, self.ctx))?;
+            let object = data.as_object().ok_or_else(invalid)?;
+            let bytes = if let Ok(buffer) = JsArrayBuffer::from_object(object) {
+                buffer.data().ok_or_else(invalid)?.to_vec()
+            } else {
+                let id =
+                    rt::object_from_js(&data, catpaw_web::generated::InterfaceId::Blob, self.ctx)
+                        .map_err(|_| invalid())?;
+                catpaw_web::message_blob_bytes(&self.rt.page, id)?
+                    .as_ref()
+                    .clone()
+            };
+            total = total.saturating_add(bytes.len());
+            if total > 128 * 1024 * 1024 {
+                return Err(Exception::data_clone("Message exceeds the byte budget"));
+            }
+            attachments.push(bytes);
+        }
+        // Getters invoked while serializing could have detached a buffer.
+        // Revalidate the entire list before committing any transfer.
+        if buffers.iter().any(|v| !v.can_transfer_to_message()) {
+            return Err(invalid());
+        }
+        for buffer in buffers {
+            buffer
+                .detach(&JsValue::undefined())
+                .map_err(|_| invalid())?;
+        }
+        Ok(catpaw_js::MessagePacket { text, attachments })
+    }
+
+    fn decode_message(&mut self, packet: catpaw_js::MessagePacket) -> Fallible<Value> {
+        let parsed = self
+            .prelude_call(|p| &p.json_parse, &[JsString::from(packet.text).into()])
+            .map_err(|e| rt::exception_from_js(e, self.ctx))?;
+        let data = Value::Array(
+            packet
+                .attachments
+                .into_iter()
+                .map(Value::ArrayBuffer)
+                .collect(),
+        )
+        .into_js(self.ctx)
+        .map_err(|e| rt::exception_from_js(e, self.ctx))?;
+        let codec = self
+            .message_codec()
+            .map_err(|e| rt::exception_from_js(e, self.ctx))?;
+        let decoder = codec
+            .get(boa_engine::js_string!("decode"), self.ctx)
+            .map_err(|e| rt::exception_from_js(e, self.ctx))?
+            .as_callable()
+            .ok_or_else(|| Exception::data_clone("Message decoder unavailable"))?;
+        let result = decoder.call(&JsValue::undefined(), &[parsed, data], self.ctx);
+        self.finish(result)
+    }
     fn root_object(&mut self, id: ObjectId) {
         self.rt.root_object(id, self.ctx);
     }
