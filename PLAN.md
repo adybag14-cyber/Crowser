@@ -55,3 +55,16 @@ Each checked item above records an implemented work area. [Coverage](COVERAGE.md
 - [ ] Establish a clear lead on fresh CLI loopback fetch. The 1,000-pair measurement was inconclusive. PDF requires a stronger equivalence check before ranking performance.
 
 See [the WPT report](bench/wpt/README.md), [client results](bench/protocol-results.json) and [native repeat](bench/REPLICATION.md) for the measured gaps.
+
+## Independent engine work
+
+- [x] Fast-forward the licence-only main branch through a4e7c78 and verify its remote tip.
+- [x] Identify Chromium passes lost in Crowser and separate cases Blood also passed.
+- [x] Carry document encodings into link queries and form submissions, including targeted frame navigation.
+- [x] Implement image-source decoding and image bitmaps for both window and dedicated worker canvases.
+- [x] Extend canvas paint, image patterns, drawing state and text support.
+- [x] Add document-local fonts, native worker ports, XML parsing, transformed geometry and CSS backgrounds.
+- [ ] Test the service-worker and SVG paths across the independent build.
+- [ ] Reduce layout and rendering differences in the largest affected groups.
+- [ ] Recheck the pinned inventory against the unchanged control IDs, including prior passes, reference mismatches, white screenshots, errors and timeouts.
+- [ ] Reach Chromium coverage with the independent Rust engine. Keep gaps open until verified.

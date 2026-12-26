@@ -1,0 +1,160 @@
+[package]
+edition = "2024"
+rust-version = "1.91"
+name = "catpaw-web"
+version = "0.2.1"
+build = false
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "The web platform of the CatPaw browser: DOM APIs, events, fetch, the event loop and more"
+homepage = "https://catpaw.sh"
+readme = false
+keywords = [
+    "browser",
+    "headless",
+    "agent",
+    "html",
+    "llm",
+]
+categories = ["web-programming"]
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/KernelErr/CatPaw"
+
+[lib]
+name = "catpaw_web"
+path = "src/lib.rs"
+
+[dependencies.aes]
+version = "0.8"
+
+[dependencies.aes-gcm]
+version = "0.10"
+
+[dependencies.base64]
+version = "0.23"
+
+[dependencies.catpaw-dom]
+version = "0.2.1"
+
+[dependencies.catpaw-js]
+version = "0.2.1"
+
+[dependencies.catpaw-layout]
+version = "0.2.1"
+
+[dependencies.catpaw-paint]
+version = "0.2.1"
+
+[dependencies.catpaw-style]
+version = "0.2.1"
+
+[dependencies.catpaw-text]
+version = "0.2.1"
+
+[dependencies.cbc]
+version = "0.1"
+
+[dependencies.cipher]
+version = "0.4"
+features = [
+    "alloc",
+    "block-padding",
+]
+
+[dependencies.ctr]
+version = "0.9"
+
+[dependencies.ecdsa]
+version = "0.16"
+features = [
+    "hazmat",
+    "signing",
+    "verifying",
+]
+
+[dependencies.ed25519-dalek]
+version = "3"
+features = [
+    "pkcs8",
+    "rand_core",
+]
+
+[dependencies.encoding_rs]
+version = "0.8"
+
+[dependencies.getrandom]
+version = "0.3"
+
+[dependencies.hkdf]
+version = "0.12"
+
+[dependencies.hmac]
+version = "0.12"
+
+[dependencies.indexmap]
+version = "2"
+
+[dependencies.p256]
+version = "0.13"
+features = [
+    "ecdsa",
+    "ecdh",
+    "pkcs8",
+]
+
+[dependencies.p384]
+version = "0.13"
+features = [
+    "ecdsa",
+    "ecdh",
+    "pkcs8",
+]
+
+[dependencies.pbkdf2]
+version = "0.12"
+
+[dependencies.rand]
+version = "0.8"
+
+[dependencies.rsa]
+version = "0.9"
+features = ["sha2"]
+
+[dependencies.serde_json]
+version = "1"
+
+[dependencies.sha1]
+version = "0.10"
+features = ["oid"]
+
+[dependencies.sha2]
+version = "0.10"
+features = ["oid"]
+
+[dependencies.slotmap]
+version = "1.1"
+
+[dependencies.url]
+version = "2.5"
+
+[dependencies.x25519-dalek]
+version = "2"
+features = ["static_secrets"]
+
+[dependencies.image]
+version = "0.25"
+default-features = false
+features = ["png", "jpeg", "gif", "webp", "bmp", "ico"]
+
+[dependencies.cssparser]
+version = "0.38"
+[dependencies.wuff]
+version = "0.2.10"
+
+[dependencies.resvg]
+version = "=0.51.0"
+default-features = false
+features = ["text", "fontdb"]

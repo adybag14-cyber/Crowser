@@ -1,0 +1,86 @@
+[package]
+edition = "2024"
+rust-version = "1.91"
+name = "catpaw-layout"
+version = "0.2.1"
+build = false
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "Layout for the CatPaw browser: box tree, Taffy and Parley, geometry and hit testing"
+homepage = "https://catpaw.sh"
+readme = false
+keywords = [
+    "browser",
+    "headless",
+    "agent",
+    "html",
+    "llm",
+]
+categories = ["web-programming"]
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/KernelErr/CatPaw"
+
+[lib]
+name = "catpaw_layout"
+path = "src/lib.rs"
+
+[dependencies.catpaw-dom]
+version = "0.2.1"
+
+[dependencies.catpaw-style]
+version = "0.2.1"
+
+[dependencies.catpaw-text]
+version = "0.2.1"
+
+[dependencies.markup5ever]
+version = "0.40"
+
+[dependencies.parley]
+version = "0.11"
+features = [
+    "std",
+    "complex-scripts",
+]
+default-features = false
+
+[dependencies.slotmap]
+version = "1.1"
+
+[dependencies.style]
+version = "0.22"
+package = "stylo"
+
+[dependencies.stylo_taffy]
+version = "0.3.0-beta.2"
+features = [
+    "std",
+    "block",
+    "flexbox",
+    "grid",
+    "floats",
+]
+default-features = false
+package = "catpaw-stylo-taffy"
+
+[dependencies.taffy]
+version = "0.14"
+features = [
+    "std",
+    "taffy_tree",
+    "flexbox",
+    "flexbox_balance",
+    "grid",
+    "block_layout",
+    "float_layout",
+    "calc",
+    "content_size",
+    "detailed_layout_info",
+]
+default-features = false
+
+[dependencies.euclid]
+version = "0.22"

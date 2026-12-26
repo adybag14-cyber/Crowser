@@ -513,3 +513,247 @@ fn media_queries_follow_default_and_emulated_motion_preferences() {
         json!([false, true])
     );
 }
+
+#[test]
+fn image_bitmap_snapshots_transfer_and_tile_pixels() {
+    let result = json(&[
+        "eval",
+        "--html",
+        "<canvas></canvas>",
+        "--script",
+        r##"
+    (async()=>{
+        const src=new OffscreenCanvas(2,1), x=src.getContext("2d");
+        x.fillStyle="#ff0000";x.fillRect(0,0,1,1);
+        x.fillStyle="#00ff00";x.fillRect(1,0,1,1);
+        const blob = await src.convertToBlob();
+        const bitmap = await createImageBitmap(blob,{resizeWidth:4,resizeQuality:"pixelated"});
+        const other=src.transferToImageBitmap();
+        const d=document.querySelector("canvas").getContext("2d");
+        d.fillStyle=d.createPattern(other,"repeat-x");
+        other.close();
+        d.fillRect(0,0,7,4);
+        const offscreen=new OffscreenCanvas(1,1);
+        const renderer=offscreen.getContext("bitmaprenderer");
+        renderer.transferFromImageBitmap(bitmap);
+        let err;
+        try { d.drawImage(bitmap,0,0) } catch(e) { err=e.name }
+        return [err,bitmap.width,offscreen.width,offscreen.height,
+          ...x.getImageData(0,0,1,1).data,...d.getImageData(2,0,2,1).data,
+          ...d.getImageData(2,2,1,1).data];
+    })()"##,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            "InvalidStateError",
+            0,
+            4,
+            2,
+            0,
+            0,
+            0,
+            0,
+            255,
+            0,
+            0,
+            255,
+            0,
+            255,
+            0,
+            255,
+            0,
+            0,
+            0,
+            0
+        ])
+    );
+}
+
+#[test]
+fn drawing_handles_negative_dimensions_crops_and_live_pattern_transforms() {
+    let result = json(&[
+        "eval",
+        "--html",
+        "<canvas></canvas>",
+        "--script",
+        r##"
+        const image=new OffscreenCanvas(2,2), context=image.getContext("2d");
+        context.fillStyle="#090";context.fillRect(0,0,2,2);
+        const out=document.querySelector("canvas").getContext("2d");
+        out.drawImage(image,2,2,-2,-2,2,2,-2,-2);
+        out.drawImage(image,-1,0,2,1,4,0,2,1);
+        const pattern=out.createPattern(image,"no-repeat");
+        out.fillStyle=pattern;
+        pattern.setTransform({e:8,f:1});
+        out.fillRect(6,0,10,5);
+        [[0,0],[4,0],[5,0],[7,1],[8,1],[9,2],[10,1]].map(([x,y])=>out.getImageData(x,y,1,1).data[1]);
+    "##,
+    ]);
+    assert_eq!(result, json!([153, 0, 153, 0, 153, 153, 0]));
+}
+
+#[test]
+fn shared_worker_clients_get_distinct_ports_and_one_realm() {
+    let out = json(&[
+        "eval",
+        "https://fixture.test/",
+        "--html",
+        r#"<script>
+let result = [];
+const url = URL.createObjectURL(new Blob([`
+    let count=0;
+    onconnect=e=>{
+      const port=e.ports[0], serial=++count;
+      port.onmessage = event=>port.postMessage([event.data, serial, name, self instanceof SharedWorkerGlobalScope]);
+    };`], {type:'text/javascript'}));
+for(let x of [1,2]){
+ const w=new SharedWorker(url,{name:"one"});
+ w.onerror=e=>result.push("error "+e.message);
+ w.port.onmessage=e=>result.push(e.data);
+ w.port.postMessage("ping"+x);
+}
+</script>"#,
+        "--wait-function",
+        "result.length===2",
+        "--script",
+        "result.sort()",
+    ]);
+    assert_eq!(
+        out,
+        json!([["ping1", 1, "one", true], ["ping2", 2, "one", true]])
+    );
+}
+
+#[test]
+fn dedicated_worker_creates_image_bitmap_from_its_own_pixels() {
+    let out = json(&[
+        "eval",
+        "https://fixture.test/",
+        "--html",
+        r##"<script>
+    const url=URL.createObjectURL(new Blob([`onmessage=async()=>{
+        let canvas=new OffscreenCanvas(4,3),c=canvas.getContext("2d");
+        c.fillStyle="#00ff00"; c.fillRect(0,0,4,3);
+        const image=await createImageBitmap(canvas);
+        c.clearRect(0,0,4,3);c.drawImage(image,0,0);
+        postMessage([image.width,image.height,...c.getImageData(2,1,1,1).data]);
+    }`],{type:"text/javascript"}));
+    const w=new Worker(url);w.onmessage=e=>self.answer=e.data;w.postMessage(1);
+    </script>"##,
+        "--wait-function",
+        "!!self.answer",
+        "--script",
+        "self.answer",
+    ]);
+    assert_eq!(out, json!([4, 3, 0, 255, 0, 255]));
+}
+
+#[test]
+fn decoded_image_is_available_to_the_canvas() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<canvas></canvas>",
+        "--script",
+        r##"
+    (async()=>{
+        let c=document.querySelector('canvas');c.width=4;c.height=3;
+        let x=c.getContext('2d');x.fillStyle="#0f0";x.fillRect(0,0,4,3);
+        let img=new Image();img.src=c.toDataURL();await img.decode();
+        x.clearRect(0,0,4,3);x.drawImage(img,0,0);
+        return [img.naturalHeight,img.complete,...x.getImageData(2,1,1,1).data]
+    })()"##,
+    ]);
+    assert_eq!(out, json!([3, true, 0, 255, 0, 255]));
+}
+
+#[test]
+fn canvas_shadows_survive_save_restore_and_paths_keep_device_position() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<canvas width='40' height='10'></canvas>",
+        "--script",
+        r##"
+      let c=document.querySelector('canvas').getContext('2d');
+      c.shadowColor='#0000ff'; c.shadowOffsetX=10;
+      c.save(); c.shadowColor='#ff0000'; c.shadowOffsetX=0; c.restore();
+      c.fillStyle='#00ff00'; c.beginPath(); c.rect(0,0,8,8);
+      c.translate(20,0); c.fill();
+      [...c.getImageData(3,3,1,1).data,...c.getImageData(13,3,1,1).data,
+       ...c.getImageData(23,3,1,1).data]"##,
+    ]);
+    assert_eq!(out, json!([0, 255, 0, 255, 0, 0, 255, 255, 0, 0, 0, 0]));
+}
+
+#[test]
+fn typed_image_data_retains_the_original_view_and_clamps_channels() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<canvas></canvas>",
+        "--script",
+        r#"
+      let c=document.querySelector('canvas').getContext('2d');
+      let bytes=new Uint8ClampedArray([0,50,80,255]);
+      let img=new ImageData(bytes,1,1);bytes[0]=500;
+      c.putImageData(img,0,0);
+      const image=c.getImageData(0,0,1,1);
+      [img.data===bytes,image.data instanceof Uint8ClampedArray,...image.data]"#,
+    ]);
+    assert_eq!(out, json!([true, true, 255, 50, 80, 255]));
+}
+
+#[test]
+fn css_matrix_changes_visual_geometry_and_hit_testing_but_not_layout_size() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<style>body{margin:0}#item{width:50px;height:30px;transform-origin:0 0;transform:translate(10px,10px) scale(2)}</style><div id="item"></div>"#,
+        "--script",
+        r#"
+        const item=document.querySelector('#item'), r=item.getBoundingClientRect();
+        [r.x,r.y,r.width,r.height,item.offsetWidth,getComputedStyle(item).width,
+         document.elementFromPoint(95,20)?.id]"#,
+    ]);
+    assert_eq!(out, json!([10, 10, 100, 60, 50, "50px", "item"]));
+}
+
+#[test]
+fn xml_document_preserves_case_namespaces_and_cdata() {
+    let url = r#"data:application/xhtml+xml,<html xmlns='http://www.w3.org/1999/xhtml'><body><Entry xmlns='urn:example' id='e'/><script><![CDATA[window.number=1<2?42:0;]]></script></body></html>"#;
+    let out = json(&[
+        "eval",
+        url,
+        "--script",
+        "[document.contentType,document.getElementById('e').localName,document.getElementById('e').namespaceURI,window.number]",
+    ]);
+    assert_eq!(
+        out,
+        json!(["application/xhtml+xml", "Entry", "urn:example", 42])
+    );
+}
+
+#[test]
+fn streaming_codecs_preserve_split_unicode_and_destination_tail() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<p>doc</p>",
+        "--script",
+        r#"(async()=>{
+       let target=new Uint8Array([0,0,0,7,9]);
+       const summary=new TextEncoder().encodeInto('★🍵',target);
+       const stream=new TextDecoderStream("utf-8",{fatal:true});
+       const reader=stream.readable.getReader(), writer=stream.writable.getWriter();
+       const value=reader.read();
+       await writer.write(new Uint8Array([0xf0,0x9f]));
+       await writer.write(new Uint8Array([0x8d,0xb5]));
+       const decoded=await value;
+       await writer.close();
+       return [summary.read, summary.written, ...target, decoded.value];
+    })()"#,
+    ]);
+    assert_eq!(out, json!([1, 3, 226, 152, 133, 7, 9, "🍵"]));
+}

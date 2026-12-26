@@ -57,19 +57,39 @@ impl Session {
             mut status,
             mut html,
             markdown,
+            mime,
             encoding,
             raw_source,
             headers,
         } = self.load(j, &mut options, url, interactive)?;
         let source = interactive.then(|| raw_source.unwrap_or_else(|| html.clone()));
         let mut notes = Vec::new();
+        let xml = mime.ends_with("+xml") || matches!(mime.as_str(), "text/xml" | "application/xml");
+        let parse_source = |html: &str, url: &Url, js: bool| {
+            if !xml {
+                return parse(html, url, js);
+            }
+            let arena = std::rc::Rc::new(std::cell::RefCell::new(Dom::new()));
+            let root = arena.borrow().document();
+            {
+                let mut dom = arena.borrow_mut();
+                let info = dom.document_data_mut();
+                info.url = Some(url.clone());
+                info.is_xml = true;
+                info.content_type = Some(mime.clone());
+            }
+            catpaw_dom::parse_xml_into(&arena, root, html);
+            std::rc::Rc::into_inner(arena)
+                .expect("XML parser released arena")
+                .into_inner()
+        };
         let raw = markdown.then(|| html.clone());
         // Parse only once on script-free pages, including large scraping jobs.
         let mut needs_script = j.javascript && !j.blocked("script") && has_active_markup(&html);
         // Data blocks (for example JSON-LD) do not require a JavaScript realm.
         let mut parsed = None;
         if needs_script && html.contains("type=") && !interactive && !j.wants("data") {
-            let dom = parse(&html, &url, true);
+            let dom = parse_source(&html, &url, true);
             needs_script = dom.descendants(dom.document()).any(|id| {
                 let Some(el) = dom.element(id) else {
                     return false;
@@ -109,7 +129,7 @@ impl Session {
                 || !j.block.is_empty()
                 || !j.block_hosts.is_empty()
             {
-                let mut d = parse(&html, &url, j.javascript);
+                let mut d = parse_source(&html, &url, j.javascript);
                 for id in d.descendants(d.document()).collect::<Vec<_>>() {
                     let kind = match read::tag(&d, id) {
                         "script" => "script",
@@ -134,7 +154,11 @@ impl Session {
                         e.attrs.retain(|a| !a.local().starts_with("on"))
                     }
                 }
-                html = catpaw_dom::to_html(&d, d.document(), true);
+                html = if xml {
+                    catpaw_dom::serialize::to_xml(&d, d.document())
+                } else {
+                    catpaw_dom::to_html(&d, d.document(), true)
+                };
             }
             let mut sources = Vec::new();
             if j.javascript && !j.blocked("script") && needs_script {
@@ -165,7 +189,8 @@ impl Session {
             }
             let time_left = Duration::from_millis(j.timeout_ms).saturating_sub(start.elapsed());
             options.net.timeout = time_left.mul_f32(0.8).max(Duration::from_millis(1));
-            let mut p = Page::from_html(&url, &html, &options).map_err(script_error)?;
+            let mut p = Page::from_decoded_html(&url, &html, encoding, &mime, &options)
+                .map_err(script_error)?;
             if !sources.is_empty() && p.url() == url {
                 // The fallback decoder stages bytes in data URLs. Restore each
                 // unchanged source attribute before exposing the live document.
@@ -225,7 +250,7 @@ impl Session {
             Content::Live(Box::new(p))
         } else {
             Content::Static(Box::new(
-                parsed.unwrap_or_else(|| parse(&html, &url, j.javascript)),
+                parsed.unwrap_or_else(|| parse_source(&html, &url, j.javascript)),
             ))
         };
         let mut tab = Tab {
@@ -574,7 +599,10 @@ impl Tab {
         });
         let mut size = 0usize;
         for url in urls {
-            if self.images.contains_key(url.as_str()) || size >= 64 * 1024 * 1024 {
+            if self.live()?.state().canvases.requested_image(url.as_str())
+                || self.images.contains_key(url.as_str())
+                || size >= 64 * 1024 * 1024
+            {
                 continue;
             }
             if Instant::now() >= deadline {
@@ -605,6 +633,9 @@ impl Tab {
             .ok()
             .and_then(|r| r.into_dimensions().ok())
             .unwrap_or((0, 0));
+        if url.starts_with("data:") {
+            self.live()?.state().canvases.store_image(url, &bytes);
+        }
         self.images.insert(url.to_owned(), bytes);
         let src = quote(url);
         let js = format!(

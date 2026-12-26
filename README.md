@@ -6,6 +6,10 @@ A Rust port of [Blood Browser](https://github.com/context-dot-dev/blood-browser)
 
 [Performance](bench/REPLICATION.md) · [Web Platform Tests](bench/wpt/README.md) · [Feature coverage and limits](COVERAGE.md) · [Test instructions](TESTING.md) · [Plan](PLAN.md) · [Work log](WORKLOG.md)
 
+## Independent engine development
+
+The [engine guide](ENGINE.md) explains the gap between the original browser and the initial port, and the changes to character encoding, workers, XML, canvas, SVG, fonts, layout and rendering. The code on main is newer than the release. Build from source for these changes. The published performance and compatibility measurements below describe **0.2.2**.
+
 ## Download Crowser 0.2.2
 
 [Get a release archive](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.2.2) for Windows, macOS, Linux with glibc, Linux with musl or Android. Each comes in x64 and ARM64. Android support is for the command line. The [download guide](packaging/README.md) includes checksum verification, runtime checks and platform limits.

@@ -1171,8 +1171,22 @@ impl Page {
     /// Loads `html` as the document at `url` without fetching it. Scripts
     /// and other subresources are still fetched from the network.
     pub fn from_html(url: &Url, html: &str, options: &PageOptions) -> Result<Self, EngineError> {
+        Self::from_decoded_html(url, html, "UTF-8", "text/html", options)
+    }
+
+    /// The caller decoded the bytes. Preserve the decoder's label for
+    /// document.characterSet, hyperlink query strings and form submissions.
+    pub fn from_decoded_html(
+        url: &Url,
+        html: &str,
+        encoding: &'static str,
+        mime: &str,
+        options: &PageOptions,
+    ) -> Result<Self, EngineError> {
         let net = Rc::new(EngineNet::new(options.net.clone())?);
-        let info = DocumentInfo::local(url, html);
+        let mut info = DocumentInfo::local(url, html);
+        info.encoding = encoding;
+        info.mime = Some(mime.into());
         let tree = Rc::new(RefCell::new(FrameTree::default()));
         let boa = load(
             &net,
@@ -1833,22 +1847,28 @@ impl Page {
             );
             return;
         }
-        let fetched = match catpaw_web::net::local_response(&owner_page, &url) {
-            Some(Ok(response)) => Ok((response.url, response.body)),
-            Some(Err(e)) => Err(e),
-            None => {
-                let result = {
-                    let _span = catpaw_web::profile::span("wait", || "worker script".to_string());
-                    self.net.block_on(self.net.client().get(&url))
-                };
-                self.net.record_document(
-                    "GET",
-                    &url,
-                    result.as_ref().ok().map(|r| r.status.as_u16()),
-                );
-                match result {
-                    Ok(response) => Ok((response.url, response.body.to_vec())),
-                    Err(e) => Err(e.to_string()),
+        let mut service = owner_page.workers.take_service(local);
+        let fetched = if let Some(service) = service.as_mut() {
+            Ok((url.clone(), std::mem::take(&mut service.bytes)))
+        } else {
+            match catpaw_web::net::local_response(&owner_page, &url) {
+                Some(Ok(response)) => Ok((response.url, response.body)),
+                Some(Err(e)) => Err(e),
+                None => {
+                    let result = {
+                        let _span =
+                            catpaw_web::profile::span("wait", || "worker script".to_string());
+                        self.net.block_on(self.net.client().get(&url))
+                    };
+                    self.net.record_document(
+                        "GET",
+                        &url,
+                        result.as_ref().ok().map(|r| r.status.as_u16()),
+                    );
+                    match result {
+                        Ok(response) => Ok((response.url, response.body.to_vec())),
+                        Err(e) => Err(e.to_string()),
+                    }
                 }
             }
         };
@@ -1892,8 +1912,31 @@ impl Page {
                 return;
             }
         };
+        if owner_page.workers.is_shared(local)
+            && let Err(message) = boa.init_shared_worker()
+        {
+            workers::worker_error(&owner_page, local, message, true);
+            return;
+        }
+        let lifecycle = if let Some(registration) = service {
+            match boa.install_service_globals(&registration.scope, &registration.client) {
+                Ok(start) => Some(start),
+                Err(message) => {
+                    workers::worker_error(&owner_page, local, message, true);
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         let source = String::from_utf8_lossy(&body).into_owned();
         boa.with_cx(|cx| workers::run_script(cx, &source, &script_url, module));
+        if let Some(start) = lifecycle {
+            if let Err(message) = boa.start_service_worker(start) {
+                workers::worker_error(&owner_page, local, message, true);
+                return;
+            }
+        }
         let key = self.next_worker;
         self.next_worker += 1;
         self.workers.push(WorkerRun {
@@ -1925,6 +1968,35 @@ impl Page {
                         name,
                         module,
                     } => self.spawn_worker(scope, worker, url, name, module),
+                    WorkerCommand::Connect { worker, channel } => {
+                        if let Some(key) = self.worker_key(scope, worker)
+                            && let Some(target) = self.scope_page(ScopeId::Worker(key))
+                        {
+                            workers::connect(
+                                target,
+                                channel,
+                                frames::origin_of(&page.url.borrow()),
+                            );
+                        }
+                    }
+                    WorkerCommand::Port {
+                        worker,
+                        channel,
+                        data,
+                    } => {
+                        if let Some(worker) = worker {
+                            if let Some(key) = self.worker_key(scope, worker)
+                                && let Some(target) = self.scope_page(ScopeId::Worker(key))
+                            {
+                                workers::receive_port(target, None, channel, data);
+                            }
+                        } else if let ScopeId::Worker(key) = scope
+                            && let Some(run) = self.workers.iter().find(|w| w.key == key)
+                            && let Some(owner) = self.scope_page(run.owner)
+                        {
+                            workers::receive_port(owner, Some(run.local), channel, data);
+                        }
+                    }
                     WorkerCommand::PostMessage { worker, data } => {
                         if let Some(key) = self.worker_key(scope, worker)
                             && let Some(target) = self.scope_page(ScopeId::Worker(key))
@@ -2162,6 +2234,17 @@ impl Page {
                     } => self.open_frame(id, frame, Some(element), url, srcdoc),
                     FrameCommand::OpenPopup { frame, url } => {
                         self.open_frame(id, frame, None, Some(url), None)
+                    }
+                    FrameCommand::Navigate { frame, request } => {
+                        if page.frames.element_of(frame).is_some()
+                            && let Some(child) = self.frame_mut(frame)
+                            && child.parent == id
+                        {
+                            // A fresh parent-directed form submission is not a
+                            // continuation of the child's automatic redirect chain.
+                            child.navigations = 0;
+                            self.navigate_frame(frame, request);
+                        }
                     }
                     FrameCommand::Close { frame } => self.close_frame(frame),
                     FrameCommand::PostMessage {

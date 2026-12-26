@@ -23,6 +23,7 @@ pub struct Input {
     pub status: u16,
     pub html: String,
     pub markdown: bool,
+    pub mime: String,
     pub encoding: &'static str,
     pub raw_source: Option<String>,
     pub headers: V,
@@ -187,6 +188,9 @@ impl Session {
         } else {
             opt.net.cookies_json = self.jar.clone()
         }
+        opt.page.load_fonts = !j.blocked("font") && !j.blocked("style") && j.block_hosts.is_empty();
+        opt.page.load_images =
+            !j.blocked("image") && j.block_hosts.is_empty() && self.init.is_empty();
         opt.page.viewport_width = j.width;
         opt.page.viewport_height = j.height;
         opt.page.device_pixel_ratio = j.scale as f64;
@@ -202,7 +206,7 @@ impl Session {
                 (v ^ b as u64).wrapping_mul(0x100000001b3)
             })
         });
-        opt.page.script_budget = Some(Duration::from_millis(j.timeout_ms.min(10000)));
+        opt.page.script_budget = Some(Duration::from_millis(j.timeout_ms));
         opt.storage = self.storage.clone();
         opt.limits.wall = Duration::from_millis(j.settle_ms.min(j.timeout_ms).max(1));
         opt.limits.virtual_ms = match j.wait_until.as_str() {
@@ -222,6 +226,7 @@ impl Session {
         let mut status = 0;
         let mut headers = json!({});
         let mut md = false;
+        let mut content_type = "text/html".to_owned();
         let mut encoding = "UTF-8";
         let mut raw_source = None;
         let html = if let Some(s) = &j.html {
@@ -246,10 +251,18 @@ impl Session {
                             .is_ok_and(|m| m.is_file() && m.len() <= 32_000_000),
                         "not_found: missing or oversized file"
                     );
-                    let mime = if path.extension().is_some_and(|s| s == "txt") {
-                        "text/plain"
-                    } else {
-                        "text/html"
+                    let mime = match path
+                        .extension()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("")
+                        .to_ascii_lowercase()
+                        .as_str()
+                    {
+                        "txt" => "text/plain",
+                        "xhtml" | "xht" => "application/xhtml+xml",
+                        "xml" => "application/xml",
+                        "svg" => "image/svg+xml",
+                        _ => "text/html",
                     };
                     (
                         mime.into(),
@@ -299,6 +312,9 @@ impl Session {
                 }
                 _ => bail!("bad_url: unsupported scheme"),
             };
+            if mime.ends_with("+xml") || matches!(mime.as_str(), "text/xml" | "application/xml") {
+                content_type = mime.clone();
+            }
             let doc = catpaw_fetch::decode_document(&bytes, charset.as_deref());
             encoding = doc.encoding;
             let decoded = doc.text;
@@ -332,6 +348,7 @@ impl Session {
             status,
             html,
             markdown: md,
+            mime: content_type,
             encoding,
             raw_source,
             headers,

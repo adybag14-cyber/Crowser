@@ -1,188 +1,26 @@
 //! Document-local @font-face resources for screenshot and print layout.
 //! Keep downloaded bytes away from the process-wide bundled font context.
 use crate::{job::Job, net, page::Tab};
-use catpaw_style::{MediaQueryList, StyleOptions};
+use catpaw_style::StyleOptions;
 use catpaw_text::{
     Fonts,
-    fontique::{Blob, FontInfoOverride, FontStyle, FontWeight},
+    fontique::{Blob, FontInfoOverride},
 };
-use cssparser::{Delimiter, ParseError, Parser, Token};
+use catpaw_web::font_source::{FACE_LIMIT, PAGE_LIMIT, decode};
 use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use url::Url;
 
-const FACE_LIMIT: usize = 16 * 1024 * 1024;
-const PAGE_LIMIT: usize = 32 * 1024 * 1024;
-
 #[derive(Default)]
-struct Face {
-    family: String,
-    sources: Vec<Url>,
-    weight: Option<FontWeight>,
-    style: Option<FontStyle>,
-}
-
-fn descriptor(p: &mut Parser<'_>, face: &mut Face, base: &Url) -> Result<(), ParseError<()>> {
-    let name = p.expect_ident_cloned()?;
-    p.expect_colon()?;
-    match name.to_ascii_lowercase().as_str() {
-        "font-family" => {
-            let mut family = String::new();
-            while let Ok(t) = p.next() {
-                let word = match t {
-                    Token::Ident(s) => s,
-                    Token::QuotedString(s) if family.is_empty() => s,
-                    _ => return Err(ParseError::unexpected_token()),
-                };
-                if !family.is_empty() {
-                    family.push(' ')
-                }
-                family.push_str(word);
-            }
-            if !family.is_empty() {
-                face.family = family;
-            }
-        }
-        "src" => {
-            let mut sources = Vec::new();
-            while !p.is_exhausted() {
-                if let Ok(s) = p.try_parse(|p| p.expect_url()) {
-                    if sources.len() < 8
-                        && let Ok(url) = base.join(&s)
-                    {
-                        sources.push(url);
-                    }
-                } else if p.next().is_err() {
-                    break;
-                }
-            }
-            if !sources.is_empty() {
-                face.sources = sources;
-            }
-        }
-        "font-weight" => {
-            let weight = match p.next()? {
-                Token::Number { value, .. } if (1.0..=1000.0).contains(value) => *value,
-                Token::Ident(s) if s.eq_ignore_ascii_case("bold") => 700.,
-                Token::Ident(s) if s.eq_ignore_ascii_case("normal") => 400.,
-                _ => return Err(ParseError::unexpected_token()),
-            };
-            face.weight = Some(FontWeight::new(weight));
-        }
-        "font-style" => {
-            face.style = match p.expect_ident()?.to_ascii_lowercase().as_str() {
-                "normal" => Some(FontStyle::Normal),
-                "italic" => Some(FontStyle::Italic),
-                "oblique" => Some(FontStyle::Oblique(None)),
-                _ => None,
-            };
-        }
-        _ => {}
-    }
-    while p.next().is_ok() {}
-    Ok(())
-}
-
-fn scan(p: &mut Parser<'_>, base: &Url, opts: &StyleOptions, depth: usize, faces: &mut Vec<Face>) {
-    while let Ok(t) = p.next() {
-        let Token::AtKeyword(keyword) = t else {
-            continue;
-        };
-        let name = keyword.to_ascii_lowercase();
-        if name == "font-face" && faces.len() < 32 && p.expect_curly_bracket_block().is_ok() {
-            let _ = p.parse_nested_block(|d| -> Result<(), ParseError<()>> {
-                let mut face = Face::default();
-                while !d.is_exhausted() {
-                    let _ = d.parse_until_after(Delimiter::Semicolon, |part| {
-                        descriptor(part, &mut face, base)
-                    });
-                }
-                if !face.family.is_empty() && !face.sources.is_empty() {
-                    faces.push(face)
-                }
-                Ok(())
-            });
-        } else if depth < 8 && matches!(name.as_str(), "media" | "layer" | "supports") {
-            let start = p.position();
-            loop {
-                match p.next() {
-                    Ok(Token::CurlyBracketBlock) => {
-                        let condition = p.slice_from(start).trim_end_matches('{').trim();
-                        let matches = match name.as_str() {
-                            "media" => MediaQueryList::parse(condition).matches(opts),
-                            "supports" => catpaw_style::supports::supports(condition),
-                            _ => true,
-                        };
-                        if matches {
-                            let _ = p.parse_nested_block(|d| -> Result<(), ParseError<()>> {
-                                scan(d, base, opts, depth + 1, faces);
-                                Ok(())
-                            });
-                        }
-                        break;
-                    }
-                    Ok(Token::Semicolon) | Err(_) => break,
-                    _ => {}
-                }
-            }
-        }
-    }
-}
-
-fn u32_at(bytes: &[u8], at: usize) -> Option<usize> {
-    Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?) as usize)
-}
-fn decode(raw: Vec<u8>, limit: usize) -> Option<Vec<u8>> {
-    if raw.len() > limit {
-        return None;
-    }
-    let magic = raw.get(..4)?;
-    let sfnt = if matches!(magic, b"wOFF" | b"wOF2") {
-        let size = u32_at(&raw, 16)?;
-        if size > limit || size < 12 || u32_at(&raw, 8)? != raw.len() {
-            return None;
-        }
-        let tables = u16::from_be_bytes(raw.get(12..14)?.try_into().ok()?) as usize;
-        if tables == 0 || tables > 256 {
-            return None;
-        }
-        if magic == b"wOFF" {
-            // Bound the inflate buffer for every table, including the sum.
-            let mut total = 0usize;
-            for n in 0..tables {
-                total = total.checked_add(u32_at(&raw, 44 + n * 20 + 12)?)?;
-                if total > size {
-                    return None;
-                }
-            }
-            wuff::decompress_woff1(&raw).ok()?
-        } else {
-            wuff::decompress_woff2(&raw).ok()?
-        }
-    } else {
-        raw
-    };
-    if sfnt.len() > limit {
-        return None;
-    }
-    catpaw_text::skrifa::FontRef::from_index(&sfnt, 0).ok()?;
-    Some(sfnt)
-}
-
-#[derive(Default)]
-pub struct WebFonts {
-    faces: Vec<Face>,
-}
+pub struct WebFonts(catpaw_web::font_source::WebFonts);
 impl WebFonts {
     pub fn stylesheet(&mut self, css: &str, base: &Url, opts: &StyleOptions) {
-        if self.faces.len() < 32 && css.contains('@') {
-            scan(&mut Parser::new(css), base, opts, 0, &mut self.faces);
-        }
+        self.0.stylesheet(css, base, opts);
     }
     pub fn load(self, tab: &Tab, job: &Job) -> Arc<Mutex<Fonts>> {
-        if self.faces.is_empty() || job.blocked("font") {
+        if self.0.faces.is_empty() || job.blocked("font") {
             return catpaw_text::shared_fonts();
         }
         let mut fonts = Fonts::new();
@@ -194,7 +32,7 @@ impl WebFonts {
         opt.net.max_redirects = 0;
         opt.net.max_decoded_bytes = FACE_LIMIT;
         opt.net.max_response_bytes = FACE_LIMIT;
-        'family: for face in self.faces {
+        'family: for face in self.0.faces {
             for source in face.sources {
                 if remaining == 0 || requests >= 32 || started.elapsed() >= timeout {
                     break 'family;
@@ -265,18 +103,18 @@ mod tests {
             &base,
             &options,
         );
-        assert_eq!(fonts.faces.len(), 2);
-        assert_eq!(fonts.faces[0].family, "Some Face");
+        assert_eq!(fonts.0.faces.len(), 2);
+        assert_eq!(fonts.0.faces[0].family, "Some Face");
         assert_eq!(
-            fonts.faces[0].sources[0].as_str(),
+            fonts.0.faces[0].sources[0].as_str(),
             "https://example.org/file.woff2"
         );
         assert_eq!(
-            fonts.faces[0].sources[1].as_str(),
+            fonts.0.faces[0].sources[1].as_str(),
             "https://example.org/theme/test.ttf"
         );
-        assert_eq!(fonts.faces[1].family, "Multiple Words");
-        assert_eq!(fonts.faces[1].sources[0].scheme(), "data");
+        assert_eq!(fonts.0.faces[1].family, "Multiple Words");
+        assert_eq!(fonts.0.faces[1].sources[0].scheme(), "data");
     }
 
     #[test]

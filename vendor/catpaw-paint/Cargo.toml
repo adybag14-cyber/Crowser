@@ -1,0 +1,50 @@
+[package]
+edition = "2024"
+rust-version = "1.91"
+name = "catpaw-paint"
+version = "0.2.1"
+build = false
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "Painting for the CatPaw browser: display lists and screenshots with tiny-skia"
+homepage = "https://catpaw.sh"
+readme = false
+keywords = [
+    "browser",
+    "headless",
+    "agent",
+    "html",
+    "llm",
+]
+categories = ["web-programming"]
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/KernelErr/CatPaw"
+
+[lib]
+name = "catpaw_paint"
+path = "src/lib.rs"
+
+[dependencies.catpaw-dom]
+version = "0.2.1"
+
+[dependencies.catpaw-layout]
+version = "0.2.1"
+
+[dependencies.catpaw-text]
+version = "0.2.1"
+
+[dependencies.csscolorparser]
+version = "0.7"
+
+[dependencies.png]
+version = "0.18"
+
+[dependencies.style]
+version = "0.22"
+package = "stylo"
+
+[dependencies.tiny-skia]
+version = "0.12"

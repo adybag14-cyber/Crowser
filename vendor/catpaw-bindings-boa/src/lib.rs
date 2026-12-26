@@ -225,6 +225,55 @@ impl BoaPage {
         Ok(Self { context, runtime })
     }
 
+    pub fn install_service_globals(
+        &mut self,
+        scope: &url::Url,
+        client: &url::Url,
+    ) -> Result<JsObject, String> {
+        let context = &mut self.context;
+        let factory = context
+            .eval(Source::from_bytes(include_str!(
+                "extensions/service-scope.js"
+            )))
+            .map_err(|e| e.to_string())?;
+        let init = factory
+            .as_callable()
+            .ok_or("Invalid service worker scope")?;
+        let start = init
+            .call(
+                &JsValue::undefined(),
+                &[
+                    boa_engine::JsString::from(scope.as_str()).into(),
+                    boa_engine::JsString::from(client.as_str()).into(),
+                ],
+                context,
+            )
+            .map_err(|e| e.to_string())?;
+        start
+            .as_callable()
+            .ok_or_else(|| "Service worker failed to initialize".to_string())
+    }
+
+    pub fn start_service_worker(&mut self, start: JsObject) -> Result<(), String> {
+        if let Some(error) = self.runtime.page.errors.borrow().first() {
+            return Err(error.clone());
+        }
+        start
+            .call(&JsValue::undefined(), &[], &mut self.context)
+            .map_err(|e| e.to_string())?;
+        self.with_cx(|cx| cx.checkpoint());
+        Ok(())
+    }
+
+    pub fn init_shared_worker(&mut self) -> Result<(), String> {
+        self.context
+            .eval(Source::from_bytes(include_str!(
+                "extensions/shared-global.js"
+            )))
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
     /// Publish an inert, same-origin document view when a child finishes loading.
     /// No handles into the child's realm cross this boundary.
     pub fn present_frame(
@@ -243,6 +292,35 @@ impl BoaPage {
             .get(js_string!("contentWindow"), ctx)
             .ok()
             .and_then(|v| v.as_object());
+        // Only the embedder can grant a readable location. Keep the
+        // snapshot in the parent's realm, just like the document view.
+        let mut location = JsValue::undefined();
+        if let Some((url, _)) = document.as_ref() {
+            let view = JsObject::with_object_proto(ctx.intrinsics());
+            for (key, part) in [
+                ("href", url.as_str().to_string()),
+                ("origin", url.origin().ascii_serialization()),
+                ("protocol", url::quirks::protocol(url).to_string()),
+                ("hostname", url::quirks::hostname(url).to_string()),
+                ("port", url::quirks::port(url).to_string()),
+                ("host", url::quirks::host(url).to_string()),
+                ("pathname", url::quirks::pathname(url).to_string()),
+                ("search", url::quirks::search(url).to_string()),
+                ("hash", url::quirks::hash(url).to_string()),
+            ] {
+                let _ = view.create_data_property(
+                    boa_engine::JsString::from(key),
+                    boa_engine::JsString::from(part.as_str()),
+                    ctx,
+                );
+            }
+            if let Ok(to_string) = ctx.eval(Source::from_bytes(
+                "(function toString(){return this.href})",
+            )) {
+                let _ = view.create_data_property(js_string!("toString"), to_string, ctx);
+            }
+            location = view.into();
+        }
         let value = if let Some((url, markup)) = document {
             let arena = &rt.page.dom;
             let doc = arena.borrow_mut().create_document(DocumentData {
@@ -280,6 +358,15 @@ impl BoaPage {
         let _ = element.define_property_or_throw(js_string!("contentDocument"), desc.clone(), ctx);
         if let Some(window) = window {
             let _ = window.define_property_or_throw(js_string!("document"), desc, ctx);
+            let _ = window.define_property_or_throw(
+                js_string!("location"),
+                PropertyDescriptor::builder()
+                    .value(location)
+                    .configurable(true)
+                    .enumerable(true)
+                    .build(),
+                ctx,
+            );
         }
     }
 

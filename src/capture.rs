@@ -82,6 +82,9 @@ fn face(tab: &Tab, d: &Dom, n: NodeId) -> Option<ControlFace> {
     }
 }
 fn bitmap(bytes: &[u8]) -> Option<Pixmap> {
+    if let Some(svg) = catpaw_web::svg_raster::render(bytes, None) {
+        return Some(svg);
+    }
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
@@ -177,6 +180,17 @@ pub fn paint(
         if !j.blocked("image") {
             let mut size = 0usize;
             for n in all(d, d.document(), "img[src]").into_iter().take(128) {
+                if let Content::Live(page) = &tab.content
+                    && let Some(url) = d.attr(n, "src").and_then(|s| base.join(s).ok())
+                    && let Some(image) = page.state().canvases.image(url.as_str())
+                {
+                    size += image.data().len();
+                    if size > 128 * 1024 * 1024 {
+                        break;
+                    }
+                    images.insert(n, image.as_ref().clone());
+                    continue;
+                }
                 if let Some(url) = d.attr(n, "src").and_then(|s| base.join(s).ok())
                     && let Some(bytes) = tab
                         .images
@@ -198,12 +212,46 @@ pub fn paint(
             }
         }
         let fonts = web_fonts.load(tab, j);
+        let backgrounds = std::cell::RefCell::new(std::collections::HashMap::new());
+        let background_size = std::cell::Cell::new(0usize);
+        let background = |name: &str| -> Option<std::rc::Rc<Pixmap>> {
+            if j.blocked("image") || j.blocked("style") {
+                return None;
+            }
+            if let Some(previous) = backgrounds.borrow().get(name).cloned() {
+                return previous;
+            }
+            if backgrounds.borrow().len() >= 64 || background_size.get() >= 64 * 1024 * 1024 {
+                return None;
+            }
+            let url = base.join(name).ok()?;
+            if !crate::fonts::resource_allowed(tab, &url) {
+                return None;
+            }
+            let image = net::asset(&tab.options, j, &url, tab.folder.as_deref())
+                .ok()
+                .and_then(|bytes| bitmap(&bytes))
+                .filter(|p| p.data().len() + background_size.get() <= 64 * 1024 * 1024)
+                .map(std::rc::Rc::new);
+            if let Some(p) = &image {
+                background_size.set(background_size.get() + p.data().len())
+            }
+            backgrounds
+                .borrow_mut()
+                .insert(name.to_owned(), image.clone());
+            image
+        };
         let mut render = |styles: &mut StyleEngine| -> Result<Pixmap> {
             styles.restyle(d);
             let tree = LayoutTree::build(BuildInput {
                 dom: d,
                 styles,
                 fonts: &fonts,
+                image_size: &|node| {
+                    images
+                        .get(&node)
+                        .map(|image| (image.width(), image.height()))
+                },
                 viewport: Viewport {
                     width: j.width as _,
                     height: j.height as _,
@@ -255,10 +303,41 @@ pub fn paint(
             if let Some(lines) = text.take() {
                 crate::pdf::text_layer(d, styles, &tree, &opts, lines);
             }
+            let mut vectors = std::collections::HashMap::new();
+            let mut used = 0usize;
+            for node in d
+                .descendants(d.document())
+                .filter(|id| tag(d, *id) == "svg")
+                .take(128)
+            {
+                let Some(id) = tree.box_of(node) else {
+                    continue;
+                };
+                let rect = tree.content_box(id);
+                let size = (
+                    (rect.width * j.scale).round() as u32,
+                    (rect.height * j.scale).round() as u32,
+                );
+                if u64::from(size.0) * u64::from(size.1) > 16_777_216 {
+                    continue;
+                }
+                if let Some(pix) = catpaw_web::svg_raster::render(
+                    catpaw_dom::serialize::to_xml(d, node).as_bytes(),
+                    Some(size),
+                ) {
+                    used += pix.data().len();
+                    if used > 64 * 1024 * 1024 {
+                        break;
+                    }
+                    vectors.insert(node, pix);
+                }
+            }
             let content = catpaw_paint::Content {
+                background: &background,
                 replaced: &|id| {
-                    images
+                    vectors
                         .get(&id)
+                        .or_else(|| images.get(&id))
                         .cloned()
                         .or_else(|| active?.canvases.pixmap(id))
                 },

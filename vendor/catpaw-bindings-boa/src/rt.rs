@@ -274,6 +274,7 @@ pub struct Runtime {
     pub(crate) prelude: RefCell<Option<Prelude>>,
     typed: RefCell<[Option<JsObject>; 4]>,
     builtins: RefCell<HashMap<&'static str, JsValue>>,
+    service: RefCell<Option<JsObject>>,
     /// The key under which a proxy's `get` trap hands out its target.
     target_symbol: JsSymbol,
     /// How deeply Rust is nested inside calls into script.
@@ -387,6 +388,7 @@ impl Runtime {
             prelude: RefCell::new(None),
             typed: RefCell::new([None, None, None, None]),
             builtins: RefCell::new(HashMap::new()),
+            service: RefCell::new(None),
             target_symbol: JsSymbol::new(Some(js_string!("catpaw.target")))
                 .expect("symbol allocation cannot fail this early"),
             depth: Cell::new(0),
@@ -2159,6 +2161,103 @@ fn define_value_iteration(ctx: &mut Context, proto: &JsObject) -> JsResult<()> {
     Ok(())
 }
 
+// The generated overload dispatcher only checks arity. Both ImageData
+// constructors take two arguments, so dispatch by the typed array brand.
+fn encode_into(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    this_object(this, I::TextEncoder, ctx)?;
+    require_args(args, 2, "TextEncoder.encodeInto")?;
+    let source = string_from_js(arg(args, 0), ctx)?;
+    let array = arg(args, 1)
+        .as_object()
+        .ok_or_else(|| type_error("Expected Uint8Array"))?;
+    let dest = JsUint8Array::from_object(array.clone())?;
+    let offset = dest.byte_offset(ctx)?;
+    let length = dest.byte_length(ctx)?;
+    let mut written = 0usize;
+    let mut read = 0usize;
+    for c in source.chars() {
+        if written + c.len_utf8() > length {
+            break;
+        }
+        written += c.len_utf8();
+        read += c.len_utf16();
+    }
+    let buffer = dest.buffer(ctx)?;
+    if let Some(bytes) = buffer
+        .as_object()
+        .and_then(|v| JsArrayBuffer::from_object(v).ok())
+    {
+        if written > 0 {
+            let mut view = bytes
+                .data_mut()
+                .ok_or_else(|| type_error("Detached buffer"))?;
+            let target = view
+                .get_mut(offset..offset + written)
+                .ok_or_else(|| type_error("View exceeds buffer"))?;
+            target.copy_from_slice(&source.as_bytes()[..written]);
+        }
+    } else {
+        // Shared views are written through their indexed accessors.
+        for (i, b) in source.as_bytes()[..written].iter().enumerate() {
+            array.set(i as u32, u32::from(*b), true, ctx)?;
+        }
+    }
+    let summary = JsObject::with_object_proto(ctx.intrinsics());
+    summary.create_data_property(js_string!("read"), read as f64, ctx)?;
+    summary.create_data_property(js_string!("written"), written as f64, ctx)?;
+    Ok(summary.into())
+}
+
+fn image_data_ctor(new_target: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    use catpaw_web::{Web, generated as web};
+    require_new(new_target, "ImageData")?;
+    require_args(args, 2, "ImageData")?;
+    let first = arg(args, 0);
+    let array = first
+        .as_object()
+        .is_some_and(|obj| JsTypedArray::from_object(obj).is_ok());
+    let id = if array {
+        let data = buffer_from_js(first, ctx)?;
+        let w = arg(args, 1).to_u32(ctx)?;
+        let h = if arg(args, 2).is_undefined() {
+            None
+        } else {
+            Some(arg(args, 2).to_u32(ctx)?)
+        };
+        let opts = web::ImageDataSettings::from_js(arg(args, 3), ctx)?;
+        with_cx(ctx, |cx| {
+            <Web as web::ImageDataImpl>::constructor_overload2(cx, data, w, h, opts)
+        })
+    } else {
+        let w = first.to_u32(ctx)?;
+        let h = arg(args, 1).to_u32(ctx)?;
+        let opts = web::ImageDataSettings::from_js(arg(args, 2), ctx)?;
+        with_cx(ctx, |cx| {
+            <Web as web::ImageDataImpl>::constructor(cx, w, h, opts)
+        })
+    }
+    .map_err(|e| exception_to_js(e, ctx))?;
+    let value = wrap_constructed_object(id, new_target, I::ImageData, ctx)?;
+    if array {
+        cache(&value, "data", first, ctx);
+    }
+    Ok(value)
+}
+
+fn image_data_getter(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    use catpaw_web::{Web, generated as web};
+    if let Some(cached) = cached(this, "data", ctx) {
+        return Ok(cached);
+    }
+    let id = this_object(this, I::ImageData, ctx)?;
+    let data = with_cx(ctx, |cx| <Web as web::ImageDataImpl>::data(cx, id))
+        .map_err(|e| exception_to_js(e, ctx))?;
+    let array = boa_engine::object::builtins::JsUint8ClampedArray::from_iter(data.0, ctx)?;
+    let value = array.into();
+    cache(this, "data", &value, ctx);
+    Ok(value)
+}
+
 fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef) -> JsResult<()> {
     let global = ctx.global_object();
     let proto = JsObject::with_object_proto(ctx.intrinsics());
@@ -2171,6 +2270,23 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
     // A global interface exposes its members on the global object itself.
     let member_holder = if def.global { &global } else { &proto };
     for attr in def.attrs {
+        if def.id == I::ImageData && attr.name == "data" {
+            member_holder.insert_property(
+                js_string!("data"),
+                PropertyDescriptor::builder()
+                    .get(function(
+                        ctx,
+                        NativeFunction::from_fn_ptr(image_data_getter),
+                        "get data",
+                        0,
+                        false,
+                    ))
+                    .enumerable(true)
+                    .configurable(true)
+                    .build(),
+            );
+            continue;
+        }
         define_attr(ctx, member_holder, attr);
     }
     for op in def.ops {
@@ -2179,7 +2295,11 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
 
     let constructor = function(
         ctx,
-        NativeFunction::from_fn_ptr(def.constructor.unwrap_or(illegal_constructor)),
+        NativeFunction::from_fn_ptr(if def.id == I::ImageData {
+            image_data_ctor
+        } else {
+            def.constructor.unwrap_or(illegal_constructor)
+        }),
         def.name,
         def.constructor_length,
         true,
@@ -2273,6 +2393,32 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
     rt.constructors.borrow_mut()[def.id as usize] = Some(constructor);
     // Attach additional DOM members to the canonical prototype, including
     // when the first access comes from a native wrapper instead of a global.
+    if def.id == I::Navigator && catpaw_web::workers::allows_service(&rt.page) {
+        let getter = NativeFunction::from_copy_closure(|this, _, ctx| {
+            this_object(this, I::Navigator, ctx)?;
+            service_api(ctx)?.get(js_string!("container"), ctx)
+        });
+        proto.insert_property(
+            js_string!("serviceWorker"),
+            PropertyDescriptor::builder()
+                .get(function(ctx, getter, "get serviceWorker", 0, false))
+                .enumerable(true)
+                .configurable(true)
+                .build(),
+        );
+    }
+    if def.id == I::TextEncoder {
+        proto.insert_property(
+            js_string!("encodeInto"),
+            method_descriptor(function(
+                ctx,
+                NativeFunction::from_fn_ptr(encode_into),
+                "encodeInto",
+                2,
+                false,
+            )),
+        );
+    }
     if def.name == "Element" {
         typed::element(ctx, &proto);
     } else if def.name == "HTMLElement" {
@@ -2294,7 +2440,30 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
         "ReadableStream" => include_str!("extensions/streams.js"),
         _ => return Ok(()),
     };
-    extension_call(ctx, extra, &[proto.into(), JsString::from(def.name).into()])?;
+    let info = if def.id == I::HTMLImageElement {
+        let read = NativeFunction::from_copy_closure(|_, args, ctx| {
+            let node = node_from_js(arg(args, 0), I::HTMLImageElement, ctx)?;
+            let (width, height, done, url) = runtime(ctx).page.canvases.image_info(node);
+            Ok(JsArray::from_iter(
+                [
+                    JsValue::from(width),
+                    height.into(),
+                    done.into(),
+                    JsString::from(url.as_str()).into(),
+                ],
+                ctx,
+            )
+            .into())
+        });
+        function(ctx, read, "imageInfo", 1, false).into()
+    } else {
+        JsValue::undefined()
+    };
+    extension_call(
+        ctx,
+        extra,
+        &[proto.into(), JsString::from(def.name).into(), info],
+    )?;
     Ok(())
 }
 
@@ -2349,6 +2518,33 @@ fn legacy_constructor(ctx: &mut Context, key: &'static str) -> JsResult<JsValue>
 
 // Resolve independently to avoid touching an unrelated global if the page
 // has already replaced it. Each factory runs in its own document realm.
+fn service_api(ctx: &mut Context) -> JsResult<JsObject> {
+    let rt = runtime(ctx);
+    if let Some(value) = rt.service.borrow().clone() {
+        return Ok(value);
+    }
+    let create = NativeFunction::from_copy_closure(|_, args, ctx| {
+        let script = string_from_js(arg(args, 0), ctx)?;
+        let scope = string_from_js(arg(args, 1), ctx)?;
+        let options = catpaw_web::generated::WorkerOptions::from_js(arg(args, 2), ctx)?;
+        let id = with_cx(ctx, |cx| {
+            catpaw_web::workers::register_service(cx, &script, &scope, options)
+        })
+        .map_err(|e| exception_to_js(e, ctx))?;
+        runtime(ctx).wrap_object(id, ctx)
+    });
+    let ctor = function(ctx, create, "register", 3, false);
+    let api = extension_call(
+        ctx,
+        include_str!("extensions/service-client.js"),
+        &[ctor.into()],
+    )?
+    .as_object()
+    .ok_or_else(|| type_error("Missing service interfaces"))?;
+    *rt.service.borrow_mut() = Some(api.clone());
+    Ok(api)
+}
+
 fn lazy_builtin(ctx: &mut Context, key: &'static str) {
     let getter = NativeFunction::from_copy_closure(move |_, _, ctx| {
         let rt = runtime(ctx);
@@ -2358,6 +2554,58 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
             return Ok(value);
         }
         let value = match key {
+            "OffscreenCanvas"
+            | "ImageBitmap"
+            | "ImageBitmapRenderingContext"
+            | "createImageBitmap" => {
+                let allocate = NativeFunction::from_copy_closure(|_, args, ctx| {
+                    if let Some(blob) = args.first() {
+                        let blob = object_from_js(blob, I::Blob, ctx)?;
+                        let node = with_cx(ctx, |cx| catpaw_web::canvas::decode_blob(cx, blob))
+                            .map_err(|e| exception_to_js(e, ctx))?;
+                        return Ok(runtime(ctx).wrap_node(node, ctx));
+                    }
+                    let rt = runtime(ctx);
+                    let id = rt
+                        .page
+                        .dom
+                        .borrow_mut()
+                        .create_html_element("canvas", vec![]);
+                    Ok(rt.wrap_node(id, ctx))
+                });
+                let clear = NativeFunction::from_copy_closure(|_, args, ctx| {
+                    let id = node_from_js(arg(args, 0), I::HTMLCanvasElement, ctx)?;
+                    runtime(ctx).page.canvases.clear_pixels(id);
+                    Ok(JsValue::undefined())
+                });
+                let make = function(ctx, allocate, "makeCanvas", 0, false);
+                let clear = function(ctx, clear, "clearPixels", 1, false);
+                let api = extension_call(
+                    ctx,
+                    include_str!("offscreen.js"),
+                    &[make.into(), clear.into()],
+                )?
+                .as_object()
+                .ok_or_else(|| type_error("Canvas factory"))?;
+                for name in [
+                    "OffscreenCanvas",
+                    "ImageBitmap",
+                    "ImageBitmapRenderingContext",
+                    "createImageBitmap",
+                ] {
+                    let value = api.get(JsString::from(name), ctx)?;
+                    rt.builtins.borrow_mut().entry(name).or_insert(value);
+                }
+                return rt
+                    .builtins
+                    .borrow()
+                    .get(key)
+                    .cloned()
+                    .ok_or_else(|| type_error("Missing canvas interface"));
+            }
+            "OffscreenCanvasRenderingContext2D" => ctx
+                .global_object()
+                .get(js_string!("CanvasRenderingContext2D"), ctx)?,
             "visualViewport" => ctx.eval(boa_engine::Source::from_bytes(include_str!(
                 "extensions/viewport.js"
             )))?,
@@ -2367,6 +2615,42 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
                     .find(|def| def.name == key)
                     .ok_or_else(|| type_error("Missing CSS namespace"))?;
                 namespace_object(ctx, def).into()
+            }
+            "TextEncoderStream" | "TextDecoderStream" => {
+                let exports = ctx
+                    .eval(boa_engine::Source::from_bytes(include_str!(
+                        "extensions/codec-streams.js"
+                    )))?
+                    .as_object()
+                    .ok_or_else(|| type_error("Missing stream constructors"))?;
+                for name in ["TextEncoderStream", "TextDecoderStream"] {
+                    let value = exports.get(JsString::from(name), ctx)?;
+                    rt.builtins.borrow_mut().entry(name).or_insert(value);
+                }
+                return rt
+                    .builtins
+                    .borrow()
+                    .get(key)
+                    .cloned()
+                    .ok_or_else(|| type_error("Missing encoding stream"));
+            }
+            "ServiceWorker" | "ServiceWorkerContainer" | "ServiceWorkerRegistration" => {
+                service_api(ctx)?.get(JsString::from(key), ctx)?
+            }
+            "SharedWorker" => {
+                let connect = NativeFunction::from_copy_closure(|_, args, ctx| {
+                    let url = string_from_js(arg(args, 0), ctx)?;
+                    let opts = catpaw_web::generated::WorkerOptions::from_js(arg(args, 1), ctx)?;
+                    let (worker, port) =
+                        with_cx(ctx, |cx| catpaw_web::workers::open_shared(cx, url, opts))
+                            .map_err(|e| exception_to_js(e, ctx))?;
+                    let host = runtime(ctx);
+                    let w = host.wrap_object(worker, ctx)?;
+                    let p = host.wrap_object(port, ctx)?;
+                    Ok(JsArray::from_iter([w.into(), p.into()], ctx).into())
+                });
+                let connect = function(ctx, connect, "connect", 2, false);
+                extension_call(ctx, include_str!("extensions/shared.js"), &[connect.into()])?
             }
             "NodeFilter" => ctx.eval(boa_engine::Source::from_bytes(include_str!(
                 "extensions/filter.js"
@@ -2499,47 +2783,26 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
             }
         }
     }
-    let offscreen = NativeFunction::from_copy_closure(|_, _, ctx| {
-        let rt = runtime(ctx);
-        if let Some(value) = rt.builtins.borrow().get("OffscreenCanvas").cloned() {
-            return Ok(value);
+    if matches!(realm, Realm::Window) && catpaw_web::workers::allows_service(&rt.page) {
+        for key in [
+            "ServiceWorker",
+            "ServiceWorkerRegistration",
+            "ServiceWorkerContainer",
+        ] {
+            lazy_builtin(ctx, key);
         }
-        let allocate = NativeFunction::from_copy_closure(|_, _, ctx| {
-            let rt = runtime(ctx);
-            let id = rt
-                .page
-                .dom
-                .borrow_mut()
-                .create_html_element("canvas", vec![]);
-            Ok(rt.wrap_node(id, ctx))
-        });
-        let make = function(ctx, allocate, "makeCanvas", 0, false);
-        let factory = ctx.eval(boa_engine::Source::from_bytes(include_str!("offscreen.js")))?;
-        let create = factory
-            .as_callable()
-            .ok_or_else(|| type_error("Canvas factory"))?;
-        let class = create.call(&JsValue::undefined(), &[make.into()], ctx)?;
-        rt.builtins
-            .borrow_mut()
-            .insert("OffscreenCanvas", class.clone());
-        Ok(class)
-    });
-    let alias = NativeFunction::from_copy_closure(|_, _, ctx| {
-        ctx.global_object()
-            .get(js_string!("CanvasRenderingContext2D"), ctx)
-    });
-    for (key, method) in [
-        ("OffscreenCanvas", offscreen),
-        ("OffscreenCanvasRenderingContext2D", alias),
+    }
+    lazy_builtin(ctx, "SharedWorker");
+    lazy_builtin(ctx, "TextEncoderStream");
+    lazy_builtin(ctx, "TextDecoderStream");
+    for key in [
+        "OffscreenCanvas",
+        "OffscreenCanvasRenderingContext2D",
+        "ImageBitmap",
+        "ImageBitmapRenderingContext",
+        "createImageBitmap",
     ] {
-        global.insert_property(
-            JsString::from(key),
-            PropertyDescriptor::builder()
-                .get(function(ctx, method, key, 0, false))
-                .configurable(true)
-                .enumerable(false)
-                .build(),
-        );
+        lazy_builtin(ctx, key);
     }
     // Members whose glue is written by hand.
     rt.ensure(I::Crypto, ctx)?;
