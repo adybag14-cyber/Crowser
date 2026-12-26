@@ -124,7 +124,7 @@ All 50,743 files are [accounted for](bench/wpt/0.3.0-dev.7/README.md). The next 
 - [x] Support layout and paint containment, explicit intrinsic overrides and hidden-content sizing. Wire visibility checks to the actual layout.
 - [x] Implement typed module loading, indexed frame windows, form data events and text-control ranges. Check pixel-aligned SVG pattern output.
 - [ ] Measure dev.8 and dev.9 with the complete selection. Identify missing passes separately from the total score gaps.
-- [ ] Verify the ten portable dev.8 downloads against the original 2b394c1 commit, including the Android command-line binaries.
+- [x] Verify the ten portable dev.8 downloads against the original 2b394c1 commit, including the Android command-line binaries.
 
 ### Verified at 2b394c1
 

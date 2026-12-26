@@ -1,4 +1,8 @@
-# Crowser 0.2.2 downloads
+# Crowser downloads
+
+[Preview 0.3.0-dev.8](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.8) packages commit 2b394c1. All ten targets passed their [platform checks](https://github.com/adybag14-cyber/Crowser/actions/runs/51999206359), including native Mac tests and Android API 28 linker tests. Its [WPT report](../bench/wpt/0.3.0-dev.8/README.md) uses a separate CPU-optimized build from that same revision. For the preview, substitute 0.3.0-dev.8 in the example commands below and use the checksum file from the preview.
+
+## Stable 0.2.2
 
 The [GitHub release](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.2.2) has ten archives. Choose the operating system and processor of the machine where Crowser will run. Intel and AMD desktop PCs usually use x64. Apple silicon uses arm64.
 

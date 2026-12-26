@@ -2,7 +2,7 @@
 
 Crowser is an independent Rust port of [Blood Browser](https://github.com/context-dot-dev/blood-browser) for extracting, automating and capturing web pages. The CLI, HTTP service and automation endpoints run in one native program. Chromium and Blood are separate test controls. Neither is required at runtime.
 
-[Portable preview 0.3.0-dev.3](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.3) · [Stable 0.2.2](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.2.2) · [Build](#build) · [Read a page](#read-a-page) · [Capture](#capture) · [Automate](#automate)
+[Portable preview 0.3.0-dev.8](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.8) · [Stable 0.2.2](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.2.2) · [Build](#build) · [Read a page](#read-a-page) · [Capture](#capture) · [Automate](#automate)
 
 ## Progress on the independent engine
 
@@ -32,7 +32,7 @@ The [1,000-pair repeat](bench/dev/0.3.0-dev.3-repeat.md) on aa66453 gave Crowser
 
 ## Downloads
 
-[Preview 0.3.0-dev.3](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.3) and [stable 0.2.2](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.2.2) provide Windows, macOS, Linux glibc, Linux musl and Android CLI packages for x64 and ARM64. Check SHA256SUMS before unpacking. Each archive contains a manifest and notices. The macOS ARM64 preview was built and inspected on Intel macOS. The preceding [dev.2 preview](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.2) ran on Apple silicon. See the [packaging notes](packaging/README.md) for runtime requirements, verification and limitations.
+[Preview 0.3.0-dev.8](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.8) and [stable 0.2.2](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.2.2) provide Windows, macOS, Linux glibc, Linux musl and Android CLI packages for x64 and ARM64. Verify SHA256SUMS before unpacking. The [preview build](https://github.com/adybag14-cyber/Crowser/actions/runs/51999206359) tested both Mac architectures natively and both Android ABIs with the Android linker and Bionic. [Packaging notes](packaging/README.md) cover requirements and limitations. The preview contains 2b394c1. Later fixes for SVG patterns, forms and containment are in source on main.
 
 Run `crowser version` or `.\crowser.exe version` from the unpacked directory. For later work on the controller, live event streams and history navigation, build from main.
 

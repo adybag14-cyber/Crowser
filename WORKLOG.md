@@ -150,3 +150,5 @@
 
 - 20:21–20:23 UTC. The [complete 2b394c1 comparison](bench/wpt/0.3.0-dev.8/README.md) verified 11,774 functional passes, 14,224 visual passes and 1,678 crash checks. Relative to 96ee925, functional files gained 189 and lost 25. Visual files gained 981 and lost 291, including cases where the previous images were both blank. Fully white passes fell from 594 to 485. The lead check still needs 3,110 additional functional and 3,545 additional visual passes.
 - 20:22 UTC. Started the same three suites for 88013a9 after both prior full suites ended. Native binary SHA-256 de5b569557c23e9420e54f85b96882636e0d4750226dffae18c93e284fae565b. No candidate is used as a control.
+
+- 20:24 UTC. Published [0.3.0-dev.8](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.8) as a prerelease. Verified the 2b394c1 tag and all eleven remote asset sizes and digests after publication. 0.2.2 remains stable. Both Mac builds used native runners. Android CLI packages ran with API 28 Bionic on both architectures.
