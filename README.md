@@ -4,7 +4,7 @@ A Rust port of [Blood Browser](https://github.com/context-dot-dev/blood-browser)
 
 **Status** — The eleven page commands share a Rust page pipeline. Interactive sessions use Rust implementations of the browser protocols and a subset of their commands. Crowser uses CatPaw’s Rust engine libraries for the underlying web platform. This is a behavioural port. It does not reproduce every feature of Blood’s original engine.
 
-[Performance](bench/REPLICATION.md) · [Web Platform Tests](bench/wpt/README.md) · [Feature coverage and limits](COVERAGE.md) · [Test instructions](TESTING.md) · [Plan](PLAN.md) · [Work log](WORKLOG.md)
+[Performance](bench/REPLICATION.md) · [Web Platform Tests](bench/wpt/PROGRESS.md) · [Feature coverage and limits](COVERAGE.md) · [Test instructions](TESTING.md) · [Plan](PLAN.md) · [Work log](WORKLOG.md)
 
 ## Independent engine development
 
@@ -13,6 +13,8 @@ A Rust port of [Blood Browser](https://github.com/context-dot-dev/blood-browser)
 The [1,000-pair native repeat for 0.3.0-dev.3](bench/dev/0.3.0-dev.3-repeat.md) used the same inputs as its [100-pair run](bench/dev/0.3.0-dev.3.md). Crowser led Blood on 23 of the 24 comparable jobs. Fresh CLI HTML was inconclusive. Loopback fetch had a narrow lead of 7.137 ms versus 7.337 ms. Both PDF jobs differ in output and are unranked. These numbers are for the locally compiled aa66453 binary on this CPU.
 
 The [native 0.3.0-dev.2 timing run](bench/dev/0.3.0-dev.2.md) on e031853 had 22 clear wins and two inconclusive results over 24 paired jobs against Blood Browser 0.1.1. PDF results were excluded. It used CPU-specific code and 100 alternating pairs for each job.
+
+The [newer full engine run](bench/wpt/0.3.0-dev.3/README.md) on aa66453 passed **11,036 functional files**, **12,985 visual references** and **1,676 crash checks**. That still misses 8,073 functional and 11,080 visual files that Chromium passed. The [cross-version report](bench/wpt/PROGRESS.md) shows gains, losses, white images and areas where Blood also passed.
 
 On the [50,743-file WPT selection](bench/wpt/0.3.0-dev.2/README.md) the native build of the preview passed 10,892 of 21,686 functional files and 12,539 of 27,375 visual references. Chromium passed 18,710 and 23,543. The [earlier independent build](bench/wpt/0.3.0-dev/README.md) passed 10,144 and 11,953. Testing the preview against the 360 upstream automation cases reproduced the same [222 passes](bench/dev/0.3.0-dev.2-protocol.json) as 0.2.2.
 
