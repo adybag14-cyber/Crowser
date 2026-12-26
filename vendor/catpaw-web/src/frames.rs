@@ -34,7 +34,11 @@ pub enum MessageData {
     /// Ports transferred between objects within this document.
     Local(Value, Vec<ObjectId>),
     /// The graph and binary attachments, with no realm-specific handles.
-    Packet(catpaw_js::MessagePacket),
+    Packet(
+        catpaw_js::MessagePacket,
+        Vec<crate::channels::TransferredPort>,
+        usize,
+    ),
 }
 
 /// The shape of the frame tree, shared by every frame of a page: who is
@@ -534,10 +538,24 @@ pub(crate) fn dispatch_message(
             ("message", v)
         }
         MessageData::Value(v) => ("message", v),
-        MessageData::Packet(packet) => match cx.script.decode_message(packet) {
-            Ok(v) => ("message", v),
-            Err(_) => ("messageerror", Value::Null),
-        },
+        MessageData::Packet(packet, transferred, visible) => {
+            ports = transferred
+                .into_iter()
+                .map(|port| crate::channels::receive(cx, port))
+                .collect();
+            match cx.script.decode_message(packet, &ports) {
+                Ok(v) => {
+                    ports.truncate(visible);
+                    ("message", v)
+                }
+                Err(_) => {
+                    for id in ports.drain(..) {
+                        crate::channels::close_port(cx, id);
+                    }
+                    ("messageerror", Value::Null)
+                }
+            }
+        }
     };
     let mut event = Event::new(kind, false, false, cx.page.clock.peek());
     event.iface = InterfaceId::MessageEvent;
@@ -583,9 +601,23 @@ pub(crate) fn portable(
     {
         return Ok(MessageData::Value(data.clone()));
     }
-    cx.script
-        .encode_message(data, transfer)
-        .map(MessageData::Packet)
+    // Only native ports have an ObjectId. The script host checks the full
+    // graph and all transfers, including any side effects of JS getters.
+    let mut ports: Vec<_> = transfer
+        .iter()
+        .filter_map(|v| match v {
+            Value::Object(id) => Some(*id),
+            _ => None,
+        })
+        .collect();
+    let visible = ports.len();
+    let (packet, hidden) = cx.script.encode_message(data, transfer)?;
+    ports.extend(hidden);
+    let ports = ports
+        .into_iter()
+        .map(|id| crate::channels::release(cx, id))
+        .collect::<Fallible<_>>()?;
+    Ok(MessageData::Packet(packet, ports, visible))
 }
 
 /// The sender's own origin stands in for `/`.

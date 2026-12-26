@@ -190,7 +190,8 @@ All 50,743 files are [accounted for](bench/wpt/0.3.0-dev.8/README.md). The remai
 - [x] Transfer ArrayBuffers between independent worker and window realms. Check duplicate rejection before detachment, view offsets and shared backing stores.
 - [x] Move local MessagePort queues and entanglement. Check identity in MessageEvent.ports.
 - [x] Allow same-origin synchronous calls for serializable arguments. Reject calls into detached frames and block sandboxed access.
-- [ ] Share live DOM state across same-origin frames and implement cross-realm MessagePort and stream transfers.
+- [ ] Share live DOM state across same-origin frames.
+- [x] Transfer MessagePorts and streams between frames and workers.
 - [ ] Build and verify a portable preview including the message changes. Compare the native build separately.
 
 ### Verified at 249d7d1
@@ -199,4 +200,9 @@ The [dev.13 native comparison](bench/wpt/0.3.0-dev.13/README.md) needs another 2
 
 - [x] Verify the speed and output of the same dev.13 executable on every paired browser job.
 - [ ] Recheck dev.17 with the same 50,743 IDs and fresh timing samples.
-- [ ] Move queued port messages between workers and frames. Check channel identity, transferred byte buffers and transfer rollback.
+- [x] Move queued port messages between workers and frames. Check channel identity, transferred byte buffers and transfer rollback.
+
+### Tables and layout
+
+- [ ] Resolve shared table border conflicts, account for the winning edges during cell measurement and paint them once per grid edge.
+- [ ] Recheck CSS2 borders, table layout, empty tracks and spanning cells.

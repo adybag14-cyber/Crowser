@@ -1,4 +1,4 @@
-(DOMException, objectToString, errorConstructors, port) => {
+(DOMException, objectToString, errorConstructors, port, pipes) => {
   "use strict";
   // The structured clone algorithm for values that stay in this realm.
   const transfer = ArrayBuffer.prototype.transfer;
@@ -44,10 +44,8 @@
           break;
         case "ReadableStream":
         case "WritableStream":
-          if (item.locked) fail("A locked stream");
-          break;
         case "TransformStream":
-          if (item.readable.locked || item.writable.locked) fail("A locked stream");
+          pipes.kind(item);
           break;
         default: fail("An unsupported transferable");
       }
@@ -62,61 +60,7 @@
           (unique.has(item.readable) || unique.has(item.writable)))
         fail("A transform and its endpoints");
     }
-    // Forward data and errors through independent queues. The sender is
-    // locked only once the full graph has been cloned successfully.
-    function readable(source) {
-      let reader, reading = false, ended = false;
-      return new ReadableStream({
-        start(controller) {
-          commit.push(() => {
-            reader = source.getReader();
-            reader.closed.then(() => {
-              if (!ended && !reading) { ended = true; controller.close(); }
-            }, reason => {
-              if (!ended) { ended = true; controller.error(copyReason(reason)); }
-            }).catch(() => {});
-          });
-        },
-        async pull(controller) {
-          try {
-            reading = true;
-            const {value, done} = await reader.read();
-            reading = false;
-            if (ended) return;
-            if (done) { ended = true; controller.close(); }
-            else controller.enqueue(structuredClone(value));
-          } catch (e) {
-            if (!ended) {
-              ended = true;
-              controller.error(copyReason(e));
-              reader.cancel(copyReason(e)).catch(() => {});
-            }
-          }
-        },
-        cancel(reason) { ended = true; return reader.cancel(copyReason(reason)); }
-      }, {highWaterMark: 0});
-    }
-    function writable(destination) {
-      let writer;
-      return new WritableStream({
-        start(controller) {
-          commit.push(() => {
-            writer = destination.getWriter();
-            writer.closed.catch(reason => controller.error(copyReason(reason)));
-          });
-        },
-        async write(value) {
-          try { await writer.write(structuredClone(value)); }
-          catch (e) { throw copyReason(e); }
-        },
-        close() { return writer.close(); },
-        abort(reason) { return writer.abort(copyReason(reason)); }
-      });
-    }
-    function copyReason(reason) {
-      try { return structuredClone(reason); }
-      catch (error) { return error; }
-    }
+    const links = [];
     for (const item of transfers) {
       switch (tagOf(item)) {
         case "MessagePort": {
@@ -129,15 +73,14 @@
         case "ArrayBuffer":
           commit.push(() => transfer.call(item, 0));
           break;
-        case "ReadableStream": seen.set(item, readable(item)); break;
-        case "WritableStream": seen.set(item, writable(item)); break;
+        case "ReadableStream":
+        case "WritableStream":
         case "TransformStream": {
-          // Reconstitute the pair using the same internal slots as the
-          // realm's stream implementation. The two directions are independent.
-          const destination = new TransformStream();
-          destination._readable = readable(item.readable);
-          destination._writable = writable(item.writable);
-          seen.set(item, destination);
+          const name = pipes.kind(item);
+          const link = pipes.prepare(item, name);
+          links.push(link);
+          seen.set(item, pipes.receive(name, ...link.ports));
+          commit.push(link.start);
           break;
         }
       }
@@ -194,7 +137,9 @@
         case "Error": {
           const name = input.name;
           const constructor = Object.hasOwn(errorConstructors, name) ? errorConstructors[name] : Error;
-          const output = remember(new constructor(input.message));
+          const message = Object.getOwnPropertyDescriptor(input, "message");
+          const output = remember(message && "value" in message
+            ? new constructor(String(message.value)) : new constructor());
           if (Object.hasOwn(input, "cause")) Object.defineProperty(output, "cause", {
             value: clone(input.cause), configurable: true, writable: true
           });
@@ -223,9 +168,15 @@
           return fail(`A ${tag} object`);
       }
     };
-    const result = clone(value);
-    for (const item of transfers) validate(item);
-    for (const action of commit) action();
+    let result;
+    try {
+      result = clone(value);
+      for (const item of transfers) validate(item);
+      for (const action of commit) action();
+    } catch (error) {
+      for (const link of links) link.discard();
+      throw error;
+    }
     return collectPorts ? [result, ports] : result;
   }
 

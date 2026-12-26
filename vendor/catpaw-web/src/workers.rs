@@ -405,26 +405,9 @@ pub fn receive_port(
             .get(&(worker, channel))
             .copied();
         let Some(port) = id else { return };
-        let data = match data {
-            Some(MessageData::Value(value)) => value,
-            Some(MessageData::Local(..)) => return,
-            Some(MessageData::Packet(packet)) => match cx.script.decode_message(packet) {
-                Ok(v) => v,
-                Err(_) => {
-                    crate::events::fire(
-                        cx,
-                        catpaw_js::EventTargetRef::Object(port),
-                        "messageerror",
-                        false,
-                        false,
-                    );
-                    return;
-                }
-            },
-            None => {
-                crate::channels::close_port(cx, port);
-                return;
-            }
+        let Some(data) = data else {
+            crate::channels::close_port(cx, port);
+            return;
         };
         crate::channels::deliver(cx.page, port, data);
     });

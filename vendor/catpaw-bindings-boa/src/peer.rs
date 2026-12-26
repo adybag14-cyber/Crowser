@@ -15,12 +15,13 @@ fn endpoint(ctx: &mut Context, id: ObjectId) -> Option<(u64, Rc<RefCell<Context>
 fn encode(ctx: &mut Context, value: &JsValue) -> JsResult<MessagePacket> {
     let value = value_from_js(value, ctx)?;
     with_cx(ctx, |cx| cx.script.encode_message(&value, Vec::new()))
+        .map(|(data, _)| data)
         .map_err(|e| exception_to_js(e, ctx))
 }
 
 fn decode(ctx: &mut Context, data: MessagePacket) -> JsResult<JsValue> {
-    let value =
-        with_cx(ctx, |cx| cx.script.decode_message(data)).map_err(|e| exception_to_js(e, ctx))?;
+    let value = with_cx(ctx, |cx| cx.script.decode_message(data, &[]))
+        .map_err(|e| exception_to_js(e, ctx))?;
     value.into_js(ctx)
 }
 

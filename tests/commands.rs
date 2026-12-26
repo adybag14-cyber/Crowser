@@ -3141,3 +3141,184 @@ fn sender_port_is_rejected_and_target_port_becomes_detached() {
     ]);
     assert_eq!(out, json!(["DataCloneError", 8, "DataCloneError"]));
 }
+
+#[test]
+fn worker_port_transfer_preserves_queued_data_and_entanglement_in_both_directions() {
+    let result = json(&[
+        "eval",
+        "https://host.test/",
+        "--html",
+        r#"<!doctype html><script>
+        const code = "onmessage=e=>{const p=e.ports[0],r=[e.ports.length,e.data.p===p,e.data.same===p,p instanceof MessagePort];"+
+          "p.onmessage=m=>{ r.push(m.data); if(r.length===6) postMessage({r,p},[p]) };}";
+        const worker = new Worker(URL.createObjectURL(new Blob([code],{type:"text/javascript"})));
+        const c=new MessageChannel(), r=[];
+        c.port1.onmessage=()=>r.push("stale");
+        c.port2.postMessage("before");
+        worker.postMessage({p:c.port1,same:c.port1},[c.port1]);
+        c.port2.postMessage("after");
+        c.port1.close();
+        worker.onmessage=e=>{
+          const port=e.ports[0];
+          r.push(...e.data.r,e.data.p===port,port!==c.port1);
+          port.onmessage=m=>{r.push(m.data);port.postMessage("reply")};
+          c.port2.postMessage("back");
+        };
+        c.port2.onmessage=e=>{r.push(e.data);window.done=true};
+        </script>"#,
+        "--wait-function",
+        "!!window.done",
+        "--script",
+        "r",
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            1, true, true, true, "before", "after", true, true, "back", "reply"
+        ])
+    );
+}
+
+#[test]
+fn frame_port_transfer_handles_unreferenced_ports_and_nested_buffers() {
+    let result = json(&[
+        "eval",
+        "https://host.test/",
+        "--html",
+        r#"<!doctype html><body><script>
+        const f=document.createElement('iframe'), c=new MessageChannel(), out=[];
+        f.srcdoc='<script>onmessage=e=>{const p=e.ports[0];p.onmessage=m=>{const v=m.data;v[1]+=2;p.postMessage([v,e.data,e.ports.length],[v.buffer])};}<\/script>';
+        f.onload=()=>{
+          f.contentWindow.postMessage("start","*",[c.port1]);
+          const v=new Uint8Array([1,7,3]);
+          c.port2.postMessage(v,{transfer:[v.buffer]});
+          out.push(v.byteLength);
+        };
+        c.port2.onmessage=e=>{const [v,s,n]=e.data;out.push(v instanceof Uint8Array,...v,s,n);window.done=true};
+        document.body.appendChild(f);
+        </script>"#,
+        "--wait-function",
+        "!!window.done",
+        "--script",
+        "out",
+    ]);
+    assert_eq!(result, json!([0, true, 1, 9, 3, "start", 1]));
+}
+
+#[test]
+fn port_transfer_validates_the_complete_graph_before_detaching_anything() {
+    let result = json(&[
+        "eval",
+        "https://host.test/",
+        "--html",
+        "<body>",
+        "--script",
+        r#"
+        const w=new Worker(URL.createObjectURL(new Blob(["onmessage=()=>{}"],{type:"text/javascript"})));
+        const p=new MessageChannel().port1, q=new MessageChannel().port1, b=new ArrayBuffer(4),r=[];
+        try{w.postMessage({p},[b])}catch(e){r.push(e.name)}
+        try{w.postMessage({p},[b,p,p])}catch(e){r.push(e.name)}
+        try{w.postMessage({p,method(){}},[p,b])}catch(e){r.push(e.name)}
+        try{w.postMessage({get value(){structuredClone(q,{transfer:[q]});return 0}},[b,p,q])}catch(e){r.push(e.name)}
+        r.push(b.byteLength,structuredClone(p,{transfer:[p]}) instanceof MessagePort);
+        w.terminate();r
+        "#,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            "DataCloneError",
+            "DataCloneError",
+            "DataCloneError",
+            "DataCloneError",
+            4,
+            true
+        ])
+    );
+}
+
+#[test]
+fn cross_worker_stream_transfer_keeps_private_ports_out_of_the_event() {
+    let result = json(&[
+        "eval",
+        "https://host.test/",
+        "--html",
+        r#"<!doctype html><script>
+        const code = "onmessage=async e=>{try{const {input,output,link,again}=e.data;"+
+          "const reader=input.getReader(),writer=output.getWriter();"+
+          "const v=await reader.read();await writer.write(v.value+5);await writer.close();"+
+          "e.ports[0].postMessage([e.ports.length,link===e.ports[0],again===input,(await reader.read()).done]);"+
+          "}catch(ex){postMessage(String(ex))}}";
+        const worker=new Worker(URL.createObjectURL(new Blob([code],{type:"text/javascript"})));
+        const c=new MessageChannel(), input=new ReadableStream({start(ctrl){ctrl.enqueue(7);ctrl.close()}});
+        const output=new WritableStream({write(v){self.chunk=v},close(){self.closedSink=true}});
+        c.port2.onmessage=e=>self.observed=e.data;
+        worker.onmessage=e=>self.error=e.data;
+        worker.postMessage({input,again:input,link:c.port1,output},[input,c.port1,output]);
+        self.locks=[input.locked,output.locked];
+        </script>"#,
+        "--wait-function",
+        "!!self.error||!!(self.observed&&self.closedSink)",
+        "--script",
+        "self.error||[self.locks,self.observed,self.chunk]",
+    ]);
+    assert_eq!(result, json!([[true, true], [1, true, true, true], 12]));
+}
+
+#[test]
+fn stream_transfer_rejects_locked_and_duplicate_sides_before_commit() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<body>",
+        "--script",
+        r#"
+        const c=new MessageChannel(), t=new TransformStream(), b=new ArrayBuffer(8), r=[];
+        for(const list of [[b,t,t.readable],[t,b,t.writable],[t,t]]){
+          try{c.port1.postMessage({t},list)}catch(e){r.push(e.name)}
+        }
+        const reader=t.readable.getReader();
+        try{c.port1.postMessage({t},[b,t])}catch(e){r.push(e.name)}
+        reader.releaseLock();
+        r.push(t.readable.locked,t.writable.locked,b.byteLength);
+        r
+        "#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            "DataCloneError",
+            "DataCloneError",
+            "DataCloneError",
+            "DataCloneError",
+            false,
+            false,
+            8
+        ])
+    );
+}
+
+#[test]
+fn stream_cancellation_clones_only_own_error_message_data() {
+    let result = json(&[
+        "eval",
+        "--html",
+        "<body>",
+        "--script",
+        r#"
+        (async()=>{
+          let calls=0;
+          const input=new TypeError();
+          Object.defineProperty(input,"message",{get(){calls++;return "getter"}});
+          const copy=structuredClone(input);
+          const reason=new Promise(resolve=>{
+            const source=new ReadableStream({cancel:resolve});
+            structuredClone(source,{transfer:[source]}).cancel(input);
+          });
+          const value=await reason;
+          return [calls,copy.message,value instanceof TypeError,value.message];
+        })()
+        "#,
+    ]);
+    assert_eq!(result, json!([0, "", true, ""]));
+}

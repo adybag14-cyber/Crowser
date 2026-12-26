@@ -1,4 +1,4 @@
-(DOMException, objectToString, errors) => {
+(DOMException, objectToString, errors, unused, pipes) => {
   "use strict";
   // Only the record graph and raw byte payloads cross an engine boundary.
   // Keep one record per object; references use indexes even for cycles.
@@ -8,8 +8,19 @@
   };
   if (typeof Float16Array === "function") typed.Float16Array = Float16Array;
   const fail = () => { throw new DOMException("The value could not be cloned", "DataCloneError"); };
-  function encode(value) {
+  function encode(value, ports, streams) {
     const records = [], queue = [], objects = new Map(), bytes = [];
+    const handles = new Map();
+    for (let i = 0; i < ports.length; ++i) handles.set(ports[i], i);
+    const endpoints = new Map();
+    let nextPort = ports.length;
+    for (const stream of streams) {
+      const name = pipes.kind(stream);
+      if (name === "TransformStream" &&
+          (streams.includes(stream.readable) || streams.includes(stream.writable))) fail();
+      endpoints.set(stream, [name, nextPort]);
+      nextPort += name === "TransformStream" ? 2 : 1;
+    }
     function ref(item) {
       if (item === null || typeof item === "boolean" || typeof item === "string") return item;
       switch (typeof item) {
@@ -20,6 +31,7 @@
         case "object": break;
         default: fail();
       }
+      if (handles.has(item)) return ["port", handles.get(item)];
       if (!objects.has(item)) {
         objects.set(item, queue.length);
         queue.push(item);
@@ -29,6 +41,10 @@
     const root = ref(value);
     for (let i = 0; i < queue.length; i++) {
       const item = queue[i];
+      if (endpoints.has(item)) {
+        records.push(endpoints.get(item));
+        continue;
+      }
       const kind = objectToString.call(item).slice(8, -1);
       switch (kind) {
         case "Object": case "Array": {
@@ -56,11 +72,13 @@
           records.push(["box", ref(item.valueOf())]); break;
         case "Date": records.push([kind, ref(Date.prototype.getTime.call(item))]); break;
         case "RegExp": records.push([kind, item.source, item.flags]); break;
-        case "Error":
-          records.push([kind, item.name, String(item.message),
+        case "Error": {
+          const message = Object.getOwnPropertyDescriptor(item, "message");
+          records.push([kind, item.name, message && "value" in message ? String(message.value) : "",
             Object.hasOwn(item, "cause") ? ref(item.cause) : null,
             Object.hasOwn(item, "cause"), typeof item.stack === "string" ? item.stack : null]);
           break;
+        }
         case "DOMException": records.push([kind, item.message, item.name]); break;
         case "ArrayBuffer":
           if (item.detached) fail();
@@ -75,16 +93,36 @@
             kind === "DataView" ? item.byteLength : item.length]);
       }
     }
-    return [[root, records], bytes];
+    // Lock sources only after getters, graph serialization and byte
+    // attachment validation have all succeeded. A stream's private
+    // transport never appears in the public MessageEvent.ports list.
+    function commit() {
+      for (const [stream, [name]] of endpoints) if (pipes.kind(stream) !== name) fail();
+      const links = [], hidden = [];
+      try {
+        for (const [stream, [name]] of endpoints) {
+          const link = pipes.prepare(stream, name);
+          links.push(link);
+          hidden.push(...link.ports);
+        }
+        for (const link of links) link.start();
+        return hidden;
+      } catch (error) {
+        for (const link of links) link.discard();
+        throw error;
+      }
+    }
+    return [[root, records], bytes, commit];
   }
 
-  function decode(packet, bytes) {
+  function decode(packet, bytes, ports) {
     const [root, records] = packet;
     const objects = new Array(records.length);
     function deref(v) {
       if (!Array.isArray(v)) return v;
       switch (v[0]) {
         case "ref": return objects[v[1]];
+        case "port": return ports[v[1]];
         case "b": return BigInt(v[1]);
         case "n": return Number(v[1]);
         case "u": return undefined;
@@ -96,6 +134,8 @@
     for (let i = 0; i < records.length; i++) {
       const [kind, a, b, c, d] = records[i];
       switch (kind) {
+        case "ReadableStream": case "WritableStream": case "TransformStream":
+          objects[i] = pipes.receive(kind, ports[a], ports[a+1]); break;
         case "Object": objects[i] = {}; break;
         case "Array": objects[i] = new Array(b); break;
         case "Map": objects[i] = new Map(); break;

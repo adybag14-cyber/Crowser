@@ -1,29 +1,40 @@
-//! `MessageChannel`, `MessagePort` and `BroadcastChannel` within one
-//! realm. A local transfer moves the queue and entanglement. Sending
-//! the port itself across an engine boundary is not supported yet.
+//! Message ports move between frames and workers on the same browser thread.
+//! Each transferable endpoint carries its message queue. Neither its peer
+//! nor the page owning its current wrapper is kept alive by that route.
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
+use std::rc::{Rc, Weak};
 
-use catpaw_js::{EventTargetRef, Fallible, ObjectId, Value};
+use catpaw_js::{EventTargetRef, Exception, Fallible, ObjectId, Value};
 
 use crate::frames::{self, MessageData};
 use crate::generated::{self as web};
 use crate::page::{Cx, PageState};
 use crate::{Web, event_loop, platform_object};
 
-/// A port of a channel. Messages posted to it queue until the port is
-/// started (`start()`, or a `message` handler being set), then dispatch
-/// on the entangled port.
-pub struct MessagePortObject {
-    /// The other end, until either side closes.
-    other: Cell<Option<ObjectId>>,
-    remote: Cell<Option<(Option<crate::workers::WorkerId>, u32)>>,
+#[derive(Default)]
+struct Endpoint {
+    other: RefCell<Weak<Endpoint>>,
+    owner: RefCell<Option<(Weak<PageState>, ObjectId)>>,
     started: Cell<bool>,
     closed: Cell<bool>,
-    /// Messages for this port, waiting for it to start.
-    detached: Cell<bool>,
     pending: RefCell<VecDeque<MessageData>>,
+}
+
+/// In transit the port has no wrapper and no active task destination.
+#[derive(Clone)]
+pub struct TransferredPort(Rc<Endpoint>);
+
+impl std::fmt::Debug for TransferredPort {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TransferredPort")
+    }
+}
+
+pub struct MessagePortObject {
+    endpoint: RefCell<Option<Rc<Endpoint>>>,
+    remote: Cell<Option<(Option<crate::workers::WorkerId>, u32)>>,
 }
 platform_object!(MessagePortObject, MessagePort);
 
@@ -45,26 +56,37 @@ platform_object!(BroadcastChannelObject, BroadcastChannel);
 #[derive(Default)]
 pub struct Channels {
     broadcast: RefCell<Vec<ObjectId>>,
+    owner: RefCell<Weak<PageState>>,
+}
+
+pub fn attach(page: &Rc<PageState>) {
+    *page.channels.owner.borrow_mut() = Rc::downgrade(page);
 }
 
 fn blank_port(cx: &mut Cx<'_>) -> ObjectId {
-    let id = cx.page.alloc(MessagePortObject {
-        other: Cell::new(None),
+    cx.page.alloc(MessagePortObject {
+        endpoint: RefCell::new(None),
         remote: Cell::new(None),
-        started: Cell::new(false),
-        closed: Cell::new(false),
-        detached: Cell::new(false),
-        pending: RefCell::new(VecDeque::new()),
-    });
-    id
+    })
+}
+
+fn adopt(cx: &mut Cx<'_>, id: ObjectId, endpoint: Rc<Endpoint>) {
+    *endpoint.owner.borrow_mut() = Some((cx.page.channels.owner.borrow().clone(), id));
+    if !endpoint.closed.get() {
+        cx.pin(id);
+    }
+    let _ = with_port(cx, id, |p| *p.endpoint.borrow_mut() = Some(endpoint));
 }
 
 fn new_port(cx: &mut Cx<'_>) -> ObjectId {
     let id = blank_port(cx);
-    // A port stays reachable while its channel may deliver to it: the
-    // other end holds it. Both are pinned until closed.
-    cx.pin(id);
+    adopt(cx, id, Rc::default());
     id
+}
+
+fn endpoint(page: &PageState, id: ObjectId) -> Option<Rc<Endpoint>> {
+    page.try_with::<MessagePortObject, _>(id, |p| p.endpoint.borrow().clone())
+        .flatten()
 }
 
 fn with_port<R>(
@@ -76,8 +98,10 @@ fn with_port<R>(
 }
 
 pub fn transferable(page: &PageState, id: ObjectId) -> bool {
-    page.try_with::<MessagePortObject, _>(id, |p| !p.detached.get() && p.remote.get().is_none())
-        .unwrap_or(false)
+    page.try_with::<MessagePortObject, _>(id, |p| {
+        p.endpoint.borrow().is_some() && p.remote.get().is_none()
+    })
+    .unwrap_or(false)
 }
 
 /// Prepare an unentangled destination. It is not pinned until the
@@ -92,27 +116,26 @@ pub fn commit_transfer(cx: &mut Cx<'_>, from: ObjectId, to: ObjectId) -> Fallibl
             "Port is no longer transferable",
         ));
     }
-    let (other, pending, closed) = with_port(cx, from, |p| {
-        p.detached.set(true);
-        (
-            p.other.take(),
-            std::mem::take(&mut *p.pending.borrow_mut()),
-            p.closed.replace(true),
-        )
-    })?;
-    with_port(cx, to, |p| {
-        p.other.set(other);
-        p.closed.set(closed);
-        *p.pending.borrow_mut() = pending;
-    })?;
-    if let Some(other) = other {
-        with_port(cx, other, |peer| peer.other.set(Some(to)))?;
-    }
-    if !closed {
-        cx.pin(to);
+    let port = release(cx, from)?;
+    adopt(cx, to, port.0);
+    Ok(())
+}
+
+pub(crate) fn release(cx: &mut Cx<'_>, from: ObjectId) -> Fallible<TransferredPort> {
+    let port = with_port(cx, from, |p| p.endpoint.borrow_mut().take())?
+        .ok_or_else(|| Exception::data_clone("Port was already transferred"))?;
+    port.owner.borrow_mut().take();
+    port.started.set(false);
+    if !port.closed.get() {
         cx.unpin(from);
     }
-    Ok(())
+    Ok(TransferredPort(port))
+}
+
+pub(crate) fn receive(cx: &mut Cx<'_>, port: TransferredPort) -> ObjectId {
+    let id = blank_port(cx);
+    adopt(cx, id, port.0);
+    id
 }
 
 pub(crate) fn new_remote_port(
@@ -125,36 +148,58 @@ pub(crate) fn new_remote_port(
     port
 }
 
-pub(crate) fn deliver(page: &PageState, port: ObjectId, data: Value) {
-    queue_message(page, port, MessageData::Value(data));
-}
-
-fn queue_message(page: &PageState, port: ObjectId, data: MessageData) {
-    let started = page.try_with::<MessagePortObject, _>(port, |p| {
-        if p.closed.get() {
-            return false;
-        }
-        p.pending.borrow_mut().push_back(data);
-        p.started.get()
-    });
-    if started == Some(true) {
-        schedule(page, port);
+pub(crate) fn deliver(page: &PageState, port: ObjectId, data: MessageData) {
+    if let Some(destination) = endpoint(page, port) {
+        enqueue(&destination, data);
     }
 }
 
-// Keep a queued message with its port until its dispatch turn. A transfer
-// before that turn must move even messages for which a task was scheduled.
+// If the destination is part of its own delivery, the only way to start
+// that queue would be to read from it first. Drop the unreachable message
+// instead of retaining a cycle, including through nested port transfers.
+fn contains_port(data: &MessageData, target: &Rc<Endpoint>) -> bool {
+    let mut visit = Vec::new();
+    let children = |data: &MessageData, visit: &mut Vec<Rc<Endpoint>>| {
+        if let MessageData::Packet(_, ports, _) = data {
+            visit.extend(ports.iter().map(|port| port.0.clone()));
+        }
+    };
+    children(data, &mut visit);
+    while let Some(port) = visit.pop() {
+        if Rc::ptr_eq(&port, target) {
+            return true;
+        }
+        for queued in port.pending.borrow().iter() {
+            children(queued, &mut visit);
+        }
+    }
+    false
+}
+
+fn enqueue(target: &Rc<Endpoint>, data: MessageData) {
+    if target.closed.get() || contains_port(&data, target) {
+        return;
+    }
+    target.pending.borrow_mut().push_back(data);
+    if target.started.get()
+        && let Some((page, id)) = &*target.owner.borrow()
+        && let Some(page) = page.upgrade()
+    {
+        schedule(&page, *id);
+    }
+}
+
+// The task holds only the destination wrapper's ID. A transfer cancels the
+// old task without removing its message from the moving endpoint's queue.
 fn schedule(page: &PageState, port: ObjectId) {
     event_loop::queue_task(page, "port message", move |cx| {
-        let next = cx
-            .page
-            .try_with::<MessagePortObject, _>(port, |p| {
-                if p.closed.get() || !p.started.get() {
-                    return None;
-                }
-                p.pending.borrow_mut().pop_front()
-            })
-            .flatten();
+        let Some(port_state) = endpoint(cx.page, port) else {
+            return;
+        };
+        if port_state.closed.get() || !port_state.started.get() {
+            return;
+        }
+        let next = port_state.pending.borrow_mut().pop_front();
         if let Some(data) = next {
             frames::dispatch_message(cx, EventTargetRef::Object(port), data, String::new(), None);
         }
@@ -162,17 +207,13 @@ fn schedule(page: &PageState, port: ObjectId) {
 }
 
 pub(crate) fn start_port(page: &PageState, port: ObjectId) {
-    let count = page
-        .try_with::<MessagePortObject, _>(port, |p| {
-            if p.started.replace(true) || p.closed.get() {
-                0
-            } else {
-                p.pending.borrow().len()
-            }
-        })
-        .unwrap_or(0);
-    for _ in 0..count {
-        schedule(page, port);
+    let Some(state) = endpoint(page, port) else {
+        return;
+    };
+    if !state.closed.get() && !state.started.replace(true) {
+        for _ in 0..state.pending.borrow().len() {
+            schedule(page, port);
+        }
     }
 }
 
@@ -188,31 +229,31 @@ pub(crate) fn handler_set(page: &PageState, target: EventTargetRef, name: &str) 
 }
 
 pub(crate) fn close_port(cx: &mut Cx<'_>, port: ObjectId) {
-    if with_port(cx, port, |p| p.closed.get()).unwrap_or(true) {
+    let Some(state) = endpoint(cx.page, port) else {
+        return;
+    };
+    if state.closed.replace(true) {
         return;
     }
     if let Ok(Some((worker, channel))) = with_port(cx, port, |p| p.remote.take()) {
         crate::workers::send_port(cx.page, worker, channel, None);
     }
-    let other = with_port(cx, port, |p| {
-        p.closed.set(true);
-        p.other.take()
-    })
-    .unwrap_or(None);
-    cx.unpin(port);
-    if let Some(other) = other {
-        let _ = with_port(cx, other, |p| {
-            p.other.set(None);
-        });
+    state.pending.borrow_mut().clear();
+    state.owner.borrow_mut().take();
+    if let Some(other) = state.other.take().upgrade() {
+        other.other.take();
     }
+    cx.unpin(port);
 }
 
 impl web::MessageChannelImpl for Web {
     fn constructor(cx: &mut Cx<'_>) -> Fallible<ObjectId> {
         let port1 = new_port(cx);
         let port2 = new_port(cx);
-        with_port(cx, port1, |p| p.other.set(Some(port2)))?;
-        with_port(cx, port2, |p| p.other.set(Some(port1)))?;
+        let first = endpoint(cx.page, port1).expect("new port");
+        let second = endpoint(cx.page, port2).expect("new port");
+        *first.other.borrow_mut() = Rc::downgrade(&second);
+        *second.other.borrow_mut() = Rc::downgrade(&first);
         Ok(cx.page.alloc(MessageChannelObject { port1, port2 }))
     }
 
@@ -232,14 +273,6 @@ impl web::MessagePortImpl for Web {
         message: Value,
         transfer: Vec<Value>,
     ) -> Fallible<()> {
-        if let Some((worker, channel)) = with_port(cx, this, |p| p.remote.get())? {
-            let data = frames::portable(cx, &message, transfer)?;
-            crate::workers::send_port(cx.page, worker, channel, Some(data));
-            return Ok(());
-        }
-        let other = with_port(cx, this, |p| {
-            (!p.closed.get()).then(|| p.other.get()).flatten()
-        })?;
         if transfer
             .iter()
             .any(|v| matches!(v,Value::Object(port) if *port==this))
@@ -248,18 +281,13 @@ impl web::MessagePortImpl for Web {
                 "Cannot transfer the sending port",
             ));
         }
-        let doomed = other.is_some_and(|target| {
-            transfer
-                .iter()
-                .any(|v| matches!(v,Value::Object(port) if *port==target))
-        });
-        let (value, ports) = cx.script.clone_with_transfer(&message, transfer)?;
-        if doomed || other.is_none() {
-            for port in ports {
-                close_port(cx, port);
-            }
-        } else if let Some(target) = other {
-            queue_message(cx.page, target, MessageData::Local(value, ports));
+        let data = frames::portable(cx, &message, transfer)?;
+        if let Some((worker, channel)) = with_port(cx, this, |p| p.remote.get())? {
+            crate::workers::send_port(cx.page, worker, channel, Some(data));
+        } else if let Some(sender) = endpoint(cx.page, this)
+            && let Some(target) = sender.other.borrow().upgrade()
+        {
+            enqueue(&target, data);
         }
         Ok(())
     }

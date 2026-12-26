@@ -125,8 +125,12 @@ pub trait ScriptHost {
         &mut self,
         value: &Value,
         transfer: Vec<Value>,
-    ) -> Fallible<crate::MessagePacket>;
-    fn decode_message(&mut self, packet: crate::MessagePacket) -> Fallible<Value>;
+    ) -> Fallible<(crate::MessagePacket, Vec<ObjectId>)>;
+    fn decode_message(
+        &mut self,
+        packet: crate::MessagePacket,
+        ports: &[ObjectId],
+    ) -> Fallible<Value>;
 
     /// Keeps the script wrapper of a platform object alive (and its identity
     /// stable) until [`ScriptHost::unroot_object`]. Used while Rust has

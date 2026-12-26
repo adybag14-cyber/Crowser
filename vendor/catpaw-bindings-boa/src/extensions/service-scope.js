@@ -58,7 +58,7 @@
         get id(){return "client-1";}
         get type(){return "window";}
         get frameType(){return "top-level";}
-        postMessage(value){send(["message",value]);}
+        postMessage(value,options=[]){send(["message",value],options);}
     }
     class WindowClient extends Client{
         get visibilityState(){return "visible";}
@@ -97,23 +97,14 @@
             }
         } finally {lifecycle.delete(event);}
     }
-    const ports=new Map();
     receive("message",event=>{
         if(event instanceof ExtendableMessageEvent)return;
         event.stopImmediatePropagation();
         const [kind,body,info]=event.data;
         if(kind==="message"){
-            const list=info.map(id=>{
-                const link=new MessageChannel();
-                ports.set(id,link.port1);
-                link.port1.onmessage=e=>send(["port",id,e.data]);
-                return link.port2;
-            });
             void deliver(new ExtendableMessageEvent("message",{
-                data:body,source:client,origin:new URL(clientURL).origin,ports:list
+                data:body,source:client,origin:new URL(clientURL).origin,ports:event.ports
             }));
-        }else if(kind==="port"){
-            ports.get(body)?.postMessage(info);
         }else if(kind==="fetch"){
             (async()=>{
                 try{

@@ -12,7 +12,11 @@ self.addEventListener("install", event => {
 });
 self.addEventListener("activate",event=>event.waitUntil(self.clients.claim()));
 self.addEventListener("message",event=>{
-  event.source.postMessage([event.data, self.installed, self instanceof ServiceWorkerGlobalScope]);
+  if(event.ports.length) {
+    const port=event.ports[0];
+    event.data.view[0]++;
+    event.source.postMessage([port===event.data.port,port,event.data.view],{transfer:[port,event.data.view.buffer]});
+  } else event.source.postMessage([event.data, self.installed, self instanceof ServiceWorkerGlobalScope]);
 });
 self.addEventListener("fetch",event=>{
   if(new URL(event.request.url).pathname==="/app/handled")
@@ -56,9 +60,16 @@ with http.server.ThreadingHTTPServer(("127.0.0.1",0),Origin) as server:
           const active=await sw.ready;
           reg.active.postMessage("hello");
           const reply=await received;
+          const c=new MessageChannel(), view=new Uint8Array([23]);
+          const returned=new Promise(ok=>{sw.onmessage=ok;});
+          c.port2.postMessage("queued");
+          reg.active.postMessage({port:c.port1,view},[c.port1,view.buffer]);
+          const msg=await returned;
+          const queued=await new Promise(ok=>{msg.ports[0].onmessage=e=>ok(e.data);});
+          const port=[msg.data[0],msg.data[1]===msg.ports[0],msg.data[2][0],view.byteLength,queued];
           const content=await (await fetch("handled")).text();
           const fallback=await (await fetch("network")).text();
-          const result=[reg===active,reg.active.state,sw.controller===reg.active,reply,content,fallback];
+          const result=[reg===active,reg.active.state,sw.controller===reg.active,reply,content,fallback,port];
           result.push(await reg.unregister(),(await sw.getRegistrations()).length);
           for(const [script,scope] of [["bad.js","./"],["sw.js","/"],["https://outside.test/sw.js","./"]]){
             try {await sw.register(script,{scope});result.push("accepted");}
@@ -73,7 +84,7 @@ with http.server.ThreadingHTTPServer(("127.0.0.1",0),Origin) as server:
         result.check_returncode()
         data=json.loads(result.stdout)["data"]
         assert data==[True,"activated",True,[["hello",True,True],True],"handled here","from origin",
-                      True,0,"TypeError","SecurityError","SecurityError"],data
+                      [True,True,24,0,"queued"],True,0,"TypeError","SecurityError","SecurityError"],data
         assert "/app/handled" not in server.urls and "/app/network" in server.urls
     finally:
         server.shutdown()

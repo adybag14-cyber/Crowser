@@ -28,8 +28,6 @@
     for(const [id,pair] of pending){
       if(pair.reg===reg){pending.delete(id);pair.reject(new TypeError("Registration ended"));}
     }
-    for(const port of state.ports.values())port.close();
-    state.ports.clear();
     state.worker.dispatchEvent(new Event("statechange"));
   }
   class ServiceWorker extends EventTarget {
@@ -43,15 +41,7 @@
     postMessage(data,options=[]) {
       const state=states.get(clients.get(this));
       if(state.status==="redundant")throw new DOMException("Worker ended","InvalidStateError");
-      const ids=[];
-      for(const port of Array.isArray(options)?options:options?.transfer??[]){
-        if(!(port instanceof MessagePort))throw new DOMException("A MessagePort is required","DataCloneError");
-        const id=++serial;
-        ids.push(id);
-        state.ports.set(id,port);
-        port.onmessage=event=>state.host.postMessage(["port",id,event.data]);
-      }
-      state.host.postMessage(["message",data,ids]);
+      state.host.postMessage(["message",data],options);
     }
     get [Symbol.toStringTag](){return "ServiceWorker";}
   }
@@ -62,7 +52,7 @@
       if(key!==marker)throw new TypeError("Illegal constructor");
       const host=launch(url,scope,options);
       const worker=new ServiceWorker(marker,this);
-      const state={url,scope,host,worker,status:"installing",options,ports:new Map()};
+      const state={url,scope,host,worker,status:"installing",options};
       states.set(this,state);
       host.onerror=e=>{
         worker.dispatchEvent(new Event("error"));
@@ -76,7 +66,7 @@
           worker.dispatchEvent(new Event("statechange"));
           if(value==="activated" && location.href.startsWith(scope))resolveReady(this);
         }else if(type==="message"){
-          const msg=new MessageEvent("message",{data:value,origin:location.origin});
+          const msg=new MessageEvent("message",{data:value,origin:location.origin,ports:e.ports});
           Object.defineProperty(msg,"source",{value:worker});
           container.dispatchEvent(msg);
         }else if(type==="claim" && location.href.startsWith(scope)){
@@ -84,8 +74,6 @@
           container.dispatchEvent(new Event("controllerchange"));
         }else if(type==="unregister"){
           this.unregister();
-        }else if(type==="port"){
-          state.ports.get(value)?.postMessage(detail);
         }else if(type==="fetch"||type==="fetch-error"){
           const task=pending.get(value);
           if(!task||task.reg!==this)return;

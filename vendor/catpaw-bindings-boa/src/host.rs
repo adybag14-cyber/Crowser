@@ -178,8 +178,11 @@ impl<'a> BoaHost<'a> {
                 rt::ret(result, ctx)
             })
             .to_js_function(self.ctx.realm());
+            let pipes = self.ctx.eval(Source::from_bytes(include_str!(
+                "extensions/stream-transfer.js"
+            )))?;
             let function = self
-                .prelude_call(|p| &p.make_cloner, &[factory, port.into()])?
+                .prelude_call(|p| &p.make_cloner, &[factory, port.into(), pipes])?
                 .as_object()
                 .ok_or_else(|| rt::type_error("Missing clone algorithm"))?;
             if let Some(prelude) = self.rt.prelude.borrow_mut().as_mut() {
@@ -220,8 +223,11 @@ impl<'a> BoaHost<'a> {
         let factory = self.ctx.eval(Source::from_bytes(include_str!(
             "extensions/message-codec.js"
         )))?;
+        let pipes = self.ctx.eval(Source::from_bytes(include_str!(
+            "extensions/stream-transfer.js"
+        )))?;
         let codec = self
-            .prelude_call(|p| &p.make_cloner, &[factory])?
+            .prelude_call(|p| &p.make_cloner, &[factory, JsValue::undefined(), pipes])?
             .as_object()
             .ok_or_else(|| rt::type_error("Message codec unavailable"))?;
         if let Some(prelude) = self.rt.prelude.borrow_mut().as_mut() {
@@ -565,11 +571,13 @@ impl ScriptHost for BoaHost<'_> {
         &mut self,
         value: &Value,
         transfer: Vec<Value>,
-    ) -> Fallible<catpaw_js::MessagePacket> {
+    ) -> Fallible<(catpaw_js::MessagePacket, Vec<ObjectId>)> {
         use boa_engine::object::builtins::{JsArray, JsArrayBuffer};
         use boa_engine::{JsObject, js_string};
         let invalid = || Exception::data_clone("Invalid, duplicate or detached transferable");
         let mut buffers = Vec::with_capacity(transfer.len());
+        let mut streams = Vec::new();
+        let mut ports = Vec::new();
         let mut seen = std::collections::HashSet::<JsObject>::new();
         for item in &transfer {
             let object = self
@@ -579,7 +587,17 @@ impl ScriptHost for BoaHost<'_> {
             if !seen.insert(object.clone()) {
                 return Err(invalid());
             }
-            let buffer = JsArrayBuffer::from_object(object).map_err(|_| invalid())?;
+            if let Value::Object(id) = item {
+                if !catpaw_web::channels::transferable(&self.rt.page, *id) {
+                    return Err(invalid());
+                }
+                ports.push(*id);
+                continue;
+            }
+            let Ok(buffer) = JsArrayBuffer::from_object(object) else {
+                streams.push(item.clone());
+                continue;
+            };
             if !buffer.can_transfer_to_message() {
                 return Err(invalid());
             }
@@ -594,8 +612,17 @@ impl ScriptHost for BoaHost<'_> {
             .map_err(|e| rt::exception_from_js(e, self.ctx))?
             .as_callable()
             .ok_or_else(invalid)?;
+        let transferred = self.js_value(&Value::Array(
+            ports.iter().copied().map(Value::Object).collect(),
+        ));
+        let has_streams = !streams.is_empty();
+        let streams = self.js_value(&Value::Array(streams));
         let encoded = encoder
-            .call(&JsValue::undefined(), &[message], self.ctx)
+            .call(
+                &JsValue::undefined(),
+                &[message, transferred, streams],
+                self.ctx,
+            )
             .map_err(|e| rt::exception_from_js(e, self.ctx))?
             .as_object()
             .ok_or_else(invalid)?;
@@ -640,18 +667,42 @@ impl ScriptHost for BoaHost<'_> {
         }
         // Getters invoked while serializing could have detached a buffer.
         // Revalidate the entire list before committing any transfer.
-        if buffers.iter().any(|v| !v.can_transfer_to_message()) {
+        if buffers.iter().any(|v| !v.can_transfer_to_message())
+            || ports
+                .iter()
+                .any(|&id| !catpaw_web::channels::transferable(&self.rt.page, id))
+        {
             return Err(invalid());
         }
+        let hidden = if has_streams {
+            let commit = encoded
+                .get(2u32, self.ctx)
+                .map_err(|_| invalid())?
+                .as_callable()
+                .ok_or_else(invalid)?;
+            let hidden = commit
+                .call(&JsValue::undefined(), &[], self.ctx)
+                .map_err(|e| rt::exception_from_js(e, self.ctx))?;
+            rt::sequence_from_js(&hidden, self.ctx, |v, ctx| {
+                rt::object_from_js(v, catpaw_web::generated::InterfaceId::MessagePort, ctx)
+            })
+            .map_err(|_| invalid())?
+        } else {
+            Vec::new()
+        };
         for buffer in buffers {
             buffer
                 .detach(&JsValue::undefined())
                 .map_err(|_| invalid())?;
         }
-        Ok(catpaw_js::MessagePacket { text, attachments })
+        Ok((catpaw_js::MessagePacket { text, attachments }, hidden))
     }
 
-    fn decode_message(&mut self, packet: catpaw_js::MessagePacket) -> Fallible<Value> {
+    fn decode_message(
+        &mut self,
+        packet: catpaw_js::MessagePacket,
+        ports: &[ObjectId],
+    ) -> Fallible<Value> {
         let parsed = self
             .prelude_call(|p| &p.json_parse, &[JsString::from(packet.text).into()])
             .map_err(|e| rt::exception_from_js(e, self.ctx))?;
@@ -672,7 +723,10 @@ impl ScriptHost for BoaHost<'_> {
             .map_err(|e| rt::exception_from_js(e, self.ctx))?
             .as_callable()
             .ok_or_else(|| Exception::data_clone("Message decoder unavailable"))?;
-        let result = decoder.call(&JsValue::undefined(), &[parsed, data], self.ctx);
+        let received = self.js_value(&Value::Array(
+            ports.iter().copied().map(Value::Object).collect(),
+        ));
+        let result = decoder.call(&JsValue::undefined(), &[parsed, data, received], self.ctx);
         self.finish(result)
     }
     fn root_object(&mut self, id: ObjectId) {

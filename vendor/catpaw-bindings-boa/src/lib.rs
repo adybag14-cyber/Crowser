@@ -124,6 +124,7 @@ impl BoaPage {
     }
 
     fn with_realm(page: Rc<PageState>, realm: Realm) -> Result<Self, String> {
+        catpaw_web::channels::attach(&page);
         let jobs = Jobs::new();
         jobs.set_idle(Box::new(|ctx| {
             rt::with_cx(ctx, |cx| {
