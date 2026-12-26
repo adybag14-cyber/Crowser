@@ -45,4 +45,13 @@ Each checked item above records an implemented work area. [Coverage](COVERAGE.md
 - [x] Verify the package checks and repeat the same paired measurements for the fixed version.
 - [x] Measure resident memory after 5,000 requests and correct delayed purging in the listener.
 - [x] Repeat every native speed workload with 1,000 measured pairs. Keep the initial run.
-- [ ] Report all selected WPT outcomes for 0.2.2, including gains and losses.
+- [x] Report all selected WPT outcomes for 0.2.2, including gains and losses.
+
+## Remaining gaps after the 0.2.2 release
+
+- [ ] Improve HTML element behaviour and canvas operations. The largest functional shortfalls are in html/semantics, html/canvas, encoding and frame navigation.
+- [ ] Improve CSS2 layout, vertical writing modes, fragmentation, text shaping and web font selection. A total of 916 passing Crowser visual tests ended in a white image.
+- [ ] Investigate the six crash-test non-passes and the remaining automation failures. The case results distinguish timeouts, process errors and ordinary assertion failures.
+- [ ] Establish a clear lead on fresh CLI loopback fetch. The 1,000-pair measurement was inconclusive. PDF requires a stronger equivalence check before ranking performance.
+
+See [the WPT report](bench/wpt/README.md), [client results](bench/protocol-results.json) and [native repeat](bench/REPLICATION.md) for the measured gaps.

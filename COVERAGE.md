@@ -6,9 +6,13 @@ Baseline source [7930f96](https://github.com/context-dot-dev/blood-browser/tree/
 
 The page caches its lazy properties in a per-realm table. It leaves the active getter intact when returning a value. This fixes a repeated `new Image(...)` loop failing after the first pass. HTML editing states now inherit from the nearest valid ancestor. The standard page viewport comes directly from the engine. The capture and emulation paths retain their scale and explicit preference support. Linux builds share an allocator choice across glibc and musl. See the [mimalloc notice](licenses/mimalloc.txt).
 
-The final [0.2.2 build](https://github.com/adybag14-cyber/Crowser/actions/runs/51937124072) passed all ten packaging jobs and both Android runtime jobs. The local Linux release passed 24 command and two font unit tests, the service suite and 364 exact extraction comparisons. The packaged Windows x64 and Linux musl x64 binaries passed the Python and Node automation examples. The musl binary also passed Selenium, BiDi and the font pixel checks.
+The final [0.2.2 build](https://github.com/adybag14-cyber/Crowser/actions/runs/51937124072) passed all ten packaging jobs and both Android runtime jobs. The local Linux release passed 24 command and two font unit tests, the service suite and 364 exact extraction comparisons. The local Windows GNU build passed both automation drivers and the two-click shop example with the requested release settings. The packaged Windows x64 and Linux musl x64 binaries passed the Python and Node automation examples. The musl binary also passed Selenium, BiDi and the font pixel checks.
 
 The [0.2.2 automation inventory](bench/protocol-results.json) is identical to the [0.2.1 inventory](bench/history/v0.2.1-protocols.json), with 222 of 360 passing. The following table applies to both. The [native repeat](bench/REPLICATION.md) and [memory measurements](bench/memory/README.md) document speed and the increase in worker RSS.
+
+### Web Platform Tests
+
+The [paired inventory](bench/wpt/README.md) covers 21,686 functional files, 27,375 visual reference tests and 1,682 crash checks. Crowser 0.2.2 passed 8,005, 9,984 and 1,676 respectively. This leaves large functional and rendering gaps against both Blood and Chromium. The 0.2.2 crash-test non-passes include four timeouts and two other process errors. The number of screenshots returned in time cannot establish comparative browser safety or stability.
 
 ## 0.2.1 additions
 

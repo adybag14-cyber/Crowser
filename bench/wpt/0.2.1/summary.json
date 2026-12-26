@@ -390,10 +390,10 @@
         "chromium_timeouts": 0,
         "crowser": 49,
         "crowser_blank": 0,
-        "crowser_errors": 0,
+        "crowser_errors": 1,
         "crowser_passing_subtests": 0,
         "crowser_subtests": 0,
-        "crowser_timeouts": 2,
+        "crowser_timeouts": 1,
         "files": 51
       },
       "css/css-highlight-api": {
@@ -798,10 +798,10 @@
         "chromium_timeouts": 0,
         "crowser": 43,
         "crowser_blank": 0,
-        "crowser_errors": 1,
+        "crowser_errors": 0,
         "crowser_passing_subtests": 0,
         "crowser_subtests": 0,
-        "crowser_timeouts": 0,
+        "crowser_timeouts": 1,
         "files": 44
       },
       "css/css-text-decor": {
@@ -1514,10 +1514,10 @@
         "chromium_timeouts": 17,
         "crowser": 9984,
         "crowser_blank": 916,
-        "crowser_errors": 15,
+        "crowser_errors": 1,
         "crowser_passing_subtests": 0,
         "crowser_subtests": 0,
-        "crowser_timeouts": 431,
+        "crowser_timeouts": 445,
         "files": 27375
       },
       "css/CSS2": {
@@ -1531,10 +1531,10 @@
         "chromium_timeouts": 0,
         "crowser": 2249,
         "crowser_blank": 4,
-        "crowser_errors": 6,
+        "crowser_errors": 0,
         "crowser_passing_subtests": 0,
         "crowser_subtests": 0,
-        "crowser_timeouts": 27,
+        "crowser_timeouts": 33,
         "files": 6258
       },
       "css/WOFF2": {
@@ -1616,10 +1616,10 @@
         "chromium_timeouts": 0,
         "crowser": 9,
         "crowser_blank": 1,
-        "crowser_errors": 1,
+        "crowser_errors": 0,
         "crowser_passing_subtests": 0,
         "crowser_subtests": 0,
-        "crowser_timeouts": 13,
+        "crowser_timeouts": 14,
         "files": 38
       },
       "css/css-backgrounds": {
@@ -1633,10 +1633,10 @@
         "chromium_timeouts": 0,
         "crowser": 149,
         "crowser_blank": 34,
-        "crowser_errors": 1,
+        "crowser_errors": 0,
         "crowser_passing_subtests": 0,
         "crowser_subtests": 0,
-        "crowser_timeouts": 39,
+        "crowser_timeouts": 40,
         "files": 597
       },
       "css/css-borders": {
@@ -1650,10 +1650,10 @@
         "chromium_timeouts": 0,
         "crowser": 244,
         "crowser_blank": 127,
-        "crowser_errors": 1,
+        "crowser_errors": 0,
         "crowser_passing_subtests": 0,
         "crowser_subtests": 0,
-        "crowser_timeouts": 2,
+        "crowser_timeouts": 3,
         "files": 389
       },
       "css/css-box": {
@@ -1786,10 +1786,10 @@
         "chromium_timeouts": 0,
         "crowser": 179,
         "crowser_blank": 10,
-        "crowser_errors": 1,
+        "crowser_errors": 0,
         "crowser_passing_subtests": 0,
         "crowser_subtests": 0,
-        "crowser_timeouts": 21,
+        "crowser_timeouts": 22,
         "files": 441
       },
       "css/css-content": {
@@ -1990,10 +1990,10 @@
         "chromium_timeouts": 1,
         "crowser": 320,
         "crowser_blank": 85,
-        "crowser_errors": 1,
+        "crowser_errors": 0,
         "crowser_passing_subtests": 0,
         "crowser_subtests": 0,
-        "crowser_timeouts": 19,
+        "crowser_timeouts": 20,
         "files": 501
       },
       "css/css-inline": {
@@ -2483,10 +2483,10 @@
         "chromium_timeouts": 0,
         "crowser": 872,
         "crowser_blank": 144,
-        "crowser_errors": 1,
+        "crowser_errors": 0,
         "crowser_passing_subtests": 0,
         "crowser_subtests": 0,
-        "crowser_timeouts": 12,
+        "crowser_timeouts": 13,
         "files": 957
       },
       "css/css-values": {
@@ -2500,10 +2500,10 @@
         "chromium_timeouts": 0,
         "crowser": 103,
         "crowser_blank": 1,
-        "crowser_errors": 1,
+        "crowser_errors": 0,
         "crowser_passing_subtests": 0,
         "crowser_subtests": 0,
-        "crowser_timeouts": 2,
+        "crowser_timeouts": 3,
         "files": 229
       },
       "css/css-variables": {
@@ -2534,10 +2534,10 @@
         "chromium_timeouts": 2,
         "crowser": 4,
         "crowser_blank": 0,
-        "crowser_errors": 1,
+        "crowser_errors": 0,
         "crowser_passing_subtests": 0,
         "crowser_subtests": 0,
-        "crowser_timeouts": 52,
+        "crowser_timeouts": 53,
         "files": 317
       },
       "css/css-viewport": {
@@ -3097,10 +3097,10 @@
         "chromium_timeouts": 161,
         "crowser": 7805,
         "crowser_blank": 0,
-        "crowser_errors": 692,
+        "crowser_errors": 904,
         "crowser_passing_subtests": 404026,
         "crowser_subtests": 594264,
-        "crowser_timeouts": 1701,
+        "crowser_timeouts": 1489,
         "files": 21686
       },
       "content-security-policy": {
@@ -4457,10 +4457,10 @@
         "chromium_timeouts": 0,
         "crowser": 149,
         "crowser_blank": 0,
-        "crowser_errors": 0,
+        "crowser_errors": 2,
         "crowser_passing_subtests": 4526,
         "crowser_subtests": 5647,
-        "crowser_timeouts": 3,
+        "crowser_timeouts": 1,
         "files": 405
       },
       "custom-elements": {
@@ -4491,10 +4491,10 @@
         "chromium_timeouts": 4,
         "crowser": 340,
         "crowser_blank": 0,
-        "crowser_errors": 13,
+        "crowser_errors": 14,
         "crowser_passing_subtests": 8700,
         "crowser_subtests": 12123,
-        "crowser_timeouts": 29,
+        "crowser_timeouts": 28,
         "files": 653
       },
       "domparsing": {
@@ -4542,10 +4542,10 @@
         "chromium_timeouts": 0,
         "crowser": 245,
         "crowser_blank": 0,
-        "crowser_errors": 585,
+        "crowser_errors": 781,
         "crowser_passing_subtests": 191205,
         "crowser_subtests": 221896,
-        "crowser_timeouts": 198,
+        "crowser_timeouts": 2,
         "files": 1345
       },
       "eventsource": {
@@ -4627,10 +4627,10 @@
         "chromium_timeouts": 0,
         "crowser": 1950,
         "crowser_blank": 0,
-        "crowser_errors": 0,
+        "crowser_errors": 6,
         "crowser_passing_subtests": 2332,
         "crowser_subtests": 5872,
-        "crowser_timeouts": 46,
+        "crowser_timeouts": 40,
         "files": 3287
       },
       "html/cross-origin-embedder-policy": {
@@ -4814,10 +4814,10 @@
         "chromium_timeouts": 28,
         "crowser": 534,
         "crowser_blank": 0,
-        "crowser_errors": 52,
+        "crowser_errors": 53,
         "crowser_passing_subtests": 5512,
         "crowser_subtests": 14676,
-        "crowser_timeouts": 290,
+        "crowser_timeouts": 289,
         "files": 2099
       },
       "html/syntax": {
@@ -4831,10 +4831,10 @@
         "chromium_timeouts": 6,
         "crowser": 44,
         "crowser_blank": 0,
-        "crowser_errors": 0,
+        "crowser_errors": 2,
         "crowser_passing_subtests": 2991,
         "crowser_subtests": 8674,
-        "crowser_timeouts": 34,
+        "crowser_timeouts": 32,
         "files": 279
       },
       "html/the-xhtml-syntax": {
@@ -5069,10 +5069,10 @@
         "chromium_timeouts": 0,
         "crowser": 20,
         "crowser_blank": 0,
-        "crowser_errors": 0,
+        "crowser_errors": 4,
         "crowser_passing_subtests": 1235,
         "crowser_subtests": 1307,
-        "crowser_timeouts": 25,
+        "crowser_timeouts": 21,
         "files": 57
       },
       "workers": {

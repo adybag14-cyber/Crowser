@@ -37,17 +37,17 @@ Each cell below shows **Crowser wins / Blood wins / inconclusive** out of 12 com
 
 The previous release trailed Blood on the resident 200-node JS job. Crowser led in both native 0.2.2 trials. In the larger run the median was 3.941 ms versus 4.758 ms. The [five-burst memory check](bench/memory/README.md) also shows a cost. Four native page workers retained 63.4 MiB after the bursts, versus 37.4 MiB on 0.2.1. Results are specific to these inputs, machine and compiler settings.
 
-### 0.2.1 standards coverage
+### 0.2.2 standards coverage
 
 Crowser is well below Chromium on functional and visual coverage. The [paired WPT report](bench/wpt/README.md) uses Blood’s pinned selection of 50,743 files, including every error and timeout. This is a local subset of Web Platform Tests.
 
-| Group | Crowser 0.2.1 | Blood 0.1.1 | Chromium |
+| Group | Crowser 0.2.2 | Blood 0.1.1 | Chromium |
 | --- | ---: | ---: | ---: |
-| Functional | 7,805 / 21,686 | 14,883 | 18,710 |
-| Visual | 9,984 / 27,375 | 17,768 | 23,543 |
-| Crash checks | 1,677 / 1,682 | 1,682 | 1,641 |
+| Functional | 8,005 / 21,686 (36.9%) | 14,883 (68.6%) | 18,710 (86.3%) |
+| Visual | 9,984 / 27,375 (36.5%) | 17,768 (64.9%) | 23,543 (86.0%) |
+| Crash checks | 1,676 / 1,682 (99.6%) | 1,682 (100%) | 1,641 (97.6%) |
 
-Crash checks only require an image. Visual matches include entirely white pages. Compared to 0.2.0, the new version gained 163 functional passes, lost 90 visual passes and had 508 fewer white visual passes. See [the directory results](bench/wpt/0.2.1/summary.json) and [a changed rendering example](tests/wpt/README.md#checking-a-changed-visual-result).
+Crash checks only require an image. Visual matches include entirely white pages. Compared to 0.2.1, the port gained 200 functional passes overall, had identical visual passes and lost one crash pass. It matched Chromium's 292 passes on the 298 WOFF2 visual tests, with 291 of the same files passing. See [the directory results](bench/wpt/0.2.2/summary.json) and [a changed rendering example](tests/wpt/README.md#checking-a-changed-visual-result).
 
 ## Build
 

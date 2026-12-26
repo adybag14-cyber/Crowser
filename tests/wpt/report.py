@@ -46,8 +46,14 @@ def status(row):
     if row.get("status")==2:
         return "timeout"
     if "error" in row:
-        message=row["error"].lower()
-        return "timeout" if "timeout" in message or "deadline" in message else "error"
+        message=row["error"].lower().split("\n",1)[0]
+        # An unclassified process exit includes the CLI arguments, including
+        # "--timeout". That argument is not evidence of a timeout.
+        if message.startswith("command failed:"):
+            return "error"
+        if message.startswith(("page deadline exceeded","waiting for ","timeout waiting for renderer")):
+            return "timeout"
+        return "timeout" if ": timeout " in message and "ms exceeded" in message else "error"
     return "fail"
 
 
@@ -55,7 +61,7 @@ def main():
     p=argparse.ArgumentParser()
     p.add_argument("lab",type=Path)
     p.add_argument("--out",type=Path,default=Path("bench/wpt"))
-    p.add_argument("--version",default="0.2.1",choices=["0.2.0","0.2.1","blood-0.1.1"])
+    p.add_argument("--version",default="0.2.2",choices=["0.2.0","0.2.1","0.2.2","blood-0.1.1"])
     p.add_argument("--prefix",default="rust",help="result name before -harness, -ref and -crash")
     p.add_argument("--binary",default="candidate",help="Crowser executable in the lab")
     p.add_argument("--secure-controls",action="store_true",
@@ -70,7 +76,7 @@ def main():
     summary={"pin":suite["pin"],"selection_sha256":hashlib.sha256(selection.read_bytes()).hexdigest(),
              "platform":"Linux x86-64","chromium":"151.0.7922.108","groups":{}}
     revisions={"0.2.0":"628f68c3ec660c02a4d96867f5c1063e9676b1c0",
-               "0.2.1":"3785830a95d19d1bd2a96d17263673b02374db8e"}
+               "0.2.1":"3785830a95d19d1bd2a96d17263673b02374db8e","0.2.2":"fea22f6f1a186e6a2c2cc820e580769ad28c3801"}
     program="blood" if args.version=="blood-0.1.1" else "crowser"
     if args.blood_secure_rerun and program!="blood":
         p.error("The Blood HTTPS rerun only applies to Blood")
