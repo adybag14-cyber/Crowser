@@ -22,6 +22,40 @@ if file system.img | grep -q 'Android sparse'; then
     simg2img system.img raw.img
     mv raw.img system.img
 fi
+# Emulator images can be either a filesystem or a GPT disk. Extract only
+# from a partition that has the ext superblock signature.
+python3 - <<'PY'
+import os, struct
+with open("system.img","rb") as disk:
+    disk.seek(512)
+    header=disk.read(512)
+    if header[:8]!=b"EFI PART":
+        raise SystemExit(0)
+    lba,entries,width=struct.unpack_from("<QII",header,72)
+    for i in range(min(entries,128)):
+        disk.seek(lba*512+i*width)
+        entry=disk.read(width)
+        start,end=struct.unpack_from("<QQ",entry,32)
+        if not start or end<start:
+            continue
+        disk.seek(start*512+1080)
+        if disk.read(2)!=b"\x53\xef":
+            continue
+        print("Android ext partition",start,end)
+        disk.seek(start*512)
+        remaining=(end-start+1)*512
+        with open("filesystem.img","wb") as dst:
+            while remaining:
+                part=disk.read(min(remaining,1<<22))
+                if not part:
+                    raise EOFError("truncated partition")
+                dst.write(part)
+                remaining-=len(part)
+        os.replace("filesystem.img","system.img")
+        break
+    else:
+        raise RuntimeError("no ext partition found")
+PY
 mkdir -p root/system/{bin,lib64,etc} root/dev root/proc root/data/local/tmp
 base=""
 if debugfs -R 'stat /system/lib64' system.img 2>&1 | grep -q Inode; then base=/system; fi
