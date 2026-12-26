@@ -91,6 +91,12 @@ def main():
     before,latest,control=previous[0],current[0],blood[0]
     gaps=any(row["need"] for row in results.values())
     extra=[]
+    if args.version=="0.3.0-dev.8":
+        extra.append("- The 2b394c1 run uses 12 functional, eight visual and two crash workers. Both complete comparisons use the same per-file deadlines. Background work and differences in scheduling can affect timeouts.")
+        extra.append("- This version includes canvas groups, WebSocket byte accounting, XML namespace serialization, editing, script scheduling, inline spacing and orthogonal layout. Further changes on main are outside the measurement.")
+    if args.version=="0.3.0-dev.7":
+        extra.append("- The 96ee925 run and ef8747c used 12 functional, eight visual and two crash workers. Timing-sensitive results may vary. The recording includes all errors and timeouts.")
+        extra.append("- This build includes the history and dialog work, Streams and Fetch integration, XMLHttpRequest documents, anonymous tables, writing modes and positioned layout. Later changes are outside this comparison.")
     if args.version=="0.3.0-dev.5":
         extra.append("- This later run used 12 functional workers, eight visual workers and two crash workers. The three earlier development runs used eight, five and two. The per-file deadlines stayed fixed. Higher concurrency can change scheduling and timeouts.")
         extra.append("- The primary change since aa66453 is live event streaming plus controller work. A further same-address history and modal dialog change on main was tested separately. All 144 selected history files retained their pass/fail status in that focused check.")
@@ -131,7 +137,7 @@ def main():
         reference=control["groups"][kind]
         rows=[k for k in this if k!="all"]
         rows.sort(key=lambda x:this[x]["files"]-this[x]["crowser"], reverse=True)
-        areas=[k for k in ["encoding","workers","streams","fetch","eventsource","dom","html/canvas","html/semantics","html/syntax","css/css-conditional","css/selectors","css/css-grid","css/CSS2","css/css-writing-modes","css/css-backgrounds","css/css-transforms","css/css-fonts"] if k in this]
+        areas=[k for k in ["encoding","workers","streams","fetch","xhr","websockets","selection","eventsource","dom","html/canvas","html/semantics","html/syntax","css/css-conditional","css/selectors","css/css-grid","css/CSS2","css/css-text","css/filter-effects","css/css-writing-modes","css/css-backgrounds","css/css-transforms","css/css-fonts"] if k in this]
         areas+=sorted(rows,key=lambda k:this[k]["chromium"]-this[k]["both"],reverse=True)[:8]
         lines.extend(["### "+LABELS[kind],"",f"| Directory | Files | {args.previous} | {args.version} | Net | Blood | Chromium | Missing Chromium passes |",
                       "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"])
@@ -142,7 +148,7 @@ def main():
     lines.extend(["## Data","",
         f"SHA-256 of the native Rust executable is `{latest['crowser_sha256']}`. The test build used opt-level 3, fat LTO, one codegen unit, abort on panic and target-cpu=native.",
         "",
-        "[File results (CSV, gzip)](per-file.csv.gz) · [All directory results (JSON)](summary.json) · [Prior Rust release](../0.2.2/summary.json) · [Blood control](../blood-0.1.1/summary.json) · [Engine notes](../../../ENGINE.md)",""])
+        f"[File results (CSV, gzip)](per-file.csv.gz) · [All directory results (JSON)](summary.json) · [Previous Rust build](../{args.previous}/summary.json) · [Blood control](../blood-0.1.1/summary.json) · [Engine notes](../../../ENGINE.md)",""])
     if not args.check_only:
         (ROOT/args.version/"README.md").write_text("\n".join(lines),encoding="utf8")
     print("\n".join(lines[:lines.index("## File-by-file comparison")]))

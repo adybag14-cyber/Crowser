@@ -114,3 +114,7 @@ Beat Blood Browser on both functional WPT files and visual reftests with Crowser
 - [x] Add per-document selections, editing commands and handling for ordered and parser-inserted scripts.
 - [ ] Check the new engine on the complete selection. Compare lost passes by ID and keep each executable separate.
 - [ ] Close the remaining widely shared gaps in same-origin frame interaction, script timing, form controls, CSS sizing, layout, SVG paint and text.
+
+### Verified at 96ee925
+
+All 50,743 files are [accounted for](bench/wpt/0.3.0-dev.7/README.md). The next comparison is against this revision. Blood passes 4,458 functional files and 5,848 visual files that this build misses. Crowser passes 1,185 and 1,614 that Blood misses. The Chromium comparison still has 7,555 functional, 10,539 visual and seven crash passes to cover.

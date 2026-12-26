@@ -2,9 +2,9 @@
 from argparse import ArgumentParser
 from collections import Counter
 from compare import ROOT, LABELS, read
-from progress import assess, validate_controls, ok
+from progress import assess, validate_controls, ok, goal_report
 
-BUILDS = ["0.2.2", "0.3.0-dev", "0.3.0-dev.2", "0.3.0-dev.3", "0.3.0-dev.5"]
+BUILDS = ["0.2.2", "0.3.0-dev", "0.3.0-dev.2", "0.3.0-dev.3", "0.3.0-dev.5", "0.3.0-dev.7", "0.3.0-dev.8"]
 
 
 def render(versions):
@@ -34,6 +34,7 @@ def render(versions):
         lines.append(row(f"[Crowser {label}]({report})", data, "crowser"))
     lines.append(row("[Blood 0.1.1](blood-0.1.1/summary.json)",blood[0],"blood"))
     lines.append(row("Chromium " + latest[0]["chromium"],latest[0],"chromium"))
+    lines.extend(["", *goal_report(summary)])
     lines.extend(["", "## Gained and lost since each preceding checkpoint", "",
         "| Version | Suite | Gained | Lost | Net | Missing Chromium passes | Also passed by Blood |",
         "| --- | --- | ---: | ---: | ---: | ---: | ---: |"])

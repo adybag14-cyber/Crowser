@@ -10,15 +10,15 @@ The port implements eleven page commands and the surrounding automation protocol
 
 ### Web Platform Tests
 
-[The native run at ef8747c](bench/wpt/0.3.0-dev.5/README.md) used Blood's 50,743-file selection. **Chromium parity is still open.** Crowser missed 8,057 files Chromium passed in the functional suite and 11,080 in visual comparisons. Extra passes do not offset those gaps.
+[The complete native run at 96ee925](bench/wpt/0.3.0-dev.7/README.md) covers the same 50,743-file selection as the Blood control. The independent Rust engine gained 558 functional files and 549 reftests compared with ef8747c. Crowser still needs **3,274 functional and 4,235 visual passes** to exceed Blood in both groups. The stricter file-by-file Chromium comparison is also open.
 
-| Group | Files | Crowser 0.2.2 | Crowser 0.3.0-dev.5 | Blood 0.1.1 | Chromium |
+| Group | Files | Crowser 0.3.0-dev.5 | Crowser 0.3.0-dev.7 | Blood 0.1.1 | Chromium |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Functional | 21,686 | 8,005 | 11,052 | 14,883 | 18,710 |
-| Visual | 27,375 | 9,984 | 12,985 | 17,768 | 23,543 |
-| Crash checks | 1,682 | 1,676 | 1,676 | 1,682 | 1,641 |
+| Functional | 21,686 | 11,052 | 11,610 | 14,883 | 18,710 |
+| Visual | 27,375 | 12,985 | 13,534 | 17,768 | 23,543 |
+| Crash checks | 1,682 | 1,676 | 1,675 | 1,682 | 1,641 |
 
-The full run predates the separate history and dialog changes in e876c6f. The [downloadable dev.3 build](bench/wpt/0.3.0-dev.3/README.md) has its own measurements.
+The comparison predates the additional canvas, text, networking and scripting work at 2b394c1. The [dev.3 download](bench/wpt/0.3.0-dev.3/README.md) has separate measurements.
 
 [Results by version and feature](bench/wpt/PROGRESS.md) include gained and lost passes, fully white images and per-file outcomes. A crash check asks only whether capture finished within budget. The [earlier releases](bench/wpt/README.md) use the same controls.
 
