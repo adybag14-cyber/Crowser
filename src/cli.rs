@@ -1,0 +1,344 @@
+use crate::{
+    job::{COMMANDS, Job, failure},
+    net::Session,
+    render::{Output, render},
+};
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use serde_json::{Value as V, json};
+use std::{
+    fs,
+    io::{self, Write},
+    path::Path,
+};
+
+const HELP: &str = r#"Crowser • headless browser
+Usage: crowser COMMAND [OPTIONS] [URL...]
+
+  html  text  markdown  links  metadata  tables  extract  eval  screenshot  pdf  render
+  serve [--cdp] [--webdriver] [--mcp]      HTTP, browser automation or MCP
+  mcp                                     newline JSON-RPC over standard I/O
+  run FILE.js                             execute a saved page script
+  agent                                   interactive browser
+  doctor  reference  version  help
+
+Input and output
+  --html HTML                Literal document. Optional URL supplies the base.
+  --selector CSS             Use the first matching subtree
+  --script JS                Script for eval or render data
+  --spec JSON                Extraction fields, selectors and conversions
+  --outputs LIST             render: screenshot,markdown,html,text,data
+  --json  --timings          Result envelope and optional microsecond timings
+  -o, --output FILE          Defaults to stdout. {n} is the one-based job index.
+  --sync  -j, --concurrency N
+  --no-links  --no-images  --main-only  --prefer-markdown
+
+Browser
+  --actions JSON  --wait-for CSS  --wait-function JS  --wait-until EVENT
+  --timeout MS  --settle-ms MS  --delay-ms MS  --advance-ms MS
+  --clock-ms MS  --seed TEXT  --no-javascript  --dark
+  -H, --header 'Name: value'  -b, --cookie name=value  -A, --user-agent TEXT
+  --cookie-file FILE  --cookie-jar FILE  --language TEXT  --proxy URL  --no-proxy LIST
+  --block image,font,style,script,media
+
+Capture
+  --viewport WIDTHxHEIGHT  --width N  --height N  --scale N  --full-page
+  --format png|jpeg|csv|json  --quality 1..100  --transparent  --fixed-font NAME
+  --paper letter|legal|A4|A3|WxH  --margin LENGTHS  --page-ranges RANGES
+  --landscape  --print-background  --header-footer"#;
+fn cookie_input(raw: &str) -> Result<V> {
+    if let Ok(v) = serde_json::from_str(raw) {
+        return Ok(v);
+    }
+    let mut c = vec![];
+    for line in raw
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.starts_with('#'))
+    {
+        let f = line.split('\t').collect::<Vec<_>>();
+        if f.len() == 7 {
+            c.push(
+                json!({"domain":f[0],"path":f[2],"secure":f[3]=="TRUE","name":f[5],"value":f[6]}),
+            )
+        } else {
+            ensure!(line.contains('='), "bad_request: malformed cookie");
+            c.push(line.into())
+        }
+    }
+    Ok(V::Array(c))
+}
+fn emit(path: &str, bytes: &[u8], sync: bool) -> Result<()> {
+    if path == "-" {
+        io::stdout()
+            .lock()
+            .write_all(bytes)
+            .context("io: writing standard output")?
+    } else {
+        let mut f = fs::File::create(path).with_context(|| format!("io: creating {path}"))?;
+        f.write_all(bytes).context("io: writing output")?;
+        if sync {
+            f.sync_all()?;
+            #[cfg(unix)]
+            if let Some(p) = Path::new(path).parent() {
+                fs::File::open(if p.as_os_str().is_empty() {
+                    Path::new(".")
+                } else {
+                    p
+                })?
+                .sync_all()?
+            }
+        }
+    }
+    Ok(())
+}
+pub fn run(args: Vec<String>) -> Result<u8> {
+    let mut args = args.into_iter();
+    let cmd = args.next().unwrap_or_else(|| "help".into());
+    let mut args = args.peekable();
+    match cmd.as_str() {
+        "version" | "--version" | "-V" => {
+            println!("crowser {}", env!("CARGO_PKG_VERSION"));
+            return Ok(0);
+        }
+        "doctor" => {
+            println!(
+                "Crowser {} • {} {} • {} logical CPUs",
+                env!("CARGO_PKG_VERSION"),
+                std::env::consts::OS,
+                std::env::consts::ARCH,
+                std::thread::available_parallelism()?.get()
+            );
+            return Ok(0);
+        }
+        "reference" => {
+            println!(
+                "{}",
+                json!({"commands":COMMANDS,"defaults":Job::default(),"exits":{"success":0,"usage":2,"io":3,"load":4,"timeout":5,"render":6}})
+            );
+            return Ok(0);
+        }
+        "help" | "--help" | "-h" => {
+            println!("{HELP}");
+            return Ok(0);
+        }
+        _ => ensure!(
+            cmd == "eval" || COMMANDS.contains(&cmd.as_str()),
+            "bad_request: unknown command {cmd} (see --help)"
+        ),
+    }
+    let mut data = json!({});
+    let mut urls = vec![];
+    let mut output = "-".to_owned();
+    let mut sync = false;
+    let mut jar = None;
+    let mut cookies = vec![];
+    let mut workers = 4usize;
+    while let Some(arg) = args.next() {
+        if arg == "--" {
+            urls.extend(args);
+            break;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            urls.push(arg);
+            continue;
+        }
+        let (option, assigned) = arg
+            .split_once('=')
+            .map_or((arg.as_str(), None), |(k, v)| (k, Some(v.to_string())));
+        let mut value = || {
+            assigned
+                .clone()
+                .or_else(|| args.next())
+                .with_context(|| format!("bad_request: {option} requires a value"))
+        };
+        let key = match option {
+            "-o" => "output",
+            "-H" => "header",
+            "-b" => "cookie",
+            "-A" => "user-agent",
+            "-j" => "concurrency",
+            "-h" => "help",
+            "--timeout" => "timeout-ms",
+            "--no-js" => "no-javascript",
+            "--wait-selector" => "wait-for",
+            _ => option
+                .strip_prefix("--")
+                .context("bad_request: unknown short flag")?,
+        }
+        .replace('-', "_");
+        match key.as_str() {
+            "help" => {
+                println!("{HELP}");
+                return Ok(0);
+            }
+            "output" => output = value()?,
+            "concurrency" => {
+                workers = value()?
+                    .parse()
+                    .context("bad_request: invalid concurrency")?
+            }
+            "sync" => sync = true,
+            "header" => {
+                let h = value()?;
+                let (k, v) = h
+                    .split_once(':')
+                    .context("bad_request: expected name: value")?;
+                data["headers"][k.trim()] = v.trim().into()
+            }
+            "cookie" => cookies.push(V::from(value()?)),
+            "cookie_file" => match cookie_input(
+                &fs::read_to_string(value()?).context("io: reading cookie file")?,
+            )? {
+                V::Array(list) => cookies.extend(list),
+                V::Object(map) => {
+                    for (k, v) in map {
+                        cookies.push(json!({"name":k,"value":v}))
+                    }
+                }
+                _ => bail!("bad_request: invalid cookie file"),
+            },
+            "cookie_jar" => jar = Some(value()?),
+            "viewport" => {
+                let s = value()?;
+                let (w, h) = s
+                    .split_once('x')
+                    .context("bad_request: expected WIDTHxHEIGHT")?;
+                data["width"] = w
+                    .parse::<u32>()
+                    .context("bad_request: invalid width")?
+                    .into();
+                data["height"] = h
+                    .parse::<u32>()
+                    .context("bad_request: invalid height")?
+                    .into()
+            }
+            "outputs" | "block" | "no_proxy" | "block_hosts" => {
+                let mut list = data[&key].as_array().cloned().unwrap_or_default();
+                list.extend(value()?.split(',').map(|v| V::from(v.trim())));
+                data[&key] = V::Array(list)
+            }
+            "no_javascript" | "no_images" | "no_links" => data[&key[3..]] = false.into(),
+            "json" | "timings" | "dark" | "main_only" | "prefer_markdown" | "full_page"
+            | "transparent" | "landscape" | "print_background" | "header_footer" | "insecure"
+            | "reduced_motion" | "print_media" => data[&key] = true.into(),
+            "spec" | "actions" | "clip" | "quality" | "timeout_ms" | "scale" | "width"
+            | "height" | "delay_ms" | "advance_ms" | "settle_ms" | "clock_ms" => {
+                data[&key] = serde_json::from_str(&value()?)
+                    .with_context(|| format!("bad_request: invalid {option}"))?
+            }
+            "html" | "selector" | "format" | "script" | "paper" | "margin" | "page_ranges"
+            | "user_agent" | "language" | "proxy" | "seed" | "wait_for" | "wait_function"
+            | "wait_until" | "text_aa" | "fixed_font" | "animations" => {
+                data[&key] = value()?.into()
+            }
+            _ => bail!("bad_request: unknown flag {option}"),
+        }
+    }
+    ensure!(
+        (1..=64).contains(&workers),
+        "bad_request: concurrency must be 1..64"
+    );
+    if urls.len() > usize::from(data["html"].is_null()) {
+        if matches!(cmd.as_str(), "eval" | "evaluate") && data["script"].is_null() {
+            data["script"] = urls.pop().unwrap().into()
+        }
+        if cmd == "extract" && data["spec"].is_null() {
+            data["spec"] =
+                serde_json::from_str(&urls.pop().unwrap()).context("bad_request: invalid spec")?
+        }
+    }
+    if !cookies.is_empty() {
+        data["cookies"] = cookies.into()
+    }
+    if data["format"].is_null()
+        && cmd == "screenshot"
+        && output.to_ascii_lowercase().ends_with(".jpg")
+        || cmd == "screenshot"
+            && data["format"].is_null()
+            && output.to_ascii_lowercase().ends_with(".jpeg")
+    {
+        data["format"] = "jpeg".into()
+    }
+    let many = urls.len() > 1;
+    ensure!(
+        !many || jar.is_none(),
+        "bad_request: cookie jar requires one URL"
+    );
+    if many && output == "-" {
+        data["json"] = true.into()
+    }
+    if many && output != "-" {
+        ensure!(
+            output.contains("{n}"),
+            "bad_request: batch files require {{n}} in the filename"
+        )
+    }
+    if urls.is_empty() {
+        urls.push(String::new())
+    }
+    let mut session = Session {
+        private: true,
+        files: true,
+        ..Default::default()
+    };
+    if let Some(file) = &jar
+        && Path::new(file).exists()
+    {
+        session.jar = Some(fs::read_to_string(file).context("io: reading cookie jar")?)
+    }
+    let mut exit = 0;
+    // A bounded batch keeps the order of both stdout and file numbers.
+    for (i, group) in urls.chunks(workers).enumerate() {
+        let mut results = vec![];
+        for (offset, url) in group.iter().enumerate() {
+            let id = (i * workers + offset + 1).to_string();
+            data["url"] = url.clone().into();
+            let mut sess = session.clone();
+            let j = Job::parse(&cmd, data.clone())?;
+            let name = id.clone();
+            let process = move || {
+                let r = render(&mut sess, &j, &name);
+                (sess, r)
+            };
+            if many {
+                results.push((
+                    id,
+                    Some(
+                        std::thread::Builder::new()
+                            .stack_size(crate::STACK)
+                            .spawn(process)?,
+                    ),
+                    None,
+                ))
+            } else {
+                results.push((id, None, Some(process())))
+            }
+        }
+        for (id, handle, ready) in results {
+            let (sess, result) = if let Some(h) = handle {
+                h.join().map_err(|_| anyhow!("internal: worker panicked"))?
+            } else {
+                ready.unwrap()
+            };
+            let path = output.replace("{n}", &id);
+            match result {
+                Ok(Output { bytes, .. }) => emit(&path, &bytes, sync)?,
+                Err(e) => {
+                    let (code, _, error) = failure(&e, &id);
+                    exit = exit.max(code);
+                    if data["json"] == true || data["timings"] == true {
+                        emit(&path, format!("{error}\n").as_bytes(), sync)?
+                    } else {
+                        eprintln!("crowser: page {id}: {e}")
+                    }
+                }
+            }
+            if let Some(file) = &jar
+                && let Some(text) = sess.jar
+            {
+                emit(file, text.as_bytes(), sync)?
+            }
+        }
+    }
+    Ok(exit)
+}

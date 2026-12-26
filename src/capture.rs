@@ -1,0 +1,271 @@
+//! Paint one arena at a requested scale and clip. Layout stays in CSS pixels.
+use crate::{
+    job::Job,
+    net,
+    page::{Content, Tab},
+    read::{all, first, tag},
+};
+use anyhow::{Context, Result, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use catpaw_dom::{Dom, NodeId};
+use catpaw_layout::{BuildInput, LayoutTree, Viewport};
+use catpaw_paint::{ControlFace, Options, tiny_skia::Pixmap};
+use catpaw_style::{StyleEngine, StyleOptions};
+use catpaw_web::agent;
+use image::{
+    ExtendedColorType, ImageEncoder, RgbaImage,
+    codecs::{
+        jpeg::JpegEncoder,
+        png::{CompressionType, FilterType, PngEncoder},
+    },
+};
+use serde_json::{Value as V, json};
+
+pub struct Shot {
+    pub bytes: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    pub mime: &'static str,
+}
+impl Shot {
+    pub fn value(&self) -> V {
+        json!({"content_type":self.mime,"width":self.width,"height":self.height,"base64":STANDARD.encode(&self.bytes)})
+    }
+}
+fn face(tab: &Tab, d: &Dom, n: NodeId) -> Option<ControlFace> {
+    let p = if let Content::Live(p) = &tab.content {
+        Some(p.state())
+    } else {
+        None
+    };
+    let attr = |k: &str| d.attr(n, k).unwrap_or_default();
+    let ty = attr("type");
+    let value = || {
+        p.and_then(|p| agent::control_value(p, n))
+            .unwrap_or_else(|| {
+                if tag(d, n) == "textarea" {
+                    d.text_content(n)
+                } else {
+                    attr("value").into()
+                }
+            })
+    };
+    match tag(d, n) {
+        "input" if matches!(ty, "checkbox" | "radio") => Some(ControlFace::Check {
+            radio: ty == "radio",
+            checked: p.map_or_else(
+                || d.attr(n, "checked").is_some(),
+                |p| agent::is_checked(p, n),
+            ),
+        }),
+        "input" if matches!(ty, "button" | "submit" | "reset") => {
+            Some(ControlFace::Button { label: value() })
+        }
+        "textarea" | "input" => {
+            let mut text = value();
+            let placeholder = text.is_empty();
+            if placeholder {
+                text = attr("placeholder").into()
+            } else if ty == "password" {
+                text = "•".repeat(text.chars().count())
+            }
+            Some(if tag(d, n) == "textarea" {
+                ControlFace::Area { text, placeholder }
+            } else {
+                ControlFace::Field { text, placeholder }
+            })
+        }
+        "select" => {
+            let opt = p
+                .and_then(|p| agent::selected_options(p, n).first().copied())
+                .or_else(|| first(d, n, "option[selected]"))
+                .or_else(|| first(d, n, "option"))?;
+            Some(ControlFace::DropDown {
+                label: d.text_content(opt),
+            })
+        }
+        _ => None,
+    }
+}
+fn bitmap(bytes: &[u8]) -> Option<Pixmap> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    reader.limits(limits);
+    let img = reader.decode().ok()?.to_rgba8();
+    let mut map = Pixmap::new(img.width(), img.height())?;
+    for (pixel, src) in map.pixels_mut().iter_mut().zip(img.pixels()) {
+        *pixel = catpaw_paint::tiny_skia::ColorU8::from_rgba(src[0], src[1], src[2], src[3])
+            .premultiply()
+    }
+    Some(map)
+}
+pub fn pixels(tab: &Tab, j: &Job) -> Result<RgbaImage> {
+    tab.with_dom(|d| {
+        let base = first(d, d.document(), "base[href]")
+            .and_then(|n| tab.url.join(d.attr(n, "href")?).ok())
+            .unwrap_or_else(|| tab.url.clone());
+        let mut styles = StyleEngine::new(&StyleOptions {
+            viewport_width: j.width as f32,
+            viewport_height: j.height as f32,
+            device_pixel_ratio: j.scale,
+            base_url: base.clone(),
+            dark_mode: j.dark,
+        });
+        styles.set_quirks_mode(d.quirks_mode());
+        if !j.blocked("style") {
+            for n in all(d, d.document(), "style,link[rel~=stylesheet]")
+                .into_iter()
+                .take(256)
+            {
+                if tag(d, n) == "style" {
+                    styles.add_author_stylesheet(&d.text_content(n))
+                } else if let Some(url) = d.attr(n, "href").and_then(|s| base.join(s).ok())
+                    && let Ok(b) = net::asset(&tab.options, j, &url)
+                {
+                    styles.add_author_stylesheet(&String::from_utf8_lossy(&b))
+                }
+            }
+        }
+        if !j.fixed_font.is_empty() {
+            styles.add_author_stylesheet(&format!(
+                "pre,code,kbd,samp{{font-family:{},monospace}}",
+                crate::page::quote(&j.fixed_font)
+            ))
+        }
+        if j.kind == "pdf" && !j.print_background {
+            styles.add_author_stylesheet(
+                "*{background-color:transparent!important;background-image:none!important}",
+            )
+        }
+        let mut images = std::collections::HashMap::new();
+        if !j.blocked("image") {
+            let mut size = 0usize;
+            for n in all(d, d.document(), "img[src]").into_iter().take(128) {
+                if let Some(url) = d.attr(n, "src").and_then(|s| base.join(s).ok())
+                    && let Ok(bytes) = net::asset(&tab.options, j, &url)
+                    && let Some(map) = bitmap(&bytes)
+                {
+                    size += map.data().len();
+                    if size > 128 * 1024 * 1024 {
+                        break;
+                    }
+                    images.insert(n, map);
+                }
+            }
+        }
+        let render = |styles: &mut StyleEngine| -> Result<Pixmap> {
+            styles.restyle(d);
+            let tree = LayoutTree::build(BuildInput {
+                dom: d,
+                styles,
+                fonts: &catpaw_text::shared_fonts(),
+                viewport: Viewport {
+                    width: j.width as _,
+                    height: j.height as _,
+                },
+                scroll_offsets: &Default::default(),
+            });
+            let mut opts = Options {
+                width: j.width,
+                height: j.height,
+                scale: j.scale,
+                scroll: (0., 0.),
+            };
+            let active = if let Content::Live(p) = &tab.content {
+                Some(p.state())
+            } else {
+                None
+            };
+            if let Some(c) = &j.clip {
+                ensure!(c.width > 0. && c.height > 0., "bad_request: empty clip");
+                opts.scroll = (c.x, c.y);
+                opts.width = c.width.ceil() as u32;
+                opts.height = c.height.ceil() as u32;
+            } else if !j.selector.is_empty() {
+                let id = first(d, d.document(), &j.selector)
+                    .context("no_such_element: capture target not found")?;
+                let rect = tree
+                    .bounding_rect(d, id)
+                    .context("no_such_element: no visible box")?;
+                opts.scroll = (rect.x, rect.y);
+                opts.width = rect.width.ceil() as u32;
+                opts.height = rect.height.ceil() as u32;
+            } else if j.full_page {
+                if let Some(root) = tree.root() {
+                    let metrics = tree.scroll_metrics(root);
+                    opts.width = opts.width.max(metrics.scroll_width.ceil() as u32);
+                    opts.height = opts.height.max(metrics.scroll_height.ceil() as u32);
+                }
+            } else if let Some(p) = active {
+                opts.scroll = agent::window_scroll(p)
+            }
+            ensure!(
+                opts.width > 0
+                    && opts.height > 0
+                    && opts.width <= 32768
+                    && opts.height <= 32768
+                    && opts.width as f32 * opts.height as f32 * j.scale.powi(2) <= 64_000_000.,
+                "too_large: capture dimensions out of bounds"
+            );
+            let content = catpaw_paint::Content {
+                replaced: &|id| {
+                    images
+                        .get(&id)
+                        .cloned()
+                        .or_else(|| active?.canvases.pixmap(id))
+                },
+                controls: &|id| face(tab, d, id),
+                focused: active.and_then(|p| agent::focused(p)),
+            };
+            Ok(catpaw_paint::render_content(&tree, d, &opts, &content))
+        };
+        let mut map = render(&mut styles)?;
+        if j.transparent {
+            // Infer source alpha by compositing against two known backdrops.
+            styles.add_author_stylesheet("html {background-color:black!important}");
+            let black = render(&mut styles)?;
+            for (w, b) in map
+                .data_mut()
+                .chunks_exact_mut(4)
+                .zip(black.data().chunks_exact(4))
+            {
+                let a = 255 - w[0].saturating_sub(b[0]);
+                w[3] = a;
+                for i in 0..3 {
+                    w[i] = if a == 0 {
+                        0
+                    } else {
+                        (b[i] as u32 * 255 / a as u32).min(255) as u8
+                    }
+                }
+            }
+        }
+        RgbaImage::from_raw(map.width(), map.height(), map.take())
+            .context("internal: invalid pixel buffer")
+    })
+}
+pub fn shot(tab: &Tab, j: &Job) -> Result<Shot> {
+    let img = pixels(tab, j)?;
+    let (width, height) = img.dimensions();
+    let mut bytes = Vec::new();
+    let mime = if matches!(j.format.as_str(), "jpeg" | "jpg") {
+        JpegEncoder::new_with_quality(&mut bytes, j.quality)
+            .encode_image(&image::DynamicImage::ImageRgba8(img).to_rgb8())?;
+        "image/jpeg"
+    } else {
+        PngEncoder::new_with_quality(&mut bytes, CompressionType::Fast, FilterType::Sub)
+            .write_image(&img, width, height, ExtendedColorType::Rgba8)?;
+        "image/png"
+    };
+    Ok(Shot {
+        bytes,
+        width,
+        height,
+        mime,
+    })
+}

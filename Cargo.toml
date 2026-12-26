@@ -1,0 +1,41 @@
+[package]
+name = "crowser"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "A Rust port of Blood Browser's headless page and automation tools"
+repository = "https://github.com/adybag14-cyber/Crowser"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+
+[profile.dev]
+debug = 0
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+catpaw-engine = "=0.2.1"
+catpaw-dom = "=0.2.1"
+catpaw-style = "=0.2.1"
+catpaw-net = "=0.2.1"
+catpaw-web = "=0.2.1"
+catpaw-fetch = "=0.2.1"
+catpaw-layout = "=0.2.1"
+catpaw-paint = "=0.2.1"
+catpaw-text = "=0.2.1"
+boa_engine = { package = "catpaw-boa-engine", version = "=0.22.0", default-features = false }
+clap = { version = "4.5", features = ["derive"] }
+flate2 = "1"
+http = "1"
+httparse = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+percent-encoding = "2"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tungstenite = "0.26"
+url = "2"

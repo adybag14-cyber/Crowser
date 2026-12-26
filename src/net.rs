@@ -1,0 +1,305 @@
+//! The document fetch runs separately from scripts. Only the CLI may opt into local files.
+use crate::job::Job;
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use catpaw_engine::{PageOptions, SharedNet};
+use catpaw_net::{
+    CookieJar, HeaderName, HeaderValue, Method, NetError, NoProxy, Proxies, RequestOptions,
+};
+use serde_json::{Value as V, json};
+use std::{collections::HashMap, time::Duration};
+use url::Url;
+
+#[derive(Default, Clone)]
+pub struct Session {
+    pub private: bool,
+    pub files: bool,
+    pub jar: Option<String>,
+    pub storage: HashMap<String, Vec<(String, String)>>,
+    pub init: Vec<String>,
+}
+pub struct Input {
+    pub url: Url,
+    pub status: u16,
+    pub html: String,
+    pub markdown: bool,
+    pub headers: V,
+}
+pub fn parse_url(s: &str) -> Result<Url> {
+    let s = s.trim();
+    let raw = if s.is_empty() {
+        "about:blank".into()
+    } else if !s.contains("://") && !s.starts_with("data:") && !s.starts_with("about:") {
+        format!("https://{s}")
+    } else {
+        s.into()
+    };
+    let u = Url::parse(&raw).map_err(|e| anyhow!("bad_url: {e}"))?;
+    ensure!(
+        matches!(u.scheme(), "about" | "data" | "file" | "http" | "https"),
+        "bad_url: unsupported scheme"
+    );
+    Ok(u)
+}
+fn net_err(e: NetError) -> anyhow::Error {
+    let code = match e {
+        NetError::Timeout(_) => "timeout",
+        NetError::TooManyRedirects(_) => "too_many_redirects",
+        NetError::TooLarge(_) => "too_large",
+        NetError::PrivateAddress(_) => "blocked",
+        NetError::Tls(_) => "tls_failed",
+        NetError::Proxy(_) => "proxy_failed",
+        NetError::UnsupportedScheme(_) | NetError::InvalidUrl(_) => "bad_url",
+        _ => "connect_failed",
+    };
+    anyhow!("{code}: {e}")
+}
+pub fn data(raw: &str) -> Result<(String, Vec<u8>)> {
+    let (meta, text) = raw
+        .strip_prefix("data:")
+        .and_then(|s| s.split_once(','))
+        .context("bad_url: invalid data URL")?;
+    let bytes = percent_encoding::percent_decode_str(text).collect::<Vec<_>>();
+    let body = if meta.to_ascii_lowercase().ends_with(";base64") {
+        STANDARD.decode(bytes).context("bad_url: invalid base64")?
+    } else {
+        bytes
+    };
+    Ok((
+        meta.split(';').next().unwrap_or_default().to_lowercase(),
+        body,
+    ))
+}
+pub fn cookies(jar: &CookieJar) -> V {
+    V::Array(jar.entries().into_iter().map(|c|json!({"name":c.name,"value":c.value,"domain":c.domain,"path":c.path,"secure":c.secure,"httpOnly":c.http_only})).collect())
+}
+pub fn add_cookies(jar: &CookieJar, url: &Url, cookies: &V) -> Result<()> {
+    let add = |url: &Url, raw: &str| -> Result<()> {
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            http::header::SET_COOKIE,
+            HeaderValue::from_str(raw).context("bad_request: invalid cookie")?,
+        );
+        jar.store_response(url, &headers);
+        Ok(())
+    };
+    match cookies {
+        V::Null => {}
+        V::Object(map) => {
+            for (k, v) in map {
+                add(
+                    url,
+                    &format!(
+                        "{k}={}; Path=/",
+                        v.as_str()
+                            .context("bad_request: cookie values must be strings")?
+                    ),
+                )?
+            }
+        }
+        V::Array(list) => {
+            for c in list {
+                if let Some(text) = c.as_str() {
+                    add(url, text)?;
+                    continue;
+                }
+                let k = c["name"]
+                    .as_str()
+                    .context("bad_request: cookie needs name")?;
+                let value = c["value"].as_str().unwrap_or_default();
+                let origin = c["url"].as_str().and_then(|s| Url::parse(s).ok());
+                let mut raw = format!("{k}={value}; Path={}", c["path"].as_str().unwrap_or("/"));
+                if let Some(domain) = c["domain"].as_str().filter(|s| !s.is_empty()) {
+                    raw.push_str(&format!("; Domain={domain}"))
+                }
+                if c["secure"] == true {
+                    raw.push_str("; Secure")
+                }
+                if c["httpOnly"] == true || c["http_only"] == true {
+                    raw.push_str("; HttpOnly")
+                }
+                add(origin.as_ref().unwrap_or(url), &raw)?;
+            }
+        }
+        _ => bail!("bad_request: expected cookie array or object"),
+    }
+    Ok(())
+}
+impl Session {
+    pub fn options(&self, j: &Job, url: &Url) -> Result<PageOptions> {
+        let mut opt = PageOptions::default();
+        opt.net.allow_private_network = self.private;
+        opt.net.user_agent = j.user_agent.clone();
+        opt.net.accept_language = j.language.clone();
+        opt.net.timeout = Duration::from_millis(j.timeout_ms);
+        if !j.proxy.is_empty() {
+            ensure!(
+                self.private,
+                "blocked: proxies require private network access"
+            );
+            opt.net.proxy = Proxies::all(Url::parse(&j.proxy).context("bad_url: invalid proxy")?);
+            opt.net.proxy.bypass = NoProxy::parse(&j.no_proxy.join(","));
+        }
+        if !j.cookies.is_null() {
+            let jar = CookieJar::new();
+            if let Some(s) = &self.jar {
+                jar.load_json(s).map_err(anyhow::Error::msg)?;
+            }
+            add_cookies(&jar, url, &j.cookies)?;
+            opt.net.cookies_json = Some(jar.to_json())
+        } else {
+            opt.net.cookies_json = self.jar.clone()
+        }
+        opt.page.viewport_width = j.width;
+        opt.page.viewport_height = j.height;
+        opt.page.device_pixel_ratio = j.scale as f64;
+        opt.page.languages = j
+            .language
+            .split(',')
+            .filter_map(|l| l.split(';').next())
+            .map(|s| s.trim().to_owned())
+            .collect();
+        opt.page.time_origin_unix_ms = j.clock_ms;
+        opt.page.random_seed = j.seed.as_ref().map(|s| {
+            s.bytes().fold(0xcbf29ce484222325, |v, b| {
+                (v ^ b as u64).wrapping_mul(0x100000001b3)
+            })
+        });
+        opt.page.script_budget = Some(Duration::from_millis(j.timeout_ms.min(10000)));
+        opt.storage = self.storage.clone();
+        opt.limits.wall = Duration::from_millis(j.settle_ms.min(j.timeout_ms).max(1));
+        opt.limits.virtual_ms = match j.wait_until.as_str() {
+            "load" | "domcontentloaded" => 0.,
+            "networkidle" | "networkidle0" | "networkidle2" => 500.,
+            _ => 200.,
+        };
+        Ok(opt)
+    }
+    pub fn load(&mut self, j: &Job, opt: &mut PageOptions, mut url: Url) -> Result<Input> {
+        let mut status = 0;
+        let mut headers = json!({});
+        let mut md = false;
+        let html = if let Some(s) = &j.html {
+            s.clone()
+        } else if url.as_str() == "about:blank" {
+            String::new()
+        } else {
+            let (mime, bytes, charset) = match url.scheme() {
+                "data" => {
+                    let (mime, data) = data(url.as_str())?;
+                    (mime, data, Some("utf-8".into()))
+                }
+                "file" => {
+                    ensure!(self.files, "blocked: local file access disabled");
+                    let path = url
+                        .to_file_path()
+                        .map_err(|_| anyhow!("bad_url: invalid file path"))?;
+                    ensure!(
+                        path.metadata()
+                            .is_ok_and(|m| m.is_file() && m.len() <= 32_000_000),
+                        "not_found: missing or oversized file"
+                    );
+                    let mime = if path.extension().is_some_and(|s| s == "txt") {
+                        "text/plain"
+                    } else {
+                        "text/html"
+                    };
+                    (
+                        mime.into(),
+                        std::fs::read(path).context("not_found: file could not be read")?,
+                        Some("utf-8".into()),
+                    )
+                }
+                "http" | "https" => {
+                    ensure!(!host_blocked(j, &url), "blocked: host denied");
+                    let net = SharedNet::new(opt.net.clone()).map_err(net_err)?;
+                    let mut request = RequestOptions::default();
+                    if j.prefer_markdown {
+                        request.headers.insert(
+                            http::header::ACCEPT,
+                            HeaderValue::from_static("text/markdown, text/html;q=0.9, */*;q=0.1"),
+                        );
+                    }
+                    for (k, v) in &j.headers {
+                        let key = HeaderName::from_bytes(k.as_bytes())
+                            .context("bad_request: invalid header name")?;
+                        ensure!(
+                            !matches!(
+                                key.as_str(),
+                                "content-length" | "transfer-encoding" | "connection" | "host"
+                            ),
+                            "bad_request: reserved header"
+                        );
+                        request.headers.insert(
+                            key,
+                            HeaderValue::from_str(v)
+                                .context("bad_request: invalid header value")?,
+                        );
+                    }
+                    let resp = net
+                        .block_on(net.client().request(Method::GET, &url, request))
+                        .map_err(net_err)?;
+                    self.jar = Some(net.client().cookies().to_json());
+                    opt.net.cookies_json = self.jar.clone();
+                    status = resp.status.as_u16();
+                    url = resp.url.clone();
+                    for (k, v) in &resp.headers {
+                        headers[k.as_str()] = v.to_str().unwrap_or_default().into()
+                    }
+                    (
+                        resp.mime_essence().unwrap_or_default(),
+                        resp.body.to_vec(),
+                        resp.charset(),
+                    )
+                }
+                _ => bail!("bad_url: unsupported scheme"),
+            };
+            let decoded = catpaw_fetch::decode_document(&bytes, charset.as_deref()).text;
+            md = j.prefer_markdown && mime == "text/markdown" && j.kind == "markdown";
+            if !md
+                && matches!(
+                    mime.as_str(),
+                    "text/plain" | "text/markdown" | "application/json" | "text/csv"
+                )
+            {
+                format!(
+                    "<pre>{}</pre>",
+                    decoded
+                        .replace('&', "&amp;")
+                        .replace('<', "&lt;")
+                        .replace('>', "&gt;")
+                )
+            } else {
+                decoded
+            }
+        };
+        ensure!(
+            html.len() <= 64 * 1024 * 1024,
+            "too_large: document limit exceeded"
+        );
+        Ok(Input {
+            url,
+            status,
+            html,
+            markdown: md,
+            headers,
+        })
+    }
+}
+pub fn host_blocked(j: &Job, url: &Url) -> bool {
+    url.host_str().is_some_and(|host| {
+        j.block_hosts.iter().any(|h| {
+            host.eq_ignore_ascii_case(h)
+                || host.ends_with(&format!(".{}", h.trim_start_matches("*.")))
+        })
+    })
+}
+pub fn asset(opt: &PageOptions, j: &Job, url: &Url) -> Result<Vec<u8>> {
+    ensure!(!host_blocked(j, url), "blocked: host denied");
+    if url.scheme() == "data" {
+        return Ok(data(url.as_str())?.1);
+    }
+    let net = SharedNet::new(opt.net.clone()).map_err(net_err)?;
+    let r = net.block_on(net.client().get(url)).map_err(net_err)?;
+    Ok(r.body.to_vec())
+}
