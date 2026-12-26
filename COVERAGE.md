@@ -1,0 +1,59 @@
+# Port coverage
+
+Baseline source [7930f96](https://github.com/context-dot-dev/blood-browser/tree/7930f96fe879378198cea02b83ea434246986418) and [released Blood Browser 0.1.1](https://github.com/context-dot-dev/blood-browser/releases/tag/v0.1.1). Crowser implements the application and reading logic in Rust. It uses external Rust engine components instead of translating the original VM, rendering engine and networking stack line by line. The application contains no fallback to the Blood executable.
+
+## Release checks
+
+Compared [Crowser 934c7ee](https://github.com/adybag14-cyber/Crowser/commit/934c7ee1a38129ffc10ed4304571d9f63a275ec9) with the official 0.1.1 Linux x64 release in the same Ubuntu WSL2 environment.
+
+| Check | Crowser | Blood |
+| --- | ---: | ---: |
+| CLI output against upstream extraction expectations | 359 / 364 | 359 / 364 |
+| Smoke suite including JS and recursion stress | 44 / 49 | 49 / 49 |
+| Puppeteer cases | 108 / 157 | 157 / 157 |
+| Playwright cases | 90 / 163 | 156 / 163 |
+| Direct CDP cases | 25 / 40 | 32 / 40 |
+| Combined client and CDP cases | **223 / 360** | **345 / 360** |
+
+The two CLIs returned identical bytes on all 364 extraction fixtures with scripts disabled. Five expectations are for the lower-level extraction component and differed from both end-to-end programs. This test does not include general site fidelity, fuzzing or Markdown round trips.
+
+All 44 ordinary smoke checks passed. The five remaining cases exercise very deep recursive JS across launch, paint, HTTP, WebDriver and CDP. Crowser ran out of time on those workloads. The earlier debug stack overflow stopped after increasing the page thread stack, but extreme recursion is still a known problem.
+
+The [automation inventory](bench/protocol-results.json) includes passes and failures for both executables. There are 216 cases both passed. The original test scripts ran in connect mode, in groups using their sharding option. The browser-side code is unchanged during a run. To limit memory, the runner retries a group in smaller parts if its Node process grows too large. The Playwright case for going back within a document whose address stays unchanged exceeded the client memory allowance even in isolation and counts as a failure. The build and some other validation ran concurrently with compatibility checks. All compiler and compatibility work had stopped before the separate speed benchmark.
+
+Crowser also passed these checks.
+
+- All 12 Rust command tests, formatting and Clippy with warnings denied.
+- Blood’s service integration test including CLI errors, authentication, policy, worker isolation, a 1,000-request burst across 200 clients, memory limits, timeouts, cancellation and worker recovery.
+- Upstream saved-script tests, MCP request framing and cancellation, plus the two TypeScript SDK versions over stdio and HTTP.
+- Local Selenium and BiDi tests for a shared page, typed input, XPath and CSS selection, JS, capture and printing.
+- Crowser’s HTTP, agent, MCP, Playwright and Puppeteer examples on Windows x64 and Linux x64. These are deliberately smaller than the 360-case suite above. They include browser navigation, a click, JS evaluation, screenshots, history traversal and document interception.
+
+## Implementation map
+
+| Upstream area | Crowser implementation | Boundary |
+| --- | --- | --- |
+| `pkg/app/cli*`, `job`, `render*` | [CLI](src/cli.rs), [jobs](src/job.rs), [outputs](src/render.rs) | Eleven page commands, eval alias, raw output, envelopes, timings, selectors, ordered batches, files and exit codes. Help, diagnostics, option validation and timing keys differ. |
+| `pkg/extract` | [Reader](src/read.rs), [markup](src/read/markup.rs), [data](src/read/data.rs), [tables](src/read/grid.rs) | Rendered text, Markdown, links, canonical and social metadata, microdata, JSON-LD, nested selectors, regex, span expansion, CSV. Heuristics for main content, whitespace, math and complex tables can differ. |
+| `pkg/base`, `dom`, `html`, `css` | catpaw-dom, html5ever and Stylo through catpaw-style | HTML arena, tree traversal, CSS and XPath selectors, author sheets, media, computed visibility. Style reconstruction for extraction can differ from live script style and closed shadow trees. |
+| `pkg/engine/js`, `engine/web` | [Page pipeline](src/page.rs), catpaw-engine, catpaw-web and the CatPaw Boa fork | Scripts, events, promises, timers, forms, navigation, storage and frame support. Passive documents use the same DOM parser without a JS realm. No claim of general WPT or Test262 equivalence. |
+| `pkg/net*`, `tls12` | [Network policy and input](src/net.rs), catpaw-net, catpaw-fetch and rustls | HTTP(S), redirects, decoding, headers, cookies, proxies, local and data input. Private destination restrictions come from the transport. Cookie files and the internal jar have different formats. No TLS verification bypass. |
+| `pkg/layout`, `fonts`, `raster`, `paint` | [Capture](src/capture.rs), catpaw-layout/text/paint, Taffy, Parley, tiny-skia and image | Full page, viewport, element or clip, scale, transparency, PNG and JPEG. Uses bundled DejaVu faces. Canvas and simple images work. Advanced effects, SVG, web fonts, transforms, animation controls, antialiasing and image formats differ. |
+| `pkg/print` | [PDF writer](src/pdf.rs) | Margins, paper sizes, page ranges, landscape, header/footer and a Unicode search layer. Pages use raster paint with approximate text positions. Line splitting, page breaks, links and vector content differ. |
+| `pkg/app/serve*`, `pool*`, `worker*` | [Server](src/server.rs), [process pool](src/worker.rs) | HTTP jobs in reusable child processes with admission, memory and time limits, queueing, session state, cancellation and recycling. RSS monitoring uses Linux procfs. No original shared-memory relay, prepared forks or adaptive worker scheduling. |
+| `cdp*`, `control*` | [CDP](src/cdp.rs), [tabs and contexts](src/browser.rs) | WebSocket discovery, targets, document navigation, request-stage interception for documents, fetch and images, basic frame contexts, history, Runtime objects, DOM queries and edits, input, screenshots, action-driven screencasts, command traces and print. The protocol advertises a Chrome-compatible version for client negotiation. Crowser identifies itself in the default HTTP user agent. |
+| `webdriver*`, `bidi*` | [Driver](src/driver.rs) | Classic sessions, locators, elements, actions, scripts, windows and printing. BiDi covers a subset including navigation, contexts, evaluation and capture. |
+| `mcp*`, `tools*`, `script*`, `agent*` | [Page tools](src/tools.rs), [schemas](src/tools.json), [saved scripts](src/script.rs), [agent](src/agent.rs) | Stdio and HTTP, 24 tool names, references, pagination, local script/controller separation, slash commands, recording and optional model calls. Tested with SDK clients and a local simulated provider. |
+
+## Important gaps
+
+- **Engine behaviour.** There is no complete port of Blood’s WebGL, WebAssembly, WebCrypto, codec, font-shaping, accessibility or extension implementations. Media playback and high-fidelity graphics are outside the verified surface. Framework-heavy applications, deep recursion and documents relying on precise loading order may behave differently.
+- **Isolation.** HTTP jobs use child processes. CLI batches, CDP, WebDriver and MCP sessions use threads. Browser contexts, frames and isolated-world identifiers are not a security boundary. The page object store for CDP shares the page realm. A native failure can end an automation server. Use a separate process or disposable environment for untrusted workloads.
+- **Networking and timing.** Resource blocking covers selected document and resource paths. It is not an origin firewall. Custom headers and block lists are not uniformly propagated to script-created requests. Wait modes use a bounded event loop with virtual time. Cache behaviour, HAR workflows, downloads, full request interception and TLS controls differ. Cross-origin or authenticated traffic should be tested on controlled fixtures.
+- **Automation.** Advanced frame targeting, popups, multi-client sharing, persisted profiles, remote debugging pipes, trace/coverage, detailed network events, virtual devices, permissions and full BiDi subscriptions are incomplete. A few enable and emulation calls are accepted for connection compatibility without the full domain behind them. Unsupported methods can return protocol errors.
+- **Agent.** Hosted provider support was not verified with live accounts. There is no original streaming UI, secret injection, full origin allowlist, paid search provider integration, attachment processing or automatic login workflow. Use only trusted models, endpoints and scripts. Saving files requires a supplied directory and new leaf filename.
+- **Performance.** The binaries differ substantially in size, engine internals and build targets. Comparable output on the benchmark jobs does not establish equivalent browser behaviour on arbitrary sites. See [the report](bench/RESULTS.md) for exactly what was timed.
+
+## Evidence
+
+The [test guide](TESTING.md) lists commands and dependencies. The [work log](WORKLOG.md) records issues found during implementation. Results are scoped to the named fixtures, client versions and build. There is no blanket claim of feature parity.

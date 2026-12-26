@@ -1,0 +1,126 @@
+# Crowser
+
+A Rust port of [Blood Browser](https://github.com/context-dot-dev/blood-browser) for headless reading, page automation and screenshots. One native executable runs the CLI and servers. Crowser does not launch Chromium, Node or Blood Browser.
+
+**Status** — The eleven page commands share a Rust page pipeline. Interactive sessions use Rust implementations of the browser protocols and a subset of their commands. Crowser uses CatPaw’s Rust engine libraries for the underlying web platform. This is a behavioural port. It does not reproduce every feature of Blood’s original engine.
+
+[Performance results](bench/RESULTS.md) · [Feature coverage and limits](COVERAGE.md) · [Test instructions](TESTING.md) · [Plan](PLAN.md) · [Work log](WORKLOG.md)
+
+## Results on the test machine
+
+With the requested release settings, Crowser led on 7 of 12 comparable CLI workloads, Blood led on 2 and 3 were inconclusive. For persistent HTTP workers each led on 3, with 6 inconclusive. The largest Crowser speedup was in the type-and-click example. Blood led on the JavaScript DOM test and the loopback fetch in both modes. PDF is reported without a winner. The Linux Crowser binary was 59.1 MB compared with 26.9 MB for Blood.
+
+Crowser matched the released Blood CLI on **364 of 364** extraction fixtures. The upstream automation suite passed **223 of 360** for Crowser and **345 of 360** for Blood. See [case-level results](bench/protocol-results.json) before choosing the port for an existing workflow.
+
+## Build
+
+Use Rust 1.99 and a native C/C++ toolchain. Run Cargo from the repository directory so it reads [the CPU setting](.cargo/config.toml).
+
+```sh
+cargo build --locked --release -j 2
+./target/release/crowser version
+```
+
+On Windows with MinGW-w64 installed and its `bin` directory first in PATH, use a matching Rust host toolchain.
+
+```powershell
+rustup toolchain install 1.99.1-x86_64-pc-windows-gnu --profile minimal
+cargo +1.99.1-x86_64-pc-windows-gnu build --locked --release --jobs 2
+.\target\release\crowser.exe version
+```
+
+The [release profile](Cargo.toml) uses optimisation level 3, fat LTO, one codegen unit and aborting panics. `target-cpu=native` enables instructions on the build CPU. Rebuild for another machine if its CPU features differ. The final link is expensive. For development use `cargo build`.
+
+## Read a page
+
+The examples below use `crowser` on PATH. Substitute the binary path above to run from the checkout.
+
+```sh
+crowser markdown --html '<h1>Shop</h1><p>New <b>tea</b></p>'
+crowser render --outputs html,text,markdown --html '<h1>Draft</h1>' \
+  --selector h1 --actions '[{"evaluate":"document.querySelector(\"h1\").textContent=\"Final\""}]'
+crowser extract https://shop.example/ --html '<li><a href="/mint">Mint</a><b>4</b></li>' \
+  --spec '{"items":{"selector":"li","all":true,"fields":{"name":"a","price":{"selector":"b","type":"number"},"url":{"selector":"a","attr":"href","absolute":true}}}}'
+crowser eval --html '<title>Menu</title>' --script 'Promise.resolve(document.title)'
+crowser text -j 2 data:text/plain,North data:text/plain,South
+```
+
+| Command | Output |
+| --- | --- |
+| `html`, `text`, `markdown` | Serialised DOM, visible text or Markdown |
+| `links`, `metadata` | Destinations, page metadata, JSON-LD and microdata |
+| `tables` | Expanded rows as JSON or `--format csv` |
+| `extract` | Nested fields selected by CSS, with attribute, regex and numeric conversions |
+| `eval`, `evaluate` | JSON result of the caller’s page script |
+| `screenshot`, `pdf` | PNG, JPEG or a paginated PDF |
+| `render` | Multiple outputs from one document, with the optional data script last |
+
+Use `--json` to wrap the output with its URL, status, title and notes. `--timings` adds microsecond stage measurements. Multiple URLs give ordered JSON Lines, or use `-o 'page-{n}.html'` to write one file per input. See `crowser help`, `crowser reference` and `crowser serve --help`.
+
+## Capture
+
+```sh
+crowser screenshot --html '<h1>Menu</h1>' --viewport 800x480 --scale 2 -o menu.png
+crowser screenshot --html '<article>Mint</article>' --selector article --format jpeg -o mint.jpg
+crowser pdf --html '<h1>Receipt</h1><p>Mint £4</p>' --paper A4 --header-footer -o receipt.pdf
+```
+
+### Local Windows demo
+
+From the checkout, run the built-in [tea counter](examples/shop.html) through two button clicks and capture the resulting document.
+
+```powershell
+$page = [Uri]::new((Resolve-Path .\examples\shop.html).Path).AbsoluteUri
+$actions = '[{"click":"#add"},{"click":"#add"}]'
+.\target\release\crowser.exe text $page --actions $actions --selector '#count'
+.\target\release\crowser.exe screenshot $page --actions $actions --viewport 640x420 -o shop.png
+```
+
+Both the returned text and the screenshot should show `2 cups`.
+
+## Automate
+
+Start one of these modes at a time or give each a distinct `--port`.
+
+```sh
+crowser serve --workers 4
+crowser serve --cdp --webdriver
+crowser mcp --tools goto,tree,markdown,screenshot
+crowser serve --mcp
+```
+
+For HTTP jobs, send a request to the first mode. The service provides `/ready`, `/health`, `/metrics` and `/openapi.json`.
+
+```sh
+curl -sS http://127.0.0.1:9222/v1/text -H 'Content-Type: application/json' \
+  -d '{"html":"<p>Tea</p>","json":true}'
+```
+
+For Playwright, connect to the CDP mode. The client is the only part of this example that needs Node.
+
+```js
+import { chromium } from 'playwright-core';
+const browser = await chromium.connectOverCDP('http://127.0.0.1:9222');
+const page = await browser.newPage();
+await page.goto('data:text/html,<title>Menu</title><h1>Mint</h1>');
+console.log(await page.title());
+await page.screenshot({path: 'mint.png'});
+await browser.close();
+```
+
+Puppeteer can use `connect({browserURL:'http://127.0.0.1:9222'})`. Selenium can use `webdriver.Remote` with Chrome options against the WebDriver endpoint. The [client tests](tests/clients.mjs) and [Selenium example](tests/selenium_client.py) show the actual operations checked.
+
+Saved scripts run as async function bodies in a separate JS environment. They see the `page` tools. Only code passed to `page.evaluate` runs inside the document.
+
+```sh
+crowser run examples/read.js
+crowser agent --no-llm --task '!6 * 7'
+```
+
+`agent` also accepts slash commands interactively. To use a model, choose `--provider` and `--model` explicitly. The model receives the prompt and tool results. Model-selected actions are restricted by default. Only enable `--allow-actions` on trusted jobs. Custom provider URLs use `CROWSER_AGENT_API_KEY` so they do not inherit another service’s key.
+
+## Boundaries
+
+Treat this as experimental browser software. Run untrusted input in a disposable environment without personal data, credentials or access to a sensitive network. Keep the server on loopback. HTTP and WebSockets are plaintext. Set `CROWSER_TOKEN` or use `--token-file` for authentication. An authenticated listener denies private destinations by default. MCP and agent traffic require an explicit `--allow-private-networks` for local sites. Use that flag only for trusted fixtures.
+
+CLI pages can read local files. HTTP page jobs cannot. Browser process limits and the current isolation model are described in [COVERAGE.md](COVERAGE.md). See [NOTICE.md](NOTICE.md) for the upstream licence, adapted material and dependencies.

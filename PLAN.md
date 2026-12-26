@@ -9,8 +9,16 @@ Source snapshot [7930f96](https://github.com/context-dot-dev/blood-browser/tree/
 - [x] Render screenshots, PDFs and combined outputs.
 - [x] Port HTTP jobs, sessions, CDP, WebDriver and BiDi. Exercise real client libraries.
 - [x] Port MCP transports, page tools, scripts and agent workflows.
-- [ ] Check representative upstream behaviours, record coverage and gaps.
-- [ ] Benchmark the release build against the verified executable on matching inputs, checking outputs before comparing. Include samples, method and limits.
-- [ ] Package documentation, build instructions and results.
+- [x] Check representative upstream behaviours, record coverage and gaps.
+- [x] Benchmark the release build against the verified executable on matching inputs, checking outputs before comparing. Include samples, method and limits.
+- [x] Package documentation, build instructions and results.
 
-Prioritise reachable end-to-end features. Track partial coverage separately from passing examples.
+Each checked item above records an implemented work area. [Coverage](COVERAGE.md) lists remaining compatibility limits and [the case inventory](bench/protocol-results.json) records the individual client outcomes.
+
+## Remaining feature work
+
+- [ ] Extend native resource deadlines for deep JS recursion, including automation servers.
+- [ ] Complete multi-frame and popup lifecycle, script world isolation and full network events.
+- [ ] Extend CDP and WebDriver BiDi command coverage. Recheck unchanged-URL history traversal with the memory-bounded client.
+- [ ] Close the gaps in advanced graphics, SVG, fonts, WebGL, codecs, browser storage, worker APIs and print fidelity.
+- [ ] Extend authentication, agent controls and platform parity, then run the larger independent conformance suites.

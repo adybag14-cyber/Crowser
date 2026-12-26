@@ -1,0 +1,90 @@
+# Building and testing
+
+Run commands from the root of the checkout unless a subshell changes directories. The comparison targets Linux x86-64 because both programs are available on that platform. The CLI and browser servers do not need the comparison dependencies.
+
+## Build and offline tests
+
+Use a recent native compiler, linker, make, Git, curl and Rust 1.99. Run with fewer Cargo jobs on memory-constrained machines. The final fat-LTO link is single-threaded.
+
+```sh
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked -j 2
+cargo build --locked --release -j 2
+export CROWSER="$(pwd)/target/release/crowser"
+python3 tests/automation.py "$CROWSER"
+```
+
+The Rust tests launch the compiled binary and check DOM changes, timers, forms, metadata, nested extraction, link resolution, Markdown, CSV, screenshots, PDF structure, batch order and failure codes. The Python script uses loopback fixtures, a test-only bearer token and a simulated compatible API endpoint. It needs no model account.
+
+## Client libraries
+
+The following setup keeps Node modules and the Python environment outside the repository. Use Python 3.12 and Node 24. No Chrome or driver download is needed.
+
+```sh
+export LAB="$(mktemp -d)"
+export ROOT="$PWD"
+python3 -m venv "$LAB/env"
+. "$LAB/env/bin/activate"
+python -m pip install selenium==4.55.0 websocket-client==1.9.2 pillow==13.0.0 pypdf==7.4.2
+npm install --prefix "$LAB" --ignore-scripts --no-audit --no-fund \
+  playwright-core@1.66.1 puppeteer-core@26.3.0 ws@8.23.4 \
+  @modelcontextprotocol/sdk@1.32.3 @modelcontextprotocol/client@2.6.0 ajv@8 zod@4
+(cd "$LAB" && node "$ROOT/tests/clients.mjs" "$CROWSER")
+python tests/selenium_client.py "$CROWSER"
+```
+
+The JavaScript test opens an ephemeral loopback fixture and starts one server per mode. Pass `playwright`, `puppeteer` or `mcp` after the binary path to select a single client. The Selenium check also connects to the session’s BiDi WebSocket.
+
+## Upstream source and release reference
+
+The source tests and the official binary have separate identities. Use the exact snapshot and the Linux x64 release below. The archive digest was recorded from the upstream release’s SHA256SUMS.
+
+```sh
+export UP="$LAB/blood-browser-src"
+git clone https://github.com/context-dot-dev/blood-browser.git "$UP"
+git -C "$UP" checkout --detach 7930f96fe879378198cea02b83ea434246986418
+curl -fL -o "$LAB/blood-browser.gz" \
+  https://github.com/context-dot-dev/blood-browser/releases/download/v0.1.1/blood-browser-linux-x64.gz
+echo "0456b8a9be60a4f03fc6be2628e568885d238a7a9d7c631fa8f5a024e8e0bf03  $LAB/blood-browser.gz" | sha256sum -c -
+gzip -dc "$LAB/blood-browser.gz" > "$LAB/blood-browser"
+chmod +x "$LAB/blood-browser"
+export BLOOD="$LAB/blood-browser"
+"$BLOOD" version
+```
+
+## Compatibility
+
+Run these separately. The stress and protocol suites exercise features with known differences and can return nonzero. See [COVERAGE.md](COVERAGE.md) for scope. The HTTP test intentionally stops and restarts workers belonging to its own temporary server.
+
+```sh
+python tests/extract_corpus.py "$CROWSER" "$UP/tests/extract/cases.jsonl" \
+  --other "$BLOOD" --diff "$LAB/extraction-differences.jsonl"
+python "$UP/tests/service/check.py" "$CROWSER"
+python "$UP/tests/mcp/rpc.py" "$CROWSER"
+python "$UP/tests/agent/scripts.py" "$CROWSER"
+cp "$UP/tests/mcp/client.mjs" "$LAB/client.mjs"
+node "$LAB/client.mjs" "$CROWSER"
+node "$UP/tests/smoke/smoke.mjs" "$CROWSER" --js
+cp -R "$UP/tests/cdp" "$LAB/cdp"
+mkdir -p "$LAB/lab"
+cp "$UP/tests/lab/png.mjs" "$LAB/lab/png.mjs"
+python tests/cdp_matrix.py "$BLOOD" "$LAB/cdp" --out "$LAB/blood-cdp.json"
+python tests/cdp_matrix.py "$CROWSER" "$LAB/cdp" --out "$LAB/cdp.json"
+python bench/protocols.py "$LAB/blood-cdp.json" "$LAB/cdp.json"
+```
+
+Each matrix invocation returns exit code 1 if any cases fail. Both reports must contain all 360 cases before merging. Test groups use the upstream runner's connect mode, four requested jobs and an eight-second case timeout. The driver limits client memory and retries smaller groups when a runner cannot produce its report. A case that still hits a client limit in isolation is marked as a failure with the reason.
+
+The extraction replay uses the CLI with scripts off and the corpus base URL. It reports exact agreement with the release separately from the expectations for the upstream component. It does not run Blood’s Markdown round-trip or fuzz harness.
+
+## Performance
+
+Stop other builds and suites before timing. Run the same two executables in the same Linux environment. Keep the Python environment above active. The comparison driver starts its own short-lived loopback servers. A mismatch or failed job is listed as excluded and makes the driver exit unsuccessfully.
+
+```sh
+python bench/compare.py "$BLOOD" "$CROWSER" --runs 30 --warmup 4
+python bench/report.py
+```
+
+See [the generated report](bench/RESULTS.md) for the run host, units, uncertainty, equality checks and exclusions. Rebuild with the requested profile on the machine being measured. Any build using overridden Rust flags or a different profile is a different experiment.

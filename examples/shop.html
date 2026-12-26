@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Tea counter</title>
+<style>
+  body { margin: 48px; color: #192a24; background: #fffdf6; font: 18px sans-serif }
+  h1 { font-size: 36px; margin-bottom: 12px }
+  article { border-left: 6px solid #43806a; padding: 14px 24px; background: #edf4eb }
+  button { padding: 10px 16px; background: #25634f; color: white; border: 0 }
+</style>
+<main>
+  <h1>Tea counter</h1>
+  <article>
+    <h2>Mint tea</h2>
+    <p>Fresh leaves and lemon</p>
+    <button id="add">Add to basket</button>
+    <p id="count">Basket is empty</p>
+  </article>
+</main>
+<script>
+  let count = 0;
+  document.querySelector('#add').onclick = () => {
+    count += 1;
+    document.querySelector('#count').textContent = count === 1 ? '1 cup' : count + ' cups';
+  };
+</script>
+</html>

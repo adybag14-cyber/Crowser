@@ -1,0 +1,7 @@
+# Source and notices
+
+Crowser adapts the interfaces and behaviour of [Blood Browser](https://github.com/context-dot-dev/blood-browser/tree/7930f96fe879378198cea02b83ea434246986418) by Context.dev and Blood Browser contributors. The [MIT licence](LICENSE) in this repository matches that checkout. The upstream CLI, worker, reading, control and tool contracts guided the Rust implementation. The schema catalogue in `src/tools.json` was adapted from the 0.1.1 program’s MCP tool list. Crowser omits the original secret field.
+
+The Rust dependencies retain their own licences. Versions and checksums are in [Cargo.lock](Cargo.lock). The [CatPaw](https://github.com/KernelErr/CatPaw) crates supply the browser components, including DOM, web bindings, the Boa JavaScript implementation, Stylo integration, layout, fonts, paint and transport. The [DejaVu notice](licenses/DejaVu.txt) covers font data linked by catpaw-text.
+
+The release reference executable, upstream tests, web assets, client packages and model credentials are not part of this source tree. The browser runs without any of those. The automation and comparison scripts need only the dependencies stated in [TESTING.md](TESTING.md).
