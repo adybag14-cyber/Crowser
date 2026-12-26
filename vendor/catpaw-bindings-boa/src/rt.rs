@@ -196,9 +196,65 @@ struct ObjectSlot {
 /// Functions captured from the prelude.
 pub(crate) struct Prelude {
     pub dom_exception: JsObject,
-    pub structured_clone: JsObject,
+    pub make_cloner: JsObject,
+    pub structured_clone: Option<JsObject>,
     pub json_parse: JsObject,
     pub json_stringify: JsObject,
+}
+
+/// Install the numeric constants in the binding layer, avoiding 50 calls
+/// through script property descriptors at every document creation.
+pub(crate) fn exception_constants(ctx: &mut Context, rt: &Runtime) -> JsResult<()> {
+    let ctor = rt
+        .prelude
+        .borrow()
+        .as_ref()
+        .map(|p| p.dom_exception.clone())
+        .ok_or_else(|| type_error("Missing DOMException"))?;
+    let proto = ctor
+        .get(js_string!("prototype"), ctx)?
+        .as_object()
+        .ok_or_else(|| type_error("Missing DOMException prototype"))?;
+    for (i, key) in [
+        "INDEX_SIZE_ERR",
+        "DOMSTRING_SIZE_ERR",
+        "HIERARCHY_REQUEST_ERR",
+        "WRONG_DOCUMENT_ERR",
+        "INVALID_CHARACTER_ERR",
+        "NO_DATA_ALLOWED_ERR",
+        "NO_MODIFICATION_ALLOWED_ERR",
+        "NOT_FOUND_ERR",
+        "NOT_SUPPORTED_ERR",
+        "INUSE_ATTRIBUTE_ERR",
+        "INVALID_STATE_ERR",
+        "SYNTAX_ERR",
+        "INVALID_MODIFICATION_ERR",
+        "NAMESPACE_ERR",
+        "INVALID_ACCESS_ERR",
+        "VALIDATION_ERR",
+        "TYPE_MISMATCH_ERR",
+        "SECURITY_ERR",
+        "NETWORK_ERR",
+        "ABORT_ERR",
+        "URL_MISMATCH_ERR",
+        "QUOTA_EXCEEDED_ERR",
+        "TIMEOUT_ERR",
+        "INVALID_NODE_TYPE_ERR",
+        "DATA_CLONE_ERR",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let desc = PropertyDescriptor::builder()
+            .value((i + 1) as i32)
+            .enumerable(true)
+            .writable(false)
+            .configurable(false)
+            .build();
+        ctor.insert_property(JsString::from(*key), desc.clone());
+        proto.insert_property(JsString::from(*key), desc);
+    }
+    Ok(())
 }
 
 /// Per-page binding state, shared by everything that runs in the page's
@@ -216,6 +272,7 @@ pub struct Runtime {
     /// `WeakRef` and `WeakRef.prototype.deref`, captured at startup.
     weak_ref: RefCell<Option<(JsObject, JsObject)>>,
     pub(crate) prelude: RefCell<Option<Prelude>>,
+    typed: RefCell<[Option<JsObject>; 3]>,
     /// The key under which a proxy's `get` trap hands out its target.
     target_symbol: JsSymbol,
     /// How deeply Rust is nested inside calls into script.
@@ -327,6 +384,7 @@ impl Runtime {
             window_cache: RefCell::new(Vec::new()),
             weak_ref: RefCell::new(None),
             prelude: RefCell::new(None),
+            typed: RefCell::new([None, None, None]),
             target_symbol: JsSymbol::new(Some(js_string!("catpaw.target")))
                 .expect("symbol allocation cannot fail this early"),
             depth: Cell::new(0),
@@ -2184,13 +2242,41 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
         }
         global.set_prototype(Some(proto.clone()));
     }
-    rt.protos.borrow_mut()[def.id as usize] = Some(proto);
+    rt.protos.borrow_mut()[def.id as usize] = Some(proto.clone());
     rt.constructors.borrow_mut()[def.id as usize] = Some(constructor);
+    // Attach additional DOM members to the canonical prototype, including
+    // when the first access comes from a native wrapper instead of a global.
+    if def.name == "Element" {
+        typed::element(ctx, &proto);
+    }
+    let extra = match def.name {
+        "HTMLTableRowElement"
+        | "HTMLTableSectionElement"
+        | "HTMLTableElement"
+        | "HTMLTableCellElement" => include_str!("extensions/tables.js"),
+        "HTMLInputElement"
+        | "HTMLTextAreaElement"
+        | "HTMLButtonElement"
+        | "HTMLSelectElement"
+        | "HTMLOutputElement" => include_str!("extensions/inputs.js"),
+        "HTMLCanvasElement" | "HTMLImageElement" | "HTMLLabelElement" | "HTMLLinkElement" => {
+            include_str!("extensions/misc.js")
+        }
+        "ReadableStream" => include_str!("extensions/streams.js"),
+        _ => return Ok(()),
+    };
+    extension_call(ctx, extra, &[proto.into(), JsString::from(def.name).into()])?;
     Ok(())
 }
 
+#[path = "typed.rs"]
+mod typed;
+
 fn install_namespace(ctx: &mut Context, def: &'static NamespaceDef) {
     let namespace = JsObject::with_object_proto(ctx.intrinsics());
+    if def.name == "CSS" {
+        typed::factories(ctx, &namespace);
+    }
     for op in def.ops {
         define_op(ctx, &namespace, op);
     }
@@ -2205,6 +2291,77 @@ fn install_namespace(ctx: &mut Context, def: &'static NamespaceDef) {
     );
     ctx.global_object()
         .insert_property(JsString::from(def.name), hidden_descriptor(namespace));
+}
+
+fn extension_call(ctx: &mut Context, source: &str, args: &[JsValue]) -> JsResult<JsValue> {
+    let func = ctx.eval(boa_engine::Source::from_bytes(source))?;
+    func.as_callable()
+        .ok_or_else(|| type_error("Invalid built-in factory"))?
+        .call(&JsValue::undefined(), args, ctx)
+}
+
+fn legacy_constructor(ctx: &mut Context, key: &'static str) -> JsResult<JsValue> {
+    let iface = match key {
+        "Image" => I::HTMLImageElement,
+        "Option" => I::HTMLOptionElement,
+        "Audio" => I::HTMLAudioElement,
+        _ => return Err(type_error("Invalid factory")),
+    };
+    let rt = runtime(ctx);
+    rt.ensure(iface, ctx)?;
+    let proto = rt
+        .proto(iface)
+        .ok_or_else(|| type_error("Unavailable prototype"))?;
+    extension_call(
+        ctx,
+        include_str!("extensions/legacy.js"),
+        &[JsString::from(key).into(), proto.into()],
+    )
+}
+
+// Resolve independently to avoid touching an unrelated global if the page
+// has already replaced it. Each factory runs in its own document realm.
+fn lazy_builtin(ctx: &mut Context, key: &'static str) {
+    let getter = NativeFunction::from_copy_closure(move |_, _, ctx| {
+        let value = match key {
+            "NodeFilter" => ctx.eval(boa_engine::Source::from_bytes(include_str!(
+                "extensions/filter.js"
+            )))?,
+            "TouchEvent" => ctx.eval(boa_engine::Source::from_bytes(include_str!(
+                "extensions/touch.js"
+            )))?,
+            "CountQueuingStrategy" | "ByteLengthQueuingStrategy" => extension_call(
+                ctx,
+                include_str!("extensions/strategy.js"),
+                &[JsString::from(key).into()],
+            )?,
+            _ => legacy_constructor(ctx, key)?,
+        };
+        ctx.global_object().define_property_or_throw(
+            JsString::from(key),
+            hidden_descriptor(value.clone()),
+            ctx,
+        )?;
+        Ok(value)
+    });
+    let setter = NativeFunction::from_copy_closure(move |this, args, ctx| {
+        let receiver = this.as_object().unwrap_or_else(|| ctx.global_object());
+        receiver.define_property_or_throw(
+            JsString::from(key),
+            hidden_descriptor(arg(args, 0).clone()),
+            ctx,
+        )?;
+        Ok(JsValue::undefined())
+    });
+    ctx.global_object().insert_property(
+        JsString::from(key),
+        PropertyDescriptor::builder()
+            .get(function(ctx, getter, key, 0, false))
+            .set(function(ctx, setter, key, 1, false))
+            .enumerable(false)
+            .configurable(true)
+            .build(),
+    );
 }
 
 fn worker_canvas(name: &str) -> bool {
@@ -2271,6 +2428,21 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
     for def in crate::generated::NAMESPACES {
         if def.exposed.includes(realm) {
             install_namespace(ctx, def);
+        }
+    }
+    for key in [
+        "NodeFilter",
+        "CountQueuingStrategy",
+        "ByteLengthQueuingStrategy",
+    ] {
+        lazy_builtin(ctx, key);
+    }
+    typed::globals(ctx, realm);
+    if matches!(realm, Realm::Window) {
+        for key in ["TouchEvent", "Image", "Audio", "Option"] {
+            if !global.has_own_property(JsString::from(key), ctx)? {
+                lazy_builtin(ctx, key);
+            }
         }
     }
     let offscreen = NativeFunction::from_copy_closure(|_, _, ctx| {

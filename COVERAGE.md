@@ -2,6 +2,13 @@
 
 Baseline source [7930f96](https://github.com/context-dot-dev/blood-browser/tree/7930f96fe879378198cea02b83ea434246986418) and [released Blood Browser 0.1.1](https://github.com/context-dot-dev/blood-browser/releases/tag/v0.1.1). Crowser implements the application and reading logic in Rust. It uses external Rust engine components instead of translating the original VM, rendering engine and networking stack line by line. The application contains no fallback to the Blood executable.
 
+## 0.2.1 additions
+
+- **Web fonts and stylesheets.** [Font loading](src/fonts.rs) and [stylesheet imports](src/sheets.rs) apply to screenshot and print layout. They handle same-origin, embedded and permitted local sources, media queries and bounded import chains. WOFF and WOFF2 decoding uses wuff. Remote font files are scoped to a single capture. Cross-origin font loading, all CSS descriptors, advanced import conditions, script layout metrics and document.fonts events remain incomplete.
+- **CSS and geometry.** The [bindings](vendor/catpaw-bindings-boa/src/typed.rs) load typed units, numeric expressions, maps, transforms, matrices, points and quads on demand. The property maps share the existing CSS style declarations. Complex parsing, typed colours, precision, invalid-input handling, 3D rendering and serialization differ from Chromium.
+- **JavaScript.** Constructors for media elements, stream helpers, table and form controls and the structured clone algorithm are created only when needed. Globals and prototypes are per document. Lazy initialisation is observable through property descriptors and scripts that replace built-ins.
+- **Checks.** Twenty command tests and two font parser tests pass. [Pixel checks](tests/fonts.py) use the WPT Ahem font plus WOFF and WOFF2 files. See [testing](TESTING.md) for setup.
+
 ## 0.2.0 release checks
 
 The [portable builds](https://github.com/adybag14-cyber/Crowser/actions/runs/51919614316) use the Rust source at [628f68c](https://github.com/adybag14-cyber/Crowser/commit/628f68c3ec660c02a4d96867f5c1063e9676b1c0). See [the platform table and verification instructions](packaging/README.md).

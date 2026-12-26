@@ -200,10 +200,13 @@ impl BoaPage {
         };
         *runtime.prelude.borrow_mut() = Some(Prelude {
             dom_exception: export("DOMException")?,
-            structured_clone: export("structuredClone")?,
+            make_cloner: export("makeCloner")?,
+            structured_clone: None,
             json_parse: export("jsonParse")?,
             json_stringify: export("jsonStringify")?,
         });
+        rt::exception_constants(&mut context, &runtime)
+            .map_err(|e| format!("DOM exception constants: {e}"))?;
         // `globalThis` must be the global object scripts see as `window`
         // or `self`.
         debug_assert!(

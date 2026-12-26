@@ -100,3 +100,9 @@ python bench/compare.py "$BLOOD" "$LAB/crowser-0.2.0-linux-musl-x64/crowser" \
   --runs 30 --warmup 4 --output bench/portable.json
 python bench/report.py --portable
 ```
+
+Use the pinned WPT checkout to verify glyph bounds, font blocking, relative imports and fallback behaviour.
+
+```sh
+python tests/fonts.py "$CROWSER" "$TESTROOT/suite"
+```

@@ -9,3 +9,5 @@ Cargo uses local path overrides so these changes apply to the engine and its cal
 - `catpaw-net` builds the certificate configuration once, with a fresh resumption store for each client. `CROWSER_EXTRA_CA_CERTS` takes a local PEM path at process startup. This adds explicit trust anchors while keeping certificate chain and hostname checks. Invalid CA files are errors.
 
 These patches are part of Crowser’s build and must be reviewed when updating CatPaw. The other dependencies are locked registry packages.
+
+In 0.2.1 the bindings also defer the clone algorithm and attach stream, table, form and media helpers at first use. The new [typed CSS and geometry bindings](catpaw-bindings-boa/src/typed.rs) have document-local caches. Their scripts use the same CSS declarations as the existing CSSOM. Font loading, font decoding limits and stylesheet imports live in the application layer.

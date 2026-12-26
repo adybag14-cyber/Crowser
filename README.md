@@ -6,13 +6,15 @@ A Rust port of [Blood Browser](https://github.com/context-dot-dev/blood-browser)
 
 [Performance results](bench/RESULTS.md) · [Feature coverage and limits](COVERAGE.md) · [Test instructions](TESTING.md) · [Plan](PLAN.md) · [Work log](WORKLOG.md)
 
-## Download Crowser 0.2.0
+## Download Crowser 0.2.1
 
-[Get a release archive](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.2.0) for Windows, macOS, Linux with glibc, Linux with musl or Android. Each comes in x64 and ARM64. Android support is for the command line. The [download guide](packaging/README.md) includes checksum verification, runtime checks and platform limits.
+[Get a release archive](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.2.1) for Windows, macOS, Linux with glibc, Linux with musl or Android. Each comes in x64 and ARM64. Android support is for the command line. The [download guide](packaging/README.md) includes checksum verification, runtime checks and platform limits.
 
 Unpack the archive and run `crowser version` or `.\crowser.exe version`. Add the unpacked directory to PATH to run the examples below. These experimental packages use portable CPU settings and have no publisher signature.
 
-Version 0.2.0 adds a 2D offscreen canvas in pages and dedicated workers, same-origin frame snapshots, an optional local certificate authority bundle and changes to loading, visibility checks and encoding. Set `CROWSER_EXTRA_CA_CERTS` to the path of a trusted PEM file before starting the browser to extend its root store. See [the engine notes](vendor/README.md) and [the Web Platform Tests comparison method](tests/wpt/README.md).
+0.2.1 adds local and same-origin web fonts in captures, CSS imports, partial CSS Typed OM, matrix and point geometry, and deferred loading of script interfaces. The [coverage notes](COVERAGE.md) describe the supported subset.
+
+0.2.0 added a 2D offscreen canvas in pages and dedicated workers, same-origin frame snapshots, an optional local certificate authority bundle and changes to loading, visibility checks and encoding. Set `CROWSER_EXTRA_CA_CERTS` to the path of a trusted PEM file before starting the browser to extend its root store. See [the engine notes](vendor/README.md) and [the Web Platform Tests comparison method](tests/wpt/README.md).
 
 ## Previous results for 0.1.0 on the test machine
 

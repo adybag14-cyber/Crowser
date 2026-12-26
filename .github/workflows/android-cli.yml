@@ -1,7 +1,5 @@
 name: Android CLI verification
 on:
-  push:
-    branches: ['builds/android-check']
   workflow_dispatch:
     inputs:
       run_id:
@@ -27,7 +25,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           github-token: ${{ github.token }}
-          run-id: ${{ inputs.run_id || '51919614316' }}
+          run-id: ${{ inputs.run_id }}
           name: crowser-${{ matrix.platform }}
           path: dist
       - name: Run packaged CLI with the Android API 28 linker and Bionic

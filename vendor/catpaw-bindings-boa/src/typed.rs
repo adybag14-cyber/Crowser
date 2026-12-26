@@ -1,0 +1,171 @@
+//! Bind the typed CSS wrappers lazily. They operate on the same CSSOM as
+//! element.style and getComputedStyle. Caches belong to a single Boa realm.
+use super::*;
+
+const TRANSFORMS: &[&str] = &[
+    "CSSTransformValue",
+    "CSSTransformComponent",
+    "CSSTranslate",
+    "CSSScale",
+    "CSSRotate",
+    "CSSSkew",
+    "CSSSkewX",
+    "CSSSkewY",
+    "CSSPerspective",
+    "CSSMatrixComponent",
+    "CSSPositionValue",
+];
+const GEOMETRY: &[&str] = &[
+    "DOMMatrix",
+    "DOMMatrixReadOnly",
+    "DOMPoint",
+    "DOMPointReadOnly",
+    "DOMQuad",
+];
+
+fn module(ctx: &mut Context, index: usize) -> JsResult<JsObject> {
+    let rt = runtime(ctx);
+    if let Some(api) = rt.typed.borrow()[index].clone() {
+        return Ok(api);
+    }
+    let value = match index {
+        1 => ctx.eval(boa_engine::Source::from_bytes(include_str!(
+            "extensions/geometry.js"
+        )))?,
+        2 => {
+            let core = module(ctx, 0)?;
+            extension_call(
+                ctx,
+                include_str!("extensions/transforms.js"),
+                &[core.into()],
+            )?
+        }
+        _ => ctx.eval(boa_engine::Source::from_bytes(include_str!(
+            "extensions/typed.js"
+        )))?,
+    };
+    let api = value
+        .as_object()
+        .ok_or_else(|| type_error("Missing CSS or geometry module"))?;
+    rt.typed.borrow_mut()[index] = Some(api.clone());
+    Ok(api)
+}
+
+fn member(ctx: &mut Context, key: &str) -> JsResult<JsValue> {
+    let index = if GEOMETRY.contains(&key) {
+        1
+    } else if TRANSFORMS.contains(&key) {
+        2
+    } else {
+        0
+    };
+    module(ctx, index)?.get(JsString::from(key), ctx)
+}
+
+pub(super) fn globals(ctx: &mut Context, realm: Realm) {
+    let global = ctx.global_object();
+    for name in [
+        "CSSStyleValue",
+        "CSSImageValue",
+        "CSSKeywordValue",
+        "CSSNumericValue",
+        "CSSUnitValue",
+        "CSSMathValue",
+        "CSSMathSum",
+        "CSSMathNegate",
+        "CSSMathProduct",
+        "CSSMathInvert",
+        "CSSMathMin",
+        "CSSMathMax",
+        "CSSMathClamp",
+        "CSSNumericArray",
+        "CSSUnparsedValue",
+        "CSSVariableReferenceValue",
+        "StylePropertyMap",
+        "StylePropertyMapReadOnly",
+    ]
+    .into_iter()
+    .chain(GEOMETRY.iter().copied())
+    .chain(TRANSFORMS.iter().copied())
+    {
+        if (matches!(realm, Realm::Worker) && name.starts_with("StylePropertyMap"))
+            || global
+                .has_own_property(JsString::from(name), ctx)
+                .unwrap_or(true)
+        {
+            continue;
+        }
+        let get = NativeFunction::from_copy_closure(move |_, _, ctx| member(ctx, name));
+        let set = NativeFunction::from_copy_closure(move |this, args, ctx| {
+            let receiver = this.as_object().unwrap_or_else(|| ctx.global_object());
+            receiver.define_property_or_throw(
+                JsString::from(name),
+                hidden_descriptor(arg(args, 0).clone()),
+                ctx,
+            )?;
+            Ok(JsValue::undefined())
+        });
+        global.insert_property(
+            JsString::from(name),
+            PropertyDescriptor::builder()
+                .get(function(ctx, get, name, 0, false))
+                .set(function(ctx, set, name, 1, false))
+                .enumerable(false)
+                .configurable(true)
+                .build(),
+        );
+    }
+}
+
+pub(super) fn factories(ctx: &Context, css: &JsObject) {
+    for unit in [
+        "number", "percent", "px", "cm", "mm", "Q", "in", "pt", "pc", "em", "ex", "cap", "ch",
+        "ic", "lh", "rem", "rex", "rcap", "rch", "ric", "rlh", "vw", "vh", "vi", "vb", "vmin",
+        "vmax", "svw", "svh", "svi", "svb", "svmin", "svmax", "lvw", "lvh", "lvi", "lvb", "lvmin",
+        "lvmax", "dvw", "dvh", "dvi", "dvb", "dvmin", "dvmax", "cqw", "cqh", "cqi", "cqb", "cqmin",
+        "cqmax", "deg", "grad", "rad", "turn", "s", "ms", "Hz", "kHz", "dpi", "dpcm", "dppx", "fr",
+    ] {
+        let f = NativeFunction::from_copy_closure(move |_, args, ctx| {
+            let c = member(ctx, "CSSUnitValue")?
+                .as_object()
+                .ok_or_else(|| type_error("Missing CSSUnitValue"))?;
+            Ok(c.construct(
+                &[arg(args, 0).clone(), JsString::from(unit).into()],
+                None,
+                ctx,
+            )?
+            .into())
+        });
+        css.insert_property(
+            JsString::from(unit),
+            method_descriptor(function(ctx, f, unit, 1, false)),
+        );
+    }
+}
+
+pub(super) fn element(ctx: &Context, proto: &JsObject) {
+    let inline = NativeFunction::from_copy_closure(|this, _, ctx| {
+        let f = member(ctx, "inline")?;
+        f.as_callable()
+            .ok_or_else(|| type_error("Missing style map"))?
+            .call(this, &[], ctx)
+    });
+    proto.insert_property(
+        js_string!("attributeStyleMap"),
+        PropertyDescriptor::builder()
+            .get(function(ctx, inline, "get attributeStyleMap", 0, false))
+            .enumerable(true)
+            .configurable(true)
+            .build(),
+    );
+    let computed = NativeFunction::from_copy_closure(|this, _, ctx| {
+        let f = member(ctx, "computed")?;
+        f.as_callable()
+            .ok_or_else(|| type_error("Missing style map"))?
+            .call(this, &[], ctx)
+    });
+    proto.insert_property(
+        js_string!("computedStyleMap"),
+        method_descriptor(function(ctx, computed, "computedStyleMap", 0, false)),
+    );
+}

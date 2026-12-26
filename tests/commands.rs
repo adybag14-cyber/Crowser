@@ -309,3 +309,113 @@ fn visibility_optimisation_yields_to_the_cascade() {
     let conflict = format!("{h}<style>.hide{{display:block}}</style>");
     assert_eq!(run(&["text", "--html", &conflict]), b"two\n\nthree");
 }
+
+#[test]
+fn lazy_bindings_work_when_wrappers_precede_constructors() {
+    let outcome = json(&[
+        "eval",
+        "--html",
+        r#"<table><tr><td>tea</td></tr></table><label for="p">Text</label><input id="p">"#,
+        "--script",
+        r#"(()=>{
+        const table=document.querySelector('table'), input=document.querySelector('input');
+        const r=new ReadableStream().values();
+        const source={};source.self=source;
+        const copy=structuredClone(source);
+        const option=new Option('label','value');
+        const same=Image===Image;
+        Audio=23;
+        return [table.rows[0].cells[0].textContent, input.labels[0].control===input,
+        new Image(24,24).width, option.value,new TouchEvent('x').touches.length,
+        NodeFilter.FILTER_SKIP,typeof r.next, new CountQueuingStrategy({highWaterMark:2}).highWaterMark,
+        new ByteLengthQueuingStrategy({highWaterMark:1}).size(new Uint8Array(5)),
+        copy.self===copy,structuredClone([4])[0],same,Audio,
+        new DOMException('hello','SyntaxError').code,DOMException.DATA_CLONE_ERR];
+        })()"#,
+    ]);
+    assert_eq!(
+        outcome,
+        json!([
+            "tea", true, 24, "value", 0, 3, "function", 2, 5, true, 4, true, 23, 12, 25
+        ])
+    );
+}
+
+#[test]
+fn typed_css_values_share_the_live_style_declaration() {
+    let outcome = json(&[
+        "eval",
+        "--html",
+        "<div style='font-size:10px; width:16px'></div>",
+        "--script",
+        r#"(()=>{
+        const e=document.querySelector('div'),map=e.attributeStyleMap;
+        const before=map.get('width').value;
+        map.set('width',CSS.px(40).add(CSS.px(2)));
+        map.set('height','2em');
+        const width=e.style.width, height=e.computedStyleMap().get('height');
+        const parsed=CSSStyleValue.parse('margin-left','5px');
+        const sum=CSS.in(1).add(CSS.px(4));
+        let incompatible=false;
+        try{CSS.px(1).to('s')}catch(err){incompatible=err instanceof TypeError;}
+        map.delete('width');
+        return [map===e.attributeStyleMap, before,width, height.value, parsed.value, parsed.unit, sum.to('px').value,
+        sum instanceof CSSMathSum, map.has('width'), CSS.s(1).to('ms').value, incompatible,
+        CSSNumericValue.parse('2.5%').unit,CSS.percent(5).toString(),CSS.turn(1).to('deg').value];
+    })()"#,
+    ]);
+    assert_eq!(
+        outcome,
+        json!([
+            true, 16, "42px", 20, 5, "px", 100, true, false, 1000, true, "percent", "5%", 360
+        ])
+    );
+}
+
+#[test]
+fn geometry_and_typed_transforms_compose_in_document_order() {
+    let result = json(&[
+        "eval",
+        "--html",
+        "<main></main>",
+        "--script",
+        r#"(()=>{
+        const transform=new CSSTransformValue([new CSSTranslate(CSS.px(12),CSS.px(20)),new CSSScale(2,3)]);
+        const m=transform.toMatrix();
+        const p=new DOMPoint(4,5).matrixTransform(m);
+        const reverse=m.inverse().transformPoint(p);
+        const r=new DOMMatrix('translate(12px,20px) scale(2,3)');
+        const source=new DOMMatrixReadOnly([1,2,3,4,5,6]);
+        const component=new CSSMatrixComponent(source);
+        component.matrix.a=7;
+        const turn=new CSSRotate(CSS.deg(90)).toMatrix().transformPoint({x:4});
+        const quad=DOMQuad.fromRect({x:10,y:12,width:4,height:5});
+        return [p.x,p.y,Math.round(reverse.x),Math.round(reverse.y),r.e,r.d,source.a,component.matrix.a,
+                Math.round(turn.y),quad.getBounds().width,m.is2D,m.toFloat64Array().length];
+    })()"#,
+    ]);
+    assert_eq!(result, json!([20, 35, 4, 5, 12, 3, 1, 7, 4, 4, true, 16]));
+}
+
+#[test]
+fn typed_expressions_keep_units_and_reject_non_css_input() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<div></div>",
+        "--script",
+        r#"(()=>{
+        const sum=CSSStyleValue.parse("width","calc(1% + 2em + 3px)");
+        const p=CSSNumericValue.parse("calc(2 * 5px + 1in)");
+        const value=CSSStyleValue.parse("color","var(--ink, var(--fallback))");
+        let rejected=false;
+        try{CSSNumericValue.parse("calc(console.log('x'))");}catch(e){rejected=e.name==="SyntaxError";}
+        return [sum instanceof CSSMathSum,sum.values.length,sum.values[1].unit,p.to("px").value,
+            value[0].variable,value[0].fallback[1].variable,rejected];
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([true, 3, "em", 106, "--ink", "--fallback", true])
+    );
+}

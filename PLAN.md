@@ -29,6 +29,9 @@ Each checked item above records an implemented work area. [Coverage](COVERAGE.md
 - [x] Build and test x64 and ARM64 archives for Windows, macOS, Linux glibc, Linux musl and Android CLI. Check binary formats, licences and checksums against the source revision.
 - [x] Exercise the Android archives with the API 28 linker and system libraries. Physical phones and app packages remain outside the verified platform set.
 - [x] Run 1,682 crash tests per browser in isolated workspaces. Keep the crash criterion separate from functional conformance.
+- [x] Publish the 0.2.0 binaries and upload checksums. Verify all eleven downloads against the public API.
+- [x] Build a follow-up implementation for web fonts, stylesheet imports, numeric CSS, transform geometry and lazy JavaScript setup.
+- [ ] Build and check the follow-up packages on the same ten targets.
 - [ ] Measure Crowser against Chromium on the same pinned Web Platform Tests. Keep timeouts and failures in the denominator.
 - [ ] Profile JS startup, transport, visibility and capture. Recheck previous losing workloads using the unchanged inputs.
 - [ ] Publish verified archives, notices, checksums, per-case results and limitations.

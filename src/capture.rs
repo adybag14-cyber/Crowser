@@ -99,7 +99,7 @@ fn bitmap(bytes: &[u8]) -> Option<Pixmap> {
     Some(map)
 }
 /// The bundled font collection is addressable through generic families.
-fn font_fallback(css: &str) -> String {
+pub(crate) fn font_fallback(css: &str) -> String {
     if !css
         .as_bytes()
         .windows(4)
@@ -121,25 +121,44 @@ pub fn paint(
         let base = first(d, d.document(), "base[href]")
             .and_then(|n| tab.url.join(d.attr(n, "href")?).ok())
             .unwrap_or_else(|| tab.url.clone());
-        let mut styles = StyleEngine::new(&StyleOptions {
+        let style_options = StyleOptions {
             viewport_width: j.width as f32,
             viewport_height: j.height as f32,
             device_pixel_ratio: j.scale,
             base_url: base.clone(),
             dark_mode: j.dark,
-        });
+        };
+        let mut styles = StyleEngine::new(&style_options);
+        let mut web_fonts = crate::fonts::WebFonts::default();
         styles.set_quirks_mode(d.quirks_mode());
         if !j.blocked("style") {
+            let mut sheets = crate::sheets::Sheets {
+                tab,
+                job: j,
+                options: &style_options,
+                styles: &mut styles,
+                fonts: &mut web_fonts,
+                imports: 0,
+            };
             for n in all(d, d.document(), "style,link[rel~=stylesheet]")
                 .into_iter()
                 .take(256)
             {
+                if d.attr(n, "media").is_some_and(|s| {
+                    !s.trim().is_empty()
+                        && !catpaw_style::MediaQueryList::parse(s).matches(&style_options)
+                }) || d.attr(n, "disabled").is_some()
+                {
+                    continue;
+                }
                 if tag(d, n) == "style" {
-                    styles.add_author_stylesheet(&font_fallback(&d.text_content(n)))
+                    let css = d.text_content(n);
+                    sheets.add(&css, &base, &mut Vec::new())
                 } else if let Some(url) = d.attr(n, "href").and_then(|s| base.join(s).ok())
                     && let Ok(b) = net::asset(&tab.options, j, &url, tab.folder.as_deref())
                 {
-                    styles.add_author_stylesheet(&font_fallback(&String::from_utf8_lossy(&b)))
+                    let css = String::from_utf8_lossy(&b);
+                    sheets.add(&css, &url, &mut Vec::new())
                 }
             }
         }
@@ -178,12 +197,13 @@ pub fn paint(
                 }
             }
         }
+        let fonts = web_fonts.load(tab, j);
         let mut render = |styles: &mut StyleEngine| -> Result<Pixmap> {
             styles.restyle(d);
             let tree = LayoutTree::build(BuildInput {
                 dom: d,
                 styles,
-                fonts: &catpaw_text::shared_fonts(),
+                fonts: &fonts,
                 viewport: Viewport {
                     width: j.width as _,
                     height: j.height as _,

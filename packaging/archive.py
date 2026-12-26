@@ -48,6 +48,14 @@ def test(exe, version):
     result = json.loads(run(str(exe),"render","--outputs","text,data","--html",doc,
                             "--script","document.querySelector('h1').textContent"))
     assert result == {"text":"Late","data":"Late"}, result
+    script = """(() => {
+        const e=document.querySelector('h1');
+        e.attributeStyleMap.set('width', CSS.px(18));
+        const m=new DOMMatrix().translate(2,3).scale(4);
+        const p=m.transformPoint({x:2,y:7});
+        return [e.style.width, p.x, p.y, new Image(12).width, structuredClone({a:3}).a];
+    })()"""
+    assert json.loads(run(str(exe),"eval","--html",doc,"--script",script)) == ["18px",10,31,12,3]
     png = subprocess.check_output([str(exe),"screenshot","--html",doc,
                                    "--viewport","320x200"],timeout=60)
     assert png[:8] == b"\x89PNG\r\n\x1a\n"

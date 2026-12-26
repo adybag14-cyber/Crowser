@@ -4,6 +4,7 @@ mod capture;
 mod cdp;
 mod cli;
 mod driver;
+mod fonts;
 mod job;
 mod net;
 mod page;
@@ -12,6 +13,7 @@ mod read;
 mod render;
 mod script;
 mod server;
+mod sheets;
 mod tools;
 mod worker;
 
