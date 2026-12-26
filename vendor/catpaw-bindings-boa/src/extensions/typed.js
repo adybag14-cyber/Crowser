@@ -1,6 +1,6 @@
 // Numeric values and property maps backed by the page's CSSStyleDeclaration.
 // Parsing declarations delegates to the engine, including CSS.supports checks.
-(() => {
+((computedProperty) => {
   "use strict";
   const syntax = (message) => new DOMException(message, "SyntaxError");
   const finite = (x) => {
@@ -568,14 +568,34 @@
       return "clamp(" + [this.lower, this.value, this.upper].join(", ") + ")";
     }
   }
+  // Property maps retain a typed numeric expression when the engine's
+  // serialized CSSOM would lose its unit or an out-of-range calc() wrapper.
+  // Always compare with the live declaration before using the expression.
+  const remembered = new WeakMap(), subjects = new WeakMap();
+  const shorthands = new Set(("background border border-color border-width border-style " +
+    "border-radius margin padding inset font animation transition flex flex-flow columns outline " +
+    "text-decoration list-style grid grid-template grid-area grid-column grid-row gap place-items " +
+    "place-content place-self overflow mask").split(" "));
+  const wide = /^(initial|unset|inherit|revert|revert-layer)$/i;
+  function opaque(key, text) {
+    const value = Object.create(CSSStyleValue.prototype);
+    declarations.set(value,{text,key});
+    return value;
+  }
   function reify(key, text) {
     if (key.startsWith("--") || /\bvar\(/i.test(text)) return unparsed(text);
+    if (wide.test(text)) return new CSSKeywordValue(text);
+    if (shorthands.has(key)) return opaque(key,text);
+    if (key === "background-size" || key === "mask-size")
+      text=text.replace(/^(\S+)\s+auto$/i,"$1");
+    if ((key === "color" || key.endsWith("-color")) && !/^currentcolor$/i.test(text))
+      return opaque(key,text);
     if (/^(?:calc|min|max|clamp)\(/i.test(text)) {
       try {
         return parseMath(text);
       } catch {}
     }
-    if (/^url\(/i.test(text)) {
+    if (/^url\(/i.test(text) && /^(background-image|mask-image|list-style-image|border-image-source|shape-outside)$/.test(key)) {
       const image = Object.create(CSSImageValue.prototype);
       declarations.set(image, { text, key });
       return image;
@@ -588,9 +608,7 @@
     const num = literal(text);
     if (num) return num;
     if (/^-?[_a-z][\w-]*$/i.test(text)) return new CSSKeywordValue(text);
-    const other = Object.create(CSSStyleValue.prototype);
-    declarations.set(other, { text, key });
-    return other;
+    return opaque(key,text);
   }
   function reifyAll(key, text) {
     if (!text) return [];
@@ -606,7 +624,15 @@
     }
     getAll(name) {
       const key = property(name);
-      return reifyAll(key, this._style.getPropertyValue(key));
+      const subject = subjects.get(this);
+      const current = subject ? computedProperty(subject,key) : this._style.getPropertyValue(key);
+      const typed = remembered.get(this)?.get(key);
+      if (typed && current === typed.css) {
+        return typed.items.map(item=>item.sum
+          ? new CSSMathSum(new CSSUnitValue(item.value,item.unit))
+          : new CSSUnitValue(item.value,item.unit));
+      }
+      return reifyAll(key, current);
     }
     has(name) {
       return this.getAll(name).length > 0;
@@ -641,6 +667,7 @@
       const key = property(name);
       if (!values.length || (values.length > 1 && !multiple.has(key)))
         throw new TypeError("Invalid value count");
+      const items=[];
       const texts = values.map((value) => {
         const record = declarations.get(value);
         if (record && record.key !== key) throw new TypeError("Different property");
@@ -658,11 +685,29 @@
           CSS.supports(key, "1px")
         )
           throw new TypeError("Expected a dimension");
-        return String(value);
+        let text=String(value);
+        if (shorthands.has(key) && value instanceof CSSStyleValue && !record &&
+            !(value instanceof CSSUnparsedValue) && !wide.test(text))
+          throw new TypeError("Shorthands require an unparsed or property-specific value");
+        if (value instanceof CSSUnitValue) {
+          let sum=false;
+          if (!CSS.supports(key,text) && CSS.supports(key,"calc("+text+")")) {
+            text="calc("+text+")";
+            sum=true;
+          }
+          items.push({value:value.value,unit:value.unit,sum});
+        }
+        return text;
       });
       const text = texts.join(", ");
       if (!text || !CSS.supports(key, text)) throw new TypeError("Invalid property value");
       this._style.setProperty(key, text);
+      if (!remembered.has(this)) remembered.set(this,new Map());
+      const cache=remembered.get(this);
+      const css=this._style.getPropertyValue(key);
+      if (items.length===values.length && css && items.some(item=>item.sum||item.unit==="percent"))
+        cache.set(key,{css,items});
+      else cache.delete(key);
     }
     append(name, ...values) {
       const key = property(name);
@@ -672,9 +717,12 @@
       this.set(key, ...(prior ? [prior] : []), ...values);
     }
     delete(name) {
-      this._style.removeProperty(property(name));
+      const key=property(name);
+      remembered.get(this)?.delete(key);
+      this._style.removeProperty(key);
     }
     clear() {
+      remembered.delete(this);
       this._style.cssText = "";
     }
   }
@@ -708,9 +756,12 @@
     return inlineMaps.get(this);
   };
   api.computed = function () {
-    if (!computedMaps.has(this))
-      computedMaps.set(this, new StylePropertyMapReadOnly(token, getComputedStyle(this)));
+    if (!computedMaps.has(this)) {
+      const map=new StylePropertyMapReadOnly(token,getComputedStyle(this));
+      subjects.set(map,this);
+      computedMaps.set(this,map);
+    }
     return computedMaps.get(this);
   };
   return api;
-})();
+});

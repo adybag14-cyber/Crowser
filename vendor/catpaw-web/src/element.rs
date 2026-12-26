@@ -1892,6 +1892,8 @@ impl web::HTMLTextAreaElementImpl for Web {
 
     fn set_value(cx: &mut Cx<'_>, this: NodeId, value: String) -> Fallible<()> {
         node::check(cx, this)?;
+        // The textarea API value normalizes all line endings to LF.
+        let value = value.replace("\r\n", "\n").replace('\r', "\n");
         if let Some(e) = cx.dom_mut().element_mut(this) {
             e.value_empty = Some(value.is_empty());
         }

@@ -1751,3 +1751,209 @@ fn async_flags_and_nested_parser_writes_preserve_execution_order() {
     ]);
     assert_eq!(out, json!([false, true, false, 1, 2, 3, 4, 5]));
 }
+
+#[test]
+fn same_origin_frames_have_indexed_windows_and_isolated_language_prototypes() {
+    let out = json(&[
+        "eval",
+        "https://host.test/",
+        "--html",
+        r#"<body><iframe name="sample" srcdoc="&lt;p&gt;ok&lt;/p&gt;"></iframe><iframe sandbox srcdoc="hidden"></iframe>"#,
+        "--script",
+        r#"
+       const iframe=document.querySelector('iframe'), w=iframe.contentWindow;
+       const a=new w.Array(3);
+       const flags=[window.length,window.frames[0]===w,window.sample===w,
+         w.Array===w.Array,w.Array!==Array,a instanceof w.Array,a instanceof Array,Array.isArray(a),
+         w.getSelection() instanceof w.Selection,w.document.body.textContent,
+         frames[1].document,typeof frames[1].Array,frames[1].getSelection()];
+       iframe.remove();flags.push(window.length);flags
+    "#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            2,
+            true,
+            true,
+            true,
+            true,
+            true,
+            false,
+            true,
+            true,
+            "ok",
+            null,
+            "undefined",
+            null,
+            1
+        ])
+    );
+}
+
+#[test]
+fn form_controls_track_live_owners_and_contribute_entries_in_tree_order() {
+    let out = json(&[
+        "eval",
+        "https://host.test/form",
+        "--html",
+        r#"<body><form id="f"><input name=a value=one dirname=dir><button name=s value=go>send</button></form>
+       <input form=f name=b value=two>"#,
+        "--script",
+        r#"
+       const form=document.querySelector('form'), button=form[1];
+       let reentrant='';
+       form.addEventListener('formdata',e=>{
+          try {new FormData(form)} catch(error) {reentrant=error.name}
+          e.formData.append("extra","three");
+       });
+       const entries=Array.from(new FormData(form,button));
+       const flags=[form.a===form[0],form.b===form[2],button.formAction,entries,reentrant];
+       const shadow=document.body.insertBefore(document.createElement('div'),form);
+       shadow.id='f'; flags.push(form.length,document.querySelector('[form]').form);
+       flags
+    "#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true,
+            true,
+            "https://host.test/form",
+            [
+                ["a", "one"],
+                ["dir", "ltr"],
+                ["s", "go"],
+                ["b", "two"],
+                ["extra", "three"]
+            ],
+            "InvalidStateError",
+            2,
+            null
+        ])
+    );
+}
+
+#[test]
+fn control_ranges_handle_direction_replacement_and_nontext_inputs() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<input value='abcdef'><input type=number><textarea>test</textarea>",
+        "--script",
+        r#"
+       const [field,number]=document.querySelectorAll('input');
+       const result=[field.selectionStart,field.selectionEnd,number.selectionStart];
+       field.setSelectionRange(1,4,"backward");
+       result.push(field.selectionDirection);
+       field.setRangeText("xyz",1,3,"preserve");
+       result.push(field.value,field.selectionStart,field.selectionEnd);
+       try {number.setSelectionRange(1,2)} catch(e) {result.push(e.name)}
+       const area=document.querySelector('textarea');area.select();area.setRangeText('OK',0,4,'select');
+       result.push(area.value,area.selectionStart,area.selectionEnd);
+       result
+    "#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            0,
+            0,
+            null,
+            "backward",
+            "axyzdef",
+            1,
+            5,
+            "InvalidStateError",
+            "OK",
+            0,
+            2
+        ])
+    );
+}
+
+#[test]
+fn hidden_content_uses_intrinsic_size_and_visibility_is_optional() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"
+      <style>#host{display:inline-block;content-visibility:hidden;contain-intrinsic-size:42px 27px}
+      #child{width:81px;height:56px}</style><div id=host><div id=child></div></div>"#,
+        "--script",
+        r#"
+      const p=document.querySelector('#host'), c=p.firstElementChild;
+      const result=[p.offsetWidth,p.offsetHeight,p.checkVisibility(),c.checkVisibility(),c.getClientRects().length];
+      p.style.contentVisibility='visible';
+      p.style.opacity=0;
+      result.push(p.offsetWidth,p.offsetHeight,c.checkVisibility(),c.checkVisibility({opacityProperty:true}));
+      c.style.visibility='hidden';
+      result.push(c.checkVisibility(),c.checkVisibility({checkVisibilityCSS:true}));
+      result
+    "#,
+    ]);
+    assert_eq!(
+        out,
+        json!([42, 27, true, false, 0, 81, 56, true, false, true, false])
+    );
+}
+
+#[test]
+fn module_resolution_and_typed_imports_are_separate() {
+    let out = json(&[
+        "eval",
+        "https://host.test/dir/start",
+        "--html",
+        r#"
+      <script type="importmap">{"imports":{"kit":"./pkg/index.js"}}</script>
+      <script type="module">window.resolved=[import.meta.resolve('kit'),import.meta.resolve('../asset')];</script>"#,
+        "--script",
+        r#"(async()=>{
+        const url="data:application/json,%7B%22answer%22%3A42%7D";
+        const json=await import(url,{with:{type:'json'}});
+        let wrong;
+        try {await import(url)} catch(e) {wrong=e.name}
+        const css=await import("data:text/css,div%7Bcolor:red%7D",{with:{type:'css'}});
+        return [resolved,json.default.answer,wrong,css.default instanceof CSSStyleSheet,css.default.cssRules.length]
+      })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            [
+                "https://host.test/dir/pkg/index.js",
+                "https://host.test/asset"
+            ],
+            42,
+            "TypeError",
+            true,
+            1
+        ])
+    );
+}
+
+#[test]
+fn typed_style_uses_computed_dimensions_and_retains_authored_numeric_units() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<div>type</div>",
+        "--script",
+        r#"
+    const element=document.querySelector("div");
+    const map=element.attributeStyleMap;
+    const widths=[element.computedStyleMap().get("width").toString()];
+    map.set('width',CSS.px(-12));
+    widths.push(map.get('width') instanceof CSSMathSum,getComputedStyle(element).width);
+    map.set("opacity",CSS.percent(50));
+    widths.push(map.get("opacity").unit,map.get("opacity").value);
+    element.style.opacity="0.8";
+    widths.push(map.get("opacity").unit,map.get("opacity").value);
+    widths
+    "#,
+    ]);
+    assert_eq!(
+        out,
+        json!(["auto", true, "0px", "percent", 50, "number", 0.8])
+    );
+}

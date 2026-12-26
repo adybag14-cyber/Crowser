@@ -12,6 +12,22 @@ pub(crate) fn transformed(style: &style::properties::ComputedValues) -> bool {
         || !matches!(style.clone_rotate(), Rotate::None)
         || !matches!(style.clone_scale(), Scale::None)
 }
+pub(crate) fn paint_contained(style: &style::properties::ComputedValues) -> bool {
+    style
+        .clone_contain()
+        .contains(style::values::computed::Contain::PAINT)
+        || style.clone_content_visibility() != style::values::computed::ContentVisibility::Visible
+}
+
+pub(crate) fn establishes_containing_block(style: &style::properties::ComputedValues) -> bool {
+    transformed(style)
+        || !style.get_effects().filter.0.is_empty()
+        || paint_contained(style)
+        || style
+            .clone_contain()
+            .contains(style::values::computed::Contain::LAYOUT)
+}
+
 use style::values::specified::ui::PointerEvents;
 
 use crate::inline::node_of_brush;
@@ -725,10 +741,45 @@ impl LayoutTree {
         }
     }
 
+    /// CSSOM View checkVisibility. An empty box still counts, but
+    /// display:contents and descendants of a skipped subtree have no box.
+    pub fn check_visibility(
+        &self,
+        dom: &Dom,
+        node: NodeId,
+        opacity: bool,
+        visibility: bool,
+    ) -> bool {
+        let style_for = |n| {
+            self.box_of(n)
+                .map(|id| &self.boxes[id].style)
+                .or_else(|| self.inline_style(n))
+        };
+        let Some(style) = style_for(node) else {
+            return false;
+        };
+        if visibility
+            && style.get_inherited_box().visibility
+                != style::computed_values::visibility::T::Visible
+        {
+            return false;
+        }
+        if opacity
+            && std::iter::once(node)
+                .chain(dom.ancestors(node))
+                .any(|n| style_for(n).is_some_and(|s| s.clone_opacity() == 0.))
+        {
+            return false;
+        }
+        true
+    }
+
     /// Whether the box clips or scrolls its overflow.
     pub fn clips_overflow(&self, id: BoxId) -> bool {
         let overflow = &self.boxes[id].style.get_box();
-        overflow.overflow_x != Overflow::Visible || overflow.overflow_y != Overflow::Visible
+        overflow.overflow_x != Overflow::Visible
+            || overflow.overflow_y != Overflow::Visible
+            || paint_contained(&self.boxes[id].style)
     }
 
     /// Whether the box is a scroll container.

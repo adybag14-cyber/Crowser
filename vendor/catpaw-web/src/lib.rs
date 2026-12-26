@@ -88,12 +88,16 @@ mod xpath;
 
 pub use element::interface_for_node;
 pub use fetch::{clone_with_tee, existing_body_stream, set_body_stream};
+pub use forms::{form_indexed, form_named, form_names};
 pub use generated::InterfaceId;
+pub use layout::check_visibility;
 pub use node::move_before;
 pub use page::{
     ConsoleLevel, ConsoleMessage, Cx, DialogAnswer, DialogPolicy, DialogRecord, NativeMicrotask,
     NavigationRequest, PageConfig, PageState, PlatformObject,
 };
+pub use selection::text_selection_changed;
+pub use stylesheets::computed_value as computed_property;
 
 /// The type every generated `XImpl` trait is implemented on.
 pub struct Web;

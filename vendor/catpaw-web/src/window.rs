@@ -701,6 +701,10 @@ pub fn named_window_property(cx: &mut Cx<'_>, name: &str) -> Option<Value> {
     if name.is_empty() {
         return None;
     }
+    let frame = cx.page.frames.named_child(&cx.dom(), name);
+    if let Some(frame) = frame {
+        return Some(Value::Object(crate::frames::remote_window(cx, frame)));
+    }
     let nodes: Vec<NodeId> = {
         let dom = cx.dom();
         cx.page.id_index.borrow_mut().named(&dom, name)

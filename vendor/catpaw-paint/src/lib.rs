@@ -712,10 +712,10 @@ impl Painter<'_> {
             });
         }
 
-        let clips = {
-            let overflow = style.get_box();
-            overflow.overflow_x != Overflow::Visible || overflow.overflow_y != Overflow::Visible
-        };
+        if style.clone_content_visibility() == style::values::computed::ContentVisibility::Hidden {
+            return;
+        }
+        let clips = tree.clips_overflow(id);
         let outer_clip = self.clip;
         if clips {
             self.clip = self.intersect_clip(padding_box).or(Some(Rect::default()));

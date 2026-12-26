@@ -13,6 +13,42 @@ use crate::page::Cx;
 use crate::range::{self, Boundary};
 use crate::{Web, node, platform_object};
 
+/// Text controls own their selection separately from the document Range.
+/// Queue UA events, with one selectionchange task per control.
+pub fn text_selection_changed(cx: &Cx<'_>, node: NodeId, selected: bool) {
+    if selected {
+        crate::event_loop::queue_task(cx.page, "text control select", move |cx| {
+            if cx.dom().contains(node) {
+                crate::events::fire(cx, EventTargetRef::Node(node), "select", true, false);
+            }
+        });
+    }
+    if cx
+        .page
+        .singletons
+        .borrow_mut()
+        .pending_text_selections
+        .insert(node)
+    {
+        crate::event_loop::queue_task(cx.page, "text control selectionchange", move |cx| {
+            cx.page
+                .singletons
+                .borrow_mut()
+                .pending_text_selections
+                .remove(&node);
+            if cx.dom().contains(node) {
+                crate::events::fire(
+                    cx,
+                    EventTargetRef::Node(node),
+                    "selectionchange",
+                    true,
+                    false,
+                );
+            }
+        });
+    }
+}
+
 pub struct SelectionObject {
     document: NodeId,
     change_pending: bool,
@@ -203,31 +239,70 @@ fn movement(
     let mut units = Vec::new();
     let mut positions = Vec::new();
     let mut last = None;
-    for node in dom.descendants(root) {
-        if dom.is_html_element(node, "br")
-            || matches!(
-                dom.local_name(node).map(|name| name.as_ref() as &str),
-                Some("p" | "div" | "li" | "pre" | "tr" | "h1" | "h2" | "h3" | "blockquote")
+    let mut previous_block = None;
+    let mut hard_break = false;
+    let is_block = |node| {
+        matches!(
+            dom.local_name(node).map(|name| name.as_ref() as &str),
+            Some(
+                "body"
+                    | "p"
+                    | "div"
+                    | "li"
+                    | "pre"
+                    | "tr"
+                    | "td"
+                    | "th"
+                    | "table"
+                    | "h1"
+                    | "h2"
+                    | "h3"
+                    | "blockquote"
+                    | "section"
+                    | "article"
             )
-        {
-            if !units.is_empty() && units.last() != Some(&'\n') {
-                units.push('\n');
-                positions.push(last?);
-            }
+        )
+    };
+    for node in dom.descendants(root) {
+        if dom.is_html_element(node, "br") {
+            hard_break = true;
             continue;
         }
         let Some(text) = dom.node(node).as_text() else {
             continue;
         };
-        if dom.ancestors(node).any(|el| {
-            matches!(
-                dom.local_name(el).map(|name| name.as_ref() as &str),
-                Some("script" | "style" | "head" | "template")
-            )
-        }) {
+        if text.is_empty()
+            || dom.ancestors(node).any(|el| {
+                matches!(
+                    dom.local_name(el).map(|name| name.as_ref() as &str),
+                    Some("script" | "style" | "head" | "template")
+                )
+            })
+        {
             continue;
         }
+        let block = dom.ancestors(node).find(|&n| is_block(n));
+        // Collapsed indentation between blocks contributes no caret stop.
+        if text.chars().all(|c| c.is_ascii_whitespace())
+            && !block.is_some_and(|b| dom.is_html_element(b, "pre"))
+            && (dom.prev_sibling(node).is_none_or(is_block)
+                || dom.next_sibling(node).is_none_or(is_block))
+        {
+            continue;
+        }
+        if (hard_break || previous_block != block)
+            && !units.is_empty()
+            && units.last() != Some(&'\n')
+        {
+            units.push('\n');
+            positions.push(last?);
+        }
+        previous_block = block;
+        hard_break = false;
         let mut offset = 0;
+        if focus.node == node {
+            at = units.len();
+        }
         let before = node != focus.node
             && range::compare_points(dom, Boundary { node, offset }, focus) == Ordering::Less;
         for ch in text.chars() {
@@ -420,13 +495,14 @@ impl web::SelectionImpl for Web {
     }
 
     fn extend(cx: &mut Cx<'_>, this: ObjectId, node: NodeId, offset: u32) -> Fallible<()> {
-        check_offset(cx, node, offset)?;
-        let Some((anchor, _)) = anchor_and_focus(cx, this)? else {
-            return Err(Exception::invalid_state("There is no selection to extend."));
-        };
+        node::check(cx, node)?;
         if !in_this_document(cx, this, node) {
             return Ok(());
         }
+        let Some((anchor, _)) = anchor_and_focus(cx, this)? else {
+            return Err(Exception::invalid_state("There is no selection to extend."));
+        };
+        check_offset(cx, node, offset)?;
         select(cx, this, anchor, Boundary { node, offset })
     }
 

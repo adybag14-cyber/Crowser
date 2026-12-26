@@ -179,7 +179,11 @@ impl Builder<'_> {
 
     /// Builds the children of `container`, the box of `el`.
     fn fill(&mut self, container: BoxId, el: NodeId) {
-        if self.tree.boxes[container].kind == BoxKind::Replaced {
+        let b = &self.tree.boxes[container];
+        if b.kind == BoxKind::Replaced
+            || b.style.clone_content_visibility()
+                == style::values::computed::ContentVisibility::Hidden
+        {
             return;
         }
         let mut items = Vec::new();
@@ -251,6 +255,8 @@ impl Builder<'_> {
             match self.containing_block(el, positioning) {
                 Some(cb) => {
                     self.tree.boxes[id].parent = Some(cb);
+                    // Fixed relative to this local containing block, not the viewport.
+                    self.tree.boxes[id].positioning = Positioning::Absolute;
                     self.tree.boxes[cb].children.push(id);
                 }
                 None => {
@@ -307,6 +313,8 @@ impl Builder<'_> {
                     match self.containing_block(child, positioning) {
                         Some(cb) => {
                             self.tree.boxes[id].parent = Some(cb);
+                            // Fixed relative to this local containing block, not the viewport.
+                            self.tree.boxes[id].positioning = Positioning::Absolute;
                             self.tree.boxes[cb].children.push(id);
                         }
                         None => {
@@ -342,18 +350,15 @@ impl Builder<'_> {
         }
     }
 
-    /// The box an absolutely positioned element is laid out in: the nearest
-    /// positioned ancestor with a box; `None` for the initial containing
-    /// block (always so for a fixed box).
+    /// Layout and paint containment, transforms and filters establish
+    /// containing blocks for fixed as well as absolutely positioned children.
     fn containing_block(&self, el: NodeId, positioning: Positioning) -> Option<BoxId> {
-        if positioning == Positioning::Fixed {
-            return None;
-        }
         self.dom.ancestors(el).find_map(|ancestor| {
             let id = *self.tree.node_box.get(ancestor)?;
-            (self.tree.boxes[id].positioning != Positioning::Static
-                || crate::query::transformed(&self.tree.boxes[id].style))
-            .then_some(id)
+            let b = &self.tree.boxes[id];
+            let position =
+                positioning != Positioning::Fixed && b.positioning != Positioning::Static;
+            (position || crate::query::establishes_containing_block(&b.style)).then_some(id)
         })
     }
 
@@ -633,6 +638,8 @@ impl Builder<'_> {
                         match self.containing_block(child, positioning) {
                             Some(cb) => {
                                 self.tree.boxes[id].parent = Some(cb);
+                                // Fixed relative to this local containing block, not the viewport.
+                                self.tree.boxes[id].positioning = Positioning::Absolute;
                                 self.tree.boxes[cb].children.push(id);
                             }
                             None => {

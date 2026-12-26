@@ -218,6 +218,14 @@ pub fn set_double(
 /// A URL attribute: the value resolved against the document base URL, or the
 /// raw value when it does not parse.
 pub fn get_url(cx: &mut Cx<'_>, this: NodeId, attr: &str) -> Fallible<String> {
+    if attr == "formaction" && element::get_attr(cx, this, attr).is_none_or(|v| v.is_empty()) {
+        let dom = cx.dom();
+        return Ok(dom
+            .document_data_of(dom.owner_document(this))
+            .and_then(|d| d.url.as_ref())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| cx.page.url.borrow().to_string()));
+    }
     let Some(value) = element::get_attr(cx, this, attr) else {
         return Ok(String::new());
     };

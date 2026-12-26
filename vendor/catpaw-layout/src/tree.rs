@@ -202,13 +202,77 @@ impl LayoutTree {
         )
     }
 
+    /// Size containment replaces intrinsic contributions only on the
+    /// contained axes. A definite size provided by the parent still wins.
+    fn apply_size_containment(&self, id: NodeId, inputs: &mut LayoutInput) {
+        use style::values::computed::{
+            Contain, ContainIntrinsicSize, ContainerType, ContentVisibility,
+        };
+        let b = &self.boxes[BoxId::from_taffy(id)];
+        let style = &b.style;
+        // Shared table tracks must still measure the contents of the cells.
+        // The table itself and its internal boxes cannot take size containment.
+        let display = style.clone_display();
+        if display.outside() == style::values::specified::box_::DisplayOutside::InternalTable
+            || display.inside() == style::values::specified::box_::DisplayInside::Table
+        {
+            return;
+        }
+        let hidden = style.clone_content_visibility() == ContentVisibility::Hidden;
+        let query = style.clone_container_type();
+        let contain = style.clone_contain();
+        let inline = hidden
+            || query.intersects(ContainerType::SIZE | ContainerType::INLINE_SIZE)
+            || contain.contains(Contain::INLINE_SIZE);
+        let block =
+            hidden || query.contains(ContainerType::SIZE) || contain.contains(Contain::BLOCK_SIZE);
+        if !inline && !block {
+            return;
+        }
+        let intrinsic = |value: ContainIntrinsicSize| match value {
+            ContainIntrinsicSize::Length(n) | ContainIntrinsicSize::AutoLength(n) => n.0.px(),
+            _ => 0.,
+        };
+        let overrides = self.axes.size(Size {
+            width: intrinsic(style.clone_contain_intrinsic_width()),
+            height: intrinsic(style.clone_contain_intrinsic_height()),
+        });
+        let s = self.style_of(id);
+        let size = s.size();
+        let basis = inputs.parent_size.width;
+        let edges = (s.padding().resolve_or_zero(basis, resolve_calc_value)
+            + s.border().resolve_or_zero(basis, resolve_calc_value))
+        .sum_axes();
+        let extra = if s.box_sizing() == BoxSizing::ContentBox {
+            edges
+        } else {
+            Size::ZERO
+        };
+        let min = s
+            .min_size()
+            .maybe_resolve(inputs.parent_size, resolve_calc_value)
+            .maybe_add(extra);
+        let max = s
+            .max_size()
+            .maybe_resolve(inputs.parent_size, resolve_calc_value)
+            .maybe_add(extra);
+        let target = (overrides + edges).maybe_clamp(min, max);
+        if inline && size.width.is_auto() && inputs.known_dimensions.width.is_none() {
+            inputs.known_dimensions.width = Some(target.width);
+        }
+        if block && size.height.is_auto() && inputs.known_dimensions.height.is_none() {
+            inputs.known_dimensions.height = Some(target.height);
+        }
+    }
+
     fn dispatch_inner(
         &mut self,
         id: NodeId,
-        inputs: LayoutInput,
+        mut inputs: LayoutInput,
         block_ctx: Option<&mut BlockContext<'_>>,
     ) -> LayoutOutput {
         let kind = self.boxes[BoxId::from_taffy(id)].kind;
+        self.apply_size_containment(id, &mut inputs);
         match kind {
             BoxKind::Block
                 if self.boxes[BoxId::from_taffy(id)]

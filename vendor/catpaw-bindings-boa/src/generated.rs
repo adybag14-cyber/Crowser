@@ -38816,7 +38816,26 @@ pub mod html_form_element {
         static_ops: &[],
         consts: &[],
         iterable: rt::Iterable::None,
-        exotic: None,
+        exotic: Some(rt::ExoticDef {
+            length: Some(|handle,ctx| rt::with_cx(ctx,|cx|
+                <Web as web::HTMLFormElementImpl>::length(cx,handle.node()))
+                .map_err(|e|rt::exception_to_js(e,ctx))),
+            indexed_get: Some(|handle,index,ctx| {
+                let value=rt::with_cx(ctx,|cx|catpaw_web::form_indexed(cx,handle.node(),index));
+                rt::ret_opt(value,ctx)
+            }),
+            named_get: Some(|handle,name,ctx| {
+                let value=rt::with_cx(ctx,|cx|catpaw_web::form_named(cx,handle.node(),name));
+                rt::ret_opt(value,ctx)
+            }),
+            named_properties: Some(|handle,ctx| rt::with_cx(ctx, |cx|
+                catpaw_web::form_names(cx,handle.node())).map_err(|e|rt::exception_to_js(e,ctx))),
+            named_set: None,
+            named_delete: None,
+            override_builtins: true,
+            attribute_like: false,
+            unenumerable_names: true,
+        }),
     };
 }
 

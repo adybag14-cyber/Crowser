@@ -989,7 +989,7 @@ checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
 name = "crowser"
-version = "0.3.0-dev.8"
+version = "0.3.0-dev.9"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3531,8 +3531,6 @@ dependencies = [
 [[package]]
 name = "resvg"
 version = "0.51.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "30b1d5d388d99fc4d575e4bb7c649638990e4468b1f4ac17ac6a92f974f96851"
 dependencies = [
  "filtra",
  "log",

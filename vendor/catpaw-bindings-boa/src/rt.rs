@@ -276,6 +276,7 @@ pub struct Runtime {
     builtins: RefCell<HashMap<&'static str, JsValue>>,
     service: RefCell<Option<JsObject>>,
     stream_api: RefCell<Option<JsObject>>,
+    frame_intrinsics: RefCell<HashMap<NodeId, JsObject>>,
     validation: RefCell<Option<JsObject>>,
     /// The key under which a proxy's `get` trap hands out its target.
     target_symbol: JsSymbol,
@@ -394,6 +395,7 @@ impl Runtime {
             builtins: RefCell::new(HashMap::new()),
             service: RefCell::new(None),
             stream_api: RefCell::new(None),
+            frame_intrinsics: RefCell::new(HashMap::new()),
             validation: RefCell::new(None),
             target_symbol: JsSymbol::new(Some(js_string!("catpaw.target")))
                 .expect("symbol allocation cannot fail this early"),
@@ -2304,6 +2306,41 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
             },
         );
     }
+    if def.id == I::Element {
+        define_op(
+            ctx,
+            member_holder,
+            &OpDef {
+                name: "checkVisibility",
+                length: 0,
+                func: |this, args, ctx| {
+                    let node = this_node(this, I::Element, ctx)?;
+                    let mut opacity = false;
+                    let mut visibility = false;
+                    if let Some(options) =
+                        dictionary_object(arg(args, 0), "CheckVisibilityOptions")?
+                    {
+                        opacity = options.get(js_string!("checkOpacity"), ctx)?.to_boolean();
+                        visibility = options
+                            .get(js_string!("checkVisibilityCSS"), ctx)?
+                            .to_boolean();
+                        // Offscreen auto content is laid out eagerly in this engine.
+                        let _ = options.get(js_string!("contentVisibilityAuto"), ctx)?;
+                        opacity |= options
+                            .get(js_string!("opacityProperty"), ctx)?
+                            .to_boolean();
+                        visibility |= options
+                            .get(js_string!("visibilityProperty"), ctx)?
+                            .to_boolean();
+                    }
+                    Ok(
+                        catpaw_web::check_visibility(&runtime(ctx).page, node, opacity, visibility)
+                            .into(),
+                    )
+                },
+            },
+        );
+    }
     if def.id == I::HTMLScriptElement {
         define_attr(
             ctx,
@@ -2361,7 +2398,19 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
             },
         );
     }
+    if def.id == I::Window {
+        define_attr(
+            ctx,
+            member_holder,
+            &AttrDef {
+                name: "length",
+                setter: None,
+                getter: |_, _, ctx| Ok((runtime(ctx).page.frames.child_count() as u32).into()),
+            },
+        );
+    }
     if def.id == I::CatPawRemoteWindow {
+        install_frame_properties(ctx, member_holder);
         define_op(
             ctx,
             member_holder,
@@ -2651,7 +2700,17 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
         "Document" => include_str!("extensions/editing.js"),
         _ => return Ok(()),
     };
-    let info = if def.id == I::HTMLImageElement {
+    let info = if matches!(def.id, I::HTMLInputElement | I::HTMLTextAreaElement) {
+        let iface = def.id;
+        let emit = NativeFunction::from_copy_closure(move |_, args, ctx| {
+            let node = node_from_js(arg(args, 0), iface, ctx)?;
+            with_cx(ctx, |cx| {
+                catpaw_web::text_selection_changed(cx, node, arg(args, 1).to_boolean())
+            });
+            Ok(JsValue::undefined())
+        });
+        function(ctx, emit, "textSelectionChanged", 2, false).into()
+    } else if def.id == I::HTMLImageElement {
         let read = NativeFunction::from_copy_closure(|_, args, ctx| {
             let node = node_from_js(arg(args, 0), I::HTMLImageElement, ctx)?;
             let (width, height, done, url) = runtime(ctx).page.canvases.image_info(node);
@@ -2901,6 +2960,122 @@ pub fn post_local(args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let data = structured_clone(&[args[0].clone(), options.into()], ctx)?;
     catpaw_web::frames::post_local_cloned(&rt.page, &target, Value::Opaque(root(data)));
     Ok(JsValue::undefined())
+}
+
+/// Same-origin document views use wrappers from the owning DOM arena.
+/// Language constructors come from a distinct Boa realm per view. Never
+/// install a handle to the child page's live context into the parent.
+fn install_frame_properties(ctx: &mut Context, proto: &JsObject) {
+    const LANG: &[&str] = &[
+        "Object",
+        "Function",
+        "Array",
+        "ArrayBuffer",
+        "DataView",
+        "String",
+        "Boolean",
+        "Number",
+        "BigInt",
+        "Symbol",
+        "Date",
+        "RegExp",
+        "Promise",
+        "Map",
+        "Set",
+        "WeakMap",
+        "WeakSet",
+        "Error",
+        "TypeError",
+        "RangeError",
+        "ReferenceError",
+        "SyntaxError",
+        "URIError",
+        "AggregateError",
+        "Int8Array",
+        "Uint8Array",
+        "Uint8ClampedArray",
+        "Int16Array",
+        "Uint16Array",
+        "Int32Array",
+        "Uint32Array",
+        "Float16Array",
+        "Float32Array",
+        "Float64Array",
+        "BigInt64Array",
+        "BigUint64Array",
+        "JSON",
+        "Math",
+        "Reflect",
+        "Intl",
+    ];
+    const WEB: &[&str] = &[
+        "Selection",
+        "Range",
+        "Element",
+        "HTMLElement",
+        "Node",
+        "Document",
+        "Event",
+        "MouseEvent",
+        "URL",
+        "URLSearchParams",
+        "File",
+        "Blob",
+        "FileReader",
+        "TextEncoder",
+        "TextDecoder",
+    ];
+    for &name in LANG.iter().chain(WEB) {
+        let get = NativeFunction::from_copy_closure(move |this, _, ctx| {
+            let id = this_object(this, I::CatPawRemoteWindow, ctx)?;
+            let Some(doc) = with_cx(ctx, |cx| catpaw_web::frames::window_document(cx, id))
+                .map_err(|e| exception_to_js(e, ctx))?
+            else {
+                return Ok(JsValue::undefined());
+            };
+            let rt = runtime(ctx);
+            if WEB.contains(&name) {
+                let Some(def) = crate::generated::INTERFACES
+                    .iter()
+                    .find(|def| def.name == name)
+                else {
+                    return Ok(JsValue::undefined());
+                };
+                rt.ensure(def.id, ctx)?;
+                return Ok(rt.constructors.borrow()[def.id as usize]
+                    .clone()
+                    .map(Into::into)
+                    .unwrap_or_default());
+            }
+            let found = rt.frame_intrinsics.borrow().get(&doc).cloned();
+            let object = if let Some(global) = found {
+                global
+            } else {
+                let realm = ctx.create_realm()?;
+                let old = ctx.enter_realm(realm);
+                let global = ctx.global_object();
+                ctx.enter_realm(old);
+                let document = rt.wrap_node(doc, ctx);
+                global.create_data_property_or_throw(js_string!("document"), document, ctx)?;
+                for key in ["window", "self"] {
+                    global.create_data_property_or_throw(JsString::from(key), this.clone(), ctx)?;
+                }
+                let mut views = rt.frame_intrinsics.borrow_mut();
+                views.retain(|&d, _| rt.page.frames.document_owner(d).is_some());
+                views.insert(doc, global.clone());
+                global
+            };
+            object.get(JsString::from(name), ctx)
+        });
+        proto.insert_property(
+            JsString::from(name),
+            PropertyDescriptor::builder()
+                .get(function(ctx, get, name, 0, false))
+                .configurable(true)
+                .enumerable(false)
+                .build(),
+        );
+    }
 }
 
 fn stream_api(ctx: &mut Context) -> JsResult<JsObject> {

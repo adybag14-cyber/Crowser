@@ -118,3 +118,10 @@ Beat Blood Browser on both functional WPT files and visual reftests with Crowser
 ### Verified at 96ee925
 
 All 50,743 files are [accounted for](bench/wpt/0.3.0-dev.7/README.md). The next comparison is against this revision. Blood passes 4,458 functional files and 5,848 visual files that this build misses. Crowser passes 1,185 and 1,614 that Blood misses. The Chromium comparison still has 7,555 functional, 10,539 visual and seven crash passes to cover.
+
+### Follow-up work
+
+- [x] Support layout and paint containment, explicit intrinsic overrides and hidden-content sizing. Wire visibility checks to the actual layout.
+- [x] Implement typed module loading, indexed frame windows, form data events and text-control ranges. Check pixel-aligned SVG pattern output.
+- [ ] Measure dev.8 and dev.9 with the complete selection. Identify missing passes separately from the total score gaps.
+- [ ] Verify the ten portable dev.8 downloads against the original 2b394c1 commit, including the Android command-line binaries.

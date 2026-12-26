@@ -24,9 +24,13 @@ fn is_html(dom: &Dom, el: NodeId, local: &str) -> bool {
 pub(crate) fn form_owner(dom: &Dom, control: NodeId) -> Option<NodeId> {
     if let Some(id) = dom.attr(control, "form") {
         let root = dom.root_of(control);
+        if id.is_empty() || !dom.is_connected(control) {
+            return None;
+        }
         return dom
             .descendants(root)
-            .find(|&n| is_html(dom, n, "form") && dom.attr(n, "id") == Some(id));
+            .find(|&n| dom.attr(n, "id") == Some(id))
+            .filter(|&n| is_html(dom, n, "form"));
     }
     dom.ancestors(control).find(|&a| is_html(dom, a, "form"))
 }
@@ -49,6 +53,64 @@ pub(crate) fn listed_controls(dom: &Dom, form: NodeId) -> Vec<NodeId> {
             listed && form_owner(dom, n) == Some(form)
         })
         .collect()
+}
+
+pub fn form_indexed(cx: &Cx<'_>, form: NodeId, index: u32) -> Fallible<Option<NodeId>> {
+    check_form(cx, form)?;
+    Ok(listed_controls(&cx.dom(), form)
+        .get(index as usize)
+        .copied())
+}
+
+pub fn form_named(
+    cx: &Cx<'_>,
+    form: NodeId,
+    name: &str,
+) -> Fallible<Option<web::RadioNodeListOrElement>> {
+    check_form(cx, form)?;
+    if name.is_empty() {
+        return Ok(None);
+    }
+    let dom = cx.dom();
+    let matches = |n| dom.attr(n, "name") == Some(name) || dom.attr(n, "id") == Some(name);
+    let mut controls: Vec<_> = listed_controls(&dom, form)
+        .into_iter()
+        .filter(|&n| matches(n))
+        .collect();
+    if controls.is_empty() {
+        controls.extend(
+            dom.descendants(form)
+                .filter(|&n| dom.is_html_element(n, "img") && matches(n)),
+        );
+    }
+    drop(dom);
+    Ok(match controls.len() {
+        0 => None,
+        1 => Some(web::RadioNodeListOrElement::Element(controls[0])),
+        _ => Some(web::RadioNodeListOrElement::RadioNodeList(
+            collections::radio_node_list(cx.page, controls),
+        )),
+    })
+}
+
+pub fn form_names(cx: &Cx<'_>, form: NodeId) -> Fallible<Vec<String>> {
+    check_form(cx, form)?;
+    let dom = cx.dom();
+    let mut names = Vec::new();
+    let images = dom
+        .descendants(form)
+        .filter(|&n| dom.is_html_element(n, "img"));
+    for el in listed_controls(&dom, form).into_iter().chain(images) {
+        for key in ["id", "name"] {
+            if let Some(name) = dom.attr(el, key)
+                && !name.is_empty()
+                && !names.iter().any(|s| s == name)
+            {
+                names.push(name.to_owned());
+            }
+        }
+    }
+    Ok(names)
 }
 
 /// A control that takes part in submission.
@@ -284,6 +346,69 @@ fn submitter_attr(
         .or_else(|| dom.attr(form, name).map(str::to_string))
 }
 
+pub(crate) fn check_submitter(dom: &Dom, this: NodeId, button: NodeId) -> Fallible<()> {
+    let is_submit_button = dom.element(button).is_some_and(|el| {
+        el.is_html()
+            && match &*el.name.local {
+                "button" => el
+                    .attr("type")
+                    .is_none_or(|t| t.eq_ignore_ascii_case("submit")),
+                "input" => el.attr("type").is_some_and(|t| {
+                    t.eq_ignore_ascii_case("submit") || t.eq_ignore_ascii_case("image")
+                }),
+                _ => false,
+            }
+    });
+    if !is_submit_button {
+        return Err(Exception::type_error(
+            "The submitter is not a submit button",
+        ));
+    }
+    if form_owner(dom, button) != Some(this) {
+        return Err(Exception::not_found(
+            "The submitter is not owned by this form",
+        ));
+    }
+    Ok(())
+}
+
+/// Dispatch the formdata event while the entry list is marked as being
+/// constructed, so listeners can edit it but cannot recursively rebuild it.
+pub(crate) fn construct_data(
+    cx: &mut Cx<'_>,
+    form: NodeId,
+    submitter: Option<NodeId>,
+) -> Fallible<ObjectId> {
+    if !cx
+        .page
+        .singletons
+        .borrow_mut()
+        .building_form_data
+        .insert(form)
+    {
+        return Err(Exception::invalid_state(
+            "Form data is already being constructed",
+        ));
+    }
+    let result = file_api::entry_list(cx, form, submitter).map(|entries| {
+        let form_data = file_api::form_data_object(cx.page, entries);
+        cx.pin(form_data);
+        let mut event = Event::new("formdata", true, false, cx.page.clock.peek());
+        event.iface = InterfaceId::FormDataEvent;
+        event.trusted = true;
+        event.data = EventData::FormData { form_data };
+        let event = cx.page.alloc(event);
+        events::dispatch(cx, EventTargetRef::Node(form), event);
+        form_data
+    });
+    cx.page
+        .singletons
+        .borrow_mut()
+        .building_form_data
+        .remove(&form);
+    result
+}
+
 /// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#form-submission-algorithm>
 pub(crate) fn submit(cx: &mut Cx<'_>, form: NodeId, submitter: Option<NodeId>, how: Submission) {
     {
@@ -316,18 +441,9 @@ pub(crate) fn submit(cx: &mut Cx<'_>, form: NodeId, submitter: Option<NodeId>, h
         }
     }
 
-    let entries = match file_api::entry_list(cx, form, submitter) {
-        Ok(entries) => entries,
-        Err(_) => return,
+    let Ok(form_data) = construct_data(cx, form, submitter) else {
+        return;
     };
-    let form_data = file_api::form_data_object(cx.page, entries);
-    cx.pin(form_data);
-    let mut event = Event::new("formdata", true, false, cx.page.clock.peek());
-    event.iface = InterfaceId::FormDataEvent;
-    event.trusted = true;
-    event.data = EventData::FormData { form_data };
-    let event = cx.page.alloc(event);
-    events::dispatch(cx, EventTargetRef::Node(form), event);
 
     let method = submitter_attr(cx, form, submitter, "method")
         .map(|m| m.trim().to_ascii_lowercase())
@@ -547,28 +663,7 @@ impl web::HTMLFormElementImpl for Web {
         check_form(cx, this)?;
         if let Some(button) = submitter {
             let dom = cx.dom();
-            let is_submit_button = dom.element(button).is_some_and(|el| {
-                el.is_html()
-                    && match &*el.name.local {
-                        "button" => el
-                            .attr("type")
-                            .is_none_or(|t| t.eq_ignore_ascii_case("submit")),
-                        "input" => el.attr("type").is_some_and(|t| {
-                            t.eq_ignore_ascii_case("submit") || t.eq_ignore_ascii_case("image")
-                        }),
-                        _ => false,
-                    }
-            });
-            if !is_submit_button {
-                return Err(Exception::type_error(
-                    "The submitter is not a submit button",
-                ));
-            }
-            if form_owner(&dom, button) != Some(this) {
-                return Err(Exception::not_found(
-                    "The submitter is not owned by this form",
-                ));
-            }
+            check_submitter(&dom, this, button)?;
         }
         submit(cx, this, submitter, Submission::Normal);
         Ok(())

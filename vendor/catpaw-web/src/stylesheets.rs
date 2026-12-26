@@ -506,7 +506,7 @@ pub(crate) fn with_styles<R>(page: &PageState, f: impl FnOnce(&StyleEngine, &Dom
 
 /// The computed value of `property` for `element` or one of its
 /// pseudo-elements. Empty when the element is not in the document.
-pub(crate) fn computed_value(
+pub fn computed_value(
     page: &PageState,
     element: NodeId,
     pseudo: Option<Pseudo>,

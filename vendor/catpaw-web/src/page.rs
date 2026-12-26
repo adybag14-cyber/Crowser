@@ -307,6 +307,8 @@ pub struct Singletons {
     pub navigation: Option<ObjectId>,
     pub selection: Option<ObjectId>,
     pub child_selections: HashMap<NodeId, ObjectId>,
+    pub(crate) pending_text_selections: std::collections::HashSet<NodeId>,
+    pub(crate) building_form_data: std::collections::HashSet<NodeId>,
     pub subtle: Option<ObjectId>,
     pub local_storage: Option<ObjectId>,
     pub session_storage: Option<ObjectId>,

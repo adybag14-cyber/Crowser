@@ -594,26 +594,23 @@ pub(crate) fn entry_list(
 ) -> Fallible<Vec<(String, Entry)>> {
     let controls: Vec<NodeId> = {
         let dom = cx.dom();
-        crate::forms::listed_controls(&dom, form)
-            .into_iter()
+        dom.descendants(dom.root_of(form))
             .filter(|&n| {
-                dom.element(n)
-                    .is_some_and(|el| matches!(&*el.name.local, "input" | "select" | "textarea"))
+                dom.element(n).is_some_and(|el| {
+                    el.is_html()
+                        && matches!(&*el.name.local, "input" | "select" | "textarea" | "button")
+                }) && crate::forms::form_owner(&dom, n) == Some(form)
+                    && !dom.ancestors(n).any(|a| dom.is_html_element(a, "datalist"))
             })
             .collect()
     };
     let mut out = Vec::new();
     let disabled = |dom: &Dom, n: NodeId| {
-        std::iter::once(n).chain(dom.ancestors(n)).any(|a| {
-            dom.element(a).is_some_and(|el| {
-                el.is_html()
-                    && el.has_attr("disabled")
-                    && matches!(
-                        &*el.name.local,
-                        "input" | "select" | "textarea" | "fieldset" | "button"
-                    )
-            })
-        })
+        crate::forms::is_disabled(dom, n)
+            || (dom.is_html_element(n, "option")
+                && dom.parent_element(n).is_some_and(|p| {
+                    dom.is_html_element(p, "optgroup") && dom.attr(p, "disabled").is_some()
+                }))
     };
     for control in controls {
         let (local, name, type_, is_disabled) = {
@@ -629,7 +626,33 @@ pub(crate) fn entry_list(
                 disabled(&dom, control),
             )
         };
-        if is_disabled || name.is_empty() {
+        if is_disabled {
+            continue;
+        }
+        if Some(control) == submitter {
+            if local == "input" && type_ == "image" {
+                let prefix = if name.is_empty() {
+                    String::new()
+                } else {
+                    format!("{name}.")
+                };
+                for key in ["x", "y"] {
+                    out.push((format!("{prefix}{key}"), Entry::Text("0".into())));
+                }
+            } else if !name.is_empty() {
+                out.push((
+                    name,
+                    Entry::Text(
+                        cx.dom()
+                            .attr(control, "value")
+                            .unwrap_or_default()
+                            .to_string(),
+                    ),
+                ));
+            }
+            continue;
+        }
+        if name.is_empty() {
             continue;
         }
         match local.as_str() {
@@ -678,17 +701,23 @@ pub(crate) fn entry_list(
             }
             _ => {}
         }
-    }
-    if let Some(button) = submitter {
-        let dom = cx.dom();
-        if let Some(el) = dom.element(button)
-            && let Some(name) = el.attr("name").filter(|n| !n.is_empty())
-            && !disabled(&dom, button)
+        if local == "textarea"
+            || (local == "input"
+                && matches!(
+                    type_.as_str(),
+                    "text" | "search" | "url" | "tel" | "email" | "hidden"
+                ))
         {
-            out.push((
-                name.to_string(),
-                Entry::Text(el.attr("value").unwrap_or_default().to_string()),
-            ));
+            let dom = cx.dom();
+            if let Some(key) = dom.attr(control, "dirname").filter(|n| !n.is_empty()) {
+                let dir = std::iter::once(control)
+                    .chain(dom.ancestors(control))
+                    .filter_map(|el| dom.attr(el, "dir"))
+                    .find(|v| v.eq_ignore_ascii_case("ltr") || v.eq_ignore_ascii_case("rtl"))
+                    .unwrap_or("ltr")
+                    .to_ascii_lowercase();
+                out.push((key.to_string(), Entry::Text(dir)));
+            }
         }
     }
     Ok(out)
@@ -700,28 +729,27 @@ impl web::FormDataImpl for Web {
         form: Option<NodeId>,
         submitter: Option<NodeId>,
     ) -> Fallible<ObjectId> {
-        let entries = match form {
-            Some(form) => {
-                node::check(cx, form)?;
-                if !cx
-                    .dom()
-                    .element(form)
-                    .is_some_and(|el| el.is_html() && &*el.name.local == "form")
-                {
-                    return Err(Exception::type_error("The argument is not a form element"));
-                }
-                if let Some(button) = submitter {
-                    let owner_ok = cx.dom().ancestors(button).any(|a| a == form);
-                    if !owner_ok {
-                        return Err(Exception::not_found(
-                            "The submitter is not owned by the form",
-                        ));
-                    }
-                }
-                entry_list(cx, form, submitter)?
-            }
-            None => Vec::new(),
+        let Some(form) = form else {
+            return Ok(cx.page.alloc(FormDataObject {
+                entries: Vec::new(),
+            }));
         };
+        node::check(cx, form)?;
+        if !cx.dom().is_html_element(form, "form") {
+            return Err(Exception::type_error("The argument is not a form element"));
+        }
+        if let Some(button) = submitter {
+            crate::forms::check_submitter(&cx.dom(), form, button)?;
+        }
+        let id = crate::forms::construct_data(cx, form, submitter)?;
+        // The constructor takes a copy of the list after listeners ran.
+        let entries = form_data(cx, id, |f| f.entries.clone())?;
+        for (_, entry) in &entries {
+            if let Entry::File(file) = entry {
+                cx.pin(*file);
+            }
+        }
+        cx.unpin(id);
         Ok(cx.page.alloc(FormDataObject { entries }))
     }
 

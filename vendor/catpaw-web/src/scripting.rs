@@ -89,7 +89,7 @@ enum ScriptKind {
     Data,
 }
 
-const JAVASCRIPT_MIME_TYPES: &[&str] = &[
+pub const JAVASCRIPT_MIME_TYPES: &[&str] = &[
     "application/ecmascript",
     "application/javascript",
     "application/x-ecmascript",

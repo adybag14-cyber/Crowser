@@ -93,3 +93,11 @@ The [progress check](tests/wpt/progress.py) uses complete paired file lists. `--
 - The parser suspends nested writes at blocking external scripts. Dynamic script elements expose their force-async flag. Ordered scripts can fetch concurrently and execute in insertion order.
 
 See [the log](WORKLOG.md) for diagnostic trials and the exact revisions that have complete results.
+
+## 0.3.0-dev.9 development
+
+The [containment rules](https://www.w3.org/TR/css-contain-2/) and [intrinsic size overrides](https://www.w3.org/TR/css-sizing-4/) are represented in Stylo and used during box construction, measurement, painting and hit testing. Hidden subtrees skip layout while preserving their principal box. The automatic mode lays out offscreen content eagerly. Remembered intrinsic sizes and viewport-triggered state changes are incomplete. Typed style maps read computed dimensions separately from used pixel sizes.
+
+The frame bridge resolves indexed and named browsing contexts in document order. Same-origin document views have separate ECMAScript intrinsics and a selection per document. Their DOM wrappers belong to the parent arena. The proxy checks access on every lookup. A document view remains a snapshot, so the parent and child cannot share arbitrary live JavaScript state. Module imports use distinct cache keys for JavaScript, JSON and CSS. The loader checks MIME types and exposes import.meta.resolve with the active import map.
+
+Forms expose indexed and named controls, include external owners and submitters in tree order, fire formdata events and support selection ranges and replacement for text controls. The local [resvg patch](vendor/README.md) selects nearest sampling for a pixel-aligned, already rasterized SVG pattern. It preserves filtered sampling for fractional placement.

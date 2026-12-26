@@ -306,6 +306,33 @@ impl FrameState {
         self.children.borrow().get(&element).copied()
     }
 
+    pub fn child_count(&self) -> usize {
+        self.children.borrow().len()
+    }
+
+    /// Child browsing contexts in tree order, including after insertBefore
+    /// and moveBefore. The window object retains its own origin checks.
+    pub fn named_child(&self, dom: &catpaw_dom::Dom, property: &str) -> Option<FrameId> {
+        if self.child_count() == 0 {
+            return None;
+        }
+        let index = property
+            .parse::<usize>()
+            .ok()
+            .filter(|i| i.to_string() == property);
+        let children = self.children.borrow();
+        let mut entries = dom
+            .descendants(dom.document())
+            .filter_map(|n| children.get(&n).copied().map(|id| (n, id)));
+        if let Some(index) = index {
+            entries.nth(index).map(|(_, id)| id)
+        } else {
+            entries
+                .find(|&(n, _)| dom.attr(n, "name") == Some(property))
+                .map(|(_, id)| id)
+        }
+    }
+
     /// The child frames, with their elements.
     pub fn children(&self) -> Vec<(NodeId, FrameId)> {
         let mut children: Vec<(NodeId, FrameId)> = self

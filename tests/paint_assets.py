@@ -118,3 +118,14 @@ with tempfile.TemporaryDirectory() as root:
     }.items():
         assert image.getpixel(point)==expect, (point,image.getpixel(point),expect)
     print("CSS filter composition, inline backgrounds and vertical flow passed")
+
+    # A reflected tile at exact device-pixel scale must preserve its texels.
+    page.write_text("""<!doctype html><style>body{margin:0}svg{width:40px;height:40px}</style>
+    <svg><defs><pattern id='bands' patternUnits='userSpaceOnUse' width='10' height='10'>
+      <rect width='5' height='10' fill='red'/><rect x='5' width='5' height='10' fill='blue'/>
+    </pattern></defs><rect width='20' height='20' fill='url(#bands)' transform='matrix(-2 0 0 -2 40 40)'/></svg>""")
+    image=capture(page.as_uri())
+    for x in range(40):
+        expected=(0,0,255) if (x//10)%2==0 else (255,0,0)
+        assert image.getpixel((x,8))==expected,(x,image.getpixel((x,8)))
+    print("Pixel-aligned SVG tiles passed")

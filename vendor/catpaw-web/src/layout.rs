@@ -265,6 +265,13 @@ fn in_fixed(tree: &LayoutTree, node: NodeId) -> bool {
         .is_some()
 }
 
+/// Inspect the live layout rather than inferring visibility from dimensions.
+pub fn check_visibility(page: &PageState, node: NodeId, opacity: bool, visibility: bool) -> bool {
+    with_layout(page, |tree, dom| {
+        tree.check_visibility(dom, node, opacity, visibility)
+    })
+}
+
 /// The rectangles of a node in viewport coordinates, one per fragment.
 pub(crate) fn client_rects(page: &PageState, node: NodeId) -> Vec<Rect> {
     with_layout(page, |tree, dom| {

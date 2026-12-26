@@ -43,9 +43,18 @@ fn module(ctx: &mut Context, index: usize) -> JsResult<JsObject> {
         3 => ctx.eval(boa_engine::Source::from_bytes(include_str!(
             "extensions/elements.js"
         )))?,
-        _ => ctx.eval(boa_engine::Source::from_bytes(include_str!(
-            "extensions/typed.js"
-        )))?,
+        _ => {
+            // CSS Typed OM requests the computed value. getComputedStyle
+            // exposes used dimensions in pixels for laid-out boxes.
+            let raw = NativeFunction::from_copy_closure(|_, args, ctx| {
+                let element = node_from_js(arg(args, 0), I::Element, ctx)?;
+                let key = string_from_js(arg(args, 1), ctx)?;
+                let value = catpaw_web::computed_property(&runtime(ctx).page, element, None, &key);
+                Ok(JsString::from(value.as_str()).into())
+            });
+            let raw = function(ctx, raw, "computedProperty", 2, false);
+            extension_call(ctx, include_str!("extensions/typed.js"), &[raw.into()])?
+        }
     };
     let api = value
         .as_object()
@@ -178,10 +187,6 @@ pub(super) fn editing(ctx: &Context, proto: &JsObject) {
 }
 
 pub(super) fn element(ctx: &Context, proto: &JsObject) {
-    proto.insert_property(
-        js_string!("checkVisibility"),
-        method_descriptor(dom_function(ctx, "visible", "checkVisibility", 0)),
-    );
     let inline = NativeFunction::from_copy_closure(|this, _, ctx| {
         let f = member(ctx, "inline")?;
         f.as_callable()

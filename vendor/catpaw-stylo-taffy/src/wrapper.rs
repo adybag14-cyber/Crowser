@@ -163,7 +163,12 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> 
     #[inline]
     fn contain(&self) -> taffy::Contain {
         let box_styles = self.0.get_box();
-        convert::contain(box_styles.contain, box_styles.display)
+        let mut contain = convert::contain(box_styles.contain, box_styles.display);
+        if self.0.clone_content_visibility() != style::values::computed::ContentVisibility::Visible
+        {
+            contain |= taffy::Contain::LAYOUT | taffy::Contain::PAINT;
+        }
+        contain
     }
 
     #[inline]
