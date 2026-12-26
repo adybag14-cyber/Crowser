@@ -1,6 +1,8 @@
 //! Taffy's view of the box tree, and the layout of the boxes Taffy leaves
 //! to us: inline roots (Parley) and replaced elements.
 
+mod table;
+
 use style::Atom;
 use style::properties::ComputedValues;
 use stylo_taffy::TaffyStyloStyle;
@@ -61,6 +63,16 @@ impl LayoutTree {
     ) -> LayoutOutput {
         let kind = self.boxes[BoxId::from_taffy(id)].kind;
         match kind {
+            BoxKind::Block
+                if self.boxes[BoxId::from_taffy(id)].node.is_some()
+                    && self.boxes[BoxId::from_taffy(id)]
+                        .style
+                        .clone_display()
+                        .inside()
+                        == style::values::specified::box_::DisplayInside::Table =>
+            {
+                self.compute_table(BoxId::from_taffy(id), inputs)
+            }
             BoxKind::Block => compute_block_layout(self, id, inputs, block_ctx),
             BoxKind::Flex => compute_flexbox_layout(self, id, inputs),
             BoxKind::Grid => compute_grid_layout(self, id, inputs),

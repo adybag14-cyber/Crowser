@@ -3,6 +3,7 @@
 //! onto this; nothing here knows about the DOM.
 
 mod composite;
+mod gradients;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -20,12 +21,12 @@ use tiny_skia::{
 /// Parses a CSS color as canvas styles take them; `None` for what is not
 /// a color.
 pub fn parse_color(css: &str) -> Option<Color> {
-    let c = csscolorparser::parse(css.trim()).ok()?;
+    let [r, g, b, a] = crate::Rgba::from_style(&catpaw_style::supports::canvas_color(css)?).0;
     Color::from_rgba(
-        c.r.clamp(0.0, 1.0),
-        c.g.clamp(0.0, 1.0),
-        c.b.clamp(0.0, 1.0),
-        c.a.clamp(0.0, 1.0),
+        r.clamp(0., 1.),
+        g.clamp(0., 1.),
+        b.clamp(0., 1.),
+        a.clamp(0., 1.),
     )
 }
 
@@ -75,7 +76,6 @@ pub enum Style {
         r1: f32,
         stops: Vec<(f32, Color)>,
     },
-    /// Drawn as its last stop: tiny-skia has no conic gradient.
     Conic {
         angle: f32,
         x: f32,
@@ -233,6 +233,53 @@ fn parse_length(s: &str) -> Option<f32> {
     (px >= 0.0).then_some(px)
 }
 
+/// Keep relative lengths in specified units until the font is chosen for drawing.
+#[derive(Clone, Debug)]
+pub struct Spacing(f32, String);
+
+impl Default for Spacing {
+    fn default() -> Self {
+        Self(0.0, "px".into())
+    }
+}
+
+impl Spacing {
+    pub fn parse(input: &str) -> Option<Self> {
+        let s = input.trim();
+        let n = s.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+        let unit = s[n.len()..].to_ascii_lowercase();
+        if n.ends_with('.')
+            || !matches!(
+                unit.as_str(),
+                "px" | "em" | "rem" | "ic" | "ch" | "ex" | "pt" | "pc" | "in" | "cm" | "mm" | "q"
+            )
+        {
+            return None;
+        }
+        let number = n.parse::<f32>().ok()?;
+        (number.is_finite() && number.abs() < f32::MAX / 100.).then_some(Self(number, unit))
+    }
+
+    pub fn css(&self) -> String {
+        format!("{}{}", trim_float(self.0), self.1)
+    }
+
+    fn resolve(&self, font_size: f32) -> f32 {
+        self.0
+            * match self.1.as_str() {
+                "em" | "ic" => font_size,
+                "ch" | "ex" => font_size * 0.5,
+                "pt" => 96. / 72.,
+                "pc" | "rem" => 16.,
+                "in" => 96.,
+                "cm" => 96. / 2.54,
+                "mm" => 96. / 25.4,
+                "q" => 96. / 101.6,
+                _ => 1.,
+            }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextAlign {
     Start,
@@ -277,6 +324,8 @@ pub struct State {
     pub text_align: TextAlign,
     pub text_baseline: TextBaseline,
     pub direction_rtl: bool,
+    pub letter_spacing: Spacing,
+    pub word_spacing: Spacing,
 }
 
 impl Default for State {
@@ -303,6 +352,8 @@ impl Default for State {
             text_align: TextAlign::Start,
             text_baseline: TextBaseline::Alphabetic,
             direction_rtl: false,
+            letter_spacing: Spacing::default(),
+            word_spacing: Spacing::default(),
         }
     }
 }
@@ -320,6 +371,7 @@ pub fn blend_mode(name: &str) -> Option<BlendMode> {
         "destination-atop" => BlendMode::DestinationAtop,
         "lighter" => BlendMode::Plus,
         "copy" => BlendMode::Source,
+        "clear" => BlendMode::Clear,
         "xor" => BlendMode::Xor,
         "multiply" => BlendMode::Multiply,
         "screen" => BlendMode::Screen,
@@ -422,32 +474,64 @@ impl Path2d {
 
     /// Corner radii in order: top-left, top-right, bottom-right,
     /// bottom-left.
-    pub fn round_rect(&mut self, x: f32, y: f32, w: f32, h: f32, radii: [f32; 4]) {
-        if ![x, y, w, h].iter().all(|v| v.is_finite()) || radii.iter().any(|r| !r.is_finite()) {
+    pub fn round_rect(&mut self, x: f32, y: f32, w: f32, h: f32, radii: [(f32, f32); 4]) {
+        if ![x, y, w, h].iter().all(|n| n.is_finite())
+            || !radii.iter().all(|(a, b)| a.is_finite() && b.is_finite())
+        {
             return;
         }
-        let max = (w.abs() / 2.0).min(h.abs() / 2.0);
-        let [tl, tr, br, bl] = radii.map(|r| r.max(0.0).min(max));
-        let (sx, sy) = (w.signum(), h.signum());
-        self.move_to(x + tl * sx, y);
-        self.line_to(x + w - tr * sx, y);
-        self.arc_corner(x + w - tr * sx, y + tr * sy, tr, -0.5, 0.0, sx, sy);
-        self.line_to(x + w, y + h - br * sy);
-        self.arc_corner(x + w - br * sx, y + h - br * sy, br, 0.0, 0.5, sx, sy);
-        self.line_to(x + bl * sx, y + h);
-        self.arc_corner(x + bl * sx, y + h - bl * sy, bl, 0.5, 1.0, sx, sy);
-        self.line_to(x, y + tl * sy);
-        self.arc_corner(x + tl * sx, y + tl * sy, tl, 1.0, 1.5, sx, sy);
+        // All corners shrink by one factor when a pair would overlap.
+        let [tl, tr, br, bl] = radii;
+        let mut factor = 1.0f32;
+        for (extent, used) in [
+            (w, tl.0 + tr.0),
+            (w, bl.0 + br.0),
+            (h, tl.1 + bl.1),
+            (h, tr.1 + br.1),
+        ] {
+            if used > 0. {
+                factor = factor.min(extent.abs() / used);
+            }
+        }
+        let [(ax, ay), (bx, by), (cx, cy), (dx, dy)] =
+            radii.map(|(a, b)| (a * factor * w.signum(), b * factor * h.signum()));
+        let right = x + w;
+        let bottom = y + h;
+        // Cubic approximation of each quarter ellipse. Preserve winding
+        // for negative dimensions and the post-close current point.
+        const K: f32 = 0.552_284_8;
+        self.move_to(x + ax, y);
+        self.line_to(right - bx, y);
+        self.cubic_to(
+            right - bx + K * bx,
+            y,
+            right,
+            y + by - K * by,
+            right,
+            y + by,
+        );
+        self.line_to(right, bottom - cy);
+        self.cubic_to(
+            right,
+            bottom - cy + K * cy,
+            right - cx + K * cx,
+            bottom,
+            right - cx,
+            bottom,
+        );
+        self.line_to(x + dx, bottom);
+        self.cubic_to(
+            x + dx - K * dx,
+            bottom,
+            x,
+            bottom - dy + K * dy,
+            x,
+            bottom - dy,
+        );
+        self.line_to(x, y + ay);
+        self.cubic_to(x, y + ay - K * ay, x + ax - K * ax, y, x + ax, y);
         self.close();
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn arc_corner(&mut self, cx: f32, cy: f32, r: f32, from: f32, to: f32, sx: f32, sy: f32) {
-        if r <= 0.0 {
-            return;
-        }
-        let pi = std::f32::consts::PI;
-        self.ellipse(cx, cy, r, r, 0.0, from * pi, to * pi, (sx * sy) < 0.0);
+        self.move_to(x, y);
     }
 
     /// `arc()`: a circular arc, continuing the subpath from a line to
@@ -624,6 +708,12 @@ pub struct TextMetrics {
     pub descent: f32,
     pub font_ascent: f32,
     pub font_descent: f32,
+    pub left: f32,
+    pub right: f32,
+    pub alphabetic: f32,
+    pub hanging: f32,
+    pub em_ascent: f32,
+    pub em_descent: f32,
 }
 
 /// A shaped line of text: glyphs with their font, placed from the
@@ -843,13 +933,23 @@ impl Canvas2d {
         Some(Arc::new(mask))
     }
 
-    fn paint_for<'a>(&self, style: &'a Style) -> Paint<'a> {
+    fn paint_for<'a>(&self, style: &'a Style, texture: Option<&'a Pixmap>) -> Paint<'a> {
         let mut paint = Paint {
             anti_alias: true,
             blend_mode: self.state.blend,
             ..Paint::default()
         };
         let alpha = self.state.global_alpha.clamp(0.0, 1.0);
+        if let Some(image) = texture {
+            paint.shader = tiny_skia::Pattern::new(
+                image.as_ref(),
+                SpreadMode::Pad,
+                tiny_skia::FilterQuality::Nearest,
+                alpha,
+                self.state.transform.invert().unwrap_or_default(),
+            );
+            return paint;
+        }
         let stops = |stops: &[(f32, Color)]| -> Vec<GradientStop> {
             let mut out: Vec<GradientStop> = stops
                 .iter()
@@ -863,7 +963,8 @@ impl Canvas2d {
                 out.push(GradientStop::new(0.0, Color::TRANSPARENT));
             }
             if out.len() == 1 {
-                let only = stops.first().map(|(_, c)| *c).unwrap_or(Color::TRANSPARENT);
+                let mut only = stops.first().map(|(_, c)| *c).unwrap_or(Color::TRANSPARENT);
+                only.set_alpha(only.alpha() * alpha);
                 out.push(GradientStop::new(1.0, only));
             }
             out
@@ -890,12 +991,16 @@ impl Canvas2d {
                 y1,
                 stops: s,
             } => {
+                if x0 == x1 && y0 == y1 {
+                    paint.set_color(Color::TRANSPARENT);
+                    return paint;
+                }
                 paint.shader = LinearGradient::new(
                     Point::from_xy(*x0, *y0),
                     Point::from_xy(*x1, *y1),
                     stops(s),
                     SpreadMode::Pad,
-                    self.state.transform,
+                    Transform::identity(),
                 )
                 .unwrap_or(Shader::SolidColor(Color::TRANSPARENT));
             }
@@ -908,6 +1013,10 @@ impl Canvas2d {
                 r1,
                 stops: s,
             } => {
+                if x0 == x1 && y0 == y1 && r0 == r1 {
+                    paint.set_color(Color::TRANSPARENT);
+                    return paint;
+                }
                 paint.shader = RadialGradient::new(
                     Point::from_xy(*x0, *y0),
                     r0.max(0.0),
@@ -915,15 +1024,11 @@ impl Canvas2d {
                     r1.max(0.001),
                     stops(s),
                     SpreadMode::Pad,
-                    self.state.transform,
+                    Transform::identity(),
                 )
                 .unwrap_or(Shader::SolidColor(Color::TRANSPARENT));
             }
-            Style::Conic { stops: s, .. } => {
-                let mut c = s.last().map(|(_, c)| *c).unwrap_or(Color::TRANSPARENT);
-                c.set_alpha(c.alpha() * alpha);
-                paint.set_color(c);
-            }
+            Style::Conic { .. } => paint.set_color(Color::TRANSPARENT),
         }
         paint
     }
@@ -957,7 +1062,8 @@ impl Canvas2d {
             FillRule::Winding
         };
         let style = self.state.fill.clone();
-        let paint = self.paint_for(&style);
+        let texture = self.gradient_texture(&style);
+        let paint = self.paint_for(&style, texture.as_ref());
         let transform = self.state.transform;
         let mask = self.pattern_clip(&style);
         self.composite(paint, transform, mask, |pix, paint, t, clip| {
@@ -973,7 +1079,8 @@ impl Canvas2d {
             return;
         }
         let style = self.state.stroke.clone();
-        let paint = self.paint_for(&style);
+        let texture = self.gradient_texture(&style);
+        let paint = self.paint_for(&style, texture.as_ref());
         let stroke = self.stroke();
         let transform = self.state.transform;
         let mask = self.pattern_clip(&style);
@@ -1094,13 +1201,26 @@ impl Canvas2d {
         // Canvas text is one line: breaks and tabs become spaces.
         let text: String = text
             .chars()
-            .map(|c| if c.is_whitespace() { ' ' } else { c })
+            .filter(|&c| c != '\0')
+            .map(|c| {
+                if matches!(c, '\t' | '\n' | '\r' | '\u{c}') {
+                    ' '
+                } else {
+                    c
+                }
+            })
             .collect();
         let mut builder = layout_cx.ranged_builder(font_cx, &text, 1.0, true);
         builder.push_default(StyleProperty::FontFamily(FontFamily::List(
             std::borrow::Cow::Owned(font.families.clone()),
         )));
         builder.push_default(StyleProperty::FontSize(font.size));
+        builder.push_default(StyleProperty::LetterSpacing(
+            self.state.letter_spacing.resolve(font.size),
+        ));
+        builder.push_default(StyleProperty::WordSpacing(
+            self.state.word_spacing.resolve(font.size),
+        ));
         builder.push_default(StyleProperty::FontWeight(FontWeight::new(font.weight)));
         builder.push_default(StyleProperty::FontStyle(if font.italic {
             FontStyle::Italic
@@ -1143,7 +1263,21 @@ impl Canvas2d {
                     });
                 }
             }
-            metrics.width = layout.width();
+            // Parley uses a synthetic space to obtain a baseline for an
+            // empty run. Preserve those metrics without exposing its width.
+            metrics.width = if text.is_empty() {
+                0.
+            } else {
+                layout.full_width()
+            };
+            let sum = metrics.font_ascent + metrics.font_descent;
+            metrics.em_ascent = if sum > 0. {
+                font.size * metrics.font_ascent / sum
+            } else {
+                font.size * 0.8
+            };
+            metrics.em_descent = font.size - metrics.em_ascent;
+            metrics.hanging = metrics.font_ascent * 0.8;
         }
         Shaped { glyphs, metrics }
     }
@@ -1206,9 +1340,11 @@ impl Canvas2d {
         };
         let dy = match self.state.text_baseline {
             TextBaseline::Alphabetic => 0.0,
-            TextBaseline::Top | TextBaseline::Hanging => metrics.font_ascent,
-            TextBaseline::Middle => (metrics.font_ascent - metrics.font_descent) / 2.0,
-            TextBaseline::Bottom | TextBaseline::Ideographic => -metrics.font_descent,
+            TextBaseline::Top => metrics.em_ascent,
+            TextBaseline::Hanging => metrics.hanging,
+            TextBaseline::Middle => (metrics.em_ascent - metrics.em_descent) / 2.0,
+            TextBaseline::Bottom => -metrics.em_descent,
+            TextBaseline::Ideographic => -metrics.font_descent,
         };
         (dx, dy)
     }
@@ -1238,7 +1374,8 @@ impl Canvas2d {
         } else {
             self.state.fill.clone()
         };
-        let paint = self.paint_for(&style);
+        let texture = self.gradient_texture(&style);
+        let paint = self.paint_for(&style, texture.as_ref());
         let stroke_style = self.stroke();
         let mask = self.pattern_clip(&style);
         let mut glyphs = Vec::new();
@@ -1280,13 +1417,22 @@ impl Canvas2d {
                 bottom = bottom.max(glyph.y + b.bottom());
             }
         }
+        let (dx, dy) = self.text_offsets(&metrics);
         if left.is_finite() {
-            metrics.ascent = (-top).max(0.0);
-            metrics.descent = bottom.max(0.0);
-            let (dx, _) = self.text_offsets(&metrics);
-            // Reported relative to the alignment point.
-            let _ = (dx, left, right);
+            metrics.left = -(left + dx);
+            metrics.right = right + dx;
+            metrics.ascent = -top - dy;
+            metrics.descent = bottom + dy;
+        } else {
+            metrics.ascent = 0.;
+            metrics.descent = 0.;
         }
+        metrics.font_ascent -= dy;
+        metrics.font_descent += dy;
+        metrics.em_ascent -= dy;
+        metrics.em_descent += dy;
+        metrics.hanging -= dy;
+        metrics.alphabetic = -dy;
         metrics
     }
 

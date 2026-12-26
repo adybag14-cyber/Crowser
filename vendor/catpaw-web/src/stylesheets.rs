@@ -510,6 +510,10 @@ pub(crate) fn computed_value(
     property: &str,
 ) -> String {
     with_engine(page, |engine, dom| {
+        restyle(engine, dom);
+        if engine.has_size_containers() {
+            crate::layout::update_layout(page, engine, dom);
+        }
         engine
             .computed_style(dom, element, pseudo)
             .map(|style| style.get(property))

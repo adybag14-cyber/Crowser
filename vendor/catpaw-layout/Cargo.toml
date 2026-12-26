@@ -84,3 +84,13 @@ default-features = false
 
 [dependencies.euclid]
 version = "0.22"
+
+[dependencies.icu_properties]
+version = "2.3"
+default-features = false
+features = ["compiled_data"]
+
+[dependencies.icu_segmenter]
+version = "2.3"
+default-features = false
+features = ["compiled_data"]

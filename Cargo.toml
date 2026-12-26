@@ -1,6 +1,6 @@
 [package]
 name = "crowser"
-version = "0.3.0-dev"
+version = "0.3.0-dev.2"
 edition = "2024"
 license = "MIT"
 description = "A Rust port of Blood Browser's headless page and automation tools"
@@ -52,6 +52,9 @@ wuff = "=0.2.10"
 mimalloc = "=3.7.3"
 
 [patch.crates-io]
+stylo = { path = "vendor/stylo" }
+catpaw-stylo-taffy = { path = "vendor/catpaw-stylo-taffy" }
+catpaw-style = { path = "vendor/catpaw-style" }
 catpaw-layout = { path = "vendor/catpaw-layout" }
 catpaw-web = { path = "vendor/catpaw-web" }
 catpaw-paint = { path = "vendor/catpaw-paint" }

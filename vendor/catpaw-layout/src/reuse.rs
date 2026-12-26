@@ -67,6 +67,7 @@ fn fingerprint_of(tree: &LayoutTree, id: BoxId) -> u64 {
         .map(|n| slotmap::Key::data(&n).as_ffi())
         .hash(&mut hasher);
     b.kind.hash(&mut hasher);
+    b.spans.hash(&mut hasher);
     b.positioning.hash(&mut hasher);
     (b.style.heap_ptr() as usize).hash(&mut hasher);
     let i = &b.intrinsic;
@@ -94,6 +95,7 @@ fn same_box(new: &LayoutTree, n: BoxId, old: &LayoutTree, o: BoxId) -> bool {
         && a.positioning == b.positioning
         && Arc::ptr_eq(&a.style, &b.style)
         && a.intrinsic == b.intrinsic
+        && a.spans == b.spans
         && a.children.len() == b.children.len()
         && match &a.inline {
             Some(context) => context.reused_from == Some(o),

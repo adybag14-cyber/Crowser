@@ -364,6 +364,80 @@ pub(crate) fn insert(
     scripting::nodes_inserted(cx, parent, &nodes);
 }
 
+/// Move an existing node without running insertion/removal steps which tear
+/// down its focus, frames, resource loads and script state. Live ranges and
+/// mutation observers still see the removal and insertion.
+pub fn move_before(
+    cx: &mut Cx<'_>,
+    parent: NodeId,
+    node: NodeId,
+    child: Option<NodeId>,
+) -> Fallible<()> {
+    let (old, previous, next, reference, connected) = {
+        let dom = cx.dom();
+        if !dom.contains(node) || !dom.contains(parent) {
+            return Err(stale());
+        }
+        if !matches!(
+            dom.kind(node),
+            NodeKind::Element(_)
+                | NodeKind::Text(_)
+                | NodeKind::Comment(_)
+                | NodeKind::ProcessingInstruction { .. }
+        ) || dom.shadow_including_root(node) != dom.shadow_including_root(parent)
+        {
+            return Err(hierarchy(
+                "Moving requires an element or character data in the same tree",
+            ));
+        }
+        ensure_validity(&dom, node, parent, child, false)?;
+        let old = dom
+            .parent(node)
+            .ok_or_else(|| hierarchy("The moved node needs a parent"))?;
+        let next = dom.next_sibling(node);
+        (
+            old,
+            dom.prev_sibling(node),
+            next,
+            if child == Some(node) { next } else { child },
+            dom.is_connected(node),
+        )
+    };
+    crate::traversal::before_removal(cx.page, node);
+    {
+        let mut dom = cx.dom_mut();
+        let index = dom.children(old).position(|c| c == node).unwrap_or(0);
+        crate::range::node_removing(cx.page, &dom, node, old, index as u32);
+        dom.detach(node);
+    }
+    if mutation_observer::active(cx.page) {
+        mutation_observer::node_removed(cx.page, node, old);
+        mutation_observer::queue_child_list(cx.page, old, &[], &[node], previous, next);
+    }
+    let left = {
+        let mut dom = cx.dom_mut();
+        let (left, index) = match reference {
+            Some(n) => (
+                dom.prev_sibling(n),
+                dom.children(parent).position(|c| c == n).unwrap_or(0),
+            ),
+            None => (dom.last_child(parent), dom.children(parent).count()),
+        };
+        crate::range::nodes_inserting(cx.page, parent, index as u32, 1);
+        dom.insert_before(parent, node, reference);
+        left
+    };
+    mutation_observer::queue_child_list(cx.page, parent, &[node], &[], left, reference);
+    if connected {
+        crate::custom_elements::subtree_moved(cx.page, node);
+        crate::forms::options_changed(cx.page, &[node]);
+        if crate::document::has_nameable(&cx.dom(), node) {
+            cx.page.document_names.changed();
+        }
+    }
+    Ok(())
+}
+
 /// <https://dom.spec.whatwg.org/#concept-node-pre-insert>
 pub(crate) fn pre_insert(
     cx: &mut Cx<'_>,

@@ -74,8 +74,14 @@ pub(crate) fn brush_for(node: NodeId) -> Brush {
     }
 }
 
+// Live slotmap keys have odd generations. Use the free generation bit in
+// the brush only and restore the exact key before any arena lookup.
+const GENERATION: u64 = 1u64 << 32;
+pub(crate) fn is_initial(brush: Brush) -> bool {
+    brush.node & GENERATION == 0
+}
 pub(crate) fn node_of_brush(brush: Brush) -> NodeId {
-    slotmap::KeyData::from_ffi(brush.node).into()
+    slotmap::KeyData::from_ffi(brush.node | GENERATION).into()
 }
 
 /// One thing pushed to Parley's tree builder.
@@ -313,6 +319,8 @@ impl InlineContext {
             styles,
             node_box: &node_box,
             inline_styles: &mut inline_styles,
+            first_letters: &mut tree.first_letters,
+            first: styles.pseudo_style(root_node, catpaw_style::Pseudo::FirstLetter),
             boxes: &mut boxes,
             ops: Ops::new(root_style.clone(), brush_for(root_node)),
             transform: root_style.clone_text_transform(),
@@ -370,6 +378,8 @@ struct Pusher<'a> {
     /// element is an atomic box to place on the line.
     node_box: &'a SecondaryMap<NodeId, BoxId>,
     inline_styles: &'a mut SecondaryMap<NodeId, Arc<ComputedValues>>,
+    first_letters: &'a mut SecondaryMap<NodeId, Arc<ComputedValues>>,
+    first: Option<Arc<ComputedValues>>,
     boxes: &'a mut Vec<BoxId>,
     /// What is pushed to Parley.
     ops: Ops,
@@ -411,7 +421,13 @@ impl Pusher<'_> {
         match item {
             InlineItem::Text(node) => {
                 let dom = self.dom;
-                let text = dom.node(node).as_text().unwrap_or_default();
+                let mut text = dom.node(node).as_text().unwrap_or_default();
+                if self.first.is_some() && !text.chars().all(is_collapsible) {
+                    text = self.initial_letter(node, text);
+                    if text.is_empty() {
+                        return;
+                    }
+                }
                 let style = text_style_of_text(self.dom, self.styles, node);
                 let brush = brush_for(node);
                 match style {
@@ -436,6 +452,7 @@ impl Pusher<'_> {
                 self.ws = ws_mode(&style);
                 self.ops.push_span(&style, brush_for(node));
                 if self.dom.is_html_element(node, "br") {
+                    self.first = None;
                     // A forced break: spaces before it are dropped, as are
                     // those after it.
                     self.pending_space = false;
@@ -464,6 +481,7 @@ impl Pusher<'_> {
                 self.ws = outer_ws;
             }
             InlineItem::Atomic(id) => {
+                self.first = None;
                 self.flush_space();
                 self.prev_space = false;
                 self.boxes.push(id);
@@ -538,6 +556,61 @@ impl Pusher<'_> {
         })
     }
 
+    fn initial_letter<'b>(&mut self, node: NodeId, text: &'b str) -> &'b str {
+        use icu_properties::{CodePointMapData, props::GeneralCategory as G};
+        let Some(style) = self.first.take() else {
+            return text;
+        };
+        let start = text.trim_start_matches(is_collapsible);
+        if start.is_empty() {
+            self.first = Some(style);
+            return text;
+        }
+        let prefix = text.len() - start.len();
+        if prefix > 0 {
+            self.push_text(&text[..prefix]);
+        }
+        let map = CodePointMapData::<G>::new();
+        let mut found = false;
+        let mut boundary = 0;
+        let segments = icu_segmenter::GraphemeClusterSegmenter::new();
+        for end in segments.segment_str(start).skip(1) {
+            let Some(ch) = start[boundary..end].chars().next() else {
+                break;
+            };
+            let punctuation = matches!(
+                map.get(ch),
+                G::OpenPunctuation
+                    | G::ClosePunctuation
+                    | G::InitialPunctuation
+                    | G::FinalPunctuation
+                    | G::OtherPunctuation
+            );
+            if !punctuation {
+                if found || ch.is_whitespace() {
+                    break;
+                }
+                found = true;
+            }
+            boundary = end;
+        }
+        if boundary == 0 {
+            return start;
+        }
+        let original = brush_for(node);
+        let brush = Brush {
+            node: original.node & !GENERATION,
+        };
+        self.first_letters.insert(node, style.clone());
+        self.ops.push_span(&style, brush);
+        let old = self.transform;
+        self.transform = style.clone_text_transform();
+        self.push_text(&start[..boundary]);
+        self.transform = old;
+        self.ops.pop();
+        &start[boundary..]
+    }
+
     fn push_pseudo(&mut self, pseudo: PseudoText) {
         if !self.inline_styles.contains_key(pseudo.owner) {
             self.inline_styles
@@ -548,7 +621,8 @@ impl Pusher<'_> {
         self.transform = pseudo.style.clone_text_transform();
         self.ws = ws_mode(&pseudo.style);
         self.ops.push_span(&pseudo.style, brush_for(pseudo.owner));
-        self.push_text(&pseudo.text);
+        let tail = self.initial_letter(pseudo.owner, &pseudo.text);
+        self.push_text(tail);
         self.ops.pop();
         self.transform = outer_transform;
         self.ws = outer_ws;

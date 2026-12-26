@@ -186,6 +186,11 @@ pub struct FrameState {
     tree: RefCell<Rc<RefCell<FrameTree>>>,
     /// The child frames by their `iframe` element.
     children: RefCell<HashMap<NodeId, FrameId>>,
+    /// Readable documents are nodes in the parent's arena. A null value
+    /// records that the embedding engine denied access on navigation.
+    views: RefCell<HashMap<NodeId, Option<NodeId>>>,
+    input: RefCell<HashMap<NodeId, String>>,
+    written: RefCell<HashSet<NodeId>>,
     /// The remote window object made for each frame, so that
     /// `iframe.contentWindow === iframe.contentWindow`.
     proxies: RefCell<HashMap<FrameId, ObjectId>>,
@@ -201,6 +206,44 @@ pub struct FrameState {
 }
 
 impl FrameState {
+    fn clear_view(&self, element: NodeId) {
+        if let Some(Some(doc)) = self.views.borrow_mut().remove(&element) {
+            self.input.borrow_mut().remove(&doc);
+        }
+        self.written.borrow_mut().remove(&element);
+    }
+
+    pub fn document_owner(&self, doc: NodeId) -> Option<NodeId> {
+        self.views
+            .borrow()
+            .iter()
+            .find_map(|(&el, &view)| (view == Some(doc)).then_some(el))
+    }
+
+    /// The embedder completed a navigation and checked the final origin.
+    /// Keep object identity for a document opened by its owner.
+    pub fn prepare_view(
+        &self,
+        element: NodeId,
+        allowed: bool,
+        initial_blank: bool,
+    ) -> Option<NodeId> {
+        if !allowed {
+            self.clear_view(element);
+            self.views.borrow_mut().insert(element, None);
+            return None;
+        }
+        if self.written.borrow_mut().remove(&element) || initial_blank {
+            return self.views.borrow().get(&element).copied().flatten();
+        }
+        self.clear_view(element);
+        None
+    }
+
+    pub fn register_view(&self, element: NodeId, doc: NodeId) {
+        self.views.borrow_mut().insert(element, Some(doc));
+    }
+
     /// Where the page sits: its own id, in `tree`.
     pub fn place(&self, id: FrameId, tree: Rc<RefCell<FrameTree>>) {
         self.id.set(Some(id));
@@ -244,6 +287,7 @@ impl FrameState {
     /// elsewhere).
     pub fn detach_child(&self, element: NodeId) -> Option<FrameId> {
         let frame = self.children.borrow_mut().remove(&element)?;
+        self.clear_view(element);
         self.tree().borrow_mut().remove(frame);
         Some(frame)
     }
@@ -545,6 +589,10 @@ pub(crate) fn iframe_changed(page: &PageState, el: NodeId) {
         // Not placed in a tree: the embedder keeps no frames.
         return;
     };
+    open_child(page, me, el, url, srcdoc);
+}
+
+fn open_child(page: &PageState, me: FrameId, el: NodeId, url: Option<Url>, srcdoc: Option<String>) {
     if let Some(old) = page.frames.detach_child(el) {
         page.frames.push(FrameCommand::Close { frame: old });
     }
@@ -559,6 +607,151 @@ pub(crate) fn iframe_changed(page: &PageState, el: NodeId) {
         url,
         srcdoc,
     });
+}
+
+/// Copy a readable child tree without serializing and reparsing HTML. Apart
+/// from losing doctypes and template contents, a second parse can turn text
+/// nodes containing markup into additional elements. No arena handles,
+/// custom element registrations or executable scripts cross realms.
+pub fn import_document(page: &PageState, source: &catpaw_dom::Dom, url: Url) -> NodeId {
+    use catpaw_dom::{ElementData, FragmentKind, NodeKind};
+    let root = source.document();
+    let data = source.document_data_of(root).cloned().unwrap_or_default();
+    let mut target = page.dom.borrow_mut();
+    let doc = target.create_document(catpaw_dom::DocumentData {
+        url: Some(url),
+        ..data
+    });
+    let mut stack = vec![(root, doc)];
+    while let Some((from, to)) = stack.pop() {
+        for child in source.children(from) {
+            let node = match source.kind(child) {
+                NodeKind::Element(el) => {
+                    let mut cloned = ElementData::new(el.name.clone(), el.attrs.clone());
+                    cloned.mathml_annotation_xml_integration_point =
+                        el.mathml_annotation_xml_integration_point;
+                    let node = target.create(NodeKind::Element(cloned));
+                    if let Some(contents) = el.template_contents {
+                        let fragment =
+                            target.create_fragment(FragmentKind::TemplateContents { host: node });
+                        if let Some(new) = target.element_mut(node) {
+                            new.template_contents = Some(fragment);
+                        }
+                        stack.push((contents, fragment));
+                    }
+                    if el.is_html() && &*el.name.local == "script" {
+                        target.set_script_already_started(node, true);
+                    }
+                    stack.push((child, node));
+                    node
+                }
+                NodeKind::Document(_) | NodeKind::DocumentFragment(_) => continue,
+                other => target.create(other.clone()),
+            };
+            target.append_child(to, node);
+        }
+    }
+    target.adopt_subtree(doc, doc);
+    doc
+}
+
+/// Resolve the same-origin child document. The initial empty document is
+/// available synchronously, before the embedder has run its first task.
+fn child_document(page: &PageState, element: NodeId) -> Option<NodeId> {
+    let frames = &page.frames;
+    frames.child_of(element)?;
+    {
+        let dom = page.dom.borrow();
+        if !dom.contains(element)
+            || !dom.is_connected(element)
+            || dom.attr(element, "sandbox").is_some()
+        {
+            return None;
+        }
+    }
+    if let Some(doc) = frames.views.borrow().get(&element) {
+        return *doc;
+    }
+    let doc = page
+        .dom
+        .borrow_mut()
+        .create_document(catpaw_dom::DocumentData {
+            url: Url::parse("about:blank").ok(),
+            ..Default::default()
+        });
+    catpaw_dom::parse_document_into(&page.dom, doc, "", &Default::default());
+    frames.register_view(element, doc);
+    Some(doc)
+}
+
+pub fn window_document(cx: &Cx<'_>, window: ObjectId) -> Fallible<Option<NodeId>> {
+    let frame = frame_of(cx, window)?;
+    let Some(element) = cx.page.frames.element_of(frame) else {
+        return Ok(None);
+    };
+    Ok(child_document(cx.page, element))
+}
+
+pub(crate) fn document_window(cx: &mut Cx<'_>, doc: NodeId) -> Option<WindowRef> {
+    let owner = cx.page.frames.document_owner(doc)?;
+    let frame = cx.page.frames.child_of(owner)?;
+    Some(WindowRef::Remote(remote_window(cx, frame)))
+}
+
+fn writable_owner(page: &PageState, doc: NodeId) -> Option<NodeId> {
+    let owner = page.frames.document_owner(doc)?;
+    (child_document(page, owner) == Some(doc)).then_some(owner)
+}
+
+pub(crate) fn begin_write(page: &PageState, doc: NodeId) -> bool {
+    let Some(_owner) = writable_owner(page, doc) else {
+        return false;
+    };
+    page.frames.input.borrow_mut().insert(doc, String::new());
+    let mut dom = page.dom.borrow_mut();
+    while let Some(child) = dom.first_child(doc) {
+        dom.detach(child);
+    }
+    true
+}
+
+pub(crate) fn write(page: &PageState, doc: NodeId, data: &str) {
+    if !page.frames.input.borrow().contains_key(&doc) && !begin_write(page, doc) {
+        return;
+    }
+    if let Some(buf) = page.frames.input.borrow_mut().get_mut(&doc) {
+        buf.push_str(data);
+    }
+}
+
+/// Parse the full input once at close, preserving arbitrary split character
+/// and token boundaries. Load the same input into the actual child realm so
+/// scripts run there, never against the embedding page.
+pub(crate) fn end_write(page: &PageState, doc: NodeId) {
+    let Some(owner) = writable_owner(page, doc) else {
+        return;
+    };
+    let Some(me) = page.frames.id() else {
+        return;
+    };
+    let Some(input) = page.frames.input.borrow_mut().remove(&doc) else {
+        return;
+    };
+    catpaw_dom::parse_document_into(&page.dom, doc, &input, &Default::default());
+    let scripts: Vec<_> = {
+        let d = page.dom.borrow();
+        d.descendants(doc)
+            .filter(|n| d.is_html_element(*n, "script"))
+            .collect()
+    };
+    for script in scripts {
+        page.dom
+            .borrow_mut()
+            .set_script_already_started(script, true);
+    }
+    open_child(page, me, owner, None, Some(input));
+    page.frames.register_view(owner, doc);
+    page.frames.written.borrow_mut().insert(owner);
 }
 
 /// An element that holds a frame: an `iframe`, or a `frame` of a
@@ -635,7 +828,11 @@ pub fn frame_failed(page: &PageState, element: NodeId) {
 /// loading. `load` fires on the element and the document's `load` no
 /// longer waits for it.
 pub fn frame_loaded(page: &PageState, element: NodeId) {
+    let frame = page.frames.child_of(element);
     event_loop::queue_task(page, "iframe load", move |cx| {
+        if cx.page.frames.child_of(element) != frame {
+            return;
+        }
         if cx.dom().contains(element) {
             events::fire(cx, EventTargetRef::Node(element), "load", false, false);
         }
@@ -747,9 +944,7 @@ impl web::HTMLIFrameElementImpl for Web {
 
     fn content_document(cx: &mut Cx<'_>, this: NodeId) -> Fallible<Option<NodeId>> {
         node::check(cx, this)?;
-        // Frames are pages of their own; their documents are not reachable
-        // from here, as a cross-origin document is not.
-        Ok(None)
+        Ok(child_document(cx.page, this))
     }
 
     fn content_window(cx: &mut Cx<'_>, this: NodeId) -> Fallible<Option<WindowRef>> {

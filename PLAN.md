@@ -64,7 +64,14 @@ See [the WPT report](bench/wpt/README.md), [client results](bench/protocol-resul
 - [x] Implement image-source decoding and image bitmaps for both window and dedicated worker canvases.
 - [x] Extend canvas paint, image patterns, drawing state and text support.
 - [x] Add document-local fonts, native worker ports, XML parsing, transformed geometry and CSS backgrounds.
-- [ ] Test the service-worker and SVG paths across the independent build.
+- [x] Test the service-worker and SVG paths across the independent build.
+- [x] Implement first-letter layout, punctuation handling and shaped canvas text metrics.
+- [x] Support completed server-sent event responses in windows and workers with native requests and reconnection.
+- [ ] Deliver network chunks to scripts before EOF for live event streams.
+- [x] Add state-preserving DOM moves, custom element move reactions and safe handling of large explicit grids.
+- [x] Build shared table tracks, measure container queries and add HTML presentational hints below author declarations.
+- [x] Check synchronous child document creation, local blob loading and document writes.
+- [ ] Diagnose the six non-passes on the first independent crash run.
 - [ ] Reduce layout and rendering differences in the largest affected groups.
 - [ ] Recheck the pinned inventory against the unchanged control IDs, including prior passes, reference mismatches, white screenshots, errors and timeouts.
 - [ ] Reach Chromium coverage with the independent Rust engine. Keep gaps open until verified.

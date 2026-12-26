@@ -151,6 +151,8 @@ pub struct LayoutBox {
     pub(crate) cache: taffy::Cache,
     pub(crate) inline: Option<inline::InlineContext>,
     pub(crate) intrinsic: Intrinsic,
+    /// HTML cell/column spans. A row span of zero reaches the end of the row group.
+    pub(crate) spans: (u16, u16),
     /// Document coordinates of the border box, filled after layout.
     pub(crate) origin: (f32, f32),
     /// What the box and its subtree are laid out from, hashed: the same
@@ -196,6 +198,7 @@ pub struct LayoutTree {
     /// The computed style each inline element and text node was shaped
     /// with (a text node's is its parent's), for painting.
     pub(crate) inline_styles: SecondaryMap<NodeId, Arc<ComputedValues>>,
+    pub(crate) first_letters: SecondaryMap<NodeId, Arc<ComputedValues>>,
     pub(crate) viewport: Viewport,
     pub(crate) fonts: StdArc<Mutex<Fonts>>,
     pub(crate) scroll_offsets: HashMap<NodeId, (f32, f32)>,
@@ -239,6 +242,7 @@ impl LayoutTree {
             node_box: SecondaryMap::new(),
             inline_owner: SecondaryMap::new(),
             inline_styles: SecondaryMap::new(),
+            first_letters: SecondaryMap::new(),
             viewport: input.viewport,
             fonts: input.fonts.clone(),
             scroll_offsets: input.scroll_offsets.clone(),
@@ -318,6 +322,17 @@ impl LayoutTree {
     /// The style a text run's node was shaped with.
     pub fn inline_style(&self, node: NodeId) -> Option<&Arc<ComputedValues>> {
         self.inline_styles.get(node)
+    }
+
+    /// A synthetic initial letter is a separate run owned by the same text
+    /// node. Only the brush's style changes, never the DOM or accessibility tree.
+    pub fn glyph_style(&self, brush: catpaw_text::Brush) -> Option<&Arc<ComputedValues>> {
+        let node = inline::node_of_brush(brush);
+        if inline::is_initial(brush) {
+            self.first_letters.get(node)
+        } else {
+            self.inline_style(node)
+        }
     }
 
     /// The node a run's brush names.

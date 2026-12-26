@@ -2292,6 +2292,46 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
     for op in def.ops {
         define_op(ctx, member_holder, op);
     }
+    if def.id == I::CatPawRemoteWindow {
+        define_attr(
+            ctx,
+            member_holder,
+            &AttrDef {
+                name: "document",
+                setter: None,
+                getter: |this, _, ctx| {
+                    let id = this_object(this, I::CatPawRemoteWindow, ctx)?;
+                    let result = with_cx(ctx, |cx| catpaw_web::frames::window_document(cx, id));
+                    ret(result, ctx)
+                },
+            },
+        );
+    }
+    if matches!(def.id, I::Document | I::Element | I::DocumentFragment) {
+        let function = NativeFunction::from_copy_closure(move |this, args, ctx| {
+            with_ce_reactions(ctx, |ctx| {
+                let parent = this_node(this, def.id, ctx)?;
+                require_args(args, 2, "moveBefore")?;
+                let node = node_from_js(&args[0], I::Node, ctx)?;
+                let child = if args[1].is_null_or_undefined() {
+                    None
+                } else {
+                    Some(node_from_js(&args[1], I::Node, ctx)?)
+                };
+                let result = with_cx(ctx, |cx| catpaw_web::move_before(cx, parent, node, child));
+                ret(result, ctx)
+            })
+        });
+        member_holder.insert_property(
+            js_string!("moveBefore"),
+            PropertyDescriptor::builder()
+                .value(self::function(ctx, function, "moveBefore", 2, false))
+                .writable(true)
+                .enumerable(true)
+                .configurable(true)
+                .build(),
+        );
+    }
 
     let constructor = function(
         ctx,
@@ -2402,6 +2442,52 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
             js_string!("serviceWorker"),
             PropertyDescriptor::builder()
                 .get(function(ctx, getter, "get serviceWorker", 0, false))
+                .enumerable(true)
+                .configurable(true)
+                .build(),
+        );
+    }
+    if def.id == I::CanvasRenderingContext2D {
+        let matrix = NativeFunction::from_copy_closure(|this, _, ctx| {
+            let id = this_object(this, I::CanvasRenderingContext2D, ctx)?;
+            let (_, values) = with_cx(ctx, |cx| catpaw_web::canvas::settings(cx, id))
+                .map_err(|e| exception_to_js(e, ctx))?;
+            let values = JsArray::from_iter(values.into_iter().map(JsValue::from), ctx);
+            let ctor = typed::member(ctx, "DOMMatrix")?
+                .as_object()
+                .ok_or_else(|| type_error("Missing DOMMatrix"))?;
+            Ok(ctor.construct(&[values.into()], None, ctx)?.into())
+        });
+        proto.insert_property(
+            js_string!("getTransform"),
+            method_descriptor(function(ctx, matrix, "getTransform", 0, false)),
+        );
+        let attrs = NativeFunction::from_copy_closure(|this, _, ctx| {
+            let id = this_object(this, I::CanvasRenderingContext2D, ctx)?;
+            let (alpha, _) = with_cx(ctx, |cx| catpaw_web::canvas::settings(cx, id))
+                .map_err(|e| exception_to_js(e, ctx))?;
+            let values = JsObject::with_object_proto(ctx.intrinsics());
+            values.create_data_property(js_string!("alpha"), alpha, ctx)?;
+            values.create_data_property(js_string!("desynchronized"), false, ctx)?;
+            values.create_data_property(js_string!("willReadFrequently"), false, ctx)?;
+            values.create_data_property(js_string!("colorSpace"), js_string!("srgb"), ctx)?;
+            values.create_data_property(js_string!("colorType"), js_string!("unorm8"), ctx)?;
+            Ok(values.into())
+        });
+        proto.insert_property(
+            js_string!("getContextAttributes"),
+            method_descriptor(function(ctx, attrs, "getContextAttributes", 0, false)),
+        );
+    }
+    if def.id == I::ImageData {
+        let pixel = NativeFunction::from_copy_closure(|this, _, ctx| {
+            this_object(this, I::ImageData, ctx)?;
+            Ok(js_string!("rgba-unorm8").into())
+        });
+        proto.insert_property(
+            js_string!("pixelFormat"),
+            PropertyDescriptor::builder()
+                .get(function(ctx, pixel, "get pixelFormat", 0, false))
                 .enumerable(true)
                 .configurable(true)
                 .build(),
@@ -2637,6 +2723,9 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
             "ServiceWorker" | "ServiceWorkerContainer" | "ServiceWorkerRegistration" => {
                 service_api(ctx)?.get(JsString::from(key), ctx)?
             }
+            "EventSource" => ctx.eval(boa_engine::Source::from_bytes(include_str!(
+                "extensions/event-source.js"
+            )))?,
             "SharedWorker" => {
                 let connect = NativeFunction::from_copy_closure(|_, args, ctx| {
                     let url = string_from_js(arg(args, 0), ctx)?;
@@ -2793,6 +2882,7 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
         }
     }
     lazy_builtin(ctx, "SharedWorker");
+    lazy_builtin(ctx, "EventSource");
     lazy_builtin(ctx, "TextEncoderStream");
     lazy_builtin(ctx, "TextDecoderStream");
     for key in [

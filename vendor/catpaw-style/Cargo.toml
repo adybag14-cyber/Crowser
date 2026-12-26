@@ -1,0 +1,77 @@
+[package]
+edition = "2024"
+rust-version = "1.91"
+name = "catpaw-style"
+version = "0.2.1"
+build = false
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "Stylo style resolution over the CatPaw arena DOM"
+homepage = "https://catpaw.sh"
+readme = false
+keywords = [
+    "browser",
+    "headless",
+    "agent",
+    "html",
+    "llm",
+]
+categories = ["web-programming"]
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/KernelErr/CatPaw"
+
+[lib]
+name = "catpaw_style"
+path = "src/lib.rs"
+
+[dependencies.app_units]
+version = "0.7"
+
+[dependencies.atomic_refcell]
+version = "0.1"
+
+[dependencies.catpaw-dom]
+version = "0.2.1"
+
+[dependencies.catpaw-text]
+version = "0.2.1"
+
+[dependencies.cssparser]
+version = "0.38"
+
+[dependencies.euclid]
+version = "0.22"
+
+[dependencies.markup5ever]
+version = "0.40"
+
+[dependencies.selectors]
+version = "0.41"
+
+[dependencies.slotmap]
+version = "1.1"
+
+[dependencies.smallvec]
+version = "1"
+
+[dependencies.style]
+version = "0.22"
+package = "stylo"
+
+[dependencies.style_config]
+version = "0.22"
+package = "stylo_static_prefs"
+
+[dependencies.style_dom]
+version = "0.22"
+package = "stylo_dom"
+
+[dependencies.style_traits]
+version = "0.22"
+package = "stylo_traits"
+
+[dependencies.url]
+version = "2.5"

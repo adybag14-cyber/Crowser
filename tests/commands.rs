@@ -757,3 +757,402 @@ fn streaming_codecs_preserve_split_unicode_and_destination_tail() {
     ]);
     assert_eq!(out, json!([1, 3, 226, 152, 133, 7, 9, "🍵"]));
 }
+
+#[test]
+fn first_letter_styles_unicode_punctuation_without_mutating_dom() {
+    let initial = "“A\u{0301}”";
+    let doc = format!(
+        "<style>div::first-letter{{color:green;font-size:36px;line-height:2}}</style><div>{initial}fter</div>"
+    );
+    let reference = format!(
+        "<style>span{{color:green;font-size:36px;line-height:2}}</style><div><span>{initial}</span>fter</div>"
+    );
+    let shot = |html: &str| run(&["screenshot", "--html", html, "--viewport", "320x140"]);
+    let styled = shot(&doc);
+    assert!(
+        styled == shot(&reference),
+        "Initial grapheme and quotes were styled incorrectly"
+    );
+    assert!(
+        styled != shot(&format!("<div>{initial}fter</div>")),
+        "Missing first-letter styling"
+    );
+    let result = json(&[
+        "eval",
+        "--html",
+        &doc,
+        "--script",
+        r#"(()=>{
+        const d=document.querySelector('div');
+        return [d.textContent,d.childNodes.length,getComputedStyle(d,'::first-letter').color]
+    })()"#,
+    ]);
+    assert_eq!(
+        result,
+        json!([format!("{initial}fter"), 1, "rgb(0, 128, 0)"])
+    );
+}
+
+#[test]
+fn elliptical_round_rect_clamps_overlapping_radii_and_checks_bad_lists() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<canvas width=100 height=50></canvas>",
+        "--script",
+        r##"
+        const x=document.querySelector("canvas").getContext("2d");
+        x.roundRect(0,0,100,50,new DOMPoint(40,20));x.fillStyle="#0f0";x.fill();
+        let errors=[];
+        for(const v of [[],[1,2,3,4,5],[-1],{x:3,y:-2}]){
+            try{x.roundRect(0,0,5,5,v)}catch(e){errors.push(e.name)}
+        }
+        [[20,1],[41,1],[1,10],[1,21],[79,48],[98,28]].map(([a,b])=>x.getImageData(a,b,1,1).data[1]).concat(errors)
+    "##,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            0,
+            255,
+            0,
+            255,
+            0,
+            255,
+            "RangeError",
+            "RangeError",
+            "RangeError",
+            "RangeError"
+        ])
+    );
+}
+
+#[test]
+fn canvas_reports_transforms_and_uses_live_gradient_and_current_color() {
+    let result = json(&[
+        "eval",
+        "--html",
+        "<canvas style='color:rgb(0, 255, 0)'></canvas>",
+        "--script",
+        r##"
+      const ctx=document.querySelector('canvas').getContext('2d',{alpha:false});
+      ctx.setTransform(2,3,4,5,6,7);
+      const m=ctx.getTransform();
+      ctx.resetTransform();
+      ctx.fillStyle='currentColor';ctx.fillRect(0,0,2,2);
+      const g=ctx.createLinearGradient(2,0,4,0); ctx.fillStyle=g;
+      g.addColorStop(0,'#123456');g.addColorStop(1,'#123456');ctx.fillRect(2,0,2,2);
+      [m.a,m.b,m.c,m.d,m.e,m.f,ctx.getContextAttributes().alpha,
+        ...ctx.getImageData(0,0,1,1).data,...ctx.getImageData(3,0,1,1).data]
+    "##,
+    ]);
+    assert_eq!(
+        result,
+        json!([2, 3, 4, 5, 6, 7, false, 0, 255, 0, 255, 18, 52, 86, 255])
+    );
+}
+
+#[test]
+fn canvas_text_spacing_bounds_and_baseline_follow_the_drawing_state() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<canvas style='direction:rtl'></canvas>",
+        "--script",
+        r##"
+        const c=document.querySelector('canvas').getContext('2d');
+        c.font='20px sans-serif';
+        const measure=()=>c.measureText("Ab c");
+        const rtl=measure();
+        c.save();
+        c.direction="ltr"; const ltr=measure();
+        c.letterSpacing='0.25EM'; c.wordSpacing='3px'; c.letterSpacing='oops';
+        const spaced=measure();
+        c.textBaseline='top'; const top=measure();
+        c.restore();const restored=measure();
+        [Math.round(rtl.actualBoundingBoxLeft-ltr.actualBoundingBoxLeft)==Math.round(ltr.width),
+         Math.round(spaced.width-ltr.width),top.alphabeticBaseline<0,top.emHeightAscent,
+         c.direction,c.letterSpacing,c.wordSpacing,restored.width==rtl.width,
+         c.measureText('A ').width>c.measureText('A').width]
+    "##,
+    ]);
+    assert_eq!(
+        out,
+        json!([true, 23, true, 0, "inherit", "0px", "0px", true, true])
+    );
+}
+
+#[test]
+fn move_before_keeps_focus_and_runs_connected_move_reactions() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<main><div id=a></div><div id=b><i></i></div></main>",
+        "--script",
+        r#"
+        const log=[];
+        class Example extends HTMLElement {
+          connectedCallback(){log.push('connected')}
+          connectedMoveCallback(){log.push('moved')}
+          disconnectedCallback(){log.push('disconnected')}
+        }
+        customElements.define('x-example',Example);
+        const old=document.querySelector('#a'), dest=document.querySelector('#b');
+        const moved=old.appendChild(new Example()), input=moved.appendChild(document.createElement('input'));
+        input.value='before'; input.focus();
+        const observer=new MutationObserver(()=>{});
+        observer.observe(document.body,{childList:true,subtree:true});
+        dest.moveBefore(moved,dest.firstChild);
+        const events=observer.takeRecords();
+        for (const [node,ref] of [[dest,null],[document.createElement('span'),null],[input,old]]) {
+          try{dest.moveBefore(node,ref);}catch(e){log.push(e.name)}
+        }
+        [dest.firstChild===moved,document.activeElement===input,input.value,
+         events.length,events[0].removedNodes[0]===moved,events[1].addedNodes[0]===moved,log]
+    "#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true,
+            true,
+            "before",
+            2,
+            true,
+            true,
+            [
+                "connected",
+                "moved",
+                "HierarchyRequestError",
+                "HierarchyRequestError",
+                "NotFoundError"
+            ]
+        ])
+    );
+}
+
+#[test]
+fn explicit_grids_limit_repeated_tracks_without_losing_first_items() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<style>div{--rows:2147483647;display:grid;grid-template-rows:repeat(var(--rows),8px) repeat(90000,10px 20px)}</style><div><i></i><i></i></div>",
+        "--script",
+        r#"
+        const [a,b]=document.querySelectorAll('i');
+        [b.offsetTop-a.offsetTop,a.offsetHeight]
+    "#,
+    ]);
+    assert_eq!(out, json!([8, 8]));
+}
+
+#[test]
+fn table_layout_uses_shared_columns_row_groups_and_spanning_cells() {
+    let doc = r#"<style>table{border-spacing:3px 2px}td{padding:0;height:12px} #a{width:20px}#b{width:45px}#f{width:15px}</style>
+        <table><tbody><tr><td id=a rowspan=2></td><td id=b></td></tr>
+        <tr><td id=c></td></tr><tr><td id=d colspan=2></td></tr></tbody>
+        <tfoot><tr><td id=f></td><td id=g></td></tr></tfoot></table>"#;
+    let out = json(&[
+        "eval",
+        "--html",
+        doc,
+        "--script",
+        r#"
+        const rect=id=>document.getElementById(id).getBoundingClientRect();
+        const [a,b,c,d,f,g]=[...'abcdfg'].map(rect);
+        const table=document.querySelector('table').getBoundingClientRect();
+        [a.x-table.x,a.y-table.y,b.x-a.x,c.x-b.x,a.height,c.y-b.y,
+         d.width,d.y-a.y,f.width,g.width,f.y-d.y,table.width,table.height]
+    "#,
+    ]);
+    assert_eq!(
+        out,
+        json!([3, 2, 23, 0, 26, 14, 68, 28, 20, 45, 14, 74, 58])
+    );
+}
+
+#[test]
+fn table_fixed_layout_and_dynamic_spans_reflow() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<style>table{border-spacing:0;table-layout:fixed;width:240px}td{height:10px;padding:0}</style>
+        <table><tr><td style="width:60px"></td><td></td><td></td></tr><tr><td colspan=2></td><td></td></tr></table>"#,
+        "--script",
+        r#"
+        const cells=document.querySelectorAll('td'),sizes=()=>Array.from(cells,c=>c.offsetWidth);
+        const a=sizes(); cells[3].setAttribute('colspan','1');[a,sizes()]
+    "#,
+    ]);
+    assert_eq!(out, json!([[60, 90, 90, 150, 90], [60, 90, 90, 60, 90]]));
+}
+
+#[test]
+fn svg_path_and_conic_canvas_use_the_transformed_drawing_space() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<canvas width=40 height=40></canvas>",
+        "--script",
+        r##"
+        const x=document.querySelector("canvas").getContext("2d");
+        const p=new Path2D("M 0 0 h 20 v20 H0 z M15 10a5 5 0 1 0-10 0a5 5 0 1 0 10 0z");
+        x.scale(2,2);
+        const g=x.createConicGradient(0,10,10);
+        g.addColorStop(0,"red");g.addColorStop(.5,"red");g.addColorStop(.5,"blue");g.addColorStop(1,"blue");
+        x.fillStyle=g;x.fill(p,"evenodd");
+        [[20,20],[20,38],[24,2]].map(([a,b])=>Array.from(x.getImageData(a,b,1,1).data))
+    "##,
+    ]);
+    assert_eq!(
+        out,
+        json!([[0, 0, 0, 0], [255, 0, 0, 255], [0, 0, 255, 255]])
+    );
+}
+
+#[test]
+fn size_container_queries_follow_measured_parent_and_changes() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<style>
+        main{width:400px;container: frame / inline-size}
+        section{width:50%;height:40px;container-type:size}
+        p{color:red;width:50cqw}
+        @container frame (min-width:300px){section{width:75%}}
+        @container (width > 150px) and (height >= 40px){p{color:green}}
+        </style><main><section><p>card</p></section></main>"#,
+        "--script",
+        r#"
+        const m=document.querySelector('main'),p=document.querySelector('p');
+        const measure=()=>[getComputedStyle(p).color,p.offsetWidth];
+        const initial=measure();m.style.width="200px";const narrow=measure();m.style.width="360px";
+        [CSS.supports("container-type:size"),initial,narrow,measure()]
+    "#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true,
+            ["rgb(0, 128, 0)", 150],
+            ["rgb(255, 0, 0)", 50],
+            ["rgb(0, 128, 0)", 135]
+        ])
+    );
+}
+
+#[test]
+fn canvas_color_parser_enforces_css_grammar_and_converts_modern_colors() {
+    let r = json(&[
+        "eval",
+        "--html",
+        "<canvas></canvas>",
+        "--script",
+        r##"
+        const ctx=document.querySelector("canvas").getContext("2d");
+        ctx.fillStyle="lime";
+        for (const color of ["hsl(0,100%,50% / 1)","rgb(255 0 0, 1)","ff0000","red extra"])ctx.fillStyle=color;
+        ctx.fillRect(0,0,1,1);
+        ctx.fillStyle="color(srgb 0 0 1)";ctx.fillRect(1,0,1,1);
+        Array.from(ctx.getImageData(0,0,2,1).data)
+    "##,
+    ]);
+    assert_eq!(r, json!([0, 255, 0, 255, 0, 0, 255, 255]));
+}
+
+#[test]
+fn html_hints_are_below_author_css_and_react_to_table_changes() {
+    let r = json(&[
+        "eval",
+        "--html",
+        r##"<style>td{background-color:green} #override{width:63px}</style>
+        <table cellpadding="5" cellspacing="4" bgcolor="001122"><tr><td bgcolor="red">A</td><td>B</td></tr></table>
+        <canvas id=override width=200 height=30></canvas><font color="#abcdef" size="+1">test</font>
+        <div align="right; color:red">value</div>"##,
+        "--script",
+        r##"
+        const table=document.querySelector('table'),cell=document.querySelector('td');
+        const read=()=>getComputedStyle(cell).paddingLeft;
+        const old=read();table.setAttribute("cellpadding","7");
+        [old,read(),getComputedStyle(table).backgroundColor,getComputedStyle(cell).backgroundColor,
+         document.querySelector('canvas').offsetWidth,getComputedStyle(document.querySelector('font')).color,
+         getComputedStyle(document.querySelector('div')).color]
+    "##,
+    ]);
+    assert_eq!(
+        r,
+        json!([
+            "5px",
+            "7px",
+            "rgb(0, 17, 34)",
+            "rgb(0, 128, 0)",
+            63,
+            "rgb(171, 205, 239)",
+            "rgb(0, 0, 0)"
+        ])
+    );
+}
+
+#[test]
+fn frames_expose_initial_documents_and_parse_writes_and_local_blob_urls() {
+    let r = json(&[
+        "eval",
+        "https://host.test/",
+        "--html",
+        r#"<body><script>
+        const f=document.body.appendChild(document.createElement('iframe'));
+        const child=f.contentDocument;
+        const initial=[!!child.body,child===f.contentWindow.document,child.defaultView===f.contentWindow];
+        child.open();child.write("<!doctype html><p>ab");child.writeln("c &amp; d</p>");child.close();
+        const url=URL.createObjectURL(new Blob(['<title>Object</title><p>local</p>'],{type:'text/html'}));
+        const local=document.createElement('iframe');
+        local.src=url;document.body.appendChild(local);
+    </script>"#,
+        "--script",
+        r#"[
+        ...initial,child===f.contentDocument,child.querySelector('p').textContent,
+        local.contentDocument.title,local.contentWindow.document.body.textContent
+    ]"#,
+    ]);
+    assert_eq!(
+        r,
+        json!([true, true, true, true, "abc & d", "Object", "local"])
+    );
+}
+
+#[test]
+fn empty_canvas_measurements_do_not_include_the_synthetic_baseline_glyph() {
+    let r = json(&[
+        "eval",
+        "--html",
+        "<canvas></canvas>",
+        "--script",
+        r#"
+        const ctx=document.querySelector("canvas").getContext("2d");
+        ["","\0"," ","aa","a\0a"].map(t=>ctx.measureText(t).width)
+    "#,
+    ]);
+    assert_eq!(r[0], 0);
+    assert_eq!(r[1], 0);
+    assert!(r[2].as_f64().unwrap() > 0.);
+    assert_eq!(r[3], r[4]);
+}
+
+#[test]
+fn frame_snapshot_preserves_template_and_raw_text() {
+    let r = json(&[
+        "eval",
+        "https://host.test/",
+        "--html",
+        r#"
+    <iframe srcdoc="&lt;!DOCTYPE html&gt;&lt;body&gt;&lt;template&gt;&lt;i&gt;example&lt;/i&gt;&lt;/template&gt;&lt;plaintext&gt;&lt;b&gt;raw"></iframe>
+    "#,
+        "--script",
+        r#"
+    const d=document.querySelector("iframe").contentDocument;
+    [d.doctype?.name, d.querySelector("template").content.firstChild.textContent,
+     d.querySelector("plaintext").textContent, d.querySelector("b")===null]
+    "#,
+    ]);
+    assert_eq!(r, json!(["html", "example", "<b>raw", true]));
+}

@@ -1,0 +1,215 @@
+//! HTML presentational hints enter Stylo's author cascade at specificity zero.
+//! Generate only supported property values. In particular, attribute strings
+//! must never be spliced unparsed into a CSS declaration list.
+use catpaw_dom::{Dom, NodeId};
+use std::fmt::Write;
+
+fn length(s: &str, percent: bool) -> Option<String> {
+    let s = s.trim_start();
+    if !s.starts_with(|c: char| c.is_ascii_digit()) {
+        return None;
+    }
+    let n = s.bytes().take_while(u8::is_ascii_digit).count();
+    let mut end = n;
+    if s[n..].starts_with('.') {
+        end += 1 + s[n + 1..].bytes().take_while(u8::is_ascii_digit).count();
+    }
+    let number = s[..end].parse::<f32>().ok()?;
+    if !number.is_finite() {
+        return None;
+    }
+    let unit = if percent && s[end..].starts_with('%') {
+        "%"
+    } else {
+        "px"
+    };
+    Some(format!("{number}{unit}"))
+}
+
+fn color(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty() || value.eq_ignore_ascii_case("transparent") {
+        return None;
+    }
+    if value.len() == 6 && value.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Some(format!("#{value}"));
+    }
+    let color = crate::supports::canvas_color(value)?;
+    let srgb = color.to_color_space(style::color::ColorSpace::Srgb);
+    let c = srgb.raw_components();
+    let byte = |f: f32| (f.clamp(0., 1.) * 255.).round() as u8;
+    Some(format!(
+        "#{:02x}{:02x}{:02x}",
+        byte(c[0]),
+        byte(c[1]),
+        byte(c[2])
+    ))
+}
+
+pub(crate) fn declarations(dom: &Dom, id: NodeId) -> String {
+    let mut out = String::new();
+    let Some(el) = dom.element(id).filter(|el| el.is_html()) else {
+        return out;
+    };
+    let tag = &*el.name.local;
+    let attr = |name: &str| el.attr(name);
+    let table_part = matches!(
+        tag,
+        "table" | "td" | "th" | "tr" | "tbody" | "thead" | "tfoot" | "col" | "colgroup"
+    );
+    let replaced = matches!(
+        tag,
+        "img" | "canvas" | "video" | "iframe" | "object" | "embed" | "input"
+    );
+    if replaced || table_part || tag == "hr" {
+        for property in ["width", "height"] {
+            if let Some(value) = attr(property).and_then(|v| length(v, true)) {
+                if (value == "0px" || value == "0%") && table_part {
+                    continue;
+                }
+                if tag == "input"
+                    && !attr("type").is_some_and(|kind| kind.eq_ignore_ascii_case("image"))
+                {
+                    continue;
+                }
+                let _ = write!(out, "{property}:{value};");
+            }
+        }
+    }
+    if (table_part || tag == "body")
+        && let Some(value) = attr("bgcolor").and_then(color)
+    {
+        let _ = write!(out, "background-color:{value};");
+    }
+    if matches!(tag, "font" | "hr" | "body")
+        && let Some(value) = attr(if tag == "body" { "text" } else { "color" }).and_then(color)
+    {
+        let _ = write!(out, "color:{value};");
+        if tag == "hr" {
+            let _ = write!(out, "border-color:{value};background-color:{value};");
+        }
+    }
+    if tag == "font" {
+        if let Some(face) = attr("face") {
+            // Accept plain family lists and exclude functions and CSS delimiters.
+            if !face.trim().is_empty()
+                && face
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, ' ' | ',' | '-' | '_'))
+            {
+                let _ = write!(out, "font-family:{face};");
+            }
+        }
+        if let Some(size) = attr("size").map(str::trim)
+            && let Ok(mut n) = size.parse::<i32>()
+        {
+            if size.starts_with(['+', '-']) {
+                n = n.saturating_add(3);
+            }
+            let s = [
+                "x-small",
+                "small",
+                "medium",
+                "large",
+                "x-large",
+                "xx-large",
+                "xxx-large",
+            ][n.clamp(1, 7) as usize - 1];
+            let _ = write!(out, "font-size:{s};");
+        }
+    }
+    if let Some(value) = attr("align") {
+        let value = value.to_ascii_lowercase();
+        let value = if value == "middle" { "center" } else { &value };
+        if tag == "table" || tag == "hr" || replaced {
+            match value {
+                "left" | "right" if tag != "hr" => {
+                    let _ = write!(out, "float:{value};");
+                }
+                "center" if matches!(tag, "table" | "hr") => out.push_str("margin-inline:auto;"),
+                "right" if tag == "hr" => {
+                    out.push_str("margin-inline-start:auto;margin-inline-end:0;")
+                }
+                "left" if tag == "hr" => {
+                    out.push_str("margin-inline-end:auto;margin-inline-start:0;")
+                }
+                "top" | "bottom" | "baseline" if replaced => {
+                    let _ = write!(out, "vertical-align:{value};");
+                }
+                "center" if replaced => out.push_str("vertical-align:middle;"),
+                _ => {}
+            }
+        } else if (table_part
+            || matches!(
+                tag,
+                "p" | "div" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "caption"
+            ))
+            && matches!(value, "left" | "right" | "center" | "justify")
+        {
+            let _ = write!(out, "text-align:{value};");
+        }
+    }
+    if table_part {
+        if let Some(align) = attr("valign").map(str::to_ascii_lowercase)
+            && matches!(align.as_str(), "top" | "bottom" | "middle" | "baseline")
+        {
+            let _ = write!(out, "vertical-align:{align};");
+        }
+        if tag == "table" {
+            if let Some(spacing) = attr("cellspacing").and_then(|v| length(v, false)) {
+                let _ = write!(out, "border-spacing:{spacing};");
+            }
+            if let Some(value) = attr("border") {
+                let width = length(value, false).unwrap_or_else(|| "1px".into());
+                let _ = write!(out, "border-width:{width};border-style:outset;");
+            }
+        }
+        if matches!(tag, "td" | "th") {
+            if attr("nowrap").is_some() {
+                out.push_str("white-space:nowrap;");
+            }
+            if let Some(table) = dom
+                .ancestors(id)
+                .find(|&el| dom.is_html_element(el, "table"))
+            {
+                if let Some(padding) = dom
+                    .attr(table, "cellpadding")
+                    .and_then(|v| length(v, false))
+                {
+                    let _ = write!(out, "padding:{padding};");
+                }
+                if let Some(border) = dom.attr(table, "border")
+                    && length(border, false).as_deref() != Some("0px")
+                {
+                    out.push_str("border:1px inset;");
+                }
+            }
+        }
+    }
+    if tag == "body" || replaced {
+        for (attr_name, axis) in if tag == "body" {
+            [("marginwidth", "inline"), ("marginheight", "block")]
+        } else {
+            [("hspace", "inline"), ("vspace", "block")]
+        } {
+            if let Some(value) = attr(attr_name).and_then(|s| length(s, false)) {
+                let _ = write!(out, "margin-{axis}:{value};");
+            }
+        }
+    }
+    if tag == "br"
+        && let Some(dir) = attr("clear").map(str::to_ascii_lowercase)
+    {
+        match dir.as_str() {
+            "left" | "right" => {
+                let _ = write!(out, "clear:{dir};");
+            }
+            "all" | "both" | "" => out.push_str("clear:both;"),
+            _ => {}
+        }
+    }
+    if tag == "pre" && attr("wrap").is_some() {
+        out.push_str("white-space:pre-wrap;");
+    }
+    out
+}

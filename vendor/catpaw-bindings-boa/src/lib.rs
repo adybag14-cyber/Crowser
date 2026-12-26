@@ -279,10 +279,9 @@ impl BoaPage {
     pub fn present_frame(
         &mut self,
         owner: catpaw_dom::NodeId,
-        document: Option<(url::Url, String)>,
+        document: Option<(url::Url, Rc<std::cell::RefCell<catpaw_dom::Dom>>)>,
     ) {
         use boa_engine::property::PropertyDescriptor;
-        use catpaw_dom::{DocumentData, HtmlParseOptions, parse_document_into};
         let ctx = &mut self.context;
         let rt = &self.runtime;
         let Some(element) = rt.wrap_node(owner, ctx).as_object() else {
@@ -321,43 +320,20 @@ impl BoaPage {
             }
             location = view.into();
         }
-        let value = if let Some((url, markup)) = document {
-            let arena = &rt.page.dom;
-            let doc = arena.borrow_mut().create_document(DocumentData {
-                url: Some(url),
-                ..Default::default()
-            });
-            parse_document_into(
-                arena,
-                doc,
-                &markup,
-                &HtmlParseOptions {
-                    scripting_enabled: false,
-                    ..Default::default()
-                },
-            );
-            let scripts: Vec<_> = {
-                let d = arena.borrow();
-                d.descendants(doc)
-                    .filter(|n| d.is_html_element(*n, "script"))
-                    .collect()
-            };
-            for node in scripts {
-                arena.borrow_mut().set_script_already_started(node, true)
-            }
-            rt.wrap_node(doc, ctx)
-        } else {
-            JsValue::null()
-        };
-        let desc = PropertyDescriptor::builder()
-            .value(value)
-            .writable(false)
-            .configurable(true)
-            .enumerable(true)
-            .build();
-        let _ = element.define_property_or_throw(js_string!("contentDocument"), desc.clone(), ctx);
+        let initial_blank = document
+            .as_ref()
+            .is_some_and(|(url, _)| url.as_str() == "about:blank");
+        let existing = rt
+            .page
+            .frames
+            .prepare_view(owner, document.is_some(), initial_blank);
+        if let Some((url, source)) = document
+            && existing.is_none()
+        {
+            let doc = catpaw_web::frames::import_document(&rt.page, &source.borrow(), url);
+            rt.page.frames.register_view(owner, doc);
+        }
         if let Some(window) = window {
-            let _ = window.define_property_or_throw(js_string!("document"), desc, ctx);
             let _ = window.define_property_or_throw(
                 js_string!("location"),
                 PropertyDescriptor::builder()

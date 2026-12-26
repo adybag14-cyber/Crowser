@@ -24,6 +24,7 @@ pub struct Definition {
     observed_attributes: Vec<String>,
     connected: Option<Callback>,
     disconnected: Option<Callback>,
+    connected_move: Option<Callback>,
     adopted: Option<Callback>,
     attribute_changed: Option<Callback>,
     /// The elements being upgraded through this definition's constructor,
@@ -369,6 +370,35 @@ pub(crate) fn nodes_inserted(page: &PageState, nodes: &[NodeId]) {
     }
 }
 
+/// Move callbacks run in tree order after the move is complete. A custom
+/// element without its own move callback keeps the legacy callback pair.
+pub(crate) fn subtree_moved(page: &PageState, node: NodeId) {
+    if page.custom_elements.definitions.borrow().is_empty() {
+        return;
+    }
+    let dom = page.dom.borrow();
+    for element in dom.traverse(node) {
+        let Some(CustomElementState::Custom(index)) =
+            dom.element(element).map(|e| e.custom_element_state)
+        else {
+            continue;
+        };
+        if let Some(Some(callback)) = with_definition(page, index, |d| d.connected_move.clone()) {
+            enqueue(
+                page,
+                element,
+                Reaction::Callback {
+                    callback,
+                    args: Vec::new(),
+                },
+            );
+        } else {
+            enqueue_callback(page, element, |d| d.disconnected.clone(), Vec::new());
+            enqueue_callback(page, element, |d| d.connected.clone(), Vec::new());
+        }
+    }
+}
+
 /// Called before `node` is removed from the document.
 pub(crate) fn subtree_removed(page: &PageState, node: NodeId) {
     if page.custom_elements.definitions.borrow().is_empty() {
@@ -659,6 +689,7 @@ impl web::CustomElementRegistryImpl for Web {
             }
             let connected = lifecycle(cx, &prototype, "connectedCallback")?;
             let disconnected = lifecycle(cx, &prototype, "disconnectedCallback")?;
+            let connected_move = lifecycle(cx, &prototype, "connectedMoveCallback")?;
             let adopted = lifecycle(cx, &prototype, "adoptedCallback")?;
             let attribute_changed = lifecycle(cx, &prototype, "attributeChangedCallback")?;
             let mut observed_attributes = Vec::new();
@@ -675,6 +706,7 @@ impl web::CustomElementRegistryImpl for Web {
                 observed_attributes,
                 connected,
                 disconnected,
+                connected_move,
                 adopted,
                 attribute_changed,
                 construction_stack: Vec::new(),

@@ -802,6 +802,8 @@ impl web::DocumentImpl for Web {
     ) -> Fallible<NodeId> {
         if writable(cx, this)? {
             scripting::document_open(cx);
+        } else {
+            crate::frames::begin_write(cx.page, this);
         }
         Ok(this)
     }
@@ -821,6 +823,8 @@ impl web::DocumentImpl for Web {
     fn close(cx: &mut Cx<'_>, this: NodeId) -> Fallible<()> {
         if writable(cx, this)? {
             scripting::document_close(cx);
+        } else {
+            crate::frames::end_write(cx.page, this);
         }
         Ok(())
     }
@@ -828,6 +832,8 @@ impl web::DocumentImpl for Web {
     fn write(cx: &mut Cx<'_>, this: NodeId, text: Vec<String>) -> Fallible<()> {
         if writable(cx, this)? {
             scripting::document_write(cx, &text.concat());
+        } else {
+            crate::frames::write(cx.page, this, &text.concat());
         }
         Ok(())
     }
@@ -837,12 +843,18 @@ impl web::DocumentImpl for Web {
             let mut text = text.concat();
             text.push('\n');
             scripting::document_write(cx, &text);
+        } else {
+            crate::frames::write(cx.page, this, &(text.concat() + "\n"));
         }
         Ok(())
     }
 
     fn default_view(cx: &mut Cx<'_>, this: NodeId) -> Fallible<Option<WindowRef>> {
-        Ok(has_window(cx, this).then_some(WindowRef::Local))
+        Ok(if has_window(cx, this) {
+            Some(WindowRef::Local)
+        } else {
+            crate::frames::document_window(cx, this)
+        })
     }
 
     fn has_focus(cx: &mut Cx<'_>, this: NodeId) -> Fallible<bool> {

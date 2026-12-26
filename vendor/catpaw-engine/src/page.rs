@@ -1381,6 +1381,32 @@ impl Page {
                 let url = Url::parse("about:srcdoc").expect("about:srcdoc parses");
                 (DocumentInfo::local(&url, &html), html, parent_origin)
             }
+            (None, Some(url)) if url.scheme() == "blob" => {
+                // Resolve only object URLs minted by this parent. Never turn
+                // an arbitrary blob URL into a same-origin document.
+                let mut key = url.clone();
+                key.set_fragment(None);
+                let Some((bytes, mime)) = parent_page.blob_urls.borrow().get(key.as_str()) else {
+                    fail(&parent_page);
+                    return;
+                };
+                let mut html = String::from_utf8_lossy(&bytes).into_owned();
+                if !mime
+                    .split(';')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .eq_ignore_ascii_case("text/html")
+                {
+                    html = format!(
+                        "<pre>{}</pre>",
+                        html.replace('&', "&amp;")
+                            .replace('<', "&lt;")
+                            .replace('>', "&gt;")
+                    );
+                }
+                (DocumentInfo::local(&url, &html), html, parent_origin)
+            }
             (None, Some(url)) => {
                 // A popup's or a frame's first document (and each redirect
                 // hop of it) can be refused (a domain the tab may not
@@ -2322,14 +2348,13 @@ impl Page {
                 let state = frame.boa.page();
                 let url = state.url.borrow().clone();
                 let same = matches!(url.as_str(), "about:blank" | "about:srcdoc")
-                    || (matches!(url.scheme(), "https" | "http")
+                    || (matches!(url.scheme(), "https" | "http" | "blob")
                         && self.origin_of(parent) == frame.origin
                         && frame.origin != "null");
                 if !allowed || !same {
                     return None;
                 }
-                let d = state.dom.borrow();
-                Some((url, catpaw_dom::to_html(&d, d.document(), true)))
+                Some((url, state.dom.clone()))
             });
             if let Some(boa) = self.boa_of(parent) {
                 boa.present_frame(element, view);

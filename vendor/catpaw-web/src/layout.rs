@@ -73,31 +73,42 @@ pub(crate) fn invalidate_resources(page: &PageState) {
 /// sizes a replaced element, a scroll position.
 pub(crate) fn with_layout<R>(page: &PageState, f: impl FnOnce(&LayoutTree, &Dom) -> R) -> R {
     stylesheets::with_engine(page, |engine, dom| {
-        let stamp = (
-            dom.version(),
-            page.styles.edits.get(),
-            page.layouts.scroll_version.get(),
-        );
-        let current = page.layouts.current.get();
-        if current != Some(stamp) || page.layouts.tree.borrow().is_none() {
-            stylesheets::restyle(engine, dom);
-            let restyled = engine.take_restyled();
-            let still_valid = match (current, page.layouts.tree.borrow().as_ref()) {
-                (Some((since, _, scrolled)), Some(tree)) => {
-                    scrolled == stamp.2
-                        && !restyled.full
-                        && !restyled
-                            .elements
-                            .iter()
-                            .any(|&el| shown(tree, engine, dom, el))
-                        && !layout_affected(tree, engine, dom, since)
-                }
-                _ => false,
-            };
-            if !still_valid {
-                let started = Instant::now();
-                let fonts = crate::fonts::collection(page);
-                let scroll_offsets = page.layouts.scroll_offsets.borrow();
+        update_layout(page, engine, dom);
+        let tree = page.layouts.tree.borrow();
+        f(tree.as_ref().expect("layout was just built"), dom)
+    })
+}
+
+pub(crate) fn update_layout(page: &PageState, engine: &mut StyleEngine, dom: &Dom) {
+    let stamp = (
+        dom.version(),
+        page.styles.edits.get(),
+        page.layouts.scroll_version.get(),
+    );
+    let current = page.layouts.current.get();
+    if current != Some(stamp) || page.layouts.tree.borrow().is_none() {
+        stylesheets::restyle(engine, dom);
+        let restyled = engine.take_restyled();
+        let still_valid = match (current, page.layouts.tree.borrow().as_ref()) {
+            (Some((since, _, scrolled)), Some(tree)) => {
+                scrolled == stamp.2
+                    && !restyled.full
+                    && !restyled
+                        .elements
+                        .iter()
+                        .any(|&el| shown(tree, engine, dom, el))
+                    && !layout_affected(tree, engine, dom, since)
+            }
+            _ => false,
+        };
+        if !still_valid {
+            let started = Instant::now();
+            let fonts = crate::fonts::collection(page);
+            let scroll_offsets = page.layouts.scroll_offsets.borrow();
+            // Outer containers can change nested ones. Iterate only while
+            // the measured app-unit content sizes change, with a bound
+            // for cyclic or pathologically deep layouts.
+            for pass in 0..12 {
                 let input = BuildInput {
                     dom,
                     styles: engine,
@@ -115,7 +126,12 @@ pub(crate) fn with_layout<R>(page: &PageState, f: impl FnOnce(&LayoutTree, &Dom)
                     Some(previous) => LayoutTree::rebuild(previous, input),
                     None => LayoutTree::build(input),
                 };
-                drop(scroll_offsets);
+                let changed = pass < 11
+                    && engine.has_size_containers()
+                    && engine.update_containers(|node| {
+                        let rect = tree.content_box(tree.box_of(node)?);
+                        Some((rect.width, rect.height))
+                    });
                 let reused = tree.reused();
                 *page.layouts.tree.borrow_mut() = Some(tree);
                 page.layouts.builds.set(page.layouts.builds.get() + 1);
@@ -126,12 +142,15 @@ pub(crate) fn with_layout<R>(page: &PageState, f: impl FnOnce(&LayoutTree, &Dom)
                         reused.reshaped, reused.shaped, reused.laid_out
                     );
                 }
+                if !changed {
+                    break;
+                }
+                stylesheets::restyle(engine, dom);
+                engine.take_restyled();
             }
-            page.layouts.current.set(Some(stamp));
         }
-        let tree = page.layouts.tree.borrow();
-        f(tree.as_ref().expect("layout was just built"), dom)
-    })
+        page.layouts.current.set(Some(stamp));
+    }
 }
 
 /// Whether an element is shown in the tree, or would be now.
@@ -183,7 +202,12 @@ fn layout_affected(tree: &LayoutTree, engine: &StyleEngine, dom: &Dom, since: u6
                             .parent_element(node)
                             .and_then(|p| dom.element(p))
                             .is_some_and(|p| p.shadow_root.is_some());
-                    (catpaw_layout::is_replaced(dom, node) && shown(tree, engine, dom, node))
+                    // Table spans can change the geometry of *other* rows
+                    // without changing a computed CSS property on this cell.
+                    let table_track =
+                        matches!(el.name.local.as_ref(), "td" | "th" | "col" | "colgroup");
+                    ((catpaw_layout::is_replaced(dom, node) || table_track)
+                        && shown(tree, engine, dom, node))
                         || (slotting && renders_content(node))
                 }
                 // A document's URL or quirks mode (the latter restyles

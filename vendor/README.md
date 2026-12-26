@@ -10,12 +10,21 @@ Cargo uses local path overrides so these changes apply to the engine and its cal
 
 These patches are part of Crowser’s build and must be reviewed when updating CatPaw. The other dependencies are locked registry packages.
 
-The independent development build also patches three additional CatPaw 0.2.1 crates from the same source revision.
+The independent development build also patches four additional CatPaw 0.2.1 crates from the same source revision.
 
 - `catpaw-web` carries encoding and form navigation, streaming, worker ports, image and font loading and the DOM, CSSOM, SVG and canvas APIs. The static SVG renderer uses resvg and disables subdocument resource resolvers.
-- `catpaw-layout` resolves natural image sizes and projected 2D geometry. Hit tests and client rectangles use the transform while layout dimensions stay untransformed.
+- `catpaw-style` enables size container queries with measured content boxes. It resolves the first-letter pseudo-element in the computed style of each element. Layout and paint keep graphemes and their punctuation together without changing the DOM.
+- `catpaw-layout` resolves table columns and spans, natural image sizes and projected 2D geometry. Hit tests and client rectangles use the transform while layout dimensions stay untransformed.
 - `catpaw-paint` implements compositing, shadows, patterns and clipped image draws for canvas, and CSS background layers and group compositing for document capture. Radial gradient sizing and complex 3D transformations remain approximate.
+
+The [Stylo-to-Taffy adapter](catpaw-stylo-taffy/CATPAW.md) is the separately versioned catpaw-stylo-taffy 0.3.0-beta.2 from crates.io. Crowser limits explicit track counts before Taffy's 16-bit arithmetic, preserving complete repeated track groups. The upstream MIT and Apache licences are included.
 
 In 0.2.1 the bindings also defer the clone algorithm and attach stream, table, form and media helpers at first use. The new [typed CSS and geometry bindings](catpaw-bindings-boa/src/typed.rs) have document-local caches. Their scripts use the same CSS declarations as the existing CSSOM. Font loading, font decoding limits and stylesheet imports live in the application layer.
 
 In 0.2.2 newly created built-in values are cached in the owning realm instead of overwriting a live accessor during its own getter. Viewport, editing, CSS namespace and visibility helpers initialize when requested. Ordinary pages get their dimensions from the engine configuration. Interactive sessions and explicitly emulated media still receive the document-start override script.
+
+## Stylo 0.22.0
+
+The Stylo sources here come from the published stylo-0.22.0 crate, SHA-256 `7a255e46af2478628c48daab3774090caabd7812b1dd3ca98801c2b9c53491ed`. The package includes the build-time Python files from that crate. Its standalone lockfile and redundant original manifest are omitted. The active Cargo resolution is in the repository root. See [MPL 2.0](stylo/LICENSE).
+
+Crowser builds the Servo feature set. The existing default-disabled container query preference also controls the container shorthand in properties/shorthands.toml, the @container parser in stylesheets/rule_parser.rs and the six size units in values/specified/length.rs. The container shorthand implementation in properties/shorthands.rs is shared. The engine provides actual container sizes via the CatPaw DOM wrapper.

@@ -54,7 +54,7 @@ fn module(ctx: &mut Context, index: usize) -> JsResult<JsObject> {
     Ok(api)
 }
 
-fn member(ctx: &mut Context, key: &str) -> JsResult<JsValue> {
+pub(super) fn member(ctx: &mut Context, key: &str) -> JsResult<JsValue> {
     let index = if GEOMETRY.contains(&key) {
         1
     } else if TRANSFORMS.contains(&key) {

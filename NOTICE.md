@@ -9,3 +9,5 @@ The release reference executable, upstream tests, web assets, client packages an
 Crowser 0.2.2 uses [mimalloc](https://github.com/microsoft/mimalloc) 3.7.3 for Rust allocations in Linux builds. The [MIT notice](licenses/mimalloc.txt) accompanies the source and archives.
 
 The independent engine development code uses [resvg](https://github.com/linebender/resvg) for static SVG rasterisation and additional CatPaw 0.2.1 source components for the web platform, layout and paint. The vendored crates retain their MIT licence notices. See [the patch inventory](vendor/README.md).
+
+The local [Stylo 0.22.0](vendor/stylo) sources are from [Servo's published revision](https://github.com/servo/stylo/tree/34d25f741765a0bdb894f8271852e633299352d8/style), available under [MPL 2.0](vendor/stylo/LICENSE). Changes enable the container rule, the container shorthand and query length units for the Servo build. The [adapter](vendor/catpaw-stylo-taffy/CATPAW.md) includes the original project and licence notices.

@@ -158,3 +158,6 @@ version = "0.2.10"
 version = "=0.51.0"
 default-features = false
 features = ["text", "fontdb"]
+
+[dependencies.svgtypes]
+version = "0.16.2"

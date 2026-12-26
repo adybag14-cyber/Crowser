@@ -85,6 +85,7 @@ mod xpath;
 
 pub use element::interface_for_node;
 pub use generated::InterfaceId;
+pub use node::move_before;
 pub use page::{
     ConsoleLevel, ConsoleMessage, Cx, DialogAnswer, DialogPolicy, DialogRecord, NativeMicrotask,
     NavigationRequest, PageConfig, PageState, PlatformObject,

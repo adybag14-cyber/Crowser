@@ -860,7 +860,9 @@ impl Painter<'_> {
                     continue;
                 }
                 let node = LayoutTree::node_of_brush(run.style().brush);
-                let style = tree.inline_style(node).map_or(root_style, |s| &**s);
+                let style = tree
+                    .glyph_style(run.style().brush)
+                    .map_or(root_style, |s| &**s);
                 if style.get_inherited_box().visibility
                     != style::computed_values::visibility::T::Visible
                 {

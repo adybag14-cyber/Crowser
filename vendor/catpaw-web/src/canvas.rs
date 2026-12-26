@@ -219,6 +219,13 @@ impl Canvases {
 
 type StyleObject = Option<web::StringOrCanvasGradientOrCanvasPattern>;
 
+struct SavedStyles {
+    fill: StyleObject,
+    stroke: StyleObject,
+    direction: web::CanvasDirection,
+    quality: web::ImageSmoothingQuality,
+}
+
 pub struct ContextObject {
     canvas: NodeId,
     bitmap: Rc<RefCell<Canvas2d>>,
@@ -227,9 +234,8 @@ pub struct ContextObject {
     fill_object: RefCell<StyleObject>,
     stroke_object: RefCell<StyleObject>,
     /// Those objects as `save()` stacked them.
-    style_stack: RefCell<Vec<(StyleObject, StyleObject)>>,
+    style_stack: RefCell<Vec<SavedStyles>>,
     smoothing: Cell<(bool, web::ImageSmoothingQuality)>,
-    spacing: RefCell<(String, String)>,
     direction: Cell<web::CanvasDirection>,
 }
 platform_object!(ContextObject, CanvasRenderingContext2D);
@@ -303,6 +309,8 @@ fn reset_styles(c: &mut ContextObject) {
     *c.fill_object.borrow_mut() = None;
     *c.stroke_object.borrow_mut() = None;
     c.style_stack.borrow_mut().clear();
+    c.smoothing.set((true, web::ImageSmoothingQuality::Low));
+    c.direction.set(web::CanvasDirection::Inherit);
 }
 
 /// What a style attribute reports: the color the bitmap holds, or the
@@ -334,9 +342,33 @@ fn ctx<R>(cx: &Cx<'_>, this: ObjectId, f: impl FnOnce(&ContextObject) -> R) -> F
 }
 
 fn with_canvas<R>(cx: &Cx<'_>, this: ObjectId, f: impl FnOnce(&mut Canvas2d) -> R) -> Fallible<R> {
-    let bitmap = ctx(cx, this, |c| c.bitmap.clone())?;
+    let (bitmap, fill, stroke) = ctx(cx, this, |c| {
+        (
+            c.bitmap.clone(),
+            c.fill_object.borrow().clone(),
+            c.stroke_object.borrow().clone(),
+        )
+    })?;
     let mut canvas = bitmap.borrow_mut();
+    // Color stops remain live even when the gradient object was assigned
+    // before the call to addColorStop.
+    if let Some(style) = fill.as_ref().and_then(|s| style_from(cx, s)) {
+        canvas.state_mut().fill = style;
+    }
+    if let Some(style) = stroke.as_ref().and_then(|s| style_from(cx, s)) {
+        canvas.state_mut().stroke = style;
+    }
     Ok(f(&mut canvas))
+}
+
+pub fn settings(cx: &Cx<'_>, this: ObjectId) -> Fallible<(bool, [f64; 6])> {
+    with_canvas(cx, this, |canvas| {
+        let t = canvas.transform();
+        (
+            canvas.state().alpha,
+            [t.sx, t.ky, t.kx, t.sy, t.tx, t.ty].map(f64::from),
+        )
+    })
 }
 
 fn path_of(cx: &Cx<'_>, path: ObjectId) -> Fallible<Path2d> {
@@ -365,6 +397,27 @@ fn matrix(init: &web::DOMMatrix2DInit) -> Option<Transform> {
         f(pick(init.e, init.m41, 0.0)?),
         f(pick(init.f, init.m42, 0.0)?),
     ))
+}
+
+fn resolve_style(
+    cx: &Cx<'_>,
+    this: ObjectId,
+    value: &web::StringOrCanvasGradientOrCanvasPattern,
+) -> Option<Style> {
+    if let web::StringOrCanvasGradientOrCanvasPattern::String(text) = value
+        && text.trim().eq_ignore_ascii_case("currentcolor")
+    {
+        let canvas = ctx(cx, this, |c| c.canvas).ok()?;
+        let value = if cx.dom().is_connected(canvas) {
+            crate::stylesheets::computed_value(cx.page, canvas, None, "color")
+        } else {
+            "black".into()
+        };
+        return Some(Style::Color(
+            canvas::parse_color(&value).unwrap_or(catpaw_paint::tiny_skia::Color::BLACK),
+        ));
+    }
+    style_from(cx, value)
 }
 
 fn style_from(cx: &Cx<'_>, value: &web::StringOrCanvasGradientOrCanvasPattern) -> Option<Style> {
@@ -464,7 +517,6 @@ impl web::HTMLCanvasElementImpl for Web {
             stroke_object: RefCell::new(None),
             style_stack: RefCell::new(Vec::new()),
             smoothing: Cell::new((true, web::ImageSmoothingQuality::Low)),
-            spacing: RefCell::new(("0px".to_string(), "0px".to_string())),
             direction: Cell::new(web::CanvasDirection::Inherit),
         });
         cx.pin(id);
@@ -517,19 +569,23 @@ impl web::CanvasRenderingContext2DImpl for Web {
 impl web::CanvasStateImpl for Web {
     fn save(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<()> {
         ctx(cx, this, |c| {
-            c.style_stack.borrow_mut().push((
-                c.fill_object.borrow().clone(),
-                c.stroke_object.borrow().clone(),
-            ));
+            c.style_stack.borrow_mut().push(SavedStyles {
+                fill: c.fill_object.borrow().clone(),
+                stroke: c.stroke_object.borrow().clone(),
+                direction: c.direction.get(),
+                quality: c.smoothing.get().1,
+            });
             c.bitmap.borrow_mut().save();
         })
     }
 
     fn restore(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<()> {
         ctx(cx, this, |c| {
-            if let Some((fill, stroke)) = c.style_stack.borrow_mut().pop() {
-                *c.fill_object.borrow_mut() = fill;
-                *c.stroke_object.borrow_mut() = stroke;
+            if let Some(saved) = c.style_stack.borrow_mut().pop() {
+                *c.fill_object.borrow_mut() = saved.fill;
+                *c.stroke_object.borrow_mut() = saved.stroke;
+                c.direction.set(saved.direction);
+                c.smoothing.set((true, saved.quality));
             }
             c.bitmap.borrow_mut().restore();
         })
@@ -681,7 +737,7 @@ impl web::CanvasFillStrokeStylesImpl for Web {
         this: ObjectId,
         value: web::StringOrCanvasGradientOrCanvasPattern,
     ) -> Fallible<()> {
-        let Some(style) = style_from(cx, &value) else {
+        let Some(style) = resolve_style(cx, this, &value) else {
             return Ok(());
         };
         let object = match &style {
@@ -706,7 +762,7 @@ impl web::CanvasFillStrokeStylesImpl for Web {
         this: ObjectId,
         value: web::StringOrCanvasGradientOrCanvasPattern,
     ) -> Fallible<()> {
-        let Some(style) = style_from(cx, &value) else {
+        let Some(style) = resolve_style(cx, this, &value) else {
             return Ok(());
         };
         let object = match &style {
@@ -1020,6 +1076,22 @@ impl web::CanvasDrawPathImpl for Web {
     }
 }
 
+fn with_text<R>(cx: &Cx<'_>, this: ObjectId, draw: impl FnOnce(&mut Canvas2d) -> R) -> Fallible<R> {
+    let (el, direction) = ctx(cx, this, |c| (c.canvas, c.direction.get()))?;
+    let rtl = match direction {
+        web::CanvasDirection::Inherit => {
+            cx.dom().is_connected(el)
+                && crate::stylesheets::computed_value(cx.page, el, None, "direction") == "rtl"
+        }
+        web::CanvasDirection::Rtl => true,
+        web::CanvasDirection::Ltr => false,
+    };
+    with_canvas(cx, this, |canvas| {
+        canvas.state_mut().direction_rtl = rtl;
+        draw(canvas)
+    })
+}
+
 impl web::CanvasTextImpl for Web {
     fn fill_text(
         cx: &mut Cx<'_>,
@@ -1029,7 +1101,7 @@ impl web::CanvasTextImpl for Web {
         y: f64,
         max_width: Option<f64>,
     ) -> Fallible<()> {
-        with_canvas(cx, this, |c| {
+        with_text(cx, this, |c| {
             c.draw_text(&text, f(x), f(y), max_width.map(f), false)
         })
     }
@@ -1041,12 +1113,12 @@ impl web::CanvasTextImpl for Web {
         y: f64,
         max_width: Option<f64>,
     ) -> Fallible<()> {
-        with_canvas(cx, this, |c| {
+        with_text(cx, this, |c| {
             c.draw_text(&text, f(x), f(y), max_width.map(f), true)
         })
     }
     fn measure_text(cx: &mut Cx<'_>, this: ObjectId, text: String) -> Fallible<ObjectId> {
-        let metrics = with_canvas(cx, this, |c| c.measure_text(&text))?;
+        let metrics = with_text(cx, this, |c| c.measure_text(&text))?;
         Ok(cx.page.alloc(TextMetricsObject { metrics }))
     }
 }
@@ -1421,16 +1493,24 @@ impl web::CanvasTextDrawingStylesImpl for Web {
         })
     }
     fn letter_spacing(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<String> {
-        ctx(cx, this, |c| c.spacing.borrow().0.clone())
+        with_canvas(cx, this, |c| c.state().letter_spacing.css())
     }
     fn set_letter_spacing(cx: &mut Cx<'_>, this: ObjectId, value: String) -> Fallible<()> {
-        ctx(cx, this, |c| c.spacing.borrow_mut().0 = value)
+        with_canvas(cx, this, |c| {
+            if let Some(length) = canvas::Spacing::parse(&value) {
+                c.state_mut().letter_spacing = length;
+            }
+        })
     }
     fn word_spacing(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<String> {
-        ctx(cx, this, |c| c.spacing.borrow().1.clone())
+        with_canvas(cx, this, |c| c.state().word_spacing.css())
     }
     fn set_word_spacing(cx: &mut Cx<'_>, this: ObjectId, value: String) -> Fallible<()> {
-        ctx(cx, this, |c| c.spacing.borrow_mut().1 = value)
+        with_canvas(cx, this, |c| {
+            if let Some(length) = canvas::Spacing::parse(&value) {
+                c.state_mut().word_spacing = length;
+            }
+        })
     }
 }
 
@@ -1448,31 +1528,38 @@ fn with_path<R>(cx: &Cx<'_>, this: ObjectId, f: impl FnOnce(&mut Path2d) -> R) -
         .with::<Path2DObject, _>(this, |p| f(&mut p.path.borrow_mut()))
 }
 
-fn radii_of(radii: web::DoubleOrDOMPointInitOrDoubleOrDOMPointInitSequence) -> Fallible<[f32; 4]> {
-    let one = |v: &web::DoubleOrDOMPointInit| -> Fallible<f32> {
-        let r = match v {
-            web::DoubleOrDOMPointInit::Double(d) => *d,
-            web::DoubleOrDOMPointInit::DOMPointInit(p) => p.x.max(p.y),
-        };
-        if r < 0.0 {
-            return Err(Exception::dom("RangeError", "radii must not be negative"));
-        }
-        Ok(f(r))
+fn radii_of(
+    radii: web::DoubleOrDOMPointInitOrDoubleOrDOMPointInitSequence,
+) -> Fallible<[(f32, f32); 4]> {
+    use web::DoubleOrDOMPointInit as Radius;
+    use web::DoubleOrDOMPointInitOrDoubleOrDOMPointInitSequence as List;
+    let values = match radii {
+        List::Double(r) => vec![Radius::Double(r)],
+        List::DOMPointInit(p) => vec![Radius::DOMPointInit(p)],
+        List::DoubleOrDOMPointInitSequence(list) => list,
     };
-    use web::DoubleOrDOMPointInitOrDoubleOrDOMPointInitSequence as R;
-    Ok(match radii {
-        R::Double(d) => [one(&web::DoubleOrDOMPointInit::Double(d))?; 4],
-        R::DOMPointInit(p) => [one(&web::DoubleOrDOMPointInit::DOMPointInit(p))?; 4],
-        R::DoubleOrDOMPointInitSequence(list) => {
-            let v: Vec<f32> = list.iter().map(one).collect::<Fallible<_>>()?;
-            match v.as_slice() {
-                [] => [0.0; 4],
-                [a] => [*a; 4],
-                [a, b] => [*a, *b, *a, *b],
-                [a, b, c] => [*a, *b, *c, *b],
-                [a, b, c, d, ..] => [*a, *b, *c, *d],
-            }
+    if values.is_empty() || values.len() > 4 {
+        return Err(Exception::range_error(
+            "Expected from one to four corner radii",
+        ));
+    }
+    let mut sizes = [(0., 0.); 4];
+    for (i, value) in values.iter().enumerate() {
+        let (x, y) = match value {
+            Radius::Double(d) => (*d, *d),
+            Radius::DOMPointInit(p) => (p.x, p.y),
+        };
+        if x < 0. || y < 0. {
+            return Err(Exception::range_error("Corner radii must not be negative"));
         }
+        sizes[i] = (f(x), f(y));
+    }
+    let [a, b, c, d] = sizes;
+    Ok(match values.len() {
+        1 => [a; 4],
+        2 => [a, b, a, b],
+        3 => [a, b, c, b],
+        _ => [a, b, c, d],
     })
 }
 
@@ -1546,6 +1633,9 @@ impl web::CanvasPathImpl for Web {
         h: f64,
         radii: web::DoubleOrDOMPointInitOrDoubleOrDOMPointInitSequence,
     ) -> Fallible<()> {
+        if ![x, y, w, h].into_iter().all(f64::is_finite) {
+            return Ok(());
+        }
         let radii = radii_of(radii)?;
         with_path(cx, this, |p| p.round_rect(f(x), f(y), f(w), f(h), radii))
     }
@@ -1627,8 +1717,32 @@ impl web::Path2DImpl for Web {
     fn constructor(cx: &mut Cx<'_>, path: Option<web::Path2DOrString>) -> Fallible<ObjectId> {
         let initial = match path {
             Some(web::Path2DOrString::Path2D(other)) => path_of(cx, other)?,
-            // SVG path data is not parsed yet: the path starts empty.
-            Some(web::Path2DOrString::String(_)) | None => Path2d::default(),
+            Some(web::Path2DOrString::String(input)) => {
+                use svgtypes::{SimplePathSegment as Segment, SimplifyingPathParser};
+                let mut path = Path2d::default();
+                // The SVG parser normalizes relative, smooth and arc commands.
+                // Retain the successfully parsed prefix on malformed input.
+                for segment in SimplifyingPathParser::from(input.as_str()).map_while(Result::ok) {
+                    match segment {
+                        Segment::MoveTo { x, y } => path.move_to(f(x), f(y)),
+                        Segment::LineTo { x, y } => path.line_to(f(x), f(y)),
+                        Segment::CurveTo {
+                            x1,
+                            y1,
+                            x2,
+                            y2,
+                            x,
+                            y,
+                        } => path.cubic_to(f(x1), f(y1), f(x2), f(y2), f(x), f(y)),
+                        Segment::Quadratic { x1, y1, x, y } => {
+                            path.quad_to(f(x1), f(y1), f(x), f(y))
+                        }
+                        Segment::ClosePath => path.close(),
+                    }
+                }
+                path
+            }
+            None => Path2d::default(),
         };
         Ok(cx.page.alloc(Path2DObject {
             path: RefCell::new(initial),
@@ -1663,10 +1777,10 @@ impl web::TextMetricsImpl for Web {
         metric(cx, this, |m| f64::from(m.width))
     }
     fn actual_bounding_box_left(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<f64> {
-        metric(cx, this, |_| 0.0)
+        metric(cx, this, |m| f64::from(m.left))
     }
     fn actual_bounding_box_right(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<f64> {
-        metric(cx, this, |m| f64::from(m.width))
+        metric(cx, this, |m| f64::from(m.right))
     }
     fn font_bounding_box_ascent(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<f64> {
         metric(cx, this, |m| f64::from(m.font_ascent))
@@ -1681,16 +1795,16 @@ impl web::TextMetricsImpl for Web {
         metric(cx, this, |m| f64::from(m.descent))
     }
     fn em_height_ascent(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<f64> {
-        metric(cx, this, |m| f64::from(m.font_ascent))
+        metric(cx, this, |m| f64::from(m.em_ascent))
     }
     fn em_height_descent(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<f64> {
-        metric(cx, this, |m| f64::from(m.font_descent))
+        metric(cx, this, |m| f64::from(m.em_descent))
     }
     fn hanging_baseline(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<f64> {
-        metric(cx, this, |m| f64::from(m.font_ascent * 0.8))
+        metric(cx, this, |m| f64::from(m.hanging))
     }
     fn alphabetic_baseline(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<f64> {
-        metric(cx, this, |_| 0.0)
+        metric(cx, this, |m| f64::from(m.alphabetic))
     }
     fn ideographic_baseline(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<f64> {
         metric(cx, this, |m| f64::from(-m.font_descent))

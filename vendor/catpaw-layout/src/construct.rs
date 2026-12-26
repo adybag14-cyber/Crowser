@@ -103,8 +103,8 @@ impl Builder<'_> {
         match display.inside() {
             DisplayInside::Flex => BoxKind::Flex,
             DisplayInside::Grid => BoxKind::Grid,
-            // Rows lay their cells side by side; the rest of the table
-            // model stacks like blocks until tables are mapped to a grid.
+            // Standalone rows use flex layout. In a table the parent lays out
+            // the entire row group with shared columns.
             DisplayInside::TableRow => BoxKind::Flex,
             _ => BoxKind::Block,
         }
@@ -130,6 +130,29 @@ impl Builder<'_> {
             cache: taffy::Cache::new(),
             inline: None,
             intrinsic,
+            spans: match display.inside() {
+                DisplayInside::TableCell => (
+                    self.dom
+                        .attr(el, "colspan")
+                        .and_then(|v| v.trim().parse::<u32>().ok())
+                        .unwrap_or(1)
+                        .clamp(1, 1000) as u16,
+                    self.dom
+                        .attr(el, "rowspan")
+                        .and_then(|v| v.trim().parse::<u32>().ok())
+                        .unwrap_or(1)
+                        .min(65534) as u16,
+                ),
+                DisplayInside::TableColumn | DisplayInside::TableColumnGroup => (
+                    self.dom
+                        .attr(el, "span")
+                        .and_then(|v| v.trim().parse::<u32>().ok())
+                        .unwrap_or(1)
+                        .clamp(1, 1000) as u16,
+                    1,
+                ),
+                _ => (1, 1),
+            },
             origin: (0.0, 0.0),
             fingerprint: 0,
             transplanted: false,
@@ -150,6 +173,7 @@ impl Builder<'_> {
             cache: taffy::Cache::new(),
             inline: None,
             intrinsic: Intrinsic::default(),
+            spans: (1, 1),
             origin: (0.0, 0.0),
             fingerprint: 0,
             transplanted: false,
@@ -207,6 +231,7 @@ impl Builder<'_> {
             cache: taffy::Cache::new(),
             inline: None,
             intrinsic: Intrinsic::default(),
+            spans: (1, 1),
             origin: (0.0, 0.0),
             fingerprint: 0,
             transplanted: false,
