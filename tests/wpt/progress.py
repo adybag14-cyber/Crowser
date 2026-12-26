@@ -79,8 +79,8 @@ def goal_report(results):
 
 def main():
     p=argparse.ArgumentParser()
-    p.add_argument("--version",default="0.3.0-dev.9")
-    p.add_argument("--previous",default="0.3.0-dev.8")
+    p.add_argument("--version",default="0.3.0-dev.11")
+    p.add_argument("--previous",default="0.3.0-dev.9")
     p.add_argument("--require-parity",action="store_true",help="Exit unsuccessfully when a Chromium pass is missing")
     p.add_argument("--require-blood-lead",action="store_true",
                    help="Require more functional and visual file passes than Blood on this inventory")
@@ -91,6 +91,12 @@ def main():
     before,latest,control=previous[0],current[0],blood[0]
     gaps=any(row["need"] for row in results.values())
     extra=[]
+    if args.version=="0.3.0-dev.13":
+        extra.append("- The 249d7d1 run uses 12 functional, eight visual and two crash workers under the same limits as 2b105b1. Concurrent builds and scheduling can affect timeouts.")
+        extra.append("- This checkpoint covers float wrapping, scrollports, sticky positioning, compositing, responsive images, Origins and canvas dimensions. Subsequent XML changes are outside this comparison.")
+    if args.version=="0.3.0-dev.12":
+        extra.append("- The 2b105b1 run uses 12 functional, eight visual and two crash workers under the same limits as 79dc205. Concurrent builds and scheduling can affect timeouts.")
+        extra.append("- This build includes live table collections, direction and language inheritance, stylesheet decoding, relative selector invalidation and SVG background sizing. The subsequent float, scroll and canvas changes are outside this comparison.")
     if args.version=="0.3.0-dev.11":
         extra.append("- The 79dc205 run uses 12 functional, eight visual and two crash workers. It has the same per-file deadlines as 88013a9. Scheduling and concurrent builds may affect timeouts.")
         extra.append("- This checkpoint combines private HTTP caching, masks, clipping, tile spacing, CSS transitions, animations and scripted keyframes. It predates the direction and stylesheet encoding work.")

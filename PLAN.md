@@ -135,13 +135,13 @@ All 50,743 files are [accounted for](bench/wpt/0.3.0-dev.8/README.md). The remai
 - [x] Add document-local freshness, validation, invalidation and Vary handling for eligible Fetch responses.
 - [x] Render layered alpha and luminance masks, support positioned clip rectangles and preserve the union of overlapping SVG clip silhouettes.
 - [x] Sample CSS animation, transition and script timing in live layout and screenshots.
-- [ ] Verify the combined changes on all 50,743 IDs and identify the next largest groups of failures.
+- [x] Verify the combined changes on all 50,743 IDs and identify the next largest groups of failures.
 
 ### Verified at 88013a9
 
 [Dev.9 results](bench/wpt/0.3.0-dev.9/README.md) include every ID. The remaining file totals needed to lead Blood fell to 3,000 functional and 3,372 visual. Of the 7,347 functional and 9,662 visual files Chromium passes that this build misses, Blood passes 3,682 and 4,737 respectively.
 
-- [ ] Verify the combined HTTP, masking and animation changes from 79dc205 on the fixed inventory.
+- [x] Verify the combined HTTP, masking and animation changes from 79dc205 on the fixed inventory.
 - [x] Support live HTML table collections, inherited direction, relative selector invalidation, nested stylesheet encodings and SVG background sizing. Trace previous passes lost to these changes.
 
 ### Next comparison
@@ -155,3 +155,7 @@ All 50,743 files are [accounted for](bench/wpt/0.3.0-dev.8/README.md). The remai
 - [x] Resolve the lost reparenting transition and test atomic moves separately. Restore both previously lost sticky references.
 - [ ] Verify the combined dev.13 engine on the complete selection, including image and path shapes that were still failing in focused runs.
 - [ ] Implement missing XML document operations that prevent DOM Range tests from reaching their assertions.
+
+### Verified at 79dc205
+
+[Dev.11 results](bench/wpt/0.3.0-dev.11/README.md) cover all 50,743 IDs. The lead check requires another 2,734 functional and 3,121 visual passes. Crowser lacks 7,103 functional and 9,413 visual passes that Chromium records, including 3,545 and 4,507 that Blood also records. Compare the missing files with the next two builds. Recheck the nested frame and script changes separately.
