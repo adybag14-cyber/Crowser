@@ -42,7 +42,7 @@ For a quick check, append the number of files and an optional path prefix. This 
 From the Crowser root run the command below.
 
 ```sh
-python3 tests/wpt/report.py "$TESTROOT" --out bench/wpt
+python3 tests/wpt/report.py "$TESTROOT" --out bench/wpt/0.2.1
 ```
 
 The report records per-directory totals and exports all file outcomes as a gzipped CSV. The original lab's first Chromium runs used the automation library's certificate exception. It did not extend to service workers. To remove this infrastructure difference, the complete secure Chromium groups were repeated with the isolated trust store. Use the following commands to reproduce the replacement policy. The default setup above already installs the trust store.
@@ -50,7 +50,31 @@ The report records per-directory totals and exports all file outcomes as a gzipp
 ```sh
 (cd "$TESTROOT" && sudo ./isolate.sh chromium testharness verified-harness 3 0 @secure)
 (cd "$TESTROOT" && sudo ./isolate.sh chromium reftest verified-ref 2 0 @secure)
-python3 tests/wpt/report.py "$TESTROOT" --secure-controls --out bench/wpt
+python3 tests/wpt/report.py "$TESTROOT" --secure-controls --out bench/wpt/0.2.1
 ```
 
 This uses every repeated secure result in place of the corresponding first result, regardless of whether it passed or failed. Raw failure messages stay outside the release summary because they contain machine-specific URLs, ports and paths.
+
+## Comparing releases
+
+The archived comparison used the original native release at [628f68c](https://github.com/adybag14-cyber/Crowser/commit/628f68c3ec660c02a4d96867f5c1063e9676b1c0) as candidate and [3785830](https://github.com/adybag14-cyber/Crowser/commit/3785830a95d19d1bd2a96d17263673b02374db8e) as nextbrowser. Copy the latter executable to the lab under that name. Reuse exactly the same Chromium results. Copy the verified Blood 0.1.1 Linux x64 executable to the same lab under the name blood-browser. Its CLI reads the system bundle, so the Blood run bind-mounts the WPT CA over the Ubuntu certificate bundle in the private mount namespace. The host trust store stays unchanged. The release comparison commands below assume the repeated secure controls described above. Omit the secure flag for a fresh lab using trusted HTTPS from the start.
+
+```sh
+(cd "$TESTROOT" && sudo ./isolate.sh blood-browser testharness blood-harness 4)
+(cd "$TESTROOT" && sudo ./isolate.sh blood-browser testharness blood-trusted 3 0 @secure)
+(cd "$TESTROOT" && sudo ./isolate.sh blood-browser reftest blood-ref 3)
+(cd "$TESTROOT" && sudo ./isolate.sh blood-browser crashtest blood-crash 2)
+(cd "$TESTROOT" && sudo ./isolate.sh nextbrowser testharness new-harness 6)
+(cd "$TESTROOT" && sudo ./isolate.sh nextbrowser reftest new-ref 3)
+(cd "$TESTROOT" && sudo ./isolate.sh nextbrowser crashtest new-crash 2)
+python3 tests/wpt/report.py "$TESTROOT" --secure-controls --version 0.2.0 --out bench/wpt/0.2.0
+python3 tests/wpt/report.py "$TESTROOT" --secure-controls --version 0.2.1 \
+  --binary nextbrowser --prefix new --out bench/wpt/0.2.1
+python3 tests/wpt/report.py "$TESTROOT" --secure-controls --version blood-0.1.1 \
+  --binary blood-browser --prefix blood --blood-secure-rerun --out bench/wpt/blood-0.1.1
+python3 tests/wpt/compare.py
+```
+
+The original Blood run began after HTTP became ready, before HTTPS was listening. The first four secure URLs were refused. The runner now waits for both a verified HTTPS connection and an HTTP/2 connection. The recorded Blood comparison replaces every one of the 1,059 secure harness IDs with the corresponding repeated result. The change is limited to startup readiness. The other runs had no connection refusals at startup. The secure rerun is optional for future runs that use the updated readiness check.
+
+The summary refuses to compare different ID sets or changed Chromium outcomes. The complete inventory hash is pinned in the report program. Only the file totals, pass transitions and category counts are compared across runs. Conformance timing is affected by concurrency and should not be interpreted as a speed test.

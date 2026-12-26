@@ -11,14 +11,27 @@ from pathlib import Path
 
 def load(file, expected):
     records = {}
-    for line in file.read_text().splitlines():
+    # WPT messages can contain literal Unicode line and paragraph separators.
+    # JSONL is framed only by LF, unlike str.splitlines().
+    for line in file.read_text(encoding="utf8").rstrip("\n").split("\n"):
         r=json.loads(line)
         key=r["id"]
         if key in records or key not in expected:
             raise ValueError(f"{file}: duplicate or unexpected id {key}")
-        if r["pass"] and "total" in r:
-            if not r["total"] or r["status"] != 0 or r["total"] != r["passed"]:
-                raise ValueError(f"{file}: inconsistent harness status {key}")
+        if type(r.get("pass")) is not bool or r.get("ms", -1) < 0:
+            raise ValueError(f"{file}: missing result for {key}")
+        if r["pass"] and "error" in r:
+            raise ValueError(f"{file}: error on passing file {key}")
+        if expected[key]["kind"]=="testharness":
+            if "total" not in r:
+                if r["pass"] or "error" not in r:
+                    raise ValueError(f"{file}: missing harness data for {key}")
+            else:
+                if not 0 <= r["passed"] <= r["total"]:
+                    raise ValueError(f"{file}: inconsistent subtest counts {key}")
+                success = r["status"]==0 and r["total"]>0 and r["total"]==r["passed"]
+                if success!=r["pass"]:
+                    raise ValueError(f"{file}: inconsistent harness status {key}")
         records[key]=r
     if len(records)!=len(expected):
         raise ValueError(f"{file}: got {len(records)} entries for {len(expected)} tests")
@@ -42,8 +55,13 @@ def main():
     p=argparse.ArgumentParser()
     p.add_argument("lab",type=Path)
     p.add_argument("--out",type=Path,default=Path("bench/wpt"))
+    p.add_argument("--version",default="0.2.1",choices=["0.2.0","0.2.1","blood-0.1.1"])
+    p.add_argument("--prefix",default="rust",help="result name before -harness, -ref and -crash")
+    p.add_argument("--binary",default="candidate",help="Crowser executable in the lab")
     p.add_argument("--secure-controls",action="store_true",
                    help="Use the complete verified-TLS Chromium control for every secure ID.")
+    p.add_argument("--blood-secure-rerun",action="store_true",
+                   help="Use the full Blood HTTPS functional rerun after the TLS readiness fix.")
     p.add_argument("--kinds",nargs="+",default=["testharness","reftest","crashtest"])
     args=p.parse_args()
     args.out.mkdir(exist_ok=True,parents=True)
@@ -51,19 +69,41 @@ def main():
     suite=json.loads(selection.read_text())
     summary={"pin":suite["pin"],"selection_sha256":hashlib.sha256(selection.read_bytes()).hexdigest(),
              "platform":"Linux x86-64","chromium":"151.0.7922.108","groups":{}}
+    revisions={"0.2.0":"628f68c3ec660c02a4d96867f5c1063e9676b1c0",
+               "0.2.1":"3785830a95d19d1bd2a96d17263673b02374db8e"}
+    program="blood" if args.version=="blood-0.1.1" else "crowser"
+    if args.blood_secure_rerun and program!="blood":
+        p.error("The Blood HTTPS rerun only applies to Blood")
+    summary["blood_secure_rerun"]=args.blood_secure_rerun
+    summary["program"]=program
+    summary["version"]=args.version
+    if program=="crowser":
+        summary["revision"]=revisions[args.version]
+    else:
+        summary["release"]="https://github.com/context-dot-dev/blood-browser/releases/tag/v0.1.1"
+    for name,executable in [(program,args.binary),("chromium","chrome-headless-shell-linux64/chrome-headless-shell")]:
+        summary[name+"_sha256"]=hashlib.sha256((args.lab/executable).read_bytes()).hexdigest()
+    if program=="blood" and summary["blood_sha256"]!="6cd83be6e387386ed6bb9106ce8cf79604e10cb27baed76771a5b1b610de897b":
+        raise ValueError("Expected the pinned Blood 0.1.1 release")
+    summary["secure_control_repeated"]=args.secure_controls
+    if summary["selection_sha256"]!="9ac5925cd03e29bd9a2d9a36b2e78a75360b97a9dcc43a2650419fbf07ded145":
+        raise ValueError("Inventory differs from the pinned test selection")
     keys={"testharness":"harness","reftest":"ref","crashtest":"crash"}
     results=args.lab/"results"
     table=io.StringIO()
     writer=csv.writer(table,lineterminator="\n")
-    writer.writerow(["kind","id","chromium","crowser","chromium_passed","chromium_total","crowser_passed","crowser_total"])
+    writer.writerow(["kind","id","chromium",program,"chromium_passed","chromium_total",program+"_passed",program+"_total"])
     for kind in args.kinds:
         key=keys[kind]
         ids={r["id"]:r for r in suite["tests"] if r["kind"]==kind}
         a=load(results/f"chrome-{key}.jsonl",ids)
         if args.secure_controls and kind in ("testharness","reftest"):
-            secure={k for k,v in ids.items() if v["scheme"]=="https"}
+            secure={k:v for k,v in ids.items() if v["scheme"]=="https"}
             a.update(load(results/f"verified-{key}.jsonl",secure))
-        b=load(results/f"rust-{key}.jsonl",ids)
+        b=load(results/f"{args.prefix}-{key}.jsonl",ids)
+        if args.blood_secure_rerun and kind=="testharness":
+            secure={k:v for k,v in ids.items() if v["scheme"]=="https"}
+            b.update(load(results/"blood-trusted.jsonl",secure))
         counters=collections.defaultdict(collections.Counter)
         for test in sorted(ids):
             x,y=a[test],b[test]
@@ -77,9 +117,12 @@ def main():
                                 "both_matching_counts":int(x["pass"] and y["pass"] and x.get("total")==y.get("total")),
                                 "chromium_blank":int(x.get("blank",False)),"crowser_blank":int(y.get("blank",False)),
                                 "chromium_timeouts":int(status(x)=="timeout"),"crowser_timeouts":int(status(y)=="timeout"),
+                                "chromium_subtests":x.get("total",0),"crowser_subtests":y.get("total",0),
+                                "chromium_passing_subtests":x.get("passed",0),"crowser_passing_subtests":y.get("passed",0),
                                 "chromium_errors":int(status(x)=="error"),"crowser_errors":int(status(y)=="error")})
-        summary["groups"][kind]=dict(counters)
-        print(kind,dict(counters["all"]))
+        summary["groups"][kind]={area:{key.replace("crowser",program):value for key,value in counts.items()}
+                                 for area,counts in counters.items()}
+        print(kind,summary["groups"][kind]["all"])
     (args.out/"per-file.csv.gz").write_bytes(gzip.compress(table.getvalue().encode(),mtime=0))
     (args.out/"summary.json").write_text(json.dumps(summary,sort_keys=True,indent=2)+"\n")
 

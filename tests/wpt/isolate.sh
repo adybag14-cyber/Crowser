@@ -5,11 +5,19 @@ set -eu
 if [[ ${1-} != --isolated ]]; then
     exec unshare --mount --net --pid --fork --mount-proc "$PWD/isolate.sh" --isolated "$@"
 fi
+# Refuse to change mounts in an ordinary shell, even if the internal
+# argument is passed manually.
+if [[ $BASHPID != 1 ]]; then echo "The WPT runner requires its own PID namespace" >&2; exit 2; fi
 shift
 test -d suite/tools/serve
 test -x node
 mount --make-rprivate /
 mount --bind "$PWD/hosts" /etc/hosts
+if [[ $1 == blood-browser ]]; then
+    # The released Blood CLI uses the OS trust bundle. Mount the lab anchor
+    # only within this already-unshared Linux mount namespace.
+    mount --bind "$PWD/suite/tools/certs/cacert.pem" /etc/ssl/certs/ca-certificates.crt
+fi
 for folder in /mnt /home /tmp /run/user; do
     if test -d "$folder"; then mount -t tmpfs -o size=384m,mode=1777 tmpfs "$folder"; fi
 done

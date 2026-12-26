@@ -1,5 +1,6 @@
 // Stock WPT manifest and wptserve, the same reporter and pass criteria for each browser.
 const fs = require('node:fs');
+const tls = require('node:tls');
 const path = require('node:path');
 const { spawn, execFile, execFileSync } = require('node:child_process');
 const { promisify } = require('node:util');
@@ -131,6 +132,19 @@ async function test(t) {
   row.ms=Date.now()-time;
   return row;
 }
+// wptserve starts the listeners independently. An HTTP response alone can
+// precede the HTTPS port by a few milliseconds on a busy host.
+const ca = fs.readFileSync('suite/tools/certs/cacert.pem');
+function tlsReady(port, protocol) {
+  return new Promise(resolve => {
+    const host = 'web-platform.test';
+    const socket = tls.connect({host,port,servername:host,ca,ALPNProtocols:[protocol]});
+    const finish = ok => { socket.destroy(); resolve(ok); };
+    socket.once('secureConnect', () => finish(port!==9000 || socket.alpnProtocol==='h2'));
+    socket.once('error', () => finish(false));
+    socket.setTimeout(2000, () => finish(false));
+  });
+}
 async function main(){
   const server=spawn('./_venv3/bin/python3',['wpt','--venv',cwd+'/suite/_venv3','--skip-venv-setup','serve','--config',cwd+'/config.json','--alias_file',cwd+'/aliases'],{cwd:'suite',env:{...process.env,PYTHONPATH:cwd+'/tlsclose'},stdio:['ignore',log,log]});
   try{
@@ -140,7 +154,8 @@ async function main(){
       if(server.exitCode!==null)break;
       try {
         const hook=await fetch('http://web-platform.test:8000/resources/testharnessreport.js');
-        if(hook.ok&&(await hook.text()).includes('__crowserReport')){alive=true;break;}
+        if(hook.ok&&(await hook.text()).includes('__crowserReport') &&
+          await tlsReady(8443,'http/1.1') && await tlsReady(9000,'h2')){alive=true;break;}
       } catch{}
     }
     if(!alive)throw Error('wptserve or its reporter did not start');
