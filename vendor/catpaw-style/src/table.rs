@@ -19,6 +19,8 @@ pub struct StyleSlot {
     pub data: ElementDataWrapper,
     pub has_data: AtomicBool,
     pub selector_flags: Cell<ElementSelectorFlags>,
+    /// A child can match :has() depending on this subtree or its siblings.
+    pub has_relative_children: Cell<bool>,
     pub dirty_descendants: AtomicBool,
     pub has_snapshot: AtomicBool,
     pub snapshot_handled: AtomicBool,
@@ -56,6 +58,7 @@ impl Default for StyleSlot {
             data: ElementDataWrapper::default(),
             has_data: AtomicBool::new(false),
             selector_flags: Cell::new(ElementSelectorFlags::empty()),
+            has_relative_children: Cell::new(false),
             dirty_descendants: AtomicBool::new(false),
             has_snapshot: AtomicBool::new(false),
             snapshot_handled: AtomicBool::new(false),

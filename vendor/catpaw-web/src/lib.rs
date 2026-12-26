@@ -87,6 +87,7 @@ mod xhr;
 pub use xhr::response_document;
 mod xpath;
 
+pub use collections::table_collection;
 pub use element::interface_for_node;
 pub use fetch::{clone_with_tee, existing_body_stream, set_body_stream};
 pub use forms::{form_indexed, form_named, form_names};
@@ -100,7 +101,7 @@ pub use page::{
 pub use selection::text_selection_changed;
 pub use stylesheets::{
     add_effect, animation_info, capture_animations, computed_value as computed_property,
-    control_animation,
+    control_animation, decode_css,
 };
 
 /// The type every generated `XImpl` trait is implemented on.

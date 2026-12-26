@@ -36,6 +36,8 @@ pub enum ListSource {
     FormControls(NodeId),
     /// `select.options`.
     Options(NodeId),
+    /// Rows, cells and body sections in the HTML table model.
+    Table { root: NodeId, bodies: bool },
     /// A snapshot (`querySelectorAll`).
     Static,
 }
@@ -80,9 +82,55 @@ fn qualified_name(el: &catpaw_dom::ElementData) -> String {
     }
 }
 
+/// Provide a live HTMLCollection, including normal indexed and named lookups.
+pub fn table_collection(page: &PageState, root: NodeId, bodies: bool) -> ObjectId {
+    html_collection(page, ListSource::Table { root, bodies })
+}
+
+fn table_items(dom: &Dom, root: NodeId, bodies: bool) -> Vec<NodeId> {
+    if !dom.contains(root) {
+        return vec![];
+    }
+    let is = |id, tag| dom.is_html_element(id, tag);
+    if bodies {
+        return dom
+            .child_elements(root)
+            .filter(|&n| is(n, "tbody"))
+            .collect();
+    }
+    if is(root, "tr") {
+        return dom
+            .child_elements(root)
+            .filter(|&n| is(n, "th") || is(n, "td"))
+            .collect();
+    }
+    let rows = |parent| dom.child_elements(parent).filter(|&n| is(n, "tr"));
+    if !is(root, "table") {
+        return rows(root).collect();
+    }
+    // Multiple headers and footers are possible after DOM mutations.
+    // Direct rows remain interleaved with the bodies in tree order.
+    let (mut head, mut body, mut foot) = (vec![], vec![], vec![]);
+    for child in dom.child_elements(root) {
+        if is(child, "thead") {
+            head.extend(rows(child));
+        } else if is(child, "tfoot") {
+            foot.extend(rows(child));
+        } else if is(child, "tbody") {
+            body.extend(rows(child));
+        } else if is(child, "tr") {
+            body.push(child);
+        }
+    }
+    head.extend(body);
+    head.extend(foot);
+    head
+}
+
 fn compute(dom: &Dom, source: &ListSource) -> Vec<NodeId> {
     match source {
         ListSource::Static => Vec::new(),
+        ListSource::Table { root, bodies } => table_items(dom, *root, *bodies),
         ListSource::ChildNodes(node) => {
             if dom.contains(*node) {
                 dom.children(*node).collect()

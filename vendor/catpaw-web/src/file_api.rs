@@ -710,12 +710,12 @@ pub(crate) fn entry_list(
         {
             let dom = cx.dom();
             if let Some(key) = dom.attr(control, "dirname").filter(|n| !n.is_empty()) {
-                let dir = std::iter::once(control)
-                    .chain(dom.ancestors(control))
-                    .filter_map(|el| dom.attr(el, "dir"))
-                    .find(|v| v.eq_ignore_ascii_case("ltr") || v.eq_ignore_ascii_case("rtl"))
-                    .unwrap_or("ltr")
-                    .to_ascii_lowercase();
+                let dir = if catpaw_dom::language::is_rtl(&dom, control) {
+                    "rtl"
+                } else {
+                    "ltr"
+                }
+                .to_string();
                 out.push((key.to_string(), Entry::Text(dir)));
             }
         }

@@ -2052,3 +2052,177 @@ fn transition_progress_updates_live_geometry() {
     ]);
     assert_eq!(out, json!([20, true, "width", 60, 500, "paused"]));
 }
+
+#[test]
+fn language_and_direction_cross_shadow_roots_and_track_text() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><html lang="en-US" dir="RTL">
+      <style>p:lang(en,fr){color:green}p:dir(rtl){background-color:blue}</style>
+      <body><p dir="auto">123 العربية</p><div lang="fr-CA"></div></body></html>"#,
+        "--script",
+        r#"
+        const p=document.querySelector("p"), c=getComputedStyle(p);
+        const result=[document.dir,p.dir,c.direction,p.matches(':dir(rtl)'),p.matches(':lang(EN)'),
+          p.matches(':lang(de, en)'),c.color,c.backgroundColor];
+        p.firstChild.data='123 abc';
+        result.push(c.direction,p.matches(':dir(ltr)'));
+        const host=document.querySelector('div'), shadow=host.attachShadow({mode:'open'});
+        const inner=shadow.appendChild(document.createElement('span'));
+        result.push(inner.matches(':lang(fr)'),inner.matches(':dir(rtl)'));
+        inner.lang='';
+        result.push(inner.matches(':lang(fr)'),inner.matches(':lang("")'));
+        document.dir='ltr';result.push(document.documentElement.dir);
+        result
+      "#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            "rtl",
+            "auto",
+            "rtl",
+            true,
+            true,
+            true,
+            "rgb(0, 128, 0)",
+            "rgb(0, 0, 255)",
+            "ltr",
+            true,
+            true,
+            true,
+            false,
+            true,
+            "ltr"
+        ])
+    );
+}
+
+#[test]
+fn auto_direction_controls_supply_the_form_direction_field() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<form><input dir=auto name=q dirname=d></form>",
+        "--script",
+        r#"
+       const field=document.querySelector("input");
+       const direction=()=>new FormData(field.form).get("d");
+       field.value="123 אבג";const rtl=direction();
+       field.value="abc";[rtl,direction(),field.matches(":dir(ltr)")]
+    "#,
+    ]);
+    assert_eq!(out, json!(["rtl", "ltr", true]));
+}
+
+#[test]
+fn css_bytes_use_encoding_declaration_http_override_and_bom() {
+    let css = b"@charset \"windows-1252\"; .caf\xe9{color:red}";
+    let (text, label) = catpaw_web::decode_css(css, None, "utf-8");
+    assert!(text.contains(".café"));
+    assert_eq!(label, "windows-1252");
+    let (_, label) = catpaw_web::decode_css(css, Some("text/css; charset=utf-8"), "windows-1252");
+    assert_eq!(label, "UTF-8");
+    let (text, label) = catpaw_web::decode_css(
+        b"\xef\xbb\xbf\xc3\xa9",
+        Some("text/css; charset=windows-1252"),
+        "iso-8859-2",
+    );
+    assert_eq!((text.as_ref(), label), ("é", "UTF-8"));
+    let (_, label) = catpaw_web::decode_css(b"@charset \"utf-16\"; .item{}", None, "windows-1251");
+    assert_eq!(label, "UTF-8");
+}
+
+#[test]
+fn adjacent_whitespace_after_removal_does_not_split_a_table() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<style>i{display:table-row}b{display:table-cell;height:10px}</style>
+    <div><i><b style="width:15px"></b> <span></span> <b></b></i>
+    <i><b style="width:30px"></b><b></b></i></div>"#,
+        "--script",
+        r#"
+      document.querySelector('span').remove();
+      const [a,b,c,d]=[...document.querySelectorAll('b')].map(e=>e.getBoundingClientRect());
+      [b.x-a.x,d.x-c.x,b.x===d.x]
+    "#,
+    ]);
+    assert_eq!(out, json!([30, 30, true]));
+}
+
+#[test]
+fn table_edits_reorder_live_rows_without_including_nested_tables() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<table><tfoot><tr id=f></tr></tfoot><tbody></tbody></table>",
+        "--script",
+        r#"
+        const t=document.querySelector('table'), rows=t.rows, bodies=t.tBodies;
+        const a=t.createTHead().insertRow();a.id='head';
+        const b=t.createTBody().insertRow();b.id='body';
+        const cells=b.cells;
+        b.insertCell().innerHTML='<table><tr><td>nested</td></tr></table>';
+        const first=b.insertCell(0);
+        const result=[rows instanceof HTMLCollection,t.rows===rows,rows.length,bodies.length,
+          rows.namedItem('body')===b,rows[2].id,first.cellIndex,cells[1].cellIndex,b.rowIndex,
+          b.sectionRowIndex,t.tHead===a.parentNode];
+        t.deleteTHead(); b.deleteCell(-1); t.deleteRow(-1);
+        result.push(rows.length,rows[0]===b,cells.length,a.rowIndex);
+        try { b.insertCell(9); } catch(e){result.push(e.name)}
+        result
+        "#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true,
+            true,
+            3,
+            2,
+            true,
+            "f",
+            0,
+            1,
+            1,
+            0,
+            true,
+            1,
+            true,
+            1,
+            -1,
+            "IndexSizeError"
+        ])
+    );
+}
+
+#[test]
+fn relational_style_tracks_siblings_and_unstyled_descendants() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<style>p { color: red } p:has(+ section .on) { color: green }
+        p:has(+ section div:empty) { background-color: blue }</style>
+        <p>A</p><section hidden><div>child</div></section>"#,
+        "--script",
+        r#"
+        const style=getComputedStyle(document.querySelector("p")), inner=document.querySelector("div");
+        const result=[style.color];
+        inner.className="on";result.push(style.color);
+        inner.textContent="";result.push(style.backgroundColor);
+        inner.parentNode.remove();result.push(style.color);
+        result
+        "#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            "rgb(255, 0, 0)",
+            "rgb(0, 128, 0)",
+            "rgb(0, 0, 255)",
+            "rgb(255, 0, 0)"
+        ])
+    );
+}

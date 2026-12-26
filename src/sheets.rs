@@ -50,6 +50,16 @@ fn imports(css: &str, base: &Url, opts: &StyleOptions) -> Vec<Url> {
 
 impl Sheets<'_> {
     pub fn add(&mut self, css: &str, base: &Url, stack: &mut Vec<Url>) {
+        self.add_decoded(css, base, stack, self.tab.encoding);
+    }
+
+    pub fn external(&mut self, asset: &net::Asset, stack: &mut Vec<Url>, environment: &str) {
+        let (text, charset) =
+            catpaw_web::decode_css(&asset.bytes, asset.mime.as_deref(), environment);
+        self.add_decoded(&text, &asset.url, stack, charset);
+    }
+
+    fn add_decoded(&mut self, css: &str, base: &Url, stack: &mut Vec<Url>, charset: &str) {
         // An XHTML raw-text element parsed by the HTML front end retains
         // the outer CDATA delimiters in its text node.
         let trimmed = css.trim();
@@ -73,17 +83,18 @@ impl Sheets<'_> {
                 options.net.max_decoded_bytes = 2 * 1024 * 1024;
                 options.net.max_response_bytes = 2 * 1024 * 1024;
                 self.imports += 1;
-                if let Ok(b) = net::asset(&options, self.job, &url, self.tab.folder.as_deref())
-                    && b.len() <= 2 * 1024 * 1024
+                if let Ok(b) =
+                    net::asset_response(&options, self.job, &url, self.tab.folder.as_deref())
+                    && b.bytes.len() <= 2 * 1024 * 1024
                 {
                     stack.push(base.clone());
-                    self.add(&String::from_utf8_lossy(&b), &url, stack);
+                    self.external(&b, stack, charset);
                     stack.pop();
                 }
             }
         }
         self.fonts.stylesheet(css, base, self.options);
         self.styles
-            .add_author_stylesheet(&crate::capture::font_fallback(css));
+            .add_author_stylesheet_at(&crate::capture::font_fallback(css), base);
     }
 }

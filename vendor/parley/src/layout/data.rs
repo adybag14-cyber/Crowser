@@ -573,11 +573,20 @@ impl<B: Brush> LayoutData<B> {
     }
 
     pub(crate) fn calculate_content_widths(&self) -> ContentWidths {
-        fn whitespace_advance(cluster: Option<&ClusterData>) -> f32 {
+        // Only collapsible or hanging line-end spaces are deducted.
+        // NBSP, preformatted and break-spaces advances are intrinsic.
+        let whitespace_advance = |cluster: Option<&ClusterData>| -> f32 {
             cluster
-                .filter(|cluster| cluster.info.whitespace().is_space_or_nbsp())
+                .filter(|cluster| {
+                    let info = &cluster.info;
+                    let wrap = self.styles[cluster.style_index as usize].text_wrap_mode;
+                    info.whitespace().is_space_or_nbsp()
+                        && info.source_char != '\u{a0}'
+                        && info.preserved != Some(true)
+                        && !(info.preserved.is_some() && wrap == TextWrapMode::NoWrap)
+                })
                 .map_or(0.0, |cluster| cluster.advance)
-        }
+        };
 
         let mut min_width = 0.0_f32;
         let mut max_width = 0.0_f32;

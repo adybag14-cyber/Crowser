@@ -180,3 +180,43 @@ with tempfile.TemporaryDirectory() as root:
         for point,expect in {(5,5):(128,0,128),(59,12):(128,0,128),(60,12):white}.items():
             assert image.getpixel(point)==expect, (source,point,image.getpixel(point),expect)
     print("Captured CSS and script-created animation midpoints passed")
+
+    # An imported stylesheet has its own encoding and base URL.
+    css_dir=folder/"styles"
+    css_dir.mkdir()
+    (css_dir/"sub").mkdir()
+    (css_dir/"start.css").write_text('@import "sub/leaf.css";',encoding="ascii")
+    (css_dir/"sub"/"leaf.css").write_bytes(
+        b'@charset "windows-1252"; .caf\xe9{background-image:url("pattern.png")}')
+    Image.new("RGB",(5,5),(17,43,79)).save(css_dir/"sub"/"pattern.png")
+    page.write_text("""<!doctype html><meta charset="utf-8">
+      <link rel="stylesheet" href="styles/start.css">
+      <div class="café" style="width:60px;height:30px"></div>""",encoding="utf8")
+    image=capture(page.as_uri())
+    assert image.getpixel((18,18))==(17,43,79),image.getpixel((18,18))
+    print("External sheet encoding and nested import URL resolution passed")
+
+    # One source can be reused in two differently sized viewports. A
+    # percentage resolves against each viewport, fixed coordinates do not.
+    (folder/"sizing.svg").write_text("""<svg xmlns="http://www.w3.org/2000/svg" width="8" height="32">
+       <rect width="100%" height="50%" fill="lime"/>
+       <rect y="50%" width="100%" height="50%" fill="aqua"/>
+       <rect x="2" y="1" width="3" height="3" fill="red"/>
+       </svg>""",encoding="ascii")
+    (folder/"ratio.svg").write_text("""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2 1">
+       <rect width="2" height="1" fill="blue"/></svg>""",encoding="ascii")
+    page.write_text("""<!doctype html><style>
+      body{margin:0}div{position:absolute;width:40px;height:80px;
+      background:url(sizing.svg) 0 0/16px auto no-repeat}
+      #b{left:40px;background-size:32px 24px}
+      #c{left:80px;background:url(ratio.svg) 0 0/contain no-repeat}
+      </style><div></div><div id=b></div><div id=c></div>""")
+    image=capture(page.as_uri())
+    for point,expected in {
+        (2,1):(255,0,0), (6,2):(0,255,0), (15,31):(0,255,0),
+        (15,32):(0,255,255), (15,63):(0,255,255), (15,64):white, (16,8):white,
+        (44,3):(255,0,0), (45,2):(0,255,0), (71,11):(0,255,0), (40,12):(0,255,255),
+        (71,24):white, (119,19):(0,0,255), (119,20):white,
+    }.items():
+        assert image.getpixel(point)==expected, (point,image.getpixel(point),expected)
+    print("SVG intrinsic ratios, per-layer viewports and exact tile boundaries passed")

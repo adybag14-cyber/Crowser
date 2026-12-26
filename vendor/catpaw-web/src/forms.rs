@@ -555,6 +555,7 @@ pub(crate) fn reset(cx: &mut Cx<'_>, form: NodeId) {
             if let Some(e) = cx.dom_mut().element_mut(*control) {
                 e.checked = None;
                 e.value_empty = None;
+                e.value_rtl = None;
             }
             if let Some(entry) = state.get_mut(control) {
                 let message = std::mem::take(&mut entry.custom_validation);

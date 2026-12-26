@@ -369,6 +369,21 @@ pub fn asset(
     url: &Url,
     folder: Option<&std::path::Path>,
 ) -> Result<Vec<u8>> {
+    asset_response(opt, j, url, folder).map(|asset| asset.bytes)
+}
+
+pub struct Asset {
+    pub bytes: Vec<u8>,
+    pub mime: Option<String>,
+    pub url: Url,
+}
+
+pub fn asset_response(
+    opt: &PageOptions,
+    j: &Job,
+    url: &Url,
+    folder: Option<&std::path::Path>,
+) -> Result<Asset> {
     if url.scheme() == "file" {
         let dir = folder.context("blocked: file resource denied")?;
         let path = url
@@ -379,13 +394,37 @@ pub fn asset(
             path.starts_with(dir) && path.is_file() && path.metadata()?.len() < 32 * 1024 * 1024,
             "blocked: file outside document folder"
         );
-        return Ok(std::fs::read(path)?);
+        return Ok(Asset {
+            bytes: std::fs::read(path)?,
+            mime: None,
+            url: url.clone(),
+        });
     }
     ensure!(!host_blocked(j, url), "blocked: host denied");
     if url.scheme() == "data" {
-        return Ok(data(url.as_str())?.1);
+        let (mime, bytes) = data(url.as_str())?;
+        let content_type = url
+            .as_str()
+            .strip_prefix("data:")
+            .and_then(|text| text.split_once(','))
+            .map(|(h, _)| h.to_string())
+            .unwrap_or(mime);
+        return Ok(Asset {
+            bytes,
+            mime: Some(content_type),
+            url: url.clone(),
+        });
     }
     let net = SharedNet::new(opt.net.clone()).map_err(net_err)?;
     let r = net.block_on(net.client().get(url)).map_err(net_err)?;
-    Ok(r.body.to_vec())
+    let mime = r
+        .headers
+        .get(http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    Ok(Asset {
+        bytes: r.body.to_vec(),
+        mime,
+        url: r.url,
+    })
 }

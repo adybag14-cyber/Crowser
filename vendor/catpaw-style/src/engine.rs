@@ -275,11 +275,19 @@ impl StyleEngine {
     /// Appends an author stylesheet (a `<style>` element's text or a fetched
     /// `<link rel=stylesheet>`), in document order.
     pub fn add_author_stylesheet(&mut self, css: &str) {
+        let base = self.url_data.0.clone();
+        self.add_author_stylesheet_at(css, &base);
+    }
+
+    /// Relative URLs in imported declarations use their own sheet's
+    /// final response URL, even if the document has a different base.
+    pub fn add_author_stylesheet_at(&mut self, css: &str, base: &Url) {
+        let data = UrlExtraData(Arc::new(base.clone()));
         let sheet = make_stylesheet(
             css,
             Origin::Author,
             self.table.lock(),
-            &self.url_data,
+            &data,
             self.quirks_mode,
         );
         self.stylist

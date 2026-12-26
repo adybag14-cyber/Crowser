@@ -71,3 +71,81 @@ pub fn render(bytes: &[u8], size: Option<(u32, u32)>) -> Option<Pixmap> {
     );
     Some(out)
 }
+
+/// Parse intrinsic dimensions separately from the viewport that the CSS
+/// background sizing algorithm will select. A percentage is not an
+/// intrinsic length. With no viewBox the content uses viewport coordinates.
+pub fn background(bytes: &[u8]) -> Option<catpaw_paint::BackgroundImage> {
+    use std::rc::Rc;
+    use svgtypes::{Length, LengthUnit, ViewBox};
+    if bytes.len() > 8 * 1024 * 1024 {
+        return None;
+    }
+    let text = std::str::from_utf8(bytes).ok()?;
+    let document = usvg::roxmltree::Document::parse(text).ok()?;
+    let root = document.root_element();
+    if !root.has_tag_name("svg") {
+        return None;
+    }
+    let length = |key| {
+        let v: Length = root.attribute(key)?.trim().parse().ok()?;
+        let unit = match v.unit {
+            LengthUnit::None | LengthUnit::Px => 1.,
+            LengthUnit::In => 96.,
+            LengthUnit::Cm => 96. / 2.54,
+            LengthUnit::Mm => 96. / 25.4,
+            LengthUnit::Pt => 96. / 72.,
+            LengthUnit::Pc => 16.,
+            LengthUnit::Em | LengthUnit::Ex | LengthUnit::Percent => return None,
+        };
+        let px = (v.number * unit) as f32;
+        (px.is_finite() && px >= 0.).then_some(px)
+    };
+    let (width, height) = (length("width"), length("height"));
+    let ratio = width
+        .zip(height)
+        .map(|(w, h)| w / h)
+        .or_else(|| {
+            let view: ViewBox = root.attribute("viewBox")?.parse().ok()?;
+            Some((view.w / view.h) as f32)
+        })
+        .filter(|r| *r > 0. && r.is_finite());
+
+    // Change only the outer svg's two presentation attributes. Keep
+    // viewBox, preserveAspectRatio, nested SVGs and all units intact.
+    let start = root.range().start;
+    let tag = text.get(start + 1..)?;
+    let pos = start + 1 + tag.find(|c: char| c.is_whitespace() || c == '/' || c == '>')?;
+    let mut stripped = text.to_owned();
+    let mut ranges: Vec<_> = root
+        .attributes()
+        .filter(|a| a.namespace().is_none() && matches!(a.name(), "width" | "height"))
+        .map(|a| a.range())
+        .collect();
+    ranges.sort_by_key(|range| std::cmp::Reverse(range.start));
+    for range in ranges {
+        stripped.replace_range(range, "");
+    }
+    Some(catpaw_paint::BackgroundImage::Vector {
+        width,
+        height,
+        ratio,
+        render: Rc::new(move |w, h, px, py| {
+            if !w.is_finite() || !h.is_finite() || px == 0 || py == 0 {
+                return None;
+            }
+            // A cover constraint on a very wide or tall viewBox can give a
+            // tile billions of CSS pixels. Retain its coordinate space and
+            // sample at bounded resolution instead of allocating the tile.
+            let (px, py) = if px > 16384 || py > 16384 || u64::from(px) * u64::from(py) > 16_777_216
+            {
+                (px.min(4096), py.min(4096))
+            } else {
+                (px, py)
+            };
+            let mut xml = stripped.clone();
+            xml.insert_str(pos, &format!(r#" width="{w}" height="{h}""#));
+            render(xml.as_bytes(), Some((px, py)))
+        }),
+    })
+}

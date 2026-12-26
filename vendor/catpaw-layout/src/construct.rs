@@ -436,24 +436,48 @@ impl Builder<'_> {
         };
         let mut children = Vec::new();
         let mut group = Vec::new();
-        let mut iter = items.into_iter().peekable();
-        let mut previous_table = false;
-        while let Some(item) = iter.next() {
-            let is_table = self.internal_table_item(&item);
-            if let FlowItem::Inline(InlineItem::Text(node)) = &item
-                && self.dom.node(*node).as_text().is_some_and(|text| {
-                    text.chars()
-                        .all(|c| matches!(c, ' ' | '\n' | '\r' | '\t' | '\x0C'))
-                })
-                && (wrapper != Display::Table || previous_table)
-                && iter
-                    .peek()
-                    .map_or(wrapper != Display::Table, |i| self.internal_table_item(i))
-                && (previous_table || children.is_empty() && group.is_empty())
-            {
+        // Comments and DOM removals may leave several adjacent text nodes.
+        // Treat the entire anonymous whitespace run as one sibling when
+        // deciding whether it separates table boxes.
+        let space = |item: &FlowItem| {
+            let FlowItem::Inline(InlineItem::Text(node)) = item else {
+                return false;
+            };
+            self.dom.node(*node).as_text().is_some_and(|text| {
+                text.chars()
+                    .all(|c| matches!(c, ' ' | '\n' | '\r' | '\t' | '\x0C'))
+            })
+        };
+        let mut ignored = vec![false; items.len()];
+        let mut index = 0;
+        while index < items.len() {
+            if !space(&items[index]) {
+                index += 1;
                 continue;
             }
-            previous_table = is_table;
+            let start = index;
+            while index < items.len() && space(&items[index]) {
+                index += 1;
+            }
+            let table_container = wrapper != Display::Table;
+            let before = if start == 0 {
+                table_container
+            } else {
+                self.internal_table_item(&items[start - 1])
+            };
+            let after = if index == items.len() {
+                table_container
+            } else {
+                self.internal_table_item(&items[index])
+            };
+            if before && after {
+                ignored[start..index].fill(true);
+            }
+        }
+        for (index, item) in items.into_iter().enumerate() {
+            if ignored[index] {
+                continue;
+            }
             if needs_wrapper(self, &item) {
                 group.push(item);
             } else {

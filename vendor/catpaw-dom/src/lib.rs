@@ -8,6 +8,7 @@
 
 pub mod arena;
 pub mod html;
+pub mod language;
 pub mod serialize;
 pub mod xpath;
 

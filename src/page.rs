@@ -23,6 +23,7 @@ pub struct Tab {
     pub url: Url,
     pub status: u16,
     pub headers: V,
+    pub encoding: &'static str,
     pub source: Option<String>,
     pub notes: Vec<String>,
     pub markdown: Option<String>,
@@ -256,6 +257,7 @@ impl Session {
         let mut tab = Tab {
             content,
             options,
+            encoding,
             url: url.clone(),
             status,
             headers,

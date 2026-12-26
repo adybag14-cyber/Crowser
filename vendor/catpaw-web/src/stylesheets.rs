@@ -218,6 +218,47 @@ pub(crate) fn subtree_removed(page: &PageState, node: NodeId) {
     }
 }
 
+/// Decode external CSS using the CSS Syntax byte-stream rules. The BOM
+/// overrides the protocol, then an initial encoding declaration or the
+/// referring document or stylesheet supplies the fallback.
+pub fn decode_css<'a>(
+    bytes: &'a [u8],
+    content_type: Option<&str>,
+    environment: &str,
+) -> (std::borrow::Cow<'a, str>, &'static str) {
+    use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE};
+    let protocol = content_type.and_then(|mime| {
+        mime.split(';').skip(1).find_map(|parameter| {
+            let (name, label) = parameter.split_once('=')?;
+            if !name.trim().eq_ignore_ascii_case("charset") {
+                return None;
+            }
+            Encoding::for_label_no_replacement(label.trim().trim_matches('"').as_bytes())
+        })
+    });
+    let declaration = || {
+        let prefix = bytes
+            .get(..bytes.len().min(1024))?
+            .strip_prefix(b"@charset \"")?;
+        let end = prefix.iter().position(|&b| b == b'"')?;
+        if prefix.get(end + 1) != Some(&b';') || !prefix[..end].is_ascii() {
+            return None;
+        }
+        let enc = Encoding::for_label_no_replacement(&prefix[..end])?;
+        Some(if enc == UTF_16LE || enc == UTF_16BE {
+            UTF_8
+        } else {
+            enc
+        })
+    };
+    let fallback = protocol
+        .or_else(declaration)
+        .or_else(|| Encoding::for_label_no_replacement(environment.as_bytes()))
+        .unwrap_or(UTF_8);
+    let (text, actual, _) = fallback.decode(bytes);
+    (text, actual.name())
+}
+
 /// The text of a fetched style sheet, if the response is one.
 fn sheet_text(page: &PageState, response: &NetResponse) -> Option<String> {
     if !(200..300).contains(&response.status) {
@@ -241,7 +282,12 @@ fn sheet_text(page: &PageState, response: &NetResponse) -> Option<String> {
         );
         return None;
     }
-    Some(scripting::decode_text(&response.body, content_type))
+    let charset = page.document_state.borrow();
+    Some(
+        decode_css(&response.body, content_type, &charset.charset)
+            .0
+            .into_owned(),
+    )
 }
 
 fn loaded(cx: &mut Cx<'_>, el: NodeId, url: &Url, outcome: NetResult) {

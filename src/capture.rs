@@ -158,10 +158,10 @@ pub fn paint(
                     let css = d.text_content(n);
                     sheets.add(&css, &base, &mut Vec::new())
                 } else if let Some(url) = d.attr(n, "href").and_then(|s| base.join(s).ok())
-                    && let Ok(b) = net::asset(&tab.options, j, &url, tab.folder.as_deref())
+                    && let Ok(asset) =
+                        net::asset_response(&tab.options, j, &url, tab.folder.as_deref())
                 {
-                    let css = String::from_utf8_lossy(&b);
-                    sheets.add(&css, &url, &mut Vec::new())
+                    sheets.external(&asset, &mut Vec::new(), tab.encoding)
                 }
             }
         }
@@ -233,7 +233,7 @@ pub fn paint(
         styles.set_fonts(&fonts, 0);
         let backgrounds = std::cell::RefCell::new(std::collections::HashMap::new());
         let background_size = std::cell::Cell::new(0usize);
-        let background = |name: &str| -> Option<std::rc::Rc<Pixmap>> {
+        let background = |name: &str| -> Option<catpaw_paint::BackgroundImage> {
             if j.blocked("image") || j.blocked("style") {
                 return None;
             }
@@ -249,12 +249,25 @@ pub fn paint(
             }
             let image = net::asset(&tab.options, j, &url, tab.folder.as_deref())
                 .ok()
-                .and_then(|bytes| bitmap(&bytes))
-                .filter(|p| p.data().len() + background_size.get() <= 64 * 1024 * 1024)
-                .map(std::rc::Rc::new);
-            if let Some(p) = &image {
-                background_size.set(background_size.get() + p.data().len())
-            }
+                .and_then(|bytes| {
+                    let (content, size) =
+                        if let Some(svg) = catpaw_web::svg_raster::background(&bytes) {
+                            (svg, bytes.len())
+                        } else {
+                            let pixels = bitmap(&bytes)?;
+                            let size = pixels.data().len();
+                            (
+                                catpaw_paint::BackgroundImage::Raster(std::rc::Rc::new(pixels)),
+                                size,
+                            )
+                        };
+                    let total = size.checked_add(background_size.get())?;
+                    if total > 64 * 1024 * 1024 {
+                        return None;
+                    }
+                    background_size.set(total);
+                    Some(content)
+                });
             backgrounds
                 .borrow_mut()
                 .insert(name.to_owned(), image.clone());

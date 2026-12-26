@@ -68,6 +68,8 @@ pub struct ElementData {
     pub focus_within: bool,
     pub checked: Option<bool>,
     pub value_empty: Option<bool>,
+    /// Direction of the first strong character in a dirty text control.
+    pub value_rtl: Option<bool>,
 }
 
 /// What became of an element as a custom element. The states are the DOM
@@ -102,6 +104,7 @@ impl ElementData {
             focus_within: false,
             checked: None,
             value_empty: None,
+            value_rtl: None,
         }
     }
 

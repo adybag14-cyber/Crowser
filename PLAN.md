@@ -142,4 +142,9 @@ All 50,743 files are [accounted for](bench/wpt/0.3.0-dev.8/README.md). The remai
 [Dev.9 results](bench/wpt/0.3.0-dev.9/README.md) include every ID. The remaining file totals needed to lead Blood fell to 3,000 functional and 3,372 visual. Of the 7,347 functional and 9,662 visual files Chromium passes that this build misses, Blood passes 3,682 and 4,737 respectively.
 
 - [ ] Verify the combined HTTP, masking and animation changes from 79dc205 on the fixed inventory.
-- [ ] Support live HTML table collections, inherited direction, relative selector invalidation, nested stylesheet encodings and SVG background sizing. Trace previous passes lost to these changes.
+- [x] Support live HTML table collections, inherited direction, relative selector invalidation, nested stylesheet encodings and SVG background sizing. Trace previous passes lost to these changes.
+
+### Next comparison
+
+- [ ] Measure dev.12 as a single native build. Recheck table layout, global attributes, selector invalidation and scaled SVGs against the complete baseline. Compare the identities of new failures, including any new timeouts.
+- [ ] Improve wrapping around floats, computed style and embedded documents. Keep the per-file limits fixed. Verify actual pixels even on groups where Crowser reports more passes than Chromium.

@@ -391,6 +391,7 @@ pub enum NonTSPseudoClass {
     Indeterminate,
     Invalid,
     Lang(Lang),
+    Direction(bool),
     Link,
     Modal,
     MozMeterOptimum,
@@ -439,7 +440,16 @@ impl ToCss for NonTSPseudoClass {
         use self::NonTSPseudoClass::*;
         if let Lang(ref lang) = *self {
             dest.write_str(":lang(")?;
-            serialize_identifier(lang, dest)?;
+            for (i, range) in lang.split(',').enumerate() {
+                if i != 0 {
+                    dest.write_str(", ")?;
+                }
+                if range.is_empty() || range.contains('*') {
+                    cssparser::serialize_string(range, dest)?;
+                } else {
+                    serialize_identifier(range, dest)?;
+                }
+            }
             return dest.write_char(')');
         }
 
@@ -485,6 +495,8 @@ impl ToCss for NonTSPseudoClass {
             Self::Valid => ":valid",
             Self::Visited => ":visited",
             Self::Lang(_) => unreachable!(),
+            Self::Direction(true) => ":dir(rtl)",
+            Self::Direction(false) => ":dir(ltr)",
         })
     }
 }
@@ -528,7 +540,7 @@ impl NonTSPseudoClass {
             Self::UserValid => ElementState::USER_VALID,
             Self::Valid => ElementState::VALID,
             Self::Visited => ElementState::VISITED,
-            Self::CustomState(_) | Self::Lang(_) | Self::ServoNonZeroBorder => {
+            Self::CustomState(_) | Self::Lang(_) | Self::Direction(_) | Self::ServoNonZeroBorder => {
                 ElementState::empty()
             },
         }
@@ -674,7 +686,24 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
     ) -> Result<NonTSPseudoClass, ParseError> {
         let pseudo_class = match_ignore_ascii_case! { &name,
             "lang" if !after_part => {
-                NonTSPseudoClass::Lang(parser.expect_ident_or_string()?.as_ref().into())
+                let ranges = parser.parse_comma_separated(|input| {
+                    let range = input.expect_ident_or_string()?.to_string();
+                    if range.contains(',') {
+                        return Err(ParseError::custom(SelectorParseErrorKind::UnexpectedIdent));
+                    }
+                    Ok(range)
+                })?;
+                NonTSPseudoClass::Lang(ranges.join(",").into())
+            },
+            "dir" if !after_part => {
+                let direction = parser.expect_ident()?;
+                if direction.eq_ignore_ascii_case("rtl") {
+                    NonTSPseudoClass::Direction(true)
+                } else if direction.eq_ignore_ascii_case("ltr") {
+                    NonTSPseudoClass::Direction(false)
+                } else {
+                    return Err(ParseError::custom(SelectorParseErrorKind::UnexpectedIdent));
+                }
             },
             "state" => {
                 let result = AtomIdent::from(parser.expect_ident()?.as_ref());

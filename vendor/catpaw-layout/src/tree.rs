@@ -461,8 +461,18 @@ impl LayoutTree {
             }
             AvailableSpace::MinContent => content_widths.min,
             AvailableSpace::MaxContent => content_widths.max,
-        }
-        .ceil();
+        };
+        // Rounding each individual cell adds up across a line of text
+        // split across columns. Keep subpixel track advances in the grid.
+        let inside_cell = std::iter::successors(Some(id), |&n| self.boxes[n].parent).any(|n| {
+            self.boxes[n].style.clone_display().inside()
+                == style::values::specified::box_::DisplayInside::TableCell
+        });
+        let content_width = if inside_cell {
+            content_width
+        } else {
+            content_width.ceil()
+        };
         let width = known
             .width
             .map(|w| (w - pb_sum.width).max(0.0))

@@ -223,6 +223,8 @@ impl StyleEngine {
     /// `:nth-child()` or a sibling combinator, as the selector flags left
     /// by matching say.
     fn children_changed(&mut self, dom: &Dom, parent: NodeId, child: NodeId, inserted: bool) {
+        self.relative_changed(dom, parent);
+        self.direction_changed(dom, parent);
         if !self.styled || !dom.contains(parent) {
             return;
         }
@@ -362,8 +364,50 @@ impl StyleEngine {
         }
     }
 
-    /// A node's own data changed.
+    /// A relative selector can depend on a later sibling or on a node
+    /// below display:none. The changed node need not have style data.
+    /// Revisit the outermost affected subtree once, including the anchor's
+    /// siblings for selectors such as .a:has(+ .b) ~ .c.
+    fn relative_changed(&mut self, dom: &Dom, node: NodeId) {
+        if !self.styled || !dom.contains(node) {
+            return;
+        }
+        let mut root = None;
+        for id in std::iter::once(node).chain(dom.ancestors(node)) {
+            if let Some(slot) = self.table.slot(id)
+                && (slot.has_relative_children.get()
+                    || slot.selector_flags.get().intersects(
+                        ElementSelectorFlags::ANCHORS_RELATIVE_SELECTOR
+                            | ElementSelectorFlags::ANCHORS_RELATIVE_SELECTOR_NON_SUBJECT,
+                    ))
+            {
+                root = Some(id);
+            }
+        }
+        if let Some(root) = root {
+            self.restyle_subtree(dom, root);
+        }
+    }
+
+    fn direction_changed(&mut self, dom: &Dom, node: NodeId) {
+        if !self.styled || !dom.contains(node) {
+            return;
+        }
+        for n in std::iter::once(node).chain(dom.ancestors(node)) {
+            if catpaw_dom::language::depends_on_text(dom, n) {
+                self.restyle_subtree(dom, n);
+            }
+            if let Some(slot) = dom.assigned_slot(n)
+                && catpaw_dom::language::depends_on_text(dom, slot)
+            {
+                self.restyle_subtree(dom, slot);
+            }
+        }
+    }
+
     fn data_changed(&mut self, dom: &Dom, node: NodeId) {
+        self.relative_changed(dom, node);
+        self.direction_changed(dom, node);
         if !dom.contains(node) {
             return;
         }
@@ -401,6 +445,13 @@ impl StyleEngine {
     /// A connected element's attributes may have changed.
     fn element_changed(&mut self, dom: &Dom, el: NodeId) {
         let change = self.refresh_slot(dom, el);
+        if change.attrs.as_ref().is_some_and(|old| {
+            ["dir", "lang"]
+                .iter()
+                .any(|name| attr_of(old, name) != dom.attr(el, name))
+        }) {
+            self.restyle_subtree(dom, el);
+        }
         if change.hints {
             self.restyle_subtree(dom, el);
         }

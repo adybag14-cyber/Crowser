@@ -233,80 +233,97 @@ impl Painter<'_> {
         if origin.width <= 0. || origin.height <= 0. || self.off_output(area) {
             return;
         }
-        let mut src = match image {
+        let source = match image {
             Image::Url(url) => url.url().and_then(|url| (self.background)(url.as_str())),
             _ => None,
         };
-        if src.is_none() && !matches!(image, Image::Gradient(_)) {
-            return;
-        }
-        let (iw, ih) = src.as_ref().map_or((origin.width, origin.height), |s| {
-            (
-                s.width() as f32 * self.scale,
-                s.height() as f32 * self.scale,
-            )
-        });
-        let (mut w, mut h) = match size {
-            BackgroundSize::Contain | BackgroundSize::Cover => {
-                let kx = origin.width / iw;
-                let ky = origin.height / ih;
-                let k = if matches!(size, BackgroundSize::Contain) {
-                    kx.min(ky)
-                } else {
-                    kx.max(ky)
-                };
-                (iw * k, ih * k)
+        let (iw, ih, ratio) = match &source {
+            Some(BackgroundImage::Raster(pix)) => (
+                Some(pix.width() as f32 * self.scale),
+                Some(pix.height() as f32 * self.scale),
+                Some(pix.width() as f32 / pix.height() as f32),
+            ),
+            Some(BackgroundImage::Vector {
+                width,
+                height,
+                ratio,
+                ..
+            }) => (
+                width.map(|v| v * self.scale),
+                height.map(|v| v * self.scale),
+                *ratio,
+            ),
+            None if matches!(image, Image::Gradient(_)) => (None, None, None),
+            None => return,
+        };
+        // CSS Images 3 §4.3. Natural dimensions and a natural aspect
+        // ratio are independent. A viewBox alone supplies only the ratio.
+        let fit = |cover: bool| {
+            let Some(r) = ratio else {
+                return (origin.width, origin.height);
+            };
+            if (origin.width / origin.height > r) == cover {
+                (origin.width, origin.width / r)
+            } else {
+                (origin.height * r, origin.height)
             }
+        };
+        let (mut w, mut h) = match size {
+            BackgroundSize::Contain => fit(false),
+            BackgroundSize::Cover => fit(true),
             BackgroundSize::ExplicitSize { width, height } => {
-                let w = match width {
+                let mut w = match width {
                     LengthPercentageOrAuto::Auto => None,
                     LengthPercentageOrAuto::LengthPercentage(v) => {
                         Some(used(&v.0, origin.width, self.scale))
                     }
                 };
-                let h = match height {
+                let mut h = match height {
                     LengthPercentageOrAuto::Auto => None,
                     LengthPercentageOrAuto::LengthPercentage(v) => {
                         Some(used(&v.0, origin.height, self.scale))
                     }
                 };
+                if w.is_none() && h.is_none() {
+                    (w, h) = (iw, ih);
+                }
                 match (w, h) {
                     (Some(w), Some(h)) => (w, h),
-                    (Some(w), None) => (
-                        w,
-                        if src.is_some() {
-                            ih * w / iw
-                        } else {
-                            origin.height
-                        },
-                    ),
-                    (None, Some(h)) => (
-                        if src.is_some() {
-                            iw * h / ih
-                        } else {
-                            origin.width
-                        },
-                        h,
-                    ),
-                    _ => (iw, ih),
+                    (Some(w), None) => (w, ratio.map(|r| w / r).or(ih).unwrap_or(origin.height)),
+                    (None, Some(h)) => (ratio.map(|r| h * r).or(iw).unwrap_or(origin.width), h),
+                    _ => fit(false),
                 }
             }
         };
         if !w.is_finite() || !h.is_finite() || w <= 0. || h <= 0. {
             return;
         }
-        if repeat.0 == BackgroundRepeatKeyword::Round {
-            w = origin.width / (origin.width / w).round().max(1.)
+        let round_x = repeat.0 == BackgroundRepeatKeyword::Round;
+        let round_y = repeat.1 == BackgroundRepeatKeyword::Round;
+        if round_x {
+            w = origin.width / (origin.width / w).round().max(1.);
         }
-        if repeat.1 == BackgroundRepeatKeyword::Round {
-            h = origin.height / (origin.height / h).round().max(1.)
+        if round_y {
+            h = origin.height / (origin.height / h).round().max(1.);
+        }
+        if let (Some(r), BackgroundSize::ExplicitSize { width, height }) = (ratio, size) {
+            if round_x && !round_y && matches!(height, LengthPercentageOrAuto::Auto) {
+                h = w / r;
+            } else if round_y && !round_x && matches!(width, LengthPercentageOrAuto::Auto) {
+                w = h * r;
+            }
         }
         let x = origin.x + used(position_x, origin.width - w, self.scale);
         let y = origin.y + used(position_y, origin.height - h, self.scale);
-        if let Image::Gradient(g) = image {
-            src = gradient_image(g, style, w.round() as u32, h.round() as u32, self.scale)
-                .map(Rc::new);
-        }
+        let (px, py) = (w.round().max(1.) as u32, h.round().max(1.) as u32);
+        let src = match (source, image) {
+            (Some(BackgroundImage::Raster(pix)), _) => Some(pix),
+            (Some(BackgroundImage::Vector { render, .. }), _) => {
+                render(w / self.scale, h / self.scale, px, py).map(Rc::new)
+            }
+            (_, Image::Gradient(g)) => gradient_image(g, style, px, py, self.scale).map(Rc::new),
+            _ => None,
+        };
         let Some(src) = src else { return };
 
         // A space repeat distributes complete tiles evenly. If there is

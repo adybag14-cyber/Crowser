@@ -2308,6 +2308,55 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
             },
         );
     }
+    if matches!(def.id, I::HTMLElement | I::Document) {
+        let iface = def.id;
+        let element = move |this: &JsValue, ctx: &mut Context| -> JsResult<Option<NodeId>> {
+            let node = this_node(this, iface, ctx)?;
+            if iface == I::HTMLElement {
+                return Ok(Some(node));
+            }
+            let rt = runtime(ctx);
+            let dom = rt.page.dom.borrow();
+            Ok(dom
+                .child_elements(node)
+                .next()
+                .filter(|&n| dom.is_html_element(n, "html")))
+        };
+        let get = NativeFunction::from_copy_closure(move |this, _, ctx| {
+            let Some(el) = element(this, ctx)? else {
+                return Ok(js_string!("").into());
+            };
+            let rt = runtime(ctx);
+            let dom = rt.page.dom.borrow();
+            let attr = dom.attr(el, "dir").unwrap_or_default();
+            let name = ["ltr", "rtl", "auto"]
+                .into_iter()
+                .find(|key| attr.eq_ignore_ascii_case(key))
+                .unwrap_or("");
+            Ok(JsString::from(name).into())
+        });
+        let set = NativeFunction::from_copy_closure(move |this, args, ctx| {
+            let value = string_from_js(arg(args, 0), ctx)?;
+            let Some(el) = element(this, ctx)? else {
+                return Ok(JsValue::undefined());
+            };
+            with_ce_reactions(ctx, |ctx| {
+                let result = with_cx(ctx, |cx| {
+                    catpaw_web::reflect::set_string(cx, el, "dir", value)
+                });
+                ret(result, ctx)
+            })
+        });
+        member_holder.insert_property(
+            js_string!("dir"),
+            PropertyDescriptor::builder()
+                .get(function(ctx, get, "get dir", 0, false))
+                .set(function(ctx, set, "set dir", 1, false))
+                .enumerable(true)
+                .configurable(true)
+                .build(),
+        );
+    }
     if matches!(def.id, I::Element | I::Document) {
         let iface = def.id;
         let get = NativeFunction::from_copy_closure(move |this, args, ctx| {
@@ -2762,6 +2811,18 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
             Ok(JsValue::undefined())
         });
         function(ctx, emit, "textSelectionChanged", 2, false).into()
+    } else if matches!(
+        def.id,
+        I::HTMLTableElement | I::HTMLTableSectionElement | I::HTMLTableRowElement
+    ) {
+        let iface = def.id;
+        let list = NativeFunction::from_copy_closure(move |_, args, ctx| {
+            let node = node_from_js(arg(args, 0), iface, ctx)?;
+            let id =
+                catpaw_web::table_collection(&runtime(ctx).page, node, arg(args, 1).to_boolean());
+            runtime(ctx).wrap_object(id, ctx)
+        });
+        function(ctx, list, "tableCollection", 2, false).into()
     } else if def.id == I::HTMLImageElement {
         let read = NativeFunction::from_copy_closure(|_, args, ctx| {
             let node = node_from_js(arg(args, 0), I::HTMLImageElement, ctx)?;

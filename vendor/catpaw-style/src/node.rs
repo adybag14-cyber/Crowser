@@ -427,6 +427,10 @@ impl Element for CatNode {
             NonTSPseudoClass::Indeterminate => state.contains(ElementState::INDETERMINATE),
             NonTSPseudoClass::PlaceholderShown => state.contains(ElementState::PLACEHOLDER_SHOWN),
             NonTSPseudoClass::Target => state.contains(ElementState::URLTARGET),
+            NonTSPseudoClass::Lang(ref range) => self.match_element_lang(None, range),
+            NonTSPseudoClass::Direction(rtl) => {
+                catpaw_dom::language::is_rtl(self.dom(), self.id) == rtl
+            }
             _ => false,
         }
     }
@@ -448,12 +452,19 @@ impl Element for CatNode {
                 .set(slot.selector_flags.get() | self_flags);
         }
         let parent_flags = flags.for_parent();
-        if !parent_flags.is_empty()
+        let anchor = flags.intersects(
+            ElementSelectorFlags::ANCHORS_RELATIVE_SELECTOR
+                | ElementSelectorFlags::ANCHORS_RELATIVE_SELECTOR_NON_SUBJECT,
+        );
+        if (anchor || !parent_flags.is_empty())
             && let Some(parent) = Element::parent_element(self)
             && let Some(slot) = parent.table().slot(parent.id)
         {
             slot.selector_flags
                 .set(slot.selector_flags.get() | parent_flags);
+            if anchor {
+                slot.has_relative_children.set(true);
+            }
         }
     }
 
@@ -757,10 +768,20 @@ impl TElement for CatNode {
 
     fn match_element_lang(
         &self,
-        _override_lang: Option<Option<style::selector_parser::AttrValue>>,
-        _value: &style::selector_parser::Lang,
+        override_lang: Option<Option<style::selector_parser::AttrValue>>,
+        value: &style::selector_parser::Lang,
     ) -> bool {
-        false
+        let lang = match override_lang.as_ref() {
+            Some(Some(lang)) => Some(lang.as_ref()),
+            other => catpaw_dom::language::language(self.dom(), self.id, other.is_some()),
+        }
+        .unwrap_or_default();
+        value.split(',').any(|range| {
+            if lang.is_empty() || range.is_empty() {
+                return lang.is_empty() && range.is_empty();
+            }
+            style::selector_parser::extended_filtering(lang, range)
+        })
     }
 
     fn is_html_document_body_element(&self) -> bool {

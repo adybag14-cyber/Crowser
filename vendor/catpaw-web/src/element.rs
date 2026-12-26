@@ -1833,6 +1833,7 @@ impl web::HTMLInputElementImpl for Web {
                 let value = crate::validation::sanitize(&cx.dom(), this, &ty, value);
                 if let Some(e) = cx.dom_mut().element_mut(this) {
                     e.value_empty = Some(value.is_empty());
+                    e.value_rtl = Some(catpaw_dom::language::first_strong(&value).unwrap_or(false));
                 }
                 cx.page
                     .form_state
@@ -1896,6 +1897,7 @@ impl web::HTMLTextAreaElementImpl for Web {
         let value = value.replace("\r\n", "\n").replace('\r', "\n");
         if let Some(e) = cx.dom_mut().element_mut(this) {
             e.value_empty = Some(value.is_empty());
+            e.value_rtl = Some(catpaw_dom::language::first_strong(&value).unwrap_or(false));
         }
         cx.page
             .form_state

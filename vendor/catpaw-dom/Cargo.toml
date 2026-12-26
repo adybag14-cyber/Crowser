@@ -55,3 +55,7 @@ version = "2.5"
 
 [dependencies.xml5ever]
 version = "0.40"
+
+
+[dependencies.unicode-bidi]
+version = "0.3"

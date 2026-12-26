@@ -154,6 +154,9 @@ version = "0.38"
 [dependencies.wuff]
 version = "0.2.10"
 
+[dependencies.svgtypes]
+version = "0.16.2"
+
 [dependencies.resvg]
 version = "=0.51.0"
 default-features = false

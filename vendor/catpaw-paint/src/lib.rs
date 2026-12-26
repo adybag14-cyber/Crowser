@@ -30,6 +30,19 @@ use tiny_skia::{FillRule, Mask, Paint, Path, PathBuilder, Pixmap, Transform};
 
 pub use tiny_skia;
 
+/// SVGs need the resolved image viewport before they can be rasterized.
+/// The render callback receives CSS lengths followed by device pixel sizes.
+#[derive(Clone)]
+pub enum BackgroundImage {
+    Raster(Rc<Pixmap>),
+    Vector {
+        width: Option<f32>,
+        height: Option<f32>,
+        ratio: Option<f32>,
+        render: Rc<dyn Fn(f32, f32, u32, u32) -> Option<Pixmap>>,
+    },
+}
+
 mod backgrounds;
 pub mod canvas;
 pub mod controls;
@@ -60,7 +73,7 @@ pub type ReplacedContent<'a> = &'a dyn Fn(NodeId) -> Option<Pixmap>;
 #[derive(Clone, Copy)]
 pub struct Content<'a> {
     pub replaced: ReplacedContent<'a>,
-    pub background: &'a dyn Fn(&str) -> Option<Rc<Pixmap>>,
+    pub background: &'a dyn Fn(&str) -> Option<BackgroundImage>,
     pub controls: ControlFaces<'a>,
     pub focused: Option<NodeId>,
 }
@@ -227,7 +240,7 @@ struct Painter<'a> {
     /// The box around every glyph of a font, by font.
     font_boxes: HashMap<(u64, u32), Option<[f32; 4]>>,
     replaced: ReplacedContent<'a>,
-    background: &'a dyn Fn(&str) -> Option<Rc<Pixmap>>,
+    background: &'a dyn Fn(&str) -> Option<BackgroundImage>,
     controls: ControlFaces<'a>,
     focused: Option<NodeId>,
     stats: Stats,
