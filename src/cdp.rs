@@ -31,6 +31,9 @@ pub fn discovery(state: &State, r: &Request) -> Result<Response> {
                 json!([{"type":"page","title":"","id":"tab-1","url":"about:blank","webSocketDebuggerUrl":state.ws("/devtools/page/tab-1")}])
             }
         }
+        "/json/new" if r.method != "PUT" => {
+            return Ok(Response::json(405, json!({"error":"use PUT"})));
+        }
         "/json/protocol" => {
             json!({"version":{"major":"1","minor":"3"},"domains":(["Browser","Page","Target","Runtime","Network","DOM","Input","Storage","Emulation"].map(|d|json!({"domain":d})))} )
         }
@@ -64,8 +67,20 @@ struct Connection {
     trace: bool,
     intercepts: HashMap<String, V>,
     pending: HashMap<String, Paused>,
+    requests: HashMap<String, (String, u64, String)>,
+    waiting: HashMap<String, V>,
+    fetch_init: HashMap<String, String>,
+    held_images: HashMap<String, String>,
     enabled: HashSet<String>,
     browser_sessions: HashSet<String>,
+    whitespace: HashSet<String>,
+    object_frames: HashMap<String, u32>,
+    touch: HashMap<String, (f32, f32)>,
+    devices: HashMap<String, V>,
+    offline: HashSet<String>,
+    tracing: Option<Trace>,
+    screencast: HashMap<String, V>,
+    search: HashMap<String, Vec<usize>>,
 }
 impl Connection {
     fn new(state: &State) -> Result<Self> {
@@ -107,8 +122,20 @@ impl Connection {
             trace: opts.tools.trace,
             intercepts: HashMap::new(),
             pending: HashMap::new(),
+            requests: HashMap::new(),
+            waiting: HashMap::new(),
+            fetch_init: HashMap::new(),
+            held_images: HashMap::new(),
             enabled: HashSet::new(),
             browser_sessions: HashSet::new(),
+            whitespace: HashSet::new(),
+            object_frames: HashMap::new(),
+            touch: HashMap::new(),
+            devices: HashMap::new(),
+            offline: HashSet::new(),
+            tracing: None,
+            screencast: HashMap::new(),
+            search: HashMap::new(),
         })
     }
     fn send(&mut self, sid: &str, name: &str, p: V) {
@@ -153,7 +180,18 @@ impl Connection {
         self.runtimes.remove(sid);
         self.worlds.remove(sid);
         self.intercepts.remove(sid);
+        self.requests.retain(|_, (session, _, _)| session != sid);
+        self.held_images
+            .retain(|key, _| self.requests.contains_key(key));
+        self.waiting.remove(sid);
+        if let Some(init) = self.fetch_init.remove(sid) {
+            for ctx in self.b.contexts.values_mut() {
+                ctx.init.retain(|s| s != &init)
+            }
+        }
         self.browser_sessions.remove(sid);
+        self.whitespace.remove(sid);
+        self.screencast.remove(sid);
         self.pending.retain(|_, p| p.sid != sid);
         self.enabled.retain(|key| {
             key.split_once(':')
@@ -162,6 +200,9 @@ impl Connection {
     }
     fn close(&mut self, id: &str) -> Result<()> {
         self.b.close(id)?;
+        self.devices.remove(id);
+        self.touch.remove(id);
+        self.offline.remove(id);
         let sessions: Vec<_> = self
             .attached
             .iter()
@@ -193,9 +234,16 @@ impl Connection {
     }
     fn contexts(&mut self) -> Result<()> {
         self.context("", 1)?;
+        let children = self.children()?;
+        for child in &children {
+            self.child_context(child, "", 1);
+        }
         let names = self.worlds.get(&self.sid).cloned().unwrap_or_default();
         for (i, name) in names.iter().enumerate() {
-            self.context(name, i + 2)?
+            self.context(name, i + 2)?;
+            for child in &children {
+                self.child_context(child, name, i + 2);
+            }
         }
         Ok(())
     }
@@ -208,7 +256,7 @@ impl Connection {
         self.loaders.insert(frame.clone(), loader.clone());
         self.event("Page.frameStartedLoading", json!({"frameId":frame}));
         let ts = self.timestamp();
-        let req = json!({"url":url,"method":"GET","headers":{},"initialPriority":"VeryHigh","referrerPolicy":"strict-origin-when-cross-origin"});
+        let req = json!({"url":url,"method":"GET","headers":self.b.config.headers,"initialPriority":"VeryHigh","referrerPolicy":"strict-origin-when-cross-origin"});
         self.event("Network.requestWillBeSent",json!({"requestId":loader,"loaderId":loader,"frameId":frame,"documentURL":url,"request":req,"timestamp":ts,"wallTime":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs_f64(),"initiator":{"type":"other"},"type":"Document","redirectHasExtraInfo":false}));
         Ok((frame, loader))
     }
@@ -233,7 +281,14 @@ impl Connection {
             }
         }
         let (frame, loader) = self.started(url)?;
-        let result = self.b.goto(url, html);
+        let result = if self.offline.contains(&self.b.current)
+            && html.is_none()
+            && url.starts_with("http")
+        {
+            Err(anyhow::anyhow!("net::ERR_INTERNET_DISCONNECTED"))
+        } else {
+            self.b.goto(url, html)
+        };
         self.finished(frame, loader, result)
     }
     fn finished(&mut self, frame: String, loader: String, result: Result<()>) -> Result<V> {
@@ -242,6 +297,7 @@ impl Connection {
             self.event("Page.frameStoppedLoading", json!({"frameId":frame}));
             return Ok(json!({"frameId":frame,"loaderId":loader,"errorText":e.to_string()}));
         }
+        self.apply_device()?;
         let t = self.b.tab()?;
         let source = if let Some(raw) = &t.source {
             raw.clone()
@@ -264,6 +320,20 @@ impl Connection {
             "Page.frameNavigated",
             json!({"frame":self.frame()?,"type":"Navigation"}),
         );
+        for child in self.children()? {
+            self.event(
+                "Page.frameAttached",
+                json!({"frameId":child["id"],"parentFrameId":child["parentId"]}),
+            );
+            self.event(
+                "Page.frameNavigated",
+                json!({"frame":child,"type":"Navigation"}),
+            );
+            for name in ["init", "DOMContentLoaded", "load", "networkIdle"] {
+                self.event("Page.lifecycleEvent",json!({"frameId":child["id"],"loaderId":child["loaderId"],"name":name,"timestamp":self.timestamp()}));
+            }
+            self.event("Page.frameStoppedLoading", json!({"frameId":child["id"]}));
+        }
         if self.runtimes.contains(&self.sid) {
             self.contexts()?
         }
@@ -300,17 +370,31 @@ impl Connection {
               if (type==='number'&&!Number.isFinite(v))return {{type,unserializableValue:String(v),description:String(v)}};
               if (!['function','object','symbol'].includes(type)||{by_value})return {{type,value:v}};
               objects['{id}']=v;
-              const className=v?.constructor?.name??'Object';
-              const subtype=Array.isArray(v)?'array':v instanceof Node?'node':v instanceof Promise?'promise':undefined;
+              const className=type==='symbol'?undefined:(v?.constructor?.name??'Object');
+              const subtype=Array.isArray(v)?'array':v instanceof Node?'node':v instanceof Promise?'promise':
+                v instanceof Map?'map':v instanceof Set?'set':v instanceof RegExp?'regexp':
+                v instanceof Error?'error':v instanceof Date?'date':v instanceof ArrayBuffer?'arraybuffer':
+                ArrayBuffer.isView(v)?'typedarray':undefined;
               return {{type,subtype,objectId:'{id}',className,description:className}};
             }};
             const result=(0,eval)({});
-            return {wait}?Promise.resolve(result).then(wrap):wrap(result);
+            if(!{wait})return wrap(result);
+            const pending=Promise.resolve(result).then(wrap);
+            if(globalThis.__crowserFetch)objects.__pending=pending;
+            return pending;
         }})()"#,
             quote(src)
         );
         Ok(match self.b.tab_mut()?.eval(&script) {
-            Ok(obj) => json!({"result":obj}),
+            Ok(obj) => {
+                if let Some(id) = obj["objectId"].as_str() {
+                    let frame = self.b.tab_mut()?.live()?.current_frame().0;
+                    if frame != 0 {
+                        self.object_frames.insert(id.into(), frame);
+                    }
+                }
+                json!({"result":obj})
+            }
             Err(e) => {
                 json!({"result":{"type":"object","subtype":"error","description":e.to_string()},"exceptionDetails":{"exceptionId":1,"text":e.to_string(),"lineNumber":0,"columnNumber":0,"exception":{"type":"object","subtype":"error","description":e.to_string()}}})
             }
@@ -511,11 +595,27 @@ impl Connection {
             }
             "Target.activateTarget" => self.b.switch(s("targetId"))?,
             "Page.getFrameTree" | "Page.getResourceTree" => {
-                return Ok(
-                    json!({"frameTree":{"frame":self.frame()?,"childFrames":[],"resources":[]}}),
-                );
+                let top = self.frame()?;
+                let children = self.children()?;
+                return Ok(json!({"frameTree":frame_tree(&top,&children)}));
             }
-            "Page.navigate" => return self.navigate(s("url"), None),
+            "Page.navigate" => {
+                let url = s("url");
+                ensure!(
+                    url::Url::parse(url).is_ok(),
+                    "Cannot navigate to invalid URL"
+                );
+                let old = self.b.config.headers.clone();
+                if !s("referrer").is_empty() {
+                    self.b
+                        .config
+                        .headers
+                        .insert("Referer".into(), s("referrer").into());
+                }
+                let answer = self.navigate(url, None);
+                self.b.config.headers = old;
+                return answer;
+            }
             "Page.getNavigationHistory" => return Ok(self.b.navigation_history()),
             "Page.navigateToHistoryEntry" => {
                 let index = p["entryId"]
@@ -536,11 +636,16 @@ impl Connection {
             "Fetch.enable" => {
                 self.intercepts
                     .insert(self.sid.clone(), p["patterns"].clone());
+                self.fetch_config(Some(&p["patterns"]))?;
             }
             "Fetch.disable" => {
                 self.intercepts.remove(&self.sid);
+                self.fetch_config(None)?;
             }
             "Fetch.failRequest" | "Fetch.continueRequest" | "Fetch.fulfillRequest" => {
+                if self.requests.contains_key(s("requestId")) {
+                    return self.fetch_resume(m, p);
+                }
                 return self.resume(m, p);
             }
             "Page.reload" => {
@@ -570,6 +675,10 @@ impl Connection {
                     self.context(name, id)?;
                     id
                 };
+                if let Some(frame) = self.children()?.iter().find(|v| v["id"] == s("frameId")) {
+                    let id = self.child_context(frame, name, index);
+                    return Ok(json!({"executionContextId":id}));
+                }
                 return Ok(json!({"executionContextId":index}));
             }
             "Page.addScriptToEvaluateOnNewDocument" => {
@@ -592,7 +701,22 @@ impl Connection {
                     c.init.retain(|s| s != &src)
                 }
             }
-            _ if m.starts_with("Runtime.") => return self.runtime(m, p),
+            _ if m.starts_with("Runtime.") => {
+                let id = p["executionContextId"]
+                    .as_u64()
+                    .or(p["contextId"].as_u64())
+                    .map(|v| (v / 1000) as u32)
+                    .or_else(|| self.object_frames.get(s("objectId")).copied())
+                    .unwrap_or_default();
+                if id != 0 {
+                    self.switch_frame(id)?
+                }
+                let answer = self.runtime(m, p);
+                if id != 0 {
+                    self.b.tab_mut()?.live()?.select_top_frame()
+                }
+                return answer;
+            }
             _ => return self.page_command(m, p),
         }
         Ok(json!({}))
@@ -638,6 +762,7 @@ impl Connection {
         } else {
             None
         };
+        let began = self.timestamp();
         match self.command(m, &v["params"]) {
             Ok(data) => {
                 if self.trace && !data["exceptionDetails"].is_null() {
@@ -649,13 +774,54 @@ impl Connection {
                 if self.trace {
                     eprintln!("cdp error: {e}")
                 }
-                response["error"] = json!({"code":if e.to_string().starts_with("unknown method"){-32601}else{-32000},"message":e.to_string()})
+                response["error"] = if e.to_string().starts_with("unknown method") {
+                    json!({"code":-32601,"message":format!("'{m}' wasn't found")})
+                } else {
+                    json!({"code":-32000,"message":e.to_string()})
+                }
             }
         }
         if let Some((url, epoch, version, root)) = before {
             self.observe(url, epoch, version, root);
         } else if matches!(m, "Page.navigate" | "Page.reload") {
             self.console()
+        }
+        let end = self.timestamp();
+        if let Some(trace) = &mut self.tracing {
+            trace.record("toplevel", m, began, end, json!({}));
+            if m == "Page.navigate" {
+                trace.record(
+                    "blink.user_timing",
+                    "navigationStart",
+                    began,
+                    began,
+                    json!({"url":v["params"]["url"]}),
+                );
+                trace.record(
+                    "devtools.timeline",
+                    "ResourceSendRequest",
+                    began,
+                    began,
+                    json!({"url":v["params"]["url"]}),
+                );
+            }
+        }
+        if m == "Page.navigate" || m.starts_with("Input.") || tracked {
+            self.cast_frames()
+        }
+        if !self.intercepts.is_empty() && self.b.tab().is_ok() {
+            self.fetch_events();
+            if self
+                .requests
+                .values()
+                .any(|(_, _, tab)| tab == &self.b.current)
+                && response["result"]["exceptionDetails"]["text"]
+                    .as_str()
+                    .is_some_and(|e| e.contains("promise did not settle"))
+            {
+                self.waiting.insert(self.sid.clone(), response);
+                return std::mem::take(&mut self.events);
+            }
         }
         self.events.push(response);
         std::mem::take(&mut self.events)
@@ -670,7 +836,14 @@ pub fn serve(state: &State, _: &Request, mut ws: WebSocket<TcpStream>) -> Result
         if !msg.is_text() {
             continue;
         }
-        let v: V = serde_json::from_str(msg.to_text()?)?;
+        let Ok(v) = serde_json::from_str::<V>(msg.to_text()?) else {
+            ws.send(Message::Text(
+                json!({"id":null,"error":{"code":-32700,"message":"Parse error"}})
+                    .to_string()
+                    .into(),
+            ))?;
+            continue;
+        };
         for message in c.handle(v) {
             ws.write(Message::Text(message.to_string().into()))?
         }
@@ -688,6 +861,26 @@ impl Connection {
         let s = |k: &str| p[k].as_str().unwrap_or_default();
         let mut j = self.b.config.clone();
         match m {
+            "Tracing.start" => {
+                ensure!(self.tracing.is_none(), "Tracing is already active");
+                self.tracing = Some(Trace::new(p, self.sid.clone()));
+            }
+            "Tracing.end" => self.finish_trace()?,
+            "Page.startScreencast" => {
+                self.screencast.insert(self.sid.clone(), p.clone());
+                self.cast_frames();
+            }
+            "Page.stopScreencast" => {
+                self.screencast.remove(&self.sid);
+            }
+            "Page.screencastFrameAck" => {}
+            "Network.emulateNetworkConditions" => {
+                if p["offline"] == true {
+                    self.offline.insert(self.b.current.clone());
+                } else {
+                    self.offline.remove(&self.b.current);
+                }
+            }
             "Page.captureScreenshot" => {
                 j.kind = "screenshot".into();
                 j.format = s("format").to_owned();
@@ -749,14 +942,31 @@ impl Connection {
                 self.b.config.width = j.width;
                 self.b.config.height = j.height;
                 self.b.config.scale = j.scale;
+                self.devices.insert(self.b.current.clone(),json!({"width":j.width,"height":j.height,"scale":j.scale,"screenWidth":p["screenWidth"],"screenHeight":p["screenHeight"]}));
+                self.apply_device()?;
             }
             "Emulation.setEmulatedMedia" => {
                 self.b.config.print_media = s("media") == "print";
                 for f in p["features"].as_array().into_iter().flatten() {
+                    if f["name"] == "prefers-reduced-motion" {
+                        self.b.config.reduced_motion = f["value"] == "reduce"
+                    }
                     if f["name"] == "prefers-color-scheme" {
                         self.b.config.dark = f["value"] == "dark"
                     }
                 }
+                self.apply_device()?;
+            }
+            "Emulation.setTouchEmulationEnabled" => {
+                let touches = if p["enabled"] == true {
+                    p["maxTouchPoints"].as_u64().unwrap_or(1)
+                } else {
+                    0
+                };
+                self.devices
+                    .entry(self.b.current.clone())
+                    .or_insert_with(|| json!({}))["touches"] = touches.into();
+                self.apply_device()?;
             }
             "Emulation.setScriptExecutionDisabled" => self.b.config.javascript = p["value"] != true,
             "Emulation.setDefaultBackgroundColorOverride" => {
@@ -804,7 +1014,22 @@ impl Connection {
                 self.b.sync()
             }
             "Input.insertText" => {
-                self.b.tab_mut()?.live()?.type_text(s("text"))?;
+                let t = self.b.tab_mut()?;
+                let expr = format!(
+                    r#"(()=>{{
+                    const field=document.activeElement;
+                    if(!field||!['INPUT','TEXTAREA'].includes(field.tagName))return false;
+                    const text={};
+                    const a=field.selectionStart??field.value.length,b=field.selectionEnd??a;
+                    field.value=field.value.slice(0,a)+text+field.value.slice(b);
+                    field.setSelectionRange?.(a+text.length,a+text.length);
+                    field.dispatchEvent(new Event('input',{{bubbles:true}}));return true;
+                }})()"#,
+                    quote(s("text"))
+                );
+                if t.eval(&expr)? != true {
+                    t.live()?.type_text(s("text"))?
+                }
             }
             "Input.dispatchKeyEvent" => {
                 let page = self.b.tab_mut()?.live()?;
@@ -816,7 +1041,20 @@ impl Connection {
                     }
                 }
             }
+            "Input.dispatchTouchEvent" => self.touch_input(p)?,
             "Input.dispatchMouseEvent" => {
+                ensure!(
+                    matches!(
+                        s("button"),
+                        "" | "none" | "left" | "right" | "middle" | "back" | "forward"
+                    ),
+                    "Invalid mouse button"
+                );
+                if matches!(s("type"), "mousePressed" | "mouseReleased")
+                    && matches!(s("button"), "" | "none")
+                {
+                    return Ok(json!({}));
+                }
                 let pos = (
                     p["x"].as_f64().unwrap_or_default() as f32,
                     p["y"].as_f64().unwrap_or_default() as f32,
@@ -859,6 +1097,36 @@ impl Connection {
                     _ => {}
                 }
             }
+            "DOM.enable" => {
+                self.enabled.insert(format!("{}:DOM.enable", self.sid));
+                if s("includeWhitespace") == "all" {
+                    self.whitespace.insert(self.sid.clone());
+                }
+            }
+            "DOM.performSearch" | "DOM.getSearchResults" | "DOM.discardSearchResults" => {
+                return self.search_nodes(m, p);
+            }
+            "DOM.getFrameOwner" => {
+                let id = s("frameId")
+                    .rsplit(':')
+                    .next()
+                    .unwrap_or("")
+                    .parse::<u32>()?;
+                let p = self.b.tab_mut()?.live()?;
+                let el = p
+                    .frames()
+                    .iter()
+                    .find(|f| f.id.0 == id)
+                    .and_then(|f| f.element)
+                    .context("unknown frame")?;
+                let index = p
+                    .dom()
+                    .traverse(p.dom().document())
+                    .position(|n| n == el)
+                    .context("frame owner not found")?
+                    + 1;
+                return Ok(json!({"nodeId":index,"backendNodeId":index}));
+            }
             "DOM.getAttributes" => {
                 let id = self.node_id(p)?;
                 return Ok(json!({"attributes":self.node_json(id,0)?["attributes"]}));
@@ -889,6 +1157,7 @@ impl Connection {
             "DOM.describeNode" | "DOM.requestNode" => {
                 let n = self.node_id(p)?;
                 return Ok(if m == "DOM.requestNode" {
+                    self.publish_node(n)?;
                     json!({"nodeId":n})
                 } else {
                     json!({"node":self.node_json(n,p["depth"].as_i64().unwrap_or(0))?})
@@ -995,7 +1264,6 @@ impl Connection {
             | "Audits.disable"
             | "WebMCP.enable"
             | "WebMCP.disable"
-            | "Emulation.setTouchEmulationEnabled"
             | "Page.enable"
             | "Page.disable"
             | "Page.bringToFront"
@@ -1006,7 +1274,6 @@ impl Connection {
             | "Network.setCacheDisabled"
             | "Network.setBypassServiceWorker"
             | "Network.clearBrowserCache"
-            | "DOM.enable"
             | "DOM.disable"
             | "CSS.enable"
             | "CSS.disable"
@@ -1077,19 +1344,21 @@ impl Connection {
     }
     fn node_json(&self, id: usize, depth: i64) -> Result<V> {
         let tab = self.b.tab()?;
+        let whitespace = self.whitespace.contains(&self.sid);
         tab.with_dom(|d|{
             let map=d.traverse(d.document()).enumerate().map(|(i,n)|(n,i+1)).collect::<HashMap<_,_>>();
             let n=d.traverse(d.document()).nth(id.saturating_sub(1)).context("node not found")?;
-            fn describe(d:&catpaw_dom::Dom,n:catpaw_dom::NodeId,map:&HashMap<catpaw_dom::NodeId,usize>,depth:i64,frame:&str)->V{
+            fn describe(d:&catpaw_dom::Dom,n:catpaw_dom::NodeId,map:&HashMap<catpaw_dom::NodeId,usize>,depth:i64,frame:&str,whitespace:bool)->V{
                 let id=map[&n];
                 let local=crate::read::tag(d,n);
                 let (ty,name)=if d.is_element(n){(1,local.to_ascii_uppercase())}else if d.node(n).is_text(){(3,"#text".into())}else if n==d.document(){(9,"#document".into())}else{(8,"#comment".into())};
                 let attrs=d.element(n).map(|e|e.attrs.iter().flat_map(|a|[a.local().to_string(),a.value.clone()]).collect::<Vec<_>>()).unwrap_or_default();
-                let mut node=json!({"nodeId":id,"backendNodeId":id,"nodeType":ty,"nodeName":name,"localName":local,"attributes":attrs,"frameId":frame,"nodeValue":d.node(n).as_text().unwrap_or_default(),"childNodeCount":d.children(n).count()});
-                if depth>0{node["children"]=V::Array(d.children(n).map(|n|describe(d,n,map,depth-1,frame)).collect())}
+                let children=d.children(n).filter(|&id|whitespace||!d.node(id).as_text().is_some_and(|s|s.chars().all(|c|c.is_whitespace()&&c!='\u{a0}'))).collect::<Vec<_>>();
+                let mut node=json!({"nodeId":id,"backendNodeId":id,"nodeType":ty,"nodeName":name,"localName":local,"attributes":attrs,"frameId":frame,"nodeValue":d.node(n).as_text().unwrap_or_default(),"childNodeCount":children.len()});
+                if depth>0{node["children"]=V::Array(children.into_iter().map(|n|describe(d,n,map,depth-1,frame,whitespace)).collect())}
                 node
             }
-            Ok(describe(d,n,&map,if depth<0{64}else{depth.min(64)},&self.b.current))
+            Ok(describe(d,n,&map,if depth<0{64}else{depth.min(64)},&self.b.current,whitespace))
         })
     }
 }
@@ -1261,5 +1530,413 @@ impl Connection {
         }
         self.events.push(answer);
         Ok(json!({}))
+    }
+}
+
+// Trace real command and navigation spans in microseconds. The CDP caller
+// selects categories and decides whether to consume events or an IO stream.
+struct Trace {
+    session: String,
+    events: Vec<V>,
+    stream: bool,
+    include: Vec<String>,
+    exclude: Vec<String>,
+}
+impl Trace {
+    fn new(params: &V, session: String) -> Self {
+        let cfg = &params["traceConfig"];
+        let strings = |v: &V| {
+            v.as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|s| s.as_str().map(str::to_owned))
+                .collect::<Vec<_>>()
+        };
+        let mut include = strings(&cfg["includedCategories"]);
+        let mut exclude = strings(&cfg["excludedCategories"]);
+        for name in params["categories"]
+            .as_str()
+            .unwrap_or("")
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if let Some(n) = name.strip_prefix('-') {
+                exclude.push(n.into())
+            } else {
+                include.push(name.into())
+            }
+        }
+        Self {
+            session,
+            events: Vec::new(),
+            stream: params["transferMode"] == "ReturnAsStream",
+            include,
+            exclude,
+        }
+    }
+    fn record(&mut self, category: &str, name: &str, start: f64, end: f64, args: V) {
+        let hit = |s: &String| {
+            s.strip_suffix('*')
+                .map_or(s == category, |prefix| category.starts_with(prefix))
+        };
+        if self.events.len() >= 100_000
+            || (!self.include.iter().any(hit)
+                && (!self.include.is_empty() || self.exclude.iter().any(hit)))
+        {
+            return;
+        }
+        self.events.push(json!({"name":name,"cat":category,"ts":(start*1e6) as u64,"dur":((end-start)*1e6) as u64,"ph":"X","pid":std::process::id(),"tid":1,"args":{"data":args}}))
+    }
+}
+impl Connection {
+    fn finish_trace(&mut self) -> Result<()> {
+        let trace = self.tracing.take().context("no active trace")?;
+        let mut done = json!({"dataLossOccurred":false});
+        if trace.stream {
+            let id = self.b.id("trace-");
+            let body = json!({"traceEvents":trace.events});
+            self.responses
+                .insert(id.clone(), STANDARD.encode(body.to_string()));
+            done["stream"] = id.into();
+            done["streamFormat"] = "json".into()
+        } else {
+            self.send(
+                &trace.session,
+                "Tracing.dataCollected",
+                json!({"value":trace.events}),
+            );
+        }
+        self.send(&trace.session, "Tracing.tracingComplete", done);
+        Ok(())
+    }
+    fn cast_frames(&mut self) {
+        if self.screencast.is_empty() {
+            return;
+        }
+        let sessions = self.screencast.clone();
+        for (id, p) in sessions {
+            if self
+                .attached
+                .get(&id)
+                .is_some_and(|target| target != &self.b.current)
+            {
+                continue;
+            }
+            let mut j = self.b.config.clone();
+            j.format = p["format"].as_str().unwrap_or("jpeg").into();
+            j.quality = p["quality"].as_u64().unwrap_or(80).clamp(1, 100) as u8;
+            for (name, dimension) in [("maxWidth", j.width), ("maxHeight", j.height)] {
+                if let Some(n) = p[name].as_u64() {
+                    j.scale = j.scale.min(n as f32 / dimension as f32).max(0.1);
+                }
+            }
+            if let Ok(shot) = self.b.tab().and_then(|t| t.snapshot(&j)) {
+                let serial = self.b.serial;
+                self.b.serial += 1;
+                self.send(&id,"Page.screencastFrame",json!({"data":STANDARD.encode(shot.bytes),"sessionId":serial,"metadata":{"offsetTop":0,"pageScaleFactor":1,"deviceWidth":j.width,"deviceHeight":j.height,"scrollOffsetX":0,"scrollOffsetY":0,"timestamp":self.timestamp()}}))
+            }
+        }
+    }
+    fn apply_device(&mut self) -> Result<()> {
+        let mut settings = self
+            .devices
+            .get(&self.b.current)
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        settings["dark"] = self.b.config.dark.into();
+        settings["print"] = self.b.config.print_media.into();
+        settings["reduce"] = self.b.config.reduced_motion.into();
+        let page = self.b.tab_mut()?.live()?;
+        page.eval(&format!("globalThis.__crowserDevice?.({settings})"))
+            .map_err(crate::page::script_error)?;
+        Ok(())
+    }
+    fn touch_input(&mut self, p: &V) -> Result<()> {
+        let kind = p["type"].as_str().unwrap_or_default();
+        ensure!(
+            matches!(
+                kind,
+                "touchStart" | "touchMove" | "touchEnd" | "touchCancel"
+            ),
+            "Invalid touch event"
+        );
+        let target = self.b.current.clone();
+        let (x, y) = if let (Some(x), Some(y)) = (
+            p["touchPoints"][0]["x"].as_f64(),
+            p["touchPoints"][0]["y"].as_f64(),
+        ) {
+            let pos = (x as f32, y as f32);
+            self.touch.insert(target.clone(), pos);
+            pos
+        } else {
+            self.touch.remove(&target).context("no active touch")?
+        };
+        let active = matches!(kind, "touchStart" | "touchMove");
+        let page = self.b.tab_mut()?;
+        let event = kind.to_lowercase();
+        let ok=page.eval(&format!(r#"(()=>{{
+            const target=document.elementFromPoint({x},{y})??document;
+            const point={{target,clientX:{x},clientY:{y},identifier:0}};
+            return target.dispatchEvent(new TouchEvent('{event}',{{bubbles:true,cancelable:true,touches:{active}?[point]:[],changedTouches:[point]}}))
+        }})()"#))?;
+        if kind == "touchEnd" && ok == true {
+            let p = page.live()?;
+            p.input_in(p.current_frame(), |cx| Ok(input::click_at(cx, x, y)))?;
+        }
+        Ok(())
+    }
+    fn search_nodes(&mut self, method: &str, p: &V) -> Result<V> {
+        let id = p["searchId"].as_str().unwrap_or_default();
+        if method == "DOM.discardSearchResults" {
+            self.search.remove(id);
+            return Ok(json!({}));
+        }
+        if method == "DOM.getSearchResults" {
+            let hits = self.search.get(id).context("no search results")?;
+            let lo = p["fromIndex"].as_u64().unwrap_or_default() as usize;
+            let hi = p["toIndex"].as_u64().unwrap_or_default() as usize;
+            let slice = hits.get(lo..hi).context("invalid range")?.to_vec();
+            for &n in &slice {
+                self.publish_node(n)?
+            }
+            return Ok(json!({"nodeIds":slice}));
+        }
+        let query = p["query"].as_str().context("query required")?;
+        let hits = self.b.tab()?.with_dom(|dom| {
+            let mut matched = crate::read::all(dom, dom.document(), query)
+                .into_iter()
+                .collect::<HashSet<_>>();
+            use catpaw_dom::xpath;
+            if let Ok(e) = xpath::compile(query)
+                && let Ok(xpath::Value::Nodes(ns)) =
+                    xpath::evaluate(dom, &e, dom.document(), &Default::default())
+            {
+                for node in ns {
+                    if let xpath::XNode::Node(id) = node {
+                        matched.insert(id);
+                    }
+                }
+            }
+            dom.traverse(dom.document())
+                .enumerate()
+                .filter(|(_, n)| {
+                    matched.contains(n) || dom.node(*n).as_text().is_some_and(|s| s.contains(query))
+                })
+                .map(|(i, _)| i + 1)
+                .take(100000)
+                .collect::<Vec<_>>()
+        });
+        let id = self.b.id("search-");
+        if self.search.len() >= 32 {
+            self.search.clear()
+        }
+        let total = hits.len();
+        self.search.insert(id.clone(), hits);
+        Ok(json!({"searchId":id,"resultCount":total}))
+    }
+    fn publish_node(&mut self, id: usize) -> Result<()> {
+        let parent = self.b.tab()?.with_dom(|d| {
+            let node = d.traverse(d.document()).nth(id.saturating_sub(1))?;
+            let parent = d.parent(node)?;
+            d.traverse(d.document())
+                .position(|n| n == parent)
+                .map(|i| i + 1)
+        });
+        if let Some(parent) = parent {
+            let node = self.node_json(id, 0)?;
+            self.event(
+                "DOM.setChildNodes",
+                json!({"parentId":parent,"nodes":[node]}),
+            )
+        }
+        Ok(())
+    }
+}
+
+impl Connection {
+    fn fetch_config(&mut self, patterns: Option<&V>) -> Result<()> {
+        let group = self.b.group();
+        if let Some(old) = self.fetch_init.remove(&self.sid)
+            && let Some(ctx) = self.b.contexts.get_mut(&group)
+        {
+            ctx.init.retain(|s| s != &old)
+        }
+        let script = if let Some(rules) = patterns {
+            let script = format!(
+                "{}\n__crowserFetch?.enable({rules});",
+                include_str!("fetch.js")
+            );
+            self.fetch_init.insert(self.sid.clone(), script.clone());
+            if let Some(ctx) = self.b.contexts.get_mut(&group) {
+                ctx.init.push(script.clone());
+            }
+            script
+        } else {
+            "globalThis.__crowserFetch?.disable()".into()
+        };
+        if let Ok(t) = self.b.tab_mut() {
+            t.live()?.eval(&script).map_err(crate::page::script_error)?;
+        }
+        Ok(())
+    }
+    fn fetch_events(&mut self) {
+        if self.fetch_init.is_empty() {
+            return;
+        }
+        let Some(sid) = self
+            .fetch_init
+            .keys()
+            .find(|id| self.attached.get(*id) == Some(&self.b.current) || id.is_empty())
+            .cloned()
+        else {
+            return;
+        };
+        let Ok(tab) = self.b.tab_mut() else { return };
+        let Ok(V::Array(list)) = tab.eval("globalThis.__crowserFetch?.drain()??[]") else {
+            return;
+        };
+        let frame = self.b.current.clone();
+        for entry in list.into_iter().take(128) {
+            let Some(index) = entry["id"].as_u64() else {
+                continue;
+            };
+            let id = self.b.id("fetch-");
+            let kind = if entry["resourceType"] == "Image" {
+                if let Some(url) = entry["url"].as_str() {
+                    self.held_images.insert(id.clone(), url.into());
+                }
+                "Image"
+            } else {
+                "Fetch"
+            };
+            let req = json!({"url":entry["url"],"method":entry["method"],"headers":entry["headers"],"postData":entry["postData"],"hasPostData":entry["postData"].is_string(),"initialPriority":"High","referrerPolicy":"strict-origin-when-cross-origin"});
+            self.requests
+                .insert(id.clone(), (sid.clone(), index, frame.clone()));
+            self.send(&sid,"Network.requestWillBeSent",json!({"requestId":id,"loaderId":self.loaders.get(&frame),"frameId":frame,"documentURL":entry["url"],"request":req,"timestamp":self.timestamp(),"wallTime":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64(),"initiator":{"type":"script"},"type":kind,"redirectHasExtraInfo":false}));
+            self.send(&sid,"Fetch.requestPaused",json!({"requestId":id,"networkId":id,"frameId":frame,"resourceType":kind,"request":req}));
+        }
+    }
+    fn fetch_resume(&mut self, method: &str, p: &V) -> Result<V> {
+        let key = p["requestId"].as_str().context("requestId required")?;
+        let (sid, index, tab) = self.requests.remove(key).context("unknown fetch")?;
+        ensure!(
+            sid == self.sid && tab == self.b.current,
+            "request belongs to a different session"
+        );
+        if let Some(url) = self.held_images.remove(key) {
+            let bytes = match method {
+                "Fetch.failRequest" => Vec::new(),
+                "Fetch.fulfillRequest" => {
+                    STANDARD.decode(p["body"].as_str().unwrap_or_default())?
+                }
+                _ => {
+                    let dest = url::Url::parse(p["url"].as_str().unwrap_or(&url))?;
+                    crate::net::asset(&self.b.tab()?.options, &self.b.config, &dest, None)
+                        .unwrap_or_default()
+                }
+            };
+            if bytes.is_empty() {
+                self.event("Network.loadingFailed",json!({"requestId":key,"timestamp":self.timestamp(),"type":"Image","errorText":"net::ERR_FAILED"}));
+            } else {
+                self.event("Network.loadingFinished",json!({"requestId":key,"timestamp":self.timestamp(),"encodedDataLength":bytes.len()}));
+            }
+            self.b.tab_mut()?.image_ready(&url, bytes)?;
+        } else {
+            let mut params = p.clone();
+            for field in ["body", "postData"] {
+                if let Some(encoded) = params[field].as_str() {
+                    let raw = STANDARD.decode(encoded)?;
+                    params[field] = String::from_utf8_lossy(&raw).as_ref().into()
+                }
+            }
+            self.b.tab_mut()?.eval(&format!(
+                "globalThis.__crowserFetch.resume({index},'{}',{params})",
+                method
+            ))?;
+        }
+        self.fetch_events();
+        if !self.requests.values().any(|(_, _, frame)| frame == &tab)
+            && let Some(mut response) = self.waiting.remove(&sid)
+        {
+            match self
+                .b
+                .tab_mut()?
+                .eval("globalThis.__crowserObjects.__pending")
+            {
+                Ok(result) => response["result"] = json!({"result":result}),
+                Err(e) => response["result"]["exceptionDetails"]["text"] = e.to_string().into(),
+            }
+            self.events.push(response);
+        }
+        Ok(json!({}))
+    }
+}
+
+fn frame_tree(root: &V, children: &[V]) -> V {
+    let nested = children
+        .iter()
+        .filter(|child| child["parentId"] == root["id"])
+        .map(|c| frame_tree(c, children))
+        .collect::<Vec<_>>();
+    json!({"frame":root,"resources":[],"childFrames":nested})
+}
+impl Connection {
+    fn children(&mut self) -> Result<Vec<V>> {
+        let top = self.b.current.clone();
+        let page = self.b.tab_mut()?.live()?;
+        let key = |id: u32| {
+            if id == 0 {
+                top.clone()
+            } else {
+                format!("{top}:child:{id}")
+            }
+        };
+        Ok(page.frames().into_iter().filter(|f|!f.popup&&f.id.0!=0).map(|f|{
+            let parent=f.parent.unwrap_or(catpaw_engine::FrameId(0));
+            let name=f.element.and_then(|el|{
+                let state=page.frame_state(parent)?;
+                let dom=state.dom.borrow();
+                dom.attr(el,"name").or(dom.attr(el,"id")).map(str::to_string)
+            }).unwrap_or_default();
+            json!({"id":key(f.id.0),"parentId":key(parent.0),"loaderId":format!("{}-{}",key(f.id.0),page.document_epoch(f.id).unwrap_or_default()),"name":name,"url":f.url.as_str(),"mimeType":"text/html","securityOrigin":f.url.origin().ascii_serialization(),"domainAndRegistry":f.url.host_str().unwrap_or_default()})
+        }).collect())
+    }
+    fn child_context(&mut self, child: &V, name: &str, world: usize) -> usize {
+        let index = child["id"]
+            .as_str()
+            .and_then(|s| s.rsplit(':').next())
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or_default();
+        let id = index * 1000 + world;
+        let unique = self.b.id("frame-exec-");
+        self.event("Runtime.executionContextCreated",json!({"context":{"id":id,"uniqueId":unique,"origin":child["securityOrigin"],"name":name,"auxData":{"frameId":child["id"],"isDefault":world==1,"type":if world==1{"default"}else{"isolated"}}}}));
+        id
+    }
+    fn switch_frame(&mut self, mut id: u32) -> Result<()> {
+        let page = self.b.tab_mut()?.live()?;
+        let frames = page.frames();
+        let mut chain = vec![];
+        while id != 0 {
+            let frame = frames
+                .iter()
+                .find(|f| f.id.0 == id)
+                .context("detached frame")?;
+            let parent = frame.parent.context("missing parent")?;
+            let state = page.frame_state(parent).context("missing frame")?;
+            chain.push(crate::browser::path(
+                &state.dom.borrow(),
+                frame.element.context("not an iframe")?,
+            ));
+            id = parent.0;
+        }
+        page.select_top_frame();
+        for selector in chain.iter().rev() {
+            if let Err(e) = page.select_frame(selector) {
+                page.select_top_frame();
+                return Err(e.into());
+            }
+        }
+        Ok(())
     }
 }

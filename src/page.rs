@@ -27,6 +27,7 @@ pub struct Tab {
     pub notes: Vec<String>,
     pub markdown: Option<String>,
     pub folder: Option<std::path::PathBuf>,
+    pub images: std::collections::HashMap<String, Vec<u8>>,
 }
 pub fn quote(s: &str) -> String {
     V::from(s).to_string()
@@ -57,9 +58,10 @@ impl Session {
             mut html,
             markdown,
             encoding,
+            raw_source,
             headers,
-        } = self.load(j, &mut options, url)?;
-        let source = interactive.then(|| html.clone());
+        } = self.load(j, &mut options, url, interactive)?;
+        let source = interactive.then(|| raw_source.unwrap_or_else(|| html.clone()));
         let mut notes = Vec::new();
         let raw = markdown.then(|| html.clone());
         // Parse only once on script-free pages, including large scraping jobs.
@@ -141,8 +143,16 @@ impl Session {
                 html = prepared.0;
                 sources = prepared.1;
             }
-            if !self.init.is_empty() {
-                let source = self.init.join("\n;\n").replace("</script", "<\\/script");
+            let device = json!({"dark":j.dark,"reduce":j.reduced_motion,"print":j.print_media,"width":j.width,"height":j.height,"scale":j.scale});
+            let platform = format!(
+                "{}\n{}\n__crowserDevice({device});",
+                include_str!("web.js"),
+                include_str!("visibility.js")
+            );
+            let bootstrap = needs_script || !self.init.is_empty();
+            if bootstrap {
+                let source = format!("{}\n{}", platform, self.init.join("\n;\n"))
+                    .replace("</script", "<\\/script");
                 let pre = format!("<script>{source}\ndocument.currentScript?.remove()</script>");
                 let offset = html
                     .find('>')
@@ -168,8 +178,9 @@ impl Session {
                     }
                 }
             }
-            p.eval(include_str!("visibility.js"))
-                .map_err(script_error)?;
+            if !bootstrap {
+                p.eval(&platform).map_err(script_error)?;
+            }
             if !j.blocked("style") {
                 let preloads = read::all(&p.dom(), p.dom().document(), "link");
                 for (index, n) in preloads.into_iter().enumerate().take(64) {
@@ -233,7 +244,11 @@ impl Session {
                 None
             },
             markdown: raw,
+            images: Default::default(),
         };
+        if !markdown && live && !j.blocked("image") {
+            tab.load_images(j, start + Duration::from_millis(j.timeout_ms))?;
+        }
         if !markdown {
             tab.perform(j, start + Duration::from_millis(j.timeout_ms))?
         }
@@ -545,6 +560,64 @@ impl Tab {
         page.settle(&limits);
         page.follow_navigations().map_err(script_error)?;
         self.url = page.url();
+        Ok(())
+    }
+    fn load_images(&mut self, j: &Job, deadline: Instant) -> Result<()> {
+        let base = self.live()?.state().base_url();
+        let urls = self.with_dom(|d| {
+            read::all(d, d.document(), "img[src]")
+                .into_iter()
+                .take(128)
+                .filter_map(|node| base.join(d.attr(node, "src")?).ok())
+                .collect::<Vec<_>>()
+        });
+        let mut size = 0usize;
+        for url in urls {
+            if self.images.contains_key(url.as_str()) || size >= 64 * 1024 * 1024 {
+                continue;
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            let key = quote(url.as_str());
+            let held = self
+                .live()?
+                .eval(&format!("globalThis.__crowserFetch?.image({key})"))
+                .unwrap_or_default();
+            if held == "true" {
+                self.images.insert(url.to_string(), Vec::new());
+                continue;
+            }
+            let mut opt = self.options.clone();
+            opt.net.timeout = deadline
+                .saturating_duration_since(Instant::now())
+                .min(Duration::from_secs(3));
+            let bytes = net::asset(&opt, j, &url, self.folder.as_deref()).unwrap_or_default();
+            size += bytes.len();
+            self.image_ready(url.as_str(), bytes)?;
+        }
+        Ok(())
+    }
+    pub fn image_ready(&mut self, url: &str, bytes: Vec<u8>) -> Result<()> {
+        let (w, h) = image::ImageReader::new(std::io::Cursor::new(&bytes))
+            .with_guessed_format()
+            .ok()
+            .and_then(|r| r.into_dimensions().ok())
+            .unwrap_or((0, 0));
+        self.images.insert(url.to_owned(), bytes);
+        let src = quote(url);
+        let js = format!(
+            r#"(()=>{{
+            for(const img of document.querySelectorAll('img[src]')){{
+                if(new URL(img.getAttribute('src'),document.baseURI).href!=={src})continue;
+                for(const [key,value] of Object.entries({{naturalWidth:{w},naturalHeight:{h},complete:true,currentSrc:{src}}})){{
+                    try{{Object.defineProperty(img,key,{{configurable:true,value}})}}catch{{}}
+                }}
+                img.dispatchEvent(new Event({w}?'load':'error'));
+            }}
+        }})()"#
+        );
+        let _ = self.live()?.eval(&js);
         Ok(())
     }
     pub fn snapshot(&self, j: &Job) -> Result<capture::Shot> {

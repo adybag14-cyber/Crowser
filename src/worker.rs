@@ -51,9 +51,14 @@ impl Drop for Worker {
 }
 impl Worker {
     fn start() -> Result<Self> {
-        let mut p = Command::new(std::env::current_exe()?)
-            .arg("__worker")
-            .env_clear()
+        let mut command = Command::new(std::env::current_exe()?);
+        command.arg("__worker").env_clear();
+        // Winsock needs the system installation path, even for loopback sockets.
+        #[cfg(windows)]
+        if let Some(root) = std::env::var_os("SystemRoot") {
+            command.env("SystemRoot", root);
+        }
+        let mut p = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()?;

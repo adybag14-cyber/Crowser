@@ -24,6 +24,7 @@ pub struct Input {
     pub html: String,
     pub markdown: bool,
     pub encoding: &'static str,
+    pub raw_source: Option<String>,
     pub headers: V,
 }
 pub fn parse_url(s: &str) -> Result<Url> {
@@ -187,11 +188,18 @@ impl Session {
         };
         Ok(opt)
     }
-    pub fn load(&mut self, j: &Job, opt: &mut PageOptions, mut url: Url) -> Result<Input> {
+    pub fn load(
+        &mut self,
+        j: &Job,
+        opt: &mut PageOptions,
+        mut url: Url,
+        interactive: bool,
+    ) -> Result<Input> {
         let mut status = 0;
         let mut headers = json!({});
         let mut md = false;
         let mut encoding = "UTF-8";
+        let mut raw_source = None;
         let html = if let Some(s) = &j.html {
             s.clone()
         } else if url.as_str() == "about:blank" {
@@ -272,6 +280,9 @@ impl Session {
             let doc = catpaw_fetch::decode_document(&bytes, charset.as_deref());
             encoding = doc.encoding;
             let decoded = doc.text;
+            if interactive {
+                raw_source = Some(decoded.clone())
+            }
             md = j.prefer_markdown && mime == "text/markdown" && j.kind == "markdown";
             if !md
                 && matches!(
@@ -300,6 +311,7 @@ impl Session {
             html,
             markdown: md,
             encoding,
+            raw_source,
             headers,
         })
     }

@@ -158,7 +158,15 @@ pub fn paint(
             let mut size = 0usize;
             for n in all(d, d.document(), "img[src]").into_iter().take(128) {
                 if let Some(url) = d.attr(n, "src").and_then(|s| base.join(s).ok())
-                    && let Ok(bytes) = net::asset(&tab.options, j, &url, tab.folder.as_deref())
+                    && let Some(bytes) = tab
+                        .images
+                        .get(url.as_str())
+                        .map(std::borrow::Cow::Borrowed)
+                        .or_else(|| {
+                            net::asset(&tab.options, j, &url, tab.folder.as_deref())
+                                .ok()
+                                .map(std::borrow::Cow::Owned)
+                        })
                     && let Some(map) = bitmap(&bytes)
                 {
                     size += map.data().len();
