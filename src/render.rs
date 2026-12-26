@@ -1,10 +1,5 @@
 //! One output or a bundle. Page script for data runs after all other reads.
-use crate::{
-    job::{BUNDLE, Job},
-    net::Session,
-    page::Tab,
-    pdf,
-};
+use crate::{job::Job, net::Session, page::Tab, pdf, read::Reader};
 use anyhow::Result;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value as V, json};
@@ -25,14 +20,48 @@ impl Output {
 impl Tab {
     fn bundle(&mut self, j: &Job) -> Result<V> {
         let mut data = json!({});
-        for &key in BUNDLE {
-            if j.wants(key) {
-                data[key] = match key {
-                    "screenshot" => self.snapshot(j)?.value(),
-                    "data" => self.eval(&j.script)?,
-                    _ => self.read(key, j)?,
+        if j.wants("screenshot") {
+            data["screenshot"] = self.snapshot(j)?.value();
+        }
+        // Selection and style resolution share one DOM borrow. Capture
+        // stays first and arbitrary script stays last, as in a single read.
+        let markdown = j.wants("markdown");
+        let text = j.wants("text");
+        let html = j.wants("html");
+        if text || (markdown && self.markdown.is_none()) {
+            self.with_dom(|dom| -> Result<()> {
+                let reader = Reader::styled(
+                    dom,
+                    &self.url,
+                    j,
+                    Some(&self.options),
+                    self.folder.as_deref(),
+                )?;
+                if markdown {
+                    data["markdown"] = self
+                        .markdown
+                        .clone()
+                        .unwrap_or_else(|| reader.text(true))
+                        .into();
                 }
+                if html {
+                    data["html"] = reader.html().into();
+                }
+                if text {
+                    data["text"] = reader.text(false).into();
+                }
+                Ok(())
+            })?;
+        } else {
+            if markdown {
+                data["markdown"] = self.read("markdown", j)?;
             }
+            if html {
+                data["html"] = self.read("html", j)?;
+            }
+        }
+        if j.wants("data") {
+            data["data"] = self.eval(&j.script)?;
         }
         Ok(data)
     }

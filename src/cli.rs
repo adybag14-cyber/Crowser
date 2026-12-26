@@ -319,6 +319,7 @@ pub fn run(args: Vec<String>) -> Result<u8> {
     {
         session.jar = Some(fs::read_to_string(file).context("io: reading cookie jar")?)
     }
+    let structured_errors = data["json"] == true || data["timings"] == true;
     let mut exit = 0;
     // A bounded batch keeps the order of both stdout and file numbers.
     for (i, group) in urls.chunks(workers).enumerate() {
@@ -327,7 +328,9 @@ pub fn run(args: Vec<String>) -> Result<u8> {
             let id = (i * workers + offset + 1).to_string();
             data["url"] = url.clone().into();
             let mut sess = session.clone();
-            let j = Job::parse(&cmd, data.clone())?;
+            // A single job owns its complete input, including large inline documents.
+            let input = if many { data.clone() } else { data.take() };
+            let j = Job::parse(&cmd, input)?;
             let name = id.clone();
             let until = std::time::Instant::now() + std::time::Duration::from_millis(j.timeout_ms);
             let (tx, rx) = std::sync::mpsc::sync_channel(1);
@@ -364,7 +367,7 @@ pub fn run(args: Vec<String>) -> Result<u8> {
                 Err(e) => {
                     let (code, _, error) = failure(&e, &id);
                     exit = exit.max(code);
-                    if data["json"] == true || data["timings"] == true {
+                    if structured_errors {
                         emit(&path, format!("{error}\n").as_bytes(), sync)?
                     } else {
                         eprintln!("crowser: page {id}: {e}")

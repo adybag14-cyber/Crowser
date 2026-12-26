@@ -17,6 +17,19 @@ pub fn first(d: &Dom, root: Id, css: &str) -> Option<Id> {
     }
     query::query_first(d, root, &Selectors::parse(css)?)
 }
+fn selected_root(dom: &Dom, job: &Job) -> Result<Id> {
+    let Some(root) = first(dom, dom.document(), &job.selector) else {
+        bail!("no_such_element: nothing matches {}", job.selector)
+    };
+    Ok(root)
+}
+
+/// Serializing markup never needs URL resolution or a visibility cascade.
+pub fn html(dom: &Dom, job: &Job) -> Result<String> {
+    let root = selected_root(dom, job)?;
+    Ok(to_html(dom, root, root == dom.document()))
+}
+
 pub fn all(d: &Dom, root: Id, css: &str) -> Vec<Id> {
     if css.is_empty() || css == ":scope" {
         return vec![root];
@@ -97,9 +110,7 @@ impl<'a> Reader<'a> {
         options: Option<&catpaw_engine::PageOptions>,
         folder: Option<&std::path::Path>,
     ) -> Result<Self> {
-        let Some(root) = first(dom, dom.document(), &job.selector) else {
-            bail!("no_such_element: nothing matches {}", job.selector)
-        };
+        let root = selected_root(dom, job)?;
         let base = first(dom, dom.document(), "base[href]")
             .and_then(|id| url.join(dom.attr(id, "href")?).ok())
             .unwrap_or_else(|| url.clone());

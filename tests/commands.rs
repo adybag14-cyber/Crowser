@@ -3537,3 +3537,26 @@ fn exported_callbacks_cannot_outlive_their_source_window() {
         json!([42, 23, "undefined", "TypeError", "TypeError", "TypeError"])
     );
 }
+
+#[test]
+fn html_serialization_skips_styling_but_keeps_the_selected_root() {
+    let html = "<base href='https://site.test/a/'><style>em{display:none}</style><main><em>raw</em>shown</main>";
+    let selected = json(&["html", "--html", html, "--selector", "main", "--json"]);
+    assert_eq!(selected["content"], "<main><em>raw</em>shown</main>");
+    let bundle = json(&[
+        "render",
+        "--html",
+        html,
+        "--selector",
+        "main",
+        "--outputs",
+        "text,html,markdown",
+    ]);
+    assert_eq!(bundle["html"], selected["content"]);
+    assert_eq!(bundle["text"], "shown");
+    assert_eq!(bundle["markdown"], "shown\n");
+    let missing = invoke(&["html", "--html", html, "--selector", ".missing", "--json"]);
+    assert!(!missing.status.success());
+    let failure: serde_json::Value = serde_json::from_slice(&missing.stdout).unwrap();
+    assert!(failure.to_string().contains("no_such_element"));
+}

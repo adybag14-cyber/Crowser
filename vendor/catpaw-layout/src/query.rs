@@ -452,13 +452,26 @@ impl LayoutTree {
             while let Some(el) = prev {
                 if let Some(context) = self.boxes[parent].inline.as_ref() {
                     let mut found = false;
+                    let extent = if mode.is_vertical() {
+                        content.height
+                    } else {
+                        content.width
+                    };
+                    let inline_end = |start: f32, width: f32| {
+                        if mode.is_bidi_ltr() {
+                            start + width
+                        } else {
+                            extent - start
+                        }
+                    };
                     for line in context.layout.lines() {
+                        let mut line_end: Option<f32> = None;
                         for item in line.items() {
                             let end = match item {
                                 parley::PositionedLayoutItem::GlyphRun(run)
                                     if Self::within(dom, node_of_brush(run.style().brush), el) =>
                                 {
-                                    Some(run.offset() + run.advance())
+                                    Some(inline_end(run.offset(), run.advance()))
                                 }
                                 parley::PositionedLayoutItem::InlineBox(atom) => {
                                     let child = BoxId::from_taffy(taffy::NodeId::from(atom.id));
@@ -466,7 +479,7 @@ impl LayoutTree {
                                         .get(child)
                                         .and_then(|b| b.node)
                                         .filter(|&n| Self::within(dom, n, el))
-                                        .map(|_| atom.x + atom.width)
+                                        .map(|_| inline_end(atom.x, atom.width))
                                 }
                                 _ => None,
                             };
@@ -474,7 +487,11 @@ impl LayoutTree {
                                 found = true;
                                 if inline {
                                     block = line.metrics().block_min_coord;
-                                    advance = end;
+                                    // Run positions already include bidi reordering and
+                                    // text alignment. Use the furthest logical end on
+                                    // the last matching line, including split runs.
+                                    advance = line_end.map_or(end, |old| old.max(end));
+                                    line_end = Some(advance);
                                 } else {
                                     block = line.metrics().block_max_coord;
                                 }

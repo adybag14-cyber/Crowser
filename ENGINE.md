@@ -185,3 +185,7 @@ Crowser passes the containing block's axes, the child's own writing direction an
 [Same-origin window assignments](vendor/catpaw-bindings-boa/src/peer.rs) now support plain author objects and callbacks. The source keeps its own JS objects. Wrappers in another document identify the active source frame and document generation. Each property read, assignment or call rechecks access. An object sent back to its owner retains identity. Ordinary method calls preserve the owning object as their receiver.
 
 The bridge limits each source to 8,192 live exports. Native objects and arrays still use serialization where supported, and only string and index property reads and writes are forwarded. Reentrant sync calls, complete reflective operations, DOM arguments and live child documents remain incomplete. A script move can give the correct event result even though a parent has only a snapshot of the destination tree.
+
+## 0.3.0-dev.23 development
+
+The CLI moves single-job inputs into the parser. Serializing a selected HTML subtree skips base URL discovery and style resolution. A bundle shares a reader and a selection for HTML, Markdown and plain text while keeping script output last. Static positions of inline boxes following a right-to-left run now use the logical end of the last occupied line.

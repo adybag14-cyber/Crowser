@@ -43,6 +43,19 @@ def main():
         hanging = render("Ahem.ttf", '<div style="width:2ch;white-space:pre-wrap">XX       X</div>')
         assert hanging.tobytes() == render("Ahem.ttf", "XX<br>X").tobytes(), "Trailing spaces should hang"
         print("Preserved and hanging whitespace passed")
+        # A right-aligned final line starts halfway across this 4em box.
+        # The next inline box belongs at its logical end. Converting its
+        # visual position twice would move it out of the containing block.
+        for flow, bounds in [("horizontal-tb", (20,20,40,40)),
+                             ("vertical-lr", (20,20,40,40)),
+                             ("vertical-rl", (40,20,60,40))]:
+            fig=render("Ahem.ttf", f"""<div style="position:relative;direction:rtl;
+                writing-mode:{flow};font-size:20px;line-height:20px;width:80px;
+                height:80px;color:transparent">1 2 34<span
+                style="position:absolute;color:black">X</span></div>""")
+            observed=ImageChops.invert(fig).getbbox()
+            assert observed==bounds,(flow,observed)
+        print("RTL inline static positions use the last line in all three writing modes")
         styles = folder / "sheets"
         styles.mkdir()
         (styles / "face.css").write_text("""@import "cycle.css";

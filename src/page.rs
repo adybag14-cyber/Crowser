@@ -437,6 +437,9 @@ impl Tab {
         self.with_dom(read::title)
     }
     pub fn read(&self, kind: &str, j: &Job) -> Result<V> {
+        if kind == "html" {
+            return self.with_dom(|dom| read::html(dom, j).map(Into::into));
+        }
         if kind == "markdown"
             && let Some(md) = &self.markdown
         {
@@ -445,7 +448,6 @@ impl Tab {
         self.with_dom(|d| {
             let r = Reader::styled(d, &self.url, j, Some(&self.options), self.folder.as_deref())?;
             Ok(match kind {
-                "html" => r.html().into(),
                 "text" => r.text(false).into(),
                 "markdown" => r.text(true).into(),
                 "metadata" => r.metadata(),
