@@ -1,6 +1,6 @@
 # Crowser downloads
 
-[Preview 0.3.0-dev.8](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.8) packages commit 2b394c1. All ten targets passed their [platform checks](https://github.com/adybag14-cyber/Crowser/actions/runs/51999206359), including native Mac tests and Android API 28 linker tests. Its [WPT report](../bench/wpt/0.3.0-dev.8/README.md) uses a separate CPU-optimized build from that same revision. For the preview, substitute 0.3.0-dev.8 in the example commands below and use the checksum file from the preview.
+[Preview 0.3.0-dev.17](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.17) packages commit 00ca656. All ten targets passed their [platform checks](https://github.com/adybag14-cyber/Crowser/actions/runs/52019989387), including native Mac tests and Android API 28 linker tests. Its [WPT report](../bench/wpt/0.3.0-dev.17/README.md) uses a separate CPU-optimized build from that same revision. For the preview, substitute 0.3.0-dev.17 in the example commands below and use the checksum file from the preview.
 
 ## Stable 0.2.2
 
