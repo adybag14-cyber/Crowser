@@ -1,0 +1,37 @@
+{
+  "bursts": [
+    {
+      "listener_bytes": 15142912,
+      "workers_bytes": 39239680,
+      "workers": 4
+    },
+    {
+      "listener_bytes": 16461824,
+      "workers_bytes": 39239680,
+      "workers": 4
+    },
+    {
+      "listener_bytes": 16527360,
+      "workers_bytes": 39239680,
+      "workers": 4
+    },
+    {
+      "listener_bytes": 16539648,
+      "workers_bytes": 39239680,
+      "workers": 4
+    },
+    {
+      "listener_bytes": 16551936,
+      "workers_bytes": 39239680,
+      "workers": 4
+    }
+  ],
+  "idle": {
+    "listener_bytes": 16551936,
+    "workers_bytes": 39239680,
+    "workers": 4
+  },
+  "sha256": "4c940b88f29d81924e24b3fc3ce2604971a393661a30e8d0ecb0b47efa1b5044",
+  "requests": 5000,
+  "clients": 200
+}

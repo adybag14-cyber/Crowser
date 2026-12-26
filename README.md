@@ -4,7 +4,7 @@ A Rust port of [Blood Browser](https://github.com/context-dot-dev/blood-browser)
 
 **Status** — The eleven page commands share a Rust page pipeline. Interactive sessions use Rust implementations of the browser protocols and a subset of their commands. Crowser uses CatPaw’s Rust engine libraries for the underlying web platform. This is a behavioural port. It does not reproduce every feature of Blood’s original engine.
 
-[Performance results](bench/RESULTS.md) · [Feature coverage and limits](COVERAGE.md) · [Test instructions](TESTING.md) · [Plan](PLAN.md) · [Work log](WORKLOG.md)
+[Performance](bench/REPLICATION.md) · [Web Platform Tests](bench/wpt/README.md) · [Feature coverage and limits](COVERAGE.md) · [Test instructions](TESTING.md) · [Plan](PLAN.md) · [Work log](WORKLOG.md)
 
 ## Download Crowser 0.2.2
 
@@ -14,25 +14,28 @@ Unpack the archive and run `crowser version` or `.\crowser.exe version`. Add the
 
 0.2.2 fixes repeated constructor access inside loops, defers more browser setup, corrects editing inheritance and uses mimalloc on Linux. The downloadable archives include earlier measurements for reference. Current reports live on the [port branch](https://github.com/adybag14-cyber/Crowser/tree/port/rust-browser/bench).
 
-0.2.1 adds local and same-origin web fonts in captures, CSS imports, partial CSS Typed OM, matrix and point geometry, and deferred loading of script interfaces. The [coverage notes](COVERAGE.md) describe the supported subset.
+0.2.1 added local and same-origin web fonts in captures, CSS imports, partial CSS Typed OM, matrix and point geometry, and deferred loading of script interfaces. The [coverage notes](COVERAGE.md) describe the supported subset.
 
 0.2.0 added a 2D offscreen canvas in pages and dedicated workers, same-origin frame snapshots, an optional local certificate authority bundle and changes to loading, visibility checks and encoding. Set `CROWSER_EXTRA_CA_CERTS` to the path of a trusted PEM file before starting the browser to extend its root store. See [the engine notes](vendor/README.md) and [the Web Platform Tests comparison method](tests/wpt/README.md).
 
 ## Validation
 
-Crowser 0.2.1 matched the released Blood CLI on all 364 extraction inputs. The full set of CDP, Puppeteer and Playwright checks passed 222 of 360 cases with Crowser and 345 with Blood. Review the [individual outcomes](bench/protocol-results.json) for the operations you rely on. The [coverage notes](COVERAGE.md) also describe JavaScript, graphics and isolation limits.
+Crowser 0.2.2 matched the released Blood CLI on all 364 extraction inputs. The full set of CDP, Puppeteer and Playwright checks passed 222 of 360 cases with Crowser and 345 with Blood. Review the [individual outcomes](bench/protocol-results.json) for the operations you rely on. The [coverage notes](COVERAGE.md) also describe JavaScript, graphics and isolation limits.
 
-### 0.2.1 speed against Blood Browser 0.1.1
+### 0.2.2 speed against Blood Browser 0.1.1
 
-The same Linux host ran 100 measured pairs per job. Each cell shows **Crowser wins / Blood wins / inconclusive** out of 12 comparable jobs. PDF is timed separately because the two programs produce different documents.
+The native Linux x64 build led on **23 of 24 comparable jobs** in a 1,000-pair repeat on this machine. The one inconclusive result was a fresh CLI fetching HTML over loopback. The measured medians were 5.960 ms for Crowser and 5.993 ms for Blood. The 95% interval for the ratio was 0.979–1.033.
 
-| 0.2.1 build | Fresh CLI | Resident HTTP |
-| --- | ---: | ---: |
-| [Native CPU](bench/RESULTS.md) | 12 / 0 / 0 | 11 / 1 / 0 |
-| [Portable glibc](bench/GNU.md) | 10 / 1 / 1 | 11 / 1 / 0 |
-| [Portable musl](bench/PORTABLE.md) | 8 / 1 / 3 | 3 / 6 / 3 |
+Each cell below shows **Crowser wins / Blood wins / inconclusive** out of 12 comparable jobs. The initial trial used 100 measured pairs per job. A separate repeat ran every native job with 1,000 pairs after four comparisons were inconclusive. PDF is timed separately because the two programs produce different documents.
 
-On this machine the native port took 5.743 ms for a warm worker to create and query 200 DOM nodes. Blood took 4.612 ms. The native loopback HTTP lead was narrow. Its bootstrap interval started at 1.001×. The reports include input definitions, output checks, sample data and uncertainty.
+| Linux x64 build | Pairs per job | Fresh CLI | Resident HTTP |
+| --- | ---: | ---: | ---: |
+| [Local, native CPU](bench/RESULTS.md) | 100 | 9 / 0 / 3 | 11 / 0 / 1 |
+| [Local, native CPU repeat](bench/REPLICATION.md) | 1,000 | 11 / 0 / 1 | 12 / 0 / 0 |
+| [Download, glibc](bench/GNU.md) | 100 | 6 / 0 / 6 | 10 / 0 / 2 |
+| [Download, static musl](bench/PORTABLE.md) | 100 | 12 / 0 / 0 | 8 / 0 / 4 |
+
+The previous release trailed Blood on the resident 200-node JS job. Crowser led in both native 0.2.2 trials. In the larger run the median was 3.941 ms versus 4.758 ms. The [five-burst memory check](bench/memory/README.md) also shows a cost. Four native page workers retained 63.4 MiB after the bursts, versus 37.4 MiB on 0.2.1. Results are specific to these inputs, machine and compiler settings.
 
 ### 0.2.1 standards coverage
 

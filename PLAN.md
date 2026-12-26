@@ -42,4 +42,7 @@ Each checked item above records an implemented work area. [Coverage](COVERAGE.md
 
 - [x] Correct repeated global reads, default media queries and editing state. Exercise loops and setter overrides.
 - [x] Evaluate an alternative Linux allocator and defer optional page setup.
-- [ ] Verify the package checks and repeat the same paired measurements for the fixed version.
+- [x] Verify the package checks and repeat the same paired measurements for the fixed version.
+- [x] Measure resident memory after 5,000 requests and correct delayed purging in the listener.
+- [x] Repeat every native speed workload with 1,000 measured pairs. Keep the initial run.
+- [ ] Report all selected WPT outcomes for 0.2.2, including gains and losses.

@@ -8,18 +8,26 @@ ROOT=Path(__file__).parent
 parser=argparse.ArgumentParser()
 group=parser.add_mutually_exclusive_group()
 group.add_argument("--portable", action="store_true", help="Report on the distributed Linux musl x64 executable")
+group.add_argument("--replication", action="store_true", help="Use the second native run with 1000 pairs per job")
 group.add_argument("--gnu",action="store_true",help="Report on the distributed Linux glibc x64 executable")
 args=parser.parse_args()
 if not __debug__:
     parser.error("enable assertions to verify benchmark data")
-source="gnu.json" if args.gnu else "portable.json" if args.portable else "results.json"
-out="GNU.md" if args.gnu else "PORTABLE.md" if args.portable else "RESULTS.md"
+source="replication.json" if args.replication else "gnu.json" if args.gnu else "portable.json" if args.portable else "results.json"
+out="REPLICATION.md" if args.replication else "GNU.md" if args.gnu else "PORTABLE.md" if args.portable else "RESULTS.md"
 data=json.loads((ROOT/source).read_text(encoding="utf8"))
 previous=json.loads((ROOT/"history/v0.1.0-native.json").read_text(encoding="utf8"))
-baseline=json.loads((ROOT/"history/v0.2.0-native.json").read_text(encoding="utf8"))
-assert data["binaries"][1]["name"]=="crowser 0.2.1"
+build="gnu" if args.gnu else "musl" if args.portable else "native"
+baseline=json.loads((ROOT/f"history/v0.2.1-{build}.json").read_text(encoding="utf8"))
+if args.replication:
+    primary=json.loads((ROOT/"results.json").read_text(encoding="utf8"))
+    assert data["binaries"]==primary["binaries"]
+    assert data["runs"]==1000 and primary["runs"]==100 and data["warmup"]==primary["warmup"]
+    assert [(j["mode"],j["name"],j["canonical_sha256"]) for j in primary["jobs"]]==[
+            (j["mode"],j["name"],j["canonical_sha256"]) for j in data["jobs"]]
+assert data["binaries"][1]["name"]=="crowser 0.2.2"
 assert previous["binaries"][0]==baseline["binaries"][0]==data["binaries"][0]
-assert baseline["binaries"][1]["name"]=="crowser 0.2.0"
+assert baseline["binaries"][1]["name"]=="crowser 0.2.1"
 assert len(data["jobs"])==len(previous["jobs"])==len(baseline["jobs"])==26
 for now, earlier, initial in zip(data["jobs"], baseline["jobs"], previous["jobs"]):
     for key in ("name","mode","command","check","canonical_sha256"):
@@ -38,9 +46,13 @@ for trial in [previous,baseline,data]:
 flavour=("Portable Linux glibc x64 release • Rust 1.99.1 with baseline CPU support. Both programs used the same Ubuntu 22.04.5 root filesystem with glibc 2.35, an isolated loopback network and the same Linux kernel. This is a different system environment than the original Ubuntu 20.04 trials." if args.gnu else
          "Portable Linux musl x64 release • Rust 1.99.1 with baseline CPU support." if args.portable else
          "Local Linux x64 release build • Rust 1.99.0 with native CPU targeting.")
-lines=["# Crowser 0.2.1 and Blood Browser 0.1.1", "",flavour,"",
+lines=["# Crowser 0.2.2 and Blood Browser 0.1.1", "",flavour,"",
        "All times below are median milliseconds per completed job. Smaller is faster. "
        "The ratio divides Blood time by Crowser time, so values above 1 favour Crowser.", ""]
+if args.replication:
+    lines.extend(["The [first native run](RESULTS.md) left four comparisons inconclusive. This separate repeat increased every job to 1,000 pairs, including the earlier winners, with the same executables, inputs, output validation and ordering. The trials are reported separately. The repeat was chosen after reviewing the first run.",""])
+elif not args.gnu and not args.portable:
+    lines.extend(["See the [1,000-pair repeat](REPLICATION.md) for a second trial of every workload. The report below retains the first 100-pair result for each job.",""])
 for mode,title in [("CLI","Fresh CLI processes"),("HTTP","Resident HTTP workers")]:
     entries=[r for r in data["jobs"] if r["mode"]==mode]
     winners=[r.get("winner") for r in entries]
@@ -59,22 +71,35 @@ for mode,title in [("CLI","Fresh CLI processes"),("HTTP","Resident HTTP workers"
         interval="—" if difference else f"{lo:.3f}–{hi:.3f}"
         lines.append(f"| {entry['name']} | {entry['blood_ms']:.3f} | {entry['crowser_ms']:.3f} | {ratio} | {interval} | {entry['winner']} |")
     lines.append("")
-if not args.portable and not args.gnu:
+if args.replication:
+    lines.extend(["## Results across the two native runs","",
+        "| Mode | Job | First 100 pairs | Next 1,000 pairs | First ratio | Second ratio |",
+        "| --- | --- | --- | --- | ---: | ---: |"])
+    for first,later in zip(primary["jobs"],data["jobs"]):
+        if first["command"]!="pdf":
+            lines.append(f'| {later["mode"]} | {later["name"]} | {first["winner"]} | {later["winner"]} | {first["ratio"]:.3f}× | {later["ratio"]:.3f}× |')
+    lines.append("")
+elif not args.portable and not args.gnu:
     lines.extend(["## Previously slower or inconclusive jobs","",
-         "The workload definitions and output checks match the [0.1.0 run](history/v0.1.0-native.json) and [0.2.0 native run](history/v0.2.0-native.json). The 0.1.0 run used 30 pairs. Both 0.2 releases used 100 pairs. Each cell compares Crowser to Blood in that experiment. Absolute times vary between runs.","",
-         "| Mode | Workload | 0.1.0 | 0.2.0 | 0.2.1 | Latest ratio |",
+         "The workload definitions and output checks match the [0.1.0 run](history/v0.1.0-native.json) and [0.2.1 native run](history/v0.2.1-native.json). The 0.1.0 run used 30 pairs. The 0.2 releases used 100 pairs. The [0.2.0 samples](history/v0.2.0-native.json) are also available. Each cell compares Crowser to Blood in that experiment. Absolute times vary between runs.","",
+         "| Mode | Workload | 0.1.0 | 0.2.1 | 0.2.2 | Latest ratio |",
          "| --- | --- | --- | --- | --- | ---: |"])
     for old,middle,new in zip(previous["jobs"],baseline["jobs"],data["jobs"]):
         if old["winner"] in ("Blood","Unclear"):
             lines.append(f'| {new["mode"]} | {new["name"]} | {old["winner"]} | {middle["winner"]} | {new["winner"]} | {new["ratio"]:.2f}× |')
-    lines.extend(["", "## Changes between the 0.2 releases", "",
+if args.gnu or args.portable:
+    lines.extend([f"The [0.2.1 {build} samples](history/v0.2.1-{build}.json) cover the same jobs with the previous release.", ""])
+lines.extend(["", "## Changes from 0.2.1", "",
                   "The two releases ran in separate paired trials against the same Blood executable. Each ratio uses the corresponding Blood median. Changes in host load can affect the ratios.", "",
-                  "| Mode | Job | 0.2.0 (ms) | 0.2.1 (ms) | Blood / 0.2.0 | Blood / 0.2.1 |",
+                  "| Mode | Job | 0.2.1 (ms) | 0.2.2 (ms) | Blood / 0.2.1 | Blood / 0.2.2 |",
                   "| --- | --- | ---: | ---: | ---: | ---: |"])
-    for first,latest in zip(baseline["jobs"],data["jobs"]):
-        if first["command"]!="pdf":
-            lines.append(f'| {latest["mode"]} | {latest["name"]} | {first["crowser_ms"]:.3f} | {latest["crowser_ms"]:.3f} | {first["ratio"]:.2f}× | {latest["ratio"]:.2f}× |')
+for first,latest in zip(baseline["jobs"],data["jobs"]):
+    if first["command"]!="pdf":
+        lines.append(f'| {latest["mode"]} | {latest["name"]} | {first["crowser_ms"]:.3f} | {latest["crowser_ms"]:.3f} | {first["ratio"]:.2f}× | {latest["ratio"]:.2f}× |')
+if not args.portable and not args.gnu:
     lines.extend(["","The [standard Linux glibc report](GNU.md) and [static Linux musl report](PORTABLE.md) cover the distributed binaries.",""])
+else:
+    lines.append("")
 lines.extend(["## How to read this comparison","",
     "One machine ran both Linux x64 programs under WSL2. The comparison includes differences in DOM, "
     "JavaScript, layout, networking and packaging. It cannot isolate the effect of Rust, Blood or a single compiler option.","",
@@ -91,7 +116,7 @@ lines.extend(["## How to read this comparison","",
     "## Build and host","",
     f"- Measured {data['utc']} on {data['cpu']} with {data['cores']} visible logical CPUs.",
     f"- {data['platform']}, Python {data['python']}.",
-    "- Crowser source at [3785830](https://github.com/adybag14-cyber/Crowser/commit/3785830a95d19d1bd2a96d17263673b02374db8e). [38ffadf](https://github.com/adybag14-cyber/Crowser/commit/38ffadf50e2482b1cfd59c4de9be58a53d462fc3) contains the same browser source with the revised Android checks for packaging. All profiles use opt-level 3, fat LTO, one codegen unit and panic abort.",
+    "- Crowser source at [fea22f6](https://github.com/adybag14-cyber/Crowser/commit/fea22f6f1a186e6a2c2cc820e580769ad28c3801). All profiles use opt-level 3, fat LTO, one codegen unit and panic abort.",
     "- Blood Browser from the [official v0.1.1 Linux x64 release](https://github.com/context-dot-dev/blood-browser/releases/tag/v0.1.1). The archive was checked against the release SHA256SUMS. This is the published build, which may target a wider range of CPUs.",""])
 for b in data["binaries"]:
     lines.append(f"- {b['name']} • {b['bytes']:,} bytes • SHA-256 `{b['sha256']}`")

@@ -87,7 +87,14 @@ python bench/compare.py "$BLOOD" "$CROWSER" --runs 100 --warmup 4
 python bench/report.py
 ```
 
-The report generator reads the checked-in 0.1.0 and 0.2.0 reference runs and requires matching jobs, controls and normalized outputs. To regenerate the 0.2.0 reference, build [628f68c](https://github.com/adybag14-cyber/Crowser/commit/628f68c3ec660c02a4d96867f5c1063e9676b1c0) with the local native profile and use that executable as the second argument to compare.py with `--runs 100 --warmup 4 --output bench/history/v0.2.0-native.json`.
+The report generator checks all jobs and normalized outputs against the original 0.1.0 and corresponding 0.2.1 trials. The samples in [history](bench/history) include the earlier 0.2.0 native trial. The [previous reports](https://github.com/adybag14-cyber/Crowser/tree/2d67f810329b26aaaf633a0be989cf7db64f2bc5/bench) record the initial native, glibc and musl tests. To regenerate the 0.2.1 baseline, check out [38ffadf](https://github.com/adybag14-cyber/Crowser/commit/38ffadf50e2482b1cfd59c4de9be58a53d462fc3) and use the same driver with `--runs 100 --warmup 4` and the appropriate output filename under bench/history.
+
+To repeat the higher sample count on the native build, use the same inputs and four warm-up pairs. Run the native and release builds sequentially. The report checks both native binary digests against the first run.
+
+```sh
+python bench/compare.py "$BLOOD" "$CROWSER" --runs 1000 --warmup 4 --output bench/replication.json
+python bench/report.py --replication
+```
 
 See [the generated report](bench/RESULTS.md) for the run host, units, uncertainty, equality checks and exclusions. Rebuild with the requested profile on the machine being measured. Any build using overridden Rust flags or a different profile is a different experiment.
 
@@ -98,7 +105,7 @@ See [release packaging](packaging/README.md) for native checks and binary verifi
 To repeat the distributed binary benchmark, unpack the Linux musl x64 release to the lab directory and use the same Python environment and reference program as above.
 
 ```sh
-python bench/compare.py "$BLOOD" "$LAB/crowser-0.2.1-linux-musl-x64/crowser" \
+python bench/compare.py "$BLOOD" "$LAB/crowser-0.2.2-linux-musl-x64/crowser" \
   --runs 100 --warmup 4 --output bench/portable.json
 python bench/report.py --portable
 ```
@@ -106,7 +113,7 @@ python bench/report.py --portable
 The [Linux glibc run](bench/GNU.md) used the same script and the unmodified Linux x64 GNU archive. On an Ubuntu 22.04 installation with Python 3.12, use the commands below.
 
 ```sh
-python bench/compare.py "$BLOOD" "$LAB/crowser-0.2.1-linux-x64/crowser" \
+python bench/compare.py "$BLOOD" "$LAB/crowser-0.2.2-linux-x64/crowser" \
   --runs 100 --warmup 4 --output bench/gnu.json
 python bench/report.py --gnu
 ```

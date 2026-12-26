@@ -1,4 +1,4 @@
-# Crowser 0.2.1 and Blood Browser 0.1.1
+# Crowser 0.2.2 and Blood Browser 0.1.1
 
 Portable Linux glibc x64 release • Rust 1.99.1 with baseline CPU support. Both programs used the same Ubuntu 22.04.5 root filesystem with glibc 2.35, an isolated loopback network and the same Linux kernel. This is a different system environment than the original Ubuntu 20.04 trials.
 
@@ -6,43 +6,77 @@ All times below are median milliseconds per completed job. Smaller is faster. Th
 
 ## Fresh CLI processes
 
-Crowser led on **10** workloads and Blood on **1**. **1** were inconclusive. PDF timings are shown separately from the win count.
+Crowser led on **6** workloads and Blood on **0**. **6** were inconclusive. PDF timings are shown separately from the win count.
 
 | Browser job | Blood (ms) | Crowser (ms) | Ratio | 95% interval | Result |
 | --- | ---: | ---: | ---: | ---: | --- |
-| HTML, 100 paragraphs | 4.016 | 3.961 | 1.01× | 0.943–1.132 | Unclear |
-| Markdown, 100 paragraphs | 5.127 | 4.273 | 1.20× | 1.094–1.332 | Crowser |
-| Text with hidden elements | 5.688 | 4.698 | 1.21× | 1.106–1.330 | Crowser |
-| Links, 150 URLs | 5.586 | 4.590 | 1.22× | 1.140–1.349 | Crowser |
-| Extract 150 records | 7.400 | 5.250 | 1.41× | 1.303–1.556 | Crowser |
-| CSV, 200 rows | 6.054 | 4.266 | 1.42× | 1.281–1.559 | Crowser |
-| Metadata and JSON-LD | 3.977 | 3.482 | 1.14× | 1.077–1.241 | Crowser |
-| JS, create and query 200 nodes | 9.363 | 11.312 | 0.83× | 0.793–0.884 | Blood |
-| Type and click | 44.004 | 12.230 | 3.60× | 3.489–3.815 | Crowser |
-| Render HTML, text and Markdown | 5.233 | 3.441 | 1.52× | 1.437–1.668 | Crowser |
-| PNG, 640×480 colour blocks | 5.826 | 5.008 | 1.16× | 1.067–1.294 | Crowser |
-| PDF, letter, one page | 5.364 | 8.376 | — | — | Different output |
-| Fetch HTML over loopback | 5.577 | 4.672 | 1.19× | 1.068–1.275 | Crowser |
+| HTML, 100 paragraphs | 4.512 | 4.409 | 1.02× | 0.951–1.129 | Unclear |
+| Markdown, 100 paragraphs | 5.656 | 5.297 | 1.07× | 0.996–1.152 | Unclear |
+| Text with hidden elements | 5.372 | 4.802 | 1.12× | 1.039–1.217 | Crowser |
+| Links, 150 URLs | 5.684 | 5.096 | 1.12× | 1.040–1.213 | Crowser |
+| Extract 150 records | 7.549 | 5.629 | 1.34× | 1.235–1.450 | Crowser |
+| CSV, 200 rows | 6.135 | 5.452 | 1.13× | 1.047–1.223 | Crowser |
+| Metadata and JSON-LD | 4.239 | 3.992 | 1.06× | 0.985–1.147 | Unclear |
+| JS, create and query 200 nodes | 9.108 | 8.972 | 1.02× | 0.953–1.084 | Unclear |
+| Type and click | 44.185 | 11.099 | 3.98× | 3.838–4.232 | Crowser |
+| Render HTML, text and Markdown | 5.290 | 4.108 | 1.29× | 1.181–1.406 | Crowser |
+| PNG, 640×480 colour blocks | 5.878 | 5.724 | 1.03× | 0.959–1.113 | Unclear |
+| PDF, letter, one page | 5.537 | 9.033 | — | — | Different output |
+| Fetch HTML over loopback | 5.840 | 5.559 | 1.05× | 0.994–1.122 | Unclear |
 
 ## Resident HTTP workers
 
-Crowser led on **11** workloads and Blood on **1**. **0** were inconclusive. PDF timings are shown separately from the win count.
+Crowser led on **10** workloads and Blood on **0**. **2** were inconclusive. PDF timings are shown separately from the win count.
 
 | Browser job | Blood (ms) | Crowser (ms) | Ratio | 95% interval | Result |
 | --- | ---: | ---: | ---: | ---: | --- |
-| HTML, 100 paragraphs | 1.544 | 1.380 | 1.12× | 1.043–1.209 | Crowser |
-| Markdown, 100 paragraphs | 1.947 | 1.532 | 1.27× | 1.170–1.348 | Crowser |
-| Text with hidden elements | 2.073 | 1.610 | 1.29× | 1.193–1.384 | Crowser |
-| Links, 150 URLs | 2.425 | 1.922 | 1.26× | 1.139–1.366 | Crowser |
-| Extract 150 records | 4.161 | 2.321 | 1.79× | 1.618–1.911 | Crowser |
-| CSV, 200 rows | 2.304 | 1.550 | 1.49× | 1.401–1.617 | Crowser |
-| Metadata and JSON-LD | 1.245 | 0.901 | 1.38× | 1.300–1.512 | Crowser |
-| JS, create and query 200 nodes | 4.590 | 5.885 | 0.78× | 0.700–0.856 | Blood |
-| Type and click | 40.270 | 8.148 | 4.94× | 4.675–5.316 | Crowser |
-| Render HTML, text and Markdown | 1.538 | 0.914 | 1.68× | 1.573–1.818 | Crowser |
-| PNG, 640×480 colour blocks | 2.347 | 1.952 | 1.20× | 1.117–1.266 | Crowser |
-| PDF, letter, one page | 2.044 | 5.074 | — | — | Different output |
-| Fetch HTML over loopback | 2.290 | 2.045 | 1.12× | 1.052–1.215 | Crowser |
+| HTML, 100 paragraphs | 1.411 | 1.212 | 1.16× | 1.094–1.224 | Crowser |
+| Markdown, 100 paragraphs | 2.351 | 1.608 | 1.46× | 1.344–1.525 | Crowser |
+| Text with hidden elements | 2.078 | 1.597 | 1.30× | 1.244–1.374 | Crowser |
+| Links, 150 URLs | 2.340 | 1.762 | 1.33× | 1.224–1.430 | Crowser |
+| Extract 150 records | 3.797 | 2.249 | 1.69× | 1.544–1.834 | Crowser |
+| CSV, 200 rows | 2.649 | 1.612 | 1.64× | 1.503–1.784 | Crowser |
+| Metadata and JSON-LD | 0.999 | 0.763 | 1.31× | 1.247–1.447 | Crowser |
+| JS, create and query 200 nodes | 4.944 | 4.531 | 1.09× | 0.986–1.189 | Unclear |
+| Type and click | 40.494 | 5.622 | 7.20× | 6.642–7.734 | Crowser |
+| Render HTML, text and Markdown | 1.391 | 0.778 | 1.79× | 1.615–1.863 | Crowser |
+| PNG, 640×480 colour blocks | 2.356 | 2.007 | 1.17× | 1.074–1.267 | Crowser |
+| PDF, letter, one page | 1.975 | 4.471 | — | — | Different output |
+| Fetch HTML over loopback | 2.065 | 1.965 | 1.05× | 0.996–1.105 | Unclear |
+
+The [0.2.1 gnu samples](history/v0.2.1-gnu.json) cover the same jobs with the previous release.
+
+
+## Changes from 0.2.1
+
+The two releases ran in separate paired trials against the same Blood executable. Each ratio uses the corresponding Blood median. Changes in host load can affect the ratios.
+
+| Mode | Job | 0.2.1 (ms) | 0.2.2 (ms) | Blood / 0.2.1 | Blood / 0.2.2 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| CLI | HTML, 100 paragraphs | 3.961 | 4.409 | 1.01× | 1.02× |
+| CLI | Markdown, 100 paragraphs | 4.273 | 5.297 | 1.20× | 1.07× |
+| CLI | Text with hidden elements | 4.698 | 4.802 | 1.21× | 1.12× |
+| CLI | Links, 150 URLs | 4.590 | 5.096 | 1.22× | 1.12× |
+| CLI | Extract 150 records | 5.250 | 5.629 | 1.41× | 1.34× |
+| CLI | CSV, 200 rows | 4.266 | 5.452 | 1.42× | 1.13× |
+| CLI | Metadata and JSON-LD | 3.482 | 3.992 | 1.14× | 1.06× |
+| CLI | JS, create and query 200 nodes | 11.312 | 8.972 | 0.83× | 1.02× |
+| CLI | Type and click | 12.230 | 11.099 | 3.60× | 3.98× |
+| CLI | Render HTML, text and Markdown | 3.441 | 4.108 | 1.52× | 1.29× |
+| CLI | PNG, 640×480 colour blocks | 5.008 | 5.724 | 1.16× | 1.03× |
+| CLI | Fetch HTML over loopback | 4.672 | 5.559 | 1.19× | 1.05× |
+| HTTP | HTML, 100 paragraphs | 1.380 | 1.212 | 1.12× | 1.16× |
+| HTTP | Markdown, 100 paragraphs | 1.532 | 1.608 | 1.27× | 1.46× |
+| HTTP | Text with hidden elements | 1.610 | 1.597 | 1.29× | 1.30× |
+| HTTP | Links, 150 URLs | 1.922 | 1.762 | 1.26× | 1.33× |
+| HTTP | Extract 150 records | 2.321 | 2.249 | 1.79× | 1.69× |
+| HTTP | CSV, 200 rows | 1.550 | 1.612 | 1.49× | 1.64× |
+| HTTP | Metadata and JSON-LD | 0.901 | 0.763 | 1.38× | 1.31× |
+| HTTP | JS, create and query 200 nodes | 5.885 | 4.531 | 0.78× | 1.09× |
+| HTTP | Type and click | 8.148 | 5.622 | 4.94× | 7.20× |
+| HTTP | Render HTML, text and Markdown | 0.914 | 0.778 | 1.68× | 1.79× |
+| HTTP | PNG, 640×480 colour blocks | 1.952 | 2.007 | 1.20× | 1.17× |
+| HTTP | Fetch HTML over loopback | 2.045 | 1.965 | 1.12× | 1.05× |
 
 ## How to read this comparison
 
@@ -56,13 +90,13 @@ Every pair is checked outside the timed region. Text, HTML, Markdown and CSV mus
 
 ## Build and host
 
-- Measured 2026-12-26T10:25:10.002225+00:00 on Intel(R) Core(TM) i9-10980HK CPU @ 2.40GHz with 16 visible logical CPUs.
+- Measured 2026-12-26T10:59:45.428603+00:00 on Intel(R) Core(TM) i9-10980HK CPU @ 2.40GHz with 16 visible logical CPUs.
 - Linux-6.18.33.2-microsoft-standard-WSL2-x86_64-with-glibc2.35, Python 3.12.13.
-- Crowser source at [3785830](https://github.com/adybag14-cyber/Crowser/commit/3785830a95d19d1bd2a96d17263673b02374db8e). [38ffadf](https://github.com/adybag14-cyber/Crowser/commit/38ffadf50e2482b1cfd59c4de9be58a53d462fc3) contains the same browser source with the revised Android checks for packaging. All profiles use opt-level 3, fat LTO, one codegen unit and panic abort.
+- Crowser source at [fea22f6](https://github.com/adybag14-cyber/Crowser/commit/fea22f6f1a186e6a2c2cc820e580769ad28c3801). All profiles use opt-level 3, fat LTO, one codegen unit and panic abort.
 - Blood Browser from the [official v0.1.1 Linux x64 release](https://github.com/context-dot-dev/blood-browser/releases/tag/v0.1.1). The archive was checked against the release SHA256SUMS. This is the published build, which may target a wider range of CPUs.
 
 - blood-browser 0.1.1 • 26,864,592 bytes • SHA-256 `6cd83be6e387386ed6bb9106ce8cf79604e10cb27baed76771a5b1b610de897b`
-- crowser 0.2.1 • 55,422,208 bytes • SHA-256 `bdb2ae83f9efb59a7faeeb1d7bb4616bff34cd2bd7d5be35bbd10887047b7f41`
+- crowser 0.2.2 • 56,233,216 bytes • SHA-256 `e096c066b34aa6661d1e0070ecec4f7c0fbf862372acda0333ff1305386b24d7`
 
 ## Reproduce
 

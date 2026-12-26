@@ -6,6 +6,10 @@ Baseline source [7930f96](https://github.com/context-dot-dev/blood-browser/tree/
 
 The page caches its lazy properties in a per-realm table. It leaves the active getter intact when returning a value. This fixes a repeated `new Image(...)` loop failing after the first pass. HTML editing states now inherit from the nearest valid ancestor. The standard page viewport comes directly from the engine. The capture and emulation paths retain their scale and explicit preference support. Linux builds share an allocator choice across glibc and musl. See the [mimalloc notice](licenses/mimalloc.txt).
 
+The final [0.2.2 build](https://github.com/adybag14-cyber/Crowser/actions/runs/51937124072) passed all ten packaging jobs and both Android runtime jobs. The local Linux release passed 24 command and two font unit tests, the service suite and 364 exact extraction comparisons. The packaged Windows x64 and Linux musl x64 binaries passed the Python and Node automation examples. The musl binary also passed Selenium, BiDi and the font pixel checks.
+
+The [0.2.2 automation inventory](bench/protocol-results.json) is identical to the [0.2.1 inventory](bench/history/v0.2.1-protocols.json), with 222 of 360 passing. The following table applies to both. The [native repeat](bench/REPLICATION.md) and [memory measurements](bench/memory/README.md) document speed and the increase in worker RSS.
+
 ## 0.2.1 additions
 
 - **Web fonts and stylesheets.** [Font loading](src/fonts.rs) and [stylesheet imports](src/sheets.rs) apply to screenshot and print layout. They handle same-origin, embedded and permitted local sources, media queries and bounded import chains. WOFF and WOFF2 decoding uses wuff. Remote font files are scoped to a single capture. Cross-origin font loading, all CSS descriptors, advanced import conditions, script layout metrics and document.fonts events remain incomplete.
@@ -15,7 +19,7 @@ The page caches its lazy properties in a per-realm table. It leaves the active g
 - **Packaged clients.** Windows x64 and Linux musl x64 passed HTTP worker, agent, MCP, Playwright and Puppeteer automation. Linux musl also passed BiDi, Selenium and font rendering checks. See [testing](TESTING.md) for setup.
 - **Platform builds.** The [0.2.1 archives](https://github.com/adybag14-cyber/Crowser/actions/runs/51926802164) use [38ffadf](https://github.com/adybag14-cyber/Crowser/commit/38ffadf50e2482b1cfd59c4de9be58a53d462fc3). The Linux performance and conformance executable uses [3785830](https://github.com/adybag14-cyber/Crowser/commit/3785830a95d19d1bd2a96d17263673b02374db8e). Only the packaging workflow and Android test script changed between these commits. See [platform checks and download instructions](packaging/README.md).
 
-### 0.2.1 automation matrix
+### 0.2.1 and 0.2.2 automation matrix
 
 | Check | Crowser | Blood 0.1.1 |
 | --- | ---: | ---: |
@@ -24,7 +28,7 @@ The page caches its lazy properties in a per-realm table. It leaves the active g
 | Direct CDP | 25 / 40 | 32 / 40 |
 | Total | **222 / 360** | **345 / 360** |
 
-The [case inventory](bench/protocol-results.json) pairs 0.2.1 with the original Blood run. Both passed 215 cases. The 0.2.1 run was concurrent with WPT. The previous one-case difference comes from the Playwright mobile emulation test named `a device`. It passed in isolation on both 0.2 releases. The published matrix keeps the failure from the full run. The unchanged-URL history case again exceeded the bounded client's memory allowance.
+The [case inventory](bench/protocol-results.json) pairs 0.2.2 with the original Blood run. Both passed 215 cases. The 0.2.1 run was concurrent with WPT. The previous one-case difference comes from the Playwright mobile emulation test named `a device`. It passed in isolation on both 0.2 releases. The published matrix keeps the failure from the full run. The unchanged-URL history case again exceeded the bounded client's memory allowance.
 
 ## 0.2.0 release checks
 
