@@ -73,5 +73,7 @@ See [the WPT report](bench/wpt/README.md), [client results](bench/protocol-resul
 - [x] Check synchronous child document creation, local blob loading and document writes.
 - [ ] Diagnose the six non-passes on the first independent crash run.
 - [ ] Reduce layout and rendering differences in the largest affected groups.
-- [ ] Recheck the pinned inventory against the unchanged control IDs, including prior passes, reference mismatches, white screenshots, errors and timeouts.
+- [x] Recheck the pinned inventory for d223789 against the unchanged control IDs, including prior passes, reference mismatches, white screenshots, errors and timeouts.
+- [ ] Recheck the full inventory on e031853, compare both prior checkpoints and validate portable packages.
+- [ ] Improve clipping, CSS image fitting, SVG sizing and transformed content, then recheck the losses by ID.
 - [ ] Reach Chromium coverage with the independent Rust engine. Keep gaps open until verified.

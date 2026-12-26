@@ -84,6 +84,22 @@ The original Blood run began after HTTP became ready, before HTTPS was listening
 
 The summary refuses to compare different ID sets or changed Chromium outcomes. The complete inventory hash is pinned in the report program. Only the file totals, pass transitions and category counts are compared across runs. Conformance timing is affected by concurrency and should not be interpreted as a speed test.
 
+## Comparing independent engine builds
+
+Build the revision named by the report with `cargo build --release --locked` and the checked-in native flags. These names identify the d223789 checkpoint. Use the same verified controls and selection as above. Each result file must start empty for a new executable. The driver can resume an interrupted run of that executable.
+
+```sh
+cp target/release/crowser "$TESTROOT/independent01"
+(cd "$TESTROOT" && sudo ./isolate.sh independent01 testharness ind01-harness 8)
+(cd "$TESTROOT" && sudo ./isolate.sh independent01 reftest ind01-ref 5)
+(cd "$TESTROOT" && sudo ./isolate.sh independent01 crashtest ind01-crash 2)
+python3 tests/wpt/report.py "$TESTROOT" --secure-controls --version 0.3.0-dev \
+  --binary independent01 --prefix ind01 --out bench/wpt/0.3.0-dev
+python3 tests/wpt/progress.py --version 0.3.0-dev --previous 0.2.2
+```
+
+The progress report compares the previous Rust result, current Rust result, Blood and Chromium by exact file ID. It verifies the control selection, Chromium binary, per-file outcome and subtest counts before counting gains and losses. Pass `--require-parity` to return a failing status if even one Chromium file pass is missing. A clean result on this selection would still require checking subtest identity and the rest of WPT before making a browser-wide claim.
+
 ## Checking a changed visual result
 
 Both old images in one [vertical writing-mode test](https://github.com/web-platform-tests/wpt/blob/38815ba225aac5315b7a87d3f9e300f48053e2e7/css/css-writing-modes/abs-pos-non-replaced-icb-vlr-003.xht) matched even though neither rendered the required green square. The HTML parser left the CDATA markers around the stylesheet. The old style path ignored the affected rules. The new capture path applies them, exposing a positioning error. The result rightly counts as a failure in 0.2.1. This example does not explain every change.

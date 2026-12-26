@@ -10,6 +10,8 @@ A Rust port of [Blood Browser](https://github.com/context-dot-dev/blood-browser)
 
 The [engine guide](ENGINE.md) explains the gap between the original browser and the initial port, and the changes to character encoding, workers, XML, canvas, SVG, fonts, layout and rendering. The code on main is newer than the release. Build from source for these changes. The published performance and compatibility measurements below describe **0.2.2**.
 
+The first [full independent engine comparison](bench/wpt/0.3.0-dev/README.md) covers d223789 on 50,743 selected files. Functional passes rose from 8,005 to 10,144 and visual passes from 9,984 to 11,953. Chromium passed 18,710 functional and 23,543 visual files. The comparison includes all losses and timeouts. Later changes to layout, canvas and frames are outside that measurement.
+
 ## Download Crowser 0.2.2
 
 [Get a release archive](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.2.2) for Windows, macOS, Linux with glibc, Linux with musl or Android. Each comes in x64 and ARM64. Android support is for the command line. The [download guide](packaging/README.md) includes checksum verification, runtime checks and platform limits.

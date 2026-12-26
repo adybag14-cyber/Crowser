@@ -1,0 +1,123 @@
+"""Compare the independent renderer and its predecessor on the exact same WPT IDs."""
+import argparse
+from collections import Counter
+from compare import LABELS, ROOT, read
+
+
+def ok(row, program="crowser"):
+    return row[program] in ("pass", "pass-blank")
+
+
+def validate_controls(control, trial):
+    data, rows = control
+    now, tested = trial
+    if rows.keys()!=tested.keys():
+        raise ValueError("The inventories differ")
+    for field in ("selection_sha256","pin","chromium_sha256","secure_control_repeated"):
+        if data[field]!=now[field]:
+            raise ValueError("Control mismatch in " + field)
+    for key in rows:
+        for field in ("chromium","chromium_passed","chromium_total"):
+            if rows[key][field]!=tested[key][field]:
+                raise ValueError("Different Chromium outcome for " + str(key))
+
+
+def assess(previous, current, reference):
+    before, old=previous
+    latest, new=current
+    _, blood=reference
+    validate_controls(previous,current)
+    validate_controls(reference,current)
+    result={}
+    for kind in LABELS:
+        counts=Counter()
+        for key,row in new.items():
+            if key[0]!=kind:
+                continue
+            a,b,c,d=ok(old[key]),ok(row),ok(row,"chromium"),ok(blood[key],"blood")
+            counts.update(files=1, previous=a,current=b,chrome=c,blood=d,
+                          gained=b and not a, lost=a and not b,
+                          both=b and c, need=c and not b, extra=b and not c,
+                          port_gap=c and d and not b, missed_blood=d and not b,
+                          fixed_port=c and d and b and not a, missed_both=c and not b and not d,
+                          shared_subtests=c and b and row["crowser_total"]==row["chromium_total"],
+                          blank=row["crowser"]=="pass-blank")
+        group=latest["groups"][kind]["all"]
+        if (group["files"],group["crowser"],group["chromium"],group["both"])!=(
+            counts["files"],counts["current"],counts["chrome"],counts["both"]):
+            raise ValueError("Summary count differs from paired results")
+        if counts["previous"]+counts["gained"]-counts["lost"]!=counts["current"]:
+            raise ValueError("Invalid transition counts")
+        result[kind]=counts
+    return result
+
+
+def rate(passed,n):
+    return f"{passed:,} ({passed/n:.1%})"
+
+
+def main():
+    p=argparse.ArgumentParser()
+    p.add_argument("--version",default="0.3.0-dev")
+    p.add_argument("--previous",default="0.2.2")
+    p.add_argument("--require-parity",action="store_true",help="Exit unsuccessfully when a Chromium pass is missing")
+    args=p.parse_args()
+    previous,current,blood=read(args.previous),read(args.version),read("blood-0.1.1")
+    results=assess(previous,current,blood)
+    before,latest,control=previous[0],current[0],blood[0]
+    gaps=any(row["need"] for row in results.values())
+    lines=[
+        "# Independent engine WPT results","",
+        f"Tested [Crowser {args.version}](https://github.com/adybag14-cyber/Crowser/commit/{latest['revision']}) on Linux x64 against Crowser {args.previous}, Blood Browser 0.1.1 and Chrome for Testing headless shell {latest['chromium']}. The Rust browser runs independently. Chromium and Blood are separate controls. Every comparison uses the same 50,743 IDs in the [pinned selection](../../../tests/wpt/README.md), including failures and timeouts.","",
+        "**Chromium parity remains open.**" if gaps else "Every Chromium file pass is present in this run.",
+        "",
+        f"| Suite | Files | {args.previous} | {args.version} | Blood | Chromium |",
+        "| --- | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for kind,label in LABELS.items():
+        r=results[kind]
+        rates=" | ".join(rate(r[name],r["files"]) for name in ("previous","current","blood","chrome"))
+        lines.append(f"| {label} | {r['files']:,} | {rates} |")
+    lines.extend(["","## File-by-file comparison","",
+        "A new pass or lost pass is relative to the previous Rust build. The Chromium gap counts the files it passes that this build misses. The Blood column of that gap counts the subset where the original Blood browser also passed. Extra Rust passes do not cancel missing Chromium passes.","",
+        "| Suite | New passes | Lost passes | Net | Both Rust and Chromium | Chromium gap | Of gap, Blood passes | Rust passes and Chromium misses |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"])
+    for kind,label in LABELS.items():
+        r=results[kind]
+        lines.append(f"| {label} | {r['gained']:,} | {r['lost']:,} | {r['current']-r['previous']:+,} | {r['both']:,} | {r['need']:,} | {r['port_gap']:,} | {r['extra']:,} |")
+    f=results["testharness"]
+    v=results["reftest"]
+    fg=latest["groups"]["testharness"]["all"]
+    lines.extend(["","## Scope and limitations","",
+        f"- Functional files require every reported subtest to pass and an OK harness status. Of the files shared with Chromium, {f['shared_subtests']:,} also reported the same subtest count. Equal counts cannot prove identical test names. The new engine reported {fg['crowser_passing_subtests']:,} passing subtests of {fg['crowser_subtests']:,} reported. Chromium reported {fg['chromium_passing_subtests']:,} of {fg['chromium_subtests']:,}.",
+        f"- Reference rendering compares each engine's screenshot with its own reference images. The Rust result includes {v['blank']:,} entirely white passes. Removing those leaves {v['current']-v['blank']:,} other passes. Some references are intentionally empty.",
+        "- Crash checks only ask whether capture completes in budget. A missing feature can make a page easier to capture. These counts alone cannot establish stability.",
+        "- A custom runner drives real WPT files on a loopback server in a private Linux network. The same Chromium and Blood rows are reused from the previous comparison. Runs differ in scheduling and system load. This is a conformance comparison of a selection, independent of the earlier performance timings.","",
+        "## Feature groups","",
+        "The tables list the groups directly affected by the changes, plus the largest unclosed gaps. The downloadable files include every test outcome and all directory totals. Directory counts include all passes, including passes unique to one browser.",""])
+    for kind in ("testharness","reftest"):
+        earlier=before["groups"][kind]
+        this=latest["groups"][kind]
+        reference=control["groups"][kind]
+        rows=[k for k in this if k!="all"]
+        rows.sort(key=lambda x:this[x]["files"]-this[x]["crowser"], reverse=True)
+        areas=[k for k in ["encoding","workers","streams","fetch","eventsource","dom","html/canvas","html/semantics","html/syntax","css/css-conditional","css/selectors","css/css-grid","css/CSS2","css/css-writing-modes","css/css-backgrounds","css/css-transforms","css/css-fonts"] if k in this]
+        areas+=sorted(rows,key=lambda k:this[k]["chromium"]-this[k]["both"],reverse=True)[:8]
+        lines.extend(["### "+LABELS[kind],"",f"| Directory | Files | {args.previous} | {args.version} | Net | Blood | Chromium | Missing Chromium passes |",
+                      "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"])
+        for key in dict.fromkeys(areas):
+            x,y=earlier[key],this[key]
+            lines.append(f"| {key} | {y['files']:,} | {x['crowser']:,} | {y['crowser']:,} | {y['crowser']-x['crowser']:+,} | {reference[key]['blood']:,} | {y['chromium']:,} | {y['chromium']-y['both']:,} |")
+        lines.append("")
+    lines.extend(["## Data","",
+        f"SHA-256 of the native Rust executable is `{latest['crowser_sha256']}`. The test build used opt-level 3, fat LTO, one codegen unit, abort on panic and target-cpu=native.",
+        "",
+        "[File results (CSV, gzip)](per-file.csv.gz) · [All directory results (JSON)](summary.json) · [Prior Rust release](../0.2.2/summary.json) · [Blood control](../blood-0.1.1/summary.json) · [Engine notes](../../../ENGINE.md)",""])
+    (ROOT/args.version/"README.md").write_text("\n".join(lines),encoding="utf8")
+    print("\n".join(lines[:19]))
+    if args.require_parity and gaps:
+        raise SystemExit(1)
+
+
+if __name__=="__main__":
+    main()
