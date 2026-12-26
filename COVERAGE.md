@@ -11,6 +11,17 @@ Baseline source [7930f96](https://github.com/context-dot-dev/blood-browser/tree/
 - **Packaged clients.** Windows x64 and Linux musl x64 passed HTTP worker, agent, MCP, Playwright and Puppeteer automation. Linux musl also passed BiDi, Selenium and font rendering checks. See [testing](TESTING.md) for setup.
 - **Platform builds.** The [0.2.1 archives](https://github.com/adybag14-cyber/Crowser/actions/runs/51926802164) use [38ffadf](https://github.com/adybag14-cyber/Crowser/commit/38ffadf50e2482b1cfd59c4de9be58a53d462fc3). The Linux performance and conformance executable uses [3785830](https://github.com/adybag14-cyber/Crowser/commit/3785830a95d19d1bd2a96d17263673b02374db8e). Only the packaging workflow and Android test script changed between these commits. See [platform checks and download instructions](packaging/README.md).
 
+### 0.2.1 automation matrix
+
+| Check | Crowser | Blood 0.1.1 |
+| --- | ---: | ---: |
+| Puppeteer | 108 / 157 | 157 / 157 |
+| Playwright | 89 / 163 | 156 / 163 |
+| Direct CDP | 25 / 40 | 32 / 40 |
+| Total | **222 / 360** | **345 / 360** |
+
+The [case inventory](bench/protocol-results.json) pairs 0.2.1 with the original Blood run. Both passed 215 cases. The 0.2.1 run was concurrent with WPT. The previous one-case difference comes from the Playwright mobile emulation test named `a device`. It passed in isolation on both 0.2 releases. The published matrix keeps the failure from the full run. The unchanged-URL history case again exceeded the bounded client's memory allowance.
+
 ## 0.2.0 release checks
 
 The [original portable builds](https://github.com/adybag14-cyber/Crowser/actions/runs/51919614316) use the Rust source at [628f68c](https://github.com/adybag14-cyber/Crowser/commit/628f68c3ec660c02a4d96867f5c1063e9676b1c0). See the [0.2.0 downloads](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.2.0).
@@ -38,7 +49,7 @@ The two CLIs returned identical bytes on all 364 extraction fixtures with script
 
 All 44 ordinary smoke checks passed. The five remaining cases exercise very deep recursive JS across launch, paint, HTTP, WebDriver and CDP. Crowser ran out of time on those workloads. The earlier debug stack overflow stopped after increasing the page thread stack, but extreme recursion is still a known problem.
 
-The [automation inventory](bench/protocol-results.json) includes passes and failures for both executables. There are 216 cases both passed. The original test scripts ran in connect mode, in groups using their sharding option. The browser-side code is unchanged during a run. To limit memory, the runner retries a group in smaller parts if its Node process grows too large. The Playwright case for going back within a document whose address stays unchanged exceeded the client memory allowance even in isolation and counts as a failure. The build and some other validation ran concurrently with compatibility checks. All compiler and compatibility work had stopped before the separate speed benchmark.
+The [automation inventory for 0.1.0](bench/history/v0.1.0-protocols.json) includes passes and failures for both executables. There are 216 cases both passed. The original test scripts ran in connect mode, in groups using their sharding option. The browser-side code is unchanged during a run. To limit memory, the runner retries a group in smaller parts if its Node process grows too large. The Playwright case for going back within a document whose address stays unchanged exceeded the client memory allowance even in isolation and counts as a failure. The build and some other validation ran concurrently with compatibility checks. All compiler and compatibility work had stopped before the separate speed benchmark.
 
 Crowser also passed these checks.
 

@@ -101,7 +101,9 @@ def main():
         for name in dict.fromkeys(chosen+by_gap[:5]):
             r=rows[name]
             lines.append(f"| {LABELS[kind]} | {name} | {r['files']:,} | {a['groups'][kind][name]['crowser']:,} | {r['crowser']:,} | {reference['groups'][kind][name]['blood']:,} | {r['chromium']:,} |")
-    lines += ["","## Reproduction and downloads","",
+    font=b["groups"]["reftest"]["css/WOFF2"]
+    lines += ["",f"The WOFF2 comparison covers {font['files']:,} visual tests. Crowser 0.2.1 and Chromium shared {font['both']:,} passes. Crowser alone passed {font['crowser']-font['both']:,} and Chromium alone passed {font['chromium']-font['both']:,}. Matching totals can mask different results.","",
+        "## Reproduction and downloads","",
         f"The [lab guide](../../tests/wpt/README.md) describes the network namespace, timeouts and secure test reruns. All four programs ran on Linux x86-64. The control used Chrome for Testing headless shell {b['chromium']}. Both Crowser versions used local Rust 1.99.0 native release builds. The distributed packages use portable CPU settings and are measured separately in the [speed benchmark](../PORTABLE.md).",""]
     for d in [a,b]:
         v=d["version"]

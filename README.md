@@ -16,11 +16,15 @@ Unpack the archive and run `crowser version` or `.\crowser.exe version`. Add the
 
 0.2.0 added a 2D offscreen canvas in pages and dedicated workers, same-origin frame snapshots, an optional local certificate authority bundle and changes to loading, visibility checks and encoding. Set `CROWSER_EXTRA_CA_CERTS` to the path of a trusted PEM file before starting the browser to extend its root store. See [the engine notes](vendor/README.md) and [the Web Platform Tests comparison method](tests/wpt/README.md).
 
+## Validation
+
+Crowser 0.2.1 matched the released Blood CLI on all 364 extraction inputs. The full set of CDP, Puppeteer and Playwright checks passed 222 of 360 cases with Crowser and 345 with Blood. Review the [individual outcomes](bench/protocol-results.json) for the operations you rely on. The [coverage notes](COVERAGE.md) also describe JavaScript, graphics and isolation limits.
+
 ## Previous results for 0.1.0 on the test machine
 
 With the requested release settings, Crowser led on 7 of 12 comparable CLI workloads, Blood led on 2 and 3 were inconclusive. For persistent HTTP workers each led on 3, with 6 inconclusive. The largest Crowser speedup was in the type-and-click example. Blood led on the JavaScript DOM test and the loopback fetch in both modes. PDF is reported without a winner. The Linux Crowser binary was 59.1 MB compared with 26.9 MB for Blood.
 
-Crowser matched the released Blood CLI on **364 of 364** extraction fixtures. The upstream automation suite passed **223 of 360** for Crowser and **345 of 360** for Blood. See [case-level results](bench/protocol-results.json) before choosing the port for an existing workflow.
+Crowser matched the released Blood CLI on **364 of 364** extraction fixtures. The upstream automation suite passed **223 of 360** for Crowser and **345 of 360** for Blood. See [case-level results](bench/history/v0.1.0-protocols.json) before choosing the port for an existing workflow.
 
 ## Build
 

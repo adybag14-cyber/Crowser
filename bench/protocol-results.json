@@ -57,7 +57,7 @@
     "lib": "playwright",
     "case": "a device",
     "blood": true,
-    "crowser": true
+    "crowser": false
   },
   {
     "lib": "playwright",
