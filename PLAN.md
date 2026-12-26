@@ -227,3 +227,9 @@ The [dev.13 native comparison](bench/wpt/0.3.0-dev.13/README.md) needs another 2
 - [ ] Reuse the document reader where several outputs describe one page. Avoid stylesheet and URL scans for HTML-only serialization.
 - [ ] Compare the latest independent build with dev.17 under the same full WPT and speed controls.
 - [ ] Extend frame navigation, script timing and cross-document property handling beyond the current supported subset.
+
+### Verified at 00ca656
+
+- [x] Verify all [50,743 paired files](bench/wpt/0.3.0-dev.17/README.md) and [all 26 timing jobs](bench/dev/0.3.0-dev.17.md) on the same native executable.
+- [ ] Gain 2,233 functional and 2,248 visual passes to lead Blood, relative to this checkpoint. The missing Chromium set is 6,624 functional, 8,638 visual and four crash files.
+- [ ] Investigate the 80 writing-mode losses and compare against both dev.13 and dev.17.

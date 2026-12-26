@@ -67,6 +67,12 @@ def validate(file, platform, version, commit):
         if platform.startswith("linux-") and tuple(map(int,version.partition("-")[0].split(".")))>=(0,2,2):
             assert b"Microsoft Corporation" in read(stem+"/licenses/mimalloc.txt")
             assert b"libmimalloc-sys" in read(stem+"/THIRD-PARTY.txt")
+        if version.startswith("0.3.0-dev.") and int(version.rsplit(".",1)[-1])>=17:
+            notices=read(stem+"/THIRD-PARTY.txt").splitlines()
+            assert b"MIT" in read(stem+"/licenses/web-streams-polyfill.txt")
+            for crate in (b"html5ever",b"xmlparser",b"taffy",b"catpaw-js"):
+                assert any(line.startswith(crate+b"-") and line[len(crate)+1:][:1].isdigit()
+                           for line in notices), crate
         info=json.loads(read(stem+"/BUILD.json"))
         assert (info["platform"],info["version"],info["target"])==(platform,version,PLATFORMS[platform])
         assert info["source"]==commit, (info["source"],commit)
