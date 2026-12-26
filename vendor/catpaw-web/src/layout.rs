@@ -732,6 +732,7 @@ pub fn screenshot(page: &PageState, full_page: bool) -> Vec<u8> {
                             .map(|image| image.as_ref().clone())
                     })
                 },
+                vector: &|node| page.canvases.vector_for(node),
                 background: &|_| None,
                 controls: &|node| crate::faces::control_face(page, dom, node),
                 focused,

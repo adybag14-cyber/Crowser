@@ -638,6 +638,7 @@ pub(crate) fn clone_node(cx: &Cx<'_>, node: NodeId, deep: bool) -> Fallible<Node
     let kind = match dom.kind(node) {
         NodeKind::Element(el) => {
             let mut cloned = ElementData::new(el.name.clone(), el.attrs.clone());
+            cloned.script_already_started = el.script_already_started;
             cloned.mathml_annotation_xml_integration_point =
                 el.mathml_annotation_xml_integration_point;
             NodeKind::Element(cloned)

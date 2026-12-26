@@ -295,6 +295,35 @@ fn execute_module(cx: &mut Cx<'_>, source: &str, url: &str) -> bool {
 }
 
 /// Runs the body of a fetched script, or fires `error` if the fetch failed.
+fn is_script(dom: &catpaw_dom::Dom, el: NodeId) -> bool {
+    dom.element(el).is_some_and(|data| {
+        &*data.name.local == "script" && (data.is_html() || data.name.ns == catpaw_dom::ns!(svg))
+    })
+}
+
+fn blocked_script_type(response: &crate::net::NetResponse, module: bool) -> bool {
+    let mime = response
+        .header("content-type")
+        .unwrap_or("")
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let nosniff = response.header("x-content-type-options").is_some_and(|s| {
+        s.split(',')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .eq_ignore_ascii_case("nosniff")
+    });
+    ((module || nosniff) && !JAVASCRIPT_MIME_TYPES.contains(&mime.as_str()))
+        || mime.starts_with("image/")
+        || mime.starts_with("audio/")
+        || mime.starts_with("video/")
+        || mime == "text/csv"
+}
+
 fn execute_fetched(
     cx: &mut Cx<'_>,
     el: NodeId,
@@ -303,7 +332,14 @@ fn execute_fetched(
     parser_inserted: bool,
     module: bool,
 ) {
+    // A pending request belongs to the document which prepared it.
+    if !cx.dom().contains(el) || cx.dom().owner_document(el) != cx.document() {
+        return;
+    }
     match result {
+        Ok(response) if blocked_script_type(&response, module) => {
+            fire_simple(cx, el, "error");
+        }
         Ok(response) if response.is_success() && module => {
             // Module scripts are always UTF-8.
             let source = String::from_utf8_lossy(&response.body);
@@ -359,16 +395,35 @@ fn prepare(cx: &mut Cx<'_>, el: NodeId, parser_inserted: bool) {
     let (src, kind, is_async, is_defer) = {
         let mut dom = cx.dom_mut();
         let Some(data) = dom.element(el) else { return };
-        if !data.is_html() || &*data.name.local != "script" || data.script_already_started {
+        if !is_script(&dom, el)
+            || data.script_already_started
+            || dom.owner_document(el) != dom.document()
+        {
             return;
         }
-        let src = data.attr("src").map(str::to_string);
-        let kind = classify(data.attr("type"), data.attr("language"));
+        let svg = !data.is_html();
+        let src = if svg {
+            data.attr("href").or_else(|| {
+                data.attrs
+                    .iter()
+                    .find(|attr| {
+                        attr.name.ns == catpaw_dom::ns!(xlink) && &*attr.name.local == "href"
+                    })
+                    .map(|attr| attr.value.as_str())
+            })
+        } else {
+            data.attr("src")
+        }
+        .map(str::to_string);
+        let kind = classify(
+            data.attr("type"),
+            if svg { None } else { data.attr("language") },
+        );
         let flags = (
             data.has_attr("async") || (!parser_inserted && data.script_force_async),
             data.has_attr("defer"),
         );
-        let nomodule = data.has_attr("nomodule");
+        let nomodule = !svg && data.has_attr("nomodule");
         if src.is_none() && child_text_content(&dom, el).is_empty() {
             return;
         }
@@ -826,7 +881,7 @@ fn load_xml(cx: &mut Cx<'_>, source: &str, mime: String) {
             stylesheets::link_changed(cx.page, node, true);
             crate::frames::iframe_changed(cx.page, node);
             crate::canvas::load_image(cx.page, node);
-            if cx.dom().is_html_element(node, "script") {
+            if is_script(&cx.dom(), node) {
                 run_parser_script(cx, node);
             }
             if cx.page.navigation.borrow().is_some() {
@@ -960,7 +1015,7 @@ pub(crate) fn nodes_inserted(cx: &mut Cx<'_>, parent: NodeId, inserted: &[NodeId
         let mut links = Vec::new();
         let mut named = false;
         // Content added to a script element that has not run yet.
-        if dom.is_html_element(parent, "script") {
+        if is_script(&dom, parent) {
             scripts.push(parent);
         }
         for &node in inserted {
@@ -968,7 +1023,7 @@ pub(crate) fn nodes_inserted(cx: &mut Cx<'_>, parent: NodeId, inserted: &[NodeId
                 if dom.is_html_element(n, "img") {
                     images.push(n);
                 }
-                if dom.is_html_element(n, "script") {
+                if is_script(&dom, n) {
                     scripts.push(n);
                 } else if dom.is_html_element(n, "link") {
                     links.push(n);
@@ -1001,7 +1056,7 @@ pub(crate) fn character_data_changed(cx: &Cx<'_>, node: NodeId) {
     let script = {
         let dom = cx.dom();
         dom.parent(node)
-            .filter(|&p| dom.is_html_element(p, "script") && dom.is_connected(p))
+            .filter(|&p| is_script(&dom, p) && dom.is_connected(p))
     };
     if let Some(script) = script {
         // Preparing may run the script; do it from a task rather than from

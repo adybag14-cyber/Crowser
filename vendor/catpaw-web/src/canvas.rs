@@ -31,6 +31,7 @@ pub struct Canvases {
     bitmaps: RefCell<HashMap<NodeId, Rc<RefCell<Canvas2d>>>>,
     contexts: RefCell<HashMap<NodeId, ObjectId>>,
     images: RefCell<HashMap<String, std::sync::Arc<Pixmap>>>,
+    vectors: RefCell<HashMap<String, catpaw_paint::BackgroundImage>>,
     image_bytes: Cell<usize>,
     requests: RefCell<HashMap<NodeId, ImageRequest>>,
     loads: Cell<usize>,
@@ -332,6 +333,15 @@ impl Canvases {
     pub fn image(&self, url: &str) -> Option<std::sync::Arc<Pixmap>> {
         self.images.borrow().get(url).cloned()
     }
+    pub fn vector(&self, url: &str) -> Option<catpaw_paint::BackgroundImage> {
+        self.vectors.borrow().get(url).cloned()
+    }
+    pub fn vector_for(&self, node: NodeId) -> Option<(catpaw_paint::BackgroundImage, f32)> {
+        let requests = self.requests.borrow();
+        let request = requests.get(&node)?;
+        Some((self.vector(&request.url)?, request.density))
+    }
+
     pub fn clear_pixels(&self, node: NodeId) {
         if let Some(bitmap) = self.bitmaps.borrow().get(&node) {
             bitmap.borrow_mut().clear_bitmap();
@@ -348,7 +358,14 @@ impl Canvases {
         };
         let total = self.image_bytes.get() + pix.data().len();
         if total <= 64 * 1024 * 1024 {
-            self.image_bytes.set(total);
+            if total + bytes.len() <= 64 * 1024 * 1024
+                && let Some(vector) = crate::svg_raster::background(bytes)
+            {
+                self.vectors.borrow_mut().insert(url.to_owned(), vector);
+                self.image_bytes.set(total + bytes.len());
+            } else {
+                self.image_bytes.set(total);
+            }
             images.insert(url.to_owned(), std::sync::Arc::new(pix));
         }
     }

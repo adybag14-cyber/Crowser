@@ -202,6 +202,7 @@ pub fn paint(
         }
         let mut images = std::collections::HashMap::new();
         let mut densities = std::collections::HashMap::new();
+        let mut vector_sources = std::collections::HashMap::new();
         if !j.blocked("image") {
             let mut size = 0usize;
             for n in all(
@@ -232,6 +233,9 @@ pub fn paint(
                     if size > 128 * 1024 * 1024 {
                         break;
                     }
+                    if let Some(svg) = page.state().canvases.vector(url.as_str()) {
+                        vector_sources.insert(n, (svg, density));
+                    }
                     images.insert(n, image.as_ref().clone());
                     continue;
                 }
@@ -249,6 +253,12 @@ pub fn paint(
                     size += map.data().len();
                     if size > 128 * 1024 * 1024 {
                         break;
+                    }
+                    if size + bytes.len() <= 128 * 1024 * 1024
+                        && let Some(svg) = catpaw_web::svg_raster::background(&bytes)
+                    {
+                        size += bytes.len();
+                        vector_sources.insert(n, (svg, density));
                     }
                     images.insert(n, map);
                 }
@@ -426,6 +436,7 @@ pub fn paint(
             }
             let content = catpaw_paint::Content {
                 background: &background,
+                vector: &|id| vector_sources.get(&id).cloned(),
                 replaced: &|id| {
                     vectors
                         .get(&id)

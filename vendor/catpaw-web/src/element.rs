@@ -108,7 +108,13 @@ fn attribute_changed(
             data.script_force_async = false;
         }
     }
-    if local == "src" && cx.dom().is_html_element(el, "script") {
+    if (local == "src" && cx.dom().is_html_element(el, "script"))
+        || (local == "href"
+            && cx
+                .dom()
+                .element(el)
+                .is_some_and(|e| e.name.ns == catpaw_dom::ns!(svg) && &*e.name.local == "script"))
+    {
         crate::scripting::src_attribute_set(cx, el);
     }
     if matches!(local, "href" | "rel" | "disabled") {

@@ -171,10 +171,16 @@ All 50,743 files are [accounted for](bench/wpt/0.3.0-dev.8/README.md). The remai
 
 [Dev.12 results](bench/wpt/0.3.0-dev.12/README.md) cover all 50,743 IDs. Another 2,619 functional and 2,882 visual passes would give a strict lead over Blood if previous passes hold. Chromium passes 6,989 functional, 9,207 visual and four crash files that this build misses.
 
-- [ ] Align vector rasterization for fitted images and their backgrounds. The CSS Images group accounts for 97 of 105 previous visual passes lost at 2b105b1.
+- [x] Align vector rasterization for fitted images and their backgrounds. The CSS Images group accounts for 97 of 105 previous visual passes lost at 2b105b1.
 
 ### Document APIs
 
 - [x] Share storage for eligible frames. Verify sender exclusion, sandbox isolation and the event payload.
 - [x] Add stable CSS rule identities, nested editing, media list mutations and capture of adopted and scoped styles. Recheck duplicate adoptions.
 - [ ] Extend script access to live same-origin child documents. Preserve origin restrictions at each navigation.
+
+### Images and scripting
+
+- [x] Recover the 97 CSS Images regressions in a paired diagnostic. Check contain, cover, fill and clipping at exact output pixels.
+- [x] Pause the HTML parser at SVG script boundaries. Run script execution and clone checks.
+- [ ] Carry cyclic objects, collections and typed arrays across frame and worker boundaries with transfer validation.

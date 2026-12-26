@@ -73,6 +73,7 @@ pub type ReplacedContent<'a> = &'a dyn Fn(NodeId) -> Option<Pixmap>;
 #[derive(Clone, Copy)]
 pub struct Content<'a> {
     pub replaced: ReplacedContent<'a>,
+    pub vector: &'a dyn Fn(NodeId) -> Option<(BackgroundImage, f32)>,
     pub background: &'a dyn Fn(&str) -> Option<BackgroundImage>,
     pub controls: ControlFaces<'a>,
     pub focused: Option<NodeId>,
@@ -83,6 +84,7 @@ impl<'a> Content<'a> {
     pub fn bitmaps(replaced: ReplacedContent<'a>) -> Self {
         Self {
             replaced,
+            vector: &|_| None,
             background: &|_| None,
             controls: &|_| None,
             focused: None,
@@ -189,6 +191,7 @@ fn render_counting(
         glyphs: HashMap::new(),
         font_boxes: HashMap::new(),
         replaced: content.replaced,
+        vector: content.vector,
         background: content.background,
         controls: content.controls,
         focused: content.focused,
@@ -246,6 +249,7 @@ struct Painter<'a> {
     /// The box around every glyph of a font, by font.
     font_boxes: HashMap<(u64, u32), Option<[f32; 4]>>,
     replaced: ReplacedContent<'a>,
+    vector: &'a dyn Fn(NodeId) -> Option<(BackgroundImage, f32)>,
     background: &'a dyn Fn(&str) -> Option<BackgroundImage>,
     controls: ControlFaces<'a>,
     focused: Option<NodeId>,
@@ -840,6 +844,8 @@ impl Painter<'_> {
                 ];
                 if matches!(self.reach(bounds), Reach::Nowhere) {
                     self.stats.culled += 1;
+                } else if let Some((svg, density)) = (self.vector)(node) {
+                    self.paint_vector(svg, density, style, content);
                 } else if let Some(bitmap) = (self.replaced)(node) {
                     self.paint_replaced(&bitmap, style, content);
                 } else if let Some(face) = (self.controls)(node) {
@@ -1605,6 +1611,7 @@ mod tests {
         };
         let content = Content {
             replaced: &|_| None,
+            vector: &|_| None,
             background: &|_| None,
             controls: &controls,
             focused,

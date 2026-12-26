@@ -38,6 +38,85 @@ pub(super) fn sampling(style: &ComputedValues) -> tiny_skia::FilterQuality {
 }
 
 impl Painter<'_> {
+    /// SVG can have a ratio without either length, or just one length
+    /// and no ratio. Resolve the concrete object size before rasterizing,
+    /// then place the object without stretching its natural bitmap.
+    pub(super) fn paint_vector(
+        &mut self,
+        image: BackgroundImage,
+        density: f32,
+        style: &ComputedValues,
+        area: Rect,
+    ) {
+        let BackgroundImage::Vector {
+            width,
+            height,
+            ratio,
+            render,
+        } = image
+        else {
+            return;
+        };
+        if area.width <= 0. || area.height <= 0. {
+            return;
+        }
+        let scale = self.scale / if density > 0. { density } else { 1. };
+        let fit = |cover: bool| {
+            let Some(r) = ratio else {
+                return (area.width, area.height);
+            };
+            if (area.width / area.height > r) == cover {
+                (area.width, area.width / r)
+            } else {
+                (area.height * r, area.height)
+            }
+        };
+        let natural = match (width.map(|w| w * scale), height.map(|h| h * scale)) {
+            (Some(w), Some(h)) => (w, h),
+            (Some(w), None) => (w, ratio.map_or(area.height, |r| w / r)),
+            (None, Some(h)) => (ratio.map_or(area.width, |r| h * r), h),
+            (None, None) => fit(false),
+        };
+        let (w, h) = match style.clone_object_fit() {
+            Fit::Fill => (area.width, area.height),
+            Fit::None => natural,
+            Fit::Contain => fit(false),
+            Fit::Cover => fit(true),
+            Fit::ScaleDown => {
+                let contain = fit(false);
+                if natural.0 <= contain.0 && natural.1 <= contain.1 {
+                    natural
+                } else {
+                    contain
+                }
+            }
+        };
+        if w <= 0. || h <= 0. || !w.is_finite() || !h.is_finite() {
+            return;
+        }
+        let pos = style.clone_object_position();
+        let x = area.x + used(&pos.horizontal, area.width - w, self.scale);
+        let y = area.y + used(&pos.vertical, area.height - h, self.scale);
+        let target = backgrounds::snap(Rect::new(x, y, w, h));
+        let Some(visible) = self.intersect_clip(backgrounds::snap(area)) else {
+            return;
+        };
+        if self.off_output(target) {
+            return;
+        }
+        if let Some(pixels) = render(
+            w / self.scale,
+            h / self.scale,
+            target.width as u32,
+            target.height as u32,
+        ) {
+            let saved = self.clip;
+            self.clip = Some(visible);
+            self.paint_bitmap(&pixels, target, sampling(style));
+            self.clip = saved;
+        }
+    }
+
     pub(super) fn paint_replaced(&mut self, bitmap: &Pixmap, style: &ComputedValues, area: Rect) {
         let (width, height) = (
             bitmap.width() as f32 * self.scale,

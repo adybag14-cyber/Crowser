@@ -56,3 +56,7 @@ The library source under [taffy](taffy/) is from the taffy 0.14.0 crate, SHA-256
 ## Text and XML
 
 Crowser enables Stylo text-box values and passes direction and final-line alignment to Parley. The changed layout code keeps line metrics, ink and hit testing in the same coordinates. CatPaw DOM uses xmlparser 0.13.6 from crates.io for CDATA token boundaries alongside its existing XML tree builder.
+
+## Inline SVG script handling
+
+The [html5ever library](html5ever/) is the source from the html5ever 0.40.1 crate with SHA-256 `456a1a377e608e555d22ddab27ac0114bc7a7b4199078108e34c2aeae6c9b130`. The [upstream revision](https://github.com/servo/html5ever/tree/d7232d746d3112f08926d169591576bd12fe2fdf/html5ever) is available under the [MIT](html5ever/LICENSE-MIT) or [Apache](html5ever/LICENSE-APACHE) licence. The library copy omits examples, tests, benchmarks and development dependencies. The tree builder yields completed inline SVG script elements to the document scheduler, including self-closing scripts with an external source.

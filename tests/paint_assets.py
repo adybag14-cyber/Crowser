@@ -300,3 +300,23 @@ with tempfile.TemporaryDirectory() as root:
     for point,expected in {(1,1):(0,0,255),(19,17):(0,0,255),(20,5):white,(2,18):white}.items():
         assert image.getpixel(point)==expected,(point,image.getpixel(point),expected)
     print("Scoped shadow styles and part rule pixels passed")
+
+    (folder/"fit.svg").write_text("""<svg xmlns="http://www.w3.org/2000/svg"
+       width="4" height="2" viewBox="0 0 4 2" preserveAspectRatio="none">
+       <rect width="2" height="2" fill="blue"/>
+       <rect x="2" width="2" height="2" fill="lime"/></svg>""")
+    page.write_text("""<!doctype html><style>body{margin:0}
+       img,object,embed{position:absolute;width:40px;height:40px;top:0}
+       img{object-fit:contain;object-position:right bottom}
+       object{left:50px;object-fit:cover;object-position:center}
+       embed{left:100px;object-fit:fill}
+       </style><img src="fit.svg"><object data="fit.svg"></object><embed src="fit.svg">""")
+    image=capture(page.as_uri())
+    blue,lime=(0,0,255),(0,255,0)
+    for point,expected in {
+        (2,19):white,(2,20):blue,(19,22):blue,(20,22):lime,(39,39):lime,
+        (49,10):white,(50,10):blue,(69,10):blue,(70,10):lime,(89,10):lime,(90,10):white,
+        (100,8):blue,(119,8):blue,(120,8):lime,(139,39):lime,
+    }.items():
+        assert image.getpixel(point)==expected,(point,image.getpixel(point),expected)
+    print("Contain, cover and fill preserve SVG edges at the final object size")

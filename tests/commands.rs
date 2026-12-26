@@ -2941,3 +2941,43 @@ fn repeated_constructed_sheets_have_a_distinct_cascade_position() {
         ])
     );
 }
+
+#[test]
+fn svg_scripts_obey_parser_order_and_detached_fragment_inertness() {
+    let out = json(&[
+        "eval",
+        "https://sample.test/",
+        "--html",
+        r#"<!doctype html><body>
+        <script>window.sequence=['before']</script>
+        <svg><script>sequence.push('svg')</script>
+        <script href="data:text/javascript,sequence.push('url')"/></svg>
+        <script>sequence.push('after')</script>"#,
+        "--script",
+        r#"
+        const node=document.createElementNS('http://www.w3.org/2000/svg','svg');
+        node.innerHTML='<script>sequence.push("inert")</script>';
+        document.body.append(node);
+        const script=document.createElementNS(node.namespaceURI,'script');
+        script.textContent="sequence.push('new')";
+        node.append(script);node.append(script.cloneNode(true));sequence
+        "#,
+    ]);
+    assert_eq!(out, json!(["before", "svg", "url", "after", "new"]));
+}
+
+#[test]
+fn inappropriate_resource_types_do_not_execute_as_scripts() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><body>
+        <script>window.ran=[]</script>
+        <script src="data:image/png,ran.push('image')" onerror="ran.push('blocked')"></script>
+        <script type="module" src="data:text/css,ran.push('css')" onerror="ran.push('wrong-module')"></script>
+        <script type="module" src="data:text/javascript,ran.push('module')"></script>"#,
+        "--script",
+        "ran",
+    ]);
+    assert_eq!(out, json!(["blocked", "wrong-module", "module"]));
+}
