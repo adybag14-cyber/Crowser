@@ -37,6 +37,46 @@ pub fn title(d: &Dom) -> String {
         .unwrap_or_default()
 }
 
+/// If every author declaration only removes boxes there is no cascade
+/// conflict to resolve. Still use the real selector matcher. Inline style,
+/// linked sheets, nested rules and all other declarations use full Stylo.
+fn hiding_rules(dom: &Dom) -> Option<HashSet<Id>> {
+    let mut hidden = HashSet::new();
+    let root = dom.document();
+    if first(dom, root, "[style],link[rel~=stylesheet]").is_some() {
+        return None;
+    }
+    let mut total = 0;
+    for sheet in all(dom, root, "style") {
+        if dom.attr(sheet, "media").is_some() || dom.attr(sheet, "type").is_some() {
+            return None;
+        }
+        let css = dom.text_content(sheet);
+        if css.contains(['@', '/', '\\', '"', '\'']) {
+            return None;
+        }
+        for rule in css.split_terminator('}') {
+            let rule = rule.trim();
+            if rule.is_empty() {
+                continue;
+            }
+            let (selector, body) = rule.split_once('{')?;
+            let (key, value) = body.trim().trim_end_matches(';').split_once(':')?;
+            if !key.trim().eq_ignore_ascii_case("display")
+                || !value.trim().eq_ignore_ascii_case("none")
+            {
+                return None;
+            }
+            total += 1;
+            if total > 24 {
+                return None;
+            }
+            let parsed = Selectors::parse(selector.trim())?;
+            hidden.extend(query::query_all(dom, root, &parsed));
+        }
+    }
+    Some(hidden)
+}
 pub struct Reader<'a> {
     pub dom: &'a Dom,
     pub root: Id,
@@ -44,6 +84,7 @@ pub struct Reader<'a> {
     url: &'a Url,
     job: &'a Job,
     style: Option<StyleEngine>,
+    suppressed: HashSet<Id>,
 }
 impl<'a> Reader<'a> {
     pub fn new(dom: &'a Dom, url: &'a Url, job: &'a Job) -> Result<Self> {
@@ -64,33 +105,38 @@ impl<'a> Reader<'a> {
             .unwrap_or_else(|| url.clone());
         // Avoid building a style tree on documents with only browser defaults.
         let mut style = None;
+        let mut suppressed = HashSet::new();
         if !matches!(job.kind.as_str(), "html" | "metadata")
             && !job.blocked("style")
             && first(dom, dom.document(), "style,[style],link[rel~=stylesheet]").is_some()
         {
-            let mut st = StyleEngine::new(&StyleOptions {
-                viewport_width: job.width as _,
-                viewport_height: job.height as _,
-                device_pixel_ratio: job.scale as _,
-                dark_mode: job.dark,
-                base_url: base.clone(),
-            });
-            st.set_quirks_mode(dom.quirks_mode());
-            for id in all(dom, dom.document(), "style,link[rel~=stylesheet]")
-                .into_iter()
-                .take(256)
-            {
-                if tag(dom, id) == "style" {
-                    st.add_author_stylesheet(&dom.text_content(id));
-                } else if let Some(opt) = options
-                    && let Some(url) = dom.attr(id, "href").and_then(|s| base.join(s).ok())
-                    && let Ok(css) = crate::net::asset(opt, job, &url, folder)
+            if let Some(hidden) = hiding_rules(dom) {
+                suppressed = hidden
+            } else {
+                let mut st = StyleEngine::new(&StyleOptions {
+                    viewport_width: job.width as _,
+                    viewport_height: job.height as _,
+                    device_pixel_ratio: job.scale as _,
+                    dark_mode: job.dark,
+                    base_url: base.clone(),
+                });
+                st.set_quirks_mode(dom.quirks_mode());
+                for id in all(dom, dom.document(), "style,link[rel~=stylesheet]")
+                    .into_iter()
+                    .take(256)
                 {
-                    st.add_author_stylesheet(&String::from_utf8_lossy(&css));
+                    if tag(dom, id) == "style" {
+                        st.add_author_stylesheet(&dom.text_content(id));
+                    } else if let Some(opt) = options
+                        && let Some(url) = dom.attr(id, "href").and_then(|s| base.join(s).ok())
+                        && let Ok(css) = crate::net::asset(opt, job, &url, folder)
+                    {
+                        st.add_author_stylesheet(&String::from_utf8_lossy(&css));
+                    }
                 }
+                st.restyle(dom);
+                style = Some(st);
             }
-            st.restyle(dom);
-            style = Some(st);
         }
         Ok(Self {
             dom,
@@ -99,6 +145,7 @@ impl<'a> Reader<'a> {
             url,
             job,
             style,
+            suppressed,
         })
     }
     fn attr(&self, id: Id, name: &str) -> &str {
@@ -155,7 +202,7 @@ impl<'a> Reader<'a> {
         if let Some(s) = &self.style {
             s.is_display_none(d, n) || s.is_visibility_hidden(n)
         } else {
-            d.attr(n, "hidden").is_some()
+            d.attr(n, "hidden").is_some() || self.suppressed.contains(&n)
         }
     }
     fn hidden(&self, id: Id) -> bool {

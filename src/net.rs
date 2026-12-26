@@ -138,6 +138,30 @@ pub fn add_cookies(jar: &CookieJar, url: &Url, cookies: &V) -> Result<()> {
     }
     Ok(())
 }
+/// A blocking document load does not need its own background thread pool.
+/// Drive the same transport and policy directly on the caller's executor.
+fn document_request(
+    opt: &PageOptions,
+    url: &Url,
+    request: RequestOptions,
+) -> Result<(catpaw_net::Response, String)> {
+    thread_local! {
+        static IO:std::io::Result<tokio::runtime::Runtime>=tokio::runtime::Builder::new_current_thread().enable_all().build();
+    }
+    IO.with(|rt| {
+        let io = rt
+            .as_ref()
+            .map_err(|e| anyhow!("internal: starting document transport: {e}"))?;
+        io.block_on(async {
+            let client = catpaw_net::NetClient::new(opt.net.clone()).map_err(net_err)?;
+            let response = client
+                .request(Method::GET, url, request)
+                .await
+                .map_err(net_err)?;
+            Ok((response, client.cookies().to_json()))
+        })
+    })
+}
 impl Session {
     pub fn options(&self, j: &Job, url: &Url) -> Result<PageOptions> {
         let mut opt = PageOptions::default();
@@ -235,7 +259,7 @@ impl Session {
                 }
                 "http" | "https" => {
                     ensure!(!host_blocked(j, &url), "blocked: host denied");
-                    let net = SharedNet::new(opt.net.clone()).map_err(net_err)?;
+
                     let mut request = RequestOptions::default();
                     if j.prefer_markdown {
                         request.headers.insert(
@@ -259,10 +283,8 @@ impl Session {
                                 .context("bad_request: invalid header value")?,
                         );
                     }
-                    let resp = net
-                        .block_on(net.client().request(Method::GET, &url, request))
-                        .map_err(net_err)?;
-                    self.jar = Some(net.client().cookies().to_json());
+                    let (resp, jar) = document_request(opt, &url, request)?;
+                    self.jar = Some(jar);
                     opt.net.cookies_json = self.jar.clone();
                     status = resp.status.as_u16();
                     url = resp.url.clone();

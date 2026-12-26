@@ -247,3 +247,65 @@ fn invalid_requests_and_timeout_status() {
         Some(5)
     )
 }
+
+#[test]
+fn constructors_are_stable_across_first_dom_access() {
+    let value = json(&[
+        "eval",
+        "--html",
+        "<article>yes</article>",
+        "--script",
+        r#"
+        const element=document.querySelector('article');
+        const original=HTMLInputElement;
+        const kept=Object.getPrototypeOf(document.createElement('input'));
+        HTMLInputElement=null;
+        [element instanceof Element,element instanceof HTMLElement,
+         kept===original.prototype, document.createElement('input') instanceof original,
+         HTMLInputElement===null,typeof document.body.appendChild]"#,
+    ]);
+    assert_eq!(value, json!([true, true, true, true, true, "function"]));
+}
+#[test]
+fn offscreen_canvas_owns_real_pixels() {
+    let value = json(&[
+        "eval",
+        "--html",
+        "<canvas></canvas>",
+        "--script",
+        r#"
+        const canvas=new OffscreenCanvas(5,3);
+        const ctx=canvas.getContext('2d');
+        ctx.fillStyle='rgb(15,95,155)';ctx.fillRect(1,1,1,1);
+        const shown=document.querySelector('canvas').transferControlToOffscreen();
+        shown.getContext('2d').drawImage(canvas,0,0);
+        [canvas.width,canvas.height,ctx.canvas===canvas,...shown.getContext('2d').getImageData(1,1,1,1).data]"#,
+    ]);
+    assert_eq!(value, json!([5, 3, true, 15, 95, 155, 255]));
+}
+#[test]
+fn frame_documents_respect_origin_and_sandbox() {
+    let data = json(&[
+        "eval",
+        "https://host.test/",
+        "--html",
+        r#"
+        <iframe srcdoc="<p>local</p>"></iframe>
+        <iframe sandbox srcdoc="<p>blocked</p>"></iframe>
+        <iframe src="data:text/html,opaque"></iframe>"#,
+        "--script",
+        r#"Array.from(document.querySelectorAll("iframe"), f=>
+            [f.contentDocument?.body.textContent??null, f.contentWindow?.document?.body.textContent??null])"#,
+    ]);
+    assert_eq!(
+        data,
+        json!([["local", "local"], [null, null], [null, null]])
+    );
+}
+#[test]
+fn visibility_optimisation_yields_to_the_cascade() {
+    let h = "<style>.hide{display:none} section > p:first-child { display: none }</style><section><p>one</p><p>two</p><p class=hide>three</p></section>";
+    assert_eq!(run(&["text", "--html", h]), b"two");
+    let conflict = format!("{h}<style>.hide{{display:block}}</style>");
+    assert_eq!(run(&["text", "--html", &conflict]), b"two\n\nthree");
+}

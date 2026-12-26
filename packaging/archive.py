@@ -63,6 +63,7 @@ def main():
         raise RuntimeError("enable assertions")
     triple = args.target
     windows = args.platform.startswith("windows")
+    android = args.platform.startswith("android")
     metadata = json.loads(run("cargo","metadata","--format-version","1","--locked",
                               "--filter-platform",triple))
     crate = next(p for p in metadata["packages"] if p["name"] == "crowser")
@@ -85,9 +86,19 @@ def main():
               "rustflags":os.environ.get("RUSTFLAGS",""),
               "binary_sha256":hashlib.sha256(exe.read_bytes()).hexdigest()}
         assert "target-cpu=native" not in info["rustflags"] and info["rustflags"]
-        assert f"host: {triple}" in info["rustc"]
+        if android:
+            header=run("readelf","-h",str(exe))
+            interpreter=run("readelf","-l",str(exe))
+            assert "ELF64" in header and "/system/bin/linker64" in interpreter
+            assert ("AArch64" if "arm64" in args.platform else "X86-64") in header
+            info.update(validation="Android NDK cross-build and ELF inspection",android_min_api=int(os.environ["ANDROID_MIN_API"]))
+        else:
+            assert "host: "+triple.split("-")[0]+"-" in info["rustc"]
+            if "musl" in triple:
+                assert "INTERP" not in run("readelf","-l",str(exe))
+            test(folder/exe.name,version)
+            info["validation"]="Native CLI, JavaScript DOM and PNG smoke"
         (folder/"BUILD.json").write_text(json.dumps(info,indent=2)+"\n",encoding="utf8")
-        test(folder/exe.name,version)
         if windows:
             out=dest/(name+".zip")
             with zipfile.ZipFile(out,"w",zipfile.ZIP_DEFLATED,compresslevel=9) as zf:

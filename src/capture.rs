@@ -12,13 +12,7 @@ use catpaw_layout::{BuildInput, LayoutTree, Viewport};
 use catpaw_paint::{ControlFace, Options, tiny_skia::Pixmap};
 use catpaw_style::{StyleEngine, StyleOptions};
 use catpaw_web::agent;
-use image::{
-    ExtendedColorType, ImageEncoder, RgbaImage,
-    codecs::{
-        jpeg::JpegEncoder,
-        png::{CompressionType, FilterType, PngEncoder},
-    },
-};
+use image::{RgbaImage, codecs::jpeg::JpegEncoder};
 use serde_json::{Value as V, json};
 
 pub struct Shot {
@@ -106,6 +100,13 @@ fn bitmap(bytes: &[u8]) -> Option<Pixmap> {
 }
 /// The bundled font collection is addressable through generic families.
 fn font_fallback(css: &str) -> String {
+    if !css
+        .as_bytes()
+        .windows(4)
+        .any(|s| s.eq_ignore_ascii_case(b"font"))
+    {
+        return css.into();
+    }
     use std::sync::OnceLock;
     static FAMILY: OnceLock<regex::Regex> = OnceLock::new();
     let pat=FAMILY.get_or_init(||regex::Regex::new(r#"(?i)([\s:])(?:['"]?(?:Arial|Helvetica|Verdana|Tahoma|Roboto|Segoe UI)['"]?)(\s*[;}])"#).unwrap());
@@ -282,8 +283,12 @@ pub fn shot(tab: &Tab, j: &Job) -> Result<Shot> {
             .encode_image(&image::DynamicImage::ImageRgba8(img).to_rgb8())?;
         "image/jpeg"
     } else {
-        PngEncoder::new_with_quality(&mut bytes, CompressionType::Fast, FilterType::Sub)
-            .write_image(&img, width, height, ExtendedColorType::Rgba8)?;
+        let mut encoder = png::Encoder::new(&mut bytes, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_compression(png::Compression::Fastest);
+        encoder.set_filter(png::Filter::Sub);
+        encoder.write_header()?.write_image_data(&img)?;
         "image/png"
     };
     Ok(Shot {

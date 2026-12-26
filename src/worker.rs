@@ -1,12 +1,12 @@
 //! Bounded pool of disposable page processes. JSON control lines are followed by
 //! exactly the advertised number of response bytes (no base64 for large PNGs).
 use crate::{job::Job, net::Session, render, server::Options};
-use anyhow::{Context, Result, anyhow, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value as V, json};
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
-    sync::{Arc, Condvar, Mutex, mpsc},
+    sync::{Arc, Condvar, Mutex},
     time::{Duration, Instant},
 };
 pub fn child() -> Result<u8> {
@@ -35,7 +35,80 @@ pub fn child() -> Result<u8> {
     }
     Ok(0)
 }
+// One monitor per process. Checking a completed job and arming its successor
+// happen under the same lock, so a stale timer can never kill the next job.
+enum Alarm {
+    Idle,
+    Running {
+        until: Instant,
+        limit: usize,
+        peer: std::net::TcpStream,
+    },
+    Killed(&'static str),
+    Stop,
+}
+struct Watch {
+    state: Mutex<Alarm>,
+    changed: Condvar,
+}
+impl Watch {
+    fn start(child: Arc<Mutex<Child>>) -> Arc<Self> {
+        let watch = Arc::new(Self {
+            state: Mutex::new(Alarm::Idle),
+            changed: Condvar::new(),
+        });
+        let shared = watch.clone();
+        std::thread::spawn(move || {
+            let pid = child.lock().unwrap().id();
+            let mut state = shared.state.lock().unwrap();
+            loop {
+                let Alarm::Running { until, .. } = *state else {
+                    if matches!(*state, Alarm::Stop) {
+                        break;
+                    }
+                    state = shared.changed.wait(state).unwrap();
+                    continue;
+                };
+                let interval = until
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_millis(100));
+                let (guard, timeout) = shared.changed.wait_timeout(state, interval).unwrap();
+                state = guard;
+                if !timeout.timed_out() {
+                    continue;
+                }
+                if let Alarm::Running {
+                    until,
+                    limit,
+                    ref peer,
+                } = *state
+                {
+                    let why = if Instant::now() >= until {
+                        Some("timeout: worker deadline")
+                    } else if resident_mb(pid) > limit {
+                        Some("internal: worker memory limit")
+                    } else if matches!(peer.peek(&mut [0; 1]), Ok(0)) {
+                        Some("internal: client disconnected")
+                    } else {
+                        None
+                    };
+                    if let Some(why) = why {
+                        *state = Alarm::Killed(why);
+                        let _ = child.lock().unwrap().kill();
+                    }
+                }
+            }
+        });
+        watch
+    }
+    fn set(&self, state: Alarm) -> Alarm {
+        let old = std::mem::replace(&mut *self.state.lock().unwrap(), state);
+        self.changed.notify_one();
+        old
+    }
+}
 struct Worker {
+    monitor: Arc<Watch>,
     child: Arc<Mutex<Child>>,
     input: ChildStdin,
     output: BufReader<ChildStdout>,
@@ -43,6 +116,7 @@ struct Worker {
 }
 impl Drop for Worker {
     fn drop(&mut self) {
+        self.monitor.set(Alarm::Stop);
         if let Ok(mut p) = self.child.lock() {
             let _ = p.kill();
             let _ = p.wait();
@@ -53,6 +127,9 @@ impl Worker {
     fn start() -> Result<Self> {
         let mut command = Command::new(std::env::current_exe()?);
         command.arg("__worker").env_clear();
+        if let Some(file) = std::env::var_os("CROWSER_EXTRA_CA_CERTS") {
+            command.env("CROWSER_EXTRA_CA_CERTS", file);
+        }
         // Winsock needs the system installation path, even for loopback sockets.
         #[cfg(windows)]
         if let Some(root) = std::env::var_os("SystemRoot") {
@@ -64,8 +141,10 @@ impl Worker {
             .spawn()?;
         let input = p.stdin.take().context("worker input")?;
         let output = BufReader::new(p.stdout.take().context("worker output")?);
+        let child = Arc::new(Mutex::new(p));
         Ok(Self {
-            child: Arc::new(Mutex::new(p)),
+            monitor: Watch::start(child.clone()),
+            child,
             input,
             output,
             jobs: 0,
@@ -206,37 +285,13 @@ impl Pool {
             peer.set_nonblocking(true)?;
             pid = child.lock().unwrap().id();
             self.state.lock().unwrap().active.insert(pid);
-            let (done, watch) = mpsc::channel::<()>();
-            let timer = std::thread::spawn(move || {
-                let pid = child.lock().unwrap().id();
-                loop {
-                    let left = deadline.saturating_duration_since(Instant::now());
-                    if !matches!(
-                        watch.recv_timeout(left.min(Duration::from_millis(100))),
-                        Err(mpsc::RecvTimeoutError::Timeout)
-                    ) {
-                        return None;
-                    }
-                    let large = resident_mb(pid) > memory;
-                    let cancelled = matches!(peer.peek(&mut [0; 1]), Ok(0));
-                    if large || cancelled || Instant::now() >= deadline {
-                        let _ = child.lock().unwrap().kill();
-                        return Some(if large {
-                            "internal: worker memory limit"
-                        } else if cancelled {
-                            "internal: client disconnected"
-                        } else {
-                            "timeout: worker deadline"
-                        });
-                    }
-                }
+            worker.monitor.set(Alarm::Running {
+                until: deadline,
+                limit: memory,
+                peer,
             });
             let out = worker.exchange(j, session, id, opts.max_output);
-            let _ = done.send(());
-            if let Some(reason) = timer
-                .join()
-                .map_err(|_| anyhow!("internal: worker monitor"))?
-            {
+            if let Alarm::Killed(reason) = worker.monitor.set(Alarm::Idle) {
                 bail!("{reason}")
             }
             recycled = worker.jobs >= opts.max_pages || opts.cold_workers;

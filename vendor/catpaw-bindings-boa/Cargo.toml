@@ -1,0 +1,54 @@
+[package]
+edition = "2024"
+rust-version = "1.91"
+name = "catpaw-bindings-boa"
+version = "0.2.1"
+build = false
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "JavaScript bindings for the CatPaw browser: glue generated from Web IDL for the Boa engine"
+homepage = "https://catpaw.sh"
+readme = false
+keywords = [
+    "browser",
+    "headless",
+    "agent",
+    "html",
+    "llm",
+]
+categories = ["web-programming"]
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/KernelErr/CatPaw"
+
+[lib]
+name = "catpaw_bindings_boa"
+path = "src/lib.rs"
+
+[dependencies.boa_engine]
+version = "0.22.0"
+features = [
+    "annex-b",
+    "intl_bundled",
+]
+package = "catpaw-boa-engine"
+
+[dependencies.boa_gc]
+version = "0.22"
+
+[dependencies.catpaw-dom]
+version = "0.2.1"
+
+[dependencies.catpaw-js]
+version = "0.2.1"
+
+[dependencies.catpaw-js-boa]
+version = "0.2.1"
+
+[dependencies.catpaw-web]
+version = "0.2.1"
+
+[dependencies.url]
+version = "2.5"

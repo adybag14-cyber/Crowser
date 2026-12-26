@@ -149,14 +149,16 @@ impl Session {
                 include_str!("web.js"),
                 include_str!("visibility.js")
             );
-            let bootstrap = needs_script || !self.init.is_empty();
-            if bootstrap {
-                let source = format!("{}\n{}", platform, self.init.join("\n;\n"))
-                    .replace("</script", "<\\/script");
+            options.document_start = Some(platform.into());
+            if !self.init.is_empty() {
+                let source = self.init.join("\n;\n").replace("</script", "<\\/script");
                 let pre = format!("<script>{source}\ndocument.currentScript?.remove()</script>");
                 let offset = html
                     .find('>')
-                    .filter(|_| html.to_ascii_lowercase().starts_with("<!doctype"))
+                    .filter(|_| {
+                        html.get(..9)
+                            .is_some_and(|s| s.eq_ignore_ascii_case("<!doctype"))
+                    })
                     .map_or(0, |i| i + 1);
                 html.insert_str(offset, &pre);
             }
@@ -178,9 +180,7 @@ impl Session {
                     }
                 }
             }
-            if !bootstrap {
-                p.eval(&platform).map_err(script_error)?;
-            }
+
             if !j.blocked("style") {
                 let preloads = read::all(&p.dom(), p.dom().document(), "link");
                 for (index, n) in preloads.into_iter().enumerate().take(64) {

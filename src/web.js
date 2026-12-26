@@ -14,6 +14,12 @@
     list.namedItem = key => list.find(e => e.id === key || e.name === key) ?? null;
     return list;
   };
+  // Loading the offscreen constructor installs the transfer operation.
+  const canvasProto = globalThis.HTMLCanvasElement?.prototype;
+  define(canvasProto, "transferControlToOffscreen", function() {
+    void globalThis.OffscreenCanvas;
+    return Object.getOwnPropertyDescriptor(canvasProto,"transferControlToOffscreen")?.value;
+  });
   const children = (e, elements) => named(Array.from(e.children).filter(c => elements.includes(c.localName)));
   define(globalThis.HTMLTableRowElement?.prototype, 'cells', function() {
     return children(this, ['th','td']);

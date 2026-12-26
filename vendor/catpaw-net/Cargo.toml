@@ -1,0 +1,154 @@
+[package]
+edition = "2024"
+rust-version = "1.91"
+name = "catpaw-net"
+version = "0.2.1"
+build = false
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "HTTP client for the CatPaw browser: hyper + rustls, cookies, redirects, content decoding, Web Bot Auth (RFC 9421) request signing"
+homepage = "https://catpaw.sh"
+readme = false
+keywords = [
+    "browser",
+    "headless",
+    "agent",
+    "html",
+    "llm",
+]
+categories = ["web-programming::http-client"]
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/KernelErr/CatPaw"
+
+[lib]
+name = "catpaw_net"
+path = "src/lib.rs"
+
+[dependencies.base64]
+version = "0.23"
+
+[dependencies.brotli]
+version = "9"
+
+[dependencies.bytes]
+version = "1"
+
+[dependencies.cookie]
+version = "0.18"
+
+[dependencies.cookie_store]
+version = "0.22"
+
+[dependencies.ed25519-dalek]
+version = "3"
+
+[dependencies.flate2]
+version = "1"
+
+[dependencies.futures-util]
+version = "0.3"
+features = [
+    "std",
+    "sink",
+]
+default-features = false
+
+[dependencies.getrandom]
+version = "0.3"
+
+[dependencies.http]
+version = "1.5"
+
+[dependencies.http-body-util]
+version = "0.1"
+
+[dependencies.hyper]
+version = "1.11"
+features = [
+    "client",
+    "http1",
+    "http2",
+]
+
+[dependencies.hyper-rustls]
+version = "0.27"
+features = [
+    "http1",
+    "http2",
+    "ring",
+    "tls12",
+    "logging",
+    "webpki-tokio",
+]
+default-features = false
+
+[dependencies.hyper-util]
+version = "0.1"
+features = [
+    "client-legacy",
+    "client-proxy",
+    "http1",
+    "http2",
+    "tokio",
+]
+
+[dependencies.indexmap]
+version = "2"
+
+[dependencies.rustls]
+version = "0.23"
+features = [
+    "ring",
+    "std",
+    "tls12",
+    "logging",
+]
+default-features = false
+
+[dependencies.serde]
+version = "1"
+features = ["derive"]
+
+[dependencies.serde_json]
+version = "1"
+
+[dependencies.thiserror]
+version = "2"
+
+[dependencies.tokio]
+version = "1.53"
+features = [
+    "rt-multi-thread",
+    "macros",
+    "net",
+    "io-util",
+    "time",
+    "sync",
+    "fs",
+]
+
+[dependencies.tokio-tungstenite]
+version = "0.26"
+features = ["handshake"]
+default-features = false
+
+[dependencies.tower-service]
+version = "0.3"
+
+[dependencies.tracing]
+version = "0.1"
+
+[dependencies.url]
+version = "2.5"
+
+[dependencies.web-bot-auth]
+version = "0.7"
+
+[dependencies.webpki-roots]
+version = "1"
+
+[dependencies.zstd]
+version = "0.14"

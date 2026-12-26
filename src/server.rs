@@ -282,8 +282,7 @@ impl Response {
     }
     fn send(self, stream: &mut TcpStream, close: bool, id: &str) -> Result<()> {
         let status = http::StatusCode::from_u16(self.code)?;
-        write!(
-            stream,
+        let header = format!(
             "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nX-Request-Id: {id}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: sandbox; default-src 'none'\r\nConnection: {}\r\n{}\r\n",
             self.code,
             status.canonical_reason().unwrap_or(""),
@@ -291,8 +290,18 @@ impl Response {
             self.body.len(),
             if close { "close" } else { "keep-alive" },
             self.headers
-        )?;
-        stream.write_all(&self.body)?;
+        );
+        // Keep the first packet complete on TCP_NODELAY connections. Handle
+        // partial writes without copying an entire screenshot or PDF.
+        let parts = [
+            std::io::IoSlice::new(header.as_bytes()),
+            std::io::IoSlice::new(&self.body),
+        ];
+        let n = stream.write_vectored(&parts)?;
+        if n < header.len() {
+            stream.write_all(&header.as_bytes()[n..])?;
+        }
+        stream.write_all(&self.body[n.saturating_sub(header.len())..])?;
         Ok(())
     }
 }

@@ -417,8 +417,6 @@ dependencies = [
 [[package]]
 name = "catpaw-bindings-boa"
 version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c897c6fb8022558f3cd28d7faea0a9335b3814f93a938c994db5a0c425f8821f"
 dependencies = [
  "boa_gc",
  "catpaw-boa-engine",
@@ -552,8 +550,6 @@ dependencies = [
 [[package]]
 name = "catpaw-engine"
 version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "978a5e1915f9f73da65d0cf27229aede1b1f6655f98a33c24123ebcbc809324e"
 dependencies = [
  "bytes",
  "catpaw-bindings-boa",
@@ -621,8 +617,6 @@ dependencies = [
 [[package]]
 name = "catpaw-net"
 version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d547c5bbbf82fa9030eba8972ae700ffd3a0f654c094c68f427f65110269f702"
 dependencies = [
  "base64 0.23.1",
  "brotli",
@@ -1014,9 +1008,11 @@ dependencies = [
  "httparse",
  "image",
  "percent-encoding",
+ "png",
  "regex",
  "serde",
  "serde_json",
+ "tokio",
  "tungstenite",
  "url",
 ]
