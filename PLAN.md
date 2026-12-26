@@ -26,7 +26,9 @@ Each checked item above records an implemented work area. [Coverage](COVERAGE.md
 
 ## 0.2 cross-platform release
 
-- [ ] Build and smoke test portable x64 and ARM64 archives for Linux, Windows and macOS.
+- [x] Build and test x64 and ARM64 archives for Windows, macOS, Linux glibc, Linux musl and Android CLI. Check binary formats, licences and checksums against the source revision.
+- [x] Exercise the Android archives with the API 28 linker and system libraries. Physical phones and app packages remain outside the verified platform set.
+- [x] Run 1,682 crash tests per browser in isolated workspaces. Keep the crash criterion separate from functional conformance.
 - [ ] Measure Crowser against Chromium on the same pinned Web Platform Tests. Keep timeouts and failures in the denominator.
 - [ ] Profile JS startup, transport, visibility and capture. Recheck previous losing workloads using the unchanged inputs.
 - [ ] Publish verified archives, notices, checksums, per-case results and limitations.

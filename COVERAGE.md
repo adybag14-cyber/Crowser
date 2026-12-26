@@ -2,7 +2,17 @@
 
 Baseline source [7930f96](https://github.com/context-dot-dev/blood-browser/tree/7930f96fe879378198cea02b83ea434246986418) and [released Blood Browser 0.1.1](https://github.com/context-dot-dev/blood-browser/releases/tag/v0.1.1). Crowser implements the application and reading logic in Rust. It uses external Rust engine components instead of translating the original VM, rendering engine and networking stack line by line. The application contains no fallback to the Blood executable.
 
-## Release checks
+## 0.2.0 release checks
+
+The [portable builds](https://github.com/adybag14-cyber/Crowser/actions/runs/51919614316) use the Rust source at [628f68c](https://github.com/adybag14-cyber/Crowser/commit/628f68c3ec660c02a4d96867f5c1063e9676b1c0). See [the platform table and verification instructions](packaging/README.md).
+
+- The native Linux build passed 16 Rust command tests, formatting, Clippy, HTTP service recovery, MCP framing, agent scripts, automation and the Selenium and BiDi examples. The dependency build still reports a rustls deprecation warning.
+- The two programs again emitted identical bytes on all **364** upstream extraction inputs. Each matched **359** component expectations.
+- The packaged Windows x64 build passed the Python automation and Node client checks. The static Linux x64 binary passed service recovery, the Python automation checks and Selenium with BiDi on Ubuntu 20.04.
+- The [local engine patches](vendor/README.md) support 2D offscreen canvas in workers, lazy creation of JS interfaces, PEM trust anchors and same-origin frame snapshots. A snapshot does not track future changes in a child realm.
+- The [WPT lab](tests/wpt/README.md) pairs functional, reference rendering and crash checks against a separate Chromium process. A pass on a crash test says nothing about the resulting pixels or the accuracy of its DOM.
+
+## Earlier 0.1.0 release checks
 
 Compared [Crowser 934c7ee](https://github.com/adybag14-cyber/Crowser/commit/934c7ee1a38129ffc10ed4304571d9f63a275ec9) with the official 0.1.1 Linux x64 release in the same Ubuntu WSL2 environment.
 

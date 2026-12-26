@@ -88,3 +88,15 @@ python bench/report.py
 ```
 
 See [the generated report](bench/RESULTS.md) for the run host, units, uncertainty, equality checks and exclusions. Rebuild with the requested profile on the machine being measured. Any build using overridden Rust flags or a different profile is a different experiment.
+
+## Portable archives and Web Platform Tests
+
+See [release packaging](packaging/README.md) for native checks and binary verification and [the WPT lab](tests/wpt/README.md) for the pinned Chromium comparison.
+
+To repeat the distributed binary benchmark, unpack the Linux musl x64 release to the lab directory and use the same Python environment and reference program as above.
+
+```sh
+python bench/compare.py "$BLOOD" "$LAB/crowser-0.2.0-linux-musl-x64/crowser" \
+  --runs 30 --warmup 4 --output bench/portable.json
+python bench/report.py --portable
+```
