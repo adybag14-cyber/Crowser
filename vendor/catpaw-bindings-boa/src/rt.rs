@@ -2814,9 +2814,33 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
                 service_api(ctx)?.get(JsString::from(key), ctx)?
             }
             "ValidityState" => validation_api(ctx)?.get(js_string!("ValidityState"), ctx)?,
-            "EventSource" => ctx.eval(boa_engine::Source::from_bytes(include_str!(
-                "extensions/event-source.js"
-            )))?,
+            "EventSource" => {
+                // Fresh browser events in the receiving realm. The factory
+                // keeps the native dispatcher private.
+                let emit = NativeFunction::from_copy_closure(|_, args, ctx| {
+                    let target = event_target_from_js(arg(args, 0), ctx)?;
+                    let kind = string_from_js(arg(args, 1), ctx)?;
+                    if args.len() == 2 {
+                        with_cx(ctx, |cx| {
+                            catpaw_web::events::fire(cx, target, &kind, false, false)
+                        });
+                    } else {
+                        let data = string_from_js(arg(args, 2), ctx)?;
+                        let origin = string_from_js(arg(args, 3), ctx)?;
+                        let last = string_from_js(arg(args, 4), ctx)?;
+                        with_cx(ctx, |cx| {
+                            catpaw_web::events::server_message(cx, target, kind, data, origin, last)
+                        });
+                    }
+                    Ok(JsValue::undefined())
+                });
+                let emit = function(ctx, emit, "deliverServerEvent", 5, false);
+                extension_call(
+                    ctx,
+                    include_str!("extensions/event-source.js"),
+                    &[emit.into()],
+                )?
+            }
             "SharedWorker" => {
                 let connect = NativeFunction::from_copy_closure(|_, args, ctx| {
                     let url = string_from_js(arg(args, 0), ctx)?;

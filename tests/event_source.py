@@ -19,9 +19,11 @@ class Origin(http.server.BaseHTTPRequestHandler):
             body, mime = "data: must not dispatch\n\n", "text/plain"
         elif self.path == "/feed":
             event_id = self.headers.get("Last-Event-ID")
-            self.server.requests.append((self.headers.get("Accept"), event_id))
+            if event_id:
+                event_id = event_id.encode("latin1").decode("utf-8")
+            self.server.requests.append((self.headers.get("Accept"), event_id, self.headers.get("Cache-Control")))
             if event_id is None:
-                body = ("\ufeff:comment\r\nretry: 20\rid: 9\r\n"
+                body = ("\ufeff:comment\r\nretry: 20\rid: café…\r\n"
                         "event: update\ndata: café\r\ndata:  second\n\n"
                         "id: unfinished\ndata: incomplete")
             else:
@@ -71,10 +73,10 @@ with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Origin) as server:
         print(r.stdout[:800], r.stderr[:300], server.requests[:8])
         r.check_returncode()
         assert json.loads(r.stdout)["data"] == [
-            "SyntaxError", 0, True, base + "/feed", 1, ["café\n second", base, "9"],
-            0, 1, ["done", "9"], 2, 2
+            "SyntaxError", 0, True, base + "/feed", 1, ["café\n second", base, "café…"],
+            0, 1, ["done", "café…"], 2, 2
         ]
-        assert server.requests == [("text/event-stream", None), ("text/event-stream", "9")]
+        assert server.requests == [("text/event-stream", None, "no-cache"), ("text/event-stream", "café…", "no-cache")]
     finally:
         server.shutdown()
         thread.join()

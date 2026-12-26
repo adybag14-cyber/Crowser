@@ -71,6 +71,8 @@ impl NetRequest {
 
 #[derive(Clone, Debug)]
 pub struct NetResponse {
+    /// Active transport token for a body whose headers arrived first.
+    pub streaming: Option<u64>,
     /// The final URL, after redirects.
     pub url: Url,
     pub status: u16,
@@ -97,6 +99,12 @@ impl NetResponse {
 
 /// A network failure (no response): a human-readable reason.
 pub type NetResult = Result<NetResponse, String>;
+
+/// An ordered body event following response header and origin checks.
+pub enum BodyEvent {
+    Data(u64, Vec<u8>),
+    End(u64, Option<String>),
+}
 
 /// Receives the outcome of a request started with [`start_request`].
 pub type NetCallback = Box<dyn FnOnce(&mut Cx<'_>, NetResult)>;
@@ -178,6 +186,10 @@ pub trait NetHost {
 
     /// The socket events since the last call. [`NetHost::poll`] does the
     /// waiting: a socket being opened counts as in flight.
+    fn poll_body_events(&self) -> Vec<BodyEvent> {
+        Vec::new()
+    }
+
     fn poll_sockets(&self) -> Vec<(u64, WsEvent)> {
         Vec::new()
     }
@@ -227,6 +239,7 @@ pub fn data_url_response(url: &Url) -> Option<NetResult> {
         content_type = format!("text/plain{content_type}");
     }
     Some(Ok(NetResponse {
+        streaming: None,
         url: url.clone(),
         status: 200,
         status_text: "OK".to_string(),
@@ -261,6 +274,7 @@ pub fn local_response(page: &PageState, url: &Url) -> Option<NetResult> {
     if url.scheme() == "blob" {
         return Some(match page.blob_urls.borrow().get(url.as_str()) {
             Some((bytes, type_)) => Ok(NetResponse {
+                streaming: None,
                 url: url.clone(),
                 status: 200,
                 status_text: "OK".to_string(),
@@ -401,7 +415,9 @@ impl std::future::Future for PendingResponse {
 /// Abandons a request started with [`start_request`].
 pub fn abort_request(page: &PageState, token: u64) {
     page.net_started.borrow_mut().remove(&token);
-    if page.net_callbacks.borrow_mut().remove(&token).is_some()
+    let waiting = page.net_callbacks.borrow_mut().remove(&token).is_some();
+    let streaming = page.body_readers.borrow_mut().remove(&token).is_some();
+    if (waiting || streaming)
         && let Some(net) = page.net()
     {
         net.abort(token);
@@ -429,6 +445,7 @@ pub fn inflight(page: &PageState) -> usize {
         .len()
         .saturating_sub(page.background_requests.get() + held)
         + page.sockets.connecting(page)
+        + page.body_readers.borrow().len()
 }
 
 /// How many WebSockets are open: the page may hear from them, but
@@ -478,6 +495,7 @@ pub fn deliver(cx: &mut Cx<'_>, wait: Option<Duration>) -> usize {
         net.poll(wait).into_iter().collect()
     };
     for (token, result) in results {
+        let streaming = result.as_ref().ok().and_then(|r| r.streaming).is_some();
         page.net_started.borrow_mut().remove(&token);
         let callback = page.net_callbacks.borrow_mut().remove(&token);
         if let Some(callback) = callback {
@@ -489,6 +507,16 @@ pub fn deliver(cx: &mut Cx<'_>, wait: Option<Duration>) -> usize {
             });
             delivered += 1;
         }
+        // An opaque, failed, or aborted CORS response never acquires a
+        // reader. Its bytes must not reach a web-visible stream.
+        if streaming && !page.body_readers.borrow().contains_key(&token) {
+            net.abort(token);
+        }
+    }
+    for event in net.poll_body_events() {
+        crate::streams::feed_network(cx, event);
+        cx.checkpoint();
+        delivered += 1;
     }
     for (token, event) in net.poll_sockets() {
         let _span = crate::profile::span("step", || "network socket".to_string());

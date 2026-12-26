@@ -649,6 +649,10 @@ impl tower_service::Service<Uri> for ProxyOrDirect {
     }
 }
 
+/// A response observer receives the headers first (None), then each
+/// uncompressed event stream chunk. Normal request policy still applies.
+pub type StreamObserver<'a> = dyn Fn(&Url, &HeaderMap, Option<&[u8]>) + Sync + 'a;
+
 impl NetClient {
     pub fn new(config: NetConfig) -> Result<Self, NetError> {
         let tls = build_tls_config()?;
@@ -760,6 +764,16 @@ impl NetClient {
         url: &Url,
         options: RequestOptions,
     ) -> Result<Response, NetError> {
+        self.request_with_events(method, url, options, None).await
+    }
+
+    pub async fn request_with_events(
+        &self,
+        method: Method,
+        url: &Url,
+        options: RequestOptions,
+        observer: Option<&StreamObserver<'_>>,
+    ) -> Result<Response, NetError> {
         let mut method = method;
         let mut url = url.clone();
         let mut body = options.body.clone();
@@ -774,7 +788,7 @@ impl NetClient {
             }
             let entry = place.map(|place| (place, number));
             let hop = match self
-                .send_once(&method, &url, &options, body.clone(), entry)
+                .send_once(&method, &url, &options, body.clone(), entry, observer)
                 .await
             {
                 Err(NetError::Unrecorded(mut unrecorded)) => {
@@ -828,6 +842,7 @@ impl NetClient {
         options: &RequestOptions,
         body: Option<Bytes>,
         entry: Option<(crate::har::Place, usize)>,
+        observer: Option<&StreamObserver<'_>>,
     ) -> Result<Hop, NetError> {
         let credentials = options.credentials;
         // Literal addresses and local names, through a proxy too: a proxy
@@ -1035,7 +1050,38 @@ impl NetClient {
         {
             return Err(NetError::TooLarge(limit));
         }
-        let raw = tokio::time::timeout(timeout, read_body_limited(incoming, limit))
+        // Compressed responses follow the ordinary bounded decoder. Never
+        // publish a redirect, a download or an error body as stream data.
+        let observer = observer.filter(|_| {
+            parts.status == StatusCode::OK
+                && method == Method::GET
+                && !parts.headers.contains_key(CONTENT_ENCODING)
+                && parts
+                    .headers
+                    .get(http::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|v| {
+                        v.split(';')
+                            .next()
+                            .unwrap_or("")
+                            .trim()
+                            .eq_ignore_ascii_case("text/event-stream")
+                    })
+        });
+        if let Some(notify) = observer {
+            notify(url, &parts.headers, None);
+        }
+        let progress = |data: &[u8]| {
+            if let Some(notify) = observer {
+                notify(url, &parts.headers, Some(data));
+            }
+        };
+        let limit = if observer.is_some() {
+            limit.min(self.config.max_decoded_bytes)
+        } else {
+            limit
+        };
+        let raw = tokio::time::timeout(timeout, read_body_limited(incoming, limit, &progress))
             .await
             .map_err(|_| NetError::Timeout(timeout))??;
         let decoded = decode_body(&parts.headers, raw, self.config.max_decoded_bytes).map_err(
@@ -1083,6 +1129,7 @@ impl NetClient {
 async fn read_body_limited(
     mut body: hyper::body::Incoming,
     limit: usize,
+    progress: &(dyn Fn(&[u8]) + Sync),
 ) -> Result<Bytes, NetError> {
     let mut out = Vec::new();
     while let Some(frame) = body.frame().await {
@@ -1090,6 +1137,9 @@ async fn read_body_limited(
         if let Ok(data) = frame.into_data() {
             if out.len() + data.len() > limit {
                 return Err(NetError::TooLarge(limit));
+            }
+            if !data.is_empty() {
+                progress(&data);
             }
             out.extend_from_slice(&data);
         }

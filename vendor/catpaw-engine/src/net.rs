@@ -84,6 +84,8 @@ const BODY_PREVIEW_BYTES: usize = 4096;
 /// What the network tasks report back to the page thread.
 enum HostEvent {
     Response(u64, NetResult),
+    EventHeaders(u64, NetResponse),
+    EventChunk(u64, Vec<u8>),
     Socket(u64, WsEvent),
     /// A hop of a document fetched off the page's thread (see
     /// [`EngineNet::start_document_hop`]).
@@ -190,6 +192,8 @@ pub struct EngineNet {
     sockets: RefCell<HashMap<u64, (UnboundedSender<WsOutbound>, bool)>>,
     /// Socket events taken from the channel while polling for responses.
     socket_events: RefCell<Vec<(u64, WsEvent)>>,
+    streaming: RefCell<HashSet<u64>>,
+    stream_events: RefCell<Vec<catpaw_web::net::BodyEvent>>,
     /// Documents fetched hop by hop off the page's thread, by token: a
     /// hop's answer waits here for the page once the event loop has
     /// delivered the notice of it (see [`EngineNet::start_document_hop`]).
@@ -350,10 +354,25 @@ fn client_request(request: NetRequest) -> Result<(Method, Url, RequestOptions), 
     for (name, value) in &request.headers {
         if let (Ok(name), Ok(value)) = (
             HeaderName::from_bytes(name.as_bytes()),
-            HeaderValue::from_str(value),
+            HeaderValue::from_bytes(value.as_bytes()),
         ) {
             options.headers.insert(name, value);
         }
+    }
+    if request.kind == RequestKind::Fetch
+        && options
+            .headers
+            .get(ACCEPT)
+            .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"text/event-stream"))
+    {
+        options
+            .headers
+            .entry(http::header::CACHE_CONTROL)
+            .or_insert(HeaderValue::from_static("no-cache"));
+        options.headers.insert(
+            http::header::ACCEPT_ENCODING,
+            HeaderValue::from_static("identity"),
+        );
     }
     options.body = request.body.map(Bytes::from);
     options.credentials = request.credentials;
@@ -402,6 +421,7 @@ enum Replayed {
 /// A response as the page takes it.
 fn page_response(response: Response) -> NetResponse {
     NetResponse {
+        streaming: None,
         status: response.status.as_u16(),
         status_text: response
             .status
@@ -436,6 +456,7 @@ fn document_notice(result: &Result<FetchedDocument, NetError>) -> NetResult {
     };
     let response = &fetched.response;
     Ok(NetResponse {
+        streaming: None,
         status: response.status.as_u16(),
         status_text: response
             .status
@@ -468,6 +489,8 @@ impl EngineNet {
             prefetched: RefCell::new(HashMap::new()),
             sockets: RefCell::new(HashMap::new()),
             socket_events: RefCell::new(Vec::new()),
+            streaming: RefCell::default(),
+            stream_events: RefCell::default(),
             documents: RefCell::new(HashMap::new()),
             log: Rc::new(RefCell::new(RequestLog::default())),
             ready: RefCell::new(std::collections::VecDeque::new()),
@@ -720,6 +743,8 @@ impl EngineNet {
             prefetched: RefCell::new(HashMap::new()),
             sockets: RefCell::new(HashMap::new()),
             socket_events: RefCell::new(Vec::new()),
+            streaming: RefCell::default(),
+            stream_events: RefCell::default(),
             documents: RefCell::new(HashMap::new()),
             log: self.log.clone(),
             ready: RefCell::new(std::collections::VecDeque::new()),
@@ -906,8 +931,41 @@ impl EngineNet {
         // thread: the recording keeps the order the page made its
         // requests in, whichever is answered first.
         let place = self.client.reserve_place();
+        let stream = matches!(kind, RequestKind::Fetch)
+            && request.headers.iter().any(|(k, v)| {
+                k.eq_ignore_ascii_case("accept")
+                    && v.trim().eq_ignore_ascii_case("text/event-stream")
+            });
+        let tx = self.tx.clone();
         self.spawn(token, index, kind, async move {
-            perform(&client, request, place).await
+            if !stream {
+                return perform(&client, request, place).await;
+            }
+            let (method, url, mut options) = client_request(request)?;
+            options.place = place;
+            let notify = |url: &Url, headers: &http::HeaderMap, chunk: Option<&[u8]>| {
+                let event = match chunk {
+                    None => HostEvent::EventHeaders(
+                        token,
+                        NetResponse {
+                            streaming: Some(token),
+                            url: url.clone(),
+                            status: 200,
+                            status_text: "OK".into(),
+                            headers: header_pairs(headers),
+                            body: vec![],
+                            redirected: false,
+                        },
+                    ),
+                    Some(bytes) => HostEvent::EventChunk(token, bytes.to_vec()),
+                };
+                let _ = tx.send(event);
+            };
+            client
+                .request_with_events(method, &url, options, Some(&notify))
+                .await
+                .map(page_response)
+                .map_err(|e| e.to_string())
         });
     }
 
@@ -1023,7 +1081,28 @@ impl EngineNet {
     /// events wait for [`NetHost::poll_sockets`].
     fn take(&self, out: &mut Vec<(u64, NetResult)>, event: HostEvent) {
         match event {
+            HostEvent::Response(token, result) if self.streaming.borrow_mut().remove(&token) => {
+                if let Some((_, index, _)) = self.inflight.borrow_mut().remove(&token) {
+                    self.finish(index, &result);
+                    self.stream_events
+                        .borrow_mut()
+                        .push(catpaw_web::net::BodyEvent::End(token, result.err()));
+                }
+            }
             HostEvent::Response(token, result) => self.accept(out, token, result),
+            HostEvent::EventHeaders(token, headers) => {
+                if self.inflight.borrow().contains_key(&token) {
+                    self.streaming.borrow_mut().insert(token);
+                    out.push((token, Ok(headers)));
+                }
+            }
+            HostEvent::EventChunk(token, bytes) => {
+                if self.streaming.borrow().contains(&token) {
+                    self.stream_events
+                        .borrow_mut()
+                        .push(catpaw_web::net::BodyEvent::Data(token, bytes));
+                }
+            }
             HostEvent::Socket(token, event) => {
                 let mut sockets = self.sockets.borrow_mut();
                 match &event {
@@ -1184,11 +1263,16 @@ impl NetHost for EngineNet {
         out
     }
 
+    fn poll_body_events(&self) -> Vec<catpaw_web::net::BodyEvent> {
+        std::mem::take(&mut *self.stream_events.borrow_mut())
+    }
+
     fn poll_sockets(&self) -> Vec<(u64, WsEvent)> {
         std::mem::take(&mut *self.socket_events.borrow_mut())
     }
 
     fn abort(&self, token: u64) {
+        self.streaming.borrow_mut().remove(&token);
         self.ready.borrow_mut().retain(|(t, _)| *t != token);
         self.held.borrow_mut().retain(|h| h.token != token);
         self.documents.borrow_mut().remove(&token);

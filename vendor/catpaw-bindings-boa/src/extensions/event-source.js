@@ -1,6 +1,6 @@
 // HTML server-sent events. Consume the browser's Fetch body, with one incremental
 // UTF-8 decoder per connection. CR, LF, CRLF and UTF-8 may straddle chunks.
-(() => {
+((emit) => {
   "use strict";
   const states = new WeakMap();
   const request = globalThis.fetch.bind(globalThis);
@@ -39,6 +39,10 @@
       const entry = state(this);
       entry.status = 2;
       if (entry.timer !== null) clearTimeout(entry.timer);
+      if (entry.reader) {
+        entry.reader.cancel().catch(() => {});
+        entry.reader = null;
+      }
       if (entry.controller) entry.controller.abort();
     }
     get [Symbol.toStringTag]() { return "EventSource"; }
@@ -73,8 +77,9 @@
   function end(source, entry, retry) {
     if (entry.status === 2) return;
     entry.controller = null;
+    entry.reader = null;
     entry.status = retry ? 0 : 2;
-    source.dispatchEvent(new Event("error"));
+    emit(source,"error");
     if (entry.status === 0)
       entry.timer = setTimeout(() => connect(source, entry), entry.retry);
   }
@@ -82,6 +87,9 @@
   async function connect(source, entry) {
     if (entry.status === 2) return;
     entry.timer = null;
+    const address=new URL(entry.href);
+    if (!["http:","https:","blob:","data:"].includes(address.protocol))
+      return end(source,entry,false);
     const headers = {Accept: "text/event-stream"};
     if (entry.last) headers["Last-Event-ID"] = entry.last;
     try {
@@ -95,7 +103,7 @@
       if (res.status !== 200 || mime !== "text/event-stream") return end(source, entry, false);
       const origin = new URL(res.url || entry.href).origin;
       entry.status = 1;
-      source.dispatchEvent(new Event("open"));
+      emit(source,"open");
       if (entry.status === 2) return;
 
       let data = [], type = "", id = entry.last;
@@ -103,10 +111,7 @@
         if (line === "") {
           entry.last = id;
           if (data.length) {
-            const event = new MessageEvent(type || "message", {
-              origin, data: data.join("\n"), lastEventId: id
-            });
-            source.dispatchEvent(event);
+            emit(source,type||"message",data.join("\n"),origin,id);
           }
           data = [];
           type = "";
@@ -129,6 +134,10 @@
       let line = "", cr = false;
       const decoder = new TextDecoder("utf-8");
       const reader = res.body?.getReader();
+      entry.reader = reader;
+      // The read loop reports transport errors. A canceled read must not
+      // also become an unhandled rejection on the reader's closed promise.
+      if (reader) reader.closed.catch(() => {});
       while (reader && entry.status === 1) {
         const {value, done} = await reader.read();
         if (entry.status !== 1) break;
@@ -150,8 +159,11 @@
       // Incomplete events at EOF are discarded.
       end(source, entry, true);
     } catch {
-      end(source, entry, true);
+      // A failed initial cross-origin fetch is terminal. An open stream
+      // or a same-origin network interruption can reconnect.
+      const here=typeof location!=="undefined" ? location.origin : new URL(base()).origin;
+      end(source,entry,entry.status===1 || here===address.origin);
     }
   }
   return EventSource;
-})()
+})

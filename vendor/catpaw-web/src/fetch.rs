@@ -1,8 +1,8 @@
 //! The Fetch API: `fetch()`, `Headers`, `Request`, `Response` and the
 //! `Body` mixin (<https://fetch.spec.whatwg.org/#fetch-api>).
 //!
-//! Bodies are byte buffers: a response is delivered once it has arrived in
-//! full, and streams are not exposed yet.
+//! Normal bodies are buffered. Event streams can expose a ReadableStream
+//! as soon as Fetch has checked the response headers.
 
 use std::rc::Rc;
 
@@ -1140,9 +1140,27 @@ impl Web {
         };
 
         let settled = promise.clone();
+        let active = Rc::new(std::cell::Cell::new(None));
+        let body = active.clone();
         let pending = cors::send(cx.page, out, move |cx, result| match result {
             Ok(readable) => {
-                let response = cx.page.alloc(response_from_network(readable));
+                let streaming = readable.response.streaming;
+                let mut exposed = response_from_network(readable);
+                if let Some(token) = streaming
+                    && exposed.body.is_some()
+                {
+                    let stream = match crate::streams::network_stream(cx, token) {
+                        Ok(stream) => stream,
+                        Err(error) => {
+                            cx.script.reject_promise(&settled, error);
+                            return;
+                        }
+                    };
+                    body.set(Some(token));
+                    exposed.body = None;
+                    exposed.body_stream = Some(stream);
+                }
+                let response = cx.page.alloc(exposed);
                 cx.script.resolve_promise(&settled, Value::Object(response));
             }
             Err(reason) => {
@@ -1155,6 +1173,12 @@ impl Web {
         if let Some(signal) = request.signal {
             let aborted = promise.clone();
             let algorithm: AbortAlgorithm = Rc::new(move |cx, reason| {
+                if let Some(token) = active.take() {
+                    let slot = cx.page.body_readers.borrow().get(&token).copied();
+                    if let Some((_, controller)) = slot {
+                        crate::streams::abort_body(cx, controller, reason.clone());
+                    }
+                }
                 pending.abort(cx.page);
                 cx.script
                     .reject_promise(&aborted, Exception::Value(reason.clone()));

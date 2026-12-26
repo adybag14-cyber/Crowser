@@ -46,6 +46,12 @@ A [direct protocol check](tests/cdp_remote.mjs) exercises object handles, getter
 
 Current limits include serial execution on the browser controller thread, limited cross-client event forwarding and incomplete handling of popups, cross-origin frames, file picker UI and third-party client workflows. A cancel request interrupts bytecode at VM safe points. It cannot interrupt every native call.
 
+## Event streams after the controller checkpoint
+
+The [network client](vendor/catpaw-net/src/client.rs) and [page event loop](vendor/catpaw-web/src/net.rs) deliver uncompressed server-sent events while an HTTP connection is open. The ordinary Fetch request path checks redirects, credentials and the response origin. The browser only exposes body events to a readable response. Reconnects carry UTF-8 event IDs. Canceling the stream aborts its network operation. EventSource dispatches its network events in the receiving realm.
+
+This is incremental delivery for text/event-stream requests. The transport still enforces time and body-size limits and keeps a bounded copy for response bookkeeping. Compressed responses use the buffered decoder. A failed first cross-origin request is treated as a terminal error, even when the network failure might be temporary. Frame-realm and credentials cases remain open.
+
 ## Reproduce targeted checks
 
 Run from the repository root with the environment described in [TESTING.md](TESTING.md). The paint and font tests require Pillow. The font test reads three resources from the [pinned WPT lab](tests/wpt/README.md).
@@ -57,6 +63,7 @@ export CROWSER="$PWD/target/release/crowser"
 python3 tests/encoding.py "$CROWSER"
 python3 tests/service_workers.py "$CROWSER"
 python3 tests/event_source.py "$CROWSER"
+python3 tests/live_events.py "$CROWSER"
 python3 tests/paint_assets.py "$CROWSER"
 python3 tests/fonts.py "$CROWSER" "$TESTROOT/suite"
 ```

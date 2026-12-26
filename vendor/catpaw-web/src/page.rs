@@ -353,6 +353,7 @@ pub struct PageState {
 
     pub(crate) net: RefCell<Option<Rc<dyn NetHost>>>,
     pub(crate) net_callbacks: RefCell<HashMap<u64, NetCallback>>,
+    pub(crate) body_readers: RefCell<HashMap<u64, (ObjectId, ObjectId)>>,
     /// What each awaited request is and when it started, on the page clock
     /// and the real one (so that timers do not overtake a response that
     /// would have arrived first in real time).
@@ -516,6 +517,7 @@ impl PageState {
             raf: RefCell::new(RafState::default()),
             net: RefCell::new(None),
             net_callbacks: RefCell::new(HashMap::new()),
+            body_readers: RefCell::default(),
             net_started: RefCell::new(HashMap::new()),
             settle: Default::default(),
             background_requests: Cell::new(0),

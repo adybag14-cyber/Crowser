@@ -676,6 +676,31 @@ pub fn dispatch(cx: &mut Cx<'_>, target: EventTargetRef, event: ObjectId) -> boo
     !canceled
 }
 
+/// A complete data block from an EventSource connection.
+pub fn server_message(
+    cx: &mut Cx<'_>,
+    target: EventTargetRef,
+    kind: String,
+    data: String,
+    origin: String,
+    last_event_id: String,
+) {
+    let mut event = Event::new(kind, false, false, cx.page.clock.peek());
+    event.trusted = true;
+    event.iface = InterfaceId::MessageEvent;
+    event.data = EventData::Message {
+        data: Value::String(data),
+        origin,
+        last_event_id,
+        source: None,
+        ports: vec![],
+    };
+    let id = cx.page.alloc(event);
+    cx.pin(id);
+    dispatch(cx, target, id);
+    cx.unpin(id);
+}
+
 /// Creates a trusted event of the base `Event` interface.
 pub fn create_event(page: &PageState, type_: &str, bubbles: bool, cancelable: bool) -> ObjectId {
     let mut event = Event::new(type_, bubbles, cancelable, page.clock.peek());

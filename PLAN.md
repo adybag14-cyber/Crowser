@@ -67,7 +67,7 @@ See [the WPT report](bench/wpt/README.md), [client results](bench/protocol-resul
 - [x] Test the service-worker and SVG paths across the independent build.
 - [x] Implement first-letter layout, punctuation handling and shaped canvas text metrics.
 - [x] Support completed server-sent event responses in windows and workers with native requests and reconnection.
-- [ ] Deliver network chunks to scripts before EOF for live event streams.
+- [x] Deliver uncompressed network events to scripts before EOF and verify cancellation, split characters, origin checks and UTF-8 reconnect IDs.
 - [x] Add state-preserving DOM moves, custom element move reactions and safe handling of large explicit grids.
 - [x] Build shared table tracks, measure container queries and add HTML presentational hints below author declarations.
 - [x] Check synchronous child document creation, local blob loading and document writes.

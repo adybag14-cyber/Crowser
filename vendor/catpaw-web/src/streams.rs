@@ -580,6 +580,15 @@ fn read_into(cx: &mut Cx<'_>, stream_id: ObjectId, reader_id: ObjectId, request:
 
 /// <https://streams.spec.whatwg.org/#readable-stream-cancel>
 fn cancel_stream(cx: &mut Cx<'_>, stream_id: ObjectId, reason: Value) -> Fallible<PromiseRef> {
+    let token = cx
+        .page
+        .body_readers
+        .borrow()
+        .iter()
+        .find_map(|(&token, &(stream, _))| (stream == stream_id).then_some(token));
+    if let Some(token) = token {
+        crate::net::abort_request(cx.page, token);
+    }
     let (state, controller_id) = stream(cx, stream_id, |s| {
         s.disturbed = true;
         (s.state.clone(), s.controller)
@@ -752,6 +761,57 @@ pub(crate) fn is_disturbed_or_locked(cx: &Cx<'_>, stream_id: ObjectId) -> bool {
 /// Marks a stream as read from.
 pub(crate) fn mark_disturbed(cx: &Cx<'_>, stream_id: ObjectId) {
     let _ = stream(cx, stream_id, |s| s.disturbed = true);
+}
+
+/// A network stream is attached only after Fetch applies response filtering.
+pub(crate) fn network_stream(cx: &mut Cx<'_>, token: u64) -> Fallible<ObjectId> {
+    let algorithms = Algorithms {
+        this: Value::Undefined,
+        start: None,
+        main: None,
+        cancel: None,
+        close: None,
+    };
+    let strategy = Strategy {
+        high_water_mark: 0.,
+        size: None,
+    };
+    let id = create_readable(cx, algorithms, strategy)?;
+    let controller = stream(cx, id, |s| s.controller)?;
+    cx.page
+        .body_readers
+        .borrow_mut()
+        .insert(token, (id, controller));
+    Ok(id)
+}
+
+pub(crate) fn abort_body(cx: &mut Cx<'_>, controller: ObjectId, reason: Value) {
+    error_readable(cx, controller, reason);
+}
+
+pub(crate) fn feed_network(cx: &mut Cx<'_>, event: crate::net::BodyEvent) {
+    use crate::net::BodyEvent;
+    match event {
+        BodyEvent::Data(token, data) => {
+            let Some((_, controller)) = cx.page.body_readers.borrow().get(&token).copied() else {
+                return;
+            };
+            if enqueue_readable(cx, controller, Value::Uint8Array(data)).is_err() {
+                crate::net::abort_request(cx.page, token);
+            }
+        }
+        BodyEvent::End(token, error) => {
+            let entry = cx.page.body_readers.borrow_mut().remove(&token);
+            if let Some((_, controller)) = entry {
+                if let Some(message) = error {
+                    let error = type_error_value(cx, &message);
+                    error_readable(cx, controller, error);
+                } else {
+                    close_readable(cx, controller);
+                }
+            }
+        }
+    }
 }
 
 /// A readable stream over the bytes of `body`, for `Response.body`.
