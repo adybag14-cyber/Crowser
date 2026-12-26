@@ -1,0 +1,218 @@
+//! Local and session storage shared by documents in a single frame tree.
+//! Documents share native data only. Each owns its own JS wrappers,
+//! dispatch queue and lifetime.
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::{Rc, Weak};
+
+use catpaw_js::{EventTargetRef, Exception, Fallible};
+use indexmap::IndexMap;
+
+use crate::events::{self, Event, EventData};
+use crate::frames::{FrameId, FrameTree, origin_of};
+use crate::generated::{InterfaceId, WindowLocalStorageImpl, WindowSessionStorageImpl};
+use crate::page::PageState;
+use crate::{Web, event_loop};
+
+const BUDGET: usize = 5 * 1024 * 1024;
+fn size(s: &str) -> usize {
+    s.encode_utf16().count() * 2
+}
+
+#[derive(Debug, Default, Clone)]
+pub(crate) struct Area {
+    pub(crate) values: RefCell<IndexMap<String, String>>,
+    bytes: Cell<usize>,
+}
+
+impl Area {
+    pub(crate) fn seed(&self, items: impl IntoIterator<Item = (String, String)>) {
+        let mut map = self.values.borrow_mut();
+        map.clear();
+        map.extend(items);
+        self.bytes
+            .set(map.iter().map(|(k, v)| size(k) + size(v)).sum());
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Namespace {
+    local: HashMap<String, Rc<Area>>,
+    session: HashMap<(FrameId, String), Rc<Area>>,
+    documents: HashMap<FrameId, Weak<PageState>>,
+}
+
+impl Namespace {
+    pub(crate) fn forget(&mut self, frame: FrameId) {
+        self.documents.remove(&frame);
+        self.session.retain(|(top, _), _| *top != frame);
+    }
+}
+
+impl FrameTree {
+    fn top_level(&self, mut id: FrameId) -> FrameId {
+        while let Some(parent) = self.parent_of(id) {
+            id = parent;
+        }
+        id
+    }
+
+    /// Attach before parser scripts run. Blank and srcdoc children can
+    /// inherit only the actual parent or opener's active storage origin.
+    pub fn attach_storage(
+        &mut self,
+        mut page: PageState,
+        id: FrameId,
+        sandboxed: bool,
+        seed: &HashMap<String, Vec<(String, String)>>,
+    ) -> Rc<PageState> {
+        let top = self.top_level(id);
+        let url = page.url.borrow().clone();
+        let owner = self.parent_of(id).or_else(|| self.opener_of(id));
+        let origin = if sandboxed {
+            None
+        } else if url.scheme() == "about"
+            && matches!(url.path(), "blank" | "srcdoc")
+            && owner.is_some()
+        {
+            owner
+                .and_then(|f| self.storage.documents.get(&f))
+                .and_then(Weak::upgrade)
+                .and_then(|parent| parent.storage_origin.clone())
+        } else {
+            let value = origin_of(&url);
+            (value != "null").then_some(value)
+        };
+        if let Some(key) = origin.as_ref() {
+            if let Some(opener) = self.opener_of(id)
+                && !self.storage.documents.contains_key(&id)
+            {
+                let source = self.top_level(opener);
+                let copy: Vec<_> = self
+                    .storage
+                    .session
+                    .iter()
+                    .filter(|((f, _), _)| *f == source)
+                    .map(|((_, k), a)| ((id, k.clone()), Rc::new((**a).clone())))
+                    .collect();
+                self.storage.session.extend(copy);
+            }
+            page.storage[0] = self
+                .storage
+                .local
+                .entry(key.clone())
+                .or_insert_with(|| {
+                    let area = Area::default();
+                    if let Some(items) = seed.get(key) {
+                        area.seed(items.iter().cloned());
+                    }
+                    Rc::new(area)
+                })
+                .clone();
+            page.storage[1] = self
+                .storage
+                .session
+                .entry((top, key.clone()))
+                .or_default()
+                .clone();
+        }
+        // Standalone local HTML and file inputs have a private ephemeral
+        // map. They never read or seed maps of other opaque documents.
+        page.storage_denied = origin.is_none()
+            && (sandboxed || owner.is_some() || !matches!(url.scheme(), "file" | "about"));
+        page.storage_origin = origin;
+        let page = Rc::new(page);
+        self.storage.documents.insert(id, Rc::downgrade(&page));
+        page
+    }
+}
+
+fn broadcast(
+    page: &PageState,
+    index: usize,
+    key: Option<String>,
+    old: Option<String>,
+    new: Option<String>,
+) {
+    if page.storage_origin.is_none() {
+        return;
+    }
+    let frames = page.frames.tree();
+    let tree = frames.borrow();
+    let url = page.url.borrow().to_string();
+    let sender = page.frames.id();
+    for (id, peer) in &tree.storage.documents {
+        if sender == Some(*id) {
+            continue;
+        }
+        let Some(peer) = peer.upgrade() else { continue };
+        if !Rc::ptr_eq(&page.storage[index], &peer.storage[index]) {
+            continue;
+        }
+        let (key, old_value, new_value, url) = (key.clone(), old.clone(), new.clone(), url.clone());
+        event_loop::queue_task(&peer, "storage notification", move |cx| {
+            let area = match index {
+                0 => Web::local_storage(cx),
+                _ => Web::session_storage(cx),
+            };
+            let Ok(storage) = area else { return };
+            cx.pin(storage);
+            let mut event = Event::new("storage", false, false, cx.page.clock.peek());
+            event.iface = InterfaceId::StorageEvent;
+            event.trusted = true;
+            event.data = EventData::Storage {
+                key,
+                old_value,
+                new_value,
+                url,
+                storage_area: Some(storage),
+            };
+            let event = cx.page.alloc(event);
+            cx.pin(event);
+            events::dispatch(cx, EventTargetRef::Window, event);
+            cx.unpin(event);
+        });
+    }
+}
+
+pub(crate) fn set(page: &PageState, index: usize, key: String, value: String) -> Fallible<()> {
+    let area = &page.storage[index];
+    let mut map = area.values.borrow_mut();
+    let old = map.get(&key);
+    if old == Some(&value) {
+        return Ok(());
+    }
+    let base = area.bytes.get().saturating_sub(old.map_or(0, |s| size(s)));
+    let bytes = base + size(&value) + if old.is_none() { size(&key) } else { 0 };
+    if bytes > BUDGET {
+        return Err(Exception::dom(
+            "QuotaExceededError",
+            "Web storage quota exceeded",
+        ));
+    }
+    let old = map.insert(key.clone(), value.clone());
+    area.bytes.set(bytes);
+    drop(map);
+    broadcast(page, index, Some(key), old, Some(value));
+    Ok(())
+}
+
+pub(crate) fn remove(page: &PageState, index: usize, key: &str) {
+    let area = &page.storage[index];
+    let old = area.values.borrow_mut().shift_remove(key);
+    if let Some(value) = old {
+        area.bytes
+            .set(area.bytes.get().saturating_sub(size(key) + size(&value)));
+        broadcast(page, index, Some(key.to_owned()), Some(value), None);
+    }
+}
+
+pub(crate) fn clear(page: &PageState, index: usize) {
+    let area = &page.storage[index];
+    if area.values.borrow().is_empty() {
+        return;
+    }
+    area.values.borrow_mut().clear();
+    area.bytes.set(0);
+    broadcast(page, index, None, None, None);
+}

@@ -278,3 +278,25 @@ with tempfile.TemporaryDirectory() as root:
     for point,expected in {(10,10):(0,128,0),(10,50):(0,255,0),(50,50):(255,255,0)}.items():
         assert image.getpixel(point)==expected, (point,image.getpixel(point),expected)
     print("Positioned table paint order, multiply blending and isolated groups passed")
+
+    page.write_text("""<!doctype html>
+      <style>body{margin:0}@media all{div{background:red;width:60px;height:30px}}</style>
+      <div></div><script>
+      document.styleSheets[0].cssRules[1].cssRules[0].style.backgroundColor='lime';
+      const extra=new CSSStyleSheet();extra.replaceSync('div{width:30px}');
+      document.adoptedStyleSheets=[extra];
+      </script>""")
+    image=capture(page.as_uri())
+    for point,expected in {(0,0):(0,255,0),(29,29):(0,255,0),(30,5):white}.items():
+        assert image.getpixel(point)==expected,(point,image.getpixel(point),expected)
+    print("Live rule declarations and adopted stylesheet pixels passed")
+
+    page.write_text("""<!doctype html><style>body{margin:0}main::part(chip){background:blue}</style>
+      <main></main><script>
+      const root=document.querySelector("main").attachShadow({mode:"open"});
+      root.innerHTML='<style>div{width:20px;height:18px;background:red}</style><div part="chip"></div>';
+      </script>""")
+    image=capture(page.as_uri())
+    for point,expected in {(1,1):(0,0,255),(19,17):(0,0,255),(20,5):white,(2,18):white}.items():
+        assert image.getpixel(point)==expected,(point,image.getpixel(point),expected)
+    print("Scoped shadow styles and part rule pixels passed")

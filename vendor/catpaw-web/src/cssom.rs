@@ -1,23 +1,23 @@
 //! The CSSOM: `CSSStyleSheet`, its rules, `document.styleSheets`,
 //! `adoptedStyleSheets` and the `sheet` of `<style>` and `<link>`.
 //!
-//! A sheet is a list of top-level rules, parsed and serialised by
-//! `catpaw_style::cssom`, so `cssRules[i].cssText` is canonical and an
-//! edited sheet reaches the style engine as the join of its rules. The
+//! Stylo parses the sheet into an ordered rule tree. The sheet and
+//! CSSOM objects share those entries, so subsequent writes reach the
+//! style engine without changing a style element's text nodes. The
 //! sheet of an element follows the element's text: when that changes, the
 //! rules are parsed afresh and script's edits are gone, as in browsers,
 //! where a new sheet replaces the old one.
 //!
 //! Constructed sheets adopted by the document apply after the document's
-//! own. Sheets adopted by a shadow root are kept and reported, but without
-//! style scoping they do not apply to anything.
+//! own. Each shadow root applies its own scoped and adopted sheets.
 //!
-//! Not there: `CSSStyleRule.style`, the rules nested in grouping rules,
-//! `ownerRule`, and `@import` (dropped at parse time, since the engine has
-//! no loader for it yet).
+//! Mutable style declarations and grouping rules share stable entries.
+//! Imported child stylesheets still require separate resource handling.
 
+use std::cell::{Cell, RefCell};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::rc::{Rc, Weak};
 
 use catpaw_dom::{Dom, NodeId, NodeKind};
 use catpaw_js::{Exception, Fallible, ObjectId, PromiseRef, Value};
@@ -28,18 +28,71 @@ use crate::generated::{self as web, CSSStyleSheetInit, InterfaceId, MediaListOrS
 use crate::page::{Cx, PageState};
 use crate::{Web, platform_object, stylesheets};
 
+/// A reference survives removal. Parents are weak so a retained child
+/// cannot create a cycle with its enclosing rule.
 struct RuleEntry {
-    id: u64,
-    rule: Rule,
-    object: Option<ObjectId>,
+    rule: RefCell<Rule>,
+    children: RefCell<Vec<Rc<RuleEntry>>>,
+    parent: RefCell<Weak<RuleEntry>>,
+    wrapper: Cell<Option<ObjectId>>,
 }
 
+impl RuleEntry {
+    fn new(mut rule: Rule, parent: Weak<Self>) -> Rc<Self> {
+        let nested = std::mem::take(&mut rule.children);
+        Rc::new_cyclic(move |weak| Self {
+            rule: RefCell::new(rule),
+            children: RefCell::new(
+                nested
+                    .into_iter()
+                    .map(|r| Self::new(r, weak.clone()))
+                    .collect(),
+            ),
+            parent: RefCell::new(parent),
+            wrapper: Cell::new(None),
+        })
+    }
+
+    fn write(&self, out: &mut String) {
+        let rule = self.rule.borrow();
+        let Some(head) = &rule.header else {
+            out.push_str(&rule.css_text);
+            return;
+        };
+        out.push_str(head);
+        out.push_str(" {");
+        if let Some(declarations) = rule.declarations.as_deref().filter(|s| !s.is_empty()) {
+            out.push(' ');
+            out.push_str(declarations);
+        }
+        let children = self.children.borrow();
+        for child in children.iter() {
+            out.push_str("\n  ");
+            child.write(out);
+        }
+        if !children.is_empty() || rule.selector_text.is_none() {
+            out.push('\n');
+        } else if rule.declarations.as_deref().is_some_and(|s| !s.is_empty()) {
+            out.push(' ');
+        }
+        out.push('}');
+    }
+
+    fn text(&self) -> String {
+        let mut out = String::new();
+        self.write(&mut out);
+        out
+    }
+
+    fn parent(&self) -> Option<Rc<Self>> {
+        self.parent.borrow().upgrade()
+    }
+}
 pub struct SheetObject {
     /// The `<style>` or `<link>` the sheet belongs to; none when constructed.
     owner: Option<NodeId>,
     base_url: Option<Url>,
-    rules: Vec<RuleEntry>,
-    next_rule_id: u64,
+    rules: Vec<Rc<RuleEntry>>,
     media: Vec<String>,
     disabled: bool,
     href: Option<String>,
@@ -54,14 +107,7 @@ impl SheetObject {
     fn set_rules(&mut self, rules: Vec<Rule>) {
         self.rules = rules
             .into_iter()
-            .map(|rule| {
-                self.next_rule_id += 1;
-                RuleEntry {
-                    id: self.next_rule_id,
-                    rule,
-                    object: None,
-                }
-            })
+            .map(|r| RuleEntry::new(r, Weak::new()))
             .collect();
     }
 
@@ -69,7 +115,7 @@ impl SheetObject {
     fn text(&self) -> String {
         let mut out = String::new();
         for entry in &self.rules {
-            out.push_str(&entry.rule.css_text);
+            entry.write(&mut out);
             out.push('\n');
         }
         out
@@ -82,19 +128,31 @@ impl SheetObject {
 
 pub struct RuleObject {
     sheet: ObjectId,
-    rule_id: u64,
+    entry: Rc<RuleEntry>,
     kind: u16,
+    group: bool,
 }
-platform_object!(RuleObject, |r| if r.kind == STYLE_RULE {
-    InterfaceId::CSSStyleRule
-} else {
-    InterfaceId::CSSRule
-});
+platform_object!(
+    RuleObject,
+    |r| if r.kind == STYLE_RULE {
+        InterfaceId::CSSStyleRule
+    } else if r.group {
+        InterfaceId::CSSGroupingRule
+    } else {
+        InterfaceId::CSSRule
+    },
+    pinned = |r| vec![r.sheet]
+);
 
 pub struct RuleListObject {
     sheet: ObjectId,
+    parent: Option<Rc<RuleEntry>>,
 }
-platform_object!(RuleListObject, CSSRuleList);
+platform_object!(
+    RuleListObject,
+    |_r| InterfaceId::CSSRuleList,
+    pinned = |r| vec![r.sheet]
+);
 
 pub struct SheetListObject {
     root: NodeId,
@@ -103,6 +161,7 @@ platform_object!(SheetListObject, StyleSheetList);
 
 pub struct MediaListObject {
     sheet: ObjectId,
+    group: Option<Rc<RuleEntry>>,
 }
 platform_object!(MediaListObject, MediaList);
 
@@ -132,11 +191,10 @@ fn sheet<R>(cx: &Cx<'_>, this: ObjectId, f: impl FnOnce(&mut SheetObject) -> R) 
 }
 
 fn parse_media(text: &str) -> Vec<String> {
-    text.split(',')
-        .map(str::trim)
-        .filter(|m| !m.is_empty())
-        .map(|m| m.to_ascii_lowercase())
-        .collect()
+    if text.trim().is_empty() {
+        return vec![];
+    }
+    catpaw_style::MediaQueryList::parse(text).queries()
 }
 
 /// Whether `element` owns a sheet: a CSS `<style>`, or a `<link>` whose
@@ -190,7 +248,6 @@ pub(crate) fn sheet_of_element(cx: &mut Cx<'_>, element: NodeId) -> Option<Objec
         owner: Some(element),
         base_url: Some(base_url.clone()),
         rules: Vec::new(),
-        next_rule_id: 0,
         media,
         disabled: false,
         href,
@@ -236,47 +293,131 @@ fn sheet_owners(page: &PageState, dom: &Dom, root: NodeId) -> Vec<NodeId> {
         .collect()
 }
 
-fn rule_object(cx: &mut Cx<'_>, sheet_id: ObjectId, index: usize) -> Fallible<Option<ObjectId>> {
-    let Some((rule_id, kind, known)) = sheet(cx, sheet_id, |s| {
-        s.rules.get(index).map(|e| (e.id, e.rule.kind, e.object))
-    })?
-    else {
-        return Ok(None);
-    };
-    if let Some(id) = known
+fn rule_object(cx: &mut Cx<'_>, sheet_id: ObjectId, entry: Rc<RuleEntry>) -> ObjectId {
+    if let Some(id) = entry.wrapper.get()
         && cx
             .page
-            .try_with::<RuleObject, _>(id, |r| r.rule_id == rule_id)
+            .try_with::<RuleObject, _>(id, |o| Rc::ptr_eq(&entry, &o.entry))
             == Some(true)
     {
-        return Ok(Some(id));
+        return id;
     }
+    let rule = entry.rule.borrow();
+    let kind = rule.kind;
+    let group = rule.header.is_some();
+    drop(rule);
+    cx.pin(sheet_id);
     let id = cx.page.alloc(RuleObject {
         sheet: sheet_id,
-        rule_id,
+        entry: entry.clone(),
         kind,
+        group,
     });
-    sheet(cx, sheet_id, |s| {
-        if let Some(entry) = s.rules.get_mut(index) {
-            entry.object = Some(id);
+    entry.wrapper.set(Some(id));
+    id
+}
+
+fn rule_entry(cx: &Cx<'_>, this: ObjectId) -> Fallible<(ObjectId, Rc<RuleEntry>)> {
+    cx.page
+        .with::<RuleObject, _>(this, |r| (r.sheet, r.entry.clone()))
+}
+
+pub fn group_rules(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<ObjectId> {
+    let (sheet, parent) = rule_entry(cx, this)?;
+    cx.pin(sheet);
+    Ok(cx.page.alloc(RuleListObject {
+        sheet,
+        parent: Some(parent),
+    }))
+}
+
+pub fn condition_text(cx: &Cx<'_>, this: ObjectId) -> Fallible<String> {
+    let (_, entry) = rule_entry(cx, this)?;
+    let rule = entry.rule.borrow();
+    Ok(rule
+        .header
+        .as_deref()
+        .and_then(|s| s.split_once(' '))
+        .map_or("", |(_, v)| v)
+        .to_owned())
+}
+
+pub fn rule_name(page: &PageState, id: ObjectId) -> Option<&'static str> {
+    page.try_with::<RuleObject, _>(id, |r| {
+        let data = r.entry.rule.borrow();
+        match data.header.as_deref()?.split_whitespace().next()? {
+            "@media" => Some("CSSMediaRule"),
+            "@supports" => Some("CSSSupportsRule"),
+            "@container" => Some("CSSContainerRule"),
+            "@layer" => Some("CSSLayerBlockRule"),
+            "@scope" => Some("CSSScopeRule"),
+            "@starting-style" => Some("CSSStartingStyleRule"),
+            _ => None,
         }
-    })?;
-    Ok(Some(id))
-}
-
-fn with_rule<R>(
-    cx: &Cx<'_>,
-    this: ObjectId,
-    f: impl FnOnce(&mut RuleEntry) -> R,
-) -> Fallible<Option<R>> {
-    let (sheet_id, rule_id) = cx
-        .page
-        .with::<RuleObject, _>(this, |r| (r.sheet, r.rule_id))?;
-    sheet(cx, sheet_id, |s| {
-        s.rules.iter_mut().find(|e| e.id == rule_id).map(f)
     })
+    .flatten()
 }
 
+pub fn insert_group_rule(
+    cx: &mut Cx<'_>,
+    this: ObjectId,
+    text: String,
+    index: u32,
+) -> Fallible<u32> {
+    let (id, entry) = rule_entry(cx, this)?;
+    let base = sheet(cx, id, |s| s.base_url.clone())?;
+    let position = index as usize;
+    if position > entry.children.borrow().len() {
+        return Err(Exception::index_size("Rule index out of range"));
+    }
+    let parsed = cssom::parse_rule(&text, base.as_ref())
+        .map_err(|_| Exception::syntax("Invalid CSS rule"))?;
+    if matches!(parsed.kind, 3 | 10) {
+        return Err(Exception::hierarchy_request(
+            "Cannot nest import or namespace rules",
+        ));
+    }
+    let mut depth = 0;
+    let mut ancestor = entry.parent();
+    while let Some(p) = ancestor {
+        depth += 1;
+        ancestor = p.parent();
+    }
+    if depth >= 128 {
+        return Err(Exception::not_supported("Nested CSS limit exceeded"));
+    }
+    entry
+        .children
+        .borrow_mut()
+        .insert(position, RuleEntry::new(parsed, Rc::downgrade(&entry)));
+    changed(cx.page);
+    Ok(index)
+}
+
+pub fn delete_group_rule(cx: &mut Cx<'_>, this: ObjectId, index: u32) -> Fallible<()> {
+    let (_, entry) = rule_entry(cx, this)?;
+    let mut rules = entry.children.borrow_mut();
+    if index as usize >= rules.len() {
+        return Err(Exception::index_size("Rule index out of range"));
+    }
+    let removed = rules.remove(index as usize);
+    *removed.parent.borrow_mut() = Weak::new();
+    changed(cx.page);
+    Ok(())
+}
+
+pub(crate) fn declarations(cx: &Cx<'_>, this: ObjectId) -> Fallible<String> {
+    let (_, entry) = rule_entry(cx, this)?;
+    let text = entry.rule.borrow().declarations.clone().unwrap_or_default();
+    Ok(text)
+}
+
+pub(crate) fn set_declarations(cx: &Cx<'_>, this: ObjectId, text: String) -> Fallible<()> {
+    let (_, entry) = rule_entry(cx, this)?;
+    entry.rule.borrow_mut().declarations = Some(text);
+    changed(cx.page);
+    Ok(())
+}
 fn changed(page: &PageState) {
     page.styles.edits.set(page.styles.edits.get() + 1);
 }
@@ -321,7 +462,10 @@ impl web::StyleSheetImpl for Web {
         if let Some(id) = sheet(cx, this, |s| s.media_object)? {
             return Ok(id);
         }
-        let id = cx.page.alloc(MediaListObject { sheet: this });
+        let id = cx.page.alloc(MediaListObject {
+            sheet: this,
+            group: None,
+        });
         cx.pin(id);
         sheet(cx, this, |s| s.media_object = Some(id))?;
         Ok(id)
@@ -358,7 +502,6 @@ impl web::CSSStyleSheetImpl for Web {
             owner: None,
             base_url,
             rules: Vec::new(),
-            next_rule_id: 0,
             media,
             disabled: options.disabled,
             href: None,
@@ -374,7 +517,11 @@ impl web::CSSStyleSheetImpl for Web {
 
     fn css_rules(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<ObjectId> {
         sheet(cx, this, |_| ())?;
-        Ok(cx.page.alloc(RuleListObject { sheet: this }))
+        cx.pin(this);
+        Ok(cx.page.alloc(RuleListObject {
+            sheet: this,
+            parent: None,
+        }))
     }
 
     fn rules(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<ObjectId> {
@@ -398,15 +545,7 @@ impl web::CSSStyleSheetImpl for Web {
             ));
         }
         sheet(cx, this, |s| {
-            s.next_rule_id += 1;
-            s.rules.insert(
-                index,
-                RuleEntry {
-                    id: s.next_rule_id,
-                    rule: parsed,
-                    object: None,
-                },
-            );
+            s.rules.insert(index, RuleEntry::new(parsed, Weak::new()));
         })?;
         changed(cx.page);
         Ok(index as u32)
@@ -471,13 +610,25 @@ impl web::CSSStyleSheetImpl for Web {
 
 impl web::CSSRuleListImpl for Web {
     fn item(cx: &mut Cx<'_>, this: ObjectId, index: u32) -> Fallible<Option<ObjectId>> {
-        let sheet_id = cx.page.with::<RuleListObject, _>(this, |l| l.sheet)?;
-        rule_object(cx, sheet_id, index as usize)
+        let (id, parent) = cx
+            .page
+            .with::<RuleListObject, _>(this, |l| (l.sheet, l.parent.clone()))?;
+        let entry = if let Some(parent) = parent {
+            parent.children.borrow().get(index as usize).cloned()
+        } else {
+            sheet(cx, id, |s| s.rules.get(index as usize).cloned())?
+        };
+        Ok(entry.map(|e| rule_object(cx, id, e)))
     }
 
     fn length(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<u32> {
-        let sheet_id = cx.page.with::<RuleListObject, _>(this, |l| l.sheet)?;
-        sheet(cx, sheet_id, |s| s.rules.len() as u32)
+        let (id, parent) = cx
+            .page
+            .with::<RuleListObject, _>(this, |l| (l.sheet, l.parent.clone()))?;
+        if let Some(parent) = parent {
+            return Ok(parent.children.borrow().len() as u32);
+        }
+        sheet(cx, id, |s| s.rules.len() as u32)
     }
 
     fn indexed_get(cx: &mut Cx<'_>, this: ObjectId, index: u32) -> Fallible<Option<ObjectId>> {
@@ -487,7 +638,7 @@ impl web::CSSRuleListImpl for Web {
 
 impl web::CSSRuleImpl for Web {
     fn css_text(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<String> {
-        Ok(with_rule(cx, this, |e| e.rule.css_text.clone())?.unwrap_or_default())
+        Ok(rule_entry(cx, this)?.1.text())
     }
 
     /// Setting `cssText` does nothing, as the specification says.
@@ -495,13 +646,19 @@ impl web::CSSRuleImpl for Web {
         Ok(())
     }
 
-    fn parent_rule(_cx: &mut Cx<'_>, _this: ObjectId) -> Fallible<Option<ObjectId>> {
-        Ok(None)
+    fn parent_rule(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<Option<ObjectId>> {
+        let (id, entry) = rule_entry(cx, this)?;
+        Ok(entry.parent().map(|parent| rule_object(cx, id, parent)))
     }
 
     fn parent_style_sheet(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<Option<ObjectId>> {
-        let sheet_id = cx.page.with::<RuleObject, _>(this, |r| r.sheet)?;
-        Ok(with_rule(cx, this, |_| ())?.map(|_| sheet_id))
+        let (id, mut entry) = rule_entry(cx, this)?;
+        while let Some(parent) = entry.parent() {
+            entry = parent;
+        }
+        sheet(cx, id, |s| {
+            s.rules.iter().any(|r| Rc::ptr_eq(r, &entry)).then_some(id)
+        })
     }
 
     fn type_(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<u16> {
@@ -511,25 +668,24 @@ impl web::CSSRuleImpl for Web {
 
 impl web::CSSStyleRuleImpl for Web {
     fn selector_text(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<String> {
-        Ok(with_rule(cx, this, |e| e.rule.selector_text.clone())?
-            .flatten()
+        Ok(rule_entry(cx, this)?
+            .1
+            .rule
+            .borrow()
+            .selector_text
+            .clone()
             .unwrap_or_default())
     }
 
-    /// A selector that does not parse leaves the rule as it was.
     fn set_selector_text(cx: &mut Cx<'_>, this: ObjectId, value: String) -> Fallible<()> {
-        let Some(css_text) = with_rule(cx, this, |e| e.rule.css_text.clone())? else {
-            return Ok(());
-        };
-        let Some(body) = css_text.find('{').map(|i| &css_text[i..]) else {
-            return Ok(());
-        };
-        let sheet_id = cx.page.with::<RuleObject, _>(this, |r| r.sheet)?;
-        let base = sheet(cx, sheet_id, |s| s.base_url.clone())?;
-        if let Ok(parsed) = cssom::parse_rule(&format!("{value} {body}"), base.as_ref())
+        let (id, entry) = rule_entry(cx, this)?;
+        let base = sheet(cx, id, |s| s.base_url.clone())?;
+        if let Ok(parsed) = cssom::parse_rule(&format!("{value} {{}}"), base.as_ref())
             && parsed.kind == STYLE_RULE
         {
-            with_rule(cx, this, |e| e.rule = parsed)?;
+            let mut target = entry.rule.borrow_mut();
+            target.selector_text = parsed.selector_text;
+            target.header = parsed.header;
             changed(cx.page);
         }
         Ok(())
@@ -559,59 +715,90 @@ impl web::StyleSheetListImpl for Web {
     }
 }
 
+pub fn rule_media(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<ObjectId> {
+    let (sheet, entry) = rule_entry(cx, this)?;
+    if entry.rule.borrow().kind != 4 {
+        return Err(Exception::type_error("Expected a media rule"));
+    }
+    Ok(cx.page.alloc(MediaListObject {
+        sheet,
+        group: Some(entry),
+    }))
+}
+
+fn media_source(cx: &Cx<'_>, id: ObjectId) -> Fallible<(ObjectId, Option<Rc<RuleEntry>>)> {
+    cx.page
+        .with::<MediaListObject, _>(id, |m| (m.sheet, m.group.clone()))
+}
+
+fn media_list(cx: &Cx<'_>, id: ObjectId) -> Fallible<Vec<String>> {
+    let (owner, group) = media_source(cx, id)?;
+    if let Some(entry) = group {
+        let data = entry.rule.borrow();
+        let text = data
+            .header
+            .as_deref()
+            .and_then(|h| h.strip_prefix("@media"))
+            .unwrap_or_default();
+        return Ok(parse_media(text));
+    }
+    sheet(cx, owner, |s| s.media.clone())
+}
+
+fn write_media(cx: &Cx<'_>, id: ObjectId, list: Vec<String>) -> Fallible<()> {
+    let (owner, group) = media_source(cx, id)?;
+    if let Some(entry) = group {
+        entry.rule.borrow_mut().header =
+            Some(format!("@media {}", list.join(", ")).trim_end().to_owned());
+    } else {
+        sheet(cx, owner, |s| s.media = list)?;
+    }
+    changed(cx.page);
+    Ok(())
+}
+
 impl web::MediaListImpl for Web {
     fn media_text(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<String> {
-        let owner = cx.page.with::<MediaListObject, _>(this, |m| m.sheet)?;
-        sheet(cx, owner, |s| s.media.join(", "))
+        Ok(media_list(cx, this)?.join(", "))
     }
 
     fn set_media_text(cx: &mut Cx<'_>, this: ObjectId, value: String) -> Fallible<()> {
-        let owner = cx.page.with::<MediaListObject, _>(this, |m| m.sheet)?;
-        sheet(cx, owner, |s| s.media = parse_media(&value))?;
-        changed(cx.page);
-        Ok(())
+        write_media(cx, this, parse_media(&value))
     }
 
     fn length(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<u32> {
-        let owner = cx.page.with::<MediaListObject, _>(this, |m| m.sheet)?;
-        sheet(cx, owner, |s| s.media.len() as u32)
+        Ok(media_list(cx, this)?.len() as u32)
     }
 
     fn item(cx: &mut Cx<'_>, this: ObjectId, index: u32) -> Fallible<Option<String>> {
-        let owner = cx.page.with::<MediaListObject, _>(this, |m| m.sheet)?;
-        sheet(cx, owner, |s| s.media.get(index as usize).cloned())
+        Ok(media_list(cx, this)?.get(index as usize).cloned())
     }
 
     fn append_medium(cx: &mut Cx<'_>, this: ObjectId, medium: String) -> Fallible<()> {
-        let owner = cx.page.with::<MediaListObject, _>(this, |m| m.sheet)?;
-        let medium = medium.trim().to_ascii_lowercase();
-        if medium.is_empty() {
+        let parsed = parse_media(&medium);
+        if parsed.len() != 1 {
             return Ok(());
         }
-        sheet(cx, owner, |s| {
-            if !s.media.contains(&medium) {
-                s.media.push(medium);
-            }
-        })?;
-        changed(cx.page);
-        Ok(())
+        let mut list = media_list(cx, this)?;
+        if list.contains(&parsed[0]) {
+            return Ok(());
+        }
+        list.extend(parsed);
+        write_media(cx, this, list)
     }
 
     fn delete_medium(cx: &mut Cx<'_>, this: ObjectId, medium: String) -> Fallible<()> {
-        let owner = cx.page.with::<MediaListObject, _>(this, |m| m.sheet)?;
-        let medium = medium.trim().to_ascii_lowercase();
-        let removed = sheet(cx, owner, |s| {
-            let before = s.media.len();
-            s.media.retain(|m| m != &medium);
-            s.media.len() != before
-        })?;
-        if !removed {
-            return Err(Exception::not_found(format!(
-                "Failed to delete '{medium}' in 'MediaList': no such medium"
-            )));
+        let parsed = parse_media(&medium);
+        if parsed.len() != 1 {
+            return Ok(());
         }
-        changed(cx.page);
-        Ok(())
+        let mut list = media_list(cx, this)?;
+        let len = list.len();
+        list.retain(|s| s != &parsed[0]);
+        if list.len() == len {
+            return Err(Exception::not_found("No such medium"));
+        }
+        write_media(cx, this, list)
     }
 
     fn indexed_get(cx: &mut Cx<'_>, this: ObjectId, index: u32) -> Fallible<Option<String>> {
@@ -688,12 +875,31 @@ pub(crate) fn adopted_for_engine(
     };
     sheets
         .iter()
-        .filter_map(|&id| {
+        .enumerate()
+        .filter_map(|(position, &id)| {
             let (media, text) = engine_view(page, id)?;
             let mut hasher = DefaultHasher::new();
+            position.hash(&mut hasher);
             id.hash(&mut hasher);
             text.hash(&mut hasher);
             Some((hasher.finish(), media, text))
         })
+        .collect()
+}
+
+/// Capture only object-backed sheets here. Untouched links keep the
+/// embedder's resource loading, decoding and import handling.
+pub fn capture_sheet(page: &PageState, node: NodeId) -> Option<Option<(Vec<String>, String)>> {
+    let id = page.styles.sheet_objects.borrow().get(&node).copied()?;
+    if let Some(text) = element_sheet_text(page, &page.dom.borrow(), node) {
+        sync_element_sheet(page, id, &text);
+    }
+    Some(engine_view(page, id))
+}
+
+pub fn capture_adopted(page: &PageState) -> Vec<(Vec<String>, String)> {
+    adopted_for_engine(page, page.document())
+        .into_iter()
+        .map(|(_, media, text)| (media, text))
         .collect()
 }

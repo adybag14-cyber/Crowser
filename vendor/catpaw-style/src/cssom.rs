@@ -21,6 +21,10 @@ pub struct Rule {
     pub css_text: String,
     /// The selector list of a style rule.
     pub selector_text: Option<String>,
+    /// The top-level prelude of an editable grouping rule.
+    pub header: Option<String>,
+    pub declarations: Option<String>,
+    pub children: Vec<Rule>,
 }
 
 /// `CSSRule.STYLE_RULE`.
@@ -72,17 +76,65 @@ fn parse(css: &str, base: Option<&Url>, allow_imports: AllowImportRules) -> Vec<
         .read_with(&guard)
         .0
         .iter()
-        .map(|rule| Rule {
-            kind: rule_type(rule),
-            css_text: rule.to_css_string(&guard),
-            selector_text: match rule {
-                CssRule::Style(style) => Some(cssparser::ToCss::to_css_string(
-                    &style.read_with(&guard).selectors,
-                )),
-                _ => None,
-            },
-        })
+        .map(|rule| rule_view(rule, &guard))
         .collect()
+}
+
+fn rule_view(rule: &CssRule, guard: &style::shared_lock::SharedRwLockReadGuard) -> Rule {
+    let css_text = rule.to_css_string(guard);
+    let mut selector_text = None;
+    let mut declarations = None;
+    let header = match rule {
+        CssRule::Style(style) => {
+            let style = style.read_with(guard);
+            let mut out = style_traits::CssStringWriter::new();
+            let _ = style.block.read_with(guard).to_css(&mut out);
+            declarations = Some(out.to_string());
+            let selector = cssparser::ToCss::to_css_string(&style.selectors);
+            selector_text = Some(selector.clone());
+            Some(selector)
+        }
+        CssRule::Media(_)
+        | CssRule::Supports(_)
+        | CssRule::Container(_)
+        | CssRule::Scope(_)
+        | CssRule::LayerBlock(_)
+        | CssRule::StartingStyle(_) => {
+            // A quoted string or function may itself contain a brace.
+            // Walk CSS components and only accept the outer rule block.
+            let mut input = cssparser::Parser::new(&css_text);
+            let mut header = None;
+            loop {
+                let start = input.position();
+                match input.next_including_whitespace() {
+                    Ok(cssparser::Token::CurlyBracketBlock) => {
+                        header = Some(css_text[..start.byte_index()].trim_end().to_owned());
+                        break;
+                    }
+                    Ok(_) => (),
+                    Err(_) => break,
+                }
+            }
+            header
+        }
+        _ => None,
+    };
+    let children = if header.is_some() {
+        rule.children(guard)
+            .iter()
+            .map(|r| rule_view(r, guard))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Rule {
+        kind: rule_type(rule),
+        css_text,
+        selector_text,
+        header,
+        declarations,
+        children,
+    }
 }
 
 /// The top-level rules of a sheet, in order. `allow_imports` is false for

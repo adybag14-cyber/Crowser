@@ -147,6 +147,19 @@ pub fn paint(
                 .into_iter()
                 .take(256)
             {
+                if let Content::Live(page) = &tab.content
+                    && let Some(view) = catpaw_web::cssom::capture_sheet(page.state(), n)
+                {
+                    if let Some((media, css)) = view
+                        && (media.is_empty()
+                            || catpaw_style::MediaQueryList::parse(&media.join(", "))
+                                .matches(&style_options))
+                    {
+                        let sheet_url = d.attr(n, "href").and_then(|url| base.join(url).ok());
+                        sheets.add(&css, sheet_url.as_ref().unwrap_or(&base), &mut Vec::new());
+                    }
+                    continue;
+                }
                 if d.attr(n, "media").is_some_and(|s| {
                     !s.trim().is_empty()
                         && !catpaw_style::MediaQueryList::parse(s).matches(&style_options)
@@ -163,6 +176,17 @@ pub fn paint(
                 {
                     sheets.external(&asset, &mut Vec::new(), tab.encoding)
                 }
+            }
+            if let Content::Live(page) = &tab.content {
+                for (media, css) in catpaw_web::cssom::capture_adopted(page.state()) {
+                    if media.is_empty()
+                        || catpaw_style::MediaQueryList::parse(&media.join(", "))
+                            .matches(&style_options)
+                    {
+                        sheets.add(&css, &base, &mut Vec::new());
+                    }
+                }
+                catpaw_web::apply_shadow_sheets(page.state(), d, &mut styles);
             }
         }
         if !j.fixed_font.is_empty() {

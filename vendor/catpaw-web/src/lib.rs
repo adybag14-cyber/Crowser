@@ -24,7 +24,7 @@ mod console;
 pub mod cookie_time;
 mod cors;
 pub mod crypto;
-mod cssom;
+pub mod cssom;
 pub mod custom_elements;
 mod dnd;
 mod document;
@@ -68,8 +68,10 @@ pub mod scripting;
 mod selection;
 pub mod settle;
 mod shadow;
+mod storage;
 mod streams;
 mod style;
+pub use style::{declaration_parent, rule_style};
 mod stylesheets;
 mod svg;
 pub mod svg_raster;
@@ -104,8 +106,8 @@ pub use page::{
 };
 pub use selection::text_selection_changed;
 pub use stylesheets::{
-    add_effect, animation_info, capture_animations, computed_value as computed_property,
-    control_animation, decode_css,
+    add_effect, animation_info, apply_shadow_sheets, capture_animations,
+    computed_value as computed_property, control_animation, decode_css,
 };
 
 /// The type every generated `XImpl` trait is implemented on.

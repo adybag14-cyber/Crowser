@@ -50,6 +50,7 @@ pub struct FrameTree {
     popups: HashSet<FrameId>,
     /// How the dialogs of every frame in the tree are answered.
     pub dialog_policy: crate::page::DialogPolicy,
+    pub(crate) storage: crate::storage::Namespace,
 }
 
 impl Default for FrameTree {
@@ -59,6 +60,7 @@ impl Default for FrameTree {
             parents: HashMap::new(),
             popups: HashSet::new(),
             dialog_policy: Default::default(),
+            storage: Default::default(),
         }
     }
 }
@@ -119,6 +121,7 @@ impl FrameTree {
         for child in self.children_of(frame) {
             self.remove(child);
         }
+        self.storage.forget(frame);
         self.parents.remove(&frame);
         self.popups.remove(&frame);
     }

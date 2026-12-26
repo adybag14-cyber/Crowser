@@ -431,15 +431,23 @@ impl StyleEngine {
     /// host and slotted elements through `:host` and `::slotted()`).
     /// Returns whether anything changed; the styles then start over.
     pub fn set_shadow_stylesheets(&mut self, roots: &[(NodeId, Vec<&str>)]) -> bool {
-        let hash = |text: &str| {
+        // Each occurrence in a shadow list needs its own Stylo sheet,
+        // even if two entries have identical text or are the same object.
+        let hash = |position: usize, text: &str| {
             use std::hash::{DefaultHasher, Hash, Hasher};
             let mut hasher = DefaultHasher::new();
+            position.hash(&mut hasher);
             text.hash(&mut hasher);
             hasher.finish()
         };
         let wanted: HashMap<NodeId, Vec<u64>> = roots
             .iter()
-            .map(|(root, texts)| (*root, texts.iter().map(|t| hash(t)).collect()))
+            .map(|(root, texts)| {
+                (
+                    *root,
+                    texts.iter().enumerate().map(|(i, t)| hash(i, t)).collect(),
+                )
+            })
             .collect();
         if wanted == self.shadow_sheets {
             return false;

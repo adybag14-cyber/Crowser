@@ -1211,6 +1211,44 @@ impl web::HashChangeEventImpl for Web {
     }
 }
 
+/// Reinitialize a legacy storage event without changing an event
+/// during dispatch. Balance the JS object handles held by its payload.
+pub fn init_storage(
+    cx: &mut Cx<'_>,
+    id: ObjectId,
+    kind: String,
+    init: web::StorageEventInit,
+) -> Fallible<()> {
+    let area = init.storage_area;
+    let old = cx.page.with::<Event, _>(id, |e| {
+        if e.dispatching {
+            return None;
+        }
+        let before = match &e.data {
+            EventData::Storage { storage_area, .. } => *storage_area,
+            _ => None,
+        };
+        initialize(e, kind, init.bubbles, init.cancelable);
+        e.data = EventData::Storage {
+            key: init.key,
+            old_value: init.old_value,
+            new_value: init.new_value,
+            url: init.url,
+            storage_area: area,
+        };
+        Some(before)
+    })?;
+    if let Some(previous) = old {
+        if let Some(id) = area {
+            cx.pin(id);
+        }
+        if let Some(id) = previous {
+            cx.unpin(id);
+        }
+    }
+    Ok(())
+}
+
 impl web::StorageEventImpl for Web {
     fn key(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<Option<String>> {
         get(cx, this, |e| match &e.data {

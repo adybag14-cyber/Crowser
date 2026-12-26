@@ -52,7 +52,26 @@ pub(crate) fn computed_style(cx: &Cx<'_>, element: NodeId, pseudo: Option<&str>)
 }
 
 /// What a declaration object is a view of.
+pub struct RuleStyle {
+    rule: ObjectId,
+}
+platform_object!(
+    RuleStyle,
+    |_s| web::InterfaceId::CSSStyleProperties,
+    pinned = |s| vec![s.rule]
+);
+
+pub fn rule_style(cx: &mut Cx<'_>, rule: ObjectId) -> ObjectId {
+    cx.pin(rule);
+    cx.page.alloc(RuleStyle { rule })
+}
+
+pub fn declaration_parent(cx: &Cx<'_>, this: ObjectId) -> Option<ObjectId> {
+    cx.page.try_with::<RuleStyle, _>(this, |s| s.rule)
+}
+
 enum Declaration {
+    Rule(ObjectId),
     Inline(NodeId),
     Computed(NodeId, Subject),
 }
@@ -63,6 +82,9 @@ fn declaration(cx: &Cx<'_>, this: ObjectId) -> Fallible<Declaration> {
         .try_with::<InlineStyleObject, _>(this, |style| style.element);
     if let Some(element) = inline {
         return Ok(Declaration::Inline(element));
+    }
+    if let Some(rule) = declaration_parent(cx, this) {
+        return Ok(Declaration::Rule(rule));
     }
     cx.page.with::<ComputedStyleObject, _>(this, |style| {
         Declaration::Computed(style.element, style.subject)
@@ -116,6 +138,9 @@ fn read<R>(
             let attribute = element::get_attr(cx, element, "style").unwrap_or_default();
             inline(&InlineStyle::parse(&attribute))
         }
+        Declaration::Rule(rule) => {
+            inline(&InlineStyle::parse(&crate::cssom::declarations(cx, rule)?))
+        }
         Declaration::Computed(element, subject) => computed(element, subject),
     })
 }
@@ -128,14 +153,22 @@ fn edit<R>(
     this: ObjectId,
     f: impl FnOnce(&mut InlineStyle) -> (bool, R),
 ) -> Fallible<R> {
-    let Declaration::Inline(element) = declaration(cx, this)? else {
-        return Err(read_only());
+    let target = declaration(cx, this)?;
+    let value = match target {
+        Declaration::Inline(element) => element::get_attr(cx, element, "style").unwrap_or_default(),
+        Declaration::Rule(rule) => crate::cssom::declarations(cx, rule)?,
+        Declaration::Computed(..) => return Err(read_only()),
     };
-    let attribute = element::get_attr(cx, element, "style").unwrap_or_default();
-    let mut style = InlineStyle::parse(&attribute);
+    let mut style = InlineStyle::parse(&value);
     let (changed, result) = f(&mut style);
     if changed {
-        element::set_attr(cx, element, "style", style.css_text())?;
+        match target {
+            Declaration::Inline(element) => {
+                element::set_attr(cx, element, "style", style.css_text())?
+            }
+            Declaration::Rule(rule) => crate::cssom::set_declarations(cx, rule, style.css_text())?,
+            Declaration::Computed(..) => unreachable!(),
+        }
     }
     Ok(result)
 }
@@ -157,11 +190,10 @@ impl web::CSSStyleDeclarationImpl for Web {
     }
 
     fn set_css_text(cx: &mut Cx<'_>, this: ObjectId, value: String) -> Fallible<()> {
-        let Declaration::Inline(element) = declaration(cx, this)? else {
-            return Err(read_only());
-        };
-        let normalized = InlineStyle::parse(&value).css_text();
-        element::set_attr(cx, element, "style", normalized)
+        edit(cx, this, |style| {
+            *style = InlineStyle::parse(&value);
+            (true, ())
+        })
     }
 
     fn length(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<u32> {

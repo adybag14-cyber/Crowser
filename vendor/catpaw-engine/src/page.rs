@@ -484,6 +484,7 @@ enum LoadPurpose {
 /// Where a document goes in the frame tree.
 struct Placement {
     frame: FrameId,
+    sandboxed_storage: bool,
     tree: Rc<RefCell<FrameTree>>,
     viewport: Option<(u32, u32)>,
     /// Session history entries before and after the document (the top
@@ -510,12 +511,15 @@ fn load(
     }
     config.history_before = placement.history.0;
     config.history_after = placement.history.1;
-    let state = Rc::new(PageState::new(info.url.clone(), config));
+    let state = PageState::new(info.url.clone(), config);
+    let state = placement.tree.borrow_mut().attach_storage(
+        state,
+        placement.frame,
+        placement.sandboxed_storage,
+        storage,
+    );
     state.set_net(net.clone());
     state.frames.place(placement.frame, placement.tree);
-    if let Some(items) = storage.get(&frames::origin_of(&info.url)) {
-        state.seed_local_storage(items.iter().cloned());
-    }
     {
         let mut document = state.document_state.borrow_mut();
         document.charset = info.encoding.to_string();
@@ -558,6 +562,7 @@ fn idle_report() -> LoopReport {
 fn top_placement(tree: &Rc<RefCell<FrameTree>>, history: (u32, u32)) -> Placement {
     Placement {
         frame: FrameId(0),
+        sandboxed_storage: false,
         tree: tree.clone(),
         viewport: None,
         history,
@@ -1131,11 +1136,9 @@ impl Page {
             if page.workers.role().is_some() {
                 continue;
             }
-            let origin = frames::origin_of(&page.url.borrow());
-            if origin == "null" {
-                continue;
+            if let Some(origin) = page.storage_origin() {
+                out.insert(origin.to_string(), page.local_storage_items());
             }
-            out.insert(origin, page.local_storage_items());
         }
         out
     }
@@ -1693,6 +1696,16 @@ impl Page {
         }
         let placement = Placement {
             frame: id,
+            sandboxed_storage: element.is_some_and(|n| {
+                parent_page
+                    .dom
+                    .borrow()
+                    .attr(n, "sandbox")
+                    .is_some_and(|v| {
+                        !v.split_ascii_whitespace()
+                            .any(|s| s.eq_ignore_ascii_case("allow-same-origin"))
+                    })
+            }),
             tree: self.tree.clone(),
             viewport: element.map(|element| frames::frame_viewport(&parent_page, element)),
             history: (0, 0),
@@ -1739,9 +1752,9 @@ impl Page {
     /// Closes a frame and the frames inside it.
     fn close_frame(&mut self, id: FrameId) {
         if let Some(page) = self.page_of(id) {
-            let origin = frames::origin_of(&page.url.borrow());
-            if origin != "null" {
-                self.storage.insert(origin, page.local_storage_items());
+            if let Some(origin) = page.storage_origin() {
+                self.storage
+                    .insert(origin.to_string(), page.local_storage_items());
             }
         }
         let inner: Vec<FrameId> = self
@@ -2189,14 +2202,24 @@ impl Page {
             .expect("frame still open");
         {
             let page = self.frames[index].boa.page();
-            let origin = frames::origin_of(&page.url.borrow());
-            if origin != "null" {
-                self.storage.insert(origin, page.local_storage_items());
+            if let Some(origin) = page.storage_origin() {
+                self.storage
+                    .insert(origin.to_string(), page.local_storage_items());
             }
         }
         let depth = self.frames[index].depth;
         let placement = Placement {
             frame: id,
+            sandboxed_storage: element.is_some_and(|n| {
+                parent_page
+                    .dom
+                    .borrow()
+                    .attr(n, "sandbox")
+                    .is_some_and(|v| {
+                        !v.split_ascii_whitespace()
+                            .any(|s| s.eq_ignore_ascii_case("allow-same-origin"))
+                    })
+            }),
             tree: self.tree.clone(),
             viewport: element.map(|element| frames::frame_viewport(&parent_page, element)),
             history: (0, 0),

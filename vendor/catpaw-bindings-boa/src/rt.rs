@@ -550,7 +550,18 @@ impl Runtime {
         proto: Option<JsObject>,
         ctx: &mut Context,
     ) -> JsResult<JsObject> {
-        let proto = proto.or_else(|| self.wrapper_proto(iface, ctx));
+        let mut proto = proto.or_else(|| self.wrapper_proto(iface, ctx));
+        if iface == I::CSSGroupingRule
+            && let Some(name) = catpaw_web::cssom::rule_name(&self.page, id)
+        {
+            let ctor = group_class(ctx, name)?
+                .as_object()
+                .ok_or_else(illegal_invocation)?;
+            proto = ctor
+                .get(js_string!("prototype"), ctx)?
+                .as_object()
+                .or(proto);
+        }
         let target = JsObject::from_proto_and_data(proto, ObjectWrapper { id, iface });
         if self.exotic(iface).is_none() {
             return Ok(target);
@@ -2792,6 +2803,137 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
                 .build(),
         );
     }
+    if def.id == I::CSSStyleDeclaration {
+        let parent = NativeFunction::from_copy_closure(|this, _, ctx| {
+            let id = this_object(this, I::CSSStyleDeclaration, ctx)?;
+            let rule = with_cx(ctx, |cx| catpaw_web::declaration_parent(cx, id));
+            match rule {
+                Some(rule) => runtime(ctx).wrap_object(rule, ctx),
+                None => Ok(JsValue::null()),
+            }
+        });
+        proto.insert_property(
+            js_string!("parentRule"),
+            PropertyDescriptor::builder()
+                .get(function(ctx, parent, "get parentRule", 0, false))
+                .enumerable(true)
+                .configurable(true)
+                .build(),
+        );
+    }
+    if def.id == I::CSSStyleRule {
+        let get = NativeFunction::from_copy_closure(|this, _, ctx| {
+            let rule = this_object(this, I::CSSStyleRule, ctx)?;
+            if let Some(existing) = cached(this, "style", ctx) {
+                return Ok(existing);
+            }
+            let id = with_cx(ctx, |cx| catpaw_web::rule_style(cx, rule));
+            let value = runtime(ctx).wrap_object(id, ctx)?;
+            cache(this, "style", &value, ctx);
+            Ok(value)
+        });
+        let set = NativeFunction::from_copy_closure(|this, args, ctx| {
+            this_object(this, I::CSSStyleRule, ctx)?;
+            put_forwards(this, "style", "cssText", arg(args, 0), ctx)?;
+            Ok(JsValue::undefined())
+        });
+        proto.insert_property(
+            js_string!("style"),
+            PropertyDescriptor::builder()
+                .get(function(ctx, get, "get style", 0, false))
+                .set(function(ctx, set, "set style", 1, false))
+                .enumerable(true)
+                .configurable(true)
+                .build(),
+        );
+    }
+    if def.id == I::CSSGroupingRule {
+        let get = NativeFunction::from_copy_closure(|this, _, ctx| {
+            let rule = this_object(this, I::CSSGroupingRule, ctx)?;
+            if let Some(existing) = cached(this, "cssRules", ctx) {
+                return Ok(existing);
+            }
+            let result = with_cx(ctx, |cx| catpaw_web::cssom::group_rules(cx, rule));
+            let value = ret(result, ctx)?;
+            cache(this, "cssRules", &value, ctx);
+            Ok(value)
+        });
+        let insert = NativeFunction::from_copy_closure(|this, args, ctx| {
+            let id = this_object(this, I::CSSGroupingRule, ctx)?;
+            require_args(args, 1, "insertRule")?;
+            let rule = string_from_js(arg(args, 0), ctx)?;
+            let index = arg(args, 1).to_u32(ctx)?;
+            let result = with_cx(ctx, |cx| {
+                catpaw_web::cssom::insert_group_rule(cx, id, rule, index)
+            });
+            ret(result, ctx)
+        });
+        let delete = NativeFunction::from_copy_closure(|this, args, ctx| {
+            let id = this_object(this, I::CSSGroupingRule, ctx)?;
+            require_args(args, 1, "deleteRule")?;
+            let index = arg(args, 0).to_u32(ctx)?;
+            let result = with_cx(ctx, |cx| {
+                catpaw_web::cssom::delete_group_rule(cx, id, index)
+            });
+            ret(result, ctx)
+        });
+        proto.insert_property(
+            js_string!("cssRules"),
+            PropertyDescriptor::builder()
+                .get(function(ctx, get, "get cssRules", 0, false))
+                .enumerable(true)
+                .configurable(true)
+                .build(),
+        );
+        proto.insert_property(
+            js_string!("insertRule"),
+            method_descriptor(function(ctx, insert, "insertRule", 1, false)),
+        );
+        proto.insert_property(
+            js_string!("deleteRule"),
+            method_descriptor(function(ctx, delete, "deleteRule", 1, false)),
+        );
+    }
+    if def.id == I::StorageEvent {
+        let initialize = NativeFunction::from_copy_closure(|this, args, ctx| {
+            let id = this_object(this, I::StorageEvent, ctx)?;
+            require_args(args, 1, "initStorageEvent")?;
+            let kind = string_from_js(arg(args, 0), ctx)?;
+            let string = |i, ctx: &mut Context| {
+                if arg(args, i).is_null_or_undefined() {
+                    Ok(None)
+                } else {
+                    string_from_js(arg(args, i), ctx).map(Some)
+                }
+            };
+            let init = catpaw_web::generated::StorageEventInit {
+                bubbles: arg(args, 1).to_boolean(),
+                cancelable: arg(args, 2).to_boolean(),
+                composed: false,
+                key: string(3, ctx)?,
+                old_value: string(4, ctx)?,
+                new_value: string(5, ctx)?,
+                url: if arg(args, 6).is_undefined() {
+                    String::new()
+                } else {
+                    string_from_js(arg(args, 6), ctx)?
+                },
+                storage_area: if arg(args, 7).is_null_or_undefined() {
+                    None
+                } else {
+                    Some(object_from_js(arg(args, 7), I::Storage, ctx)?)
+                },
+            };
+            let result = with_cx(ctx, |cx| {
+                catpaw_web::events::init_storage(cx, id, kind, init)
+            });
+            ret(result, ctx)
+        });
+        proto.insert_property(
+            js_string!("initStorageEvent"),
+            method_descriptor(function(ctx, initialize, "initStorageEvent", 1, false)),
+        );
+    }
     if def.id == I::CanvasRenderingContext2D {
         let matrix = NativeFunction::from_copy_closure(|this, _, ctx| {
             let id = this_object(this, I::CanvasRenderingContext2D, ctx)?;
@@ -3672,6 +3814,63 @@ fn read_origin(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsV
     Ok(JsArray::from_iter(keys, ctx).into())
 }
 
+const CSS_GROUPS: &[&str] = &[
+    "CSSConditionRule",
+    "CSSMediaRule",
+    "CSSSupportsRule",
+    "CSSContainerRule",
+    "CSSLayerBlockRule",
+    "CSSScopeRule",
+    "CSSStartingStyleRule",
+];
+
+fn group_class(ctx: &mut Context, name: &'static str) -> JsResult<JsValue> {
+    let rt = runtime(ctx);
+    if let Some(ctor) = rt.builtins.borrow().get(name).cloned() {
+        return Ok(ctor);
+    }
+    rt.ensure(I::CSSGroupingRule, ctx)?;
+    let base = rt.constructors.borrow()[I::CSSGroupingRule as usize]
+        .clone()
+        .ok_or_else(illegal_invocation)?;
+    let read = NativeFunction::from_copy_closure(|_, args, ctx| {
+        let id = object_from_js(arg(args, 0), I::CSSGroupingRule, ctx)?;
+        let result = with_cx(ctx, |cx| catpaw_web::cssom::condition_text(cx, id));
+        ret(result, ctx)
+    });
+    let read = function(ctx, read, "conditionText", 1, false);
+    let media = NativeFunction::from_copy_closure(|_, args, ctx| {
+        let value = arg(args, 0);
+        let id = object_from_js(value, I::CSSGroupingRule, ctx)?;
+        if let Some(existing) = cached(value, "media", ctx) {
+            return Ok(existing);
+        }
+        let result = with_cx(ctx, |cx| catpaw_web::cssom::rule_media(cx, id));
+        let obj = ret(result, ctx)?;
+        cache(value, "media", &obj, ctx);
+        Ok(obj)
+    });
+    let media = function(ctx, media, "media", 1, false);
+    let classes = extension_call(
+        ctx,
+        include_str!("extensions/css-rules.js"),
+        &[base.into(), read.into(), media.into()],
+    )?
+    .as_object()
+    .ok_or_else(illegal_invocation)?;
+    for &key in CSS_GROUPS {
+        let ctor = classes.get(JsString::from(key), ctx)?;
+        rt.builtins.borrow_mut().insert(key, ctor);
+    }
+    let ctor = rt
+        .builtins
+        .borrow()
+        .get(name)
+        .cloned()
+        .ok_or_else(illegal_invocation)?;
+    Ok(ctor)
+}
+
 fn lazy_builtin(ctx: &mut Context, key: &'static str) {
     let getter = NativeFunction::from_copy_closure(move |_, _, ctx| {
         let rt = runtime(ctx);
@@ -3730,6 +3929,7 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
                     .cloned()
                     .ok_or_else(|| type_error("Missing canvas interface"));
             }
+            key if CSS_GROUPS.contains(&key) => return group_class(ctx, key),
             "Origin" => {
                 let read = function(
                     ctx,
@@ -3930,6 +4130,11 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
                     hidden_descriptor(namespace_object(ctx, def)),
                 );
             }
+        }
+    }
+    if rt.realm.get() == Realm::Window {
+        for &name in CSS_GROUPS {
+            lazy_builtin(ctx, name);
         }
     }
     lazy_builtin(ctx, "NodeFilter");

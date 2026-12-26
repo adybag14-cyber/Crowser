@@ -62,6 +62,15 @@ impl MediaQueryList {
         Self(MediaList::parse(&mut context, &mut parser))
     }
 
+    /// Individual serialized queries, including functions with nested commas.
+    pub fn queries(&self) -> Vec<String> {
+        self.0
+            .media_queries
+            .iter()
+            .map(|q| q.to_css_string())
+            .collect()
+    }
+
     /// The list in its serialized form.
     pub fn text(&self) -> String {
         self.0.to_css_string()

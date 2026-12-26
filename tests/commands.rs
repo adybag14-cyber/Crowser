@@ -2762,3 +2762,182 @@ fn option_constructor_and_attribute_selection_have_separate_state() {
     ]);
     assert_eq!(out, json!([true, false, false, 0, true, false, true]));
 }
+
+#[test]
+fn storage_changes_are_shared_with_same_origin_frames_and_not_the_sender() {
+    let out = json(&[
+        "eval",
+        "https://example.test/start",
+        "--html",
+        r#"<!doctype html><body><script>
+        const received=[];
+        addEventListener("storage",e=>received.push([e.key,e.oldValue,e.newValue,e.storageArea===localStorage,e.url,e.isTrusted]));
+        localStorage.token="before";sessionStorage.stage="draft";
+        </script>
+        <iframe srcdoc="&lt;script>localStorage.token='after';localStorage.token='after';sessionStorage.stage+='2';localStorage.removeItem('missing')&lt;/script>"></iframe>"#,
+        "--script",
+        r#"[localStorage.token,sessionStorage.stage,received]"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            "after",
+            "draft2",
+            [
+                ["token", "before", "after", true, "about:srcdoc", true],
+                ["stage", "draft", "draft2", false, "about:srcdoc", true]
+            ]
+        ])
+    );
+}
+
+#[test]
+fn storage_events_reinitialize_and_reject_opaque_frame_access() {
+    let out = json(&[
+        "eval",
+        "https://example.test/start",
+        "--html",
+        r#"<!doctype html><body><script>localStorage.key1='root';</script>
+        <iframe sandbox="allow-scripts" srcdoc="&lt;script>localStorage.key1='unsafe'&lt;/script>"></iframe>"#,
+        "--script",
+        r#"
+        const e=new StorageEvent('storage');
+        e.initStorageEvent('update',true,false,'key','a','b','source',localStorage);
+        const r=[localStorage.key1,e.key,e.oldValue,e.newValue,e.url,e.storageArea===localStorage,e.bubbles];
+        e.initStorageEvent('other');r.push(e.key,e.newValue,e.storageArea,e.url);r
+        "#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            "root", "key", "a", "b", "source", true, true, null, null, null, ""
+        ])
+    );
+}
+
+#[test]
+fn grouping_rules_and_declarations_keep_identity_through_edits() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>@media all { div { color: red } }</style><div>Sample</div>"#,
+        "--script",
+        r#"
+         const el=document.querySelector('div'),style=document.querySelector('style'),sheet=style.sheet,
+           group=sheet.cssRules[0], list=group.cssRules, rule=list[0], decl=rule.style;
+         const result=[group instanceof CSSMediaRule,group instanceof CSSConditionRule,
+          group.conditionText,decl.parentRule===rule,rule.parentRule===group,rule.parentStyleSheet===sheet,
+          getComputedStyle(el).color];
+         decl.setProperty("color","lime","important");result.push(getComputedStyle(el).color,rule.style===decl);
+         group.insertRule('div { width: 42px }');
+         result.push(list===group.cssRules,list[1]===rule,el.offsetWidth,style.textContent.includes('red'));
+         group.deleteRule(1);
+         result.push(rule.parentRule===null,rule.parentStyleSheet===null,decl.color,
+           getComputedStyle(el).color);
+         try{ group.deleteRule(4); }catch(e){result.push(e.name)}
+         result
+        "#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true,
+            true,
+            "all",
+            true,
+            true,
+            true,
+            "rgb(255, 0, 0)",
+            "rgb(0, 255, 0)",
+            true,
+            true,
+            true,
+            42,
+            true,
+            true,
+            true,
+            "lime",
+            "rgb(0, 0, 0)",
+            "IndexSizeError"
+        ])
+    );
+}
+
+#[test]
+fn css_rule_style_replacement_works_on_adopted_sheets() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<div></div>",
+        "--script",
+        r#"
+        const s=new CSSStyleSheet();s.replaceSync('div { width: 2px }');
+        document.adoptedStyleSheets=[s];const r=s.cssRules[0],el=document.querySelector('div');
+        const first=el.offsetWidth;r.style='width: 26px; height: 18px';
+        const result=[first,el.offsetWidth,el.offsetHeight,r.style.width];
+        r.selectorText='article';result.push(el.offsetWidth!==26,r.parentRule===null);
+        result
+        "#,
+    ]);
+    assert_eq!(out, json!([2, 26, 18, "26px", true, true]));
+}
+
+#[test]
+fn media_rule_list_modifies_live_matching() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><style>@media print { div { width: 99px } }</style><div></div>",
+        "--script",
+        r#"
+        const media=document.styleSheets[0].cssRules[0],list=media.media,el=document.querySelector('div');
+        const r=[list===media.media,list[0],el.offsetWidth!==99];
+        list.appendMedium('screen');list.appendMedium('screen');
+        r.push(list.length,media.conditionText,el.offsetWidth);
+        list.deleteMedium('screen');r.push(el.offsetWidth!==99);
+        media.media='all';r.push(list.mediaText,el.offsetWidth);r
+        "#,
+    ]);
+    assert_eq!(
+        out,
+        json!([true, "print", true, 2, "print, screen", 99, true, "all", 99])
+    );
+}
+
+#[test]
+fn repeated_constructed_sheets_have_a_distinct_cascade_position() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><div></div><main></main>",
+        "--script",
+        r#"
+        const a=new CSSStyleSheet(),b=new CSSStyleSheet();
+        a.replaceSync("div { z-index: 7 }");b.replaceSync("div { z-index: 3 }");
+        const root=document.querySelector("main").attachShadow({mode:"open"});
+        root.appendChild(document.createElement("div"));
+        const results=[];
+        for(const scope of [document,root]) {
+            const computed=getComputedStyle(scope.querySelector('div'));
+            scope.adoptedStyleSheets=[a,b,a];results.push(computed.zIndex);
+            scope.adoptedStyleSheets=[a,b];results.push(computed.zIndex);
+            scope.adoptedStyleSheets=[a,b,a];results.push(computed.zIndex);
+        }
+        const layer=new CSSStyleSheet();layer.replaceSync('@layer nav {}');
+        results.push(layer.cssRules[0].cssText);results
+        "#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            "7",
+            "3",
+            "7",
+            "7",
+            "3",
+            "7",
+            "@layer nav {
+}"
+        ])
+    );
+}

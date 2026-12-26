@@ -370,7 +370,9 @@ pub struct PageState {
     pub(crate) scripts: ScriptState,
 
     /// `localStorage` and `sessionStorage` contents.
-    pub(crate) storage: [RefCell<IndexMap<String, String>>; 2],
+    pub(crate) storage: [Rc<crate::storage::Area>; 2],
+    pub(crate) storage_origin: Option<String>,
+    pub(crate) storage_denied: bool,
     /// Element ids and names of the document tree, for `getElementById`
     /// and the window's named properties.
     pub(crate) id_index: RefCell<crate::node::NameIndex>,
@@ -539,7 +541,9 @@ impl PageState {
             settle: Default::default(),
             background_requests: Cell::new(0),
             scripts: ScriptState::default(),
-            storage: [RefCell::new(IndexMap::new()), RefCell::new(IndexMap::new())],
+            storage: Default::default(),
+            storage_origin: None,
+            storage_denied: false,
             id_index: Default::default(),
             base_url_cache: RefCell::new(None),
             form_state: RefCell::new(HashMap::new()),
@@ -681,14 +685,18 @@ impl PageState {
     /// Fills `localStorage` (before any script runs) with what an earlier
     /// run of the origin saved.
     pub fn seed_local_storage(&self, items: impl IntoIterator<Item = (String, String)>) {
-        let mut area = self.storage[0].borrow_mut();
-        area.clear();
-        area.extend(items);
+        self.storage[0].seed(items);
+    }
+
+    /// Origin of the local area, excluding private and sandboxed contexts.
+    pub fn storage_origin(&self) -> Option<&str> {
+        self.storage_origin.as_deref()
     }
 
     /// The `localStorage` items, in order.
     pub fn local_storage_items(&self) -> Vec<(String, String)> {
         self.storage[0]
+            .values
             .borrow()
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))

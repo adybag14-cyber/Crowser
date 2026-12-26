@@ -448,6 +448,16 @@ fn collect_shadow_sheets(page: &PageState, dom: &Dom) -> Vec<(NodeId, Vec<Rc<str
     out
 }
 
+/// Install the same scoped and adopted sheets in the screenshot tree.
+pub fn apply_shadow_sheets(page: &PageState, dom: &Dom, engine: &mut StyleEngine) -> bool {
+    let roots = collect_shadow_sheets(page, dom);
+    let keyed: Vec<(NodeId, Vec<&str>)> = roots
+        .iter()
+        .map(|(root, texts)| (*root, texts.iter().map(|s| &**s).collect()))
+        .collect();
+    engine.set_shadow_stylesheets(&keyed)
+}
+
 /// Whether the changes to the document since it was at `since` can have
 /// changed its style sheets: a `style` or `link` element came, went or
 /// changed, or the text of a `style` element did.
@@ -500,12 +510,7 @@ pub(crate) fn with_engine<R>(page: &PageState, f: impl FnOnce(&mut StyleEngine, 
             let keyed: Vec<(u64, &str)> =
                 sheets.iter().map(|(key, text)| (*key, &**text)).collect();
             let mut changed = engine.set_author_stylesheets(&keyed);
-            let shadow_sheets = collect_shadow_sheets(page, &dom);
-            let shadow_keyed: Vec<(NodeId, Vec<&str>)> = shadow_sheets
-                .iter()
-                .map(|(root, texts)| (*root, texts.iter().map(|t| &**t).collect()))
-                .collect();
-            changed |= engine.set_shadow_stylesheets(&shadow_keyed);
+            changed |= apply_shadow_sheets(page, &dom, engine);
             crate::layout::log_step(if changed { "sheets-changed" } else { "sheets" }, started);
         }
         if page.fonts.generation.get() != 0 {

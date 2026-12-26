@@ -527,6 +527,12 @@ impl web::AnimationFrameProviderImpl for Web {
 
 impl web::WindowLocalStorageImpl for Web {
     fn local_storage(cx: &mut Cx<'_>) -> Fallible<ObjectId> {
+        if cx.page.storage_denied {
+            return Err(Exception::dom(
+                "SecurityError",
+                "The document has no storage origin",
+            ));
+        }
         Ok(singleton(
             cx,
             |s| &mut s.local_storage,
@@ -537,6 +543,12 @@ impl web::WindowLocalStorageImpl for Web {
 
 impl web::WindowSessionStorageImpl for Web {
     fn session_storage(cx: &mut Cx<'_>) -> Fallible<ObjectId> {
+        if cx.page.storage_denied {
+            return Err(Exception::dom(
+                "SecurityError",
+                "The document has no storage origin",
+            ));
+        }
         Ok(singleton(
             cx,
             |s| &mut s.session_storage,
@@ -948,12 +960,13 @@ fn area(cx: &Cx<'_>, this: ObjectId) -> Fallible<usize> {
 impl web::StorageImpl for Web {
     fn length(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<u32> {
         let area = area(cx, this)?;
-        Ok(cx.page.storage[area].borrow().len() as u32)
+        Ok(cx.page.storage[area].values.borrow().len() as u32)
     }
 
     fn key(cx: &mut Cx<'_>, this: ObjectId, index: u32) -> Fallible<Option<String>> {
         let area = area(cx, this)?;
         Ok(cx.page.storage[area]
+            .values
             .borrow()
             .get_index(index as usize)
             .map(|(k, _)| k.clone()))
@@ -961,48 +974,49 @@ impl web::StorageImpl for Web {
 
     fn get_item(cx: &mut Cx<'_>, this: ObjectId, key: String) -> Fallible<Option<String>> {
         let area = area(cx, this)?;
-        Ok(cx.page.storage[area].borrow().get(&key).cloned())
+        Ok(cx.page.storage[area].values.borrow().get(&key).cloned())
     }
 
     fn set_item(cx: &mut Cx<'_>, this: ObjectId, key: String, value: String) -> Fallible<()> {
         let area = area(cx, this)?;
-        cx.page.storage[area].borrow_mut().insert(key, value);
-        Ok(())
+        crate::storage::set(cx.page, area, key, value)
     }
 
     fn remove_item(cx: &mut Cx<'_>, this: ObjectId, key: String) -> Fallible<()> {
         let area = area(cx, this)?;
-        cx.page.storage[area].borrow_mut().shift_remove(&key);
+        crate::storage::remove(cx.page, area, &key);
         Ok(())
     }
 
     fn clear(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<()> {
         let area = area(cx, this)?;
-        cx.page.storage[area].borrow_mut().clear();
+        crate::storage::clear(cx.page, area);
         Ok(())
     }
 
     fn named_get(cx: &mut Cx<'_>, this: ObjectId, name: &str) -> Fallible<Option<String>> {
         let area = area(cx, this)?;
-        Ok(cx.page.storage[area].borrow().get(name).cloned())
+        Ok(cx.page.storage[area].values.borrow().get(name).cloned())
     }
 
     fn named_properties(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<Vec<String>> {
         let area = area(cx, this)?;
-        Ok(cx.page.storage[area].borrow().keys().cloned().collect())
+        Ok(cx.page.storage[area]
+            .values
+            .borrow()
+            .keys()
+            .cloned()
+            .collect())
     }
 
     fn named_set(cx: &mut Cx<'_>, this: ObjectId, name: &str, value: String) -> Fallible<()> {
         let area = area(cx, this)?;
-        cx.page.storage[area]
-            .borrow_mut()
-            .insert(name.to_string(), value);
-        Ok(())
+        crate::storage::set(cx.page, area, name.to_string(), value)
     }
 
     fn named_delete(cx: &mut Cx<'_>, this: ObjectId, name: &str) -> Fallible<bool> {
         let area = area(cx, this)?;
-        cx.page.storage[area].borrow_mut().shift_remove(name);
+        crate::storage::remove(cx.page, area, name);
         Ok(true)
     }
 }
