@@ -826,6 +826,17 @@ impl LayoutTree {
             height: (container.height - border.top - border.bottom).max(0.0),
         };
         let replaced = self.boxes[child].kind == BoxKind::Replaced;
+        let rtl = self.boxes[child]
+            .parent
+            .is_some_and(|p| !self.boxes[p].style.writing_mode.is_bidi_ltr());
+        let (justify, align) = {
+            use taffy::BlockItemStyle;
+            let style = self.style_of(child.to_taffy());
+            (
+                style.block_alignment(true, rtl),
+                style.block_alignment(false, rtl),
+            )
+        };
         let (inset, mut margin, auto, size) = {
             let style = self.style_of(child.to_taffy());
             let inset = style.inset();
@@ -876,12 +887,47 @@ impl LayoutTree {
         let known = Size {
             width: match (inset.left, inset.right, size.width) {
                 (Some(l), Some(r), None) if !replaced => {
-                    Some((padding_box.width - l - r - margin.left - margin.right).max(0.0))
+                    let stretch = (padding_box.width - l - r - margin.left - margin.right).max(0.);
+                    if justify.is_some_and(|a| !a.stretch) {
+                        let mut measure = |width| {
+                            self.compute_child_layout(
+                                child.to_taffy(),
+                                LayoutInput {
+                                    known_dimensions: Size::NONE,
+                                    known_dimensions_are_definite: Size {
+                                        width: false,
+                                        height: false,
+                                    },
+                                    parent_size: padding_box.map(Some),
+                                    available_space: Size {
+                                        width,
+                                        height: AvailableSpace::MaxContent,
+                                    },
+                                    sizing_mode: SizingMode::InherentSize,
+                                    axis: RequestedAxis::Horizontal,
+                                    run_mode: RunMode::ComputeSize,
+                                    vertical_margins_are_collapsible: taffy::Line::FALSE,
+                                },
+                            )
+                            .size
+                            .width
+                        };
+                        let preferred = measure(AvailableSpace::MaxContent);
+                        Some(if preferred > stretch {
+                            stretch
+                                .max(measure(AvailableSpace::MinContent))
+                                .min(preferred)
+                        } else {
+                            preferred
+                        })
+                    } else {
+                        Some(stretch)
+                    }
                 }
                 (_, _, w) => w,
             },
             height: match (inset.top, inset.bottom, size.height) {
-                (Some(t), Some(b), None) if !replaced => {
+                (Some(t), Some(b), None) if !replaced && !align.is_some_and(|a| !a.stretch) => {
                     Some((padding_box.height - t - b - margin.top - margin.bottom).max(0.0))
                 }
                 (_, _, h) => h,
@@ -900,9 +946,6 @@ impl LayoutTree {
                 vertical_margins_are_collapsible: taffy::Line::FALSE,
             },
         );
-        let rtl = self.boxes[child]
-            .parent
-            .is_some_and(|p| !self.boxes[p].style.writing_mode.is_bidi_ltr());
         // Auto margins absorb the free space only for a definite pair of
         // insets and a non-auto size (including a replaced natural size).
         if let (Some(left), Some(right)) = (inset.left, inset.right)
@@ -937,6 +980,11 @@ impl LayoutTree {
             }
         }
         let x = match (inset.left, inset.right) {
+            (Some(l), Some(r)) if justify.is_some() && !auto.left && !auto.right => {
+                let free =
+                    padding_box.width - l - r - output.size.width - margin.left - margin.right;
+                border.left + l + margin.left + justify.unwrap().offset(free, l, r)
+            }
             (Some(_), Some(r)) if rtl => {
                 border.left + padding_box.width - r - margin.right - output.size.width
             }
@@ -947,6 +995,11 @@ impl LayoutTree {
             (None, None) => pb.left + margin.left,
         };
         let y = match (inset.top, inset.bottom) {
+            (Some(t), Some(b)) if align.is_some() && !auto.top && !auto.bottom => {
+                let free =
+                    padding_box.height - t - b - output.size.height - margin.top - margin.bottom;
+                border.top + t + margin.top + align.unwrap().offset(free, t, b)
+            }
             (Some(t), _) => border.top + t + margin.top,
             (None, Some(b)) => {
                 border.top + padding_box.height - b - margin.bottom - output.size.height

@@ -309,6 +309,62 @@ impl<T: Deref<Target = ComputedValues>> taffy::BlockItemStyle for TaffyStyloStyl
     fn is_table(&self) -> bool {
         convert::is_table(self.0.clone_display())
     }
+    fn block_alignment(&self, inline: bool, rtl: bool) -> Option<taffy::BlockAlignment> {
+        use style::values::specified::align::AlignFlags as A;
+        let pos = self.0.get_position();
+        let align = if inline {
+            pos.justify_self.0
+        } else {
+            pos.align_self.0
+        };
+        let value = align.value();
+        if matches!(value, A::AUTO | A::NORMAL) {
+            return None;
+        }
+        let reversed = inline && rtl;
+        let start = if reversed { 1. } else { 0. };
+        let child = self.0.writing_mode;
+        // Project the child's own start edge onto the parent axis, then
+        // account for the physical inversion of a vertical-rl block axis.
+        let horizontal = inline != self.1.vertical();
+        let reverse_self = if horizontal {
+            if child.is_vertical() {
+                child.is_vertical_rl()
+            } else {
+                !child.is_bidi_ltr()
+            }
+        } else {
+            child.is_vertical() && !child.is_bidi_ltr()
+        } ^ (!inline && self.1 == Axes::VerticalRl);
+        let fraction = match value {
+            A::CENTER => 0.5,
+            A::START | A::FLEX_START | A::BASELINE | A::STRETCH => start,
+            A::END | A::FLEX_END | A::LAST_BASELINE => 1. - start,
+            A::LEFT => 0.,
+            A::RIGHT => 1.,
+            A::SELF_START | A::SELF_END => {
+                if reverse_self ^ (value == A::SELF_END) {
+                    1.
+                } else {
+                    0.
+                }
+            }
+            _ => return None,
+        };
+        let safe = if align.flags().contains(A::SAFE) {
+            Some(true)
+        } else if align.flags().contains(A::UNSAFE) {
+            Some(false)
+        } else {
+            None
+        };
+        Some(taffy::BlockAlignment {
+            fraction,
+            reversed,
+            stretch: value == A::STRETCH,
+            safe,
+        })
+    }
     // CatPaw: floats and clearance reach Taffy's block layout.
     #[cfg(feature = "floats")]
     #[inline]

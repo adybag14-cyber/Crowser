@@ -17,8 +17,49 @@ pub trait BlockContainerStyle: CoreStyle {
     }
 }
 
+/// Self alignment resolved into the containing block's coordinate system.
+#[derive(Clone, Copy, Debug)]
+pub struct BlockAlignment {
+    /// Fraction of free space before the margin box.
+    pub fraction: f32,
+    /// Start edge is the high coordinate in a reversed inline axis.
+    pub reversed: bool,
+    /// Explicitly stretch the automatic size.
+    pub stretch: bool,
+    /// Safe, unsafe, or automatic overflow alignment.
+    pub safe: Option<bool>,
+}
+
+impl BlockAlignment {
+    /// Distance from the low edge of the inset-modified containing block.
+    /// With default or safe alignment a positioned box may overflow the inset rectangle
+    /// up to the bounding rectangle of both containing blocks.
+    pub fn offset(self, free: f32, low: f32, high: f32) -> f32 {
+        let desired = free * self.fraction;
+        if free >= 0.0 || self.safe == Some(false) {
+            return desired;
+        }
+        let first = -low.max(0.0);
+        let last = free + high.max(0.0);
+        if last < first {
+            if self.reversed {
+                last
+            } else {
+                first
+            }
+        } else {
+            desired.clamp(first, last)
+        }
+    }
+}
+
 /// The set of styles required for a Block layout item (child of a Block container)
 pub trait BlockItemStyle: CoreStyle {
+    /// Non-normal justify-self or align-self on this block.
+    fn block_alignment(&self, _inline: bool, _rtl: bool) -> Option<BlockAlignment> {
+        None
+    }
+
     /// Whether the item is a table. Table children are handled specially in block layout.
     #[inline(always)]
     fn is_table(&self) -> bool {

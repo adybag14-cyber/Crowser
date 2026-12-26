@@ -26,7 +26,7 @@ pub use self::dimension::{
 use crate::sys::DefaultCheapStr;
 
 #[cfg(feature = "block_layout")]
-pub use self::block::{BlockContainerStyle, BlockItemStyle, TextAlign};
+pub use self::block::{BlockAlignment, BlockContainerStyle, BlockItemStyle, TextAlign};
 #[cfg(feature = "flexbox")]
 pub use self::flex::{FlexDirection, FlexWrap, FlexboxContainerStyle, FlexboxItemStyle};
 #[cfg(feature = "float_layout")]
@@ -1043,6 +1043,10 @@ impl<S: CheapCloneStr> BlockItemStyle for Style<S> {
 
 #[cfg(feature = "block_layout")]
 impl<T: BlockItemStyle> BlockItemStyle for &'_ T {
+    fn block_alignment(&self, inline: bool, rtl: bool) -> Option<BlockAlignment> {
+        (*self).block_alignment(inline, rtl)
+    }
+
     #[inline(always)]
     fn is_table(&self) -> bool {
         (*self).is_table()

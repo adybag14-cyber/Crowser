@@ -299,6 +299,7 @@ struct BlockItem {
 
     /// Items that are tables don't have stretch sizing applied to them
     is_table: bool,
+    inline_alignment: Option<crate::BlockAlignment>,
 
     /// Items that are replaced elements resolve an auto width to their intrinsic size
     /// rather than being stretch-sized
@@ -815,6 +816,7 @@ fn generate_item_list(
     node: NodeId,
     node_inner_size: Size<Option<f32>>,
 ) -> Vec<BlockItem> {
+    let rtl = tree.get_block_container_style(node).direction().is_rtl();
     tree.child_ids(node)
         .map(|child_node_id| (child_node_id, tree.get_block_child_style(child_node_id)))
         .filter(|(_, style)| style.box_generation_mode() != BoxGenerationMode::None)
@@ -855,6 +857,7 @@ fn generate_item_list(
                 node_id: child_node_id,
                 order: order as u32,
                 is_table,
+                inline_alignment: child_style.block_alignment(true, rtl),
                 is_replaced,
                 is_in_same_bfc,
                 #[cfg(feature = "float_layout")]
@@ -1273,6 +1276,30 @@ fn perform_final_layout_on_in_flow_children(
                             ),
                         });
 
+                // A non-stretch self-alignment gives an auto-width block
+                // fit-content sizing before laying out its descendants.
+                let keyword_width =
+                    if item.size_style.width.is_auto() && item.inline_alignment.is_some_and(|align| !align.stretch) {
+                        let mut measure = |width| {
+                            tree.measure_child_size(
+                                item.node_id,
+                                Size::NONE,
+                                parent_size,
+                                Size { width, height: AvailableSpace::MaxContent },
+                                SizingMode::InherentSize,
+                                crate::AbsoluteAxis::Horizontal,
+                                Line::TRUE,
+                            )
+                        };
+                        let preferred = measure(AvailableSpace::MaxContent);
+                        Some(if preferred > stretch_width {
+                            stretch_width.max(measure(AvailableSpace::MinContent)).min(preferred)
+                        } else {
+                            preferred
+                        })
+                    } else {
+                        keyword_width
+                    };
                 let keyword_height = resolve_stretch_height(
                     item.size_style.height,
                     container_percentage_resolution_height,
@@ -1493,7 +1520,13 @@ fn perform_final_layout_on_in_flow_children(
 
             // Apply alignment
             let item_outer_width = item_layout.size.width + resolved_margin.horizontal_axis_sum();
-            if item_outer_width < container_inner_width {
+            if let Some(alignment) = item.inline_alignment {
+                if item_margin.left.is_some() && item_margin.right.is_some() {
+                    let free = container_inner_width - item_outer_width;
+                    let origin = if direction.is_rtl() { free } else { 0.0 };
+                    location.x += alignment.offset(free, 0., 0.) - origin;
+                }
+            } else if item_outer_width < container_inner_width {
                 let free_x_space = container_inner_width - item_outer_width;
                 match (text_align, direction) {
                     (TextAlign::Auto, _) => {
@@ -1699,6 +1732,8 @@ fn perform_absolute_layout_on_absolute_children(
             .maybe_apply_aspect_ratio(aspect_ratio)
             .maybe_add(box_sizing_adjustment);
         let mut known_dimensions = style_size.maybe_clamp(min_size, max_size);
+        let justify = item.inline_alignment;
+        let align = child_style.block_alignment(false, direction.is_rtl());
 
         drop(child_style);
 
@@ -1724,7 +1759,27 @@ fn perform_absolute_layout_on_absolute_children(
         //   - Item has both left and right inset properties set
         if let (None, Some(left), Some(right)) = (known_dimensions.width, left, right) {
             let new_width_raw = area_width.maybe_sub(margin.left).maybe_sub(margin.right) - left - right;
-            known_dimensions.width = Some(f32_max(new_width_raw, 0.0));
+            known_dimensions.width = if justify.is_some_and(|a| !a.stretch) {
+                let mut measure = |width| {
+                    tree.measure_child_size(
+                        item.node_id,
+                        known_dimensions,
+                        area_size.map(Some),
+                        Size { width, height: AvailableSpace::MaxContent },
+                        SizingMode::ContentSize,
+                        crate::AbsoluteAxis::Horizontal,
+                        Line::FALSE,
+                    )
+                };
+                let preferred = measure(AvailableSpace::MaxContent);
+                Some(if preferred > new_width_raw {
+                    new_width_raw.max(measure(AvailableSpace::MinContent)).min(preferred)
+                } else {
+                    preferred
+                })
+            } else {
+                Some(f32_max(new_width_raw, 0.0))
+            };
             known_dimensions = known_dimensions.maybe_apply_aspect_ratio(aspect_ratio).maybe_clamp(min_size, max_size);
         }
 
@@ -1733,7 +1788,9 @@ fn perform_absolute_layout_on_absolute_children(
         //   - Item has both top and bottom inset properties set
         if let (None, Some(top), Some(bottom)) = (known_dimensions.height, top, bottom) {
             let new_height_raw = area_height.maybe_sub(margin.top).maybe_sub(margin.bottom) - top - bottom;
-            known_dimensions.height = Some(f32_max(new_height_raw, 0.0));
+            if !align.is_some_and(|a| !a.stretch) {
+                known_dimensions.height = Some(f32_max(new_height_raw, 0.0));
+            }
             known_dimensions = known_dimensions.maybe_apply_aspect_ratio(aspect_ratio).maybe_clamp(min_size, max_size);
         }
 
@@ -1837,6 +1894,10 @@ fn perform_absolute_layout_on_absolute_children(
         };
 
         let x_offset = match (left, right) {
+            (Some(left), Some(right)) if justify.is_some() && margin.left.is_some() && margin.right.is_some() => {
+                let free = area_width - left - right - resolved_margin.horizontal_axis_sum() - final_size.width;
+                left + resolved_margin.left + justify.unwrap().offset(free, left, right)
+            }
             (Some(left), Some(right)) => {
                 if direction.is_rtl() {
                     area_size.width - final_size.width - right - resolved_margin.right
@@ -1854,7 +1915,7 @@ fn perform_absolute_layout_on_absolute_children(
                 }
             }
         };
-        let location = Point {
+        let mut location = Point {
             x: x_offset + area_offset.x,
             y: top
                 .map(|top| top + resolved_margin.top)
@@ -1862,6 +1923,12 @@ fn perform_absolute_layout_on_absolute_children(
                 .maybe_add(area_offset.y)
                 .unwrap_or(item.static_position.y + resolved_margin.top),
         };
+        if let (Some(align), Some(top), Some(bottom), Some(_), Some(_)) =
+            (align, top, bottom, margin.top, margin.bottom)
+        {
+            let free = area_height - top - bottom - resolved_margin.vertical_axis_sum() - final_size.height;
+            location.y += align.offset(free, top, bottom);
+        }
         // Note: axis intentionally switched here as scrollbars take up space in the opposite axis
         // to the axis in which scrolling is enabled.
         let scrollbar_size = Size {

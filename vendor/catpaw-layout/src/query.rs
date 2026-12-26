@@ -506,12 +506,29 @@ impl LayoutTree {
                 prev = dom.prev_sibling(el);
             }
             let (base_x, base_y) = containing.map_or((0., 0.), |p| self.boxes[p].origin);
+            // A block-level static position spans the containing content
+            // box on its inline axis, even if both insets are auto.
+            let alignment = if !inline {
+                use taffy::BlockItemStyle;
+                stylo_taffy::TaffyStyloStyle(
+                    &*b.style,
+                    stylo_taffy::Axes::of(&self.boxes[parent].style),
+                    b.kind == BoxKind::Replaced,
+                    None,
+                )
+                .block_alignment(true, !mode.is_bidi_ltr())
+            } else {
+                None
+            };
             let layout = &mut self.boxes[id].layout;
             if auto_x {
                 let x = if mode.is_vertical_rl() {
                     content.right() - block - size.width - margin.right
                 } else if mode.is_vertical() {
                     content.x + block + margin.left
+                } else if let Some(a) = alignment {
+                    let free = content.width - size.width - margin.left - margin.right;
+                    content.x + margin.left + a.offset(free, 0., 0.)
                 } else if mode.is_bidi_ltr() {
                     content.x + advance + margin.left
                 } else {
@@ -522,6 +539,9 @@ impl LayoutTree {
             if auto_y {
                 let y = if !mode.is_vertical() {
                     content.y + block + margin.top
+                } else if let Some(a) = alignment {
+                    let free = content.height - size.height - margin.top - margin.bottom;
+                    content.y + margin.top + a.offset(free, 0., 0.)
                 } else if mode.is_inline_tb() {
                     content.y + advance + margin.top
                 } else {

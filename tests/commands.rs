@@ -3427,3 +3427,58 @@ fn counter_rule_renaming_and_symbol_edits_restyle_live_generated_content() {
     ]);
     assert_eq!(out, json!([true, true, true]));
 }
+
+#[test]
+fn aligned_blocks_use_content_sizes_and_limit_default_overflow() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+ body{margin:0}
+ .area{display:inline-block;position:relative;border:3px solid black;width:100px;height:100px}
+ .area>div{inset:20px 10px 10px 20px;position:absolute;place-self:center}
+ i{display:block;width:20px;height:20px}
+ .normal>div{position:static;justify-self:end}
+ </style><section class=area><div><i></i></div></section>
+ <section class=area><div><i style="width:95px;height:80px"></i></div></section>
+ <section class=area><div><i style="width:120px;height:120px"></i></div></section>
+ <section class="area normal"><div><i></i></div></section>
+ <section class=area style="direction:rtl"><div style="place-self:end start"><i></i></div></section>
+ <section class=area style="writing-mode:vertical-rl"><div style="place-self:start end"><i></i></div></section>"#,
+        "--script",
+        r#"Array.from(document.querySelectorAll("section>div"),e=>[e.offsetLeft,e.offsetTop,e.offsetWidth,e.offsetHeight])"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            [45, 45, 20, 20],
+            [5, 15, 95, 80],
+            [0, 0, 120, 120],
+            [80, 0, 20, 20],
+            [70, 70, 20, 20],
+            [70, 70, 20, 20]
+        ])
+    );
+}
+
+#[test]
+fn safe_unsafe_and_auto_margin_alignment_differ_when_space_runs_out() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+        body{margin:0}section{position:relative;width:100px;height:100px}
+        div{position:absolute;inset:20px 10px 10px 20px;width:90px;height:90px}
+        </style><section>
+         <div style="place-self:safe center"></div>
+         <div style="place-self:unsafe end"></div>
+         <div style="width:30px;height:30px;place-self:end;margin:auto"></div>
+        </section>"#,
+        "--script",
+        r#"Array.from(document.querySelectorAll("section>div"),e=>[e.offsetLeft,e.offsetTop,e.offsetWidth,e.offsetHeight])"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([[10, 10, 90, 90], [0, 0, 90, 90], [40, 40, 30, 30]])
+    );
+}

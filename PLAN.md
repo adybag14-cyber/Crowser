@@ -104,7 +104,7 @@ Beat Blood Browser on both functional WPT files and visual reftests with Crowser
 
 - [ ] Exceed 14,883 of 21,686 complete functional files and 17,768 of 27,375 visual comparisons in the same build. Require both leads, without changing the selection or tolerances. Track Chromium's 18,710 and 23,543 separately and compare the identities of missing passes.
 - [x] Implement byte streams, reader locking, cancellation, backpressure and local transfers with Fetch and Blob integration.
-- [ ] Extend transfer to worker and frame boundaries.
+- [x] Extend transfer to worker and frame boundaries.
 - [ ] Improve rendering using visual comparisons from the CSS2, writing mode and text groups.
 - [x] Run independent regression checks and all three complete suites with the native release flags. Publish the new comparisons, including losses.
 
@@ -214,5 +214,10 @@ The [dev.13 native comparison](bench/wpt/0.3.0-dev.13/README.md) needs another 2
 
 ### Alignment
 
-- [ ] Compute fit-content dimensions for aligned blocks and absolute boxes. Resolve safe and unsafe overflow in the containing block's axes.
-- [ ] Check mixed writing directions and rerun existing absolute positioning and normal flow cases.
+- [x] Compute fit-content dimensions for aligned blocks and absolute boxes. Resolve safe and unsafe overflow in the containing block's axes.
+- [x] Check mixed writing directions and rerun existing absolute positioning and normal flow cases.
+
+### Script regressions
+
+- [ ] Support live author objects and callbacks assigned to same-origin windows. Invalidate the references on removal and navigation.
+- [ ] Compare script moves across documents and inspect outstanding streaming limitations.
