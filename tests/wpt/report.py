@@ -61,7 +61,7 @@ def main():
     p=argparse.ArgumentParser()
     p.add_argument("lab",type=Path)
     p.add_argument("--out",type=Path,default=Path("bench/wpt"))
-    p.add_argument("--version",default="0.2.2",choices=["0.2.0","0.2.1","0.2.2","0.3.0-dev","0.3.0-dev.2","0.3.0-dev.3","0.3.0-dev.5","0.3.0-dev.7","0.3.0-dev.8","blood-0.1.1"])
+    p.add_argument("--version",default="0.2.2",choices=["0.2.0","0.2.1","0.2.2","0.3.0-dev","0.3.0-dev.2","0.3.0-dev.3","0.3.0-dev.5","0.3.0-dev.7","0.3.0-dev.8","0.3.0-dev.9","blood-0.1.1"])
     p.add_argument("--prefix",default="rust",help="result name before -harness, -ref and -crash")
     p.add_argument("--binary",default="candidate",help="Crowser executable in the lab")
     p.add_argument("--secure-controls",action="store_true",
@@ -83,6 +83,7 @@ def main():
     revisions["0.3.0-dev.5"]="ef8747c82e46d845f5b73dc4ae2469cd667ed449"
     revisions["0.3.0-dev.7"]="96ee92581e4f7afb1767de714f8ff1c06b007a10"
     revisions["0.3.0-dev.8"]="2b394c1489846bfe80eb74b8c4ed6f461bf531d1"
+    revisions["0.3.0-dev.9"]="88013a96fd827efac8933c14d433e44c9b3a7a0d"
     program="blood" if args.version=="blood-0.1.1" else "crowser"
     if args.blood_secure_rerun and program!="blood":
         p.error("The Blood HTTPS rerun only applies to Blood")

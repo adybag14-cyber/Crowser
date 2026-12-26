@@ -91,6 +91,9 @@ def main():
     before,latest,control=previous[0],current[0],blood[0]
     gaps=any(row["need"] for row in results.values())
     extra=[]
+    if args.version=="0.3.0-dev.9":
+        extra.append("- The 88013a9 run uses 12 functional, eight visual and two crash workers. The same control IDs and deadlines apply. Scheduling can affect timeouts.")
+        extra.append("- This checkpoint includes containment, visibility, typed module imports, form ranges, navigation between cells, frame lookups and SVG pattern rendering. The subsequent cache and masking work is outside this comparison.")
     if args.version=="0.3.0-dev.8":
         extra.append("- The 2b394c1 run uses 12 functional, eight visual and two crash workers. Both complete comparisons use the same per-file deadlines. Background work and differences in scheduling can affect timeouts.")
         extra.append("- This version includes canvas groups, WebSocket byte accounting, XML namespace serialization, editing, script scheduling, inline spacing and orthogonal layout. Further changes on main are outside the measurement.")
@@ -137,7 +140,7 @@ def main():
         reference=control["groups"][kind]
         rows=[k for k in this if k!="all"]
         rows.sort(key=lambda x:this[x]["files"]-this[x]["crowser"], reverse=True)
-        areas=[k for k in ["encoding","workers","streams","fetch","xhr","websockets","selection","eventsource","dom","html/canvas","html/semantics","html/syntax","css/css-conditional","css/selectors","css/css-grid","css/CSS2","css/css-text","css/filter-effects","css/css-writing-modes","css/css-backgrounds","css/css-transforms","css/css-fonts"] if k in this]
+        areas=[k for k in ["encoding","workers","streams","fetch","xhr","websockets","selection","eventsource","dom","html/canvas","html/semantics","html/syntax","css/css-conditional","css/selectors","css/css-grid","css/css-contain","css/css-typed-om","css/css-sizing","css/CSS2","css/css-text","css/filter-effects","css/css-writing-modes","css/css-backgrounds","css/css-transforms","css/css-fonts"] if k in this]
         areas+=sorted(rows,key=lambda k:this[k]["chromium"]-this[k]["both"],reverse=True)[:8]
         lines.extend(["### "+LABELS[kind],"",f"| Directory | Files | {args.previous} | {args.version} | Net | Blood | Chromium | Missing Chromium passes |",
                       "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"])

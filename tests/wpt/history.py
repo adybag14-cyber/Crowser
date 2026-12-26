@@ -4,7 +4,7 @@ from collections import Counter
 from compare import ROOT, LABELS, read
 from progress import assess, validate_controls, ok, goal_report
 
-BUILDS = ["0.2.2", "0.3.0-dev", "0.3.0-dev.2", "0.3.0-dev.3", "0.3.0-dev.5", "0.3.0-dev.7", "0.3.0-dev.8"]
+BUILDS = ["0.2.2", "0.3.0-dev", "0.3.0-dev.2", "0.3.0-dev.3", "0.3.0-dev.5", "0.3.0-dev.7", "0.3.0-dev.8", "0.3.0-dev.9"]
 
 
 def render(versions):
@@ -78,7 +78,7 @@ def render(versions):
     lines.extend(["## Reproduction", "",
         f"Run `python3 tests/wpt/history.py --through {versions[-1]}` from the checkout to validate and compare the published results. The [driver and setup](../../tests/wpt/README.md) describe the pinned WPT checkout, custom runner and origin configuration. Linux x64 runs differ in system load and scheduling. The [engine notes](../../ENGINE.md) explain the scope of the Rust port.",""])
     (ROOT/"PROGRESS.md").write_text("\n".join(lines),encoding="utf8")
-    print("\n".join(lines[:13]))
+    print("\n".join(lines[:lines.index("## Blood comparison")]))
 
 
 if __name__=="__main__":

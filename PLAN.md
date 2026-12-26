@@ -125,3 +125,7 @@ All 50,743 files are [accounted for](bench/wpt/0.3.0-dev.7/README.md). The next 
 - [x] Implement typed module loading, indexed frame windows, form data events and text-control ranges. Check pixel-aligned SVG pattern output.
 - [ ] Measure dev.8 and dev.9 with the complete selection. Identify missing passes separately from the total score gaps.
 - [ ] Verify the ten portable dev.8 downloads against the original 2b394c1 commit, including the Android command-line binaries.
+
+### Verified at 2b394c1
+
+All 50,743 files are [accounted for](bench/wpt/0.3.0-dev.8/README.md). The remaining file totals needed to pass Blood are 3,110 functional and 3,545 visual, assuming the current passes hold. Prioritize missing passes and investigate the 25 functional and 291 visual regressions separately.
