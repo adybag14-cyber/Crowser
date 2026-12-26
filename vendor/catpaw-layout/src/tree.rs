@@ -123,6 +123,52 @@ impl LayoutTree {
         }
         let orthogonal = next.vertical() != parent.vertical();
         if orthogonal {
+            // Block layout usually stretches the physical width. Orthogonal
+            // blocks instead fill the available inline axis and size their
+            // block axis from content. An indefinite containing block uses
+            // the initial containing block as its inline-size fallback.
+            if b.parent
+                .is_some_and(|p| self.boxes[p].kind == BoxKind::Block)
+                && matches!(
+                    b.positioning,
+                    crate::Positioning::Static | crate::Positioning::Relative
+                )
+                && !b.style.get_box().float.is_floating()
+                && b.style.clone_display().outside()
+                    == style::values::specified::box_::DisplayOutside::Block
+            {
+                let outer = self.style_of(id);
+                let size = outer.size();
+                if size.width.is_auto() {
+                    inputs.known_dimensions.width = None;
+                    inputs.known_dimensions_are_definite.width = false;
+                }
+                if size.height.is_auto() && inputs.known_dimensions.height.is_none() {
+                    let extent = inputs.parent_size.height.unwrap_or(if next.vertical() {
+                        self.viewport.height
+                    } else {
+                        self.viewport.width
+                    });
+                    let margins = outer
+                        .margin()
+                        .resolve_or_zero(inputs.parent_size.width, resolve_calc_value);
+                    let basis = inputs.parent_size.height;
+                    let min = outer
+                        .min_size()
+                        .height
+                        .maybe_resolve(basis, resolve_calc_value);
+                    let max = outer
+                        .max_size()
+                        .height
+                        .maybe_resolve(basis, resolve_calc_value);
+                    inputs.known_dimensions.height = Some(
+                        (extent - margins.top - margins.bottom)
+                            .max(0.)
+                            .maybe_clamp(min, max),
+                    );
+                    inputs.known_dimensions_are_definite.height = true;
+                }
+            }
             let swap = Axes::VerticalLr;
             inputs.known_dimensions = swap.size(inputs.known_dimensions);
             inputs.known_dimensions_are_definite = swap.size(inputs.known_dimensions_are_definite);
@@ -312,13 +358,19 @@ impl LayoutTree {
 
         // Size the atomic boxes so that Parley can place them.
         let mut margins = Vec::with_capacity(atomic.len());
-        for (index, child) in atomic.iter().enumerate() {
+        context.resolve_edges(content_parent_size.width.or(inputs.parent_size.width));
+        let mut real_boxes = context
+            .layout
+            .inline_boxes_mut()
+            .iter_mut()
+            .filter(|ib| ib.id != 0);
+        for child in &atomic {
             let margin = self
                 .style_of(child.to_taffy())
                 .margin()
                 .resolve_or_zero(content_parent_size.width, resolve_calc_value);
             let output = self.compute_child_layout(child.to_taffy(), child_inputs);
-            if let Some(inline_box) = context.layout.inline_boxes_mut().get_mut(index) {
+            if let Some(inline_box) = real_boxes.next() {
                 inline_box.width = output.size.width + margin.left + margin.right;
                 inline_box.height = output.size.height + margin.top + margin.bottom;
             }
@@ -429,7 +481,9 @@ impl LayoutTree {
             for line in context.layout.lines() {
                 for item in line.items() {
                     if let parley::PositionedLayoutItem::InlineBox(inline_box) = item {
-                        placed.push((inline_box.id, inline_box.x, inline_box.y));
+                        if inline_box.id != 0 {
+                            placed.push((inline_box.id, inline_box.x, inline_box.y));
+                        }
                     }
                 }
             }

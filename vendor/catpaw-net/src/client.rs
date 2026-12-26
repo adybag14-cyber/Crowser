@@ -1092,9 +1092,13 @@ impl NetClient {
         )?;
 
         let mut headers = parts.headers;
-        // The body is now decoded; these headers would describe the wire form.
-        headers.remove(CONTENT_ENCODING);
-        headers.remove(CONTENT_LENGTH);
+        // Preserve the length supplied for an identity representation.
+        // A transformed payload can no longer use the encoded length.
+        if let Some(coding) = headers.remove(CONTENT_ENCODING)
+            && !coding.as_bytes().eq_ignore_ascii_case(b"identity")
+        {
+            headers.remove(CONTENT_LENGTH);
+        }
         if let (
             Some(recorder),
             Some(((place, number), request_headers, request_body, started_ms)),

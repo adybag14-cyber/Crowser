@@ -120,6 +120,8 @@ pub enum WsEvent {
     },
     Text(String),
     Binary(Vec<u8>),
+    /// Bytes accepted by the transport, excluding framing and extensions.
+    Sent(u64),
     /// The connection is over. `clean` when a close handshake completed;
     /// `code` 1006 when it did not.
     Close {

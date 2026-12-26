@@ -223,7 +223,7 @@ struct SavedStyles {
     fill: StyleObject,
     stroke: StyleObject,
     direction: web::CanvasDirection,
-    quality: web::ImageSmoothingQuality,
+    smoothing: (bool, web::ImageSmoothingQuality),
 }
 
 pub struct ContextObject {
@@ -447,7 +447,9 @@ fn canvas_source(
             {
                 return Err(Exception::invalid_state("Empty source canvas"));
             }
-            Ok(Some(bitmap_of(cx.page, *el).borrow().pixmap().clone()))
+            let bitmap = bitmap_of(cx.page, *el);
+            readable(&bitmap.borrow())?;
+            Ok(Some(bitmap.borrow().pixmap().clone()))
         }
         Source::HTMLImageElement(el) => {
             node::check(cx, *el)?;
@@ -532,7 +534,9 @@ impl web::HTMLCanvasElementImpl for Web {
     ) -> Fallible<String> {
         node::check(cx, this)?;
         use base64::Engine as _;
-        let png = bitmap_of(cx.page, this).borrow().to_png();
+        let bitmap = bitmap_of(cx.page, this);
+        readable(&bitmap.borrow())?;
+        let png = bitmap.borrow().to_png();
         Ok(format!(
             "data:image/png;base64,{}",
             base64::engine::general_purpose::STANDARD.encode(png)
@@ -547,7 +551,9 @@ impl web::HTMLCanvasElementImpl for Web {
         _quality: Value,
     ) -> Fallible<()> {
         node::check(cx, this)?;
-        let png = bitmap_of(cx.page, this).borrow().to_png();
+        let bitmap = bitmap_of(cx.page, this);
+        readable(&bitmap.borrow())?;
+        let png = bitmap.borrow().to_png();
         event_loop::queue_task(cx.page, "canvas toBlob", move |cx| {
             let blob = crate::file_api::new_blob(cx, png, "image/png");
             let _ = cx
@@ -566,29 +572,73 @@ impl web::CanvasRenderingContext2DImpl for Web {
     }
 }
 
+fn readable(bitmap: &Canvas2d) -> Fallible<()> {
+    if bitmap.has_layers() {
+        Err(Exception::invalid_state("Canvas has an open layer"))
+    } else {
+        Ok(())
+    }
+}
+
+fn save_styles(c: &ContextObject) {
+    c.style_stack.borrow_mut().push(SavedStyles {
+        fill: c.fill_object.borrow().clone(),
+        stroke: c.stroke_object.borrow().clone(),
+        direction: c.direction.get(),
+        smoothing: c.smoothing.get(),
+    });
+}
+fn restore_styles(c: &ContextObject) {
+    if let Some(saved) = c.style_stack.borrow_mut().pop() {
+        *c.fill_object.borrow_mut() = saved.fill;
+        *c.stroke_object.borrow_mut() = saved.stroke;
+        c.direction.set(saved.direction);
+        c.smoothing.set(saved.smoothing);
+    }
+}
+
+pub fn begin_layer(cx: &Cx<'_>, this: ObjectId, filter: String) -> Fallible<()> {
+    ctx(cx, this, |c| {
+        if !c.bitmap.borrow_mut().begin_layer(filter) {
+            return Err(Exception::invalid_state(
+                "Insufficient space for a canvas layer",
+            ));
+        }
+        save_styles(c);
+        Ok(())
+    })?
+}
+pub fn end_layer(cx: &Cx<'_>, this: ObjectId) -> Fallible<()> {
+    ctx(cx, this, |c| {
+        if !c.bitmap.borrow_mut().end_layer() {
+            return Err(Exception::invalid_state(
+                "No matching beginLayer at this save depth",
+            ));
+        }
+        restore_styles(c);
+        Ok(())
+    })?
+}
+
 impl web::CanvasStateImpl for Web {
     fn save(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<()> {
         ctx(cx, this, |c| {
-            c.style_stack.borrow_mut().push(SavedStyles {
-                fill: c.fill_object.borrow().clone(),
-                stroke: c.stroke_object.borrow().clone(),
-                direction: c.direction.get(),
-                quality: c.smoothing.get().1,
-            });
+            save_styles(c);
             c.bitmap.borrow_mut().save();
         })
     }
 
     fn restore(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<()> {
         ctx(cx, this, |c| {
-            if let Some(saved) = c.style_stack.borrow_mut().pop() {
-                *c.fill_object.borrow_mut() = saved.fill;
-                *c.stroke_object.borrow_mut() = saved.stroke;
-                c.direction.set(saved.direction);
-                c.smoothing.set((true, saved.quality));
+            if c.bitmap.borrow().at_layer_boundary() {
+                return Err(Exception::invalid_state(
+                    "A layer must be ended with endLayer",
+                ));
             }
+            restore_styles(c);
             c.bitmap.borrow_mut().restore();
-        })
+            Ok(())
+        })?
     }
 
     fn reset(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<()> {
@@ -1277,7 +1327,7 @@ impl web::CanvasImageDataImpl for Web {
             ));
         }
         pixel_count(w, h)?;
-        let data = with_canvas(cx, this, |c| c.image_data(x, y, w, h))?;
+        let data = with_canvas(cx, this, |c| readable(c).map(|_| c.image_data(x, y, w, h)))??;
         new_image_data(cx, w, h, data)
     }
     fn put_image_data(
@@ -1287,6 +1337,7 @@ impl web::CanvasImageDataImpl for Web {
         dx: i32,
         dy: i32,
     ) -> Fallible<()> {
+        ctx(cx, this, |c| readable(&c.bitmap.borrow()))??;
         let (w, h, data) = image_data_bytes(cx, image_data)?;
         with_canvas(cx, this, |c| c.put_image_data(&data, w, h, dx, dy))
     }
@@ -1302,6 +1353,7 @@ impl web::CanvasImageDataImpl for Web {
         dirty_width: i32,
         dirty_height: i32,
     ) -> Fallible<()> {
+        ctx(cx, this, |c| readable(&c.bitmap.borrow()))??;
         let (w, h, data) = image_data_bytes(cx, image_data)?;
         let (mut x0, mut dw) = (dirty_x, dirty_width);
         let (mut y0, mut dh) = (dirty_y, dirty_height);

@@ -135,14 +135,23 @@ pub(crate) fn on_event(cx: &mut Cx<'_>, token: u64, event: WsEvent) {
             extensions,
         } => {
             let was_connecting = socket(cx, this, |s| {
+                if s.state.get() != CONNECTING {
+                    return false;
+                }
                 *s.protocol.borrow_mut() = protocol;
                 *s.extensions.borrow_mut() = extensions;
-                s.state.replace(OPEN) == CONNECTING
+                s.state.set(OPEN);
+                true
             })
             .unwrap_or(false);
             if was_connecting {
                 events::fire(cx, EventTargetRef::Object(this), "open", false, false);
             }
+        }
+        WsEvent::Sent(bytes) => {
+            let _ = socket(cx, this, |s| {
+                s.buffered.set(s.buffered.get().saturating_sub(bytes))
+            });
         }
         WsEvent::Text(text) => {
             if state_of(cx, this) == OPEN {
@@ -384,6 +393,17 @@ impl web::WebSocketImpl for Web {
                 WsOutbound::Binary(bytes.to_vec())
             }
         };
+        let length = match &message {
+            WsOutbound::Text(text) => text.len(),
+            WsOutbound::Binary(bytes) => bytes.len(),
+            WsOutbound::Close { .. } => unreachable!(),
+        };
+        // After closing, send() still accounts for bytes which can never
+        // drain. An open socket drains only on transport acknowledgement.
+        socket(cx, this, |s| {
+            s.buffered
+                .set(s.buffered.get().saturating_add(length as u64))
+        })?;
         if state != OPEN {
             return Ok(());
         }

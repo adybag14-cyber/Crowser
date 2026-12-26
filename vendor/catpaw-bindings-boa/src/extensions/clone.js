@@ -8,6 +8,7 @@
     Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array,
     Int32Array, Uint32Array, BigInt64Array, BigUint64Array, Float32Array, Float64Array
   };
+  if (typeof Float16Array === "function") typedArrays.Float16Array = Float16Array;
   function structuredClone(value, options) {
     const seen = new Map(), commit = [];
     const tagOf = value => objectToString.call(value).slice(8, -1);

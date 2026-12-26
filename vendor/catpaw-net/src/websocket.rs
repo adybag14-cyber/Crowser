@@ -101,7 +101,14 @@ impl NetClient {
         if !protocols.is_empty() {
             request = request.header(SEC_WEBSOCKET_PROTOCOL, protocols.join(", "));
         }
-        if let Some(cookie) = self.cookies().request_header(url) {
+        // The HTTP upgrade uses the corresponding HTTP(S) cookie scope.
+        let mut cookie_url = url.clone();
+        let _ = cookie_url.set_scheme(if url.scheme() == "wss" {
+            "https"
+        } else {
+            "http"
+        });
+        if let Some(cookie) = self.cookies().request_header(&cookie_url) {
             request = request.header(COOKIE, cookie);
         }
         let request = request.body(()).map_err(NetError::Http)?;
@@ -109,7 +116,8 @@ impl NetClient {
         let (stream, response) = tokio_tungstenite::client_async(request, stream)
             .await
             .map_err(|e| NetError::Proxy(format!("WebSocket handshake with {url} failed: {e}")))?;
-        self.cookies().store_response(url, response.headers());
+        self.cookies()
+            .store_response(&cookie_url, response.headers());
         let header = |name| {
             response
                 .headers()
@@ -164,6 +172,8 @@ impl WsConnection {
         let message = match message {
             WsMessage::Text(text) => Message::Text(text.into()),
             WsMessage::Binary(bytes) => Message::Binary(bytes.into()),
+            // 1005 represents an absent status and must never go on the wire.
+            WsMessage::Close { code: 1005, .. } => Message::Close(None),
             WsMessage::Close { code, reason } => Message::Close(Some(CloseFrame {
                 code: code.into(),
                 reason: reason.into(),

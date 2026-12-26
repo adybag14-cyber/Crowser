@@ -54,10 +54,15 @@
     const native = new NativeReadable({
       async pull(controller) {
         if (!reader) reader = acquire(stream);
-        const result = await reader.read();
-        if (result.done) controller.close();
-        else if (result.value instanceof Uint8Array) controller.enqueue(result.value);
-        else throw new TypeError("Body chunks must be Uint8Array values");
+        // Fetch byte consumption concatenates chunks. Empty views cannot
+        // change the result, so keep the pending read on the JS side until
+        // data or EOF arrives. The public stream still exposes empty chunks.
+        for (;;) {
+          const result = await reader.read();
+          if (result.done) return controller.close();
+          if (!(result.value instanceof Uint8Array)) throw new TypeError("Body chunks must be Uint8Array values");
+          if (result.value.byteLength) return controller.enqueue(result.value);
+        }
       },
       cancel(reason) {
         return (reader || stream).cancel(reason);

@@ -1609,3 +1609,145 @@ fn cloned_body_stream_preserves_nonbyte_chunk_types() {
     ]);
     assert_eq!(out, json!([true, true, true, 13, 14, 15]));
 }
+
+#[test]
+fn child_selections_do_not_disturb_the_parent_and_utf16_edits() {
+    let out = json(&[
+        "eval",
+        "https://host.test/",
+        "--html",
+        "<body>",
+        "--script",
+        r#"
+    const root=document.body.appendChild(document.createElement('div'));
+    root.setAttribute('contenteditable','true');
+    root.textContent='A\u{1f600}B';
+    const s=getSelection();s.collapse(root.firstChild,1);s.modify('extend','forward','character');
+    const values=[s.toString(),s.focusOffset,document.execCommand('insertText',false,'Z'),root.textContent];
+    const frame=document.body.appendChild(document.createElement('iframe'));
+    const fs=frame.contentWindow.getSelection(), fd=frame.contentDocument;
+    fd.body.textContent='iframe';fs.selectAllChildren(fd.body);
+    [...values,fs.toString(),fs!==s,fs===fd.getSelection(),s.toString()]
+    "#,
+    ]);
+    assert_eq!(out, json!(["😀", 3, true, "AZB", "iframe", true, true, ""]));
+}
+
+#[test]
+fn legacy_ui_initialization_and_dispatch_guard() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<body>",
+        "--script",
+        r#"
+      const mouse=document.createEvent('MouseEvents');
+      mouse.initMouseEvent('probe',true,true,window,3,10,20,5,6,false,true,false,false,0,null);
+      document.addEventListener('probe', e => e.initUIEvent('different',false,false,null,0));
+      document.body.dispatchEvent(mouse);
+      const ui=document.createEvent('UIEvents'); ui.initUIEvent('test',false,true,window,5);
+      [mouse.clientX,mouse.detail,mouse.view===window,mouse.altKey,mouse.type,ui.type,ui.detail,ui.cancelable]
+    "#,
+    ]);
+    assert_eq!(out, json!([5, 3, true, true, "probe", "test", 5, true]));
+}
+
+#[test]
+fn inline_spacing_and_vertical_measurements_follow_glyphs() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<style>#a{margin-left:96px}#b{position:relative;left:12px}
+        #v{writing-mode:vertical-rl;width:50px;height:120px}</style>
+        <div id=p><span id=a>Hello</span><span id=b>Hi</span></div>
+        <div id=v><span id=c>word</span></div>"#,
+        "--script",
+        r#"
+      const r=k=>document.getElementById(k).getBoundingClientRect();
+      [Math.round(r("a").x-r("p").x),Math.round(r("b").x-r("a").right),
+       r("c").height>r("c").width,r("c").x>r("v").x]
+    "#,
+    ]);
+    assert_eq!(out, json!([96, 12, true, true]));
+}
+
+#[test]
+fn xml_serializer_preserves_bindings_on_prefixed_subtrees() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<body>",
+        "--script",
+        r#"
+       const ns='http://www.w3.org/2000/svg';
+       const parsed=new DOMParser().parseFromString(
+         '<doc xmlns:s="'+ns+'"><s:svg><s:path id="p"/></s:svg></doc>','application/xml');
+       const fragment=parsed.documentElement.firstChild;
+       const text=new XMLSerializer().serializeToString(fragment);
+       const roundtrip=new DOMParser().parseFromString(text,'image/svg+xml').documentElement;
+       [text.includes('xmlns:s='),roundtrip.namespaceURI===ns,roundtrip.firstChild.localName,roundtrip.firstChild.namespaceURI===ns]
+    "#,
+    ]);
+    assert_eq!(out, json!([true, true, "path", true]));
+}
+
+#[test]
+fn canvas_layers_isolate_blending_and_guard_state() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<canvas width=8 height=8></canvas>",
+        "--script",
+        r#"
+       const canvas=document.querySelector('canvas');
+       const c=canvas.getContext('2d'), result=[];
+       c.fillStyle='white';c.fillRect(0,0,8,8);c.globalAlpha=.5;c.beginLayer();
+       result.push(c.globalAlpha);
+       c.fillStyle='red';c.fillRect(0,0,5,8);
+       c.fillStyle='blue';c.fillRect(3,0,5,8);
+       c.save();try { c.endLayer() } catch(e) { result.push(e.name) } c.restore();
+       for(const op of [()=>c.restore(),()=>canvas.toDataURL(),()=>c.getImageData(0,0,1,1)])
+         try { op() } catch(e) { result.push(e.name) }
+       c.endLayer();
+       const pixel=x=>Array.from(c.getImageData(x,1,1,1).data);
+       result.push(c.globalAlpha,pixel(1),pixel(4));
+       c.reset();c.filter='invert(100%)';c.fillStyle='red';c.fillRect(0,0,8,8);
+       result.push(pixel(4));result
+    "#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            1,
+            "InvalidStateError",
+            "InvalidStateError",
+            "InvalidStateError",
+            "InvalidStateError",
+            0.5,
+            [255, 128, 128, 255],
+            [128, 128, 255, 255],
+            [0, 255, 255, 255]
+        ])
+    );
+}
+
+#[test]
+fn async_flags_and_nested_parser_writes_preserve_execution_order() {
+    let out = json(&[
+        "eval",
+        "https://example.test/",
+        "--html",
+        r#"
+      <body><script>
+        window.order=[document.currentScript.async];
+        const js=document.createElement('script');
+        order.push(js.async);js.async=false;order.push(js.async);
+        document.write('<script src="data:text/javascript,order.push(2)"><\/script><script>order.push(3)<\/script>');
+        document.write('<script>order.push(4)<\/script>');
+        order.push(1);
+      </script><script>order.push(5)</script>"#,
+        "--script",
+        "order",
+    ]);
+    assert_eq!(out, json!([false, true, false, 1, 2, 3, 4, 5]));
+}

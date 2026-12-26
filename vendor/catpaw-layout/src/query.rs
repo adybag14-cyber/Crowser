@@ -377,9 +377,19 @@ impl LayoutTree {
         let Some(&owner) = self.inline_owner.get(node) else {
             return Vec::new();
         };
-        self.inline_fragments(dom, owner, node)
+        let fragments = self.inline_fragments(dom, owner, node);
+        let count = fragments.len();
+        fragments
             .into_iter()
-            .map(|r| self.visual_rect(owner, r))
+            .enumerate()
+            .map(|(i, r)| {
+                let rect = if dom.is_element(node) {
+                    self.inline_edges(owner, node, r, i == 0, i + 1 == count).0
+                } else {
+                    r
+                };
+                self.visual_rect(owner, rect)
+            })
             .collect()
     }
 
@@ -418,6 +428,176 @@ impl LayoutTree {
         }
     }
 
+    /// Physical offset shared by text paint, client rects and hit testing.
+    /// Relative positioning moves the fragment after the line is broken.
+    pub fn inline_offset(
+        &self,
+        dom: &Dom,
+        owner: BoxId,
+        node: NodeId,
+        line: &parley::layout::LineMetrics,
+        ascent: f32,
+        descent: f32,
+    ) -> (f32, f32) {
+        use style::values::generics::box_::{BaselineShift, BaselineShiftKeyword as K};
+        use style::values::specified::box_::AlignmentBaseline;
+        use taffy::{CoreStyle, MaybeResolve};
+        let root = self.element_of(owner);
+        let mode = self.boxes[owner].style.writing_mode;
+        let mut current = if dom.is_element(node) {
+            Some(node)
+        } else {
+            dom.parent_element(node)
+        };
+        let (mut x, mut y, mut shift) = (0., 0., 0.);
+        while let Some(n) = current {
+            if Some(n) == root {
+                break;
+            }
+            let Some(style) = self.inline_style(n) else {
+                break;
+            };
+            if style.get_box().position == style::computed_values::position::T::Relative {
+                let offsets = stylo_taffy::TaffyStyloStyle::from(&**style).inset();
+                let content = self.content_box(owner);
+                let relative = |start: taffy::LengthPercentageAuto,
+                                end: taffy::LengthPercentageAuto,
+                                basis: f32| {
+                    start
+                        .maybe_resolve(Some(basis), crate::resolve_calc_value)
+                        .or_else(|| {
+                            end.maybe_resolve(Some(basis), crate::resolve_calc_value)
+                                .map(|n| -n)
+                        })
+                        .unwrap_or(0.)
+                };
+                x += relative(offsets.left, offsets.right, content.width);
+                y += relative(offsets.top, offsets.bottom, content.height);
+            }
+            let em = style.get_font().font_size.used_size.0.px();
+            let offset = match style.clone_baseline_shift() {
+                BaselineShift::Length(v) => -v
+                    .resolve(style::values::computed::Length::new(
+                        crate::construct::line_height_px(style),
+                    ))
+                    .px(),
+                BaselineShift::Keyword(K::Sub) => em * 0.2,
+                BaselineShift::Keyword(K::Super) => -em * 0.34,
+                BaselineShift::Keyword(K::Top) => line.block_min_coord + ascent - line.baseline,
+                BaselineShift::Keyword(K::Center) => {
+                    (line.block_max_coord + line.block_min_coord + ascent - descent) * 0.5
+                        - line.baseline
+                }
+                BaselineShift::Keyword(K::Bottom) => line.block_max_coord - descent - line.baseline,
+            };
+            shift += offset
+                + match style.clone_alignment_baseline() {
+                    AlignmentBaseline::Middle => (ascent - descent) * 0.5 - em * 0.25,
+                    AlignmentBaseline::TextTop => ascent - line.ascent,
+                    AlignmentBaseline::TextBottom => line.descent - descent,
+                    _ => 0.,
+                };
+            current = dom.parent_element(n);
+        }
+        if mode.is_vertical_rl() {
+            x -= shift;
+        } else if mode.is_vertical() {
+            x += shift;
+        } else {
+            y += shift;
+        }
+        (x, y)
+    }
+
+    /// A Parley line is expressed in logical coordinates. Text measurement,
+    /// decoration and pointer targeting all project it into the same box.
+    pub fn run_rect(
+        &self,
+        dom: &Dom,
+        owner: BoxId,
+        line: &parley::layout::LineMetrics,
+        run: &parley::layout::GlyphRun<'_, catpaw_text::Brush>,
+    ) -> Rect {
+        let mode = self.boxes[owner].style.writing_mode;
+        let origin = self.content_box(owner);
+        let metrics = run.run().metrics();
+        let node = node_of_brush(run.style().brush);
+        let (dx, dy) = self.inline_offset(dom, owner, node, line, metrics.ascent, metrics.descent);
+        let extent = metrics.ascent + metrics.descent;
+        let left = run.offset();
+        let top = run.baseline() - metrics.ascent;
+        let r = if mode.is_vertical() {
+            let x = if mode.is_vertical_rl() {
+                origin.width - top - extent
+            } else {
+                line.block_min_coord + line.block_max_coord - run.baseline() - metrics.descent
+            };
+            Rect::new(x, left, extent, run.advance())
+        } else {
+            Rect::new(left, top, run.advance(), extent)
+        };
+        r.translate(origin.x + dx, origin.y + dy)
+    }
+
+    /// Border and padding boxes for one slice of a fragmented inline.
+    /// Only the outermost fragments own inline-start and inline-end edges.
+    pub fn inline_edges(
+        &self,
+        id: BoxId,
+        node: NodeId,
+        rect: Rect,
+        first: bool,
+        last: bool,
+    ) -> (Rect, Rect) {
+        use taffy::{CoreStyle, ResolveOrZero};
+        let Some(style) = self.inline_style(node) else {
+            return (rect, rect);
+        };
+        let context = self.content_box(id);
+        let mode = style.writing_mode;
+        let basis = Some(if mode.is_vertical() {
+            context.height
+        } else {
+            context.width
+        });
+        let s = stylo_taffy::TaffyStyloStyle::from(&**style);
+        let expand = |r: Rect, mut edges: taffy::Rect<f32>| {
+            if mode.is_vertical() {
+                if !(if mode.is_inline_tb() { first } else { last }) {
+                    edges.top = 0.;
+                }
+                if !(if mode.is_inline_tb() { last } else { first }) {
+                    edges.bottom = 0.;
+                }
+            } else {
+                if !(if mode.is_bidi_ltr() { first } else { last }) {
+                    edges.left = 0.;
+                }
+                if !(if mode.is_bidi_ltr() { last } else { first }) {
+                    edges.right = 0.;
+                }
+            }
+            Rect::new(
+                r.x - edges.left,
+                r.y - edges.top,
+                r.width + edges.left + edges.right,
+                r.height + edges.top + edges.bottom,
+            )
+        };
+        let padding = expand(
+            rect,
+            s.padding()
+                .resolve_or_zero(basis, crate::resolve_calc_value),
+        );
+        (
+            expand(
+                padding,
+                s.border().resolve_or_zero(basis, crate::resolve_calc_value),
+            ),
+            padding,
+        )
+    }
+
     /// The line fragments of an inline node in the context `owner`.
     fn inline_fragments(&self, dom: &Dom, owner: BoxId, node: NodeId) -> Vec<Rect> {
         let b = &self.boxes[owner];
@@ -436,13 +616,7 @@ impl LayoutTree {
                         if !Self::within(dom, node_of_brush(brush), node) {
                             continue;
                         }
-                        let metrics = run.run().metrics();
-                        let rect = Rect::new(
-                            origin_x + run.offset(),
-                            origin_y + run.baseline() - metrics.ascent,
-                            run.advance(),
-                            metrics.ascent + metrics.descent,
-                        );
+                        let rect = self.run_rect(dom, owner, line.metrics(), &run);
                         line_rect = Some(line_rect.map_or(rect, |r| r.union(&rect)));
                     }
                     parley::PositionedLayoutItem::InlineBox(inline_box) => {
@@ -637,18 +811,10 @@ impl LayoutTree {
         if b.kind == BoxKind::InlineRoot
             && let Some(context) = &b.inline
         {
-            let origin_x = b.origin.0 + b.layout.border.left + b.layout.padding.left;
-            let origin_y = b.origin.1 + b.layout.border.top + b.layout.padding.top;
             for line in context.layout.lines() {
                 for item in line.items() {
                     if let parley::PositionedLayoutItem::GlyphRun(run) = item {
-                        let metrics = run.run().metrics();
-                        let rect = Rect::new(
-                            origin_x + run.offset(),
-                            origin_y + run.baseline() - metrics.ascent,
-                            run.advance(),
-                            metrics.ascent + metrics.descent,
-                        );
+                        let rect = self.run_rect(dom, id, line.metrics(), &run);
                         if rect.contains(px, py) {
                             let node = node_of_brush(run.style().brush);
                             if dom.is_element(node) {

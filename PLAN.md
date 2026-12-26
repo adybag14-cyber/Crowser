@@ -107,3 +107,10 @@ Beat Blood Browser on both functional WPT files and visual reftests with Crowser
 - [ ] Extend transfer to worker and frame boundaries.
 - [ ] Improve rendering using visual comparisons from the CSS2, writing mode and text groups.
 - [ ] Run independent regression checks and all three complete suites with the native release flags. Publish the new comparisons, including losses.
+
+### Work beyond 96ee925
+
+- [x] Correct WebSocket buffering, legacy UI events, inline spacing, SVG namespace serialization, vertical sizing and canvas groups. Add regression tests including pixel checks.
+- [x] Add per-document selections, editing commands and handling for ordered and parser-inserted scripts.
+- [ ] Check the new engine on the complete selection. Compare lost passes by ID and keep each executable separate.
+- [ ] Close the remaining widely shared gaps in same-origin frame interaction, script timing, form controls, CSS sizing, layout, SVG paint and text.

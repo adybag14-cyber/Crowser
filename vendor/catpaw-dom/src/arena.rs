@@ -52,6 +52,8 @@ pub struct ElementData {
     pub mathml_annotation_xml_integration_point: bool,
     /// The parser's "already started" flag for `<script>`.
     pub script_already_started: bool,
+    /// Dynamically created scripts default to async until explicitly set.
+    pub script_force_async: bool,
     /// Form owner assigned by the parser's form element pointer.
     pub form_owner: Option<NodeId>,
     /// What became of the element as a custom element.
@@ -91,6 +93,7 @@ impl ElementData {
             template_contents: None,
             mathml_annotation_xml_integration_point: false,
             script_already_started: false,
+            script_force_async: true,
             form_owner: None,
             custom_element_state: CustomElementState::Undefined,
             is_value: None,

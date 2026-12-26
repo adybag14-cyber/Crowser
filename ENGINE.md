@@ -83,3 +83,13 @@ The Rust engine loads [web-streams-polyfill 4.5.1](licenses/web-streams-polyfill
 The [layout adapter](vendor/catpaw-stylo-taffy/src/wrapper.rs) maps physical sizes, edges and offsets into logical axes for Taffy. The layout tree maps results back before hit testing and paint. Vertical writing has partial support including rotated runs and upright text. Bidirectional text, mixed script orientation, intrinsic sizing in orthogonal flows and inline fragmentation need more work. [Box construction](vendor/catpaw-layout/src/construct.rs) groups improper table children and creates missing rows and cells following [CSS 2.2 section 17.2.1](https://www.w3.org/TR/CSS22/tables.html#anonymous-boxes). Replaced blocks use their intrinsic size, and positioned inline children can derive their static position from preceding line content.
 
 The [progress check](tests/wpt/progress.py) uses complete paired file lists. `--require-blood-lead` requires more complete functional files and more complete reftests than the Blood control. `--require-parity` also checks for missing Chromium passes across all three suites. A result on an individual directory says nothing about the totals outside it.
+
+## 0.3.0-dev.8 development
+
+- The WebSocket implementation counts text and binary bytes at send time and decrements the count on transport acknowledgements. Legacy UI and mouse event initializers respect the dispatch guard.
+- The DOM keeps a selection per readable frame document, filters detached ranges and implements text movement in UTF-16 units. The editing commands cover selection, insertion, deletion and simple formatting. Word and line movement still approximate visual boundaries. The embedded-document view remains a same-origin snapshot.
+- Canvas 2D and offscreen canvas support isolated layer stacks, state restoration, readback restrictions and group compositing. Canvas and element filters share premultiplied pixel operations. Blurs are approximations. Full CSS filter syntax, external filter references, advanced blending and clipping are incomplete.
+- The inline formatter reserves logical edges and shares fragment offsets with hit testing and painting. Text origins align to the output pixel grid. The SVG serializer preserves namespace bindings on subtrees and uses the laid-out viewport for capture.
+- The parser suspends nested writes at blocking external scripts. Dynamic script elements expose their force-async flag. Ordered scripts can fetch concurrently and execute in insertion order.
+
+See [the log](WORKLOG.md) for diagnostic trials and the exact revisions that have complete results.

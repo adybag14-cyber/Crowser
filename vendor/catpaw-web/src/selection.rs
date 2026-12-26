@@ -1,15 +1,12 @@
 //! The Selection API, over one live range.
 //!
-//! The document's selection holds at most one range, as browsers do, with
-//! a direction: the anchor is the range's start unless the selection was
-//! extended backwards. Nothing selects on its own here (there is no
-//! pointer or keyboard), so the selection is what script makes it; the
-//! `selectionchange` event is not fired yet.
+//! Each browsing-context document owns one selection and a direction.
+//! The document receives a coalesced selectionchange task after changes.
 
 use std::cmp::Ordering;
 
 use catpaw_dom::{NodeId, NodeKind};
-use catpaw_js::{Exception, Fallible, ObjectId};
+use catpaw_js::{EventTargetRef, Exception, Fallible, ObjectId};
 
 use crate::generated as web;
 use crate::page::Cx;
@@ -17,6 +14,8 @@ use crate::range::{self, Boundary};
 use crate::{Web, node, platform_object};
 
 pub struct SelectionObject {
+    document: NodeId,
+    change_pending: bool,
     /// The one range, pinned while selected.
     range: Option<ObjectId>,
     backwards: bool,
@@ -30,11 +29,52 @@ pub(crate) fn selection(cx: &mut Cx<'_>) -> ObjectId {
         |s| &mut s.selection,
         |page| {
             page.alloc(SelectionObject {
+                document: page.document(),
+                change_pending: false,
                 range: None,
                 backwards: false,
             })
         },
     )
+}
+
+pub(crate) fn for_document(cx: &mut Cx<'_>, document: NodeId) -> Option<ObjectId> {
+    if document == cx.page.document() {
+        return Some(selection(cx));
+    }
+    cx.page.frames.document_owner(document)?;
+    let mut store = cx.page.singletons.borrow_mut();
+    if let Some(&id) = store.child_selections.get(&document) {
+        return Some(id);
+    }
+    let mut obsolete = vec![];
+    store.child_selections.retain(|&doc, id| {
+        if cx.page.frames.document_owner(doc).is_some() {
+            return true;
+        }
+        obsolete.push(*id);
+        false
+    });
+    drop(store);
+    for id in obsolete {
+        if let Ok(Some(range)) = current(cx, id) {
+            cx.unpin(range);
+        }
+        cx.unpin(id);
+    }
+    let id = cx.page.alloc(SelectionObject {
+        document,
+        change_pending: false,
+        range: None,
+        backwards: false,
+    });
+    cx.pin(id);
+    cx.page
+        .singletons
+        .borrow_mut()
+        .child_selections
+        .insert(document, id);
+    Some(id)
 }
 
 fn with<R>(cx: &Cx<'_>, this: ObjectId, f: impl FnOnce(&mut SelectionObject) -> R) -> Fallible<R> {
@@ -53,12 +93,30 @@ fn set_range(
     range: Option<ObjectId>,
     backwards: bool,
 ) -> Fallible<()> {
-    let old = with(cx, this, |s| {
+    let (old, notify) = with(cx, this, |s| {
         let old = s.range;
+        let notify = !s.change_pending && (old != range || backwards != s.backwards);
         s.range = range;
         s.backwards = backwards;
-        old
+        s.change_pending |= notify;
+        (old, notify)
     })?;
+    if notify {
+        crate::event_loop::queue_task(cx.page, "selectionchange", move |cx| {
+            if let Ok(doc) = with(cx, this, |s| {
+                s.change_pending = false;
+                s.document
+            }) {
+                crate::events::fire(
+                    cx,
+                    EventTargetRef::Node(doc),
+                    "selectionchange",
+                    false,
+                    false,
+                );
+            }
+        });
+    }
     if let Some(id) = range {
         cx.pin(id);
     }
@@ -68,11 +126,12 @@ fn set_range(
     Ok(())
 }
 
-/// Whether `node` belongs to the page's document, the only one a
-/// selection can be in.
-fn in_this_document(cx: &Cx<'_>, node: NodeId) -> bool {
+fn in_this_document(cx: &Cx<'_>, this: ObjectId, node: NodeId) -> bool {
     let dom = cx.dom();
-    dom.owner_document(node) == cx.page.document()
+    let Ok(doc) = with(cx, this, |s| s.document) else {
+        return false;
+    };
+    dom.owner_document(node) == doc && (dom.root_of(node) == doc || dom.is_connected(node))
 }
 
 fn check_offset(cx: &Cx<'_>, node: NodeId, offset: u32) -> Fallible<()> {
@@ -115,6 +174,121 @@ fn select(cx: &mut Cx<'_>, this: ObjectId, anchor: Boundary, focus: Boundary) ->
     };
     let range = range::new_range(cx, start, end);
     set_range(cx, this, Some(range), backwards)
+}
+
+/// Find a text boundary in document order, using UTF-16 offsets throughout.
+/// Paragraph and line movement use explicit breaks and block boundaries.
+fn movement(
+    dom: &catpaw_dom::Dom,
+    focus: Boundary,
+    forward: bool,
+    grain: &str,
+) -> Option<Boundary> {
+    if !matches!(
+        grain,
+        "character"
+            | "word"
+            | "line"
+            | "paragraph"
+            | "sentence"
+            | "lineboundary"
+            | "paragraphboundary"
+            | "sentenceboundary"
+            | "documentboundary"
+    ) {
+        return None;
+    }
+    let root = dom.root_of(focus.node);
+    let mut at = 0usize;
+    let mut units = Vec::new();
+    let mut positions = Vec::new();
+    let mut last = None;
+    for node in dom.descendants(root) {
+        if dom.is_html_element(node, "br")
+            || matches!(
+                dom.local_name(node).map(|name| name.as_ref() as &str),
+                Some("p" | "div" | "li" | "pre" | "tr" | "h1" | "h2" | "h3" | "blockquote")
+            )
+        {
+            if !units.is_empty() && units.last() != Some(&'\n') {
+                units.push('\n');
+                positions.push(last?);
+            }
+            continue;
+        }
+        let Some(text) = dom.node(node).as_text() else {
+            continue;
+        };
+        if dom.ancestors(node).any(|el| {
+            matches!(
+                dom.local_name(el).map(|name| name.as_ref() as &str),
+                Some("script" | "style" | "head" | "template")
+            )
+        }) {
+            continue;
+        }
+        let mut offset = 0;
+        let before = node != focus.node
+            && range::compare_points(dom, Boundary { node, offset }, focus) == Ordering::Less;
+        for ch in text.chars() {
+            positions.push(Boundary { node, offset });
+            units.push(ch);
+            offset += ch.len_utf16() as u32;
+            if before || (node == focus.node && offset <= focus.offset) {
+                at = units.len();
+            }
+        }
+        last = Some(Boundary { node, offset });
+    }
+    positions.push(last?);
+    let end = units.len();
+    let boundary = |ch: char| {
+        if grain.starts_with("sentence") {
+            matches!(ch, '.' | '!' | '?' | '\n')
+        } else {
+            ch == '\n'
+        }
+    };
+    if grain == "documentboundary" {
+        at = if forward { end } else { 0 };
+    } else if grain == "character" {
+        at = if forward {
+            (at + 1).min(end)
+        } else {
+            at.saturating_sub(1)
+        };
+    } else if grain == "word" {
+        if forward {
+            while at < end && units[at].is_whitespace() {
+                at += 1;
+            }
+            while at < end && !units[at].is_whitespace() {
+                at += 1;
+            }
+        } else {
+            while at > 0 && units[at - 1].is_whitespace() {
+                at -= 1;
+            }
+            while at > 0 && !units[at - 1].is_whitespace() {
+                at -= 1;
+            }
+        }
+    } else if forward {
+        while at < end && !boundary(units[at]) {
+            at += 1;
+        }
+        if at < end && (!grain.ends_with("boundary") || grain == "sentenceboundary") {
+            at += 1;
+        }
+    } else {
+        if at > 0 && !grain.ends_with("boundary") {
+            at -= 1;
+        }
+        while at > 0 && !boundary(units[at - 1]) {
+            at -= 1;
+        }
+    }
+    positions.get(at).copied()
 }
 
 impl web::SelectionImpl for Web {
@@ -176,7 +350,7 @@ impl web::SelectionImpl for Web {
             return Ok(());
         }
         let (start, _) = range::bounds_of(cx, range)?;
-        if !in_this_document(cx, start.node) {
+        if !in_this_document(cx, this, start.node) {
             return Ok(());
         }
         set_range(cx, this, Some(range), false)
@@ -209,7 +383,7 @@ impl web::SelectionImpl for Web {
             return set_range(cx, this, None, false);
         };
         check_offset(cx, node, offset)?;
-        if !in_this_document(cx, node) {
+        if !in_this_document(cx, this, node) {
             return Ok(());
         }
         let point = Boundary { node, offset };
@@ -250,7 +424,7 @@ impl web::SelectionImpl for Web {
         let Some((anchor, _)) = anchor_and_focus(cx, this)? else {
             return Err(Exception::invalid_state("There is no selection to extend."));
         };
-        if !in_this_document(cx, node) {
+        if !in_this_document(cx, this, node) {
             return Ok(());
         }
         select(cx, this, anchor, Boundary { node, offset })
@@ -266,7 +440,7 @@ impl web::SelectionImpl for Web {
     ) -> Fallible<()> {
         check_offset(cx, anchor_node, anchor_offset)?;
         check_offset(cx, focus_node, focus_offset)?;
-        if !in_this_document(cx, anchor_node) || !in_this_document(cx, focus_node) {
+        if !in_this_document(cx, this, anchor_node) || !in_this_document(cx, this, focus_node) {
             return Ok(());
         }
         select(
@@ -290,7 +464,7 @@ impl web::SelectionImpl for Web {
                 "A doctype cannot be selected.",
             ));
         }
-        if !in_this_document(cx, node) {
+        if !in_this_document(cx, this, node) {
             return Ok(());
         }
         let length = cx.dom().children(node).count() as u32;
@@ -306,13 +480,34 @@ impl web::SelectionImpl for Web {
     }
 
     fn modify(
-        _cx: &mut Cx<'_>,
-        _this: ObjectId,
-        _alter: Option<String>,
-        _direction: Option<String>,
-        _granularity: Option<String>,
+        cx: &mut Cx<'_>,
+        this: ObjectId,
+        alter: Option<String>,
+        direction: Option<String>,
+        granularity: Option<String>,
     ) -> Fallible<()> {
-        Ok(())
+        let alter = alter.unwrap_or_default().to_ascii_lowercase();
+        if !matches!(alter.as_str(), "extend" | "move") {
+            return Ok(());
+        }
+        let forwards = match direction.unwrap_or_default().to_ascii_lowercase().as_str() {
+            "forward" | "right" => true,
+            "backward" | "left" => false,
+            _ => return Ok(()),
+        };
+        let Some((anchor, focus)) = anchor_and_focus(cx, this)? else {
+            return Ok(());
+        };
+        let grain = granularity.unwrap_or_default().to_ascii_lowercase();
+        let Some(dest) = movement(&cx.dom(), focus, forwards, &grain) else {
+            return Ok(());
+        };
+        select(
+            cx,
+            this,
+            if alter == "extend" { anchor } else { dest },
+            dest,
+        )
     }
 
     fn delete_from_document(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<()> {

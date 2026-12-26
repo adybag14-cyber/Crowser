@@ -1400,19 +1400,23 @@ impl NetHost for EngineNet {
                     },
                     outgoing = out_rx.recv() => match outgoing {
                         Some(WsOutbound::Text(text)) => {
+                            let len = text.len() as u64;
                             if let Err(e) = connection.send(WsMessage::Text(text)).await {
                                 let _ = tx.send(HostEvent::Socket(token, WsEvent::Error(e)));
                                 return;
                             }
+                            let _ = tx.send(HostEvent::Socket(token, WsEvent::Sent(len)));
                         }
                         Some(WsOutbound::Binary(bytes)) => {
+                            let len = bytes.len() as u64;
                             if let Err(e) = connection.send(WsMessage::Binary(bytes)).await {
                                 let _ = tx.send(HostEvent::Socket(token, WsEvent::Error(e)));
                                 return;
                             }
+                            let _ = tx.send(HostEvent::Socket(token, WsEvent::Sent(len)));
                         }
                         Some(WsOutbound::Close { code, reason }) => {
-                            let code = code.unwrap_or(1000);
+                            let code = code.unwrap_or(if reason.is_empty() {1005} else {1000});
                             we_closed = Some((code, reason.clone()));
                             let _ = connection
                                 .send(WsMessage::Close { code, reason })

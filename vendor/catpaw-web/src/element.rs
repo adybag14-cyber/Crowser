@@ -81,6 +81,15 @@ fn attribute_changed(
     if local == "src" && namespace.unwrap_or_default().is_empty() {
         crate::canvas::load_image(cx.page, el);
     }
+    if local == "async"
+        && namespace.unwrap_or_default().is_empty()
+        && new.is_some()
+        && cx.dom().is_html_element(el, "script")
+    {
+        if let Some(data) = cx.dom_mut().element_mut(el) {
+            data.script_force_async = false;
+        }
+    }
     if local == "src" && cx.dom().is_html_element(el, "script") {
         crate::scripting::src_attribute_set(cx, el);
     }

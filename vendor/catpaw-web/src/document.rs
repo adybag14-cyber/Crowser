@@ -298,10 +298,7 @@ impl web::DocumentImpl for Web {
 
     /// The document's selection, or none for a document without a window.
     fn get_selection(cx: &mut Cx<'_>, this: NodeId) -> Fallible<Option<ObjectId>> {
-        if this != cx.page.document() {
-            return Ok(None);
-        }
-        Ok(Some(crate::selection::selection(cx)))
+        Ok(crate::selection::for_document(cx, this))
     }
 
     fn create_range(cx: &mut Cx<'_>, this: NodeId) -> Fallible<ObjectId> {
@@ -610,6 +607,9 @@ impl web::DocumentImpl for Web {
         let iface = match interface.to_ascii_lowercase().as_str() {
             "event" | "events" | "htmlevents" | "svgevents" => InterfaceId::Event,
             "customevent" => InterfaceId::CustomEvent,
+            "uievent" | "uievents" => InterfaceId::UIEvent,
+            "mouseevent" | "mouseevents" => InterfaceId::MouseEvent,
+            "keyboardevent" => InterfaceId::KeyboardEvent,
             "hashchangeevent" => InterfaceId::HashChangeEvent,
             _ => {
                 return Err(Exception::not_supported(format!(

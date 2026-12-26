@@ -936,7 +936,7 @@ impl web::EventImpl for Web {
 
 /// <https://dom.spec.whatwg.org/#concept-event-initialize>, as used by the
 /// legacy `init*Event` methods.
-fn initialize(e: &mut Event, type_: String, bubbles: bool, cancelable: bool) {
+pub(crate) fn initialize(e: &mut Event, type_: String, bubbles: bool, cancelable: bool) {
     if e.dispatching {
         return;
     }
@@ -955,6 +955,9 @@ fn initialize(e: &mut Event, type_: String, bubbles: bool, cancelable: bool) {
 pub(crate) fn uninitialized_event(page: &PageState, iface: InterfaceId) -> ObjectId {
     let mut event = Event::new("", false, false, page.clock.peek());
     event.iface = iface;
+    if iface.is_a(InterfaceId::UIEvent) {
+        event.data = EventData::Ui(Box::default());
+    }
     event.initialized = false;
     page.alloc(event)
 }

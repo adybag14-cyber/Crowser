@@ -198,6 +198,7 @@ impl TreeSink for Sink {
     fn create_element(&self, name: QualName, attrs: Vec<Attribute>, flags: ElementFlags) -> NodeId {
         self.with(|dom| {
             let mut data = ElementData::new(name, convert_attrs(attrs));
+            data.script_force_async = false;
             data.mathml_annotation_xml_integration_point =
                 flags.mathml_annotation_xml_integration_point;
             let id = dom.create(NodeKind::Element(data));

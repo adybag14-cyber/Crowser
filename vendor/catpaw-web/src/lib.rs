@@ -74,6 +74,7 @@ mod svg;
 pub mod svg_raster;
 mod traversal;
 mod ui_events;
+pub use ui_events::initialize_ui;
 mod url_api;
 pub mod validation;
 mod webcrypto;

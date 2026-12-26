@@ -32,7 +32,7 @@ pub fn render(bytes: &[u8], size: Option<(u32, u32)>) -> Option<Pixmap> {
         || !bytes
             .get(..bytes.len().min(2048))?
             .windows(4)
-            .any(|w| w == b"<svg")
+            .any(|w| w == b"<svg" || w == b":svg")
     {
         return None;
     }

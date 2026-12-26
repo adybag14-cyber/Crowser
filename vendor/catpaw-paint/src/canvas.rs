@@ -3,6 +3,7 @@
 //! onto this; nothing here knows about the DOM.
 
 mod composite;
+pub(crate) use composite::{blur_line, colorize};
 mod gradients;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -757,11 +758,20 @@ struct ShapedGlyph {
     coords: Vec<skrifa::instance::NormalizedCoord>,
 }
 
+/// An isolated drawing group and the depth of its matching beginLayer.
+struct Layer {
+    parent: Pixmap,
+    state: State,
+    depth: usize,
+    filter: String,
+}
+
 /// A canvas bitmap with its drawing state.
 pub struct Canvas2d {
     pixmap: Pixmap,
     state: State,
     stack: Vec<State>,
+    layers: Vec<Layer>,
     path: Path2d,
     fonts: Arc<Mutex<Fonts>>,
     glyphs: HashMap<(u64, u32, u32, u32), Option<Path>>,
@@ -783,6 +793,7 @@ impl Canvas2d {
             pixmap: Pixmap::new(width.max(1), height.max(1)).expect("a non-empty pixmap"),
             state: State::default(),
             stack: Vec::new(),
+            layers: Vec::new(),
             path: Path2d::default(),
             fonts: shared_fonts(),
             glyphs: HashMap::new(),
@@ -798,7 +809,74 @@ impl Canvas2d {
     }
 
     pub fn pixmap(&self) -> &Pixmap {
-        &self.pixmap
+        self.layers
+            .first()
+            .map_or(&self.pixmap, |layer| &layer.parent)
+    }
+
+    pub fn has_layers(&self) -> bool {
+        !self.layers.is_empty()
+    }
+
+    pub fn at_layer_boundary(&self) -> bool {
+        self.layers
+            .last()
+            .is_some_and(|l| self.stack.len() == l.depth)
+    }
+
+    /// The current transform, path and styling remain available to the
+    /// contents. The outer alpha, blend, shadow and filter apply once.
+    pub fn begin_layer(&mut self, filter: String) -> bool {
+        let (w, h) = (self.width(), self.height());
+        if (self.layers.len() + 1) as u64 * u64::from(w) * u64::from(h) > 32 * 1024 * 1024 {
+            return false;
+        }
+        let Some(layer) = Pixmap::new(w, h) else {
+            return false;
+        };
+        self.layers.push(Layer {
+            parent: std::mem::replace(&mut self.pixmap, layer),
+            state: self.state.clone(),
+            depth: self.stack.len(),
+            filter,
+        });
+        self.state.global_alpha = 1.;
+        self.state.alpha = true;
+        self.state.composite = "source-over".into();
+        self.state.blend = BlendMode::SourceOver;
+        self.state.shadow = (0., 0., 0., Color::TRANSPARENT);
+        self.state.filter = "none".into();
+        true
+    }
+
+    pub fn end_layer(&mut self) -> bool {
+        if !self.at_layer_boundary() {
+            return false;
+        }
+        let layer = self.layers.pop().expect("matched layer");
+        self.set_transform(layer.state.transform);
+        self.state = layer.state;
+        let mut source = std::mem::replace(&mut self.pixmap, layer.parent);
+        crate::effects::apply(&mut source, &layer.filter, 1.);
+        let alpha = self.state.global_alpha.clamp(0., 1.);
+        let paint = Paint {
+            blend_mode: self.state.blend,
+            ..Default::default()
+        };
+        self.composite(
+            paint,
+            Transform::identity(),
+            self.state.clip.clone(),
+            |dest, paint, matrix, mask| {
+                let settings = PixmapPaint {
+                    opacity: alpha,
+                    blend_mode: paint.blend_mode,
+                    quality: tiny_skia::FilterQuality::Nearest,
+                };
+                dest.draw_pixmap(0, 0, source.as_ref(), &settings, matrix, mask);
+            },
+        );
+        true
     }
 
     pub fn set_fonts(&mut self, fonts: Arc<Mutex<Fonts>>) {
@@ -832,6 +910,7 @@ impl Canvas2d {
             self.pixmap.fill(Color::BLACK);
         }
         self.stack.clear();
+        self.layers.clear();
         self.path = Path2d::default();
     }
 

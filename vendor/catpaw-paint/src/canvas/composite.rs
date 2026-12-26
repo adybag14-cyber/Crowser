@@ -2,7 +2,7 @@
 //! offset is measured in output space even when the CTM is scaled.
 use super::*;
 
-fn blur_line(
+pub(crate) fn blur_line(
     input: &[u8],
     out: &mut [u8],
     width: usize,
@@ -33,7 +33,7 @@ fn blur_line(
     }
 }
 
-fn colorize(target: &mut Pixmap, color: Color, sigma: f32) {
+pub(crate) fn colorize(target: &mut Pixmap, color: Color, sigma: f32) {
     let (w, h) = (target.width() as usize, target.height() as usize);
     let mut alpha = target
         .pixels()
@@ -68,6 +68,37 @@ fn colorize(target: &mut Pixmap, color: Color, sigma: f32) {
 
 impl Canvas2d {
     pub(super) fn composite(
+        &mut self,
+        mut paint: Paint<'_>,
+        matrix: Transform,
+        mask: Option<Arc<Mask>>,
+        mut draw: impl FnMut(&mut Pixmap, &Paint<'_>, Transform, Option<&Mask>),
+    ) {
+        if self.state.filter.is_empty() || self.state.filter == "none" {
+            return self.compose_source(paint, matrix, mask, draw);
+        }
+        if matrix.invert().is_none() {
+            return;
+        }
+        let Some(mut source) = Pixmap::new(self.width(), self.height()) else {
+            return;
+        };
+        let blend = paint.blend_mode;
+        paint.blend_mode = BlendMode::SourceOver;
+        draw(&mut source, &paint, matrix, None);
+        crate::effects::apply(&mut source, &self.state.filter, 1.);
+        paint.blend_mode = blend;
+        self.compose_source(paint, Transform::identity(), mask, |dst, p, m, clip| {
+            let style = PixmapPaint {
+                blend_mode: p.blend_mode,
+                quality: tiny_skia::FilterQuality::Nearest,
+                ..Default::default()
+            };
+            dst.draw_pixmap(0, 0, source.as_ref(), &style, m, clip);
+        });
+    }
+
+    fn compose_source(
         &mut self,
         mut paint: Paint<'_>,
         matrix: Transform,

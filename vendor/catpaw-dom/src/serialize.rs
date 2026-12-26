@@ -219,15 +219,29 @@ fn escape_xml(text: &str, attribute: bool) -> String {
 /// namespace declared where it changes from the parent's.
 pub fn to_xml(dom: &Dom, id: NodeId) -> String {
     let mut out = String::new();
-    write_xml(dom, id, None, &mut out);
+    write_xml(dom, id, &mut Vec::new(), None, &mut out);
     out
 }
 
-fn write_xml(dom: &Dom, id: NodeId, parent_ns: Option<&Namespace>, out: &mut String) {
+/// Serialize an inline SVG with its CSS viewport for the standalone
+/// renderer. The DOM and public XMLSerializer retain the author attributes.
+pub fn svg_image(dom: &Dom, id: NodeId, width: f32, height: f32) -> String {
+    let mut out = String::new();
+    write_xml(dom, id, &mut Vec::new(), Some((width, height)), &mut out);
+    out
+}
+
+fn write_xml(
+    dom: &Dom,
+    id: NodeId,
+    bindings: &mut Vec<(String, Namespace)>,
+    viewport: Option<(f32, f32)>,
+    out: &mut String,
+) {
     match dom.kind(id) {
         NodeKind::Document(_) | NodeKind::DocumentFragment(_) => {
             for child in dom.children(id) {
-                write_xml(dom, child, parent_ns, out);
+                write_xml(dom, child, bindings, None, out);
             }
         }
         NodeKind::Doctype(d) => {
@@ -257,16 +271,57 @@ fn write_xml(dom: &Dom, id: NodeId, parent_ns: Option<&Namespace>, out: &mut Str
             };
             out.push('<');
             out.push_str(&name);
-            let declares = parent_ns != Some(&el.name.ns)
-                && el.name.prefix.is_none()
-                && !el
-                    .attrs
-                    .iter()
-                    .any(|a| a.name.ns == ns!(xmlns) && &*a.name.local == "xmlns");
-            if declares {
-                let _ = write!(out, " xmlns=\"{}\"", escape_xml(&el.name.ns, true));
+            // A detached subtree may inherit its namespace bindings from
+            // ancestors outside the serialization. Record declarations in
+            // scope, restoring them before visiting the next sibling.
+            let scope = bindings.len();
+            for attr in &el.attrs {
+                if attr.name.ns == ns!(xmlns) {
+                    let prefix = if &*attr.name.local == "xmlns" {
+                        String::new()
+                    } else {
+                        attr.name.local.to_string()
+                    };
+                    bindings.push((prefix, Namespace::from(&*attr.value)));
+                }
+            }
+            let mut bind = |prefix: &str, namespace: &Namespace| {
+                if prefix == "xml" || prefix == "xmlns" {
+                    return;
+                }
+                let prev = bindings.iter().rev().find(|(p, _)| p == prefix);
+                if prev.is_some_and(|(_, ns)| ns == namespace)
+                    || (prev.is_none() && prefix.is_empty() && *namespace == ns!())
+                {
+                    return;
+                }
+                if prefix.is_empty() {
+                    let _ = write!(out, " xmlns=\"{}\"", escape_xml(namespace, true));
+                } else {
+                    let _ = write!(out, " xmlns:{prefix}=\"{}\"", escape_xml(namespace, true));
+                }
+                bindings.push((prefix.to_string(), namespace.clone()));
+            };
+            bind(el.name.prefix.as_deref().unwrap_or(""), &el.name.ns);
+            for attr in &el.attrs {
+                if attr.name.ns == ns!(xlink) {
+                    bind("xlink", &attr.name.ns);
+                } else if attr.name.ns != ns!(xmlns)
+                    && let Some(prefix) = &attr.name.prefix
+                {
+                    bind(prefix, &attr.name.ns);
+                }
+            }
+            if let Some((w, h)) = viewport {
+                let _ = write!(out, " width=\"{w}\" height=\"{h}\"");
             }
             for attr in &el.attrs {
+                if viewport.is_some()
+                    && attr.name.ns == ns!()
+                    && matches!(&*attr.name.local, "width" | "height")
+                {
+                    continue;
+                }
                 let attr_name = if attr.name.ns == ns!(xml) {
                     format!("xml:{}", attr.name.local)
                 } else if attr.name.ns == ns!(xmlns) {
@@ -296,18 +351,20 @@ fn write_xml(dom: &Dom, id: NodeId, parent_ns: Option<&Namespace>, out: &mut Str
                 } else {
                     out.push_str("/>");
                 }
+                bindings.truncate(scope);
                 return;
             }
             out.push('>');
             match template {
-                Some(contents) => write_xml(dom, contents, Some(&el.name.ns), out),
+                Some(contents) => write_xml(dom, contents, bindings, None, out),
                 None => {
                     for child in children {
-                        write_xml(dom, child, Some(&el.name.ns), out);
+                        write_xml(dom, child, bindings, None, out);
                     }
                 }
             }
             let _ = write!(out, "</{name}>");
+            bindings.truncate(scope);
         }
     }
 }

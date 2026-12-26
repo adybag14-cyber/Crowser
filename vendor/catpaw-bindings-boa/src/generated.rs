@@ -20763,7 +20763,7 @@ pub mod web_socket {
         let _ = (this_js, args);
         let this = rt::this_object(this_js, I::WebSocket, ctx)?;
         let a0 = if args.len() > 0 && !args[0].is_undefined() {
-            Some(rt::arg(args, 0).to_uint16(ctx)?)
+            Some(u16::try_from(rt::arg(args, 0).to_u32(ctx)?).unwrap_or(0))
         } else {
             None
         };
@@ -20791,11 +20791,7 @@ pub mod web_socket {
         rt::require_new(new_target, "WebSocket")?;
         rt::require_args(args, 1, "WebSocket constructor")?;
         let a0 = rt::string_from_js(rt::arg(args, 0), ctx)?;
-        let a1 = if args.len() > 1 && !args[1].is_undefined() {
-            <web::StringOrStringSequence as FromJs>::from_js(rt::arg(args, 1), ctx)?
-        } else {
-            web::StringOrStringSequence::StringSequence(Vec::new())
-        };
+        let a1 = rt::socket_protocols(rt::arg(args, 1), ctx)?;
         let r = rt::with_cx(ctx, |cx| {
             <Web as web::WebSocketImpl>::constructor(cx, a0, a1)
         });

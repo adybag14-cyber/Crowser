@@ -278,6 +278,28 @@ macro_rules! mouse_state {
     };
 }
 
+/// The legacy initializers share the event flags and dispatch guard.
+pub fn initialize_ui(
+    cx: &Cx<'_>,
+    this: ObjectId,
+    type_: String,
+    init: web::MouseEventInit,
+    mouse: bool,
+) -> Fallible<()> {
+    cx.page.with::<Event, _>(this, |event| {
+        if event.dispatching {
+            return;
+        }
+        crate::events::initialize(event, type_, init.bubbles, init.cancelable);
+        if mouse {
+            event.data = EventData::Ui(Box::new(mouse_state!(init)));
+        } else if let EventData::Ui(data) = &mut event.data {
+            data.detail = init.detail;
+            data.has_view = init.view.is_some();
+        }
+    })
+}
+
 impl web::UIEventImpl for Web {
     fn view(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<Option<WindowRef>> {
         ui(cx, this, |s| s.has_view.then_some(WindowRef::Local))

@@ -342,6 +342,12 @@ impl LayoutTree {
         self.boxes[id].inline.as_ref().map(|c| &c.layout)
     }
 
+    /// Resolve the opaque ID embedded in a positioned Parley inline box.
+    pub fn inline_child(&self, key: u64) -> Option<BoxId> {
+        let id = BoxId::from_taffy(taffy::NodeId::from(key));
+        self.boxes.contains_key(id).then_some(id)
+    }
+
     /// The style a text run's node was shaped with.
     pub fn inline_style(&self, node: NodeId) -> Option<&Arc<ComputedValues>> {
         self.inline_styles.get(node)

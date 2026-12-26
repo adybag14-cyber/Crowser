@@ -97,3 +97,24 @@ with tempfile.TemporaryDirectory() as root:
     }.items():
         assert image.getpixel(point)==expect, (point,image.getpixel(point),expect)
     print("Rounded backgrounds, borders and size container queries passed")
+
+    page.write_text("""<!doctype html><style>
+        body{margin:0}
+        #filter{width:40px;height:40px;background:red;filter:invert(100%)}
+        #filter div{width:20px;height:40px;background:blue}
+        #row{line-height:32px;font-size:20px}
+        span{color:transparent;background:#123456;margin-left:14px;padding:0 6px}
+        #vertical{width:60px;height:30px;writing-mode:vertical-rl}
+        #vertical div{height:30px;width:20px;background:lime}
+        #vertical div+div{width:30px;background:blue}
+    </style><div id=filter><div></div></div>
+    <div id=row><span>test</span></div>
+    <div id=vertical><div></div><div></div></div>""")
+    image=capture(page.as_uri())
+    for point,expect in {
+        (5,10):(255,255,0),(31,9):(0,255,255),(42,10):(255,255,255),
+        (5,56):(255,255,255),(15,56):(18,52,86),(32,56):(18,52,86),
+        (4,84):(255,255,255),(20,84):(0,0,255),(54,84):(0,255,0)
+    }.items():
+        assert image.getpixel(point)==expect, (point,image.getpixel(point),expect)
+    print("CSS filter composition, inline backgrounds and vertical flow passed")

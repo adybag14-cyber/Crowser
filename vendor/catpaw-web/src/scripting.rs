@@ -7,6 +7,7 @@
 //! are prepared from the tree-mutation hooks at the bottom of this module.
 
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -43,6 +44,11 @@ pub struct ScriptState {
     ignore_destructive_writes: Cell<u32>,
     /// `defer` scripts, in document order, waiting for the end of parsing.
     deferred: RefCell<Vec<Deferred>>,
+    /// Dynamic scripts whose force-async flag was explicitly cleared.
+    ordered: RefCell<VecDeque<Deferred>>,
+    /// Parser-blocking scripts discovered while executing a script that
+    /// called document.write. Resume at the outermost script's return.
+    writes: RefCell<VecDeque<(Option<NodeId>, WriteQueue)>>,
     /// Fetches that must finish before the `load` event.
     load_blockers: Cell<u32>,
     /// Parsing has ended; `load` fires once nothing blocks it.
@@ -255,6 +261,18 @@ fn execute(cx: &mut Cx<'_>, el: NodeId, source: &str, url: &str, parser_inserted
     if let Err(e) = result {
         cx.report_exception(&e);
     }
+    if parser_inserted && scripts.parser_script_depth.get() == 0 {
+        let stream = scripts.parser.borrow().clone();
+        if let Some(stream) = stream {
+            let queued = std::mem::take(&mut *scripts.writes.borrow_mut());
+            for (script, queue) in queued {
+                if let Some(el) = script {
+                    run_parser_script(cx, el);
+                }
+                pump_inserted(cx, &stream, queue);
+            }
+        }
+    }
 }
 
 /// Runs a module script. Returns whether it loaded and evaluated.
@@ -346,7 +364,10 @@ fn prepare(cx: &mut Cx<'_>, el: NodeId, parser_inserted: bool) {
         }
         let src = data.attr("src").map(str::to_string);
         let kind = classify(data.attr("type"), data.attr("language"));
-        let flags = (data.has_attr("async"), data.has_attr("defer"));
+        let flags = (
+            data.has_attr("async") || (!parser_inserted && data.script_force_async),
+            data.has_attr("defer"),
+        );
         let nomodule = data.has_attr("nomodule");
         if src.is_none() && child_text_content(&dom, el).is_empty() {
             return;
@@ -441,7 +462,42 @@ fn prepare(cx: &mut Cx<'_>, el: NodeId, parser_inserted: bool) {
         return;
     }
 
-    // Async (and every script-inserted external script): run when fetched.
+    if !parser_inserted && !is_async {
+        // Start every fetch immediately. Only the head of the ordered
+        // list may execute, even if a later network request finishes first.
+        block_load(cx.page);
+        let slot = Rc::new(RefCell::new(None));
+        cx.page.scripts.ordered.borrow_mut().push_back(Deferred {
+            element: el,
+            url,
+            module,
+            pending: Pending::Fetch(slot.clone()),
+        });
+        net::start_request(cx.page, request, move |cx, outcome| {
+            *slot.borrow_mut() = Some(outcome);
+            loop {
+                let item = {
+                    let mut ordered = cx.page.scripts.ordered.borrow_mut();
+                    let Some(front) = ordered.front() else {
+                        break;
+                    };
+                    let Pending::Fetch(ready) = &front.pending else {
+                        break;
+                    };
+                    let Some(result) = ready.borrow_mut().take() else {
+                        break;
+                    };
+                    (ordered.pop_front().expect("ready head"), result)
+                };
+                let (entry, result) = item;
+                execute_fetched(cx, entry.element, &entry.url, result, false, entry.module);
+                unblock_load(cx.page);
+            }
+        });
+        return;
+    }
+
+    // Unordered scripts run as soon as their own fetch completes.
     block_load(cx.page);
     net::start_request(cx.page, request, move |cx, outcome| {
         execute_fetched(cx, el, &url, outcome, false, module);
@@ -837,8 +893,53 @@ pub(crate) fn document_write(cx: &mut Cx<'_>, text: &str) {
         return;
     };
     let queue = WriteQueue::new(text);
+    if !scripts.writes.borrow().is_empty() {
+        scripts.writes.borrow_mut().push_back((None, queue));
+        return;
+    }
+    pump_inserted(cx, &stream, queue);
+}
+
+fn pump_inserted(cx: &mut Cx<'_>, stream: &HtmlStream, queue: WriteQueue) {
     while let Some(script) = parse(cx.page, || stream.pump_write(&queue)) {
+        let blocked = cx.page.scripts.parser_script_depth.get() > 0
+            && cx.dom().element(script).is_some_and(|data| {
+                data.has_attr("src")
+                    && !data.has_attr("defer")
+                    && !data.has_attr("async")
+                    && classify(data.attr("type"), data.attr("language")) == ScriptKind::Classic
+            });
+        if blocked {
+            cx.page
+                .scripts
+                .writes
+                .borrow_mut()
+                .push_back((Some(script), queue));
+            return;
+        }
         run_parser_script(cx, script);
+        if !cx.page.scripts.writes.borrow().is_empty() {
+            cx.page.scripts.writes.borrow_mut().push_back((None, queue));
+            return;
+        }
+    }
+}
+
+pub fn script_async(cx: &Cx<'_>, el: NodeId) -> bool {
+    cx.dom()
+        .element(el)
+        .is_some_and(|e| e.script_force_async || e.has_attr("async"))
+}
+
+pub fn set_script_async(cx: &mut Cx<'_>, el: NodeId, value: bool) -> catpaw_js::Fallible<()> {
+    if let Some(data) = cx.dom_mut().element_mut(el) {
+        data.script_force_async = false;
+    }
+    if value {
+        crate::element::set_attr(cx, el, "async", String::new())
+    } else {
+        crate::element::remove_attr(cx, el, "async");
+        Ok(())
     }
 }
 

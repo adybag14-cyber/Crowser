@@ -2264,6 +2264,88 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
     for op in def.ops {
         define_op(ctx, member_holder, op);
     }
+    if def.id == I::CanvasRenderingContext2D {
+        define_op(
+            ctx,
+            member_holder,
+            &OpDef {
+                name: "beginLayer",
+                length: 0,
+                func: |this, args, ctx| {
+                    let id = this_object(this, I::CanvasRenderingContext2D, ctx)?;
+                    let filter = if let Some(options) =
+                        dictionary_object(arg(args, 0), "BeginLayerOptions")?
+                    {
+                        let v = options.get(js_string!("filter"), ctx)?;
+                        if v.is_undefined() {
+                            String::new()
+                        } else {
+                            string_from_js(&v, ctx)?
+                        }
+                    } else {
+                        String::new()
+                    };
+                    let result = with_cx(ctx, |cx| catpaw_web::canvas::begin_layer(cx, id, filter));
+                    ret(result, ctx)
+                },
+            },
+        );
+        define_op(
+            ctx,
+            member_holder,
+            &OpDef {
+                name: "endLayer",
+                length: 0,
+                func: |this, _, ctx| {
+                    let id = this_object(this, I::CanvasRenderingContext2D, ctx)?;
+                    let result = with_cx(ctx, |cx| catpaw_web::canvas::end_layer(cx, id));
+                    ret(result, ctx)
+                },
+            },
+        );
+    }
+    if def.id == I::HTMLScriptElement {
+        define_attr(
+            ctx,
+            member_holder,
+            &AttrDef {
+                name: "async",
+                getter: |this, _, ctx| {
+                    let el = this_node(this, I::HTMLScriptElement, ctx)?;
+                    Ok(with_cx(ctx, |cx| catpaw_web::scripting::script_async(cx, el)).into())
+                },
+                setter: Some(|this, args, ctx| {
+                    let el = this_node(this, I::HTMLScriptElement, ctx)?;
+                    let result = with_cx(ctx, |cx| {
+                        catpaw_web::scripting::set_script_async(cx, el, arg(args, 0).to_boolean())
+                    });
+                    ret(result, ctx)
+                }),
+            },
+        );
+    }
+    if def.id == I::UIEvent {
+        define_op(
+            ctx,
+            member_holder,
+            &OpDef {
+                name: "initUIEvent",
+                length: 1,
+                func: |this, args, ctx| init_legacy_event(I::UIEvent, this, args, ctx),
+            },
+        );
+    }
+    if def.id == I::MouseEvent {
+        define_op(
+            ctx,
+            member_holder,
+            &OpDef {
+                name: "initMouseEvent",
+                length: 1,
+                func: |this, args, ctx| init_legacy_event(I::MouseEvent, this, args, ctx),
+            },
+        );
+    }
     if def.id == I::XMLHttpRequest && matches!(rt.realm.get(), Realm::Window) {
         define_attr(
             ctx,
@@ -2280,6 +2362,24 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
         );
     }
     if def.id == I::CatPawRemoteWindow {
+        define_op(
+            ctx,
+            member_holder,
+            &OpDef {
+                name: "getSelection",
+                length: 0,
+                func: |this, _, ctx| {
+                    let id = this_object(this, I::CatPawRemoteWindow, ctx)?;
+                    let result = with_cx(ctx, |cx| {
+                        match catpaw_web::frames::window_document(cx,id)? {
+                        Some(doc)=><catpaw_web::Web as catpaw_web::generated::DocumentImpl>::get_selection(cx,doc),
+                        None=>Ok(None),
+                    }
+                    });
+                    ret(result, ctx)
+                },
+            },
+        );
         define_attr(
             ctx,
             member_holder,
@@ -2358,6 +2458,21 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
             .configurable(true)
             .build(),
     );
+    if def.id == I::HTMLScriptElement {
+        define_op(
+            ctx,
+            &constructor,
+            &OpDef {
+                name: "supports",
+                length: 1,
+                func: |_, args, ctx| {
+                    require_args(args, 1, "HTMLScriptElement.supports")?;
+                    let kind = string_from_js(&args[0], ctx)?;
+                    Ok(matches!(kind.as_str(), "classic" | "module" | "importmap").into())
+                },
+            },
+        );
+    }
     for attr in def.static_attrs {
         define_attr(ctx, &constructor, attr);
     }
@@ -2533,6 +2648,7 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
         }
         "ReadableStream" => include_str!("extensions/streams.js"),
         "Request" => include_str!("extensions/request.js"),
+        "Document" => include_str!("extensions/editing.js"),
         _ => return Ok(()),
     };
     let info = if def.id == I::HTMLImageElement {
@@ -2692,6 +2808,70 @@ const STREAM_NAMES: &[&str] = &[
     "CountQueuingStrategy",
     "ByteLengthQueuingStrategy",
 ];
+
+pub fn socket_protocols(
+    arg: &JsValue,
+    ctx: &mut Context,
+) -> JsResult<catpaw_web::generated::StringOrStringSequence> {
+    use catpaw_web::generated::StringOrStringSequence as Protocols;
+    let value = if let Some(obj) = arg.as_object()
+        && !is_iterable(arg, ctx)?
+    {
+        obj.get(js_string!("protocols"), ctx)?
+    } else {
+        arg.clone()
+    };
+    if value.is_undefined() {
+        Ok(Protocols::StringSequence(Vec::new()))
+    } else {
+        Protocols::from_js(&value, ctx)
+    }
+}
+
+fn init_legacy_event(
+    iface: I,
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    let id = this_object(this, iface, ctx)?;
+    let mouse = iface == I::MouseEvent;
+    require_args(
+        args,
+        1,
+        if mouse {
+            "initMouseEvent"
+        } else {
+            "initUIEvent"
+        },
+    )?;
+    let name = string_from_js(&args[0], ctx)?;
+    let mut init = catpaw_web::generated::MouseEventInit::from_js(&JsValue::undefined(), ctx)?;
+    init.bubbles = arg(args, 1).to_boolean();
+    init.cancelable = arg(args, 2).to_boolean();
+    if !arg(args, 3).is_null_or_undefined() {
+        init.view = Some(window_from_js(&args[3], ctx)?);
+    }
+    init.detail = arg(args, 4).to_i32(ctx)?;
+    if mouse {
+        init.screen_x = arg(args, 5).to_i32(ctx)?;
+        init.screen_y = arg(args, 6).to_i32(ctx)?;
+        init.client_x = arg(args, 7).to_i32(ctx)?;
+        init.client_y = arg(args, 8).to_i32(ctx)?;
+        init.ctrl_key = arg(args, 9).to_boolean();
+        init.alt_key = arg(args, 10).to_boolean();
+        init.shift_key = arg(args, 11).to_boolean();
+        init.meta_key = arg(args, 12).to_boolean();
+        init.button = arg(args, 13).to_int16(ctx)?;
+        if !arg(args, 14).is_null_or_undefined() {
+            init.related_target = Some(event_target_from_js(&args[14], ctx)?);
+        }
+    }
+    let result = with_cx(ctx, |cx| {
+        catpaw_web::initialize_ui(cx, id, name, init, mouse)
+    });
+    ret(result, ctx)
+}
 
 pub fn structured_clone(args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let rt = runtime(ctx);

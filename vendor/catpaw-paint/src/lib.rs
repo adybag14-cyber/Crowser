@@ -33,7 +33,9 @@ pub use tiny_skia;
 mod backgrounds;
 pub mod canvas;
 pub mod controls;
+mod effects;
 mod geometry;
+mod inline;
 
 pub use controls::{ControlFace, ControlFaces, Gauge};
 
@@ -554,6 +556,7 @@ impl Painter<'_> {
         if alpha == 0. {
             return;
         }
+        let filtered = b.node.is_some() && !b.style.get_effects().filter.0.is_empty();
         let matrix = tree.local_transform(id);
         let shape = self.css_clip(id).or_else(|| {
             let bx = b.style.get_box();
@@ -570,7 +573,7 @@ impl Painter<'_> {
         if matches!(shape, Some((None, _))) {
             return;
         }
-        if shape.is_none() && matrix.is_none() && alpha == 1. {
+        if shape.is_none() && matrix.is_none() && alpha == 1. && !filtered {
             return self.paint_subtree(id);
         }
         let mut transform = Transform::identity();
@@ -593,6 +596,7 @@ impl Painter<'_> {
             }
             if shape.is_none()
                 && alpha == 1.
+                && !filtered
                 && transform.is_translate()
                 && tree.fixed_ancestor(id).is_none()
             {
@@ -622,6 +626,14 @@ impl Painter<'_> {
         self.paint_subtree(id);
         std::mem::swap(&mut layer, self.pixmap);
         self.layer_pixels -= pixels;
+        if filtered {
+            use style_traits::ToCss;
+            effects::apply(
+                &mut layer,
+                &b.style.get_effects().filter.to_css_string(),
+                self.scale,
+            );
+        }
         self.clip = clip;
         let mut mask = self.clip.and_then(|r| {
             let mut mask = Mask::new(w, h)?;
@@ -729,6 +741,7 @@ impl Painter<'_> {
             }
             if visible && b.kind == BoxKind::InlineRoot {
                 let content = self.to_output(tree.content_box(id), fixed);
+                self.inline_backgrounds(id, fixed);
                 self.paint_inline(id, content.x, content.y);
             }
             if visible
@@ -948,6 +961,18 @@ impl Painter<'_> {
                 };
                 let font = run.run().font();
                 let size = run.run().font_size();
+                let metrics = run.run().metrics();
+                let node = LayoutTree::node_of_brush(run.style().brush);
+                let (dx, dy) = tree.inline_offset(
+                    self.dom,
+                    id,
+                    node,
+                    line.metrics(),
+                    metrics.ascent,
+                    metrics.descent,
+                );
+                let origin_x = origin_x + dx * scale;
+                let origin_y = origin_y + dy * scale;
                 let glyphs_show = vertical
                     || match self.run_ink(font, size, run.positioned_glyphs(), origin_x, origin_y) {
                         Some(ink) => !matches!(self.reach(ink), Reach::Nowhere),
@@ -969,7 +994,6 @@ impl Painter<'_> {
                     self.stats.culled += 1;
                     continue;
                 }
-                let node = LayoutTree::node_of_brush(run.style().brush);
                 let style = tree
                     .glyph_style(run.style().brush)
                     .map_or(root_style, |s| &**s);
@@ -996,7 +1020,10 @@ impl Painter<'_> {
                             } else {
                                 line.block_min_coord + line.block_max_coord - glyph.y
                             };
-                            let x = origin_x + block * scale;
+                            // Align the baseline on the device-pixel grid, just
+                            // as horizontal runs do. Preserve subpixel advances.
+                            let ascent = metrics.ascent * scale;
+                            let x = (origin_x + block * scale + ascent).round() - ascent;
                             let y = origin_y + glyph.x * scale;
                             if style.writing_mode.is_upright() {
                                 let bounds = path.bounds();
@@ -1016,7 +1043,8 @@ impl Painter<'_> {
                         } else {
                             Transform::from_translate(
                                 origin_x + glyph.x * scale,
-                                origin_y + glyph.y * scale,
+                                (origin_y + (glyph.y - metrics.ascent) * scale).round()
+                                    + metrics.ascent * scale,
                             )
                             .pre_scale(scale, scale)
                         };

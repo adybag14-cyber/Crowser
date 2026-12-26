@@ -98,6 +98,8 @@ enum Op {
     /// An atomic inline box for this element. Parley only places it, so
     /// what is inside does not matter to the shaping.
     InlineBox(Option<NodeId>),
+    /// Inline start/end edge reservation. These positions have no DOM box.
+    Edge(Arc<ComputedValues>, bool),
 }
 
 impl PartialEq for Op {
@@ -108,6 +110,7 @@ impl PartialEq for Op {
             (Op::Pop, Op::Pop) => true,
             (Op::Text(a), Op::Text(b)) => a == b,
             (Op::InlineBox(a), Op::InlineBox(b)) => a == b,
+            (Op::Edge(a, x), Op::Edge(b, y)) => Arc::ptr_eq(a, b) && x == y,
             _ => false,
         }
     }
@@ -195,6 +198,11 @@ impl Ops {
                     3u8.hash(&mut hasher);
                     end.hash(&mut hasher);
                 }
+                Op::Edge(style, start) => {
+                    5u8.hash(&mut hasher);
+                    (style.heap_ptr() as usize).hash(&mut hasher);
+                    start.hash(&mut hasher);
+                }
                 Op::InlineBox(node) => {
                     4u8.hash(&mut hasher);
                     node.hash(&mut hasher);
@@ -242,6 +250,13 @@ impl Ops {
                     builder.push_text(&self.text[text_start..*end]);
                     text_start = *end;
                 }
+                Op::Edge(_, _) => builder.push_inline_box(parley::InlineBox {
+                    id: 0,
+                    kind: parley::InlineBoxKind::InFlow,
+                    index: 0,
+                    width: 0.,
+                    height: 0.,
+                }),
                 Op::InlineBox(_) => {
                     let id = boxes.next().expect("one box per inline box");
                     builder.push_inline_box(parley::InlineBox {
@@ -361,7 +376,12 @@ impl InlineContext {
         if let Some(found) = shaped.and_then(|cache| cache.take(&ops)) {
             let mut layout = found.layout;
             // The same elements, in new boxes.
-            for (inline_box, id) in layout.inline_boxes_mut().iter_mut().zip(&boxes) {
+            for (inline_box, id) in layout
+                .inline_boxes_mut()
+                .iter_mut()
+                .filter(|b| b.id != 0)
+                .zip(&boxes)
+            {
                 inline_box.id = slotmap::Key::data(id).as_ffi();
             }
             return Self {
@@ -433,6 +453,42 @@ fn is_collapsible(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0C')
 }
 
+fn inline_edges(style: &ComputedValues, basis: Option<f32>) -> (f32, f32) {
+    use taffy::{CoreStyle, ResolveOrZero};
+    let s = stylo_taffy::TaffyStyloStyle(style, stylo_taffy::Axes::of(style), false);
+    let edges = s.margin().resolve_or_zero(basis, crate::resolve_calc_value)
+        + s.padding()
+            .resolve_or_zero(basis, crate::resolve_calc_value)
+        + s.border().resolve_or_zero(basis, crate::resolve_calc_value);
+    if style.writing_mode.is_bidi_ltr() {
+        (edges.left, edges.right)
+    } else {
+        (edges.right, edges.left)
+    }
+}
+
+impl InlineContext {
+    pub(crate) fn resolve_edges(&mut self, basis: Option<f32>) {
+        let mut edges = self
+            .layout
+            .inline_boxes_mut()
+            .iter_mut()
+            .filter(|b| b.id == 0);
+        if let Some(first) = edges.next() {
+            let widths = self.ops.items.iter().filter_map(|op| match op {
+                Op::Edge(style, start) => {
+                    let (a, b) = inline_edges(style, basis);
+                    Some(if *start { a } else { b })
+                }
+                _ => None,
+            });
+            for (edge, width) in std::iter::once(first).chain(edges).zip(widths) {
+                edge.width = width;
+            }
+        }
+    }
+}
+
 impl Pusher<'_> {
     fn push_item(&mut self, item: InlineItem) {
         match item {
@@ -468,6 +524,12 @@ impl Pusher<'_> {
                 self.transform = style.clone_text_transform();
                 self.ws = ws_mode(&style);
                 self.ops.push_span(&style, brush_for(node));
+                let start = inline_edges(&style, Some(0.));
+                let probe = inline_edges(&style, Some(100.));
+                if start.0 != 0. || probe.0 != 0. {
+                    self.flush_space();
+                    self.ops.items.push(Op::Edge(style.clone(), true));
+                }
                 if self.dom.is_html_element(node, "br") {
                     self.first = None;
                     // A forced break: spaces before it are dropped, as are
@@ -492,6 +554,10 @@ impl Pusher<'_> {
                     if let Some(text) = self.pseudo(node, catpaw_style::Pseudo::After) {
                         self.push_pseudo(text);
                     }
+                }
+                if start.1 != 0. || probe.1 != 0. {
+                    self.flush_space();
+                    self.ops.items.push(Op::Edge(style.clone(), false));
                 }
                 self.ops.pop();
                 self.transform = outer_transform;
