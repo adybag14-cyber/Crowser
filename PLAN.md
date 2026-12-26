@@ -85,5 +85,15 @@ See [the WPT report](bench/wpt/README.md), [client results](bench/protocol-resul
 - [x] Run all 40 direct upstream protocol cases on the revised controller, including concurrent clients, timeouts, events and context lifetimes.
 - [x] Verify the full client matrix on the optimized controller and preserve unresolved failures.
 - [x] Retain same-address history entries, dispatch popstate on traversal and accept dialog replies on active CDP sessions.
-- [ ] Measure ef8747c across the full paired WPT selection and archive any regressions.
+- [x] Measure ef8747c across the full paired WPT selection and archive any regressions.
 - [ ] Reach Chromium coverage with the independent Rust engine. Keep gaps open until verified.
+
+## Remaining Chromium passes after ef8747c
+
+The [paired history](bench/wpt/PROGRESS.md) groups missing Chromium passes by area. Use the [file-level results](bench/wpt/0.3.0-dev.5/README.md) to identify both gains and regressions.
+
+- [ ] Close 8,057 functional gaps. Start with embedded content, navigation, HTML scripts and forms.
+- [ ] Close 11,080 visual gaps. Prioritize writing modes, CSS2 flow, tables, positioning and text. Inspect the 592 completely white passes separately.
+- [ ] Diagnose 6 missing crash checks under the same limits. A crash check alone does not show feature correctness.
+- [ ] Bring up the Apple silicon dev.3 executable on an ARM64 Mac. The cross-build verified only its binary format, linked libraries and ad hoc signature.
+- [ ] Rerun the full automation matrix for the history and modal changes. The two focused passes do not modify the earlier 244-of-360 measurement.

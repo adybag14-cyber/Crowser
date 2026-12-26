@@ -10,6 +10,7 @@ All rows use the [same selection](../../tests/wpt/README.md) of 50,743 Web Platf
 | [Crowser 0.3.0-dev](0.3.0-dev/README.md) | 10,144 | 11,953 | 638 | 1,676 |
 | [Crowser 0.3.0-dev.2](0.3.0-dev.2/README.md) | 10,892 | 12,539 | 635 | 1,676 |
 | [Crowser 0.3.0-dev.3](0.3.0-dev.3/README.md) | 11,036 | 12,985 | 592 | 1,676 |
+| [Crowser 0.3.0-dev.5](0.3.0-dev.5/README.md) | 11,052 | 12,985 | 592 | 1,676 |
 | [Blood 0.1.1](blood-0.1.1/summary.json) | 14,883 | 17,768 | 139 | 1,682 |
 | Chromium 151.0.7922.108 | 18,710 | 23,543 | 128 | 1,641 |
 
@@ -26,16 +27,19 @@ All rows use the [same selection](../../tests/wpt/README.md) of 50,743 Web Platf
 | 0.3.0-dev.3 | Functional files | 150 | 6 | +144 | 8,073 | 4,291 |
 | 0.3.0-dev.3 | Visual references | 707 | 261 | +446 | 11,080 | 5,991 |
 | 0.3.0-dev.3 | Crash checks | 0 | 0 | +0 | 6 | 6 |
+| 0.3.0-dev.5 | Functional files | 24 | 8 | +16 | 8,057 | 4,275 |
+| 0.3.0-dev.5 | Visual references | 0 | 0 | +0 | 11,080 | 5,991 |
+| 0.3.0-dev.5 | Crash checks | 0 | 0 | +0 | 6 | 6 |
 
 ## What remains
 
 A pass unique to Crowser cannot compensate for a missing Chromium pass. The counter below further distinguishes features lost from the original implementation from behaviour neither independent browser implements successfully. This is an outcome comparison. Test infrastructure differences and timeouts can also cause a mismatch.
 
-- Functional files still miss **8,073** Chromium passes. Blood passes 4,291 of these. Crowser has 399 passes that Chromium lacks.
+- Functional files still miss **8,057** Chromium passes. Blood passes 4,275 of these. Crowser has 399 passes that Chromium lacks.
 - Visual references still miss **11,080** Chromium passes. Blood passes 5,991 of these. Crowser has 522 passes that Chromium lacks.
 - Crash checks still miss **6** Chromium passes. Blood passes 6 of these. Crowser has 41 passes that Chromium lacks.
 
-The engines both passed 10,637 functional files. They reported an equal subtest count on 10,633 of these. Comparing totals cannot establish equal subtest identity. References compare an engine with its own expected rendering. White matches and crash-only checks are weak evidence of feature support.
+The engines both passed 10,653 functional files. They reported an equal subtest count on 10,649 of these. Comparing totals cannot establish equal subtest identity. References compare an engine with its own expected rendering. White matches and crash-only checks are weak evidence of feature support.
 
 ## Largest remaining groups
 
@@ -50,7 +54,7 @@ The engines both passed 10,637 functional files. They reported an equal subtest 
 | css/css-grid/alignment | 202 | 49 | 36 | 1 |
 | html/semantics/forms | 167 | 106 | 123 | 0 |
 | websockets | 148 | 44 | 4 | 0 |
-| xhr | 132 | 96 | 3 | 1 |
+| xhr | 133 | 97 | 3 | 2 |
 | css/css-conditional/container-queries | 126 | 48 | 56 | 0 |
 | css/cssom-view | 119 | 78 | 4 | 2 |
 | css/cssom | 116 | 81 | 4 | 0 |
@@ -81,4 +85,4 @@ The engines both passed 10,637 functional files. They reported an equal subtest 
 
 ## Reproduction
 
-Run `python3 tests/wpt/history.py --through 0.3.0-dev.3` from the checkout to validate and compare the published results. The [driver and setup](../../tests/wpt/README.md) describe the pinned WPT checkout, custom runner and origin configuration. Linux x64 runs differ in system load and scheduling. The [engine notes](../../ENGINE.md) explain the scope of the Rust port.
+Run `python3 tests/wpt/history.py --through 0.3.0-dev.5` from the checkout to validate and compare the published results. The [driver and setup](../../tests/wpt/README.md) describe the pinned WPT checkout, custom runner and origin configuration. Linux x64 runs differ in system load and scheduling. The [engine notes](../../ENGINE.md) explain the scope of the Rust port.

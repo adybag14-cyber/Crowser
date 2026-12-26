@@ -58,7 +58,7 @@ def rate(passed,n):
 
 def main():
     p=argparse.ArgumentParser()
-    p.add_argument("--version",default="0.3.0-dev")
+    p.add_argument("--version",default="0.3.0-dev.5")
     p.add_argument("--previous",default="0.2.2")
     p.add_argument("--require-parity",action="store_true",help="Exit unsuccessfully when a Chromium pass is missing")
     args=p.parse_args()
@@ -66,6 +66,10 @@ def main():
     results=assess(previous,current,blood)
     before,latest,control=previous[0],current[0],blood[0]
     gaps=any(row["need"] for row in results.values())
+    extra=[]
+    if args.version=="0.3.0-dev.5":
+        extra.append("- This later run used 12 functional workers, eight visual workers and two crash workers. The three earlier development runs used eight, five and two. The per-file deadlines stayed fixed. Higher concurrency can change scheduling and timeouts.")
+        extra.append("- The primary change since aa66453 is live event streaming plus controller work. A further same-address history and modal dialog change on main was tested separately. All 144 selected history files retained their pass/fail status in that focused check.")
     lines=[
         "# Independent engine WPT results","",
         f"Tested [Crowser {args.version}](https://github.com/adybag14-cyber/Crowser/commit/{latest['revision']}) on Linux x64 against Crowser {args.previous}, Blood Browser 0.1.1 and Chrome for Testing headless shell {latest['chromium']}. The Rust browser runs independently. Chromium and Blood are separate controls. Every comparison uses the same 50,743 IDs in the [pinned selection](../../../tests/wpt/README.md), including failures and timeouts.","",
@@ -92,6 +96,7 @@ def main():
         f"- Functional files require every reported subtest to pass and an OK harness status. Of the files shared with Chromium, {f['shared_subtests']:,} also reported the same subtest count. Equal counts cannot prove identical test names. The new engine reported {fg['crowser_passing_subtests']:,} passing subtests of {fg['crowser_subtests']:,} reported. Chromium reported {fg['chromium_passing_subtests']:,} of {fg['chromium_subtests']:,}.",
         f"- Reference rendering compares each engine's screenshot with its own reference images. The Rust result includes {v['blank']:,} entirely white passes. Removing those leaves {v['current']-v['blank']:,} other passes. Some references are intentionally empty.",
         "- Crash checks only ask whether capture completes in budget. A missing feature can make a page easier to capture. These counts alone cannot establish stability.",
+        *extra,
         "- A custom runner drives real WPT files on a loopback server in a private Linux network. The same Chromium and Blood rows are reused from the previous comparison. Runs differ in scheduling and system load. This is a conformance comparison of a selection, independent of the earlier performance timings.","",
         "## Feature groups","",
         "The tables list the groups directly affected by the changes, plus the largest unclosed gaps. The downloadable files include every test outcome and all directory totals. Directory counts include all passes, including passes unique to one browser.",""])

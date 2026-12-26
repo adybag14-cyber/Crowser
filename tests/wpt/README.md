@@ -98,13 +98,28 @@ python3 tests/wpt/report.py "$TESTROOT" --secure-controls --version 0.3.0-dev \
 python3 tests/wpt/progress.py --version 0.3.0-dev --previous 0.2.2
 ```
 
-For the later checkpoints keep all three suite arguments and concurrency counts. Substitute the following version, executable, prefix and matching output folder. The 0.2.2 baseline stays fixed in the published reports.
+For the next two checkpoints keep the same three commands and concurrency counts. Use these versions, executable names, prefixes and matching output folders. The 0.2.2 baseline stays fixed in the published reports.
 
 | Native source | Version | Executable | Result prefix |
 | --- | --- | --- | --- |
 | d223789 | 0.3.0-dev | independent01 | ind01 |
 | e031853 | 0.3.0-dev.2 | independent02 | ind02 |
 | aa66453 | 0.3.0-dev.3 | independent03 | ind03 |
+| ef8747c | 0.3.0-dev.5 | independent05 | ind05 |
+
+The final controller and streaming run uses additional workers to shorten the overall run. This changes scheduling pressure and can affect timeouts. The case list, per-file limits, flags, references and controls are unchanged. The 0.3.0-dev.4 build is used for the separate 360-case protocol matrix.
+
+```sh
+(cd "$TESTROOT" && sudo ./isolate.sh independent05 testharness ind05-harness 12)
+(cd "$TESTROOT" && sudo ./isolate.sh independent05 reftest ind05-ref 8)
+(cd "$TESTROOT" && sudo ./isolate.sh independent05 crashtest ind05-crash 2)
+python3 tests/wpt/report.py "$TESTROOT" --secure-controls --version 0.3.0-dev.5 \
+  --binary independent05 --prefix ind05 --out bench/wpt/0.3.0-dev.5
+python3 tests/wpt/progress.py --version 0.3.0-dev.5 --previous 0.2.2
+python3 tests/wpt/history.py --through 0.3.0-dev.5
+```
+
+The subsequent e876c6f change to same-document traversal and modal dialogs was checked separately in the debug profile with `./isolate.sh dialog06 testharness dialog-history 2 0 html/browsers/history/` after copying that debug executable into the lab as `dialog06`. Its 144 file outcomes are kept out of the native runs.
 
 The progress report compares the previous Rust result, current Rust result, Blood and Chromium by exact file ID. It verifies the control selection, Chromium binary, per-file outcome and subtest counts before counting gains and losses. Pass `--require-parity` to return a failing status if even one Chromium file pass is missing. A clean result on this selection would still require checking subtest identity and the rest of WPT before making a browser-wide claim.
 

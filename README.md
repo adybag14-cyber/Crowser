@@ -10,13 +10,15 @@ The port implements eleven page commands and the surrounding automation protocol
 
 ### Web Platform Tests
 
-[The native run at aa66453](bench/wpt/0.3.0-dev.3/README.md) used Blood's 50,743-file selection. **Chromium parity is still open.** Crowser missed 8,073 files Chromium passed in the functional suite and 11,080 in visual comparisons. Extra passes do not offset those gaps.
+[The native run at ef8747c](bench/wpt/0.3.0-dev.5/README.md) used Blood's 50,743-file selection. **Chromium parity is still open.** Crowser missed 8,057 files Chromium passed in the functional suite and 11,080 in visual comparisons. Extra passes do not offset those gaps.
 
-| Group | Files | Crowser 0.2.2 | Crowser 0.3.0-dev.3 | Blood 0.1.1 | Chromium |
+| Group | Files | Crowser 0.2.2 | Crowser 0.3.0-dev.5 | Blood 0.1.1 | Chromium |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Functional | 21,686 | 8,005 | 11,036 | 14,883 | 18,710 |
+| Functional | 21,686 | 8,005 | 11,052 | 14,883 | 18,710 |
 | Visual | 27,375 | 9,984 | 12,985 | 17,768 | 23,543 |
 | Crash checks | 1,682 | 1,676 | 1,676 | 1,682 | 1,641 |
+
+The full run predates the separate history and dialog changes in e876c6f. The [downloadable dev.3 build](bench/wpt/0.3.0-dev.3/README.md) has its own measurements.
 
 [Results by version and feature](bench/wpt/PROGRESS.md) include gained and lost passes, fully white images and per-file outcomes. A crash check asks only whether capture finished within budget. The [earlier releases](bench/wpt/README.md) use the same controls.
 
