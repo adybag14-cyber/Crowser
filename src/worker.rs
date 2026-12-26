@@ -74,8 +74,10 @@ impl Worker {
         max: usize,
     ) -> Result<(String, Vec<u8>)> {
         self.jobs += 1;
-        serde_json::to_writer(&mut self.input, &(j, &*s, id, max))?;
-        self.input.write_all(b"\n")?;
+        // ChildStdin is unbuffered. Send one frame per job, not one write per token.
+        let mut frame = serde_json::to_vec(&(j, &*s, id, max))?;
+        frame.push(b'\n');
+        self.input.write_all(&frame)?;
         self.input.flush()?;
         let mut line = String::new();
         self.output.read_line(&mut line)?;

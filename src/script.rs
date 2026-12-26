@@ -25,7 +25,7 @@ fn evaluate(cx: &mut Context, code: &str) -> Result<V> {
 }
 pub fn saved(tools: &mut Tools, script: &str) -> Result<V> {
     let mut cx = Context::default();
-    cx.runtime_limits_mut().set_loop_iteration_limit(10_000_000);
+    cx.runtime_limits_mut().set_loop_iteration_limit(1_000_000);
     let methods = tools
         .schemas()
         .iter()
@@ -39,7 +39,7 @@ pub fn saved(tools: &mut Tools, script: &str) -> Result<V> {
             "void (async(page)=>{{\n{script}\n}})(page).then(value=>{{done=true;output=value??last}},err=>{{done=true;failure=String(err)}})"
         ),
     )?;
-    for _ in 0..10000 {
+    for step in 1..=10000 {
         cx.run_jobs().map_err(|e| anyhow!("script_error: {e}"))?;
         if evaluate(&mut cx, "done")? == true {
             let fail = evaluate(&mut cx, "failure")?;
@@ -64,7 +64,7 @@ pub fn saved(tools: &mut Tools, script: &str) -> Result<V> {
         });
         let (error, value) = match result {
             Ok(v) => (false, v),
-            Err(e) => (true, V::from(e.to_string())),
+            Err(e) => (true, V::from(format!("step {step} ({name}) failed: {e}"))),
         };
         evaluate(
             &mut cx,

@@ -39,6 +39,13 @@ pub fn discovery(state: &State, r: &Request) -> Result<Response> {
     Ok(Response::json(200, value))
 }
 
+struct Paused {
+    id: V,
+    sid: String,
+    frame: String,
+    loader: String,
+    url: String,
+}
 struct Connection {
     b: Browser,
     events: Vec<V>,
@@ -55,6 +62,10 @@ struct Connection {
     mouse: (f32, f32),
     end: bool,
     trace: bool,
+    intercepts: HashMap<String, V>,
+    pending: HashMap<String, Paused>,
+    enabled: HashSet<String>,
+    browser_sessions: HashSet<String>,
 }
 impl Connection {
     fn new(state: &State) -> Result<Self> {
@@ -94,6 +105,10 @@ impl Connection {
             mouse: (0., 0.),
             end: false,
             trace: opts.tools.trace,
+            intercepts: HashMap::new(),
+            pending: HashMap::new(),
+            enabled: HashSet::new(),
+            browser_sessions: HashSet::new(),
         })
     }
     fn send(&mut self, sid: &str, name: &str, p: V) {
@@ -122,11 +137,28 @@ impl Connection {
     fn attach(&mut self, id: &str, waiting: bool) -> String {
         let sid = self.b.id("session-");
         self.attached.insert(sid.clone(), id.into());
-        self.root(
+        let parent = if self.browser_sessions.contains(&self.sid) {
+            self.sid.clone()
+        } else {
+            String::new()
+        };
+        self.send(
+            &parent,
             "Target.attachedToTarget",
             json!({"sessionId":sid,"targetInfo":self.info(id),"waitingForDebugger":waiting}),
         );
         sid
+    }
+    fn release_session(&mut self, sid: &str) {
+        self.runtimes.remove(sid);
+        self.worlds.remove(sid);
+        self.intercepts.remove(sid);
+        self.browser_sessions.remove(sid);
+        self.pending.retain(|_, p| p.sid != sid);
+        self.enabled.retain(|key| {
+            key.split_once(':')
+                .is_none_or(|(session, _)| session != sid)
+        });
     }
     fn close(&mut self, id: &str) -> Result<()> {
         self.b.close(id)?;
@@ -138,8 +170,7 @@ impl Connection {
             .collect();
         for sid in sessions {
             self.attached.remove(&sid);
-            self.runtimes.remove(&sid);
-            self.worlds.remove(&sid);
+            self.release_session(&sid);
             self.root(
                 "Target.detachedFromTarget",
                 json!({"sessionId":sid,"targetId":id}),
@@ -171,7 +202,7 @@ impl Connection {
     fn lifecycle(&mut self, loader: &str, name: &str) {
         self.event("Page.lifecycleEvent",json!({"frameId":self.b.current,"loaderId":loader,"name":name,"timestamp":self.timestamp()}));
     }
-    fn navigate(&mut self, url: &str, html: Option<String>) -> Result<V> {
+    fn started(&mut self, url: &str) -> Result<(String, String)> {
         let frame = self.b.current.clone();
         let loader = self.b.id("load-");
         self.loaders.insert(frame.clone(), loader.clone());
@@ -179,17 +210,47 @@ impl Connection {
         let ts = self.timestamp();
         let req = json!({"url":url,"method":"GET","headers":{},"initialPriority":"VeryHigh","referrerPolicy":"strict-origin-when-cross-origin"});
         self.event("Network.requestWillBeSent",json!({"requestId":loader,"loaderId":loader,"frameId":frame,"documentURL":url,"request":req,"timestamp":ts,"wallTime":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs_f64(),"initiator":{"type":"other"},"type":"Document","redirectHasExtraInfo":false}));
-        if let Err(e) = self.b.goto(url, html) {
+        Ok((frame, loader))
+    }
+    fn navigate(&mut self, url: &str, html: Option<String>) -> Result<V> {
+        if html.is_none()
+            && let Ok(mut target) = url::Url::parse(url)
+        {
+            let mut old = self.b.tab()?.url.clone();
+            let frag = target.fragment().map(str::to_string);
+            target.set_fragment(None);
+            old.set_fragment(None);
+            if old == target && frag.is_some() {
+                self.b
+                    .tab_mut()?
+                    .eval(&format!("history.pushState(null,'',{})", quote(url)))?;
+                self.b.visit(url);
+                self.event(
+                    "Page.navigatedWithinDocument",
+                    json!({"frameId":self.b.current,"url":url,"navigationType":"fragment"}),
+                );
+                return Ok(json!({"frameId":self.b.current,"isDownload":false}));
+            }
+        }
+        let (frame, loader) = self.started(url)?;
+        let result = self.b.goto(url, html);
+        self.finished(frame, loader, result)
+    }
+    fn finished(&mut self, frame: String, loader: String, result: Result<()>) -> Result<V> {
+        if let Err(e) = result {
             self.event("Network.loadingFailed",json!({"requestId":loader,"timestamp":self.timestamp(),"type":"Document","errorText":e.to_string()}));
             self.event("Page.frameStoppedLoading", json!({"frameId":frame}));
             return Ok(json!({"frameId":frame,"loaderId":loader,"errorText":e.to_string()}));
         }
         let t = self.b.tab()?;
-        let source = t
-            .read("html", &self.b.config)?
-            .as_str()
-            .unwrap_or_default()
-            .to_string();
+        let source = if let Some(raw) = &t.source {
+            raw.clone()
+        } else {
+            t.read("html", &self.b.config)?
+                .as_str()
+                .unwrap_or_default()
+                .into()
+        };
         let len = source.len();
         if self.responses.len() >= 16 {
             self.responses.clear()
@@ -407,6 +468,12 @@ impl Connection {
                 }
             }
             "Target.setAutoAttach" => {}
+            "Target.attachToBrowserTarget" => {
+                let id = self.b.id("browser-session-");
+                self.browser_sessions.insert(id.clone());
+                self.root("Target.attachedToTarget",json!({"sessionId":id,"targetInfo":self.info("browser"),"waitingForDebugger":false}));
+                return Ok(json!({"sessionId":id}));
+            }
             "Target.attachToTarget" => {
                 let id = s("targetId");
                 ensure!(self.b.tabs.contains_key(id), "no target");
@@ -414,6 +481,7 @@ impl Connection {
             }
             "Target.detachFromTarget" => {
                 let id = s("sessionId");
+                self.release_session(id);
                 if let Some(t) = self.attached.remove(id) {
                     self.root(
                         "Target.detachedFromTarget",
@@ -448,9 +516,38 @@ impl Connection {
                 );
             }
             "Page.navigate" => return self.navigate(s("url"), None),
+            "Page.getNavigationHistory" => return Ok(self.b.navigation_history()),
+            "Page.navigateToHistoryEntry" => {
+                let index = p["entryId"]
+                    .as_u64()
+                    .context("entryId required")?
+                    .checked_sub(1)
+                    .context("invalid entryId")? as usize;
+                let history = self.b.navigation_history();
+                let url = history["entries"][index]["url"]
+                    .as_str()
+                    .context("entry out of range")?;
+                if self.b.history_index() != index {
+                    let (frame, loader) = self.started(url)?;
+                    let result = self.b.move_to(index);
+                    return self.finished(frame, loader, result);
+                }
+            }
+            "Fetch.enable" => {
+                self.intercepts
+                    .insert(self.sid.clone(), p["patterns"].clone());
+            }
+            "Fetch.disable" => {
+                self.intercepts.remove(&self.sid);
+            }
+            "Fetch.failRequest" | "Fetch.continueRequest" | "Fetch.fulfillRequest" => {
+                return self.resume(m, p);
+            }
             "Page.reload" => {
                 let url = self.b.tab()?.url.to_string();
-                return self.navigate(&url, None);
+                let (id, loader) = self.started(&url)?;
+                let result = self.b.travel(0);
+                return self.finished(id, loader, result);
             }
             "Page.setDocumentContent" => {
                 let url = self.b.tab()?.url.to_string();
@@ -506,10 +603,41 @@ impl Connection {
         if self.trace {
             eprintln!("cdp {} {m}", self.sid)
         }
+        if !v["id"].is_number() {
+            return vec![json!({"id":null,"error":{"code":-32600,"message":"Missing command id"}})];
+        }
+        if !self.sid.is_empty()
+            && !self.attached.contains_key(&self.sid)
+            && !self.browser_sessions.contains(&self.sid)
+        {
+            return vec![
+                json!({"id":v["id"],"sessionId":self.sid,"error":{"code":-32001,"message":"Session with given id not found."}}),
+            ];
+        }
         let mut response = json!({"id":v["id"]});
         if !self.sid.is_empty() {
             response["sessionId"] = self.sid.clone().into()
         }
+        if m == "Page.navigate" && self.intercept(&v).unwrap_or(false) {
+            return std::mem::take(&mut self.events);
+        }
+        let tracked =
+            m.starts_with("Input.") || matches!(m, "Runtime.evaluate" | "Runtime.callFunctionOn");
+        let before = if tracked {
+            if let Some(id) = self.attached.get(&self.sid) {
+                let _ = self.b.switch(id);
+            }
+            self.b.tab_mut().ok().and_then(|t| t.live().ok()).map(|p| {
+                (
+                    p.url(),
+                    p.state().epoch,
+                    p.dom().version(),
+                    p.dom().child_elements(p.dom().document()).next(),
+                )
+            })
+        } else {
+            None
+        };
         match self.command(m, &v["params"]) {
             Ok(data) => {
                 if self.trace && !data["exceptionDetails"].is_null() {
@@ -523,6 +651,11 @@ impl Connection {
                 }
                 response["error"] = json!({"code":if e.to_string().starts_with("unknown method"){-32601}else{-32000},"message":e.to_string()})
             }
+        }
+        if let Some((url, epoch, version, root)) = before {
+            self.observe(url, epoch, version, root);
+        } else if matches!(m, "Page.navigate" | "Page.reload") {
+            self.console()
         }
         self.events.push(response);
         std::mem::take(&mut self.events)
@@ -693,7 +826,22 @@ impl Connection {
                 let frame = page.current_frame();
                 match s("type") {
                     "mouseReleased" => {
-                        page.input_in(frame, |cx| Ok(input::click_at(cx, pos.0, pos.1)))?;
+                        let modifiers = p["modifiers"].as_i64().unwrap_or_default();
+                        let opts = input::ClickOptions {
+                            button: match s("button") {
+                                "right" => 2,
+                                "middle" => 1,
+                                _ => 0,
+                            },
+                            count: p["clickCount"].as_u64().unwrap_or(1).clamp(1, 255) as u8,
+                            shift: modifiers & 8 != 0,
+                            alt: modifiers & 1 != 0,
+                            ctrl: modifiers & 2 != 0,
+                            meta: modifiers & 4 != 0,
+                        };
+                        page.input_in(frame, |cx| {
+                            Ok(input::click_at_with(cx, pos.0, pos.1, opts))
+                        })?;
                     }
                     "mouseMoved" => {
                         page.input_in(frame, |cx| Ok(input::pointer_move(cx, pos.0, pos.1)))?;
@@ -710,6 +858,30 @@ impl Connection {
                     }
                     _ => {}
                 }
+            }
+            "DOM.getAttributes" => {
+                let id = self.node_id(p)?;
+                return Ok(json!({"attributes":self.node_json(id,0)?["attributes"]}));
+            }
+            "DOM.setAttributeValue"
+            | "DOM.removeAttribute"
+            | "DOM.setOuterHTML"
+            | "DOM.setNodeValue"
+            | "DOM.removeNode" => {
+                let id = self.node_id(p)?;
+                let obj = self.node_expr(id)?;
+                let op = match m {
+                    "DOM.setAttributeValue" => format!(
+                        "{obj}.setAttribute({},{})",
+                        quote(s("name")),
+                        quote(s("value"))
+                    ),
+                    "DOM.removeAttribute" => format!("{obj}.removeAttribute({})", quote(s("name"))),
+                    "DOM.setOuterHTML" => format!("{obj}.outerHTML={}", quote(s("outerHTML"))),
+                    "DOM.setNodeValue" => format!("{obj}.nodeValue={}", quote(s("value"))),
+                    _ => format!("{obj}.remove()"),
+                };
+                self.b.tab_mut()?.eval(&op)?;
             }
             "DOM.getDocument" => {
                 return Ok(json!({"root":self.node_json(1,p["depth"].as_i64().unwrap_or(1))?}));
@@ -816,7 +988,10 @@ impl Connection {
                     let _ = self.b.tab_mut()?.live()?.eval("window.focus()");
                 }
             }
-            "Audits.enable"
+            "Inspector.enable"
+            | "Inspector.disable"
+            | "Emulation.setEmitTouchEventsForMouse"
+            | "Audits.enable"
             | "Audits.disable"
             | "WebMCP.enable"
             | "WebMCP.disable"
@@ -844,7 +1019,18 @@ impl Connection {
             | "Browser.setDownloadBehavior"
             | "Security.enable"
             | "Page.setBypassCSP"
-                if !matches!(m, "Page.setBypassCSP") || p["enabled"] != true => {}
+                if !matches!(m, "Page.setBypassCSP") || p["enabled"] != true =>
+            {
+                if m.ends_with(".enable") {
+                    self.enabled.insert(format!("{}:{m}", self.sid));
+                } else if m.ends_with(".disable") {
+                    self.enabled.remove(&format!(
+                        "{}:{}.enable",
+                        self.sid,
+                        m.trim_end_matches(".disable")
+                    ));
+                }
+            }
             _ => bail!("unknown method {m}"),
         }
         Ok(json!({}))
@@ -859,23 +1045,8 @@ impl Connection {
             {
                 return Ok(1);
             }
-            let index = self
-                .b
-                .tab_mut()?
-                .eval(&format!(
-                    "Array.from(document.querySelectorAll('*')).indexOf({})",
-                    Self::object(object)
-                ))?
-                .as_u64()
-                .context("not a DOM element")?;
-            return self.b.tab()?.with_dom(|d| {
-                d.traverse(d.document())
-                    .enumerate()
-                    .filter(|(_, x)| d.is_element(*x))
-                    .nth(index as usize)
-                    .map(|(i, _)| i + 1)
-                    .context("element gone")
-            });
+            let value=self.b.tab_mut()?.eval(&format!("(node=>{{const w=document.createTreeWalker(document);let i=1;while(w.nextNode()){{i++;if(w.currentNode===node)return i}}return null}})({})",Self::object(object)))?;
+            return value.as_u64().map(|n| n as usize).context("detached node");
         }
         Ok(p["nodeId"]
             .as_u64()
@@ -886,16 +1057,23 @@ impl Connection {
         if id == 1 {
             return Ok("document".into());
         }
-        let selector = self
-            .b
-            .tab()?
-            .with_dom(|d| {
-                d.traverse(d.document())
-                    .nth(id.saturating_sub(1))
-                    .map(|n| crate::browser::path(d, n))
-            })
-            .context("node not found")?;
-        Ok(format!("document.querySelector({})", quote(&selector)))
+        self.b.tab()?.with_dom(|d| {
+            let mut node = d
+                .traverse(d.document())
+                .nth(id.saturating_sub(1))
+                .context("node not found")?;
+            let mut parts = Vec::new();
+            while let Some(parent) = d.parent(node) {
+                let index = d
+                    .children(parent)
+                    .position(|n| n == node)
+                    .context("detached node")?;
+                parts.push(format!(".childNodes[{index}]"));
+                node = parent;
+            }
+            parts.reverse();
+            Ok(format!("document{}", parts.join("")))
+        })
     }
     fn node_json(&self, id: usize, depth: i64) -> Result<V> {
         let tab = self.b.tab()?;
@@ -913,5 +1091,175 @@ impl Connection {
             }
             Ok(describe(d,n,&map,if depth<0{64}else{depth.min(64)},&self.b.current))
         })
+    }
+}
+
+impl Connection {
+    fn console(&mut self) {
+        if !self.runtimes.contains(&self.sid) {
+            return;
+        }
+        let Ok(tab) = self.b.tab_mut() else { return };
+        let Ok(page) = tab.live() else { return };
+        for msg in page.state().take_console_messages() {
+            self.event("Runtime.consoleAPICalled",json!({"type":msg.level.as_str(),"args":[{"type":"string","value":msg.text}],"executionContextId":1,"timestamp":self.timestamp()*1000.}));
+        }
+    }
+    fn observe(
+        &mut self,
+        old: url::Url,
+        epoch: u64,
+        version: u64,
+        root: Option<catpaw_dom::NodeId>,
+    ) {
+        let Ok(tab) = self.b.tab_mut() else { return };
+        let Ok(page) = tab.live() else { return };
+        let url = page.url();
+        let navigated = page.state().epoch != epoch;
+        let written = page.dom().version() != version;
+        let reopened = written
+            && !navigated
+            && page.dom().child_elements(page.dom().document()).next() != root;
+        let status = page.document().status;
+        tab.url = url.clone();
+        if navigated {
+            tab.source = None;
+            tab.status = status;
+            self.b.visit(url.as_str());
+            if let Ok((frame, loader)) = self.started(url.as_str()) {
+                let _ = self.finished(frame, loader, Ok(()));
+            }
+        } else if old != url {
+            self.b.visit(url.as_str());
+            self.event("Page.navigatedWithinDocument",json!({"frameId":self.b.current,"url":url.as_str(),"navigationType":if old.path()==url.path(){"fragment"}else{"historyApi"}}));
+        }
+        self.console();
+        if reopened {
+            let loader = self
+                .loaders
+                .get(&self.b.current)
+                .cloned()
+                .unwrap_or_else(|| self.b.current.clone());
+            for name in ["init", "DOMContentLoaded", "load", "networkIdle"] {
+                self.lifecycle(&loader, name)
+            }
+            self.event("Page.loadEventFired", json!({"timestamp":self.timestamp()}));
+            self.event(
+                "Page.frameStoppedLoading",
+                json!({"frameId":self.b.current}),
+            );
+        }
+        if written && self.enabled.contains(&format!("{}:DOM.enable", self.sid)) {
+            self.event("DOM.documentUpdated", json!({}));
+        }
+    }
+    // Keep the original Page.navigate command pending until its request has
+    // been continued, answered or failed by the intercepting session.
+    fn intercept(&mut self, v: &V) -> Result<bool> {
+        let url = v["params"]["url"].as_str().context("URL required")?;
+        if !url.starts_with("http") || self.intercepts.is_empty() {
+            return Ok(false);
+        }
+        let target = self
+            .attached
+            .get(&self.sid)
+            .cloned()
+            .unwrap_or_else(|| self.b.current.clone());
+        let session = self
+            .intercepts
+            .iter()
+            .find(|(sid, patterns)| {
+                if !sid.is_empty() && self.attached.get(*sid) != Some(&target) {
+                    return false;
+                }
+                patterns.as_array().is_none_or(|patterns| {
+                    patterns.is_empty()
+                        || patterns.iter().any(|pattern| {
+                            if pattern["requestStage"] == "Response"
+                                || pattern["resourceType"]
+                                    .as_str()
+                                    .is_some_and(|s| s != "Document")
+                            {
+                                return false;
+                            }
+                            let glob = pattern["urlPattern"].as_str().unwrap_or("*");
+                            let re = regex::escape(glob).replace("\\*", ".*").replace("\\?", ".");
+                            regex::Regex::new(&format!("^{re}$")).is_ok_and(|r| r.is_match(url))
+                        })
+                })
+            })
+            .map(|(sid, _)| sid.clone());
+        let Some(session) = session else {
+            return Ok(false);
+        };
+        ensure!(self.pending.len() < 64, "too many intercepted requests");
+        self.b.switch(&target)?;
+        let (frame, loader) = self.started(url)?;
+        let id = self.b.id("intercept-");
+        self.send(&session,"Fetch.requestPaused",json!({"requestId":id,"networkId":loader,"frameId":frame,"resourceType":"Document","request":{"url":url,"method":"GET","headers":self.b.config.headers,"initialPriority":"VeryHigh","referrerPolicy":"strict-origin-when-cross-origin"}}));
+        self.pending.insert(
+            id,
+            Paused {
+                id: v["id"].clone(),
+                sid: self.sid.clone(),
+                frame,
+                loader,
+                url: url.to_string(),
+            },
+        );
+        Ok(true)
+    }
+    fn resume(&mut self, method: &str, p: &V) -> Result<V> {
+        let id = p["requestId"].as_str().context("missing requestId")?;
+        let pending = self.pending.remove(id).context("unknown paused request")?;
+        self.b.switch(&pending.frame)?;
+        let sid = std::mem::replace(&mut self.sid, pending.sid.clone());
+        let loaded = (|| -> Result<()> {
+            match method {
+                "Fetch.failRequest" => bail!(
+                    "net::ERR_{}",
+                    p["errorReason"]
+                        .as_str()
+                        .unwrap_or("ABORTED")
+                        .to_ascii_uppercase()
+                ),
+                "Fetch.fulfillRequest" => {
+                    let data = STANDARD.decode(p["body"].as_str().unwrap_or_default())?;
+                    self.b.goto(
+                        &pending.url,
+                        Some(String::from_utf8_lossy(&data).into_owned()),
+                    )?;
+                    let tab = self.b.tab_mut()?;
+                    tab.status = p["responseCode"].as_u64().unwrap_or(200).clamp(100, 599) as u16;
+                    for header in p["responseHeaders"].as_array().into_iter().flatten() {
+                        if let Some(name) = header["name"].as_str() {
+                            tab.headers[name.to_ascii_lowercase()] = header["value"].clone()
+                        }
+                    }
+                    Ok(())
+                }
+                _ => {
+                    let saved = self.b.config.headers.clone();
+                    for header in p["headers"].as_array().into_iter().flatten() {
+                        if let (Some(name), Some(value)) =
+                            (header["name"].as_str(), header["value"].as_str())
+                        {
+                            self.b.config.headers.insert(name.into(), value.into());
+                        }
+                    }
+                    let result = self.b.goto(p["url"].as_str().unwrap_or(&pending.url), None);
+                    self.b.config.headers = saved;
+                    result
+                }
+            }
+        })();
+        let nav = self.finished(pending.frame, pending.loader, loaded);
+        self.sid = sid;
+        let mut answer = json!({"id":pending.id,"result":nav?});
+        if !pending.sid.is_empty() {
+            answer["sessionId"] = pending.sid.into()
+        }
+        self.events.push(answer);
+        Ok(json!({}))
     }
 }

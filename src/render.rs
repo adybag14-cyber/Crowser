@@ -41,14 +41,20 @@ pub fn render(session: &mut Session, j: &Job, id: &str) -> Result<Output> {
     let start = Instant::now();
     let mut tab = session.open(j, false)?;
     let loaded = Instant::now();
-    let mut envelope = json!({"url":tab.url.as_str(),"status":tab.status,"title":tab.title()});
+    let mut envelope = if j.json || j.timings {
+        json!({"url":tab.url.as_str(),"status":tab.status,"title":tab.title()})
+    } else {
+        V::Null
+    };
     let kind = j.kind.as_str();
     let wrap = j.json || j.timings;
     let out = match kind {
         "screenshot" => {
             let shot = tab.snapshot(j)?;
-            envelope["width"] = shot.width.into();
-            envelope["height"] = shot.height.into();
+            if wrap {
+                envelope["width"] = shot.width.into();
+                envelope["height"] = shot.height.into();
+            }
             Output {
                 mime: shot.mime,
                 bytes: shot.bytes,
@@ -84,7 +90,10 @@ pub fn render(session: &mut Session, j: &Job, id: &str) -> Result<Output> {
             } else {
                 Output {
                     mime,
-                    bytes: value.as_str().unwrap_or_default().as_bytes().to_vec(),
+                    bytes: match value {
+                        V::String(s) => s.into_bytes(),
+                        _ => Vec::new(),
+                    },
                 }
             }
         }

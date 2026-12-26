@@ -111,7 +111,11 @@ fn font_fallback(css: &str) -> String {
     let pat=FAMILY.get_or_init(||regex::Regex::new(r#"(?i)([\s:])(?:['"]?(?:Arial|Helvetica|Verdana|Tahoma|Roboto|Segoe UI)['"]?)(\s*[;}])"#).unwrap());
     pat.replace_all(css, "${1}sans-serif${2}").into_owned()
 }
-pub fn pixels(tab: &Tab, j: &Job) -> Result<RgbaImage> {
+pub fn paint(
+    tab: &Tab,
+    j: &Job,
+    mut text: Option<&mut Vec<crate::pdf::Line>>,
+) -> Result<RgbaImage> {
     tab.with_dom(|d| {
         let base = first(d, d.document(), "base[href]")
             .and_then(|n| tab.url.join(d.attr(n, "href")?).ok())
@@ -165,7 +169,7 @@ pub fn pixels(tab: &Tab, j: &Job) -> Result<RgbaImage> {
                 }
             }
         }
-        let render = |styles: &mut StyleEngine| -> Result<Pixmap> {
+        let mut render = |styles: &mut StyleEngine| -> Result<Pixmap> {
             styles.restyle(d);
             let tree = LayoutTree::build(BuildInput {
                 dom: d,
@@ -219,6 +223,9 @@ pub fn pixels(tab: &Tab, j: &Job) -> Result<RgbaImage> {
                     && opts.width as f32 * opts.height as f32 * j.scale.powi(2) <= 64_000_000.,
                 "too_large: capture dimensions out of bounds"
             );
+            if let Some(lines) = text.take() {
+                crate::pdf::text_layer(d, styles, &tree, &opts, lines);
+            }
             let content = catpaw_paint::Content {
                 replaced: &|id| {
                     images
@@ -238,8 +245,10 @@ pub fn pixels(tab: &Tab, j: &Job) -> Result<RgbaImage> {
             let black = render(&mut styles)?;
             for (w, b) in map
                 .data_mut()
-                .chunks_exact_mut(4)
-                .zip(black.data().chunks_exact(4))
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(black.data().as_chunks::<4>().0.iter())
             {
                 let a = 255 - w[0].saturating_sub(b[0]);
                 w[3] = a;
@@ -257,7 +266,7 @@ pub fn pixels(tab: &Tab, j: &Job) -> Result<RgbaImage> {
     })
 }
 pub fn shot(tab: &Tab, j: &Job) -> Result<Shot> {
-    let img = pixels(tab, j)?;
+    let img = paint(tab, j, None)?;
     let (width, height) = img.dimensions();
     let mut bytes = Vec::new();
     let mime = if matches!(j.format.as_str(), "jpeg" | "jpg") {

@@ -23,6 +23,7 @@ pub struct Tab {
     pub url: Url,
     pub status: u16,
     pub headers: V,
+    pub source: Option<String>,
     pub notes: Vec<String>,
     pub markdown: Option<String>,
     pub folder: Option<std::path::PathBuf>,
@@ -58,10 +59,42 @@ impl Session {
             encoding,
             headers,
         } = self.load(j, &mut options, url)?;
+        let source = interactive.then(|| html.clone());
         let mut notes = Vec::new();
         let raw = markdown.then(|| html.clone());
         // Parse only once on script-free pages, including large scraping jobs.
-        let needs_script = j.javascript && !j.blocked("script") && has_active_markup(&html);
+        let mut needs_script = j.javascript && !j.blocked("script") && has_active_markup(&html);
+        // Data blocks (for example JSON-LD) do not require a JavaScript realm.
+        let mut parsed = None;
+        if needs_script && html.contains("type=") && !interactive && !j.wants("data") {
+            let dom = parse(&html, &url, true);
+            needs_script = dom.descendants(dom.document()).any(|id| {
+                let Some(el) = dom.element(id) else {
+                    return false;
+                };
+                match read::tag(&dom, id) {
+                    "script" => {
+                        let mime = el
+                            .attr("type")
+                            .unwrap_or_default()
+                            .split(';')
+                            .next()
+                            .unwrap_or("")
+                            .trim()
+                            .to_ascii_lowercase();
+                        mime.is_empty()
+                            || mime == "module"
+                            || mime.contains("javascript")
+                            || mime.contains("ecmascript")
+                            || mime == "text/jscript"
+                            || mime == "text/livescript"
+                    }
+                    "iframe" | "frame" | "object" => true,
+                    _ => el.attrs.iter().any(|a| a.local().starts_with("on")),
+                }
+            });
+            parsed = Some(dom)
+        }
         let live = interactive
             || needs_script
             || j.wants("data")
@@ -101,8 +134,12 @@ impl Session {
                 }
                 html = catpaw_dom::to_html(&d, d.document(), true);
             }
+            let mut sources = Vec::new();
             if j.javascript && !j.blocked("script") && needs_script {
-                html = prepare_scripts(html, &url, j, &options, encoding, start, &mut notes)?;
+                let prepared =
+                    prepare_scripts(html, &url, j, &options, encoding, start, &mut notes)?;
+                html = prepared.0;
+                sources = prepared.1;
             }
             if !self.init.is_empty() {
                 let source = self.init.join("\n;\n").replace("</script", "<\\/script");
@@ -116,6 +153,21 @@ impl Session {
             let time_left = Duration::from_millis(j.timeout_ms).saturating_sub(start.elapsed());
             options.net.timeout = time_left.mul_f32(0.8).max(Duration::from_millis(1));
             let mut p = Page::from_html(&url, &html, &options).map_err(script_error)?;
+            if !sources.is_empty() && p.url() == url {
+                // The fallback decoder stages bytes in data URLs. Restore each
+                // unchanged source attribute before exposing the live document.
+                let mut dom = p.state().dom.borrow_mut();
+                for id in read::all(&dom, dom.document(), "script[src]") {
+                    if let Some(attr) = dom
+                        .element_mut(id)
+                        .and_then(|e| e.attrs.iter_mut().find(|v| &**v.local() == "src"))
+                        && let Some(index) =
+                            sources.iter().position(|(data, _)| data == &attr.value)
+                    {
+                        attr.value = sources.remove(index).1;
+                    }
+                }
+            }
             p.eval(include_str!("visibility.js"))
                 .map_err(script_error)?;
             if !j.blocked("style") {
@@ -160,7 +212,9 @@ impl Session {
             }
             Content::Live(Box::new(p))
         } else {
-            Content::Static(Box::new(parse(&html, &url, j.javascript)))
+            Content::Static(Box::new(
+                parsed.unwrap_or_else(|| parse(&html, &url, j.javascript)),
+            ))
         };
         let mut tab = Tab {
             content,
@@ -168,6 +222,7 @@ impl Session {
             url: url.clone(),
             status,
             headers,
+            source,
             notes,
             folder: if self.files && j.html.is_none() && url.scheme() == "file" {
                 url.to_file_path()
@@ -204,12 +259,13 @@ fn prepare_scripts(
     encoding: &str,
     start: Instant,
     notes: &mut Vec<String>,
-) -> Result<String> {
+) -> Result<(String, Vec<(String, String)>)> {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use encoding_rs::Encoding;
     if (encoding == "UTF-8" && j.timeout_ms > 5000) || !matches!(url.scheme(), "http" | "https") {
-        return Ok(html);
+        return Ok((html, vec![]));
     }
+    let mut sources = vec![];
     let mut doc = parse(&html, url, true);
     let mut changed = false;
     let mut timeout = false;
@@ -277,6 +333,7 @@ fn prepare_scripts(
             "data:application/javascript;base64,{}",
             STANDARD.encode(script.as_bytes())
         );
+        sources.push((data.clone(), doc.attr(n, "src").unwrap_or_default().into()));
         doc.element_mut(n)
             .unwrap()
             .attrs
@@ -286,11 +343,14 @@ fn prepare_scripts(
             .value = data;
         changed = true
     }
-    Ok(if changed {
-        catpaw_dom::to_html(&doc, doc.document(), true)
-    } else {
-        html
-    })
+    Ok((
+        if changed {
+            catpaw_dom::to_html(&doc, doc.document(), true)
+        } else {
+            html
+        },
+        sources,
+    ))
 }
 fn has_active_markup(html: &str) -> bool {
     // A conservative scan keeps pages with event attributes on the active path.

@@ -329,30 +329,35 @@ pub fn run(args: Vec<String>) -> Result<u8> {
             let mut sess = session.clone();
             let j = Job::parse(&cmd, data.clone())?;
             let name = id.clone();
-            let process = move || {
-                let r = render(&mut sess, &j, &name);
-                (sess, r)
-            };
-            if many {
-                results.push((
-                    id,
-                    Some(
-                        std::thread::Builder::new()
-                            .stack_size(crate::STACK)
-                            .spawn(process)?,
-                    ),
-                    None,
-                ))
-            } else {
-                results.push((id, None, Some(process())))
-            }
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(j.timeout_ms);
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            let handle = std::thread::Builder::new()
+                .name(format!("page-{name}"))
+                .stack_size(crate::STACK)
+                .spawn(move || {
+                    let result = render(&mut sess, &j, &name);
+                    let _ = tx.send((sess, result));
+                })?;
+            results.push((id, until, rx, handle))
         }
-        for (id, handle, ready) in results {
-            let (sess, result) = if let Some(h) = handle {
-                h.join().map_err(|_| anyhow!("internal: worker panicked"))?
-            } else {
-                ready.unwrap()
-            };
+        for (id, until, rx, handle) in results {
+            // An outer deadline also covers native calls where the script
+            // interpreter cannot reach another interrupt check.
+            let (sess, result) =
+                match rx.recv_timeout(until.saturating_duration_since(std::time::Instant::now())) {
+                    Ok(pair) => {
+                        let _ = handle.join();
+                        pair
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => (
+                        session.clone(),
+                        Err(anyhow!("timeout: page deadline exceeded")),
+                    ),
+                    Err(_) => (
+                        session.clone(),
+                        Err(anyhow!("internal: page worker stopped")),
+                    ),
+                };
             let path = output.replace("{n}", &id);
             match result {
                 Ok(Output { bytes, .. }) => emit(&path, &bytes, sync)?,

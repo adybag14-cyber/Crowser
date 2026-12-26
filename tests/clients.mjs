@@ -46,6 +46,22 @@ async function browserTest(name) {
       await page.click('#go');
       assert.equal(await page.evaluate(()=>document.querySelector('h1').textContent),'Done');
       console.log(name,'click passed');
+      await page.goto(url + '/second', {waitUntil:'load',timeout:8000});
+      await page.goBack({waitUntil:'load',timeout:8000});
+      assert.equal(page.url(),url+'/');
+      await page.goForward({waitUntil:'load',timeout:8000});
+      assert.equal(page.url(),url+'/second');
+      console.log(name,'navigation history passed');
+      if (name === 'playwright') {
+        await page.route('**/intercept',r=>r.fulfill({status:201,contentType:'text/html',body:'<title>Routed</title><h1>From interceptor</h1>'}));
+      } else {
+        await page.setRequestInterception(true);
+        page.on('request', r=>r.respond({status:201,contentType:'text/html',body:'<title>Routed</title><h1>From interceptor</h1>'}));
+      }
+      const intercepted = await page.goto(url+'/intercept',{waitUntil:'load',timeout:8000});
+      assert.equal(intercepted.status(),201);
+      assert.equal(await page.title(),'Routed');
+      console.log(name,'document interception passed');
       await page.close();
     } finally { await browser.close(); }
   });

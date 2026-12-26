@@ -142,6 +142,10 @@ impl Browser {
     }
     pub fn goto(&mut self, url: &str, html: Option<String>) -> Result<()> {
         self.load(url, html)?;
+        self.visit(url);
+        Ok(())
+    }
+    pub fn visit(&mut self, url: &str) {
         let h = self.history.entry(self.current.clone()).or_default();
         h.entries.truncate(h.at + 1);
         h.entries.push(url.into());
@@ -149,6 +153,37 @@ impl Browser {
             h.entries.remove(0);
         }
         h.at = h.entries.len() - 1;
+    }
+    pub fn navigation_history(&self) -> V {
+        let Some(h) = self.history.get(&self.current) else {
+            return json!({"currentIndex":0,"entries":[]});
+        };
+        json!({"currentIndex":h.at,"entries":h.entries.iter().enumerate().map(|(i,url)|json!({"id":i+1,"url":url,"userTypedURL":url,"title":if i==h.at{self.tab().map(|t|t.title()).unwrap_or_default()}else{String::new()},"transitionType":"link"})).collect::<Vec<_>>()})
+    }
+    pub fn history_index(&self) -> usize {
+        self.history.get(&self.current).map_or(0, |h| h.at)
+    }
+    pub fn move_to(&mut self, entry: usize) -> Result<()> {
+        let h = self.history.get_mut(&self.current).context("no history")?;
+        ensure!(entry < h.entries.len(), "unknown entry");
+        let url = h.entries[entry].clone();
+        let index = h.at;
+        let delta = entry as isize - index as isize;
+        if delta != 0 {
+            let mut from = self.tab()?.url.clone();
+            let mut to = net::parse_url(&url)?;
+            from.set_fragment(None);
+            to.set_fragment(None);
+            if from == to {
+                let target = crate::page::quote(&url);
+                self.tab_mut()?
+                    .eval(&format!("history.replaceState(history.state,'',{target})"))?;
+                self.tab_mut()?.url = net::parse_url(&url)?;
+                self.history.get_mut(&self.current).unwrap().at = entry;
+            } else {
+                self.travel(delta)?
+            }
+        }
         Ok(())
     }
     fn load(&mut self, url: &str, html: Option<String>) -> Result<()> {
@@ -178,9 +213,9 @@ impl Browser {
             .context("no_such_element: no history")?;
         let at = h.at.saturating_add_signed(delta).min(h.entries.len() - 1);
         if at != h.at || delta == 0 {
-            h.at = at;
             let url = h.entries[at].clone();
-            self.load(&url, None)?
+            self.load(&url, None)?;
+            self.history.get_mut(&self.current).unwrap().at = at;
         }
         Ok(())
     }

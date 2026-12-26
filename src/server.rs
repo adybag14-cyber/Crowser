@@ -78,6 +78,8 @@ pub struct Options {
     pub proxy_server: Option<String>,
     #[command(flatten)]
     pub tools: Settings,
+    #[arg(long)]
+    pub user_data_dir: Option<std::path::PathBuf>,
     pub start_url: Option<String>,
 }
 impl Options {
@@ -435,6 +437,38 @@ fn mcp(state: &State, r: &Request) -> Result<Response> {
         return Ok(Response::json(405, json!({})));
     }
     let msg = r.data()?;
+    let modern = msg["method"] == "server/discover"
+        || r.header("mcp-protocol-version") == "2026-07-28"
+        || msg["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"].is_string();
+    if modern {
+        let method = msg["method"].as_str().unwrap_or_default();
+        let name = msg["params"]["name"].as_str().unwrap_or_default();
+        if r.header("mcp-protocol-version") != "2026-07-28"
+            || r.header("mcp-method") != method
+            || method == "tools/call" && r.header("mcp-name") != name
+        {
+            return Ok(Response::json(
+                400,
+                json!({"jsonrpc":"2.0","id":msg["id"],"error":{"code":-32020,"message":"Header mismatch"}}),
+            ));
+        }
+        if method != "tools/call" {
+            let mut tools = Tools::new(state.opts.tools.clone())?;
+            return Ok(Response::json(200, tools.rpc(&msg).unwrap_or_default()));
+        }
+        let (key, actor) = if let Some(handle) = msg["params"]["arguments"]["browser"].as_str() {
+            let id = format!("modern-{handle}");
+            (id.clone(), state.session(&id)?)
+        } else {
+            state.new_session("modern-")?
+        };
+        let mut reply = actor.call(move |tools| tools.rpc(&msg).unwrap_or_default())?;
+        if let Some(text) = reply["result"]["content"][0]["text"].as_str() {
+            reply["result"]["content"][0]["text"] =
+                format!("browser={}\n{text}", key.trim_start_matches("modern-")).into()
+        }
+        return Ok(Response::json(200, reply));
+    }
     let (key, actor) = if msg["method"] == "initialize" {
         state.new_session("mcp-")?
     } else {
@@ -600,6 +634,12 @@ pub fn serve(args: Vec<String>) -> Result<u8> {
         pool.reserve(opts.workers)?
     }
     if opts.cdp {
+        if let Some(folder) = &opts.user_data_dir {
+            std::fs::create_dir_all(folder)?;
+            let mut endpoint = std::fs::File::create_new(folder.join("DevToolsActivePort"))
+                .context("io: use a fresh data directory")?;
+            write!(endpoint, "{}\n/devtools/browser/crowser\n", address.port())?;
+        }
         eprintln!("DevTools listening on ws://{address}/devtools/browser/crowser")
     }
     let state = Arc::new(State {
