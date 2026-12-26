@@ -1,0 +1,60 @@
+name: Portable archives
+on:
+  push:
+    branches: ['builds/portable']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, name: linux-x64, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-22.04-arm, name: linux-arm64, target: aarch64-unknown-linux-gnu }
+          - { os: macos-15-intel, name: macos-x64, target: x86_64-apple-darwin }
+          - { os: macos-15, name: macos-arm64, target: aarch64-apple-darwin }
+          - { os: windows-2025, name: windows-x64, target: x86_64-pc-windows-msvc }
+          - { os: windows-11-arm, name: windows-arm64, target: aarch64-pc-windows-msvc }
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 110
+    env:
+      TARGET: ${{ matrix.target }}
+      PLATFORM: ${{ matrix.name }}
+      TOOLCHAIN: 1.99.1
+      CARGO_BUILD_JOBS: '3'
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+      # Override the checkout's machine-local flags for distributed builds.
+      RUSTFLAGS: ${{ startsWith(matrix.name, 'windows') && '-C target-feature=+crt-static' || '-C debuginfo=0' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Select the native Rust host
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$TOOLCHAIN-$TARGET" --profile minimal --no-self-update
+          rustc "+$TOOLCHAIN-$TARGET" -Vv
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: target
+          key: portable-2-${{ matrix.target }}-${{ env.TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}
+      - name: Compile and test the archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          export RUSTUP_TOOLCHAIN="$TOOLCHAIN-$TARGET"
+          cargo build --locked --release --target "$TARGET"
+          python3 packaging/archive.py "$PLATFORM" "$TARGET"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: crowser-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

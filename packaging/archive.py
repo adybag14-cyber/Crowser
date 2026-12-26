@@ -1,0 +1,107 @@
+"""Build a tested single-platform distribution from a locked Cargo release."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def run(*args):
+    return subprocess.check_output(args, cwd=ROOT, text=True, encoding="utf8", timeout=180)
+
+
+def notices(dest, metadata):
+    """Retain packaged dependency notices without leaking Cargo home paths."""
+    names = {"license", "licence", "copying", "notice", "copyright", "unlicense",
+             "third-party-notices", "third_party_licenses"}
+    catalogue = []
+    for package in sorted(metadata["packages"], key=lambda v:(v["name"], v["version"])):
+        if package["name"] == "crowser":
+            continue
+        src = Path(package["manifest_path"]).parent
+        label = package["name"] + "-" + package["version"]
+        text = []
+        for path in sorted(src.iterdir()):
+            base = path.name.lower().split(".")[0]
+            if not any(base == n or base.startswith(n + "-") for n in names):
+                continue
+            if path.is_file() and path.stat().st_size < 2048 * 1024:
+                text.append(path.read_text(encoding="utf8", errors="replace"))
+        url = "https://crates.io/crates/" + package["name"] + "/" + package["version"]
+        entry = [label, package.get("license") or package.get("license_file") or "", url, *text]
+        catalogue.append("\n".join(entry))
+    (dest/"THIRD-PARTY.txt").write_text("\n\n".join(catalogue),encoding="utf8")
+
+
+def test(exe, version):
+    assert run(str(exe),"version").strip() == "crowser " + version
+    assert run(str(exe),"markdown","--html","<h1>Mint</h1>").strip() == "# Mint"
+    doc = "<h1>Early</h1><script>document.querySelector('h1').textContent='Late'</script>"
+    result = json.loads(run(str(exe),"render","--outputs","text,data","--html",doc,
+                            "--script","document.querySelector('h1').textContent"))
+    assert result == {"text":"Late","data":"Late"}, result
+    png = subprocess.check_output([str(exe),"screenshot","--html",doc,
+                                   "--viewport","320x200"],timeout=60)
+    assert png[:8] == b"\x89PNG\r\n\x1a\n"
+    print(f"Native smoke passed on {platform.system()} {platform.machine()}",flush=True)
+
+
+def main():
+    arg = argparse.ArgumentParser()
+    arg.add_argument("platform")
+    arg.add_argument("target")
+    args = arg.parse_args()
+    if not __debug__:
+        raise RuntimeError("enable assertions")
+    triple = args.target
+    windows = args.platform.startswith("windows")
+    metadata = json.loads(run("cargo","metadata","--format-version","1","--locked",
+                              "--filter-platform",triple))
+    crate = next(p for p in metadata["packages"] if p["name"] == "crowser")
+    version = crate["version"]
+    exe = Path(metadata["target_directory"])/triple/"release"/("crowser.exe" if windows else "crowser")
+    dest = ROOT/"dist"
+    dest.mkdir(exist_ok=True)
+    name = f"crowser-{version}-{args.platform}"
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)/name
+        folder.mkdir()
+        shutil.copy2(exe,folder/exe.name)
+        for file in ["LICENSE","NOTICE.md","README.md","COVERAGE.md"]:
+            shutil.copyfile(ROOT/file,folder/file)
+        shutil.copytree(ROOT/"licenses",folder/"licenses")
+        shutil.copytree(ROOT/"examples",folder/"examples")
+        notices(folder,metadata)
+        info={"platform":args.platform, "target":triple, "version":version,
+              "source":run("git","rev-parse","HEAD").strip(), "rustc":run("rustc","-Vv"),
+              "rustflags":os.environ.get("RUSTFLAGS",""),
+              "binary_sha256":hashlib.sha256(exe.read_bytes()).hexdigest()}
+        assert "target-cpu=native" not in info["rustflags"] and info["rustflags"]
+        assert f"host: {triple}" in info["rustc"]
+        (folder/"BUILD.json").write_text(json.dumps(info,indent=2)+"\n",encoding="utf8")
+        test(folder/exe.name,version)
+        if windows:
+            out=dest/(name+".zip")
+            with zipfile.ZipFile(out,"w",zipfile.ZIP_DEFLATED,compresslevel=9) as zf:
+                for path in sorted(folder.rglob("*")):
+                    if path.is_file():
+                        zf.write(path,path.relative_to(tmp))
+        else:
+            out=dest/(name+".tar.gz")
+            with tarfile.open(out,"w:gz") as tf:
+                tf.add(folder,arcname=name)
+    digest=hashlib.sha256(out.read_bytes()).hexdigest()
+    (dest/(out.name+".sha256")).write_text(digest+"  "+out.name+"\n",encoding="ascii")
+    print(digest, out.name)
+
+
+if __name__=="__main__":
+    main()

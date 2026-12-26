@@ -3,3 +3,5 @@ __pycache__/
 *.pyc
 /bench/tmp
 /node_modules
+
+/dist/

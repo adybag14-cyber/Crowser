@@ -28,3 +28,8 @@
 
 - 05:39–05:49. Captured the Blood reference matrix and Crowser matrix. The bounded runner isolated the high-memory Node client case to unchanged-address in-document back navigation. It counts as failed. All 360 cases are listed in bench/protocol-results.json. Crowser passed 223 and Blood 345. Windows release d2ed6af9b18044762376a99c668517cb3bd312071d18a1260f1ad15ffc520cfd passed the HTTP worker and agent tests, a local page render and screenshot, and both Node automation clients. Linux release 920833ce76662511d985316e5c63bae14ec50514ec7b19f9c511743077758e27 is the executable used for timing.
 - 05:49–05:50. With both builds and compatibility runs stopped, ran 30 measured pairs plus four warm-up pairs for 13 CLI and 13 warm HTTP jobs. All checks succeeded. Crowser led 7 CLI and 3 HTTP comparisons, Blood led 2 CLI and 3 HTTP comparisons, and 9 results were inconclusive. PDF has a separate structural check in each mode and no winner. Recorded raw samples and the generated report under bench/.
+
+
+## 2026-12-26 • 0.2 release work
+
+- 07:38–07:43 UTC. Confirmed the published port branch and clean working tree. Selected x64 and ARM64 native builds on Linux, Windows and macOS, including all upstream binary targets. Kept the native CPU setting for local timings only. Retrieved WPT at 38815ba225aac5315b7a87d3f9e300f48053e2e7 and generated the official manifest. Prepared a separate loopback-only Linux network namespace for testing and Chrome for Testing 151.0.7922.108 as the Chromium control.

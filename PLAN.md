@@ -22,3 +22,11 @@ Each checked item above records an implemented work area. [Coverage](COVERAGE.md
 - [ ] Extend CDP and WebDriver BiDi command coverage. Recheck unchanged-URL history traversal with the memory-bounded client.
 - [ ] Close the gaps in advanced graphics, SVG, fonts, WebGL, codecs, browser storage, worker APIs and print fidelity.
 - [ ] Extend authentication, agent controls and platform parity, then run the larger independent conformance suites.
+
+
+## 0.2 cross-platform release
+
+- [ ] Build and smoke test portable x64 and ARM64 archives for Linux, Windows and macOS.
+- [ ] Measure Crowser against Chromium on the same pinned Web Platform Tests. Keep timeouts and failures in the denominator.
+- [ ] Profile JS startup, transport, visibility and capture. Recheck previous losing workloads using the unchanged inputs.
+- [ ] Publish verified archives, notices, checksums, per-case results and limitations.
