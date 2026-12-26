@@ -75,6 +75,7 @@ pub mod svg_raster;
 mod traversal;
 mod ui_events;
 mod url_api;
+pub mod validation;
 mod webcrypto;
 mod websocket;
 mod window;

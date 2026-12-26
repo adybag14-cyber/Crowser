@@ -23,6 +23,12 @@ aside, h1, h2, h3, h4, h5, h6, hgroup, nav, section, dir, dd, dl, dt, menu, ol,
 ul, details, summary, fieldset, optgroup, option, frameset, frame { display: block; }
 
 li { display: list-item; }
+ol {list-style-type:decimal}
+ul, menu {list-style-type:disc}
+:is(ul,ol,menu) :is(ul,menu) {list-style-type:circle}
+:is(ul,ol,menu) :is(ul,ol,menu) :is(ul,menu) {list-style-type:square}
+q::before{content:open-quote}
+q::after{content:close-quote}
 ul, ol, menu, dir { padding-inline-start: 40px; }
 blockquote, figure, dd { margin-inline: 40px; }
 p, blockquote, figure, dl, ul, ol, menu, dir, pre, listing, plaintext, xmp,

@@ -9,7 +9,6 @@ use style::computed_values::position::T as Position;
 use style::properties::ComputedValues;
 use style::servo_arc::Arc;
 use style::values::computed::Display;
-use style::values::computed::counters::{Content, ContentItem};
 use style::values::specified::box_::{DisplayInside, DisplayOutside};
 
 use crate::inline::{InlineContext, InlineItem, PseudoText, ShapedCache};
@@ -57,6 +56,7 @@ pub(crate) fn build(
     let Some(style) = styles.primary_style(root) else {
         return;
     };
+    tree.generated = crate::generated::Generated::collect(dom, styles, root);
     let mut builder = Builder {
         tree,
         dom,
@@ -186,6 +186,16 @@ impl Builder<'_> {
             return;
         }
         let mut items = Vec::new();
+        if let Some(text) = self.tree.generated.markers.get(&el)
+            && self.tree.boxes[container].style.clone_list_style_position()
+                == style::computed_values::list_style_position::T::Inside
+        {
+            items.push(FlowItem::Inline(InlineItem::Pseudo(PseudoText {
+                owner: el,
+                style: self.tree.boxes[container].style.clone(),
+                text: text.clone(),
+            })));
+        }
         self.collect_pseudo(container, el, Pseudo::Before, &mut items);
         let dom = self.dom;
         for child in dom.iter_rendered_children(el) {
@@ -262,15 +272,7 @@ impl Builder<'_> {
         if style.get_box().display.is_none() {
             return None;
         }
-        let Content::Items(items) = &style.get_counters().content else {
-            return None;
-        };
-        let mut text = String::new();
-        for item in items.items.iter() {
-            if let ContentItem::String(s) = item {
-                text.push_str(s);
-            }
-        }
+        let text = self.tree.generated.text(el, pseudo)?;
         Some(PseudoText {
             owner: el,
             text,
@@ -353,7 +355,7 @@ impl Builder<'_> {
         self.dom.ancestors(el).find_map(|ancestor| {
             let id = *self.tree.node_box.get(ancestor)?;
             (self.tree.boxes[id].positioning != Positioning::Static
-                || !self.tree.boxes[id].style.clone_transform().0.is_empty())
+                || crate::query::transformed(&self.tree.boxes[id].style))
             .then_some(id)
         })
     }

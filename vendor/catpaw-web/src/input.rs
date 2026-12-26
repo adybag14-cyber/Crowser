@@ -814,6 +814,9 @@ fn control_value(cx: &mut Cx<'_>, el: NodeId, kind: Editable) -> String {
 fn set_control_value(cx: &mut Cx<'_>, el: NodeId, kind: Editable, value: String) {
     match kind {
         Editable::TextInput | Editable::TextArea => {
+            if let Some(e) = cx.dom_mut().element_mut(el) {
+                e.value_empty = Some(value.is_empty());
+            }
             cx.page.form_state.borrow_mut().entry(el).or_default().value = Some(value);
         }
         Editable::Content => {

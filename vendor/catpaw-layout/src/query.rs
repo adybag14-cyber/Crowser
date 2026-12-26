@@ -3,7 +3,15 @@
 
 use catpaw_dom::{Dom, NodeId};
 use catpaw_text::parley;
+use style::values::computed::transform::{Rotate, Scale, Transform, TransformOperation, Translate};
 use style::values::specified::box_::Overflow;
+
+pub(crate) fn transformed(style: &style::properties::ComputedValues) -> bool {
+    !style.get_box().transform.0.is_empty()
+        || !matches!(style.clone_translate(), Translate::None)
+        || !matches!(style.clone_rotate(), Rotate::None)
+        || !matches!(style.clone_scale(), Scale::None)
+}
 use style::values::specified::ui::PointerEvents;
 
 use crate::inline::node_of_brush;
@@ -58,6 +66,18 @@ pub(crate) fn place(tree: &mut LayoutTree) {
 }
 
 impl LayoutTree {
+    /// The margin box before transforms, in CSS pixels.
+    pub fn margin_box(&self, id: BoxId) -> Rect {
+        let b = self.border_box(id);
+        let m = self.boxes[id].layout.margin;
+        Rect::new(
+            b.x - m.left,
+            b.y - m.top,
+            b.width + m.left + m.right,
+            b.height + m.top + m.bottom,
+        )
+    }
+
     /// CSS transformation about the element's resolved transform-origin,
     /// expressed in document coordinates. The z=0 plane uses the same
     /// affine projection for painting, geometry and pointer hit testing.
@@ -65,8 +85,7 @@ impl LayoutTree {
         use style::values::computed::length::Length;
         let b = &self.boxes[id];
         b.node?;
-        let transform = b.style.clone_transform();
-        if transform.0.is_empty() {
+        if !transformed(&b.style) {
             return None;
         }
         let border = self.border_box(id);
@@ -76,7 +95,30 @@ impl LayoutTree {
             euclid::point2(Length::new(0.), Length::new(0.)),
             euclid::size2(width, height),
         );
-        let (m, _) = transform.to_transform_3d_matrix(Some(&bounds)).ok()?;
+        // Individual properties precede the transform list, regardless of
+        // their CSS declaration order. Resolve percentages on the original box.
+        let mut ops = Vec::new();
+        if let Translate::Translate(x, y, z) = b.style.clone_translate() {
+            ops.push(TransformOperation::Translate3D(x, y, z));
+        }
+        match b.style.clone_rotate() {
+            Rotate::Rotate(angle) => ops.push(TransformOperation::Rotate(angle)),
+            Rotate::Rotate3D(x, y, z, angle) => {
+                ops.push(TransformOperation::Rotate3D(x, y, z, angle))
+            }
+            Rotate::None => {}
+        }
+        if let Scale::Scale(x, y, z) = b.style.clone_scale() {
+            ops.push(TransformOperation::Scale3D(x, y, z));
+        }
+        let transform = &b.style.get_box().transform.0;
+        let list = if ops.is_empty() {
+            &transform[..]
+        } else {
+            ops.extend_from_slice(transform);
+            &ops[..]
+        };
+        let (m, _) = Transform::components_to_transform_3d_matrix(list, Some(&bounds)).ok()?;
         let origin = b.style.clone_transform_origin();
         let x = border.x + origin.horizontal.resolve(width).px();
         let y = border.y + origin.vertical.resolve(height).px();
@@ -131,7 +173,7 @@ impl LayoutTree {
         };
         (
             z,
-            positioned || !b.style.clone_transform().0.is_empty() || b.style.clone_opacity() < 1.,
+            positioned || transformed(&b.style) || b.style.clone_opacity() < 1.,
         )
     }
 

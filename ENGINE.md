@@ -1,6 +1,6 @@
 # Independent engine development
 
-The 0.3.0 development builds on main continue the Rust port. Its browser implementation is independent of Chromium. The older [0.2.2 release](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.2.2) remains the published binary. The code below is newer than that download.
+The 0.3.0 development builds on main continue the independent Rust port. [0.3.0-dev.2](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.2) is available as a portable preview of e031853. The [0.2.2 release](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.2.2) remains the stable download. All engine results here exclude Chromium as a runtime dependency.
 
 ## Why extraction and WPT diverged
 
@@ -19,7 +19,7 @@ For 0.2.2, the paired inventory contains 11,013 functional files passed by Chrom
 | XML and SVG | [Script parser](vendor/catpaw-web/src/scripting.rs) and [SVG renderer](vendor/catpaw-web/src/svg_raster.rs). XML-family documents preserve CDATA, case and namespaces. Static SVG images use resvg with external image resolution disabled. | XML parsing builds the tree before script execution. SVG animation, nested resource loading and full HTML/SVG integration are incomplete. |
 | Fonts and layout | [Font loading](vendor/catpaw-web/src/fonts.rs), [geometry](vendor/catpaw-layout/src/query.rs), [backgrounds](vendor/catpaw-paint/src/backgrounds.rs). Private font collections supply shaping for live documents and workers. Decoded image sizes feed layout. Hit testing and client rectangles use transforms, while layout sizes stay untransformed. | Complex writing modes, pagination, advanced stacking contexts, radial gradients, perspective, full CSS inheritance and layout metrics need more work. |
 
-## Subsequent work on main
+## Additional features in 0.3.0-dev.2
 
 - [Child documents](vendor/catpaw-web/src/frames.rs) are available synchronously in a new blank frame. The parent can write split markup, close it and access a document parsed in its own arena. The child executes in its own realm. A readable document from a completed navigation is copied as a tree with namespaces, raw text, doctypes and template contents. HTML object URLs resolve through the parent’s blob registry. The views still do not track all cross-realm mutations, and writes are buffered until close.
 - [HTML attributes](vendor/catpaw-style/src/hints.rs) supply presentational hints at their own cascade priority, so stylesheet rules override them. The list covers common table, body, image and font attributes. Some legacy colour and dimension syntax remains unsupported.
@@ -28,6 +28,15 @@ For 0.2.2, the paired inventory contains 11,013 functional files passed by Chrom
 - The [Canvas 2D backend](vendor/catpaw-paint/src/canvas.rs) applies text spacing during shaping, reports glyph bounds relative to the selected baseline, scales overlapping corner radii, samples conic and two-circle gradients and respects changes to gradient stops. Path2D parses SVG path data with svgtypes. Font-relative spacing for ch and ex still uses approximations.
 - [ParentNode.moveBefore](vendor/catpaw-web/src/node.rs) updates live ranges, observer records and custom element reactions without tearing down the moved subtree. The engine preserves ordinary input focus. Animation, iframe, fullscreen and cross-document behaviour remains incomplete.
 - [EventSource](vendor/catpaw-bindings-boa/src/extensions/event-source.js) consumes fetch bodies in windows and workers. It handles UTF-8 event fields, retries, cancellation and last-event IDs. Fetch buffers network responses before delivering the body. This limits streams that stay open indefinitely.
+
+## Development after the preview
+
+Changes for 0.3.0-dev.3 include the following capabilities.
+
+- [Form constraints](vendor/catpaw-web/src/validation.rs) use the same Rust validation logic for the form and each control. The live ValidityState covers missing values, email and URL syntax, regular expressions, bounds, decimal steps and custom errors. Date, week, time and month controls have numeric conversions. User edit length checks, bad input reporting and full validation UI are still incomplete.
+- [Focus and selector state](vendor/catpaw-style/src/engine.rs) update with the form, including checkbox changes, placeholder visibility, form reset and focus movement. Input modality for focus-visible is approximate.
+- [Image geometry](vendor/catpaw-paint/src/geometry.rs) covers object fitting and positioning, basic CSS clip paths and rounded corners. The renderer applies individual transforms before the transform list. Rounded borders of different colours, CSS animations, SVG references and 3D perspective remain incomplete.
+- [Generated text](vendor/catpaw-layout/src/generated.rs) supports counter reset, set, increment, nested counters, quotation depth and common list marker formats. Custom counter styles and complex marker placement are incomplete. Painting and inline layout now use the same document font metrics for CSS units. The [line breaker](vendor/parley/src/layout/line_break.rs) distinguishes hanging spaces from individually wrapped preserved spaces.
 
 ## Reproduce targeted checks
 

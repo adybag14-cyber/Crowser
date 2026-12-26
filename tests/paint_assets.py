@@ -50,3 +50,50 @@ with tempfile.TemporaryDirectory() as root:
     right=image.getpixel((78,40))
     assert left[0]>240 and left[2]<15 and right[0]<15 and right[2]>240, (left,right)
     print("Background positioning, gradient, stacking, opacity, translation and SVG pixels passed")
+
+
+    page.write_text("""<!doctype html>
+    <style>
+      body{margin:0}
+      .mask{position:absolute;background:red;width:40px;height:40px;top:0}
+      .mask div{background:lime;width:60px;height:40px}
+      #a{left:0;clip-path:circle(15px at 50% 50%)}
+      #b{left:50px;clip-path:inset(5px 10px round 4px);transform:translateY(10px)}
+      #c{left:100px;clip-path:polygon(0 0,100% 0,0 100%)}
+      #d{top:60px;clip-path:path('M0 10 H30 V30 H0 Z')}
+      img{position:absolute;top:60px;width:40px;height:20px;object-fit:contain;
+          object-position:right center;background:blue;left:50px}
+      #e{top:60px;left:100px;clip-path:ellipse(10px 15px)}
+    </style>
+    <div class=mask id=a><div></div></div><div class=mask id=b></div>
+    <div class=mask id=c></div><div class=mask id=d></div><img src="tile.png">
+    <div class=mask id=e></div>""")
+    image=capture(page.as_uri())
+    for (x,y), expected in {
+        (1,1):(255,255,255),(20,20):(0,255,0),(45,20):(255,255,255),
+        (61,12):(255,255,255),(70,41):(255,0,0),(84,35):(255,255,255),
+        (103,3):(255,0,0),(134,31):(255,255,255),
+        (4,68):(255,255,255),(10,80):(255,0,0),
+        (55,63):(0,0,255),(81,65):(12,34,56),(120,68):(255,0,0),(106,80):(255,255,255)
+    }.items():
+        observed=image.getpixel((x,y))
+        assert observed==expected, ((x,y),expected,observed)
+    print("Path, circle, ellipse, polygon, inset, translated clipping and object fitting passed")
+
+
+    page.write_text("""<!doctype html><style>
+        body{margin:0} .circle{width:40px;height:40px;background:lime;border-radius:50%}
+        main{width:100px;container-type:inline-size}
+        main div{width:50cqw;height:30px;background:red}
+        @container (min-width:90px){main div{background:lime}}
+        .ring{position:absolute;top:0;left:70px;width:30px;height:30px;border:5px solid red;
+              background:blue;border-radius:20px}
+    </style>
+    <div class=circle></div><main><div></div></main><div class=ring></div>""")
+    image=capture(page.as_uri())
+    for point,expect in {
+        (0,0):(255,255,255),(23,12):(0,255,0),(46,54):(0,255,0),
+        (56,54):(255,255,255),(72,1):(255,255,255),(90,2):(255,0,0),(90,20):(0,0,255)
+    }.items():
+        assert image.getpixel(point)==expect, (point,image.getpixel(point),expect)
+    print("Rounded backgrounds, borders and size container queries passed")

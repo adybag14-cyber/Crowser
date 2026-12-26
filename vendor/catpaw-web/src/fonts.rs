@@ -47,6 +47,7 @@ platform_object!(FontFaceSetObject, FontFaceSet);
 pub struct FontSets {
     by_document: RefCell<HashMap<NodeId, ObjectId>>,
     private: RefCell<Option<Arc<Mutex<Fonts>>>>,
+    pub(crate) generation: Cell<u64>,
     bytes: Cell<usize>,
     requests: Cell<usize>,
     seen: RefCell<HashSet<u64>>,
@@ -109,10 +110,17 @@ fn register(page: &PageState, face: &Face, bytes: Arc<Vec<u8>>) -> bool {
         style: face.style,
         ..Default::default()
     };
-    !f.font_cx
+    let added = !f
+        .font_cx
         .collection
         .register_fonts(Blob::new(bytes), Some(info))
-        .is_empty()
+        .is_empty();
+    if added {
+        page.fonts
+            .generation
+            .set(page.fonts.generation.get().wrapping_add(1));
+    }
+    added
 }
 
 pub(crate) fn style_source(page: &PageState, key: u64, base: &url::Url, text: &str) {

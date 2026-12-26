@@ -470,6 +470,7 @@ impl BaseUrl {
 
 #[derive(Default, Debug, Clone)]
 pub struct FormControlState {
+    pub custom_validation: String,
     pub value: Option<String>,
     pub checked: Option<bool>,
     /// An option's selectedness, once script or the user set it.

@@ -86,6 +86,13 @@ pub(crate) fn set_prefs() {
 }
 
 pub(crate) fn make_device(options: &StyleOptions) -> Device {
+    make_device_with_fonts(options, crate::fonts::CatFontMetricsProvider::new())
+}
+
+fn make_device_with_fonts(
+    options: &StyleOptions,
+    metrics: crate::fonts::CatFontMetricsProvider,
+) -> Device {
     let viewport_size = euclid::Size2D::new(options.viewport_width, options.viewport_height);
     let device_size = euclid::Size2D::new(options.viewport_width, options.viewport_height)
         * options.device_pixel_ratio;
@@ -96,7 +103,7 @@ pub(crate) fn make_device(options: &StyleOptions) -> Device {
         viewport_size,
         device_size,
         device_pixel_ratio,
-        Box::new(crate::fonts::CatFontMetricsProvider::new()),
+        Box::new(metrics),
         ComputedValues::initial_values_with_font_override(Font::initial_values()),
         if options.dark_mode {
             PrefersColorScheme::Dark
@@ -141,6 +148,8 @@ type AnonymousStyle = (Arc<ComputedValues>, Arc<ComputedValues>);
 pub struct StyleEngine {
     pub(crate) table: StyleTable,
     size_containers: Vec<NodeId>,
+    metrics: crate::fonts::CatFontMetricsProvider,
+    fonts_generation: u64,
     stylist: Stylist,
     pub(crate) snapshots: SnapshotMap,
     animations: style::animation::DocumentAnimationSet,
@@ -188,7 +197,11 @@ impl StyleEngine {
     pub fn new(options: &StyleOptions) -> Self {
         set_prefs();
         let lock = SharedRwLock::new();
-        let mut stylist = Stylist::new(make_device(options), QuirksMode::NoQuirks);
+        let metrics = crate::fonts::CatFontMetricsProvider::new();
+        let mut stylist = Stylist::new(
+            make_device_with_fonts(options, metrics.clone()),
+            QuirksMode::NoQuirks,
+        );
         let url_data = UrlExtraData(Arc::new(options.base_url.clone()));
         let ua = make_stylesheet(
             crate::UA_STYLESHEET,
@@ -201,6 +214,8 @@ impl StyleEngine {
         Self {
             table: StyleTable::new(lock),
             size_containers: Vec::new(),
+            metrics,
+            fonts_generation: 0,
             stylist,
             snapshots: SnapshotMap::new(),
             animations: Default::default(),
@@ -219,6 +234,19 @@ impl StyleEngine {
             restyled: Restyled::default(),
             counts: (0, 0),
             anonymous: RefCell::new(HashMap::new()),
+        }
+    }
+
+    /// Use the same document-local font set for ch/ex/cap/ic units and
+    /// inline shaping. Registering another face in place changes the epoch.
+    pub fn set_fonts(
+        &mut self,
+        fonts: &std::sync::Arc<std::sync::Mutex<catpaw_text::Fonts>>,
+        epoch: u64,
+    ) {
+        if self.metrics.use_collection(fonts) || self.fonts_generation != epoch {
+            self.fonts_generation = epoch;
+            self.invalidate();
         }
     }
 
@@ -869,6 +897,15 @@ pub(crate) fn element_state(dom: &Dom, id: NodeId) -> ElementState {
         return state;
     }
     let local = &*el.name.local;
+    if el.focused {
+        state.insert(ElementState::FOCUS | ElementState::FOCUSRING);
+    }
+    if el.focus_within {
+        state.insert(ElementState::FOCUS_WITHIN);
+    }
+    if el.has_attr("open") && matches!(local, "details" | "dialog") {
+        state.insert(ElementState::OPEN);
+    }
     if matches!(local, "a" | "area" | "link") && el.has_attr("href") {
         state.insert(ElementState::UNVISITED);
     }
@@ -876,10 +913,7 @@ pub(crate) fn element_state(dom: &Dom, id: NodeId) -> ElementState {
         local,
         "button" | "input" | "select" | "textarea" | "optgroup" | "option" | "fieldset"
     ) {
-        let disabled = el.has_attr("disabled")
-            || dom
-                .ancestors(id)
-                .any(|a| dom.is_html_element(a, "fieldset") && dom.attr(a, "disabled").is_some());
+        let disabled = el.has_attr("disabled") || dom.disabled_by_fieldset(id);
         state.insert(if disabled {
             ElementState::DISABLED
         } else {
@@ -891,9 +925,61 @@ pub(crate) fn element_state(dom: &Dom, id: NodeId) -> ElementState {
             .attr("type")
             .map(|t| t.to_ascii_lowercase())
             .unwrap_or_else(|| "text".to_string());
-        if matches!(ty.as_str(), "checkbox" | "radio") && el.has_attr("checked") {
+        if matches!(ty.as_str(), "checkbox" | "radio")
+            && el.checked.unwrap_or_else(|| el.has_attr("checked"))
+        {
             state.insert(ElementState::CHECKED);
         }
+    }
+    let text_input = local == "textarea"
+        || local == "input"
+            && !el.attr("type").is_some_and(|ty| {
+                matches!(
+                    ty.to_ascii_lowercase().as_str(),
+                    "button"
+                        | "hidden"
+                        | "submit"
+                        | "reset"
+                        | "radio"
+                        | "checkbox"
+                        | "file"
+                        | "image"
+                        | "color"
+                        | "range"
+                )
+            });
+    if text_input
+        && el.has_attr("placeholder")
+        && el.value_empty.unwrap_or_else(|| {
+            if local == "textarea" {
+                dom.text_content(id).is_empty()
+            } else {
+                el.attr("value").unwrap_or("").is_empty()
+            }
+        })
+    {
+        state.insert(ElementState::PLACEHOLDER_SHOWN);
+    }
+    let mutable = if text_input {
+        !el.has_attr("readonly") && !state.contains(ElementState::DISABLED)
+    } else {
+        std::iter::once(id)
+            .chain(dom.ancestors(id))
+            .find_map(|n| dom.attr(n, "contenteditable"))
+            .is_some_and(|v| !v.eq_ignore_ascii_case("false"))
+    };
+    state.insert(if mutable {
+        ElementState::READWRITE
+    } else {
+        ElementState::READONLY
+    });
+    if !local.contains('-')
+        || matches!(
+            el.custom_element_state,
+            catpaw_dom::CustomElementState::Custom(_)
+        )
+    {
+        state.insert(ElementState::DEFINED);
     }
     if local == "option" && el.has_attr("selected") {
         state.insert(ElementState::CHECKED);

@@ -179,9 +179,24 @@ pub fn paint(
         let mut images = std::collections::HashMap::new();
         if !j.blocked("image") {
             let mut size = 0usize;
-            for n in all(d, d.document(), "img[src]").into_iter().take(128) {
+            for n in all(
+                d,
+                d.document(),
+                "img[src],video[poster],object[data],embed[src],input[type=image i][src]",
+            )
+            .into_iter()
+            .take(128)
+            {
+                let attr = match tag(d, n) {
+                    "video" => "poster",
+                    "object" => "data",
+                    _ => "src",
+                };
                 if let Content::Live(page) = &tab.content
-                    && let Some(url) = d.attr(n, "src").and_then(|s| base.join(s).ok())
+                    && let Some(url) = d
+                        .attr(n, attr)
+                        .filter(|s| !s.trim().is_empty())
+                        .and_then(|s| base.join(s.trim()).ok())
                     && let Some(image) = page.state().canvases.image(url.as_str())
                 {
                     size += image.data().len();
@@ -191,7 +206,10 @@ pub fn paint(
                     images.insert(n, image.as_ref().clone());
                     continue;
                 }
-                if let Some(url) = d.attr(n, "src").and_then(|s| base.join(s).ok())
+                if let Some(url) = d
+                    .attr(n, attr)
+                    .filter(|s| !s.trim().is_empty())
+                    .and_then(|s| base.join(s.trim()).ok())
                     && let Some(bytes) = tab
                         .images
                         .get(url.as_str())
@@ -212,6 +230,7 @@ pub fn paint(
             }
         }
         let fonts = web_fonts.load(tab, j);
+        styles.set_fonts(&fonts, 0);
         let backgrounds = std::cell::RefCell::new(std::collections::HashMap::new());
         let background_size = std::cell::Cell::new(0usize);
         let background = |name: &str| -> Option<std::rc::Rc<Pixmap>> {
@@ -243,21 +262,37 @@ pub fn paint(
         };
         let mut render = |styles: &mut StyleEngine| -> Result<Pixmap> {
             styles.restyle(d);
-            let tree = LayoutTree::build(BuildInput {
-                dom: d,
-                styles,
-                fonts: &fonts,
-                image_size: &|node| {
-                    images
-                        .get(&node)
-                        .map(|image| (image.width(), image.height()))
-                },
-                viewport: Viewport {
-                    width: j.width as _,
-                    height: j.height as _,
-                },
-                scroll_offsets: &Default::default(),
-            });
+            // Screenshots and print use a separate render tree. Keep
+            // container query lengths in sync with its actual viewport.
+            let mut pass = 0;
+            let tree = loop {
+                let tree = LayoutTree::build(BuildInput {
+                    dom: d,
+                    styles,
+                    fonts: &fonts,
+                    image_size: &|node| {
+                        images
+                            .get(&node)
+                            .map(|image| (image.width(), image.height()))
+                    },
+                    viewport: Viewport {
+                        width: j.width as _,
+                        height: j.height as _,
+                    },
+                    scroll_offsets: &Default::default(),
+                });
+                pass += 1;
+                if pass >= 12
+                    || !styles.has_size_containers()
+                    || !styles.update_containers(|node| {
+                        let rect = tree.content_box(tree.box_of(node)?);
+                        Some((rect.width, rect.height))
+                    })
+                {
+                    break tree;
+                }
+                styles.restyle(d);
+            };
             let mut opts = Options {
                 width: j.width,
                 height: j.height,

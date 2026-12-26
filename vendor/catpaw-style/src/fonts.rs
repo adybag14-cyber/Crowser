@@ -15,14 +15,23 @@ use style::values::computed::font::{GenericFontFamily, QueryFontMetricsFlags, Si
 use style::values::computed::{CSSPixelLength, Length};
 
 /// Answers Stylo's font metrics queries from the shared font context.
+#[derive(Clone)]
 pub(crate) struct CatFontMetricsProvider {
-    fonts: Arc<Mutex<Fonts>>,
+    fonts: Arc<Mutex<Arc<Mutex<Fonts>>>>,
 }
 
 impl CatFontMetricsProvider {
+    pub fn use_collection(&self, next: &Arc<Mutex<Fonts>>) -> bool {
+        let mut current = self.fonts.lock().unwrap_or_else(|e| e.into_inner());
+        if Arc::ptr_eq(&current, next) {
+            return false;
+        }
+        *current = next.clone();
+        true
+    }
     pub(crate) fn new() -> Self {
         Self {
-            fonts: catpaw_text::shared_fonts(),
+            fonts: Arc::new(Mutex::new(catpaw_text::shared_fonts())),
         }
     }
 }
@@ -89,7 +98,8 @@ impl FontMetricsProvider for CatFontMetricsProvider {
     ) -> FontMetrics {
         let size = base_size.px();
         let metrics = {
-            let mut fonts = self.fonts.lock().unwrap_or_else(|e| e.into_inner());
+            let collection = self.fonts.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let mut fonts = collection.lock().unwrap_or_else(|e| e.into_inner());
             fonts.metrics(
                 query_families(font).into_iter(),
                 query_attributes(font),
@@ -99,7 +109,10 @@ impl FontMetricsProvider for CatFontMetricsProvider {
         let Some(metrics) = metrics else {
             return FontMetrics::default();
         };
-        let length = |px: f32| Length::new(px);
+        // Normalize the fixed-point scale from the font reader to CSS
+        // subpixels. Rounding drift accumulated across ch units can force
+        // the last glyph of an exactly fitting run onto the next line.
+        let length = |px: f32| Length::new((px * 64.).round() / 64.);
         FontMetrics {
             x_height: metrics.x_height.map(length),
             zero_advance_measure: metrics.zero_advance.map(length),

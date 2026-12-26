@@ -75,5 +75,9 @@ See [the WPT report](bench/wpt/README.md), [client results](bench/protocol-resul
 - [ ] Reduce layout and rendering differences in the largest affected groups.
 - [x] Recheck the pinned inventory for d223789 against the unchanged control IDs, including prior passes, reference mismatches, white screenshots, errors and timeouts.
 - [ ] Recheck the full inventory on e031853, compare both prior checkpoints and validate portable packages.
-- [ ] Improve clipping, CSS image fitting, SVG sizing and transformed content, then recheck the losses by ID.
+- [x] Improve clipping, CSS image fitting and transformed content with pixel tests and paired pilots.
+- [x] Publish ten portable packages, exercise both Android builds, and verify every upload for 0.3.0-dev.2.
+- [x] Add live form validation, font-relative sizing, indentation, CSS counters, markers and focus state.
+- [ ] Check remaining image and SVG sizing issues and compare the visual regressions by ID.
+- [ ] Measure 0.3.0-dev.3 with the original inventory and a separate native performance run.
 - [ ] Reach Chromium coverage with the independent Rust engine. Keep gaps open until verified.

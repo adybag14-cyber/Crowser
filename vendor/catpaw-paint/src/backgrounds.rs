@@ -306,8 +306,14 @@ impl Painter<'_> {
                 .pre_scale(w / src.width() as f32, h / src.height() as f32);
             let shader = tiny_skia::Pattern::new(
                 src.as_ref().as_ref(),
-                SpreadMode::Repeat,
-                tiny_skia::FilterQuality::Bilinear,
+                if repeat.0 == BackgroundRepeatKeyword::NoRepeat
+                    && repeat.1 == BackgroundRepeatKeyword::NoRepeat
+                {
+                    SpreadMode::Pad
+                } else {
+                    SpreadMode::Repeat
+                },
+                geometry::sampling(style),
                 1.,
                 transform,
             );

@@ -459,6 +459,9 @@ pub(crate) fn with_engine<R>(page: &PageState, f: impl FnOnce(&mut StyleEngine, 
             changed |= engine.set_shadow_stylesheets(&shadow_keyed);
             crate::layout::log_step(if changed { "sheets-changed" } else { "sheets" }, started);
         }
+        if page.fonts.generation.get() != 0 {
+            engine.set_fonts(&crate::fonts::collection(page), page.fonts.generation.get());
+        }
         page.styles.version.set(Some(version));
     }
     f(engine, &dom)

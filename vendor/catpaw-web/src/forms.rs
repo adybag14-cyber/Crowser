@@ -59,16 +59,7 @@ fn is_submittable(dom: &Dom, el: NodeId) -> bool {
 }
 
 pub(crate) fn is_disabled(dom: &Dom, el: NodeId) -> bool {
-    std::iter::once(el).chain(dom.ancestors(el)).any(|a| {
-        dom.element(a).is_some_and(|e| {
-            e.is_html()
-                && e.has_attr("disabled")
-                && matches!(
-                    &*e.name.local,
-                    "input" | "select" | "textarea" | "fieldset" | "button"
-                )
-        })
-    })
+    dom.attr(el, "disabled").is_some() || dom.disabled_by_fieldset(el)
 }
 
 // ---------------------------------------------------------------- options
@@ -223,8 +214,8 @@ pub(crate) fn option_text(dom: &Dom, option: NodeId) -> String {
 
 // ------------------------------------------------------------- validation
 
-/// Whether a control satisfies its constraints (`required` and the email
-/// shape); `invalid` fires on each that does not.
+/// Check the same constraints as each control's live validity state.
+/// An invalid event fires on each failing candidate.
 fn validate(cx: &mut Cx<'_>, form: NodeId) -> bool {
     let controls: Vec<NodeId> = {
         let dom = cx.dom();
@@ -246,7 +237,7 @@ fn validate(cx: &mut Cx<'_>, form: NodeId) -> bool {
 
 /// Whether the `readonly` attribute applies to a control: a textarea, or
 /// an input of a type that takes text (an unknown type is text).
-fn readonly_applies(local: &str, type_: &str) -> bool {
+pub(crate) fn readonly_applies(local: &str, type_: &str) -> bool {
     match local {
         "textarea" => true,
         "input" => !matches!(
@@ -267,87 +258,7 @@ fn readonly_applies(local: &str, type_: &str) -> bool {
 }
 
 fn control_is_valid(cx: &mut Cx<'_>, control: NodeId) -> bool {
-    let (local, type_, required, name, readonly) = {
-        let dom = cx.dom();
-        let el = dom.element(control).expect("a control");
-        (
-            el.name.local.to_string(),
-            el.attr("type")
-                .map(|t| t.trim().to_ascii_lowercase())
-                .unwrap_or_else(|| "text".to_string()),
-            el.has_attr("required"),
-            el.attr("name").unwrap_or_default().to_string(),
-            el.has_attr("readonly"),
-        )
-    };
-    // `readonly` bars a control from validation where the attribute
-    // applies: text fields and textareas, not checkboxes or file inputs.
-    if readonly && readonly_applies(&local, &type_) {
-        return true;
-    }
-    match local.as_str() {
-        "input" => match type_.as_str() {
-            "checkbox" => !required || element::is_checked(cx, control),
-            "radio" => {
-                if !required {
-                    return true;
-                }
-                // Any button of the group satisfies the requirement.
-                let group: Vec<NodeId> = {
-                    let dom = cx.dom();
-                    let owner = form_owner(&dom, control);
-                    dom.descendants(dom.root_of(control))
-                        .filter(|&n| {
-                            is_html(&dom, n, "input")
-                                && dom
-                                    .attr(n, "type")
-                                    .is_some_and(|t| t.eq_ignore_ascii_case("radio"))
-                                && !name.is_empty()
-                                && dom.attr(n, "name") == Some(name.as_str())
-                                && form_owner(&dom, n) == owner
-                        })
-                        .collect()
-                };
-                group.iter().any(|&n| element::is_checked(cx, n))
-            }
-            "file" => !required || !crate::file_api::chosen_files(cx, control).is_empty(),
-            "submit" | "button" | "reset" | "image" | "hidden" => true,
-            _ => {
-                let value =
-                    <Web as web::HTMLInputElementImpl>::value(cx, control).unwrap_or_default();
-                if required && value.is_empty() {
-                    return false;
-                }
-                if type_ == "email" && !value.is_empty() {
-                    return value.split(',').all(|part| {
-                        let part = part.trim();
-                        let Some((local, domain)) = part.rsplit_once('@') else {
-                            return false;
-                        };
-                        !local.is_empty() && !domain.is_empty() && !domain.contains('@')
-                    });
-                }
-                true
-            }
-        },
-        "textarea" => {
-            !required
-                || !<Web as web::HTMLTextAreaElementImpl>::value(cx, control)
-                    .unwrap_or_default()
-                    .is_empty()
-        }
-        "select" => {
-            if !required {
-                return true;
-            }
-            let selected = selected_options(cx, control);
-            let dom = cx.dom();
-            selected
-                .first()
-                .is_some_and(|&o| !option_value(&dom, o).is_empty())
-        }
-        _ => true,
-    }
+    crate::validation::state(cx, control).is_ok_and(|state| state.valid_for_submission())
 }
 
 // ------------------------------------------------------------- submission
@@ -525,7 +436,15 @@ pub(crate) fn reset(cx: &mut Cx<'_>, form: NodeId) {
     {
         let mut state = cx.page.form_state.borrow_mut();
         for control in &controls {
-            state.remove(control);
+            if let Some(e) = cx.dom_mut().element_mut(*control) {
+                e.checked = None;
+                e.value_empty = None;
+            }
+            if let Some(entry) = state.get_mut(control) {
+                let message = std::mem::take(&mut entry.custom_validation);
+                *entry = Default::default();
+                entry.custom_validation = message;
+            }
         }
     }
     // File inputs go back to choosing nothing.

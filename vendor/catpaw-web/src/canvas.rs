@@ -1717,31 +1717,7 @@ impl web::Path2DImpl for Web {
     fn constructor(cx: &mut Cx<'_>, path: Option<web::Path2DOrString>) -> Fallible<ObjectId> {
         let initial = match path {
             Some(web::Path2DOrString::Path2D(other)) => path_of(cx, other)?,
-            Some(web::Path2DOrString::String(input)) => {
-                use svgtypes::{SimplePathSegment as Segment, SimplifyingPathParser};
-                let mut path = Path2d::default();
-                // The SVG parser normalizes relative, smooth and arc commands.
-                // Retain the successfully parsed prefix on malformed input.
-                for segment in SimplifyingPathParser::from(input.as_str()).map_while(Result::ok) {
-                    match segment {
-                        Segment::MoveTo { x, y } => path.move_to(f(x), f(y)),
-                        Segment::LineTo { x, y } => path.line_to(f(x), f(y)),
-                        Segment::CurveTo {
-                            x1,
-                            y1,
-                            x2,
-                            y2,
-                            x,
-                            y,
-                        } => path.cubic_to(f(x1), f(y1), f(x2), f(y2), f(x), f(y)),
-                        Segment::Quadratic { x1, y1, x, y } => {
-                            path.quad_to(f(x1), f(y1), f(x), f(y))
-                        }
-                        Segment::ClosePath => path.close(),
-                    }
-                }
-                path
-            }
+            Some(web::Path2DOrString::String(input)) => Path2d::from_svg(&input),
             None => Path2d::default(),
         };
         Ok(cx.page.alloc(Path2DObject {

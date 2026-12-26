@@ -451,6 +451,18 @@ pub(crate) fn is_focusable(dom: &Dom, el: NodeId) -> bool {
     if !dom.is_connected(el) {
         return false;
     }
+    if data.is_html()
+        && matches!(
+            &*data.name.local,
+            "input" | "button" | "textarea" | "select"
+        )
+        && crate::forms::is_disabled(dom, el)
+    {
+        return false;
+    }
+    if data.is_html() && &*data.name.local == "input" && input_type(dom, el) == "hidden" {
+        return false;
+    }
     if data.has_attr("tabindex") {
         return true;
     }
@@ -467,10 +479,34 @@ pub(crate) fn is_focusable(dom: &Dom, el: NodeId) -> bool {
     }
 }
 
+/// Update :focus and :focus-within through the shadow-including ancestor
+/// chain. No DOM attributes are changed by focus events.
+pub(crate) fn mark_focus(dom: &mut Dom, node: NodeId, active: bool) {
+    if !dom.contains(node) {
+        return;
+    }
+    let mut current = Some(node);
+    while let Some(id) = current {
+        if let Some(element) = dom.element_mut(id) {
+            element.focus_within = active;
+            if id == node {
+                element.focused = active;
+            }
+        }
+        current = dom.parent(id).or_else(|| dom.shadow_host(id));
+    }
+}
+
 pub(crate) fn move_focus(cx: &mut Cx<'_>, to: Option<NodeId>) {
     let from = cx.page.document_state.borrow().focused;
     if from == to {
         return;
+    }
+    if let Some(old) = from {
+        mark_focus(&mut cx.dom_mut(), old, false);
+    }
+    if let Some(new) = to {
+        mark_focus(&mut cx.dom_mut(), new, true);
     }
     cx.page.document_state.borrow_mut().focused = to;
     if let Some(old) = from.filter(|&n| cx.dom().contains(n)) {
@@ -1627,6 +1663,9 @@ pub(crate) fn is_checked(cx: &Cx<'_>, el: NodeId) -> bool {
 }
 
 pub(crate) fn set_checked(cx: &Cx<'_>, el: NodeId, value: bool) {
+    if let Some(e) = cx.dom_mut().element_mut(el) {
+        e.checked = Some(value);
+    }
     cx.page
         .form_state
         .borrow_mut()
@@ -1641,6 +1680,9 @@ pub(crate) fn set_checked(cx: &Cx<'_>, el: NodeId, value: bool) {
     let mut state = cx.page.form_state.borrow_mut();
     for other in group {
         state.entry(other).or_default().checked = Some(false);
+        if let Some(e) = cx.dom_mut().element_mut(other) {
+            e.checked = Some(false);
+        }
     }
 }
 
@@ -1753,17 +1795,14 @@ impl web::HTMLInputElementImpl for Web {
             .borrow()
             .get(&this)
             .and_then(|s| s.value.clone());
-        if let Some(value) = dirty {
-            return Ok(value);
-        }
         let dom = cx.dom();
-        Ok(match dom.attr(this, "value") {
+        let kind = input_type(&dom, this);
+        let value = dirty.unwrap_or_else(|| match dom.attr(this, "value") {
             Some(v) => v.to_string(),
-            None if matches!(input_type(&dom, this).as_str(), "checkbox" | "radio") => {
-                "on".to_string()
-            }
+            None if matches!(kind.as_str(), "checkbox" | "radio") => "on".to_string(),
             None => String::new(),
-        })
+        });
+        Ok(crate::validation::sanitize(&dom, this, &kind, value))
     }
 
     fn set_value(cx: &mut Cx<'_>, this: NodeId, value: String) -> Fallible<()> {
@@ -1782,6 +1821,10 @@ impl web::HTMLInputElementImpl for Web {
                 Ok(())
             }
             _ => {
+                let value = crate::validation::sanitize(&cx.dom(), this, &ty, value);
+                if let Some(e) = cx.dom_mut().element_mut(this) {
+                    e.value_empty = Some(value.is_empty());
+                }
                 cx.page
                     .form_state
                     .borrow_mut()
@@ -1840,6 +1883,9 @@ impl web::HTMLTextAreaElementImpl for Web {
 
     fn set_value(cx: &mut Cx<'_>, this: NodeId, value: String) -> Fallible<()> {
         node::check(cx, this)?;
+        if let Some(e) = cx.dom_mut().element_mut(this) {
+            e.value_empty = Some(value.is_empty());
+        }
         cx.page
             .form_state
             .borrow_mut()

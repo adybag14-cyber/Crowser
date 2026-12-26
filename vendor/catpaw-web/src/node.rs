@@ -403,6 +403,13 @@ pub fn move_before(
             dom.is_connected(node),
         )
     };
+    let focused = cx.page.document_state.borrow().focused.filter(|&f| {
+        let d = cx.dom();
+        d.contains(f) && (f == node || d.ancestors(f).any(|a| a == node))
+    });
+    if let Some(f) = focused {
+        crate::element::mark_focus(&mut cx.dom_mut(), f, false);
+    }
     crate::traversal::before_removal(cx.page, node);
     {
         let mut dom = cx.dom_mut();
@@ -427,6 +434,9 @@ pub fn move_before(
         dom.insert_before(parent, node, reference);
         left
     };
+    if let Some(f) = focused {
+        crate::element::mark_focus(&mut cx.dom_mut(), f, true);
+    }
     mutation_observer::queue_child_list(cx.page, parent, &[node], &[], left, reference);
     if connected {
         crate::custom_elements::subtree_moved(cx.page, node);
@@ -470,6 +480,14 @@ pub(crate) fn remove(cx: &mut Cx<'_>, node: NodeId, suppress_observers: bool) {
     if cx.dom().contains(node) && cx.dom().parent(node).is_some() {
         crate::traversal::before_removal(cx.page, node);
         if cx.dom().is_connected(node) {
+            let active = cx.page.document_state.borrow().focused.filter(|&f| {
+                let d = cx.dom();
+                d.contains(f) && (f == node || d.ancestors(f).any(|a| a == node))
+            });
+            if let Some(f) = active {
+                crate::element::mark_focus(&mut cx.dom_mut(), f, false);
+                cx.page.document_state.borrow_mut().focused = None;
+            }
             crate::custom_elements::subtree_removed(cx.page, node);
             crate::frames::subtree_removed(cx.page, node);
             crate::forms::options_changed(cx.page, &[node]);

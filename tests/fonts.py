@@ -32,6 +32,17 @@ def main():
         ink = ImageChops.invert(block).getbbox()
         print("Ahem ink bounds", ink)
         assert ink == (0, 0, 80, 40), ink
+        metric = render("Ahem.ttf", '<div style="height:10px;width:3ch;background:black"></div>')
+        assert ImageChops.invert(metric).getbbox() == (0, 0, 120, 10), ImageChops.invert(metric).getbbox()
+        indented = render("Ahem.ttf", '<div style="text-indent:1ch">XX</div>')
+        assert ImageChops.invert(indented).getbbox() == (40, 0, 120, 40), ImageChops.invert(indented).getbbox()
+        print("Document-based ch units and text indentation passed")
+        preserve = render("Ahem.ttf", '<div style="width:4ch;white-space:break-spaces"> XX  XX</div>')
+        expected = render("Ahem.ttf", '<div style="width:4ch;white-space:pre"> XX <br> XX</div>')
+        assert preserve.tobytes() == expected.tobytes(), "Preserved space should wrap to the next line"
+        hanging = render("Ahem.ttf", '<div style="width:2ch;white-space:pre-wrap">XX       X</div>')
+        assert hanging.tobytes() == render("Ahem.ttf", "XX<br>X").tobytes(), "Trailing spaces should hang"
+        print("Preserved and hanging whitespace passed")
         styles = folder / "sheets"
         styles.mkdir()
         (styles / "face.css").write_text("""@import "cycle.css";

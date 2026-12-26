@@ -8,7 +8,7 @@ A Rust port of [Blood Browser](https://github.com/context-dot-dev/blood-browser)
 
 ## Independent engine development
 
-The [engine guide](ENGINE.md) explains the gap between the original browser and the initial port, and the changes to character encoding, workers, XML, canvas, SVG, fonts, layout and rendering. The code on main is newer than the release. Build from source for these changes. The published performance and compatibility measurements below describe **0.2.2**.
+[Download the independent 0.3.0-dev.2 preview](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.2) for Windows, macOS, Linux glibc or musl, or Android CLI on x64 and ARM64. The [engine guide](ENGINE.md) separates its features from the later work on main, including live form validation, image fitting, clipping, CSS counters, text wrapping and focus state. Build from source for those later changes.
 
 The [native 0.3.0-dev.2 timing run](bench/dev/0.3.0-dev.2.md) on e031853 had 22 clear wins and two inconclusive results over 24 paired jobs against Blood Browser 0.1.1. PDF results were excluded. It used CPU-specific code and 100 alternating pairs for each job.
 

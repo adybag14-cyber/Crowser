@@ -48,3 +48,10 @@ package = "stylo"
 
 [dependencies.tiny-skia]
 version = "0.12"
+
+[dependencies.svgtypes]
+version = "0.16.2"
+
+[dependencies.style_traits]
+version = "0.22"
+package = "stylo_traits"

@@ -159,5 +159,11 @@ version = "=0.51.0"
 default-features = false
 features = ["text", "fontdb"]
 
-[dependencies.svgtypes]
-version = "0.16.2"
+[dependencies.regex]
+version = "1"
+
+[dependencies.time]
+version = "0.3"
+
+[dependencies.regress]
+version = "0.12"

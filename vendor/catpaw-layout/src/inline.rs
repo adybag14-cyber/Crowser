@@ -214,11 +214,22 @@ impl Ops {
         // White space is collapsed before, by the CSS rules; Parley gets
         // the text as it should be shown.
         builder.set_white_space_mode(WhiteSpaceCollapse::Preserve);
+        let policy = |s: &ComputedValues| match s.clone_white_space_collapse() {
+            StyloWhiteSpaceCollapse::BreakSpaces => Some(true),
+            StyloWhiteSpaceCollapse::Preserve => Some(false),
+            _ => None,
+        };
+        let base = policy(&self.root.0);
+        let mut modes = HashMap::new();
         let mut text_start = 0;
         let mut boxes = boxes.iter();
         for op in &self.items {
             match op {
                 Op::Span(style, brush) => {
+                    let space = policy(style);
+                    if space != base {
+                        modes.insert(brush.node, space);
+                    }
                     let mut span = text_style(style, *brush);
                     span.brush = *brush;
                     builder.push_style_span(span);
@@ -243,7 +254,11 @@ impl Ops {
                 }
             }
         }
-        builder.build()
+        let (mut layout, text) = builder.build();
+        if base.is_some() || !modes.is_empty() {
+            layout.set_preserved_spaces(|brush| modes.get(&brush.node).copied().unwrap_or(base));
+        }
+        (layout, text)
     }
 }
 
@@ -320,6 +335,7 @@ impl InlineContext {
             node_box: &node_box,
             inline_styles: &mut inline_styles,
             first_letters: &mut tree.first_letters,
+            generated: &tree.generated,
             first: styles.pseudo_style(root_node, catpaw_style::Pseudo::FirstLetter),
             boxes: &mut boxes,
             ops: Ops::new(root_style.clone(), brush_for(root_node)),
@@ -379,6 +395,7 @@ struct Pusher<'a> {
     node_box: &'a SecondaryMap<NodeId, BoxId>,
     inline_styles: &'a mut SecondaryMap<NodeId, Arc<ComputedValues>>,
     first_letters: &'a mut SecondaryMap<NodeId, Arc<ComputedValues>>,
+    generated: &'a crate::generated::Generated,
     first: Option<Arc<ComputedValues>>,
     boxes: &'a mut Vec<BoxId>,
     /// What is pushed to Parley.
@@ -535,20 +552,11 @@ impl Pusher<'_> {
     }
 
     fn pseudo(&self, el: NodeId, pseudo: catpaw_style::Pseudo) -> Option<PseudoText> {
-        use style::values::computed::counters::{Content, ContentItem};
         let style = self.styles.pseudo_style(el, pseudo)?;
         if style.get_box().display.is_none() {
             return None;
         }
-        let Content::Items(items) = &style.get_counters().content else {
-            return None;
-        };
-        let mut text = String::new();
-        for item in items.items.iter() {
-            if let ContentItem::String(s) = item {
-                text.push_str(s);
-            }
-        }
+        let text = self.generated.text(el, pseudo)?;
         Some(PseudoText {
             owner: el,
             text,
@@ -729,7 +737,15 @@ pub fn shape_control_text(
     text: &str,
     wrap: Option<f32>,
 ) -> parley::Layout<Brush> {
-    let fonts = catpaw_text::shared_fonts();
+    shape_label(style, text, wrap, catpaw_text::shared_fonts())
+}
+
+pub(crate) fn shape_label(
+    style: &ComputedValues,
+    text: &str,
+    wrap: Option<f32>,
+    fonts: std::sync::Arc<std::sync::Mutex<Fonts>>,
+) -> parley::Layout<Brush> {
     let mut fonts = fonts.lock().unwrap_or_else(|e| e.into_inner());
     let Fonts { font_cx, layout_cx } = &mut *fonts;
     let mut root = text_style(style, Brush::default());

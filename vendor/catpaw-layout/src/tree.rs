@@ -220,6 +220,19 @@ impl LayoutTree {
             margins.push(margin);
         }
 
+        let indent = self.boxes[id].style.clone_text_indent();
+        let basis = inputs.parent_size.width.or(known.width).unwrap_or_default();
+        let indent_width = indent
+            .length
+            .resolve(style::values::computed::Length::new(basis))
+            .px();
+        context.layout.set_text_indent(
+            indent_width,
+            parley::layout::IndentOptions {
+                hanging: indent.hanging,
+                each_line: indent.each_line,
+            },
+        );
         let content_widths = context.layout.calculate_content_widths();
         let content_width = match available_content_width {
             AvailableSpace::Definite(limit) => {

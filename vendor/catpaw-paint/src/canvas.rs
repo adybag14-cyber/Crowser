@@ -402,6 +402,31 @@ pub struct Path2d {
 }
 
 impl Path2d {
+    /// Parse SVG path data for Canvas Path2D and CSS path() clipping.
+    pub fn from_svg(input: &str) -> Self {
+        let f = |v: f64| v as f32;
+        use svgtypes::{SimplePathSegment as Segment, SimplifyingPathParser};
+        let mut path = Path2d::default();
+        // The SVG parser normalizes relative, smooth and arc commands.
+        // Retain the successfully parsed prefix on malformed input.
+        for segment in SimplifyingPathParser::from(input).map_while(Result::ok) {
+            match segment {
+                Segment::MoveTo { x, y } => path.move_to(f(x), f(y)),
+                Segment::LineTo { x, y } => path.line_to(f(x), f(y)),
+                Segment::CurveTo {
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    x,
+                    y,
+                } => path.cubic_to(f(x1), f(y1), f(x2), f(y2), f(x), f(y)),
+                Segment::Quadratic { x1, y1, x, y } => path.quad_to(f(x1), f(y1), f(x), f(y)),
+                Segment::ClosePath => path.close(),
+            }
+        }
+        path
+    }
     pub fn is_empty(&self) -> bool {
         self.current.is_none()
     }

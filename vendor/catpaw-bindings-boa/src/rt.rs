@@ -275,6 +275,7 @@ pub struct Runtime {
     typed: RefCell<[Option<JsObject>; 4]>,
     builtins: RefCell<HashMap<&'static str, JsValue>>,
     service: RefCell<Option<JsObject>>,
+    validation: RefCell<Option<JsObject>>,
     /// The key under which a proxy's `get` trap hands out its target.
     target_symbol: JsSymbol,
     /// How deeply Rust is nested inside calls into script.
@@ -389,6 +390,7 @@ impl Runtime {
             typed: RefCell::new([None, None, None, None]),
             builtins: RefCell::new(HashMap::new()),
             service: RefCell::new(None),
+            validation: RefCell::new(None),
             target_symbol: JsSymbol::new(Some(js_string!("catpaw.target")))
                 .expect("symbol allocation cannot fail this early"),
             depth: Cell::new(0),
@@ -2510,6 +2512,27 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
     } else if def.name == "HTMLElement" {
         typed::editing(ctx, &proto);
     }
+    if matches!(
+        def.name,
+        "HTMLInputElement"
+            | "HTMLTextAreaElement"
+            | "HTMLButtonElement"
+            | "HTMLSelectElement"
+            | "HTMLOutputElement"
+            | "HTMLFieldSetElement"
+            | "HTMLObjectElement"
+    ) {
+        let api = validation_api(ctx)?;
+        let installer = api
+            .get(js_string!("install"), ctx)?
+            .as_callable()
+            .ok_or_else(|| type_error("Missing control installer"))?;
+        installer.call(
+            &JsValue::undefined(),
+            &[proto.clone().into(), (def.id == I::HTMLInputElement).into()],
+            ctx,
+        )?;
+    }
     let extra = match def.name {
         "HTMLTableRowElement"
         | "HTMLTableSectionElement"
@@ -2604,6 +2627,70 @@ fn legacy_constructor(ctx: &mut Context, key: &'static str) -> JsResult<JsValue>
 
 // Resolve independently to avoid touching an unrelated global if the page
 // has already replaced it. Each factory runs in its own document realm.
+fn validation_api(ctx: &mut Context) -> JsResult<JsObject> {
+    let rt = runtime(ctx);
+    if let Some(api) = rt.validation.borrow().clone() {
+        return Ok(api);
+    }
+    fn node(value: &JsValue, ctx: &mut Context) -> JsResult<NodeId> {
+        let id = node_from_js(value, I::HTMLElement, ctx)?;
+        let ok = with_cx(ctx, |cx| {
+            cx.dom().element(id).is_some_and(|e| {
+                matches!(
+                    &*e.name.local,
+                    "input" | "select" | "button" | "textarea" | "fieldset" | "output" | "object"
+                )
+            })
+        });
+        if !ok {
+            return Err(type_error("Expected a form control"));
+        }
+        Ok(id)
+    }
+    let read = NativeFunction::from_copy_closure(|_, args, ctx| {
+        let id = node(arg(args, 0), ctx)?;
+        let state = with_cx(ctx, |cx| catpaw_web::validation::state(cx, id))
+            .map_err(|e| exception_to_js(e, ctx))?;
+        Ok(JsArray::from_iter(
+            [
+                JsValue::from(state.candidate),
+                state.flags.into(),
+                JsString::from(state.message.as_str()).into(),
+                state.value.into(),
+                state.step.unwrap_or(f64::NAN).into(),
+                state.base.into(),
+            ],
+            ctx,
+        )
+        .into())
+    });
+    let check = NativeFunction::from_copy_closure(|_, args, ctx| {
+        let id = node(arg(args, 0), ctx)?;
+        ret(
+            with_cx(ctx, |cx| catpaw_web::validation::check(cx, id)),
+            ctx,
+        )
+    });
+    let custom = NativeFunction::from_copy_closure(|_, args, ctx| {
+        let id = node(arg(args, 0), ctx)?;
+        let value = string_from_js(arg(args, 1), ctx)?;
+        ret(
+            with_cx(ctx, |cx| catpaw_web::validation::set_custom(cx, id, value)),
+            ctx,
+        )
+    });
+    let args = [
+        function(ctx, read, "validity", 1, false).into(),
+        function(ctx, check, "checkValidity", 1, false).into(),
+        function(ctx, custom, "setCustomValidity", 2, false).into(),
+    ];
+    let api = extension_call(ctx, include_str!("extensions/validity.js"), &args)?
+        .as_object()
+        .ok_or_else(|| type_error("Missing validity API"))?;
+    *rt.validation.borrow_mut() = Some(api.clone());
+    Ok(api)
+}
+
 fn service_api(ctx: &mut Context) -> JsResult<JsObject> {
     let rt = runtime(ctx);
     if let Some(value) = rt.service.borrow().clone() {
@@ -2723,6 +2810,7 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
             "ServiceWorker" | "ServiceWorkerContainer" | "ServiceWorkerRegistration" => {
                 service_api(ctx)?.get(JsString::from(key), ctx)?
             }
+            "ValidityState" => validation_api(ctx)?.get(js_string!("ValidityState"), ctx)?,
             "EventSource" => ctx.eval(boa_engine::Source::from_bytes(include_str!(
                 "extensions/event-source.js"
             )))?,
@@ -2882,6 +2970,9 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
         }
     }
     lazy_builtin(ctx, "SharedWorker");
+    if rt.realm.get() == Realm::Window {
+        lazy_builtin(ctx, "ValidityState");
+    }
     lazy_builtin(ctx, "EventSource");
     lazy_builtin(ctx, "TextEncoderStream");
     lazy_builtin(ctx, "TextDecoderStream");

@@ -15,6 +15,7 @@
 //! kept apart from the DOM.
 
 mod construct;
+mod generated;
 mod inline;
 mod query;
 mod reuse;
@@ -199,6 +200,7 @@ pub struct LayoutTree {
     /// with (a text node's is its parent's), for painting.
     pub(crate) inline_styles: SecondaryMap<NodeId, Arc<ComputedValues>>,
     pub(crate) first_letters: SecondaryMap<NodeId, Arc<ComputedValues>>,
+    pub(crate) generated: generated::Generated,
     pub(crate) viewport: Viewport,
     pub(crate) fonts: StdArc<Mutex<Fonts>>,
     pub(crate) scroll_offsets: HashMap<NodeId, (f32, f32)>,
@@ -243,6 +245,7 @@ impl LayoutTree {
             inline_owner: SecondaryMap::new(),
             inline_styles: SecondaryMap::new(),
             first_letters: SecondaryMap::new(),
+            generated: generated::Generated::default(),
             viewport: input.viewport,
             fonts: input.fonts.clone(),
             scroll_offsets: input.scroll_offsets.clone(),
@@ -341,6 +344,22 @@ impl LayoutTree {
     }
 
     /// The number of boxes in the tree.
+    pub fn outside_marker(&self, id: BoxId) -> Option<parley::Layout<catpaw_text::Brush>> {
+        let b = &self.boxes[id];
+        let text = self.generated.markers.get(&b.node?)?;
+        if b.style.clone_list_style_position()
+            != style::computed_values::list_style_position::T::Outside
+        {
+            return None;
+        }
+        Some(inline::shape_label(
+            &b.style,
+            text,
+            None,
+            self.fonts.clone(),
+        ))
+    }
+
     pub fn len(&self) -> usize {
         self.boxes.len()
     }

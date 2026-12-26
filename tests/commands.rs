@@ -1156,3 +1156,189 @@ fn frame_snapshot_preserves_template_and_raw_text() {
     ]);
     assert_eq!(r, json!(["html", "example", "<b>raw", true]));
 }
+
+#[test]
+fn individual_transforms_apply_before_list_in_paint_and_geometry() {
+    let r = json(&[
+        "eval",
+        "--html",
+        r#"<style>div{position:absolute;top:15px;left:20px;width:30px;height:10px;transform-origin:0 0;transform:translateX(3px);scale:2;rotate:90deg;translate:100% 5px}</style><div id=box></div>"#,
+        "--script",
+        r#"
+        const b=document.querySelector('div'),r=b.getBoundingClientRect();
+        [r.x,r.y,r.width,r.height].map(Math.round).concat([document.elementFromPoint(42,32)===b,b.offsetWidth])
+    "#,
+    ]);
+    assert_eq!(r, json!([30, 26, 20, 60, true, 30]));
+}
+
+#[test]
+fn live_form_validity_and_submission_share_constraints() {
+    let value = json(&[
+        "eval",
+        "--html",
+        r#"<form><fieldset disabled><legend><input required></legend><input required></fieldset>
+    <input type=email multiple required><input pattern="[a-z]{3}"></form>"#,
+        "--script",
+        r#"
+        const form=document.querySelector('form'),[legend,disabled,email,code]=document.querySelectorAll('input');
+        const live=email.validity;
+        let count=0;email.addEventListener("invalid",()=>count++);
+        const a=[legend.willValidate,disabled.willValidate,live instanceof ValidityState,live.valueMissing,email.checkValidity()];
+        legend.value='ok';email.value='a@b, invalid';code.value='12';
+        a.push(live.typeMismatch,code.validity.patternMismatch,form.checkValidity(),count);
+        code.value="abc";email.value='a@b, c@d';
+        a.push(live===email.validity,form.checkValidity());
+        email.setCustomValidity('use your work address');
+        a.push(live.customError,email.validationMessage,form.reportValidity());
+        form.reset();a.push(live.customError);a
+    "#,
+    ]);
+    assert_eq!(
+        value,
+        json!([
+            true,
+            false,
+            true,
+            true,
+            false,
+            true,
+            true,
+            false,
+            2,
+            true,
+            true,
+            true,
+            "use your work address",
+            false,
+            true
+        ])
+    );
+}
+
+#[test]
+fn temporal_and_numeric_controls_sanitize_and_step() {
+    let r = json(&[
+        "eval",
+        "--html",
+        r#"<input type=number min=0.1 max=1 step=0.1><input type=date><input type=week><input type=time>"#,
+        "--script",
+        r#"
+        const [n,d,w,t]=document.querySelectorAll('input');
+        n.valueAsNumber=0.15;const bad=n.validity.stepMismatch;n.stepUp();const good=n.valueAsNumber;
+        n.value="1.2";d.value="2023-02-29";const invalid=d.value;
+        d.value="2024-02-29";d.stepUp();
+        w.value="1970-W01";t.value='09:00';t.stepDown(2);
+        [bad,good,n.validity.rangeOverflow,invalid,d.value,d.valueAsDate.toISOString(),
+         w.valueAsNumber,t.value,t.valueAsNumber]
+    "#,
+    ]);
+    assert_eq!(
+        r,
+        json!([
+            true,
+            0.2,
+            true,
+            "",
+            "2024-03-01",
+            "2024-03-01T00:00:00.000Z",
+            -259200000,
+            "08:58",
+            32280000
+        ])
+    );
+}
+
+#[test]
+fn disabled_controls_decimal_steps_and_custom_newlines() {
+    let r = json(&[
+        "eval",
+        "--html",
+        r#"<input type=number min=0 step=3e-15 value=17><input type=text disabled required><input pattern="[(]" value=x>"#,
+        "--script",
+        r#"
+        const [n,d,p]=document.querySelectorAll('input');
+        const status=[n.validity.stepMismatch,d.validity.valueMissing,d.willValidate,p.validity.patternMismatch];
+        n.value="18";p.setCustomValidity("first\r\nsecond\rlast");status.concat([n.validity.stepMismatch,p.validationMessage])
+    "#,
+    ]);
+    assert_eq!(
+        r,
+        json!([true, false, false, false, false, "first\nsecond\nlast"])
+    );
+}
+
+#[test]
+fn generated_counters_and_quotes_follow_scope_and_do_not_mutate_nodes() {
+    let generated = r#"<style>body{counter-reset:s 2;quotes:'[' ']' '(' ')'}
+        p{counter-increment:s}p::before{content:counter(s,upper-roman) ' '}
+        span{counter-reset:s 8}span::before{content:counters(s,'.') ' '}
+        q:before{content:open-quote}q:after{content:close-quote}</style><p>x<span>y</span></p><p><q>a<q>b</q></q></p>"#;
+    let reference = "<p>III x<span>3.8 y</span></p><p>IV [a(b)]</p>";
+    let shot = |doc: &str| run(&["screenshot", "--html", doc, "--viewport", "240x150"]);
+    assert!(
+        shot(generated) == shot(reference),
+        "Generated text did not match its literal reference"
+    );
+    let r = json(&[
+        "eval",
+        "--html",
+        generated,
+        "--script",
+        "document.querySelector('p').textContent",
+    ]);
+    assert_eq!(r, "xy");
+}
+
+#[test]
+fn list_markers_use_reversed_start_and_value() {
+    let shot = |doc: &str| run(&["screenshot", "--html", doc, "--viewport", "290x160"]);
+    let a = shot(
+        "<ol reversed start=4 style='list-style-position:inside'><li>A<li value=8>B<li>C</ol>",
+    );
+    let b = shot("<ol style='list-style:none'><li>4.&nbsp;A<li>8.&nbsp;B<li>7.&nbsp;C</ol>");
+    assert!(a == b, "Ordered markers differ from the explicit list");
+    assert!(
+        shot("<ul><li>Item</li></ul>") != shot("<ul style='list-style:none'><li>Item</li></ul>")
+    );
+}
+
+#[test]
+fn focus_and_control_pseudo_classes_follow_live_state() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<style>input:focus{color:green}</style><div><input placeholder=Name></div><form><input type=checkbox checked></form>"#,
+        "--script",
+        r#"
+        const [a,b]=document.querySelectorAll('input'),d=document.querySelector('div'),form=document.querySelector('form');
+        const result=[a.matches(':placeholder-shown'),a.matches(':read-write'),b.matches(':checked')];
+        a.focus();a.value='Ada';b.checked=false;
+        result.push(document.querySelector(':focus')===a,d.matches(':focus-within'),a.matches(':placeholder-shown'),
+                    b.matches(':checked'),b.hasAttribute('checked'),getComputedStyle(a).color);
+        form.moveBefore(a,null);
+        result.push(d.matches(':focus-within'),form.matches(':focus-within'),a.matches(':focus'));
+        a.blur();form.reset();
+        result.push(a.matches(':focus'),b.matches(':checked'));result
+    "#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true,
+            true,
+            true,
+            true,
+            true,
+            false,
+            false,
+            true,
+            "rgb(0, 128, 0)",
+            false,
+            true,
+            true,
+            false,
+            true
+        ])
+    );
+}

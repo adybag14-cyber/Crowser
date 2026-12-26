@@ -33,6 +33,7 @@ pub use tiny_skia;
 mod backgrounds;
 pub mod canvas;
 pub mod controls;
+mod geometry;
 
 pub use controls::{ControlFace, ControlFaces, Gauge};
 
@@ -554,7 +555,22 @@ impl Painter<'_> {
             return;
         }
         let matrix = tree.local_transform(id);
-        if matrix.is_none() && alpha == 1. {
+        let shape = self.css_clip(id).or_else(|| {
+            let bx = b.style.get_box();
+            if b.kind == BoxKind::Replaced
+                || bx.overflow_x != Overflow::Visible
+                || bx.overflow_y != Overflow::Visible
+            {
+                self.rounded_box(id)
+                    .map(|path| (Some(path), FillRule::Winding))
+            } else {
+                None
+            }
+        });
+        if matches!(shape, Some((None, _))) {
+            return;
+        }
+        if shape.is_none() && matrix.is_none() && alpha == 1. {
             return self.paint_subtree(id);
         }
         let mut transform = Transform::identity();
@@ -575,7 +591,11 @@ impl Painter<'_> {
             if transform.invert().is_none() {
                 return;
             }
-            if alpha == 1. && transform.is_translate() && tree.fixed_ancestor(id).is_none() {
+            if shape.is_none()
+                && alpha == 1.
+                && transform.is_translate()
+                && tree.fixed_ancestor(id).is_none()
+            {
                 let saved = self.scroll;
                 self.scroll = (
                     saved.0 - transform.tx / self.scale,
@@ -603,7 +623,7 @@ impl Painter<'_> {
         std::mem::swap(&mut layer, self.pixmap);
         self.layer_pixels -= pixels;
         self.clip = clip;
-        let mask = self.clip.and_then(|r| {
+        let mut mask = self.clip.and_then(|r| {
             let mut mask = Mask::new(w, h)?;
             if let Some(rect) = tiny_skia::Rect::from_xywh(r.x, r.y, r.width, r.height) {
                 mask.fill_path(
@@ -615,6 +635,14 @@ impl Painter<'_> {
             }
             Some(mask)
         });
+        if let Some((Some(path), rule)) = shape {
+            if let Some(existing) = mask.as_mut() {
+                existing.intersect_path(&path, rule, true, transform);
+            } else if let Some(mut local) = Mask::new(w, h) {
+                local.fill_path(&path, rule, true, transform);
+                mask = Some(local);
+            }
+        }
         let paint = tiny_skia::PixmapPaint {
             opacity: alpha,
             quality: tiny_skia::FilterQuality::Bilinear,
@@ -641,18 +669,35 @@ impl Painter<'_> {
                 && tree
                     .root()
                     .is_some_and(|r| background_color(&tree.get(r).style).is_transparent());
-            if !is_root && !is_body {
-                self.fill_rect(border_box, background_color(style));
-            }
-            if b.node.is_some() {
-                self.background_layers(
-                    style,
-                    border_box,
-                    padding_box,
-                    backgrounds::snap(self.to_output(tree.content_box(id), fixed)),
-                );
-            }
-            self.paint_borders(id, border_box, padding_box, style);
+            let overflow = style.get_box();
+            let corners = if b.kind != BoxKind::Replaced
+                && overflow.overflow_x == Overflow::Visible
+                && overflow.overflow_y == Overflow::Visible
+            {
+                self.rounded_box(id)
+            } else {
+                None
+            };
+            let content = backgrounds::snap(self.to_output(tree.content_box(id), fixed));
+            self.with_corner_clip(corners, |painter| {
+                if !is_root && !is_body {
+                    let bg = style.get_background();
+                    use style::values::specified::background::BackgroundClip;
+                    let area = match bg.background_clip.0.get(
+                        (bg.background_image.0.len().max(1) - 1)
+                            % bg.background_clip.0.len().max(1),
+                    ) {
+                        Some(BackgroundClip::PaddingBox) => padding_box,
+                        Some(BackgroundClip::ContentBox) => content,
+                        _ => border_box,
+                    };
+                    painter.fill_rect(area, background_color(style));
+                }
+                if b.node.is_some() {
+                    painter.background_layers(style, border_box, padding_box, content);
+                }
+                painter.paint_borders(id, border_box, padding_box, style);
+            });
         }
 
         let clips = {
@@ -665,6 +710,23 @@ impl Painter<'_> {
         }
         // Nothing inside a clip that hides everything can show.
         if !self.clipped_away() {
+            if visible && let Some(marker) = tree.outside_marker(id) {
+                let content = self.to_output(tree.content_box(id), fixed);
+                let origin = if style.clone_direction() == style::computed_values::direction::T::Rtl
+                {
+                    content.right()
+                } else {
+                    content.x - marker.full_width() * self.scale
+                };
+                let baseline = tree
+                    .inline_layout(id)
+                    .and_then(|l| l.lines().next())
+                    .map(|l| l.metrics().baseline);
+                let marker_baseline = marker.lines().next().map_or(0., |l| l.metrics().baseline);
+                let y = content.y
+                    + (baseline.unwrap_or(marker_baseline) - marker_baseline) * self.scale;
+                self.paint_layout(&marker, origin, y, text_color(style));
+            }
             if visible && b.kind == BoxKind::InlineRoot {
                 let content = self.to_output(tree.content_box(id), fixed);
                 self.paint_inline(id, content.x, content.y);
@@ -685,7 +747,7 @@ impl Painter<'_> {
                 if matches!(self.reach(bounds), Reach::Nowhere) {
                     self.stats.culled += 1;
                 } else if let Some(bitmap) = (self.replaced)(node) {
-                    self.paint_bitmap(&bitmap, backgrounds::snap(content));
+                    self.paint_replaced(&bitmap, style, content);
                 } else if let Some(face) = (self.controls)(node) {
                     let focused = self.focused == Some(node);
                     self.paint_control(id, &face, content, padding_box, focused);
@@ -727,7 +789,7 @@ impl Painter<'_> {
     }
 
     /// Draws a bitmap scaled into `rect`, clipped like everything else.
-    fn paint_bitmap(&mut self, bitmap: &Pixmap, rect: Rect) {
+    fn paint_bitmap(&mut self, bitmap: &Pixmap, rect: Rect, quality: tiny_skia::FilterQuality) {
         if rect.width <= 0.0 || rect.height <= 0.0 {
             return;
         }
@@ -741,7 +803,10 @@ impl Painter<'_> {
                 0,
                 0,
                 bitmap.as_ref(),
-                &tiny_skia::PixmapPaint::default(),
+                &tiny_skia::PixmapPaint {
+                    quality,
+                    ..Default::default()
+                },
                 transform,
                 mask,
             );
@@ -785,6 +850,44 @@ impl Painter<'_> {
                 Rect::new(outer.x, outer.y, inner.x - outer.x, outer.height),
             ),
         ];
+        // A uniform rounded border is a ring. The outer corner mask is
+        // applied by the stacking context or the decoration layer.
+        if let Some(mut radii) = self.corners(style, outer)
+            && sides
+                .iter()
+                .all(|(kind, color, _)| *kind == BorderStyle::Solid && *color == sides[0].1)
+            && inner.width > 0.
+            && inner.height > 0.
+        {
+            let (l, t, r, b) = (
+                inner.x - outer.x,
+                inner.y - outer.y,
+                outer.right() - inner.right(),
+                outer.bottom() - inner.bottom(),
+            );
+            for (corner, (x, y)) in radii.iter_mut().zip([(l, t), (r, t), (r, b), (l, b)]) {
+                *corner = ((corner.0 - x).max(0.), (corner.1 - y).max(0.));
+            }
+            let color = Rgba::from_style(&sides[0].1.resolve_to_absolute(&current));
+            let mut ring = canvas::Path2d::default();
+            ring.rect(outer.x, outer.y, outer.width, outer.height);
+            ring.round_rect(inner.x, inner.y, inner.width, inner.height, radii);
+            if let Some(path) = ring.finish() {
+                self.draw_clipped(
+                    [outer.x, outer.y, outer.right(), outer.bottom()],
+                    |pixmap, mask| {
+                        pixmap.fill_path(
+                            &path,
+                            &color.paint(),
+                            FillRule::EvenOdd,
+                            Transform::identity(),
+                            mask,
+                        )
+                    },
+                );
+                return;
+            }
+        }
         for (side_style, color, rect) in sides {
             if matches!(side_style, BorderStyle::None | BorderStyle::Hidden)
                 || rect.width <= 0.0
