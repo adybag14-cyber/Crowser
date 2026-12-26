@@ -279,6 +279,7 @@ pub struct Runtime {
     stream_api: RefCell<Option<JsObject>>,
     motion_api: RefCell<Option<JsObject>>,
     frame_intrinsics: RefCell<HashMap<NodeId, JsObject>>,
+    peers: peer::Registry,
     validation: RefCell<Option<JsObject>>,
     /// The key under which a proxy's `get` trap hands out its target.
     target_symbol: JsSymbol,
@@ -399,6 +400,7 @@ impl Runtime {
             stream_api: RefCell::new(None),
             motion_api: RefCell::new(None),
             frame_intrinsics: RefCell::new(HashMap::new()),
+            peers: peer::Registry::default(),
             validation: RefCell::new(None),
             target_symbol: JsSymbol::new(Some(js_string!("catpaw.target")))
                 .expect("symbol allocation cannot fail this early"),
@@ -668,6 +670,7 @@ impl Runtime {
 
     /// Frees the platform objects whose wrappers have been collected.
     pub(crate) fn sweep(&self, ctx: &mut Context) {
+        self.peers.sweep();
         let candidates: Vec<(ObjectId, JsObject)> = self
             .objects
             .borrow()

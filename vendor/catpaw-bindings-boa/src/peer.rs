@@ -115,6 +115,12 @@ pub(super) fn read(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult
             return Ok(JsValue::undefined());
         }
         let result = global.get(key.clone(), &mut peer).map_err(failed)?;
+        if let Some(object) = result.as_object()
+            && let Some(binding) = imported(&mut peer, &object)
+            && let Some(original) = runtime(ctx).peers.original(&binding)
+        {
+            return Ok(original.into());
+        }
         if result.is_callable() {
             let invoke = NativeFunction::from_copy_closure_with_captures(
                 move |_, args, key, ctx| call(ctx, id, epoch, key, args),
@@ -138,19 +144,252 @@ pub(super) fn write(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResul
         .downcast_ref::<ObjectWrapper>()
         .ok_or_else(illegal_invocation)?
         .id;
-    let Some((epoch, _)) = endpoint(ctx, id) else {
+    let Some((epoch, cell)) = endpoint(ctx, id) else {
         return Ok(false.into());
     };
-    let data = encode(ctx, value)?;
-    let (current, cell) = endpoint(ctx, id).ok_or_else(gone)?;
+    let mut peer = cell.try_borrow_mut().map_err(|_| busy())?;
+    let copy = transfer_property(ctx, &mut peer, value)?;
+    // Serializing a value can run arbitrary getters, including ones
+    // that remove or navigate the frame.
+    let (current, _) = endpoint(ctx, id).ok_or_else(gone)?;
     if current != epoch {
         return Err(gone());
     }
-    let mut peer = cell.try_borrow_mut().map_err(|_| busy())?;
-    let copy = decode(&mut peer, data).map_err(failed)?;
     let global = peer.global_object();
     Ok(global
         .set(key, copy, false, &mut peer)
         .map_err(failed)?
         .into())
+}
+
+// Each source realm owns its JS handles. Receivers keep only a lease
+// identifying a value and the originating browsing context. A navigation
+// replaces the registry and invalidates old leases, even at the same URL.
+#[derive(Default)]
+pub(super) struct Registry {
+    exports: RefCell<Vec<(std::rc::Weak<Lease>, JsObject)>>,
+    imports: RefCell<Vec<(std::rc::Weak<Lease>, JsObject)>>,
+}
+
+struct Lease {
+    frame: catpaw_web::frames::FrameId,
+    epoch: u64,
+}
+
+#[derive(Clone, Trace, Finalize, JsData)]
+struct Bound {
+    // Contains only the frame number and generation, with no GC values.
+    #[unsafe_ignore_trace]
+    key: Rc<Lease>,
+}
+
+impl Registry {
+    pub(super) fn sweep(&self) {
+        self.imports
+            .borrow_mut()
+            .retain(|(k, _)| k.strong_count() != 0);
+        self.exports
+            .borrow_mut()
+            .retain(|(k, _)| k.strong_count() != 0);
+    }
+
+    fn original(&self, lease: &Rc<Lease>) -> Option<JsObject> {
+        let weak = Rc::downgrade(lease);
+        self.exports
+            .borrow()
+            .iter()
+            .find(|(k, _)| k.ptr_eq(&weak))
+            .map(|(_, v)| v.clone())
+    }
+}
+
+// A returned reference to an object originally supplied by this caller
+// must have the same identity as the object passed to the other window.
+fn imported(ctx: &mut Context, object: &JsObject) -> Option<Rc<Lease>> {
+    let rt = runtime(ctx);
+    let items = rt.peers.imports.borrow();
+    items.iter().find_map(|(key, wrapper)| {
+        let lease = key.upgrade()?;
+        let original = rt.weak_deref(wrapper, ctx)?;
+        JsObject::equals(object, &original).then_some(lease)
+    })
+}
+
+fn bound_context(ctx: &Context, key: &Lease) -> JsResult<Rc<RefCell<Context>>> {
+    let rt = runtime(ctx);
+    let tree = rt.page.frames.tree();
+    let (generation, context) = tree
+        .try_borrow()
+        .map_err(|_| busy())?
+        .same_origin_realm::<Context>(&rt.page, key.frame)
+        .ok_or_else(gone)?;
+    if key.epoch != generation {
+        return Err(gone());
+    }
+    Ok(context)
+}
+
+fn bound_target(args: &[JsValue]) -> JsResult<Bound> {
+    let object = arg(args, 0).as_object().ok_or_else(illegal_invocation)?;
+    let binding = object
+        .downcast_ref::<Bound>()
+        .ok_or_else(illegal_invocation)?;
+    Ok(binding.clone())
+}
+
+fn read_property(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let binding = bound_target(args)?;
+    let key = arg(args, 1);
+    if key.as_symbol().is_some() {
+        return Ok(JsValue::undefined());
+    }
+    let name = property_key(key, ctx)?;
+    let cell = bound_context(ctx, &binding.key)?;
+    let mut peer = cell.try_borrow_mut().map_err(|_| busy())?;
+    let object = runtime(&peer)
+        .peers
+        .original(&binding.key)
+        .ok_or_else(gone)?;
+    let result = object.get(name, &mut peer).map_err(failed)?;
+    transfer_property(&mut peer, ctx, &result)
+}
+
+fn write_property(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let binding = bound_target(args)?;
+    let key = arg(args, 1);
+    if key.as_symbol().is_some() {
+        return Ok(false.into());
+    }
+    let name = property_key(key, ctx)?;
+    let cell = bound_context(ctx, &binding.key)?;
+    let mut peer = cell.try_borrow_mut().map_err(|_| busy())?;
+    let object = runtime(&peer)
+        .peers
+        .original(&binding.key)
+        .ok_or_else(gone)?;
+    let value = transfer_property(ctx, &mut peer, arg(args, 2))?;
+    bound_context(ctx, &binding.key)?;
+    Ok(object
+        .set(name, value, false, &mut peer)
+        .map_err(failed)?
+        .into())
+}
+
+fn invoke_property(
+    this: &JsValue,
+    args: &[JsValue],
+    binding: &Bound,
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    let receiver = this.as_object().and_then(|obj| imported(ctx, &obj));
+    let array = JsArray::from_iter(args.iter().cloned(), ctx);
+    let data = encode(ctx, &array.into())?;
+    let cell = bound_context(ctx, &binding.key)?;
+    let mut peer = cell.try_borrow_mut().map_err(|_| busy())?;
+    let runtime = runtime(&peer);
+    let callable = runtime.peers.original(&binding.key).ok_or_else(gone)?;
+    let owner = receiver
+        .and_then(|key| runtime.peers.original(&key))
+        .unwrap_or_else(|| peer.global_object());
+    let array = decode(&mut peer, data)
+        .map_err(failed)?
+        .as_object()
+        .ok_or_else(gone)?;
+    let mut values = Vec::with_capacity(args.len());
+    for i in 0..args.len() {
+        values.push(array.get(i, &mut peer).map_err(failed)?);
+    }
+    let value = callable
+        .call(&owner.into(), &values, &mut peer)
+        .map_err(failed)?;
+    transfer_property(&mut peer, ctx, &value)
+}
+
+/// Plain object properties and callbacks use a live checked proxy. Native
+/// types and primitives still pass through the structured message codec.
+fn transfer_property(from: &mut Context, to: &mut Context, value: &JsValue) -> JsResult<JsValue> {
+    let Some(object) = value.as_object() else {
+        let data = encode(from, value)?;
+        return decode(to, data);
+    };
+    let source = runtime(from);
+    let dest = runtime(to);
+    if let Some(key) = imported(from, &object)
+        && let Some(original) = dest.peers.original(&key)
+    {
+        return Ok(original.into());
+    }
+    if !(object.is_ordinary() || object.is_callable())
+        || JsObject::equals(&object, &from.global_object())
+    {
+        let data = encode(from, value)?;
+        return decode(to, data);
+    }
+    let frame = source.page.frames.id().ok_or_else(gone)?;
+    let tree = dest.page.frames.tree();
+    let (epoch, _) = tree
+        .try_borrow()
+        .map_err(|_| busy())?
+        .same_origin_realm::<Context>(&dest.page, frame)
+        .ok_or_else(gone)?;
+    let key = {
+        let mut exports = source.peers.exports.borrow_mut();
+        exports.retain(|(k, _)| k.strong_count() != 0);
+        let existing = exports.iter().find_map(|(k, v)| {
+            if JsObject::equals(v, &object) {
+                k.upgrade()
+            } else {
+                None
+            }
+        });
+        if let Some(key) = existing {
+            key
+        } else {
+            if exports.len() >= 8192 {
+                return Err(type_error("Too many live window references"));
+            }
+            let key = Rc::new(Lease { frame, epoch });
+            exports.push((Rc::downgrade(&key), object.clone()));
+            key
+        }
+    };
+    let weak = Rc::downgrade(&key);
+    let prior = dest
+        .peers
+        .imports
+        .borrow()
+        .iter()
+        .find(|(k, _)| k.ptr_eq(&weak))
+        .map(|(_, v)| v.clone());
+    if let Some(prior) = prior
+        && let Some(wrapper) = dest.weak_deref(&prior, to)
+    {
+        return Ok(wrapper.into());
+    }
+    let binding = Bound { key };
+    let wrapper = if object.is_callable() {
+        let invoke = NativeFunction::from_copy_closure_with_captures(invoke_property, binding);
+        function(to, invoke, "windowCallback", 0, false)
+    } else {
+        let target = JsObject::from_proto_and_data(
+            Some(to.intrinsics().constructors().object().prototype()),
+            binding,
+        );
+        JsProxy::builder(target)
+            .get(read_property)
+            .set(write_property)
+            .build(to)?
+            .into()
+    };
+    let ctor = dest
+        .weak_ref
+        .borrow()
+        .as_ref()
+        .map(|(c, _)| c.clone())
+        .ok_or_else(gone)?;
+    let reference = ctor.construct(&[wrapper.clone().into()], None, to)?;
+    let mut imports = dest.peers.imports.borrow_mut();
+    imports.retain(|(k, _)| k.strong_count() != 0 && !k.ptr_eq(&weak));
+    imports.push((weak, reference));
+    Ok(wrapper.into())
 }

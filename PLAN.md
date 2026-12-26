@@ -219,5 +219,11 @@ The [dev.13 native comparison](bench/wpt/0.3.0-dev.13/README.md) needs another 2
 
 ### Script regressions
 
-- [ ] Support live author objects and callbacks assigned to same-origin windows. Invalidate the references on removal and navigation.
-- [ ] Compare script moves across documents and inspect outstanding streaming limitations.
+- [x] Support live author objects and callbacks assigned to same-origin windows. Invalidate the references on removal and navigation.
+- [x] Compare script moves across documents and inspect outstanding streaming limitations.
+
+### Performance and coverage
+
+- [ ] Reuse the document reader where several outputs describe one page. Avoid stylesheet and URL scans for HTML-only serialization.
+- [ ] Compare the latest independent build with dev.17 under the same full WPT and speed controls.
+- [ ] Extend frame navigation, script timing and cross-document property handling beyond the current supported subset.

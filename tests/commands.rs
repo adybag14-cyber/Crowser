@@ -3482,3 +3482,58 @@ fn safe_unsafe_and_auto_margin_alignment_differ_when_space_runs_out() {
         json!([[10, 10, 90, 90], [0, 0, 90, 90], [40, 40, 30, 30]])
     );
 }
+
+#[test]
+fn same_origin_window_assignments_keep_object_identity_and_invoke_callbacks() {
+    let value = json(&[
+        "eval",
+        "https://example.test/",
+        "--html",
+        r#"<!doctype html><body><script>
+        const frame=document.createElement('iframe'),events=[];
+        const state={value:1, child:{count:5},increment(n){this.value+=n;return this.value}};
+        state.alias=state.child;
+        function consume(data){ events.push(data); }
+        frame.srcdoc='<script>onmessage=()=>{try {const same=state.child===state.alias;state.child.count=8;consume([same,state.increment(2),state.child.count]);parent.postMessage("ok","*")}catch(e){parent.postMessage(String(e),"*")}}<\/script>';
+        frame.onload=()=>{
+          const w=frame.contentWindow;
+          w.state=state;w.consume=consume;
+          events.push(w.state===state,w.consume===consume);
+          state.value=10;
+          w.postMessage("run","*");
+        };
+        onmessage=e=>{events.push(e.data,state.value,state.child.count);self.finished=true};
+        document.body.appendChild(frame);
+        </script>"#,
+        "--wait-function",
+        "!!self.finished",
+        "--script",
+        "events",
+    ]);
+    assert_eq!(value, json!([true, true, [true, 12, 8], "ok", 12, 8]));
+}
+
+#[test]
+fn exported_callbacks_cannot_outlive_their_source_window() {
+    let value = json(&[
+        "eval",
+        "https://example.test/",
+        "--html",
+        r#"<!doctype html><body>
+        <iframe srcdoc="&lt;script>parent.report=()=>42;parent.detail={value:23}&lt;/script>"></iframe>
+        <iframe sandbox="allow-scripts" srcdoc="&lt;script>parent.untrusted=()=>0&lt;/script>"></iframe>"#,
+        "--script",
+        r#"
+        const result=[report(),detail.value,typeof window.untrusted];
+        document.querySelector("iframe").remove();
+        for(const read of [()=>report(),()=>detail.value,()=>detail.value=2]){
+          try{read();result.push('live')}catch(e){result.push(e.name)}
+        }
+        result
+        "#,
+    ]);
+    assert_eq!(
+        value,
+        json!([42, 23, "undefined", "TypeError", "TypeError", "TypeError"])
+    );
+}

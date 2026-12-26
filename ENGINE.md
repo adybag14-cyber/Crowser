@@ -179,3 +179,9 @@ CSSCounterStyleRule updates a shared rule entry after validation. Sheet edits no
 ## 0.3.0-dev.21 development
 
 Crowser passes the containing block's axes, the child's own writing direction and the [alignment and overflow settings](https://www.w3.org/TR/css-align-3/) to Taffy. Blocks and absolutely positioned boxes with non-stretch alignment can shrink to their content. The positioning paths use the free space after margins and insets and distinguish safe placement from explicit unsafe alignment. For block static positions the inline alignment rectangle covers the parent's content box. Grid and flex items use their own alignment algorithms. Scroll-container extensions and baseline alignment remain incomplete.
+
+## 0.3.0-dev.22 development
+
+[Same-origin window assignments](vendor/catpaw-bindings-boa/src/peer.rs) now support plain author objects and callbacks. The source keeps its own JS objects. Wrappers in another document identify the active source frame and document generation. Each property read, assignment or call rechecks access. An object sent back to its owner retains identity. Ordinary method calls preserve the owning object as their receiver.
+
+The bridge limits each source to 8,192 live exports. Native objects and arrays still use serialization where supported, and only string and index property reads and writes are forwarded. Reentrant sync calls, complete reflective operations, DOM arguments and live child documents remain incomplete. A script move can give the correct event result even though a parent has only a snapshot of the destination tree.
