@@ -1255,36 +1255,42 @@ impl Web {
         let settled = promise.clone();
         let active = Rc::new(std::cell::Cell::new(None));
         let body = active.clone();
-        let pending = cors::send(cx.page, out, move |cx, result| match result {
-            Ok(readable) => {
-                let streaming = readable.response.streaming;
-                let mut exposed = response_from_network(readable);
-                if head {
-                    exposed.body = None;
-                }
-                if let Some(token) = streaming
-                    && exposed.body.is_some()
-                {
-                    let stream = match crate::streams::network_stream(cx, token) {
-                        Ok(stream) => stream,
-                        Err(error) => {
-                            cx.script.reject_promise(&settled, error);
-                            return;
+        let pending =
+            cors::send_with_cache(
+                cx.page,
+                out,
+                request.cache,
+                move |cx, result| match result {
+                    Ok(readable) => {
+                        let streaming = readable.response.streaming;
+                        let mut exposed = response_from_network(readable);
+                        if head {
+                            exposed.body = None;
                         }
-                    };
-                    body.set(Some(token));
-                    exposed.body = None;
-                    exposed.body_stream = Some(stream);
-                }
-                let response = cx.page.alloc(exposed);
-                cx.script.resolve_promise(&settled, Value::Object(response));
-            }
-            Err(reason) => {
-                log_failure(cx.page, &url, &reason);
-                cx.script
-                    .reject_promise(&settled, Exception::type_error("Failed to fetch"));
-            }
-        });
+                        if let Some(token) = streaming
+                            && exposed.body.is_some()
+                        {
+                            let stream = match crate::streams::network_stream(cx, token) {
+                                Ok(stream) => stream,
+                                Err(error) => {
+                                    cx.script.reject_promise(&settled, error);
+                                    return;
+                                }
+                            };
+                            body.set(Some(token));
+                            exposed.body = None;
+                            exposed.body_stream = Some(stream);
+                        }
+                        let response = cx.page.alloc(exposed);
+                        cx.script.resolve_promise(&settled, Value::Object(response));
+                    }
+                    Err(reason) => {
+                        log_failure(cx.page, &url, &reason);
+                        cx.script
+                            .reject_promise(&settled, Exception::type_error("Failed to fetch"));
+                    }
+                },
+            );
 
         if let Some(signal) = request.signal {
             let aborted = promise.clone();

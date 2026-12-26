@@ -162,8 +162,12 @@ features = ["text", "fontdb"]
 [dependencies.regex]
 version = "1"
 
+[dependencies.psl]
+version = "=2.1.281"
+
 [dependencies.time]
 version = "0.3"
+features = ["parsing"]
 
 [dependencies.regress]
 version = "0.12"

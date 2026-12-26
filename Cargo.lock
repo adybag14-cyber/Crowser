@@ -728,6 +728,7 @@ dependencies = [
  "p256",
  "p384",
  "pbkdf2",
+ "psl",
  "rand 0.8.8",
  "regex",
  "regress",
@@ -989,7 +990,7 @@ checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
 name = "crowser"
-version = "0.3.0-dev.9"
+version = "0.3.0-dev.10"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3289,6 +3290,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1963008aae6e8f70ab88410a96388f7c8b11b0e49e6bc8f346fbb2fb4f25985c"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "psl"
+version = "2.1.281"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5bcf1e3d8eb325ab08fe8d234ee08fd869b5bee493cc7b8dee8b23554d7fa5db"
+dependencies = [
+ "psl-types",
 ]
 
 [[package]]

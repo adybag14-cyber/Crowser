@@ -12,7 +12,8 @@ use std::rc::Rc;
 
 use url::{Origin, Url};
 
-use crate::generated::ReferrerPolicy;
+use crate::generated::{ReferrerPolicy, RequestCache};
+use crate::http_cache;
 use crate::net::{NetRequest, NetResponse, RequestKind, start_request};
 use crate::page::{Cx, PageState};
 
@@ -343,6 +344,7 @@ enum Tainting {
 static NEXT_CHAIN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 struct Transfer {
+    cache: RequestCache,
     chain: u64,
     page_origin: Origin,
     page_url: Url,
@@ -388,6 +390,7 @@ impl Transfer {
             });
         }
         let mut transfer = Self {
+            cache: RequestCache::Default,
             chain: NEXT_CHAIN.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             page_origin: page_url.origin(),
             page_url,
@@ -527,6 +530,47 @@ impl Transfer {
             && (!is_safelisted_method(&self.method) || !self.unsafe_headers().is_empty())
     }
 
+    /// Metadata is generated after the author-header and CORS checks.
+    /// Keep the least privileged site relationship across redirect hops.
+    fn fetch_metadata(&self, headers: &mut Vec<(String, String)>, preflight: bool) {
+        if !crate::window::is_secure(self.current_url()) {
+            return;
+        }
+        fn registrable(url: &Url) -> Option<&str> {
+            let host = url.host_str()?;
+            match url.host()? {
+                url::Host::Domain(host) => Some(psl::domain_str(host).unwrap_or(host)),
+                _ => Some(host),
+            }
+        }
+        let mut site = "same-origin";
+        for url in &self.urls {
+            if url.origin() == self.page_origin {
+                continue;
+            }
+            if url.scheme() != self.page_url.scheme()
+                || registrable(url).is_none()
+                || registrable(url) != registrable(&self.page_url)
+            {
+                site = "cross-site";
+                break;
+            }
+            site = "same-site";
+        }
+        let mode = if preflight {
+            "cors"
+        } else {
+            match self.mode {
+                Mode::SameOrigin => "same-origin",
+                Mode::Cors => "cors",
+                Mode::NoCors => "no-cors",
+            }
+        };
+        headers.push(("sec-fetch-site".into(), site.into()));
+        headers.push(("sec-fetch-mode".into(), mode.into()));
+        headers.push(("sec-fetch-dest".into(), "empty".into()));
+    }
+
     /// The request for the current URL, and the preflight that must
     /// succeed first, if one is needed.
     fn requests(&mut self) -> (NetRequest, Option<NetRequest>) {
@@ -539,6 +583,7 @@ impl Transfer {
         if let Some(origin) = self.origin_header() {
             headers.push(("origin".to_string(), origin));
         }
+        self.fetch_metadata(&mut headers, false);
         let request = NetRequest {
             method: self.method.clone(),
             url: url.clone(),
@@ -567,6 +612,7 @@ impl Transfer {
                     unsafe_headers.join(","),
                 ));
             }
+            self.fetch_metadata(&mut headers, true);
             NetRequest {
                 method: "OPTIONS".to_string(),
                 url,
@@ -796,11 +842,13 @@ impl Transfer {
 #[derive(Clone, Default)]
 pub struct Pending {
     token: Rc<Cell<Option<u64>>>,
+    cancelled: Rc<Cell<bool>>,
 }
 
 impl Pending {
     /// Abandons the request; its callback is never called.
     pub fn abort(&self, page: &PageState) {
+        self.cancelled.set(true);
         if let Some(token) = self.token.take() {
             crate::net::abort_request(page, token);
         }
@@ -824,6 +872,15 @@ pub fn send(
     out: Outgoing,
     done: impl FnOnce(&mut Cx<'_>, Result<Readable, String>) + 'static,
 ) -> Pending {
+    send_with_cache(page, out, RequestCache::Default, done)
+}
+
+pub(crate) fn send_with_cache(
+    page: &PageState,
+    out: Outgoing,
+    cache: RequestCache,
+    done: impl FnOnce(&mut Cx<'_>, Result<Readable, String>) + 'static,
+) -> Pending {
     let pending = Pending::default();
     let done: Done = Box::new(done);
     // A data URL is its own response, readable by anyone.
@@ -834,7 +891,10 @@ pub fn send(
         return pending;
     }
     match Transfer::new(page, out) {
-        Ok(transfer) => start_hop(page, transfer, &pending, done),
+        Ok(mut transfer) => {
+            transfer.cache = cache;
+            start_hop(page, transfer, &pending, done)
+        }
         Err(reason) => {
             crate::event_loop::queue_task(page, "request rejected", move |cx| {
                 done(cx, Err(reason));
@@ -867,17 +927,39 @@ fn start_hop(page: &PageState, mut transfer: Transfer, pending: &Pending, done: 
 fn start_actual(
     page: &PageState,
     mut transfer: Transfer,
-    request: NetRequest,
+    mut request: NetRequest,
     pending: &Pending,
     done: Done,
 ) {
     let after = pending.clone();
+    let unsafe_method = !matches!(request.method.as_str(), "GET" | "HEAD" | "OPTIONS");
+    let update = match http_cache::lookup(page, &mut request, transfer.cache) {
+        http_cache::Lookup::Ready(outcome) => {
+            crate::event_loop::queue_task(page, "cached response", move |cx| {
+                if after.cancelled.get() {
+                    return;
+                }
+                match outcome {
+                    Ok(response) => match transfer.on_response(response) {
+                        Step::Deliver(result) => done(cx, result),
+                        Step::Next => start_hop(cx.page, transfer, &after, done),
+                    },
+                    Err(reason) => done(cx, Err(reason)),
+                }
+            });
+            return;
+        }
+        http_cache::Lookup::Network(update) => update,
+    };
     let token = start_request(page, request, move |cx, result| match result {
         Err(reason) => done(cx, Err(reason)),
-        Ok(response) => match transfer.on_response(response) {
-            Step::Deliver(outcome) => done(cx, outcome),
-            Step::Next => start_hop(cx.page, transfer, &after, done),
-        },
+        Ok(response) => {
+            let response = http_cache::finish(cx.page, update, response, unsafe_method);
+            match transfer.on_response(response) {
+                Step::Deliver(outcome) => done(cx, outcome),
+                Step::Next => start_hop(cx.page, transfer, &after, done),
+            }
+        }
     });
     pending.token.set(token);
 }

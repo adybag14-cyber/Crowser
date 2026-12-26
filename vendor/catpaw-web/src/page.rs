@@ -413,6 +413,7 @@ pub struct PageState {
     pub workers: crate::workers::WorkerState,
     pub(crate) channels: crate::channels::Channels,
     pub(crate) sockets: crate::websocket::Sockets,
+    pub(crate) http_cache: RefCell<crate::http_cache::Cache>,
     /// The bitmaps of `<canvas>` elements.
     pub canvases: crate::canvas::Canvases,
     pub(crate) attrs: crate::attributes::AttrObjects,
@@ -561,6 +562,7 @@ impl PageState {
             workers: Default::default(),
             channels: Default::default(),
             sockets: Default::default(),
+            http_cache: Default::default(),
             canvases: Default::default(),
             attrs: Default::default(),
             timeline: Default::default(),

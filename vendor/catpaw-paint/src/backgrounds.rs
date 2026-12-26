@@ -202,128 +202,299 @@ impl Painter<'_> {
                 BackgroundClip::ContentBox => content,
                 _ => border,
             };
-            let Some(mut area) = self.intersect_clip(area) else {
-                continue;
-            };
-            if origin.width <= 0. || origin.height <= 0. || self.off_output(area) {
-                continue;
-            }
-            let mut src = match image {
-                Image::Url(url) => url.url().and_then(|url| (self.background)(url.as_str())),
-                _ => None,
-            };
-            if src.is_none() && !matches!(image, Image::Gradient(_)) {
-                continue;
-            }
-            let (iw, ih) = src.as_ref().map_or((origin.width, origin.height), |s| {
-                (
-                    s.width() as f32 * self.scale,
-                    s.height() as f32 * self.scale,
-                )
-            });
-            let (mut w, mut h) = match layer!(background_size) {
-                BackgroundSize::Contain | BackgroundSize::Cover => {
-                    let kx = origin.width / iw;
-                    let ky = origin.height / ih;
-                    let k = if matches!(layer!(background_size), BackgroundSize::Contain) {
-                        kx.min(ky)
-                    } else {
-                        kx.max(ky)
-                    };
-                    (iw * k, ih * k)
-                }
-                BackgroundSize::ExplicitSize { width, height } => {
-                    let w = match width {
-                        LengthPercentageOrAuto::Auto => None,
-                        LengthPercentageOrAuto::LengthPercentage(v) => {
-                            Some(used(&v.0, origin.width, self.scale))
-                        }
-                    };
-                    let h = match height {
-                        LengthPercentageOrAuto::Auto => None,
-                        LengthPercentageOrAuto::LengthPercentage(v) => {
-                            Some(used(&v.0, origin.height, self.scale))
-                        }
-                    };
-                    match (w, h) {
-                        (Some(w), Some(h)) => (w, h),
-                        (Some(w), None) => (
-                            w,
-                            if src.is_some() {
-                                ih * w / iw
-                            } else {
-                                origin.height
-                            },
-                        ),
-                        (None, Some(h)) => (
-                            if src.is_some() {
-                                iw * h / ih
-                            } else {
-                                origin.width
-                            },
-                            h,
-                        ),
-                        _ => (iw, ih),
-                    }
-                }
-            };
-            if !w.is_finite() || !h.is_finite() || w <= 0. || h <= 0. {
-                continue;
-            }
-            let repeat = layer!(background_repeat);
-            if repeat.0 == BackgroundRepeatKeyword::Round {
-                w = origin.width / (origin.width / w).round().max(1.)
-            }
-            if repeat.1 == BackgroundRepeatKeyword::Round {
-                h = origin.height / (origin.height / h).round().max(1.)
-            }
-            let x = origin.x + used(layer!(background_position_x), origin.width - w, self.scale);
-            let y = origin.y + used(layer!(background_position_y), origin.height - h, self.scale);
-            if let Image::Gradient(g) = image {
-                src = gradient_image(g, style, w.round() as u32, h.round() as u32, self.scale)
-                    .map(Rc::new);
-            }
-            let Some(src) = src else { continue };
-            if repeat.0 == BackgroundRepeatKeyword::NoRepeat {
-                let right = area.right().min(x + w);
-                area.x = area.x.max(x);
-                area.width = right - area.x;
-            }
-            if repeat.1 == BackgroundRepeatKeyword::NoRepeat {
-                let bottom = area.bottom().min(y + h);
-                area.y = area.y.max(y);
-                area.height = bottom - area.y;
-            }
-            if area.width <= 0. || area.height <= 0. {
-                continue;
-            }
-            let rect = snap(area);
-            let Some(target) = tiny_skia::Rect::from_xywh(rect.x, rect.y, rect.width, rect.height)
-            else {
-                continue;
-            };
-            let transform = Transform::from_translate(x.round(), y.round())
-                .pre_scale(w / src.width() as f32, h / src.height() as f32);
-            let shader = tiny_skia::Pattern::new(
-                src.as_ref().as_ref(),
-                if repeat.0 == BackgroundRepeatKeyword::NoRepeat
-                    && repeat.1 == BackgroundRepeatKeyword::NoRepeat
-                {
-                    SpreadMode::Pad
-                } else {
-                    SpreadMode::Repeat
-                },
-                geometry::sampling(style),
-                1.,
-                transform,
+            self.paint_image_layer(
+                style,
+                image,
+                origin,
+                area,
+                layer!(background_size),
+                layer!(background_repeat),
+                layer!(background_position_x),
+                layer!(background_position_y),
             );
-            let paint = Paint {
-                shader,
-                anti_alias: false,
-                ..Default::default()
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn paint_image_layer(
+        &mut self,
+        style: &ComputedValues,
+        image: &Image,
+        origin: Rect,
+        area: Rect,
+        size: &style::values::computed::BackgroundSize,
+        repeat: &style::values::computed::BackgroundRepeat,
+        position_x: &LengthPercentage,
+        position_y: &LengthPercentage,
+    ) {
+        let Some(area) = self.intersect_clip(area) else {
+            return;
+        };
+        if origin.width <= 0. || origin.height <= 0. || self.off_output(area) {
+            return;
+        }
+        let mut src = match image {
+            Image::Url(url) => url.url().and_then(|url| (self.background)(url.as_str())),
+            _ => None,
+        };
+        if src.is_none() && !matches!(image, Image::Gradient(_)) {
+            return;
+        }
+        let (iw, ih) = src.as_ref().map_or((origin.width, origin.height), |s| {
+            (
+                s.width() as f32 * self.scale,
+                s.height() as f32 * self.scale,
+            )
+        });
+        let (mut w, mut h) = match size {
+            BackgroundSize::Contain | BackgroundSize::Cover => {
+                let kx = origin.width / iw;
+                let ky = origin.height / ih;
+                let k = if matches!(size, BackgroundSize::Contain) {
+                    kx.min(ky)
+                } else {
+                    kx.max(ky)
+                };
+                (iw * k, ih * k)
+            }
+            BackgroundSize::ExplicitSize { width, height } => {
+                let w = match width {
+                    LengthPercentageOrAuto::Auto => None,
+                    LengthPercentageOrAuto::LengthPercentage(v) => {
+                        Some(used(&v.0, origin.width, self.scale))
+                    }
+                };
+                let h = match height {
+                    LengthPercentageOrAuto::Auto => None,
+                    LengthPercentageOrAuto::LengthPercentage(v) => {
+                        Some(used(&v.0, origin.height, self.scale))
+                    }
+                };
+                match (w, h) {
+                    (Some(w), Some(h)) => (w, h),
+                    (Some(w), None) => (
+                        w,
+                        if src.is_some() {
+                            ih * w / iw
+                        } else {
+                            origin.height
+                        },
+                    ),
+                    (None, Some(h)) => (
+                        if src.is_some() {
+                            iw * h / ih
+                        } else {
+                            origin.width
+                        },
+                        h,
+                    ),
+                    _ => (iw, ih),
+                }
+            }
+        };
+        if !w.is_finite() || !h.is_finite() || w <= 0. || h <= 0. {
+            return;
+        }
+        if repeat.0 == BackgroundRepeatKeyword::Round {
+            w = origin.width / (origin.width / w).round().max(1.)
+        }
+        if repeat.1 == BackgroundRepeatKeyword::Round {
+            h = origin.height / (origin.height / h).round().max(1.)
+        }
+        let x = origin.x + used(position_x, origin.width - w, self.scale);
+        let y = origin.y + used(position_y, origin.height - h, self.scale);
+        if let Image::Gradient(g) = image {
+            src = gradient_image(g, style, w.round() as u32, h.round() as u32, self.scale)
+                .map(Rc::new);
+        }
+        let Some(src) = src else { return };
+
+        // A space repeat distributes complete tiles evenly. If there is
+        // room for just one, the authored position takes effect.
+        let offsets = |mode, start: f32, span: f32, size: f32, normal: f32, lo: f32, hi: f32| {
+            if mode != BackgroundRepeatKeyword::Space {
+                return vec![normal];
+            }
+            let count = (span / size).floor();
+            if count < 2. {
+                return vec![normal];
+            }
+            let stride = (span - size) / (count - 1.);
+            if !stride.is_finite() || stride <= 0. {
+                return vec![normal];
+            }
+            let first = ((lo - start - size) / stride).ceil().max(0.) as usize;
+            let last = ((hi - start) / stride).floor().min(count - 1.) as usize;
+            // At most one distinct tile origin per output pixel is visible
+            // for subpixel steps, even in an enormous offscreen container.
+            let mut points = Vec::new();
+            let mut n = first;
+            while n <= last {
+                let pos = start + n as f32 * stride;
+                points.push(pos);
+                let next = (((pos.round() + 0.5 - start) / stride).ceil() as usize)
+                    .max(n.saturating_add(1));
+                if next <= n || points.len() > ((hi - lo).max(0.) as usize).saturating_add(3) {
+                    break;
+                }
+                n = next;
+            }
+            points
+        };
+        let xs = offsets(
+            repeat.0,
+            origin.x,
+            origin.width,
+            w,
+            x,
+            area.x.max(0.),
+            area.right().min(self.pixmap.width() as f32),
+        );
+        let ys = offsets(
+            repeat.1,
+            origin.y,
+            origin.height,
+            h,
+            y,
+            area.y.max(0.),
+            area.bottom().min(self.pixmap.height() as f32),
+        );
+        let once = |r| {
+            matches!(
+                r,
+                BackgroundRepeatKeyword::NoRepeat | BackgroundRepeatKeyword::Space
+            )
+        };
+        for &x in &xs {
+            for &y in &ys {
+                let mut tile = area;
+                if once(repeat.0) {
+                    let right = tile.right().min(x + w);
+                    tile.x = tile.x.max(x);
+                    tile.width = right - tile.x;
+                }
+                if once(repeat.1) {
+                    let bottom = tile.bottom().min(y + h);
+                    tile.y = tile.y.max(y);
+                    tile.height = bottom - tile.y;
+                }
+                if tile.width <= 0. || tile.height <= 0. {
+                    continue;
+                }
+                let rect = snap(tile);
+                let Some(target) =
+                    tiny_skia::Rect::from_xywh(rect.x, rect.y, rect.width, rect.height)
+                else {
+                    continue;
+                };
+                let transform = Transform::from_translate(x.round(), y.round())
+                    .pre_scale(w / src.width() as f32, h / src.height() as f32);
+                let shader = tiny_skia::Pattern::new(
+                    src.as_ref().as_ref(),
+                    if once(repeat.0) && once(repeat.1) {
+                        SpreadMode::Pad
+                    } else {
+                        SpreadMode::Repeat
+                    },
+                    geometry::sampling(style),
+                    1.,
+                    transform,
+                );
+                self.pixmap.fill_rect(
+                    target,
+                    &Paint {
+                        shader,
+                        anti_alias: false,
+                        ..Default::default()
+                    },
+                    Transform::identity(),
+                    None,
+                );
+            }
+        }
+    }
+
+    /// Accumulate mask coverage from back to front. All colours in tiny-skia
+    /// are premultiplied, so luminance already includes source alpha.
+    pub(super) fn apply_masks(&mut self, id: BoxId, surface: &mut Pixmap) {
+        use style::computed_values::{
+            mask_composite::single_value::T as Operation, mask_mode::single_value::T as Mode,
+            mask_origin::single_value::T as Origin,
+        };
+        let tree = self.tree;
+        let style = &tree.get(id).style;
+        let layers = style.get_svg();
+        let fixed = tree.fixed_ancestor(id).is_some();
+        let border = snap(self.to_output(tree.border_box(id), fixed));
+        let padding = snap(self.to_output(tree.padding_box(id), fixed));
+        let content = snap(self.to_output(tree.content_box(id), fixed));
+        let (width, height) = (surface.width(), surface.height());
+        let Some(mut source) = Pixmap::new(width, height) else {
+            return;
+        };
+        let mut coverage = vec![0u8; width as usize * height as usize];
+        let images = &layers.mask_image.0;
+        for (i, image) in images.iter().enumerate().rev() {
+            macro_rules! layer {
+                ($field:ident) => {
+                    &layers.$field.0[i % layers.$field.0.len()]
+                };
+            }
+            let origin = match *layer!(mask_origin) {
+                Origin::PaddingBox => padding,
+                Origin::ContentBox => content,
+                _ => border,
             };
-            self.pixmap
-                .fill_rect(target, &paint, Transform::identity(), None);
+            let area = match *layer!(mask_clip) {
+                BackgroundClip::PaddingBox => padding,
+                BackgroundClip::ContentBox => content,
+                _ => border,
+            };
+            source.fill(tiny_skia::Color::TRANSPARENT);
+            std::mem::swap(&mut source, self.pixmap);
+            if !matches!(image, Image::None) {
+                self.paint_image_layer(
+                    style,
+                    image,
+                    origin,
+                    area,
+                    layer!(mask_size),
+                    layer!(mask_repeat),
+                    layer!(mask_position_x),
+                    layer!(mask_position_y),
+                );
+            }
+            std::mem::swap(&mut source, self.pixmap);
+            let lum = matches!(*layer!(mask_mode), Mode::Luminance);
+            let op = *layer!(mask_composite);
+            for (dest, pixel) in coverage.iter_mut().zip(source.data().chunks_exact(4)) {
+                let a = if lum {
+                    (2126 * u32::from(pixel[0])
+                        + 7152 * u32::from(pixel[1])
+                        + 722 * u32::from(pixel[2])
+                        + 5000)
+                        / 10000
+                } else {
+                    u32::from(pixel[3])
+                };
+                let b = u32::from(*dest);
+                let both = (a * b + 127) / 255;
+                *dest = if i == images.len() - 1 {
+                    a
+                } else {
+                    match op {
+                        Operation::Add => a + b - both,
+                        Operation::Subtract => a - both,
+                        Operation::Intersect => both,
+                        Operation::Exclude => a + b - 2 * both,
+                    }
+                } as u8;
+            }
+        }
+        for (pixel, a) in surface.data_mut().chunks_exact_mut(4).zip(coverage) {
+            for ch in pixel {
+                *ch = ((u16::from(*ch) * u16::from(a) + 127) / 255) as u8;
+            }
         }
     }
 }

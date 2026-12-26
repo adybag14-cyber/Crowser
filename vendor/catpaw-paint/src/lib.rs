@@ -557,6 +557,19 @@ impl Painter<'_> {
             return;
         }
         let filtered = b.node.is_some() && !b.style.get_effects().filter.0.is_empty();
+        let masked = b.node.is_some()
+            && b.style
+                .get_svg()
+                .mask_image
+                .0
+                .iter()
+                .any(|image| !matches!(image, style::values::computed::image::Image::None));
+        let legacy = tree
+            .legacy_clip(id)
+            .map(|rect| self.to_output(rect, tree.fixed_ancestor(id).is_some()));
+        if legacy.is_some_and(|rect| rect.width <= 0. || rect.height <= 0.) {
+            return;
+        }
         let matrix = tree.local_transform(id);
         let shape = self.css_clip(id).or_else(|| {
             let bx = b.style.get_box();
@@ -573,7 +586,13 @@ impl Painter<'_> {
         if matches!(shape, Some((None, _))) {
             return;
         }
-        if shape.is_none() && matrix.is_none() && alpha == 1. && !filtered {
+        if shape.is_none()
+            && matrix.is_none()
+            && alpha == 1.
+            && !filtered
+            && !masked
+            && legacy.is_none()
+        {
             return self.paint_subtree(id);
         }
         let mut transform = Transform::identity();
@@ -597,6 +616,8 @@ impl Painter<'_> {
             if shape.is_none()
                 && alpha == 1.
                 && !filtered
+                && !masked
+                && legacy.is_none()
                 && transform.is_translate()
                 && tree.fixed_ancestor(id).is_none()
             {
@@ -633,6 +654,21 @@ impl Painter<'_> {
                 &b.style.get_effects().filter.to_css_string(),
                 self.scale,
             );
+        }
+        if masked {
+            self.apply_masks(id, &mut layer);
+        }
+        if let Some(rect) = legacy {
+            let Some(rect) = tiny_skia::Rect::from_xywh(rect.x, rect.y, rect.width, rect.height)
+            else {
+                self.clip = clip;
+                return;
+            };
+            let path = PathBuilder::from_rect(rect);
+            if let Some(mut mask) = Mask::new(w, h) {
+                mask.fill_path(&path, FillRule::Winding, false, Transform::identity());
+                layer.apply_mask(&mask);
+            }
         }
         self.clip = clip;
         let mut mask = self.clip.and_then(|r| {

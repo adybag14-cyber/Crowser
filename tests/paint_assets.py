@@ -129,3 +129,37 @@ with tempfile.TemporaryDirectory() as root:
         expected=(0,0,255) if (x//10)%2==0 else (255,0,0)
         assert image.getpixel((x,8))==expected,(x,image.getpixel((x,8)))
     print("Pixel-aligned SVG tiles passed")
+
+    page.write_text("""<!doctype html><style>
+        body{margin:0}
+        div{position:absolute;top:0;width:40px;height:40px;background:red}
+        #a{mask-image:linear-gradient(to right,black 50%,transparent 50%)}
+        #b{left:45px;mask-image:linear-gradient(to bottom,white 50%,black 50%);mask-mode:luminance}
+        #c{left:90px;clip:rect(10px,35px,30px,5px)}
+        #d{top:50px;width:100px;height:20px;background:blue;
+           background-image:linear-gradient(lime,lime);background-repeat:space no-repeat;
+           background-size:30px 20px}
+        #e{top:80px;height:32px;mask-image:linear-gradient(to right,black 50%,transparent 50%),
+           linear-gradient(to bottom,black 50%,transparent 50%);mask-composite:intersect}
+    </style><div id=a></div><div id=b></div><div id=c></div><div id=d></div><div id=e></div>""")
+    image=capture(page.as_uri())
+    red,white,blue,lime=(255,0,0),(255,255,255),(0,0,255),(0,255,0)
+    for point,expect in {
+        (3,15):red,(35,15):white,(56,6):red,(56,29):white,
+        (95,5):white,(100,15):red,(128,14):white,
+        (5,61):lime,(33,61):blue,(36,61):lime,(66,61):blue,(95,61):lime,
+        (6,86):red,(25,86):white,(6,105):white
+    }.items():
+        assert image.getpixel(point)==expect, (point,image.getpixel(point),expect)
+    print("Alpha and luminance masks, mask intersection, clip and separated repeats passed")
+
+    page.write_text("""<!doctype html><style>body{margin:0}</style><svg width="60" height="60">
+        <defs><clipPath id="limit"><rect width="40" height="40"/></clipPath>
+        <clipPath id="union"><rect x="4" y="4" width="30" height="30"/>
+          <rect x="15" y="15" width="42" height="42" clip-path="url(#limit)"/>
+        </clipPath></defs>
+        <rect width="60" height="60" fill="lime" clip-path="url(#union)"/></svg>""")
+    image=capture(page.as_uri())
+    for point,expect in {(9,9):lime,(20,20):lime,(37,37):lime,(8,37):white,(45,45):white}.items():
+        assert image.getpixel(point)==expect,(point,image.getpixel(point),expect)
+    print("Nested SVG clip union and intersection passed")

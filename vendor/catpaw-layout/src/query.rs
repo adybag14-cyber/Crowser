@@ -774,6 +774,32 @@ impl LayoutTree {
         true
     }
 
+    /// The legacy clip rectangle is relative to the border box and
+    /// applies only to absolutely positioned boxes, including fixed ones.
+    pub fn legacy_clip(&self, id: BoxId) -> Option<Rect> {
+        use style::values::computed::{ClipRectOrAuto, LengthOrAuto};
+        let b = &self.boxes[id];
+        if !matches!(b.positioning, Positioning::Absolute | Positioning::Fixed) {
+            return None;
+        }
+        let ClipRectOrAuto::Rect(rect) = b.style.clone_clip() else {
+            return None;
+        };
+        let bounds = self.border_box(id);
+        let edge = |value: LengthOrAuto, auto: f32| match value {
+            LengthOrAuto::LengthPercentage(length) => length.px(),
+            LengthOrAuto::Auto => auto,
+        };
+        let left = edge(rect.left, 0.);
+        let top = edge(rect.top, 0.);
+        Some(Rect::new(
+            bounds.x + left,
+            bounds.y + top,
+            (edge(rect.right, bounds.width) - left).max(0.),
+            (edge(rect.bottom, bounds.height) - top).max(0.),
+        ))
+    }
+
     /// Whether the box clips or scrolls its overflow.
     pub fn clips_overflow(&self, id: BoxId) -> bool {
         let overflow = &self.boxes[id].style.get_box();
@@ -842,6 +868,12 @@ impl LayoutTree {
             (px, py)
         };
         let rect = self.border_box(id);
+        if self
+            .legacy_clip(id)
+            .is_some_and(|clip| !clip.contains(px, py))
+        {
+            return None;
+        }
         let inside = rect.contains(px, py);
         if !inside && self.clips_overflow(id) {
             return None;

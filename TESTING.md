@@ -139,3 +139,15 @@ python bench/dev/report.py 0.3.0-dev.3 --repeat
 ```
 
 The report generator validates each output digest against the original release jobs. When WPT data is present it also checks that the binary SHA-256 matches the one used in the corresponding WPT report. Use a separate output directory for measurements with another binary.
+
+### Engine follow-up checks
+
+Use the test files from the same commit as the executable. Later checks cover functionality missing from older previews.
+
+```sh
+python3 tests/http_cache.py "$CROWSER"
+python3 tests/paint_assets.py "$CROWSER"
+python3 tests/wpt/test_goal.py
+```
+
+The cache test uses a loopback HTTP origin, counts actual requests and verifies response bytes after reuse, bypass, invalidation and a conditional 304. The paint checks require Pillow and sample output pixels for backgrounds, transforms, SVG, masks and clips.

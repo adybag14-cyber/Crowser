@@ -42,6 +42,7 @@ pub mod frames;
 pub mod generated;
 pub mod history;
 pub mod html_names;
+mod http_cache;
 mod hyperlink;
 mod implementation;
 pub mod input;
