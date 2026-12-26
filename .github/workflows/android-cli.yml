@@ -1,0 +1,34 @@
+name: Android CLI verification
+on:
+  push:
+    branches: ['builds/android-check']
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Run ID of the portable archive build
+        required: true
+permissions:
+  contents: read
+  actions: read
+jobs:
+  android:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: android-x64, runner: ubuntu-24.04, abi: x86_64, image: x86_64-28_r04.zip, checksum: d47a85c8f4e9fd57df97814ad8884eeb0f3a0ef0 }
+          - { platform: android-arm64, runner: ubuntu-24.04-arm, abi: arm64-v8a, image: arm64-v8a-28_r02.zip, checksum: e209114dd0dfc2f4e0d328f5fd7367fec39ee1bd }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.run_id || '51919614316' }}
+          name: crowser-${{ matrix.platform }}
+          path: dist
+      - name: Run packaged CLI with the Android API 28 linker and Bionic
+        run: bash packaging/android-check.sh "${{ matrix.abi }}" "${{ matrix.image }}" "${{ matrix.checksum }}"
