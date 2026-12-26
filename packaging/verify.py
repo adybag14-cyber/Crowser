@@ -64,7 +64,7 @@ def validate(file, platform, version, commit):
         for required in ["LICENSE","NOTICE.md","THIRD-PARTY.txt","licenses/DejaVu.txt",
                          "licenses/CatPaw.txt","README.md","COVERAGE.md"]:
             assert read(stem+"/"+required)
-        if platform.startswith("linux-") and tuple(map(int,version.split(".")))>=(0,2,2):
+        if platform.startswith("linux-") and tuple(map(int,version.partition("-")[0].split(".")))>=(0,2,2):
             assert b"Microsoft Corporation" in read(stem+"/licenses/mimalloc.txt")
             assert b"libmimalloc-sys" in read(stem+"/THIRD-PARTY.txt")
         info=json.loads(read(stem+"/BUILD.json"))
