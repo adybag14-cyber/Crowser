@@ -5,6 +5,10 @@ set -euo pipefail
 abi=$1
 image=$2
 checksum=$3
+case "$abi:$(uname -m)" in
+    x86_64:x86_64|arm64-v8a:aarch64) ;;
+    *) echo "Runtime CPU does not match $abi" >&2; exit 1 ;;
+esac
 work=$(mktemp -d)
 (
     cd dist
