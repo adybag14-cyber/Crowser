@@ -281,7 +281,6 @@ impl Connection {
                 self.b
                     .tab_mut()?
                     .eval(&format!("history.pushState(null,'',{})", quote(url)))?;
-                self.b.visit(url);
                 self.event(
                     "Page.navigatedWithinDocument",
                     json!({"frameId":self.b.current,"url":url,"navigationType":"fragment"}),
@@ -704,9 +703,22 @@ impl Connection {
                 let url = history["entries"][index]["url"]
                     .as_str()
                     .context("entry out of range")?;
-                if self.b.history_index() != index {
+                if history["currentIndex"].as_u64() != Some(index as u64) {
+                    if self.b.in_document(index) {
+                        self.b.move_to(index)?;
+                        self.event("Page.navigatedWithinDocument",json!({"frameId":self.b.current,"url":url,"navigationType":"historyApi"}));
+                        self.lifecycle(
+                            self.loaders
+                                .get(&self.b.current)
+                                .cloned()
+                                .unwrap_or_default()
+                                .as_str(),
+                            "networkIdle",
+                        );
+                        return Ok(json!({}));
+                    }
                     let (frame, loader) = self.started(url)?;
-                    let result = self.b.move_to(index);
+                    let result = self.b.move_to(index).map(|_| ());
                     return self.finished(frame, loader, result);
                 }
             }
@@ -1427,6 +1439,14 @@ impl Connection {
             | "Page.setInterceptFileChooserDialog"
             | "Inspector.enable"
             | "Inspector.disable" => {
+                if matches!(m, "Page.enable" | "Page.disable") {
+                    let key = format!("{}:page", self.sid);
+                    if m == "Page.enable" {
+                        self.enabled.insert(key);
+                    } else {
+                        self.enabled.remove(&key);
+                    }
+                }
                 let (token, enable) = match m {
                     "Page.setInterceptFileChooserDialog" => {
                         ("chooserIntercept", p["enabled"] == true)
@@ -1596,7 +1616,6 @@ impl Connection {
                 let _ = self.finished(frame, loader, Ok(()));
             }
         } else if old != url {
-            self.b.visit(url.as_str());
             self.event("Page.navigatedWithinDocument",json!({"frameId":self.b.current,"url":url.as_str(),"navigationType":if old.path()==url.path(){"fragment"}else{"historyApi"}}));
         }
         self.console();

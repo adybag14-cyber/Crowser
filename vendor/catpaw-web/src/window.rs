@@ -62,16 +62,21 @@ fn dialog(cx: &mut Cx<'_>, kind: &'static str, message: String, default: &str) -
     cx.page
         .log(ConsoleLevel::Info, format!("[{kind}] {message}"));
     let policy = cx.page.frames.tree().borrow().dialog_policy.clone();
-    let answer = match (kind, policy.accept) {
-        ("alert", _) => DialogAnswer::Dismissed,
-        (_, false) => DialogAnswer::Dismissed,
-        ("prompt", true) => DialogAnswer::Text(
-            policy
-                .prompt_text
-                .clone()
-                .unwrap_or_else(|| default.to_string()),
-        ),
-        (_, true) => DialogAnswer::Accepted,
+    let callback = cx.page.dialog_callback.borrow().clone();
+    let answer = if let Some(callback) = callback {
+        callback(kind, &message, default)
+    } else {
+        match (kind, policy.accept) {
+            ("alert", _) => DialogAnswer::Dismissed,
+            (_, false) => DialogAnswer::Dismissed,
+            ("prompt", true) => DialogAnswer::Text(
+                policy
+                    .prompt_text
+                    .clone()
+                    .unwrap_or_else(|| default.to_string()),
+            ),
+            (_, true) => DialogAnswer::Accepted,
+        }
     };
     cx.page.dialogs.borrow_mut().push(DialogRecord {
         kind,

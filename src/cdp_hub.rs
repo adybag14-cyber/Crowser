@@ -26,12 +26,15 @@ struct Executing {
     client: u64,
     session: String,
     stop: Arc<AtomicBool>,
+    dialog: Option<mpsc::SyncSender<(bool, Option<String>)>>,
 }
 type Busy = Arc<Mutex<Option<Executing>>>;
-type Answer = Result<(Vec<V>, bool)>;
+// A dialog event can precede the reply to the command that opened it.
+type Answer = Result<(Vec<V>, bool, bool)>;
 enum Work {
     Connect(u64, Option<String>, mpsc::Sender<Answer>),
     Command(u64, V),
+    Acknowledged(u64, V),
     Disconnect(u64),
 }
 
@@ -55,6 +58,16 @@ struct Peer {
 
 impl Drop for Peer {
     fn drop(&mut self) {
+        if let Some(active) = self
+            .worker
+            .executing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_mut()
+            && active.client == self.id
+        {
+            active.dialog.take();
+        }
         let _ = self.worker.commands.send(Work::Disconnect(self.id));
     }
 }
@@ -162,6 +175,11 @@ fn run(mut options: Options, queue: mpsc::Receiver<Work>, busy: Busy) {
                     }
                 }
             }
+            Work::Acknowledged(id, reply) => {
+                if let Some(client) = clients.get(&id) {
+                    let _ = client.answers.send(Ok((vec![reply], false, true)));
+                }
+            }
             Work::Command(id, message) => {
                 let Some(client) = clients.get_mut(&id) else {
                     continue;
@@ -182,16 +200,78 @@ fn run(mut options: Options, queue: mpsc::Receiver<Work>, busy: Busy) {
                 let stop = Arc::new(AtomicBool::new(false));
                 c.interrupt = Some(stop.clone());
                 *busy.lock().unwrap_or_else(|e| e.into_inner()) = Some(Executing {
-                    target: scope,
+                    target: scope.clone(),
                     client: id,
+                    dialog: None,
                     session: sid.into(),
                     stop,
                 });
+                let dialog_page = if c.enabled.contains(&format!("{sid}:page")) {
+                    c.b.tabs
+                        .get_mut(&scope)
+                        .and_then(|tab| tab.live().ok())
+                        .map(|page| page.state().clone())
+                } else {
+                    None
+                };
+                if let Some(page) = &dialog_page {
+                    let answers = client.answers.clone();
+                    let busy = busy.clone();
+                    let sid = sid.to_string();
+                    let url = page.url.borrow().to_string();
+                    let timeout = Duration::from_millis(options.timeout);
+                    *page.dialog_callback.borrow_mut() = Some(std::rc::Rc::new(
+                        move |kind, text, default| {
+                            use catpaw_web::page::DialogAnswer;
+                            let (send, recv) = mpsc::sync_channel(1);
+                            if let Some(active) =
+                                busy.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
+                            {
+                                active.dialog = Some(send);
+                            }
+                            let emit = |method: &str, params: V| {
+                                let mut evt = json!({"method":method,"params":params});
+                                if !sid.is_empty() {
+                                    evt["sessionId"] = sid.clone().into();
+                                }
+                                answers.send(Ok((vec![evt], false, false))).is_ok()
+                            };
+                            let shown = emit(
+                                "Page.javascriptDialogOpening",
+                                json!({"frameId":scope,"url":url,
+                            "type":kind,"message":text,"defaultPrompt":default,"hasBrowserHandler":true}),
+                            );
+                            let (accept, response) = if shown {
+                                recv.recv_timeout(timeout).unwrap_or_default()
+                            } else {
+                                (false, None)
+                            };
+                            if let Some(active) =
+                                busy.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
+                            {
+                                active.dialog = None;
+                            }
+                            let input = response.unwrap_or_else(|| default.into());
+                            emit(
+                                "Page.javascriptDialogClosed",
+                                json!({"frameId":scope,"result":accept,"userInput":if accept{input.as_str()}else{""}}),
+                            );
+                            match (accept, kind) {
+                                (false, _) => DialogAnswer::Dismissed,
+                                (true, "prompt") => DialogAnswer::Text(input),
+                                (true, _) => DialogAnswer::Accepted,
+                            }
+                        },
+                    ));
+                }
                 let messages = c.handle(message);
+                if let Some(page) = dialog_page {
+                    page.dialog_callback.borrow_mut().take();
+                }
                 *busy.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 c.interrupt = None;
                 std::mem::swap(shared, &mut c.b);
-                let _ = client.answers.send(Ok((messages, c.end)));
+                let _ = client.answers.send(Ok((messages, c.end, true)));
             }
         }
     }
@@ -199,12 +279,13 @@ fn run(mut options: Options, queue: mpsc::Receiver<Work>, busy: Busy) {
 
 impl Peer {
     fn submit(&self, value: V) -> Result<()> {
+        let mut answered = false;
         if let Some(active) = self
             .worker
             .executing
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
+            .as_mut()
         {
             let method = value["method"].as_str().unwrap_or("");
             let same_session = active.client == self.id
@@ -215,12 +296,32 @@ impl Peer {
                 _ => false,
             };
             if closing {
+                active.dialog.take();
                 active.stop.store(true, Ordering::Release);
+            } else if method == "Page.handleJavaScriptDialog"
+                && same_session
+                && let Some(accept) = value["params"]["accept"].as_bool()
+                && let Some(sender) = active.dialog.take()
+            {
+                answered = sender
+                    .try_send((
+                        accept,
+                        value["params"]["promptText"].as_str().map(str::to_owned),
+                    ))
+                    .is_ok();
             }
         }
         self.worker
             .commands
-            .send(Work::Command(self.id, value))
+            .send(if answered {
+                let mut reply = json!({"id":value["id"],"result":{}});
+                if let Some(sid) = value.get("sessionId") {
+                    reply["sessionId"] = sid.clone();
+                }
+                Work::Acknowledged(self.id, reply)
+            } else {
+                Work::Command(self.id, value)
+            })
             .map_err(|_| anyhow::anyhow!("busy: browser queue full"))
     }
 }
@@ -235,12 +336,14 @@ pub(super) fn serve(state: &State, path: &str, mut ws: WebSocket<TcpStream>) -> 
         if pending > 0 {
             match peer.answers.recv_timeout(Duration::from_millis(2)) {
                 Ok(answer) => {
-                    let (messages, end) = answer?;
+                    let (messages, end, complete) = answer?;
                     for msg in messages {
                         ws.write(Message::Text(msg.to_string().into()))?;
                     }
                     ws.flush()?;
-                    pending -= 1;
+                    if complete {
+                        pending -= 1;
+                    }
                     if end {
                         break;
                     }

@@ -1,6 +1,6 @@
 # Independent engine development
 
-The 0.3.0 development builds on main continue the independent Rust port. [0.3.0-dev.2](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.2) is available as a portable preview of e031853. The [0.2.2 release](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.2.2) remains the stable download. All engine results here exclude Chromium as a runtime dependency.
+The 0.3.0 development builds on main continue the independent Rust port. [0.3.0-dev.3](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.3) is the portable preview of aa66453. [0.3.0-dev.2](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.2) is the earlier build at e031853. The [0.2.2 release](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.2.2) remains the stable download. All engine results here exclude Chromium as a runtime dependency.
 
 ## Why extraction and WPT diverged
 
@@ -29,7 +29,7 @@ For 0.2.2, the paired inventory contains 11,013 functional files passed by Chrom
 - [ParentNode.moveBefore](vendor/catpaw-web/src/node.rs) updates live ranges, observer records and custom element reactions without tearing down the moved subtree. The engine preserves ordinary input focus. Animation, iframe, fullscreen and cross-document behaviour remains incomplete.
 - [EventSource](vendor/catpaw-bindings-boa/src/extensions/event-source.js) consumes fetch bodies in windows and workers. It handles UTF-8 event fields, retries, cancellation and last-event IDs. Fetch buffers network responses before delivering the body. This limits streams that stay open indefinitely.
 
-## Development after the preview
+## Additional features in 0.3.0-dev.3
 
 Changes for 0.3.0-dev.3 include the following capabilities.
 
@@ -51,6 +51,12 @@ Current limits include serial execution on the browser controller thread, limite
 The [network client](vendor/catpaw-net/src/client.rs) and [page event loop](vendor/catpaw-web/src/net.rs) deliver uncompressed server-sent events while an HTTP connection is open. The ordinary Fetch request path checks redirects, credentials and the response origin. The browser only exposes body events to a readable response. Reconnects carry UTF-8 event IDs. Canceling the stream aborts its network operation. EventSource dispatches its network events in the receiving realm.
 
 This is incremental delivery for text/event-stream requests. The transport still enforces time and body-size limits and keeps a bounded copy for response bookkeeping. Compressed responses use the buffered decoder. A failed first cross-origin request is treated as a terminal error, even when the network failure might be temporary. Frame-realm and credentials cases remain open.
+
+## History navigation and dialogs on main
+
+The later 0.3.0-dev.6 controller reads same-document history entries directly from the engine. A push using the same URL has its own entry. Traversal in the current document preserves JavaScript state and dispatches popstate. An enabled inspector can answer a confirm or prompt while that event is running. The direct WebSocket test checks the dialog result and URL history. The two upstream cases for same-URL back navigation and confirm/prompt handling passed in isolation on this code. The published 360-case total belongs to the earlier db9b616 executable.
+
+Navigation to an earlier full document can still require reloading it. The modal callback applies to the active document during a controller command. An initial load and other frames can still use the static page policy.
 
 ## Reproduce targeted checks
 

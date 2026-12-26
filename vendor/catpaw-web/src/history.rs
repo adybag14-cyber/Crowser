@@ -146,8 +146,11 @@ fn push_or_replace(
             let parsed = cx.page.resolve_url(&input).ok_or_else(|| {
                 Exception::security(format!("'{input}' cannot be parsed as a URL"))
             })?;
-            // Only the path, query and fragment may change.
-            if parsed.origin() != current.origin()
+            // Calling origin() twice for an opaque URL returns distinct
+            // tokens. Reusing the exact document URL (or only changing
+            // its fragment) still creates a same-document history entry.
+            if (without_fragment(&parsed) != without_fragment(&current)
+                && parsed.origin() != current.origin())
                 || parsed.username() != current.username()
                 || parsed.password() != current.password()
             {

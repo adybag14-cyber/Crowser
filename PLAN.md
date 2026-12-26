@@ -81,8 +81,9 @@ See [the WPT report](bench/wpt/README.md), [client results](bench/protocol-resul
 - [ ] Check remaining image and SVG sizing issues and compare the visual regressions by ID.
 - [x] Recheck the 100- and 1,000-pair native runs for aa66453. Both sets of outputs match the earlier comparison criteria.
 - [x] Measure 0.3.0-dev.3 with the full original WPT inventory and verify the controls.
-- [ ] Finish the portable 0.3.0-dev.3 packages, verifying the Apple silicon build separately.
+- [x] Finish and publish the portable 0.3.0-dev.3 packages. The Apple silicon cross-build passed binary checks on Intel macOS. It still needs a native runtime test.
 - [x] Run all 40 direct upstream protocol cases on the revised controller, including concurrent clients, timeouts, events and context lifetimes.
 - [x] Verify the full client matrix on the optimized controller and preserve unresolved failures.
+- [x] Retain same-address history entries, dispatch popstate on traversal and accept dialog replies on active CDP sessions.
 - [ ] Measure ef8747c across the full paired WPT selection and archive any regressions.
 - [ ] Reach Chromium coverage with the independent Rust engine. Keep gaps open until verified.

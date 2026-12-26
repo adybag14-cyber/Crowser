@@ -170,38 +170,64 @@ impl Browser {
         }
         h.at = h.entries.len() - 1;
     }
+    fn local_history(&self) -> Option<std::cell::Ref<'_, catpaw_web::history::HistoryState>> {
+        match &self.tab().ok()?.content {
+            crate::page::Content::Live(page) => Some(page.state().document_history()),
+            _ => None,
+        }
+    }
+
     pub fn navigation_history(&self) -> V {
         let Some(h) = self.history.get(&self.current) else {
             return json!({"currentIndex":0,"entries":[]});
         };
-        json!({"currentIndex":h.at,"entries":h.entries.iter().enumerate().map(|(i,url)|json!({"id":i+1,"url":url,"userTypedURL":url,"title":if i==h.at{self.tab().map(|t|t.title()).unwrap_or_default()}else{String::new()},"transitionType":"link"})).collect::<Vec<_>>()})
-    }
-    pub fn history_index(&self) -> usize {
-        self.history.get(&self.current).map_or(0, |h| h.at)
-    }
-    pub fn move_to(&mut self, entry: usize) -> Result<()> {
-        let h = self.history.get_mut(&self.current).context("no history")?;
-        ensure!(entry < h.entries.len(), "unknown entry");
-        let url = h.entries[entry].clone();
-        let index = h.at;
-        let delta = entry as isize - index as isize;
-        if delta != 0 {
-            let mut from = self.tab()?.url.clone();
-            let mut to = net::parse_url(&url)?;
-            from.set_fragment(None);
-            to.set_fragment(None);
-            if from == to {
-                let target = crate::page::quote(&url);
-                self.tab_mut()?
-                    .eval(&format!("history.replaceState(history.state,'',{target})"))?;
-                self.tab_mut()?.url = net::parse_url(&url)?;
-                self.history.get_mut(&self.current).unwrap().at = entry;
-            } else {
-                self.travel(delta)?
-            }
+        let mut entries = h.entries.clone();
+        let mut current = h.at;
+        if let Some(local) = self.local_history()
+            && !local.entries.is_empty()
+        {
+            current += local.index;
+            entries.splice(h.at..=h.at, local.entries.iter().map(|e| e.url.to_string()));
         }
-        Ok(())
+        let title = self.tab().map(|t| t.title()).unwrap_or_default();
+        json!({"currentIndex":current,"entries":entries.iter().enumerate().map(|(i,url)|json!({"id":i+1,"url":url,"userTypedURL":url,"title":if i==current{title.as_str()}else{""},"transitionType":"link"})).collect::<Vec<_>>()})
     }
+
+    /// Return true for traversal inside the same live document. Such a
+    /// navigation preserves the JS heap and dispatches real popstate events.
+    pub fn move_to(&mut self, entry: usize) -> Result<bool> {
+        let h = self.history.get(&self.current).context("no history")?;
+        let start = h.at;
+        let (local_index, count) = self
+            .local_history()
+            .map_or((0, 1), |state| (state.index, state.entries.len().max(1)));
+        if (start..start + count).contains(&entry) {
+            let delta = entry as i64 - start as i64 - local_index as i64;
+            if delta != 0 {
+                let tab = self.tab_mut()?;
+                let page = tab.live()?;
+                page.traverse_history(i32::try_from(delta)?)?;
+                tab.url = page.url();
+            }
+            return Ok(true);
+        }
+        let index = if entry < start {
+            entry
+        } else {
+            entry - (count - 1)
+        };
+        ensure!(index < h.entries.len(), "unknown entry");
+        self.travel(index as isize - start as isize)?;
+        Ok(false)
+    }
+
+    pub fn in_document(&self, entry: usize) -> bool {
+        self.history.get(&self.current).is_some_and(|h| {
+            (h.at..h.at + self.local_history().map_or(1, |v| v.entries.len().max(1)))
+                .contains(&entry)
+        })
+    }
+
     fn load(&mut self, url: &str, html: Option<String>) -> Result<()> {
         ensure!(!self.current.is_empty(), "no_such_element: no active tab");
         self.sync();

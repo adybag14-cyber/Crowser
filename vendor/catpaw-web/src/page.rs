@@ -389,6 +389,7 @@ pub struct PageState {
     console_sink: RefCell<Option<ConsoleSink>>,
     pub(crate) console_state: RefCell<ConsoleState>,
     pub dialogs: RefCell<Vec<DialogRecord>>,
+    pub dialog_callback: RefCell<Option<DialogCallback>>,
     pub navigation: RefCell<Option<NavigationRequest>>,
     /// The session history of this document (same-document entries).
     pub(crate) history: RefCell<crate::history::HistoryState>,
@@ -491,7 +492,16 @@ pub struct ConsoleState {
     pub group_depth: usize,
 }
 
+/// Optional UI client for modal interactions on the page thread.
+pub type DialogCallback = Rc<dyn Fn(&str, &str, &str) -> DialogAnswer>;
+
 impl PageState {
+    /// Expose the document's own pushState entries to the browser
+    /// controller. Do not collapse entries with identical URLs.
+    pub fn document_history(&self) -> std::cell::Ref<'_, crate::history::HistoryState> {
+        self.history.borrow()
+    }
+
     pub fn new(url: Url, config: PageConfig) -> Self {
         let clock = match config.time_origin_unix_ms {
             Some(origin) => Clock::with_origin(config.virtual_time, origin),
@@ -533,6 +543,7 @@ impl PageState {
             console_sink: RefCell::new(None),
             console_state: RefCell::new(ConsoleState::default()),
             dialogs: RefCell::new(Vec::new()),
+            dialog_callback: RefCell::new(None),
             navigation: RefCell::new(None),
             history: RefCell::new(crate::history::HistoryState::new(url.clone())),
             mutation: Default::default(),

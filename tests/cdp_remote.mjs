@@ -14,6 +14,7 @@ try {
   const base=first.match(/http:\/\/[^ ]+/)[0];
   const [target]=await (await fetch(base+"/json/list")).json();
   const pending=new Map(),notifications=[];
+  let onDialog=null;
   let seq=0;
   async function connect(url){
     ws=new WebSocket(url);
@@ -21,6 +22,7 @@ try {
     ws.onmessage=({data})=>{
     const r=JSON.parse(data),callback=pending.get(r.id);
     if(r.method)notifications.push(r);
+    if(r.method==="Page.javascriptDialogOpening"&&onDialog)onDialog(r.params);
       if (callback){pending.delete(r.id);callback(r);}
     };
   }
@@ -106,6 +108,26 @@ try {
   const msg=await run("'ok'.repeat(300000)");
   assert.equal(msg.result.value.length,600000);
   console.log("Global bindings, separate key events, cancellation, timeout recovery and strings passed");
+  await send("Page.enable");
+  const initial=await send("Page.getNavigationHistory");
+  const pushed=await run("history.pushState({tag:1},'',location.href);addEventListener('popstate',()=>window.ack=confirm('Continue?'))");
+  assert.equal(pushed.exceptionDetails,undefined);
+  const added=await send("Page.getNavigationHistory");
+  assert.equal(added.currentIndex,initial.currentIndex+1);
+  assert.equal(added.entries[added.currentIndex].url,added.entries[initial.currentIndex].url);
+  const answers=[];
+  onDialog=params=>{
+    answers.push(send("Page.handleJavaScriptDialog",{accept:true,promptText:"value"}));
+  };
+  await send("Page.navigateToHistoryEntry",{entryId:initial.entries[initial.currentIndex].id});
+  assert.equal((await run("window.ack")).result.value,true);
+  assert.equal((await run("prompt('Name','default')")).result.value,"value");
+  await Promise.all(answers);
+  assert.equal(answers.length,2);
+  assert.equal((await send("Page.getNavigationHistory")).currentIndex,initial.currentIndex);
+  onDialog=null;
+  await send("Page.disable");
+  console.log("Same-address history, popstate and modal dialog answers passed");
   ws.close();
   const location="data:text/html,"+encodeURIComponent("<title>A & B</title><p>stored</p>");
   const newTarget=await (await fetch(base+"/json/new?"+location,{method:"PUT"})).json();
