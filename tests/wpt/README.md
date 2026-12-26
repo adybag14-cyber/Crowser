@@ -106,6 +106,10 @@ For the next two checkpoints keep the same three commands and concurrency counts
 | e031853 | 0.3.0-dev.2 | independent02 | ind02 |
 | aa66453 | 0.3.0-dev.3 | independent03 | ind03 |
 | ef8747c | 0.3.0-dev.5 | independent05 | ind05 |
+| 96ee925 | 0.3.0-dev.7 | independent07 | ind07 |
+| 2b394c1 | 0.3.0-dev.8 | independent08 | ind08 |
+| 88013a9 | 0.3.0-dev.9 | independent09 | ind09 |
+| 79dc205 | 0.3.0-dev.11 | independent11 | ind11 |
 
 The final controller and streaming run uses additional workers to shorten the overall run. This changes scheduling pressure and can affect timeouts. The case list, per-file limits, flags, references and controls are unchanged. The 0.3.0-dev.4 build is used for the separate 360-case protocol matrix.
 
@@ -161,4 +165,4 @@ This local replay is a diagnostic. The original report uses all RGBA bytes from 
 
 ## Independent engine goal
 
-Run `python tests/wpt/progress.py --version 0.3.0-dev.5 --previous 0.2.2 --require-blood-lead --check-only` to verify the existing baseline. Substitute a later complete build as results become available. This requires both file totals to exceed the corresponding Blood control. Ties fail. The command checks the same ID inventory, selection and Chromium control and reports each side's unique passes. Crash checks are counted separately. Use `--require-parity` for the stronger criterion of covering every Chromium pass, including crash tests.
+Run `python tests/wpt/progress.py --require-blood-lead --check-only` to verify the latest published comparison. Set `--version` and `--previous` explicitly for older comparisons. This requires both file totals to exceed the corresponding Blood control. Ties fail. The command checks the same ID inventory, selection and Chromium control and reports each side's unique passes. Crash checks are counted separately. Use `--require-parity` for the stronger criterion of covering every Chromium pass, including crash tests.

@@ -79,8 +79,8 @@ def goal_report(results):
 
 def main():
     p=argparse.ArgumentParser()
-    p.add_argument("--version",default="0.3.0-dev.5")
-    p.add_argument("--previous",default="0.2.2")
+    p.add_argument("--version",default="0.3.0-dev.9")
+    p.add_argument("--previous",default="0.3.0-dev.8")
     p.add_argument("--require-parity",action="store_true",help="Exit unsuccessfully when a Chromium pass is missing")
     p.add_argument("--require-blood-lead",action="store_true",
                    help="Require more functional and visual file passes than Blood on this inventory")
@@ -91,6 +91,9 @@ def main():
     before,latest,control=previous[0],current[0],blood[0]
     gaps=any(row["need"] for row in results.values())
     extra=[]
+    if args.version=="0.3.0-dev.11":
+        extra.append("- The 79dc205 run uses 12 functional, eight visual and two crash workers. It has the same per-file deadlines as 88013a9. Scheduling and concurrent builds may affect timeouts.")
+        extra.append("- This checkpoint combines private HTTP caching, masks, clipping, tile spacing, CSS transitions, animations and scripted keyframes. It predates the direction and stylesheet encoding work.")
     if args.version=="0.3.0-dev.9":
         extra.append("- The 88013a9 run uses 12 functional, eight visual and two crash workers. The same control IDs and deadlines apply. Scheduling can affect timeouts.")
         extra.append("- This checkpoint includes containment, visibility, typed module imports, form ranges, navigation between cells, frame lookups and SVG pattern rendering. The subsequent cache and masking work is outside this comparison.")

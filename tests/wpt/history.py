@@ -4,7 +4,7 @@ from collections import Counter
 from compare import ROOT, LABELS, read
 from progress import assess, validate_controls, ok, goal_report
 
-BUILDS = ["0.2.2", "0.3.0-dev", "0.3.0-dev.2", "0.3.0-dev.3", "0.3.0-dev.5", "0.3.0-dev.7", "0.3.0-dev.8", "0.3.0-dev.9"]
+BUILDS = ["0.2.2", "0.3.0-dev", "0.3.0-dev.2", "0.3.0-dev.3", "0.3.0-dev.5", "0.3.0-dev.7", "0.3.0-dev.8", "0.3.0-dev.9", "0.3.0-dev.11"]
 
 
 def render(versions):

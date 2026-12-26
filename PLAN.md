@@ -106,13 +106,13 @@ Beat Blood Browser on both functional WPT files and visual reftests with Crowser
 - [x] Implement byte streams, reader locking, cancellation, backpressure and local transfers with Fetch and Blob integration.
 - [ ] Extend transfer to worker and frame boundaries.
 - [ ] Improve rendering using visual comparisons from the CSS2, writing mode and text groups.
-- [ ] Run independent regression checks and all three complete suites with the native release flags. Publish the new comparisons, including losses.
+- [x] Run independent regression checks and all three complete suites with the native release flags. Publish the new comparisons, including losses.
 
 ### Work beyond 96ee925
 
 - [x] Correct WebSocket buffering, legacy UI events, inline spacing, SVG namespace serialization, vertical sizing and canvas groups. Add regression tests including pixel checks.
 - [x] Add per-document selections, editing commands and handling for ordered and parser-inserted scripts.
-- [ ] Check the new engine on the complete selection. Compare lost passes by ID and keep each executable separate.
+- [x] Check the new engine on the complete selection. Compare lost passes by ID and keep each executable separate.
 - [ ] Close the remaining widely shared gaps in same-origin frame interaction, script timing, form controls, CSS sizing, layout, SVG paint and text.
 
 ### Verified at 96ee925
@@ -123,7 +123,7 @@ All 50,743 files are [accounted for](bench/wpt/0.3.0-dev.7/README.md). The next 
 
 - [x] Support layout and paint containment, explicit intrinsic overrides and hidden-content sizing. Wire visibility checks to the actual layout.
 - [x] Implement typed module loading, indexed frame windows, form data events and text-control ranges. Check pixel-aligned SVG pattern output.
-- [ ] Measure dev.8 and dev.9 with the complete selection. Identify missing passes separately from the total score gaps.
+- [x] Measure dev.8 and dev.9 with the complete selection. Identify missing passes separately from the total score gaps.
 - [x] Verify the ten portable dev.8 downloads against the original 2b394c1 commit, including the Android command-line binaries.
 
 ### Verified at 2b394c1
@@ -136,3 +136,10 @@ All 50,743 files are [accounted for](bench/wpt/0.3.0-dev.8/README.md). The remai
 - [x] Render layered alpha and luminance masks, support positioned clip rectangles and preserve the union of overlapping SVG clip silhouettes.
 - [x] Sample CSS animation, transition and script timing in live layout and screenshots.
 - [ ] Verify the combined changes on all 50,743 IDs and identify the next largest groups of failures.
+
+### Verified at 88013a9
+
+[Dev.9 results](bench/wpt/0.3.0-dev.9/README.md) include every ID. The remaining file totals needed to lead Blood fell to 3,000 functional and 3,372 visual. Of the 7,347 functional and 9,662 visual files Chromium passes that this build misses, Blood passes 3,682 and 4,737 respectively.
+
+- [ ] Verify the combined HTTP, masking and animation changes from 79dc205 on the fixed inventory.
+- [ ] Support live HTML table collections, inherited direction, relative selector invalidation, nested stylesheet encodings and SVG background sizing. Trace previous passes lost to these changes.
