@@ -98,6 +98,14 @@ python3 tests/wpt/report.py "$TESTROOT" --secure-controls --version 0.3.0-dev \
 python3 tests/wpt/progress.py --version 0.3.0-dev --previous 0.2.2
 ```
 
+For the later checkpoints keep all three suite arguments and concurrency counts. Substitute the following version, executable, prefix and matching output folder. The 0.2.2 baseline stays fixed in the published reports.
+
+| Native source | Version | Executable | Result prefix |
+| --- | --- | --- | --- |
+| d223789 | 0.3.0-dev | independent01 | ind01 |
+| e031853 | 0.3.0-dev.2 | independent02 | ind02 |
+| aa66453 | 0.3.0-dev.3 | independent03 | ind03 |
+
 The progress report compares the previous Rust result, current Rust result, Blood and Chromium by exact file ID. It verifies the control selection, Chromium binary, per-file outcome and subtest counts before counting gains and losses. Pass `--require-parity` to return a failing status if even one Chromium file pass is missing. A clean result on this selection would still require checking subtest identity and the rest of WPT before making a browser-wide claim.
 
 ## Checking a changed visual result

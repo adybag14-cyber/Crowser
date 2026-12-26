@@ -1,8 +1,8 @@
 """Join the two independently collected CDP test reports by test name."""
+import argparse
 import json
 from collections import defaultdict
 from pathlib import Path
-import sys
 
 
 def load(filename):
@@ -18,7 +18,14 @@ def load(filename):
 
 
 def main():
-    reference, candidate = [load(name) for name in sys.argv[1:]]
+    parser=argparse.ArgumentParser()
+    parser.add_argument("blood",type=Path)
+    parser.add_argument("crowser",type=Path)
+    parser.add_argument("--output",type=Path,default=Path(__file__).parent/"protocol-results.json")
+    args=parser.parse_args()
+    reference,candidate=load(args.blood),load(args.crowser)
+    if len(reference)!=360 or len(candidate)!=360:
+        raise ValueError("An incomplete protocol matrix cannot be compared")
     if set(reference) != set(candidate):
         raise ValueError("Different case inventories")
     rows = []
@@ -29,8 +36,8 @@ def main():
             if "reason" in source[key]:
                 entry[name+"_note"] = source[key]["reason"]
         rows.append(entry)
-    out = Path(__file__).parent
-    (out/"protocol-results.json").write_text(json.dumps(rows, indent=2)+"\n")
+    args.output.parent.mkdir(parents=True,exist_ok=True)
+    args.output.write_text(json.dumps(rows, indent=2)+"\n",encoding="utf-8")
     for lib in ["playwright","puppeteer","protocol","all"]:
         tests = [r for r in rows if lib=="all" or r["lib"]==lib]
         print(lib, "cases", len(tests), "Blood", sum(r["blood"] for r in tests),

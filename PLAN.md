@@ -74,7 +74,7 @@ See [the WPT report](bench/wpt/README.md), [client results](bench/protocol-resul
 - [ ] Diagnose the six non-passes on the first independent crash run.
 - [ ] Reduce layout and rendering differences in the largest affected groups.
 - [x] Recheck the pinned inventory for d223789 against the unchanged control IDs, including prior passes, reference mismatches, white screenshots, errors and timeouts.
-- [ ] Recheck the full inventory on e031853, compare both prior checkpoints and validate portable packages.
+- [x] Recheck the full inventory on e031853, compare both prior checkpoints and validate portable packages.
 - [x] Improve clipping, CSS image fitting and transformed content with pixel tests and paired pilots.
 - [x] Publish ten portable packages, exercise both Android builds, and verify every upload for 0.3.0-dev.2.
 - [x] Add live form validation, font-relative sizing, indentation, CSS counters, markers and focus state.

@@ -12,7 +12,7 @@ A Rust port of [Blood Browser](https://github.com/context-dot-dev/blood-browser)
 
 The [native 0.3.0-dev.2 timing run](bench/dev/0.3.0-dev.2.md) on e031853 had 22 clear wins and two inconclusive results over 24 paired jobs against Blood Browser 0.1.1. PDF results were excluded. It used CPU-specific code and 100 alternating pairs for each job.
 
-The first [full independent engine comparison](bench/wpt/0.3.0-dev/README.md) covers d223789 on 50,743 selected files. Functional passes rose from 8,005 to 10,144 and visual passes from 9,984 to 11,953. Chromium passed 18,710 functional and 23,543 visual files. The comparison includes all losses and timeouts. Later changes to layout, canvas and frames are outside that measurement.
+On the [50,743-file WPT selection](bench/wpt/0.3.0-dev.2/README.md) the native build of the preview passed 10,892 of 21,686 functional files and 12,539 of 27,375 visual references. Chromium passed 18,710 and 23,543. The [earlier independent build](bench/wpt/0.3.0-dev/README.md) passed 10,144 and 11,953. Testing the preview against the 360 upstream automation cases reproduced the same [222 passes](bench/dev/0.3.0-dev.2-protocol.json) as 0.2.2.
 
 ## Download Crowser 0.2.2
 
