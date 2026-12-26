@@ -76,7 +76,10 @@ pub mod svg_raster;
 mod traversal;
 mod ui_events;
 pub use ui_events::initialize_ui;
+mod responsive;
+pub use responsive::{corrected_size, image_source};
 mod url_api;
+pub use url_api::origin_keys;
 pub mod validation;
 mod webcrypto;
 mod websocket;
@@ -92,7 +95,7 @@ pub use element::interface_for_node;
 pub use fetch::{clone_with_tee, existing_body_stream, set_body_stream};
 pub use forms::{form_indexed, form_named, form_names};
 pub use generated::InterfaceId;
-pub use layout::check_visibility;
+pub use layout::{capture_scroll_offsets, check_visibility};
 pub use node::move_before;
 pub use page::{
     ConsoleLevel, ConsoleMessage, Cx, DialogAnswer, DialogPolicy, DialogRecord, NativeMicrotask,

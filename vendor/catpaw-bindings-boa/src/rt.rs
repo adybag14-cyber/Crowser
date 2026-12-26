@@ -2721,7 +2721,9 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
             let values = JsObject::with_object_proto(ctx.intrinsics());
             values.create_data_property(js_string!("alpha"), alpha, ctx)?;
             values.create_data_property(js_string!("desynchronized"), false, ctx)?;
-            values.create_data_property(js_string!("willReadFrequently"), false, ctx)?;
+            let frequent = with_cx(ctx, |cx| catpaw_web::canvas::read_frequently(cx, id))
+                .map_err(|e| exception_to_js(e, ctx))?;
+            values.create_data_property(js_string!("willReadFrequently"), frequent, ctx)?;
             values.create_data_property(js_string!("colorSpace"), js_string!("srgb"), ctx)?;
             values.create_data_property(js_string!("colorType"), js_string!("unorm8"), ctx)?;
             Ok(values.into())
@@ -2793,7 +2795,8 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
         | "HTMLButtonElement"
         | "HTMLSelectElement"
         | "HTMLOutputElement" => include_str!("extensions/inputs.js"),
-        "HTMLCanvasElement" | "HTMLImageElement" | "HTMLLabelElement" | "HTMLLinkElement" => {
+        "HTMLCanvasElement" | "HTMLImageElement" | "HTMLLabelElement" | "HTMLLinkElement"
+        | "HTMLScriptElement" | "HTMLSourceElement" => {
             include_str!("extensions/misc.js")
         }
         "ReadableStream" => include_str!("extensions/streams.js"),
@@ -2826,13 +2829,20 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
     } else if def.id == I::HTMLImageElement {
         let read = NativeFunction::from_copy_closure(|_, args, ctx| {
             let node = node_from_js(arg(args, 0), I::HTMLImageElement, ctx)?;
-            let (width, height, done, url) = runtime(ctx).page.canvases.image_info(node);
+            let rt = runtime(ctx);
+            if arg(args, 1).to_boolean() {
+                let (w, h) = catpaw_web::canvas::image_dimensions(&rt.page, node);
+                return Ok(JsArray::from_iter([JsValue::from(w), h.into()], ctx).into());
+            }
+            let (width, height, done, url) = rt.page.canvases.image_info(node);
+            let serial = rt.page.canvases.image_serial(node);
             Ok(JsArray::from_iter(
                 [
                     JsValue::from(width),
                     height.into(),
                     done.into(),
                     JsString::from(url.as_str()).into(),
+                    JsValue::from(serial as f64),
                 ],
                 ctx,
             )
@@ -3488,6 +3498,65 @@ fn service_api(ctx: &mut Context) -> JsResult<JsObject> {
     Ok(api)
 }
 
+/// Extract from actual platform objects without invoking author-defined
+/// URL getters, string coercion or property traps.
+fn read_origin(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    use catpaw_web::generated::URLImpl;
+    let value = arg(args, 0);
+    let rt = runtime(ctx);
+    let url = if let Some(text) = value.as_string() {
+        url::Url::parse(&text.to_std_string_lossy()).ok()
+    } else if value
+        .as_object()
+        .is_some_and(|obj| JsObject::equals(&obj, &ctx.global_object()))
+    {
+        Some(rt.page.url.borrow().clone())
+    } else {
+        match value.as_object().and_then(|obj| rt.native_of(&obj, ctx)) {
+            Some(Native::Object(id, I::URL)) => {
+                let href = with_cx(ctx, |cx| catpaw_web::Web::href(cx, id))
+                    .map_err(|e| exception_to_js(e, ctx))?;
+                url::Url::parse(&href).ok()
+            }
+            Some(Native::Node(id, _)) => {
+                let href = {
+                    let dom = rt.page.dom.borrow();
+                    dom.element(id).and_then(|el| {
+                        if (el.is_html() && matches!(&*el.name.local, "a" | "area"))
+                            || (el.name.ns == catpaw_dom::ns!(svg) && &*el.name.local == "a")
+                        {
+                            el.attr("href")
+                                .or_else(|| {
+                                    el.attrs
+                                        .iter()
+                                        .find(|a| {
+                                            a.name.ns == catpaw_dom::ns!(xlink)
+                                                && &*a.name.local == "href"
+                                        })
+                                        .map(|a| a.value.as_str())
+                                })
+                                .map(str::to_owned)
+                        } else {
+                            None
+                        }
+                    })
+                };
+                href.and_then(|s| rt.page.resolve_url(&s))
+            }
+            _ => None,
+        }
+    }
+    .ok_or_else(|| type_error("Cannot extract an origin from this value"))?;
+    let keys = match catpaw_web::origin_keys(&url) {
+        Some((origin, site)) => [
+            JsValue::from(JsString::from(origin)),
+            JsValue::from(JsString::from(site)),
+        ],
+        None => [JsValue::null(), JsValue::null()],
+    };
+    Ok(JsArray::from_iter(keys, ctx).into())
+}
+
 fn lazy_builtin(ctx: &mut Context, key: &'static str) {
     let getter = NativeFunction::from_copy_closure(move |_, _, ctx| {
         let rt = runtime(ctx);
@@ -3545,6 +3614,16 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
                     .get(key)
                     .cloned()
                     .ok_or_else(|| type_error("Missing canvas interface"));
+            }
+            "Origin" => {
+                let read = function(
+                    ctx,
+                    NativeFunction::from_fn_ptr(read_origin),
+                    "extractOrigin",
+                    1,
+                    false,
+                );
+                extension_call(ctx, include_str!("extensions/origin.js"), &[read.into()])?
             }
             "OffscreenCanvasRenderingContext2D" => ctx
                 .global_object()
@@ -3766,6 +3845,7 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
     if rt.realm.get() == Realm::Window {
         lazy_builtin(ctx, "ValidityState");
     }
+    lazy_builtin(ctx, "Origin");
     lazy_builtin(ctx, "EventSource");
     lazy_builtin(ctx, "TextEncoderStream");
     lazy_builtin(ctx, "TextDecoderStream");

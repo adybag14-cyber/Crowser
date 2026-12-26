@@ -992,7 +992,7 @@ checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
 name = "crowser"
-version = "0.3.0-dev.12"
+version = "0.3.0-dev.13"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4284,8 +4284,6 @@ dependencies = [
 [[package]]
 name = "taffy"
 version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "639627c87f43b9181c811f40a6296409e093a17bc761214cba3c15df74f86b99"
 dependencies = [
  "arrayvec",
  "serde",

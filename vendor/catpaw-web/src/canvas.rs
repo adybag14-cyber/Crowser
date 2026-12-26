@@ -17,6 +17,14 @@ use crate::{Web, event_loop, node, platform_object};
 const DEFAULT_WIDTH: u32 = 300;
 const DEFAULT_HEIGHT: u32 = 150;
 
+struct ImageRequest {
+    url: String,
+    density: f32,
+    done: bool,
+    serial: usize,
+    external_size: Option<(u32, u32)>,
+}
+
 /// The bitmaps and contexts of the page's canvases.
 #[derive(Default)]
 pub struct Canvases {
@@ -24,7 +32,7 @@ pub struct Canvases {
     contexts: RefCell<HashMap<NodeId, ObjectId>>,
     images: RefCell<HashMap<String, std::sync::Arc<Pixmap>>>,
     image_bytes: Cell<usize>,
-    requests: RefCell<HashMap<NodeId, (String, bool)>>,
+    requests: RefCell<HashMap<NodeId, ImageRequest>>,
     loads: Cell<usize>,
 }
 
@@ -80,25 +88,145 @@ pub fn decode_blob(cx: &mut Cx<'_>, blob: ObjectId) -> Fallible<NodeId> {
     Ok(node)
 }
 
+/// The embedder can fetch an image for display without granting scripts
+/// access to its pixels. Use native request state even in this path so
+/// changes of srcset can replace dimensions and invalidate layout.
+pub fn external_image(cx: &mut Cx<'_>, url: &str, width: u32, height: u32) {
+    let options = crate::media::device(cx.page);
+    let base = cx.page.base_url();
+    let elements: Vec<_> = {
+        let dom = cx.dom();
+        dom.descendants(dom.document())
+            .filter(|&n| dom.is_html_element(n, "img"))
+            .take(128)
+            .collect()
+    };
+    for node in elements {
+        let density = {
+            let dom = cx.dom();
+            if !dom.contains(node) || !dom.is_connected(node) {
+                continue;
+            }
+            let Some((src, density)) = crate::image_source(&dom, node, &options) else {
+                continue;
+            };
+            if !base.join(src).is_ok_and(|src| src.as_str() == url) {
+                continue;
+            }
+            density
+        };
+        let cache = &cx.page.canvases;
+        let serial = cache.loads.get().saturating_add(1);
+        cache.loads.set(serial);
+        cache.requests.borrow_mut().insert(
+            node,
+            ImageRequest {
+                url: url.to_owned(),
+                density,
+                serial,
+                done: true,
+                external_size: Some((width, height)),
+            },
+        );
+        crate::layout::invalidate_resources(cx.page);
+        crate::events::fire(
+            cx,
+            catpaw_js::EventTargetRef::Node(node),
+            if width > 0 && height > 0 {
+                "load"
+            } else {
+                "error"
+            },
+            false,
+            false,
+        );
+    }
+}
+
+/// A changed or removed source can change the winner for a following img.
+pub(crate) fn update_picture(page: &PageState, parent: NodeId) {
+    let images: Vec<_> = {
+        let dom = page.dom.borrow();
+        if !dom.is_html_element(parent, "picture") {
+            return;
+        }
+        dom.child_elements(parent)
+            .filter(|&n| dom.is_html_element(n, "img"))
+            .collect()
+    };
+    for n in images {
+        load_image(page, n);
+    }
+}
+
+pub fn image_dimensions(page: &PageState, node: NodeId) -> (u32, u32) {
+    let (width, height, ..) = page.canvases.image_info(node);
+    crate::layout::with_layout(page, |tree, dom| {
+        if let Some(id) = tree.box_of(node) {
+            let content = tree.content_box(id);
+            return (content.width.round() as u32, content.height.round() as u32);
+        }
+        let dim = |name| dom.attr(node, name).and_then(catpaw_dom::canvas_dimension);
+        (
+            dim("width").unwrap_or(width),
+            dim("height").unwrap_or(height),
+        )
+    })
+}
+
 /// Start an image load during parsing or on a dynamic src assignment.
 /// Cross-origin resources are left to the embedder's non-readable paint path.
 pub(crate) fn load_image(page: &PageState, node: NodeId) {
     if !page.config.load_images {
         return;
     }
-    let src = {
+    let (selected, empty_src) = {
         let dom = page.dom.borrow();
         if !dom.contains(node) || !dom.is_html_element(node, "img") {
             return;
         }
-        dom.attr(node, "src").map(str::to_string)
+        let selected = crate::image_source(&dom, node, &crate::media::device(page))
+            .map(|(src, density)| (src.to_owned(), density));
+        (
+            selected,
+            dom.attr(node, "src").is_some_and(|s| s.trim().is_empty()),
+        )
     };
     let cache = &page.canvases;
-    let Some(src) = src.filter(|x| !x.trim().is_empty()) else {
-        cache.requests.borrow_mut().remove(&node);
+    let Some((src, density)) = selected else {
+        if cache.requests.borrow_mut().remove(&node).is_some() {
+            crate::layout::invalidate_resources(page);
+        }
+        if empty_src {
+            event_loop::queue_task(page, "empty image", move |cx| {
+                if cx.dom().contains(node)
+                    && !cx.page.canvases.requests.borrow().contains_key(&node)
+                {
+                    crate::events::fire(
+                        cx,
+                        catpaw_js::EventTargetRef::Node(node),
+                        "error",
+                        false,
+                        false,
+                    );
+                }
+            });
+        }
         return;
     };
     let Some(url) = page.resolve_url(src.trim()) else {
+        cache.requests.borrow_mut().remove(&node);
+        event_loop::queue_task(page, "invalid image URL", move |cx| {
+            if cx.dom().contains(node) && !cx.page.canvases.requests.borrow().contains_key(&node) {
+                crate::events::fire(
+                    cx,
+                    catpaw_js::EventTargetRef::Node(node),
+                    "error",
+                    false,
+                    false,
+                );
+            }
+        });
         return;
     };
     let same =
@@ -111,18 +239,27 @@ pub(crate) fn load_image(page: &PageState, node: NodeId) {
         .requests
         .borrow()
         .get(&node)
-        .is_some_and(|(s, _)| s == url.as_str())
+        .is_some_and(|r| r.url == url.as_str() && r.density == density)
     {
         return;
     }
     if cache.loads.get() >= 128 {
         return;
     }
-    cache.loads.set(cache.loads.get() + 1);
-    cache
-        .requests
-        .borrow_mut()
-        .insert(node, (url.as_str().to_owned(), false));
+    let serial = cache.loads.get() + 1;
+    cache.loads.set(serial);
+    let cached = cache.images.borrow().contains_key(url.as_str());
+    cache.requests.borrow_mut().insert(
+        node,
+        ImageRequest {
+            url: url.as_str().to_owned(),
+            density,
+            done: cached,
+            serial,
+            external_size: None,
+        },
+    );
+    crate::layout::invalidate_resources(page);
     crate::scripting::block_load(page);
     let finish = move |cx: &mut Cx<'_>, url: &str| {
         let cache = &cx.page.canvases;
@@ -130,11 +267,11 @@ pub(crate) fn load_image(page: &PageState, node: NodeId) {
             .requests
             .borrow()
             .get(&node)
-            .is_some_and(|(s, _)| s == url)
+            .is_some_and(|r| r.serial == serial && r.url == url)
             && cx.dom().contains(node)
         {
             if let Some(entry) = cache.requests.borrow_mut().get_mut(&node) {
-                entry.1 = true;
+                entry.done = true;
             }
             crate::layout::invalidate_resources(cx.page);
             let event = if cache.images.borrow().contains_key(url) {
@@ -152,15 +289,16 @@ pub(crate) fn load_image(page: &PageState, node: NodeId) {
         }
         crate::scripting::unblock_load(cx.page);
     };
-    if cache.images.borrow().contains_key(url.as_str()) {
+    if cached {
         event_loop::queue_task(page, "cached image", move |cx| finish(cx, url.as_str()));
         return;
     }
     let mut req = crate::net::NetRequest::get(url.clone(), crate::net::RequestKind::Other);
     req.follow_redirects = false;
     crate::net::start_request(page, req, move |cx, result| {
+        // HTTP status alone does not determine whether the body is a
+        // decodable image. The response must still match the permitted origin.
         if let Ok(resp) = result
-            && (200..300).contains(&resp.status)
             && (resp.url == url || (same && resp.url.origin() == url.origin()))
         {
             cx.page.canvases.store_image(url.as_str(), &resp.body);
@@ -172,18 +310,24 @@ pub(crate) fn load_image(page: &PageState, node: NodeId) {
 impl Canvases {
     pub fn image_info(&self, el: NodeId) -> (u32, u32, bool, String) {
         let requests = self.requests.borrow();
-        let Some((url, done)) = requests.get(&el) else {
+        let Some(r) = requests.get(&el) else {
             return (0, 0, true, String::new());
         };
-        self.images
-            .borrow()
-            .get(url)
-            .map_or((0, 0, *done, url.clone()), |p| {
-                (p.width(), p.height(), *done, url.clone())
-            })
+        let corrected = |v| crate::corrected_size(v, r.density);
+        let current = if r.done { r.url.clone() } else { String::new() };
+        if let Some((w, h)) = r.external_size {
+            (corrected(w), corrected(h), true, current)
+        } else if let Some(p) = self.images.borrow().get(&r.url) {
+            (corrected(p.width()), corrected(p.height()), r.done, current)
+        } else {
+            (0, 0, r.done, current)
+        }
+    }
+    pub fn image_serial(&self, el: NodeId) -> usize {
+        self.requests.borrow().get(&el).map_or(0, |r| r.serial)
     }
     pub fn requested_image(&self, url: &str) -> bool {
-        self.requests.borrow().values().any(|(s, _)| s == url)
+        self.requests.borrow().values().any(|r| r.url == url)
     }
     pub fn image(&self, url: &str) -> Option<std::sync::Arc<Pixmap>> {
         self.images.borrow().get(url).cloned()
@@ -236,6 +380,7 @@ pub struct ContextObject {
     /// Those objects as `save()` stacked them.
     style_stack: RefCell<Vec<SavedStyles>>,
     smoothing: Cell<(bool, web::ImageSmoothingQuality)>,
+    will_read_frequently: bool,
     direction: Cell<web::CanvasDirection>,
 }
 platform_object!(ContextObject, CanvasRenderingContext2D);
@@ -271,7 +416,7 @@ fn size_attr(page: &PageState, el: NodeId, name: &str, default: u32) -> u32 {
     page.dom
         .borrow()
         .attr(el, name)
-        .and_then(|v| v.trim().parse::<u32>().ok())
+        .and_then(catpaw_dom::canvas_dimension)
         .unwrap_or(default)
 }
 
@@ -359,6 +504,11 @@ fn with_canvas<R>(cx: &Cx<'_>, this: ObjectId, f: impl FnOnce(&mut Canvas2d) -> 
         canvas.state_mut().stroke = style;
     }
     Ok(f(&mut canvas))
+}
+
+pub fn read_frequently(cx: &Cx<'_>, this: ObjectId) -> Fallible<bool> {
+    cx.page
+        .with::<ContextObject, _>(this, |c| c.will_read_frequently)
 }
 
 pub fn settings(cx: &Cx<'_>, this: ObjectId) -> Fallible<(bool, [f64; 6])> {
@@ -512,8 +662,14 @@ impl web::HTMLCanvasElementImpl for Web {
             image.state_mut().alpha = false;
             image.clear_bitmap();
         }
+        let will_read_frequently = !matches!(options, Value::Undefined | Value::Null)
+            && matches!(
+                cx.script.get_property(&options, "willReadFrequently"),
+                Ok(Value::Bool(true))
+            );
         let id = cx.page.alloc(ContextObject {
             canvas: this,
+            will_read_frequently,
             bitmap,
             fill_object: RefCell::new(None),
             stroke_object: RefCell::new(None),

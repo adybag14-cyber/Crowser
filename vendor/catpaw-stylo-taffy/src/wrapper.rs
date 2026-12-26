@@ -178,6 +178,14 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> 
 
     #[inline]
     fn inset(&self) -> taffy::Rect<taffy::LengthPercentageAuto> {
+        // A sticky offset constrains the final position in the scrollport.
+        // It must not move the normal-flow box during measurement.
+        if matches!(
+            self.0.get_box().position,
+            stylo::Position::Sticky | stylo::Position::Static
+        ) {
+            return taffy::Rect::auto();
+        }
         let position_styles = self.0.get_position();
         self.1.logical(taffy::Rect {
             left: convert::inset(&position_styles.left),

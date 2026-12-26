@@ -947,6 +947,9 @@ pub fn set_script_async(cx: &mut Cx<'_>, el: NodeId, value: bool) -> catpaw_js::
 
 /// Called after script inserted `inserted` under `parent`.
 pub(crate) fn nodes_inserted(cx: &mut Cx<'_>, parent: NodeId, inserted: &[NodeId]) {
+    if cx.dom().is_html_element(parent, "picture") {
+        crate::canvas::update_picture(cx.page, parent);
+    }
     let mut images = Vec::new();
     let (scripts, links, named): (Vec<NodeId>, Vec<NodeId>, bool) = {
         let dom = cx.dom();

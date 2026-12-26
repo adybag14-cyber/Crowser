@@ -592,11 +592,21 @@ impl Tab {
     }
     fn load_images(&mut self, j: &Job, deadline: Instant) -> Result<()> {
         let base = self.live()?.state().base_url();
+        let device = catpaw_style::StyleOptions {
+            viewport_width: j.width as f32,
+            viewport_height: j.height as f32,
+            device_pixel_ratio: j.scale,
+            base_url: base.clone(),
+            dark_mode: j.dark,
+        };
         let urls = self.with_dom(|d| {
-            read::all(d, d.document(), "img[src]")
+            read::all(d, d.document(), "img")
                 .into_iter()
                 .take(128)
-                .filter_map(|node| base.join(d.attr(node, "src")?).ok())
+                .filter_map(|node| {
+                    base.join(catpaw_web::image_source(d, node, &device)?.0)
+                        .ok()
+                })
                 .collect::<Vec<_>>()
         });
         let mut size = 0usize;
@@ -634,24 +644,15 @@ impl Tab {
             .with_guessed_format()
             .ok()
             .and_then(|r| r.into_dimensions().ok())
+            .or_else(|| {
+                catpaw_web::svg_raster::render(&bytes, None).map(|pix| (pix.width(), pix.height()))
+            })
             .unwrap_or((0, 0));
         if url.starts_with("data:") {
             self.live()?.state().canvases.store_image(url, &bytes);
         }
         self.images.insert(url.to_owned(), bytes);
-        let src = quote(url);
-        let js = format!(
-            r#"(()=>{{
-            for(const img of document.querySelectorAll('img[src]')){{
-                if(new URL(img.getAttribute('src'),document.baseURI).href!=={src})continue;
-                for(const [key,value] of Object.entries({{naturalWidth:{w},naturalHeight:{h},complete:true,currentSrc:{src}}})){{
-                    try{{Object.defineProperty(img,key,{{configurable:true,value}})}}catch{{}}
-                }}
-                img.dispatchEvent(new Event({w}?'load':'error'));
-            }}
-        }})()"#
-        );
-        let _ = self.live()?.eval(&js);
+        self.live()?.image_ready(url, w, h);
         Ok(())
     }
     pub fn snapshot(&self, j: &Job) -> Result<capture::Shot> {

@@ -384,3 +384,17 @@ mod tests {
         assert!(parse_url("x", Some("not a url")).is_none());
     }
 }
+
+/// Origin comparisons are schemeful. Ports are part of the origin but
+/// not the site. IP literals are compared as hosts, never as DNS labels.
+pub fn origin_keys(url: &Url) -> Option<(String, String)> {
+    let origin = url.origin();
+    let url::Origin::Tuple(scheme, host, _) = &origin else {
+        return None;
+    };
+    let host = match host {
+        url::Host::Domain(domain) => psl::domain_str(domain).unwrap_or(domain).to_owned(),
+        ip => ip.to_string(),
+    };
+    Some((origin.ascii_serialization(), format!("{scheme}://{host}")))
+}

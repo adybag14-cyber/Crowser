@@ -122,6 +122,7 @@ pub(crate) fn update_layout(page: &PageState, engine: &mut StyleEngine, dom: &Do
                     },
                     fonts: &fonts,
                     viewport: viewport(page),
+                    window_scroll: window_scroll(page),
                     scroll_offsets: &scroll_offsets,
                 };
                 // What did not change is taken from the last tree.
@@ -398,6 +399,12 @@ pub(crate) fn scrolls_vertically(page: &PageState, node: NodeId) -> bool {
     })
 }
 
+/// Copy only the DOM scroll positions needed when constructing the
+/// independent screenshot tree.
+pub fn capture_scroll_offsets(page: &PageState) -> HashMap<NodeId, (f32, f32)> {
+    page.layouts.scroll_offsets.borrow().clone()
+}
+
 /// `scrollLeft`/`scrollTop`.
 pub(crate) fn scroll_position(page: &PageState, node: NodeId) -> (f32, f32) {
     let is_viewport = with_layout(page, |_, dom| is_viewport_element(dom, node));
@@ -478,6 +485,9 @@ pub(crate) fn scroll_window_to(cx: &mut Cx<'_>, x: f32, y: f32) {
         let mut state = page.document_state.borrow_mut();
         state.scroll_x = f64::from(target.0);
         state.scroll_y = f64::from(target.1);
+        page.layouts
+            .scroll_version
+            .set(page.layouts.scroll_version.get() + 1);
     }
     let document = page.document();
     crate::event_loop::queue_task(page, "scroll event", move |cx| {
@@ -485,73 +495,116 @@ pub(crate) fn scroll_window_to(cx: &mut Cx<'_>, x: f32, y: f32) {
     });
 }
 
-/// `scrollIntoView`: scrolls the nearest scroll container and the window
-/// until the element shows at the asked edge.
+/// Scroll each enclosing scrollport from innermost to outermost.
 pub(crate) fn scroll_into_view(
     cx: &mut Cx<'_>,
     node: NodeId,
     block: web::ScrollLogicalPosition,
     inline: web::ScrollLogicalPosition,
 ) {
+    scroll_to_target(cx, node, block, inline, false)
+}
+
+pub(crate) fn scroll_to_target(
+    cx: &mut Cx<'_>,
+    node: NodeId,
+    block: web::ScrollLogicalPosition,
+    inline: web::ScrollLogicalPosition,
+    nearest_only: bool,
+) {
+    use web::ScrollLogicalPosition as Align;
     let page = cx.page;
-    let (rect, container) = with_layout(page, |tree, dom| {
-        let rect = tree.bounding_rect(dom, node);
-        let container = dom.ancestors(node).find(|a| {
-            tree.box_of(*a)
-                .is_some_and(|id| tree.is_scroll_container(id))
-        });
-        (rect, container)
+    let containers = with_layout(page, |tree, dom| {
+        dom.ancestors(node)
+            .filter(|a| {
+                tree.box_of(*a)
+                    .is_some_and(|id| tree.is_scroll_container(id) && !is_viewport_element(dom, *a))
+            })
+            .map(Some)
+            .chain(std::iter::once(None))
+            .collect::<Vec<_>>()
     });
-    let Some(mut rect) = rect else {
-        return;
-    };
     fn aligned(
-        position: web::ScrollLogicalPosition,
+        position: Align,
         start: f32,
         size: f32,
-        view_start: f32,
-        view_size: f32,
+        view: f32,
+        extent: f32,
+        reverse: bool,
     ) -> f32 {
+        let left = start - view;
+        let right = left + size - extent;
         match position {
-            web::ScrollLogicalPosition::Start => start - view_start,
-            web::ScrollLogicalPosition::End => start + size - view_start - view_size,
-            web::ScrollLogicalPosition::Center => start + size / 2.0 - view_start - view_size / 2.0,
-            web::ScrollLogicalPosition::Nearest => {
-                if start < view_start {
-                    start - view_start
-                } else if start + size > view_start + view_size {
-                    (start + size - view_start - view_size).min(start - view_start)
+            Align::Start if reverse => right,
+            Align::End if reverse => left,
+            Align::Start => left,
+            Align::End => right,
+            Align::Center => (left + right) * 0.5,
+            Align::Nearest if (left < 0. && right < 0.) || (left > 0. && right > 0.) => {
+                if left.abs() < right.abs() {
+                    left
                 } else {
-                    0.0
+                    right
                 }
             }
+            Align::Nearest => 0.,
         }
     }
-    if let Some(container) = container
-        && let Some((client, current)) = with_layout(page, |tree, _| {
-            tree.box_of(container).map(|id| {
-                (
-                    tree.scroll_metrics(id).client,
-                    page.layouts
+    for container in containers {
+        // Remeasure after clamping each inner scroll. An outer container
+        // must use the actual displacement, including any sticky offset.
+        let movement = with_layout(page, |tree, dom| {
+            let target = tree.scroll_target(node, tree.bounding_rect(dom, node)?);
+            let (id, port, current) = match container {
+                Some(el) => {
+                    let id = tree.box_of(el)?;
+                    let current = page
+                        .layouts
                         .scroll_offsets
                         .borrow()
-                        .get(&container)
+                        .get(&el)
                         .copied()
-                        .unwrap_or((0.0, 0.0)),
-                )
-            })
-        })
-    {
-        let dx = aligned(inline, rect.x, rect.width, client.x, client.width);
-        let dy = aligned(block, rect.y, rect.height, client.y, client.height);
-        scroll_element_to(cx, container, current.0 + dx, current.1 + dy);
-        rect = rect.translate(-dx, -dy);
+                        .unwrap_or_default();
+                    (id, tree.scroll_metrics(id).client, current)
+                }
+                None => {
+                    if tree
+                        .box_of(node)
+                        .and_then(|id| tree.fixed_ancestor(id))
+                        .is_some()
+                    {
+                        return None;
+                    }
+                    let current = window_scroll(page);
+                    let view = viewport(page);
+                    (
+                        tree.root()?,
+                        Rect::new(current.0, current.1, view.width, view.height),
+                        current,
+                    )
+                }
+            };
+            let (view, vertical, rl, rtl) = tree.scroll_region(id, port);
+            let (x, y, reverse_x, reverse_y) = if vertical {
+                (block, inline, rl, rtl)
+            } else {
+                (inline, block, rtl, false)
+            };
+            Some((
+                current.0 + aligned(x, target.x, target.width, view.x, view.width, reverse_x),
+                current.1 + aligned(y, target.y, target.height, view.y, view.height, reverse_y),
+            ))
+        });
+        let Some((x, y)) = movement else { break };
+        if let Some(el) = container {
+            scroll_element_to(cx, el, x, y);
+        } else {
+            scroll_window_to(cx, x, y);
+        }
+        if nearest_only {
+            break;
+        }
     }
-    let viewport = viewport(page);
-    let (sx, sy) = window_scroll(page);
-    let dx = aligned(inline, rect.x, rect.width, sx, viewport.width);
-    let dy = aligned(block, rect.y, rect.height, sy, viewport.height);
-    scroll_window_to(cx, sx + dx, sy + dy);
 }
 
 /// `offsetParent`, `offsetTop`, `offsetLeft`, `offsetWidth`, `offsetHeight`.

@@ -152,6 +152,7 @@ impl Builder<'_> {
             },
             origin: (0.0, 0.0),
             fingerprint: 0,
+            cell_offset: 0.,
             transplanted: false,
         });
         self.tree.node_box.insert(el, id);
@@ -173,6 +174,7 @@ impl Builder<'_> {
             spans: (1, 1),
             origin: (0.0, 0.0),
             fingerprint: 0,
+            cell_offset: 0.,
             transplanted: false,
         })
     }
@@ -245,6 +247,7 @@ impl Builder<'_> {
             spans: (1, 1),
             origin: (0.0, 0.0),
             fingerprint: 0,
+            cell_offset: 0.,
             transplanted: false,
         });
         let has_text = !text.text.trim().is_empty();
@@ -764,8 +767,13 @@ fn intrinsic_size(dom: &Dom, el: NodeId, style: &ComputedValues) -> Intrinsic {
     match &*data.name.local {
         "img" => with_attrs(0.0, 0.0),
         "canvas" => {
-            let width = attr_px(dom, el, "width").unwrap_or(300.0);
-            let height = attr_px(dom, el, "height").unwrap_or(150.0);
+            let size = |name: &str| {
+                dom.attr(el, name)
+                    .and_then(catpaw_dom::canvas_dimension)
+                    .map(|n| n as f32)
+            };
+            let width = size("width").unwrap_or(300.0);
+            let height = size("height").unwrap_or(150.0);
             Intrinsic {
                 width: Some(width),
                 height: Some(height),

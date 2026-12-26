@@ -63,6 +63,12 @@ pub(crate) fn declarations(dom: &Dom, id: NodeId) -> String {
     );
     if replaced || table_part || tag == "hr" {
         for property in ["width", "height"] {
+            if tag == "canvas" {
+                if let Some(value) = attr(property).and_then(catpaw_dom::canvas_dimension) {
+                    let _ = write!(out, "{property}:{value}px;");
+                }
+                continue;
+            }
             if let Some(value) = attr(property).and_then(|v| length(v, true)) {
                 if (value == "0px" || value == "0%") && table_part {
                     continue;

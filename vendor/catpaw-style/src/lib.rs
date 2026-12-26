@@ -28,7 +28,7 @@ pub mod table;
 pub use computed::{ComputedStyle, Pseudo};
 pub use engine::{Restyled, StyleEngine, StyleOptions};
 pub use inline::InlineStyle;
-pub use media::MediaQueryList;
+pub use media::{MediaQueryList, image_source_size};
 pub use node::{CatNode, with_style_context};
 pub use query::Selectors;
 pub use table::{StyleSlot, StyleTable};

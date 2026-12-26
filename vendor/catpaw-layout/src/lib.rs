@@ -156,6 +156,8 @@ pub struct LayoutBox {
     pub(crate) spans: (u16, u16),
     /// Document coordinates of the border box, filled after layout.
     pub(crate) origin: (f32, f32),
+    /// Displacement of the in-flow children assigned by table alignment.
+    pub(crate) cell_offset: f32,
     /// What the box and its subtree are laid out from, hashed: the same
     /// in two trees means the same layout for the same inputs.
     pub(crate) fingerprint: u64,
@@ -180,6 +182,7 @@ pub struct BuildInput<'a> {
     pub fonts: &'a StdArc<Mutex<Fonts>>,
     pub viewport: Viewport,
     /// Scroll positions of scroll containers, by element.
+    pub window_scroll: (f32, f32),
     pub scroll_offsets: &'a HashMap<NodeId, (f32, f32)>,
 }
 
@@ -193,6 +196,10 @@ pub struct LayoutTree {
     /// positioned ones without a positioned ancestor, and fixed ones. They
     /// are not children of the root box.
     pub(crate) oof_root: Vec<BoxId>,
+    /// A viewport-positioned box can still be part of a nested paint
+    /// group. Its layout parent and coordinates remain unchanged.
+    pub(crate) viewport_layers: HashMap<BoxId, Vec<BoxId>>,
+    needs_backdrop: bool,
     /// The principal box of each element that has one.
     pub(crate) node_box: SecondaryMap<NodeId, BoxId>,
     /// The inline formatting context each inline element and text node
@@ -205,6 +212,7 @@ pub struct LayoutTree {
     pub(crate) generated: generated::Generated,
     pub(crate) viewport: Viewport,
     pub(crate) fonts: StdArc<Mutex<Fonts>>,
+    pub(crate) window_scroll: (f32, f32),
     pub(crate) scroll_offsets: HashMap<NodeId, (f32, f32)>,
     /// What was taken from the last tree (see [`LayoutTree::reused`]).
     pub(crate) reused: Reused,
@@ -244,6 +252,8 @@ impl LayoutTree {
             boxes: SlotMap::with_key(),
             root: None,
             oof_root: Vec::new(),
+            viewport_layers: HashMap::new(),
+            needs_backdrop: false,
             node_box: SecondaryMap::new(),
             inline_owner: SecondaryMap::new(),
             inline_styles: SecondaryMap::new(),
@@ -251,6 +261,7 @@ impl LayoutTree {
             generated: generated::Generated::default(),
             viewport: input.viewport,
             fonts: input.fonts.clone(),
+            window_scroll: input.window_scroll,
             scroll_offsets: input.scroll_offsets.clone(),
             reused: Reused::default(),
         };
@@ -261,6 +272,8 @@ impl LayoutTree {
             reuse.as_mut().map(|r| &mut r.shaped),
         );
         for b in tree.boxes.values_mut() {
+            tree.needs_backdrop |=
+                b.style.clone_mix_blend_mode() != style::computed_values::mix_blend_mode::T::Normal;
             if b.kind == BoxKind::Replaced
                 && let Some(el) = b.node
                 && input.dom.is_html_element(el, "img")
@@ -295,8 +308,8 @@ impl LayoutTree {
         if !tree.oof_root.is_empty()
             || tree.boxes.values().any(|b| {
                 b.positioning == Positioning::Absolute
-                    && b.parent
-                        .is_some_and(|parent| tree.boxes[parent].inline.is_some())
+                    && (b.style.clone_left().is_auto() && b.style.clone_right().is_auto()
+                        || b.style.clone_top().is_auto() && b.style.clone_bottom().is_auto())
             })
         {
             tree.position_auto_insets(input.dom);
@@ -332,7 +345,12 @@ impl LayoutTree {
         self.node_box.get(node).copied()
     }
 
-    /// The boxes positioned against the viewport, painted last.
+    /// Whether any layer blends with the root backdrop.
+    pub fn needs_transparent_backdrop(&self) -> bool {
+        self.needs_backdrop
+    }
+
+    /// The boxes positioned against the viewport, in stacking order.
     pub fn viewport_positioned(&self) -> &[BoxId] {
         &self.oof_root
     }

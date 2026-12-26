@@ -48,3 +48,7 @@ The SVG clip compositor combines sibling silhouettes as a union and intersects a
 ## Document timeline
 
 Stylo's servo animation implementation now exposes iteration seeking and resolved keyframes and constructs effects for script-provided keyframes. The CSS parser supplies the same normalized frame declarations and interpolation path as stylesheet animations. The property generator also exposes the four logical and physical intrinsic containment sizes, the corresponding shorthand and content visibility.
+
+## Float geometry
+
+The library source under [taffy](taffy/) is from the taffy 0.14.0 crate, SHA-256 `639627c87f43b9181c811f40a6296409e093a17bc761214cba3c15df74f86b99`. The [MIT licence](taffy/LICENSE) comes from [the corresponding upstream revision](https://github.com/DioxusLabs/taffy/tree/77f385683c1d698c91a23a259f87fdddf26925fb). The copy omits examples and development dependencies. The [block context](taffy/src/compute/block.rs) exposes placed floats and their box edges to the inline layout code. Stylo supplies `shape-outside` and `shape-margin` for computing line intersections.

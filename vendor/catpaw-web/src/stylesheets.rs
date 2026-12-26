@@ -203,6 +203,9 @@ pub(crate) fn link_changed(page: &PageState, el: NodeId, parser_inserted: bool) 
 /// Called when `node` was removed from its parent: the sheets of the `link`
 /// elements in it no longer apply.
 pub(crate) fn subtree_removed(page: &PageState, node: NodeId) {
+    if let Some(engine) = page.styles.engine.borrow_mut().as_mut() {
+        engine.detach_css_effects(&page.dom.borrow(), node);
+    }
     if page.styles.links.borrow().is_empty() {
         return;
     }

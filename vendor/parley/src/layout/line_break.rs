@@ -390,6 +390,14 @@ impl<'a, B: Brush> BreakLines<'a, B> {
         &mut self.state
     }
 
+    /// Advance remaining after hanging whitespace, before alignment.
+    /// An inline formatting context may retry this line next to a float.
+    pub fn prior_trimmed_advance(&self) -> f32 {
+        self.lines.lines.last().map_or(0., |line| {
+            line.metrics.advance - line.metrics.trailing_whitespace
+        })
+    }
+
     /// Set the max-advance of the previous line.
     ///
     /// This is an escape-hatch for allowing a custom width for

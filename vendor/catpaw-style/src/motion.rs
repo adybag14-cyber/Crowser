@@ -57,6 +57,25 @@ fn serialize_frames(
 }
 
 impl StyleEngine {
+    /// Ordinary removal interrupts CSS effects even if script inserts
+    /// the same subtree again before the next style flush. Atomic moves
+    /// deliberately bypass the DOM removal steps.
+    pub fn detach_css_effects(&mut self, dom: &Dom, root: NodeId) {
+        let mut sets = self.animations.sets.write();
+        sets.retain(|key, set| {
+            let id = node(key);
+            if !dom.contains(id) {
+                return false;
+            }
+            if dom.shadow_including_root(id) == root {
+                set.transitions.clear();
+                set.animations.retain(|effect| effect.script_id.is_some());
+                return !set.animations.is_empty();
+            }
+            true
+        });
+    }
+
     pub fn sample_time(&mut self, dom: &Dom, time: f64) -> bool {
         if self.animation_time == time {
             return false;

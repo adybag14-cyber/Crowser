@@ -220,3 +220,61 @@ with tempfile.TemporaryDirectory() as root:
     }.items():
         assert image.getpixel(point)==expected, (point,image.getpixel(point),expected)
     print("SVG intrinsic ratios, per-layer viewports and exact tile boundaries passed")
+
+    # The float reserves its full rectangle for clearance. Only inline
+    # content can overlap the inset area.
+    page.write_text("""<!doctype html><style>
+      body{margin:0;line-height:0}
+      main{width:140px}
+      div{width:100px;height:60px;background:orange;float:left;
+          shape-outside:inset(20px 50px 10px 0);shape-margin:5px}
+      span{display:inline-block;width:10px;height:10px;background:blue}
+      footer{height:10px;background:lime;clear:both}
+      </style><main><div></div><span></span><br><span></span><br><span></span><footer></footer></main>""")
+    image=capture(page.as_uri())
+    for point,expected in {
+        (3,3):(0,0,255),(54,18):(255,165,0),(56,18):(0,0,255),
+        (56,25):(0,0,255),(88,25):(255,165,0),(15,63):(0,255,0),
+    }.items():
+        assert image.getpixel(point)==expected, (point,image.getpixel(point),expected)
+    print("CSS shape margin, line wrapping and float clearance passed")
+
+    page.write_text("""<!doctype html><style>
+      body{margin:0}main{width:110px;height:80px;overflow:hidden}
+      section{height:200px;background:lime}header{height:20px;position:sticky;top:5px;background:blue}
+      div{height:40px;background:red}
+      </style><main><section><div></div><header></header></section></main>
+      <script>document.querySelector('main').scrollTop=60</script>""")
+    image=capture(page.as_uri())
+    for point,expected in {
+        (6,2):(0,255,0),(6,6):(0,0,255),(6,24):(0,0,255),
+        (6,25):(0,255,0),(6,79):(0,255,0),(6,80):white,
+    }.items():
+        assert image.getpixel(point)==expected, (point,image.getpixel(point),expected)
+    print("Scroll offsets, sticky constraints and overflow clipping passed")
+
+    Image.new("RGB",(24,12),(55,71,95)).save(folder/"dense.png")
+    page.write_text("""<!doctype html><style>body{margin:0}img{display:block}</style>
+        <picture><source media="(min-width: 100px)" srcset="dense.png 2x">
+        <img src="tile.png"></picture>""")
+    image=capture(page.as_uri())
+    for point,expected in {(0,0):(55,71,95),(11,5):(55,71,95),(12,5):white,(11,6):white}.items():
+        assert image.getpixel(point)==expected, (point,image.getpixel(point),expected)
+    print("Picture media selection, source density and intrinsic layout passed")
+
+    page.write_text("""<!doctype html><style>
+      body{margin:0} main{position:relative;width:120px;height:60px;overflow:hidden}
+      #under{position:absolute;width:30px;height:30px;background:red}
+      td{padding:0;position:sticky;top:0;background:green;width:30px;height:30px}
+      table{border-spacing:0}
+      .blend{position:absolute;top:40px;width:30px;height:20px;background:cyan}
+      .blend b{display:block;background:yellow;mix-blend-mode:multiply;width:100%;height:100%}
+      #isolated{left:40px}#isolated div{isolation:isolate;height:100%}
+      </style>
+      <main><div id=under></div><table><tr><td></td></tr></table>
+      <div class=blend><b></b></div>
+      <div class=blend id=isolated><div><b></b></div></div></main>""")
+    image=capture(page.as_uri())
+    for point,expected in {(10,10):(0,128,0),(10,50):(0,255,0),(50,50):(255,255,0)}.items():
+        assert image.getpixel(point)==expected, (point,image.getpixel(point),expected)
+    print("Positioned table paint order, multiply blending and isolated groups passed")

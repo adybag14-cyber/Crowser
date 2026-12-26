@@ -78,8 +78,26 @@ fn attribute_changed(
     {
         cx.page.document_names.changed();
     }
-    if local == "src" && namespace.unwrap_or_default().is_empty() {
-        crate::canvas::load_image(cx.page, el);
+    if matches!(
+        local,
+        "src"
+            | "srcset"
+            | "sizes"
+            | "media"
+            | "type"
+            | "crossorigin"
+            | "referrerpolicy"
+            | "loading"
+    ) && namespace.unwrap_or_default().is_empty()
+    {
+        if cx.dom().is_html_element(el, "img") {
+            crate::canvas::load_image(cx.page, el);
+        } else if cx.dom().is_html_element(el, "source") {
+            let parent = cx.dom().parent(el);
+            if let Some(p) = parent {
+                crate::canvas::update_picture(cx.page, p);
+            }
+        }
     }
     if local == "async"
         && namespace.unwrap_or_default().is_empty()
@@ -656,6 +674,9 @@ impl web::ElementImpl for Web {
         this: NodeId,
         arg: web::BooleanOrScrollIntoViewOptions,
     ) -> Fallible<PromiseRef> {
+        let nearest = matches!(&arg,
+            web::BooleanOrScrollIntoViewOptions::ScrollIntoViewOptions(options)
+                if options.container == web::ScrollIntoViewContainer::Nearest);
         let (block, inline) = match arg {
             web::BooleanOrScrollIntoViewOptions::Boolean(true) => (
                 web::ScrollLogicalPosition::Start,
@@ -669,7 +690,7 @@ impl web::ElementImpl for Web {
                 (options.block, options.inline)
             }
         };
-        layout::scroll_into_view(cx, this, block, inline);
+        layout::scroll_to_target(cx, this, block, inline, nearest);
         Ok(resolved_promise(cx))
     }
 

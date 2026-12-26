@@ -1203,6 +1203,13 @@ impl Page {
         Ok(page)
     }
 
+    /// Complete an embedder-handled image request without exposing its
+    /// byte buffer in the JavaScript realm.
+    pub fn image_ready(&mut self, url: &str, width: u32, height: u32) {
+        self.boa
+            .with_cx(|cx| catpaw_web::canvas::external_image(cx, url, width, height));
+    }
+
     /// The top frame's state.
     pub fn state(&self) -> &Rc<PageState> {
         self.boa.page()

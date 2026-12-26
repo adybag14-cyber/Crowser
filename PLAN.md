@@ -148,3 +148,10 @@ All 50,743 files are [accounted for](bench/wpt/0.3.0-dev.8/README.md). The remai
 
 - [ ] Measure dev.12 as a single native build. Recheck table layout, global attributes, selector invalidation and scaled SVGs against the complete baseline. Compare the identities of new failures, including any new timeouts.
 - [ ] Improve wrapping around floats, computed style and embedded documents. Keep the per-file limits fixed. Verify actual pixels even on groups where Crowser reports more passes than Chromium.
+
+### Geometry and image selection
+
+- [x] Wrap lines against CSS shapes, preserve scroll positions in screenshots and implement sticky constraints. Verify CSS positioning, composition, canvas sizing, image selection and table alignment separately.
+- [x] Resolve the lost reparenting transition and test atomic moves separately. Restore both previously lost sticky references.
+- [ ] Verify the combined dev.13 engine on the complete selection, including image and path shapes that were still failing in focused runs.
+- [ ] Implement missing XML document operations that prevent DOM Range tests from reaching their assertions.

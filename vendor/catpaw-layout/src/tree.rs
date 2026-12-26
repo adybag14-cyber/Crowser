@@ -1,6 +1,7 @@
 //! Taffy's view of the box tree, and the layout of the boxes Taffy leaves
 //! to us: inline roots (Parley) and replaced elements.
 
+mod shapes;
 mod table;
 
 use style::Atom;
@@ -491,6 +492,7 @@ impl LayoutTree {
             overflow.x.is_scroll_container() || overflow.y.is_scroll_container()
         };
         fn break_in(
+            tree: &LayoutTree,
             outer: &mut BlockContext<'_>,
             layout: &mut parley::Layout<catpaw_text::Brush>,
             pb: taffy::Rect<f32>,
@@ -500,14 +502,17 @@ impl LayoutTree {
                 outer.set_width(width + pb.left + pb.right);
             }
             let ctx = outer.sub_context(pb.top, [pb.left, pb.right]);
-            break_lines_around_floats(layout, &ctx, width)
+            let shapes = shapes::Wrap::new(tree, &ctx, width);
+            break_lines_around_floats(layout, &ctx, width, shapes.as_ref())
         }
         context.height = match block_ctx {
-            Some(ctx) if !is_scroll_container => break_in(ctx, &mut context.layout, pb, width),
+            Some(ctx) if !is_scroll_container => {
+                break_in(self, ctx, &mut context.layout, pb, width)
+            }
             _ => {
                 let mut own = taffy::BlockFormattingContext::new();
                 let mut root = own.root_block_context();
-                break_in(&mut root, &mut context.layout, pb, width)
+                break_in(self, &mut root, &mut context.layout, pb, width)
             }
         };
         let (alignment, last_line) = {
@@ -556,12 +561,19 @@ impl LayoutTree {
                 for item in line.items() {
                     if let parley::PositionedLayoutItem::InlineBox(inline_box) = item {
                         if inline_box.id != 0 {
-                            placed.push((inline_box.id, inline_box.x, inline_box.y));
+                            let metrics = line.metrics();
+                            placed.push((
+                                inline_box.id,
+                                inline_box.x,
+                                inline_box.y,
+                                metrics.block_min_coord,
+                                metrics.block_max_coord,
+                            ));
                         }
                     }
                 }
             }
-            for (ffi, x, y) in placed {
+            for (ffi, x, y, line_top, line_bottom) in placed {
                 let child = BoxId::from_taffy(NodeId::from(ffi));
                 let index = atomic.iter().position(|c| *c == child).unwrap_or(0);
                 let margin = margins.get(index).copied().unwrap_or(taffy::Rect::ZERO);
@@ -572,6 +584,18 @@ impl LayoutTree {
                         ..child_inputs
                     },
                 );
+                use style::values::generics::box_::{BaselineShift, BaselineShiftKeyword};
+                let child_height = output.size.height + margin.top + margin.bottom;
+                let y = match self.boxes[child].style.clone_baseline_shift() {
+                    BaselineShift::Keyword(BaselineShiftKeyword::Top) => line_top,
+                    BaselineShift::Keyword(BaselineShiftKeyword::Bottom) => {
+                        line_bottom - child_height
+                    }
+                    BaselineShift::Keyword(BaselineShiftKeyword::Center) => {
+                        (line_top + line_bottom - child_height) * 0.5
+                    }
+                    _ => y,
+                };
                 let mut location = Point {
                     x: pb.left + x + margin.left,
                     y: pb.top + y + margin.top,
@@ -827,6 +851,7 @@ fn break_lines_around_floats(
     layout: &mut parley::Layout<catpaw_text::Brush>,
     ctx: &BlockContext<'_>,
     width: f32,
+    shapes: Option<&shapes::Wrap>,
 ) -> f32 {
     // A band the floats leave no room in is passed over for the space
     // below all of them.
@@ -837,25 +862,108 @@ fn break_lines_around_floats(
             slot
         }
     };
-    let mut breaker = layout.break_lines();
     let first = usable(ctx, ctx.find_content_slot(0.0, taffy::Clear::None, None));
     let mut beside_floats = first.segment_id.is_some();
+    let mut estimate = layout
+        .inline_boxes()
+        .iter()
+        .find(|i| i.height > 0.)
+        .map_or(1., |i| i.height);
+    let mut attempts = 0_u16;
+    let mut measured = false;
+    let mut breaker = layout.break_lines();
     {
         let state = breaker.state_mut();
         state.set_layout_max_advance(width);
         state.set_line_max_advance(first.width.max(0.0));
         state.set_line_x(first.x);
         state.set_line_y(f64::from(first.y));
+        if let Some(wrap) = shapes {
+            let (x, space) = wrap.space(width, 0., estimate);
+            state.set_line_x(x);
+            state.set_line_max_advance(space);
+            state.set_line_y(0.);
+        }
     }
     // The bottom of each line, for the height; a trailing empty line (from
     // a final forced break) does not count, as Parley has it.
     let mut bottoms: Vec<f32> = Vec::new();
-    while let Some(yielded) = breaker.break_next() {
+    loop {
+        let before = (shapes.is_some() || beside_floats).then(|| breaker.state().clone());
+        let Some(yielded) = breaker.break_next() else {
+            break;
+        };
         match yielded {
             parley::layout::YieldData::LineBreak(data) => {
+                let ink = breaker.prior_trimmed_advance();
+                if shapes.is_none()
+                    && beside_floats
+                    && let Some(before) = before.as_ref()
+                    && ink > before.line_max_advance() + 0.01
+                    && ink <= width + 0.01
+                {
+                    let y = before.line_y() as f32;
+                    let current = ctx.find_content_slot(y, taffy::Clear::None, None);
+                    let mut next = ctx.find_content_slot(y, taffy::Clear::None, current.segment_id);
+                    if next.segment_id.is_none() {
+                        next = ctx.find_content_slot(y, taffy::Clear::Both, None);
+                    }
+                    if next.y > y {
+                        breaker.revert_to(before.clone());
+                        let state = breaker.state_mut();
+                        state.set_line_x(next.x);
+                        state.set_line_max_advance(next.width.max(0.));
+                        state.set_line_y(f64::from(next.y));
+                        beside_floats = next.segment_id.is_some();
+                        continue;
+                    }
+                }
+                if let (Some(wrap), Some(before)) = (shapes, before) {
+                    let y = before.line_y() as f32;
+                    let space = before.line_max_advance();
+                    // A line's height can change when it contains atomic
+                    // inlines. Measure it and retry against the whole band.
+                    let h = (data.line_y_end - data.line_y_start) as f32;
+                    let adjust = !measured && h > 0. && (h - estimate).abs() > 0.001;
+                    if h > 0. {
+                        estimate = h;
+                    }
+                    let mut next_y = y;
+                    if adjust {
+                        measured = true;
+                    } else if space < width
+                        && ink > space + 0.01
+                        && ink <= width + 0.01
+                        && attempts <= 512
+                    {
+                        attempts += 1;
+                        // Search for a wider band when the first item
+                        // does not fit. Bound the cost for very tall boxes.
+                        next_y = if attempts > 512 {
+                            wrap.below(y)
+                        } else {
+                            y + 1.
+                        };
+                    }
+                    if adjust || next_y > y {
+                        breaker.revert_to(before);
+                        let state = breaker.state_mut();
+                        let (x, space) = wrap.space(width, next_y, estimate);
+                        state.set_line_x(x);
+                        state.set_line_max_advance(space);
+                        state.set_line_y(f64::from(next_y));
+                        continue;
+                    }
+                    measured = false;
+                    attempts = 0;
+                }
                 bottoms.push(data.line_y_end as f32);
                 let state = breaker.state_mut();
-                if beside_floats {
+                if let Some(wrap) = shapes {
+                    let (x, space) = wrap.space(width, state.line_y() as f32, estimate);
+                    state.set_line_x(x);
+                    state.set_line_max_advance(space);
+                } else if beside_floats {
                     let min_y = state.line_y() as f32;
                     let next = usable(ctx, ctx.find_content_slot(min_y, taffy::Clear::None, None));
                     beside_floats = next.segment_id.is_some();

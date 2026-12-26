@@ -14,6 +14,30 @@ use url::Url;
 
 use crate::engine::{StyleOptions, make_device, set_prefs};
 
+/// Evaluate a sizes list against the same CSS viewport used for media
+/// queries. Stylo parses the conditions, units, math and 100vw default.
+pub fn image_source_size(text: &str, options: &StyleOptions) -> f32 {
+    use style::values::specified::source_size_list::SourceSizeList;
+    set_prefs();
+    let data = UrlExtraData(Arc::new(options.base_url.clone()));
+    let namespaces = Namespaces::default();
+    let context = ParserContext::new(
+        Origin::Author,
+        &data,
+        Some(CssRuleType::Media),
+        ParsingMode::DEFAULT,
+        QuirksMode::NoQuirks,
+        Cow::Borrowed(&namespaces),
+        None,
+        None,
+        AttrTaint::default(),
+    );
+    let mut parser = Parser::new(text);
+    SourceSizeList::parse(&context, &mut parser)
+        .evaluate(&make_device(options), QuirksMode::NoQuirks)
+        .to_f32_px()
+}
+
 /// A parsed media query list.
 pub struct MediaQueryList(MediaList);
 

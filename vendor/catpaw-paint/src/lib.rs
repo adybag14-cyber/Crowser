@@ -174,7 +174,10 @@ fn render_counting(
     let width = ((options.width as f32) * options.scale).round().max(1.0) as u32;
     let height = ((options.height as f32) * options.scale).round().max(1.0) as u32;
     let mut pixmap = Pixmap::new(width, height).expect("a non-empty pixmap");
-    pixmap.fill(tiny_skia::Color::WHITE);
+    let transparent = tree.needs_transparent_backdrop();
+    if !transparent {
+        pixmap.fill(tiny_skia::Color::WHITE);
+    }
     let mut painter = Painter {
         pixmap: &mut pixmap,
         tree,
@@ -193,20 +196,23 @@ fn render_counting(
         layer_pixels: 0,
     };
     painter.paint_canvas();
-    let viewport = tree.viewport_positioned();
-    let threshold = viewport.partition_point(|id| tree.stacking_key(*id).0 < 0);
-    for &id in &viewport[..threshold] {
-        painter.paint_box(id);
-    }
     if let Some(root) = tree.root() {
         painter.paint_box(root);
-    }
-    for &id in &viewport[threshold..] {
-        painter.paint_box(id);
     }
     let mut stats = painter.stats;
     stats.masks_made = painter.clip_mask.made;
     stats.mask_cuts = painter.clip_mask.cuts;
+    if transparent {
+        // Blend against the page's own backdrop first. Only the final
+        // root group is composited onto the white screenshot surface.
+        for pixel in pixmap.data_mut().chunks_exact_mut(4) {
+            let white = 255 - pixel[3];
+            for c in &mut pixel[..3] {
+                *c = c.saturating_add(white);
+            }
+            pixel[3] = 255;
+        }
+    }
     (pixmap, stats)
 }
 
@@ -569,6 +575,29 @@ impl Painter<'_> {
         if alpha == 0. {
             return;
         }
+        use style::computed_values::{isolation::T as Isolation, mix_blend_mode::T as Mix};
+        use tiny_skia::BlendMode;
+        let blend = match b.style.clone_mix_blend_mode() {
+            Mix::Normal => BlendMode::SourceOver,
+            Mix::Multiply => BlendMode::Multiply,
+            Mix::Screen => BlendMode::Screen,
+            Mix::Overlay => BlendMode::Overlay,
+            Mix::Darken => BlendMode::Darken,
+            Mix::Lighten => BlendMode::Lighten,
+            Mix::ColorDodge => BlendMode::ColorDodge,
+            Mix::ColorBurn => BlendMode::ColorBurn,
+            Mix::HardLight => BlendMode::HardLight,
+            Mix::SoftLight => BlendMode::SoftLight,
+            Mix::Difference => BlendMode::Difference,
+            Mix::Exclusion => BlendMode::Exclusion,
+            Mix::Hue => BlendMode::Hue,
+            Mix::Saturation => BlendMode::Saturation,
+            Mix::Color => BlendMode::Color,
+            Mix::Luminosity => BlendMode::Luminosity,
+            Mix::PlusLighter => BlendMode::Plus,
+        };
+        let isolate =
+            blend != BlendMode::SourceOver || b.style.clone_isolation() == Isolation::Isolate;
         let filtered = b.node.is_some() && !b.style.get_effects().filter.0.is_empty();
         let masked = b.node.is_some()
             && b.style
@@ -603,6 +632,7 @@ impl Painter<'_> {
             && matrix.is_none()
             && alpha == 1.
             && !filtered
+            && !isolate
             && !masked
             && legacy.is_none()
         {
@@ -629,6 +659,7 @@ impl Painter<'_> {
             if shape.is_none()
                 && alpha == 1.
                 && !filtered
+                && !isolate
                 && !masked
                 && legacy.is_none()
                 && transform.is_translate()
@@ -706,6 +737,7 @@ impl Painter<'_> {
         }
         let paint = tiny_skia::PixmapPaint {
             opacity: alpha,
+            blend_mode: blend,
             quality: tiny_skia::FilterQuality::Bilinear,
             ..Default::default()
         };
@@ -1322,6 +1354,7 @@ mod tests {
                 width: width as f32,
                 height: height as f32,
             },
+            window_scroll: (0., 0.),
             scroll_offsets: &HashMap::new(),
         });
         Page {

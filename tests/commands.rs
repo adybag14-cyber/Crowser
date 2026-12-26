@@ -2226,3 +2226,276 @@ fn relational_style_tracks_siblings_and_unstyled_descendants() {
         ])
     );
 }
+
+#[test]
+fn shape_outside_uses_the_actual_inline_band_and_keeps_float_clearance() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+        body{margin:0}main{width:160px;line-height:0}
+        #a{width:80px;height:80px;float:left;shape-outside:circle(40px at 40px 40px)}
+        #b{width:80px;height:80px;float:right;shape-outside:inset(0 0 0 40px);shape-margin:10px}
+        i{display:inline-block;width:10px;height:20px}
+        footer{clear:both}
+        </style><main><div id=a></div><div id=b></div><i></i><footer>clear</footer></main>"#,
+        "--script",
+        r#"
+        const a = document.querySelector('#a'), b = document.querySelector('#b');
+        const i = document.querySelector('i'), x=()=>Math.round(i.getBoundingClientRect().x);
+        const result = [CSS.supports('shape-outside','ellipse(30% 40%)'),x(),
+            document.querySelector('footer').getBoundingClientRect().top];
+        a.style.shapeOutside = 'inset(0 60px 0 0)';
+        result.push(x());
+        a.style.shapeOutside = 'polygon(0 0,80px 80px,0 80px)';
+        result.push(x());
+        i.parentElement.style.textAlign = 'right';
+        result.push(x());
+        result
+        "#,
+    ]);
+    assert_eq!(out, json!([true, 75, 80, 20, 20, 100]));
+}
+
+#[test]
+fn scroll_into_view_honors_the_nearest_port_margin_and_padding() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>body{margin:0}
+        #outer{width:220px;height:150px;overflow:auto}
+        #inner{margin-top:180px;width:160px;height:100px;overflow:hidden;scroll-padding-top:10%}
+        .space{height:200px}#target{height:20px;scroll-margin-block-start:12px}
+        </style><div id=outer><div id=inner><div class=space></div><div id=target></div>
+        <div class=space></div></div><div class=space></div></div>"#,
+        "--script",
+        r#"
+        const inner=document.querySelector('#inner'),outer=document.querySelector('#outer');
+        const target=document.querySelector('#target');
+        target.scrollIntoView({block:'start',container:'nearest'});
+        const result=[outer.scrollTop,inner.scrollTop,target.getBoundingClientRect().top-inner.getBoundingClientRect().top];
+        target.scrollIntoView({block:'start'});
+        result.push(outer.scrollTop, inner.scrollTop,target.getBoundingClientRect().top);
+        result
+        "#,
+    ]);
+    assert_eq!(out, json!([0, 178, 22, 190, 178, 12]));
+}
+
+#[test]
+fn sticky_insets_respect_both_scrollport_and_parent_edges() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>body{margin:0}main{height:100px;width:180px;overflow:auto}
+        section{height:160px}header{position:sticky;top:10px;height:30px}
+        </style><main><section><div style="height:40px"></div><header></header></section>
+        <div style="height:200px"></div></main>"#,
+        "--script",
+        r#"
+        const scroller=document.querySelector('main'),item=document.querySelector('header');
+        [0,15,80,130,150,0].map(y=>{scroller.scrollTop=y;return item.getBoundingClientRect().top})
+        "#,
+    ]);
+    assert_eq!(out, json!([40, 25, 10, 0, -20, 40]));
+}
+
+#[test]
+fn css_transition_survives_an_atomic_move_but_ends_on_removal() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>i{display:block;width:20px;transition:width 10s -5s linear}</style>
+        <div><i></i></div><section></section>"#,
+        "--script",
+        r#"
+        const el=document.querySelector('i'), parent=el.parentNode, other=document.querySelector('section');
+        const width=()=>parseFloat(getComputedStyle(el).width);
+        const values=[width()];
+        el.style.width='120px';values.push(width());
+        other.moveBefore(el,null);values.push(width());
+        parent.appendChild(el); values.push(width());
+        values
+        "#,
+    ]);
+    assert_eq!(out, json!([20, 70, 70, 120]));
+}
+
+#[test]
+fn origins_use_tuple_sites_and_preserve_only_copied_opaque_identity() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<a href='https://a.example.co.uk/entry'></a>",
+        "--script",
+        r#"
+        const a=Origin.from(document.querySelector("a"));
+        const b=Origin.from(new URL("https://a.example.co.uk:443/other"));
+        const c=Origin.from("https://b.example.co.uk:4000/");
+        const d=Origin.from("https://different.co.uk");
+        const opaque=Origin.from("data:,hello"), copy=Origin.from(opaque);
+        const result=[a.opaque,a.isSameOrigin(b),b.isSameOrigin(c),b.isSameSite(c),a.isSameSite(d),
+          a.isSameSite(Origin.from("http://a.example.co.uk")),opaque.opaque,copy!==opaque,
+          copy.isSameOrigin(opaque),opaque.isSameSite(new Origin()),
+          Origin.from(globalThis).isSameOrigin(Origin.from(globalThis))];
+        try{Origin.from({href:'https://example.org'})}catch(e){result.push(e.name)}
+        result
+        "#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            false,
+            true,
+            false,
+            true,
+            false,
+            false,
+            true,
+            true,
+            true,
+            false,
+            true,
+            "TypeError"
+        ])
+    );
+}
+
+#[test]
+fn canvas_dimensions_and_dictionary_conversion_are_shared_with_offscreen() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<canvas width='+80.5' height='40%'></canvas>",
+        "--script",
+        r#"
+        const canvas=document.querySelector('canvas');
+        const rect=canvas.getBoundingClientRect();
+        const order=[];
+        const options={
+          get willReadFrequently(){order.push('read');return true},
+          get alpha(){order.push('alpha');return false},
+          get colorSpace(){order.push('space');return 'srgb'},
+          get desynchronized(){order.push('sync');return false}
+        };
+        const offscreen=new OffscreenCanvas(20,10);
+        const context=offscreen.getContext('2d',options);
+        const settings=context.getContextAttributes();
+        const result=[canvas.width,canvas.height,rect.width,rect.height,order,
+          settings.alpha,settings.willReadFrequently,offscreen.getContext('2d',options)===context];
+        try{offscreen.getContext('2D')}catch(e){result.push(e.name)}
+        result
+        "#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            80,
+            40,
+            80,
+            40,
+            ["alpha", "space", "sync", "read"],
+            false,
+            true,
+            true,
+            "TypeError"
+        ])
+    );
+}
+
+#[test]
+fn responsive_sources_obey_media_sizes_and_density() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><picture><source type="image/unknown" srcset="data:,bad 1x">
+        <source media="(min-width: 200px)" id="source"><img></picture>"#,
+        "--script",
+        r#"
+        (async () => {
+          const c=document.createElement("canvas"); c.width=60; c.height=20;
+          const first=c.toDataURL();
+          c.width=30; const second=c.toDataURL();
+          const source=document.querySelector('#source'),img=document.querySelector("img");
+          source.sizes="(max-width: 40px) 1px, 30px";
+          source.srcset=first+" 60w, "+second+" 30w";
+          await img.decode();
+          const result=[img.currentSrc===second,img.naturalWidth,img.naturalHeight];
+          source.srcset=first+" 2x";
+          await img.decode();
+          result.push(img.currentSrc===first,img.naturalWidth,img.naturalHeight);
+          img.src=second;source.remove();await img.decode();
+          result.push(img.currentSrc===second,img.naturalHeight);
+          img.fetchPriority='HIGH';result.push(img.fetchPriority,img.getAttribute('fetchpriority'));
+          return result;
+        })()
+        "#,
+    ]);
+    assert_eq!(
+        out,
+        json!([true, 30, 20, true, 30, 10, true, 20, "high", "HIGH"])
+    );
+}
+
+#[test]
+fn image_decode_rejects_a_superseded_request() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><body>",
+        "--script",
+        r#"
+        (async () => {
+          const img=new Image(), c=document.createElement('canvas');
+          c.width=23; img.src=c.toDataURL();
+          const previous=img.decode().then(()=>"done",error=>error.name);
+          c.width=12; img.src=c.toDataURL();await img.decode();
+          document.body.appendChild(img);img.style.width="44px";img.style.transform="scale(3)";
+          return [await previous,img.naturalWidth,img.width,img.getBoundingClientRect().width];
+        })()
+        "#,
+    ]);
+    assert_eq!(out, json!(["EncodingError", 12, 44, 132]));
+}
+
+#[test]
+fn cell_alignment_moves_nested_replaced_and_block_content() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+           body{margin:0}table{height:100px;border-spacing:0}
+           td{padding:0;vertical-align:bottom}
+           canvas{vertical-align:bottom}div{height:20px;width:20px}
+        </style>
+        <table><tr><td><canvas width=20 height=20></canvas></td><td><div></div></td></tr></table>"#,
+        "--script",
+        r#"
+        const positions=()=>[...document.querySelectorAll('canvas,div')].map(e=>Math.round(e.getBoundingClientRect().bottom));
+        const first=positions();
+        document.querySelector('table').style.height="120px";
+        [first,positions()]
+        "#,
+    ]);
+    assert_eq!(out, json!([[100, 100], [120, 120]]));
+}
+
+#[test]
+fn hit_testing_tracks_paint_order_across_static_tables() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>body{margin:0}main{width:100px;height:100px;overflow:hidden;position:relative}
+        i{position:absolute;width:40px;height:40px}table{border-spacing:0}
+        td{position:sticky;top:0;width:40px;height:40px}
+        </style><main><i></i><table><tr><td></td></tr></table></main>"#,
+        "--script",
+        r#"
+        const tag=()=>document.elementFromPoint(20,20).localName;
+        const first=tag();
+        document.querySelector('i').style.zIndex=2;
+        [first,tag()]
+        "#,
+    ]);
+    assert_eq!(out, json!(["td", "i"]));
+}

@@ -177,26 +177,31 @@ pub fn paint(
             )
         }
         let mut images = std::collections::HashMap::new();
+        let mut densities = std::collections::HashMap::new();
         if !j.blocked("image") {
             let mut size = 0usize;
             for n in all(
                 d,
                 d.document(),
-                "img[src],video[poster],object[data],embed[src],input[type=image i][src]",
+                "img,video[poster],object[data],embed[src],input[type=image i][src]",
             )
             .into_iter()
             .take(128)
             {
-                let attr = match tag(d, n) {
-                    "video" => "poster",
-                    "object" => "data",
-                    _ => "src",
+                let source = match tag(d, n) {
+                    "img" => catpaw_web::image_source(d, n, &style_options),
+                    "video" => d.attr(n, "poster").map(|s| (s, 1.)),
+                    "object" => d.attr(n, "data").map(|s| (s, 1.)),
+                    _ => d.attr(n, "src").map(|s| (s, 1.)),
                 };
+                let Some((src, density)) = source.filter(|(s, _)| !s.trim().is_empty()) else {
+                    continue;
+                };
+                let Ok(url) = base.join(src.trim()) else {
+                    continue;
+                };
+                densities.insert(n, density);
                 if let Content::Live(page) = &tab.content
-                    && let Some(url) = d
-                        .attr(n, attr)
-                        .filter(|s| !s.trim().is_empty())
-                        .and_then(|s| base.join(s.trim()).ok())
                     && let Some(image) = page.state().canvases.image(url.as_str())
                 {
                     size += image.data().len();
@@ -206,19 +211,15 @@ pub fn paint(
                     images.insert(n, image.as_ref().clone());
                     continue;
                 }
-                if let Some(url) = d
-                    .attr(n, attr)
-                    .filter(|s| !s.trim().is_empty())
-                    .and_then(|s| base.join(s.trim()).ok())
-                    && let Some(bytes) = tab
-                        .images
-                        .get(url.as_str())
-                        .map(std::borrow::Cow::Borrowed)
-                        .or_else(|| {
-                            net::asset(&tab.options, j, &url, tab.folder.as_deref())
-                                .ok()
-                                .map(std::borrow::Cow::Owned)
-                        })
+                if let Some(bytes) = tab
+                    .images
+                    .get(url.as_str())
+                    .map(std::borrow::Cow::Borrowed)
+                    .or_else(|| {
+                        net::asset(&tab.options, j, &url, tab.folder.as_deref())
+                            .ok()
+                            .map(std::borrow::Cow::Owned)
+                    })
                     && let Some(map) = bitmap(&bytes)
                 {
                     size += map.data().len();
@@ -277,6 +278,13 @@ pub fn paint(
             Content::Live(p) => catpaw_web::capture_animations(p.state()),
             _ => None,
         };
+        let (window_scroll, scroll_offsets) = match &tab.content {
+            Content::Live(p) => (
+                agent::window_scroll(p.state()),
+                catpaw_web::capture_scroll_offsets(p.state()),
+            ),
+            _ => Default::default(),
+        };
         let mut render = |styles: &mut StyleEngine| -> Result<Pixmap> {
             styles.restyle(d);
             if let Some(state) = &timeline {
@@ -291,15 +299,20 @@ pub fn paint(
                     styles,
                     fonts: &fonts,
                     image_size: &|node| {
-                        images
-                            .get(&node)
-                            .map(|image| (image.width(), image.height()))
+                        images.get(&node).map(|image| {
+                            let density = densities.get(&node).copied().unwrap_or(1.);
+                            (
+                                catpaw_web::corrected_size(image.width(), density),
+                                catpaw_web::corrected_size(image.height(), density),
+                            )
+                        })
                     },
                     viewport: Viewport {
                         width: j.width as _,
                         height: j.height as _,
                     },
-                    scroll_offsets: &Default::default(),
+                    window_scroll,
+                    scroll_offsets: &scroll_offsets,
                 });
                 pass += 1;
                 if pass >= 12

@@ -15,25 +15,7 @@ fn is_html_whitespace(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\x0C' | '\r')
 }
 
-/// <https://html.spec.whatwg.org/multipage/#rules-for-parsing-integers>
-pub(crate) fn parse_integer(input: &str) -> Option<i64> {
-    let s = input.trim_start_matches(is_html_whitespace);
-    let (negative, rest) = match s.as_bytes().first() {
-        Some(b'-') => (true, &s[1..]),
-        Some(b'+') => (false, &s[1..]),
-        _ => (false, s),
-    };
-    let end = rest
-        .find(|c: char| !c.is_ascii_digit())
-        .unwrap_or(rest.len());
-    let digits = &rest[..end];
-    if digits.is_empty() {
-        return None;
-    }
-    // Saturate on overflow; callers range-check the result.
-    let value = digits.parse::<i64>().unwrap_or(i64::MAX);
-    Some(if negative { -value } else { value })
-}
+pub(crate) use catpaw_dom::parse_integer;
 
 /// <https://html.spec.whatwg.org/multipage/#rules-for-parsing-floating-point-number-values>
 pub(crate) fn parse_float(input: &str) -> Option<f64> {

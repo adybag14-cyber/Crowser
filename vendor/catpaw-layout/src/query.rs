@@ -70,18 +70,172 @@ pub(crate) fn place(tree: &mut LayoutTree) {
                 )
             }
         };
+        let (x, y) = if tree.boxes[id].style.get_box().position
+            == style::computed_values::position::T::Sticky
+        {
+            tree.sticky_position(id, (x, y))
+        } else {
+            (x, y)
+        };
         tree.boxes[id].origin = (x, y);
         let scroll = tree.boxes[id]
             .node
             .and_then(|n| tree.scroll_offsets.get(&n).copied())
             .unwrap_or((0.0, 0.0));
-        for child in tree.boxes[id].children.clone() {
-            stack.push((child, x - scroll.0, y - scroll.1));
+        for &child in &tree.boxes[id].children {
+            let offset = if matches!(
+                tree.boxes[child].positioning,
+                Positioning::Static | Positioning::Relative
+            ) {
+                tree.boxes[id].cell_offset
+            } else {
+                0.
+            };
+            stack.push((child, x - scroll.0, y + offset - scroll.1));
         }
     }
 }
 
 impl LayoutTree {
+    /// Sticky insets are measured from the nearest scrollport. Clamp
+    /// the displacement to the containing block without disturbing the
+    /// normal-flow position used to lay out later siblings.
+    fn sticky_position(&self, id: BoxId, normal: (f32, f32)) -> (f32, f32) {
+        use style::values::computed::{Length, LengthPercentage, Percentage};
+        use style::values::generics::position::Inset;
+        let b = &self.boxes[id];
+        let Some(parent) = b.parent else {
+            return normal;
+        };
+        let port = std::iter::successors(Some(parent), |n| self.boxes[*n].parent)
+            .find(|&ancestor| self.root != Some(ancestor) && self.is_scroll_container(ancestor));
+        let scroll = if self.fixed_ancestor(id).is_some() {
+            (0., 0.)
+        } else {
+            self.window_scroll
+        };
+        let view = port.map_or_else(
+            || {
+                Rect::new(
+                    scroll.0,
+                    scroll.1,
+                    self.viewport.width,
+                    self.viewport.height,
+                )
+            },
+            |n| self.padding_box(n),
+        );
+        // Internal table boxes stick within the table grid. A row
+        // cannot serve as the movement limit of a cell as tall as it is.
+        use style::values::specified::box_::{DisplayInside, DisplayOutside};
+        let parent = if b.style.clone_display().outside() == DisplayOutside::InternalTable {
+            std::iter::successors(Some(parent), |n| self.boxes[*n].parent)
+                .find(|&n| self.boxes[n].style.clone_display().inside() == DisplayInside::Table)
+                .unwrap_or(parent)
+        } else {
+            parent
+        };
+        let mut bounds = self.content_box(parent);
+        if port == Some(parent) {
+            let scroller = &self.boxes[parent];
+            let overflow = scroller.layout.scrollable_overflow_rect;
+            bounds.width = bounds
+                .width
+                .max(overflow.right - scroller.layout.padding.left);
+            bounds.height = bounds
+                .height
+                .max(overflow.bottom - scroller.layout.padding.top);
+            if let Some(offset) = scroller.node.and_then(|n| self.scroll_offsets.get(&n)) {
+                bounds = bounds.translate(-offset.0, -offset.1);
+            }
+        }
+        let inset = |v: &Inset<Percentage, LengthPercentage>, length: f32| match v {
+            Inset::LengthPercentage(p) => Some(p.resolve(Length::new(length)).px()),
+            _ => None,
+        };
+        let axis = |normal: f32,
+                    size: f32,
+                    near: Option<f32>,
+                    far: Option<f32>,
+                    start: f32,
+                    end: f32,
+                    lower: f32,
+                    upper: f32| {
+            let mut value = normal;
+            if let Some(offset) = far {
+                value = value.min(end - offset - size).max(lower.min(normal));
+            }
+            if let Some(offset) = near {
+                value = value.max(start + offset).min((upper - size).max(normal));
+            }
+            value
+        };
+        let p = b.style.get_position();
+        let m = b.layout.margin;
+        (
+            axis(
+                normal.0,
+                b.layout.size.width,
+                inset(&p.left, view.width),
+                inset(&p.right, view.width),
+                view.x,
+                view.right(),
+                bounds.x + m.left,
+                bounds.right() - m.right,
+            ),
+            axis(
+                normal.1,
+                b.layout.size.height,
+                inset(&p.top, view.height),
+                inset(&p.bottom, view.height),
+                view.y,
+                view.bottom(),
+                bounds.y + m.top,
+                bounds.bottom() - m.bottom,
+            ),
+        )
+    }
+
+    /// Expand the target rectangle by its physical scroll margins.
+    pub fn scroll_target(&self, node: NodeId, r: Rect) -> Rect {
+        let Some(id) = self.box_of(node) else {
+            return r;
+        };
+        let m = self.boxes[id].style.get_margin();
+        let l = m.scroll_margin_left.px();
+        let t = m.scroll_margin_top.px();
+        Rect::new(
+            r.x - l,
+            r.y - t,
+            (r.width + l + m.scroll_margin_right.px()).max(0.),
+            (r.height + t + m.scroll_margin_bottom.px()).max(0.),
+        )
+    }
+
+    /// The optimal viewing region and its writing direction for
+    /// scrollIntoView. Percentage padding uses the scrollport dimensions.
+    pub fn scroll_region(&self, id: BoxId, r: Rect) -> (Rect, bool, bool, bool) {
+        use style::values::computed::Length;
+        use style::values::computed::length::NonNegativeLengthPercentageOrAuto as Pad;
+        let s = &self.boxes[id].style;
+        let p = s.get_padding();
+        let used = |v: &Pad, size: f32| match v {
+            Pad::Auto => 0.,
+            Pad::LengthPercentage(v) => v.0.resolve(Length::new(size)).px().max(0.),
+        };
+        let l = used(&p.scroll_padding_left, r.width);
+        let t = used(&p.scroll_padding_top, r.height);
+        let w = (r.width - l - used(&p.scroll_padding_right, r.width)).max(0.);
+        let h = (r.height - t - used(&p.scroll_padding_bottom, r.height)).max(0.);
+        let mode = s.writing_mode;
+        (
+            Rect::new(r.x + l, r.y + t, w, h),
+            mode.is_vertical(),
+            mode.is_vertical_rl(),
+            !mode.is_bidi_ltr(),
+        )
+    }
+
     /// The margin box before transforms, in CSS pixels.
     pub fn margin_box(&self, id: BoxId) -> Rect {
         let b = self.border_box(id);
@@ -187,16 +341,74 @@ impl LayoutTree {
         } else {
             0
         };
-        (
-            z,
-            positioned || transformed(&b.style) || b.style.clone_opacity() < 1.,
-        )
+        let layered = positioned
+            || z != 0
+            || transformed(&b.style)
+            || b.style.clone_opacity() < 1.
+            || b.style.clone_isolation() == style::computed_values::isolation::T::Isolate
+            || b.style.clone_mix_blend_mode() != style::computed_values::mix_blend_mode::T::Normal
+            || !b.style.get_effects().filter.0.is_empty()
+            || !matches!(
+                b.style.get_svg().clip_path,
+                style::values::computed::basic_shape::ClipPath::None
+            )
+            || b.style
+                .get_svg()
+                .mask_image
+                .0
+                .iter()
+                .any(|i| !matches!(i, style::values::computed::image::Image::None));
+        (z, layered)
     }
 
+    /// Place positioned descendants of ordinary flow boxes alongside
+    /// their positioned cousins. Keep traversal local at a clip or layer
+    /// so promotion cannot escape overflow, transforms, filters or masks.
+    /// Hit testing walks this very same list backwards.
     pub fn paint_order(&self, id: BoxId) -> Vec<BoxId> {
-        let mut order = self.boxes[id].children.clone();
+        let b = &self.boxes[id];
+        let extra = self.viewport_layers.get(&id);
+        if b.children.is_empty() && extra.is_none() {
+            return Vec::new();
+        }
+        let boundary = b.parent.is_none() || self.stacking_key(id).1 || self.clips_overflow(id);
+        let mut order = Vec::with_capacity(b.children.len());
+        if !boundary {
+            order.extend(
+                b.children
+                    .iter()
+                    .copied()
+                    .filter(|&n| !self.stacking_key(n).1),
+            );
+            return order;
+        }
+        let mut pending: Vec<_> = b.children.iter().rev().map(|&n| (n, true)).collect();
+        while let Some((n, direct)) = pending.pop() {
+            let layer = self.stacking_key(n).1;
+            if layer || direct {
+                order.push(n);
+            }
+            if !layer && !self.clips_overflow(n) {
+                pending.extend(
+                    self.boxes[n]
+                        .children
+                        .iter()
+                        .rev()
+                        .map(|&child| (child, false)),
+                );
+            }
+        }
+        if let Some(layers) = extra {
+            order.extend_from_slice(layers);
+        }
         if order.len() > 1 {
-            order.sort_by_key(|id| self.stacking_key(*id));
+            // Layout attaches out-of-flow children after in-flow boxes.
+            // The tree allocates real boxes in document order, before
+            // those attachments. Recover that order for equal layers.
+            order.sort_by_key(|n| {
+                let (z, layer) = self.stacking_key(*n);
+                (z, layer, if layer { u64::from(n.to_taffy()) } else { 0 })
+            });
         }
         order
     }
@@ -208,7 +420,10 @@ impl LayoutTree {
         for (id, b) in &self.boxes {
             if b.positioning == Positioning::Absolute
                 && let Some(parent) = b.parent
-                && self.boxes[parent].inline.is_some()
+                && matches!(
+                    self.boxes[parent].kind,
+                    BoxKind::Block | BoxKind::InlineRoot
+                )
                 && self.boxes[parent].children.contains(&id)
             {
                 positioned.push((id, Some(parent)));
@@ -318,6 +533,21 @@ impl LayoutTree {
         let mut order = std::mem::take(&mut self.oof_root);
         order.sort_by_key(|id| self.stacking_key(*id));
         self.oof_root = order;
+        if let Some(root) = self.root {
+            for &id in &self.oof_root {
+                let owner = self.boxes[id]
+                    .node
+                    .and_then(|node| {
+                        dom.ancestors(node)
+                            .filter_map(|el| self.box_of(el))
+                            .find(|&p| p != id && self.stacking_key(p).1 && !self.clips_overflow(p))
+                    })
+                    .unwrap_or(root);
+                if owner != id {
+                    self.viewport_layers.entry(owner).or_default().push(id);
+                }
+            }
+        }
     }
 
     /// CSSOM resolved sizes are measured before transforms.
@@ -811,8 +1041,13 @@ impl LayoutTree {
     /// Whether the box is a scroll container.
     pub fn is_scroll_container(&self, id: BoxId) -> bool {
         let overflow = &self.boxes[id].style.get_box();
-        matches!(overflow.overflow_x, Overflow::Scroll | Overflow::Auto)
-            || matches!(overflow.overflow_y, Overflow::Scroll | Overflow::Auto)
+        matches!(
+            overflow.overflow_x,
+            Overflow::Hidden | Overflow::Scroll | Overflow::Auto
+        ) || matches!(
+            overflow.overflow_y,
+            Overflow::Hidden | Overflow::Scroll | Overflow::Auto
+        )
     }
 
     /// The element under a point given in document coordinates, with the
@@ -825,11 +1060,7 @@ impl LayoutTree {
         window_scroll: (f32, f32),
     ) -> Option<HitTarget> {
         let root = self.root?;
-        self.oof_root
-            .iter()
-            .rev()
-            .find_map(|id| self.hit_box(dom, *id, x, y, window_scroll))
-            .or_else(|| self.hit_box(dom, root, x, y, window_scroll))
+        self.hit_box(dom, root, x, y, window_scroll)
             .or_else(|| {
                 // The root element's background covers the viewport, so a
                 // point on bare canvas still hits it.

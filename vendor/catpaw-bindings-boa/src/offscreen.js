@@ -127,6 +127,9 @@
     getContext(kind,options){
       if(arguments.length===0) throw new TypeError("A context type is required");
       const c=element(this);
+      kind = `${kind}`;
+      if (!["2d","bitmaprenderer","webgl","webgl2","webgpu"].includes(kind))
+        throw new TypeError("Invalid offscreen rendering context");
       if(kind==="bitmaprenderer")return renderer(this,c);
       if(renderers.has(c))return null;
       if(kind!=="2d")return null;

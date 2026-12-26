@@ -17,3 +17,5 @@ The subsequent development tree enables the counter-set property in Stylo and in
 The DevTools controller includes local source for [catpaw-boa-engine 0.22.0](vendor/catpaw-boa-engine/CATPAW.md) with a host cancellation flag. The [Boa MIT licence](vendor/catpaw-boa-engine/LICENSE-MIT) and [Unlicense](vendor/catpaw-boa-engine/LICENSE-UNLICENSE) are included from [Boa v0.22](https://github.com/boa-dev/boa/tree/v0.22).
 
 The web bindings embed [web-streams-polyfill 4.5.1](https://github.com/MattiasBuelens/web-streams-polyfill) under the [MIT licence](licenses/web-streams-polyfill.txt).
+
+The layout engine uses [Taffy 0.14.0](vendor/taffy) with a local extension for CSS float geometry. Its [MIT licence](vendor/taffy/LICENSE) is included in the source and the packaged dependency notices.

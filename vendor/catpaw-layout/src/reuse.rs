@@ -207,6 +207,7 @@ impl Reuse {
             let old = &self.old.boxes[o];
             let new = &mut tree.boxes[n];
             new.layout = old.layout;
+            new.cell_offset = old.cell_offset;
             new.cache = old.cache.clone();
             stack.extend(
                 new.children

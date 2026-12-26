@@ -523,6 +523,10 @@ impl LayoutTree {
                 } else {
                     0.
                 };
+                // Text follows the extra padding. Positioned inline boxes
+                // and block children were placed before row heights were
+                // final, so carry the same displacement into placement.
+                b.cell_offset = offset;
                 if b.kind == BoxKind::InlineRoot {
                     b.layout.padding.top += offset;
                     b.layout.padding.bottom += free - offset;
