@@ -318,7 +318,7 @@ impl StyleEngine {
     }
 
     /// Restyles an element and everything in it.
-    fn restyle_subtree(&mut self, dom: &Dom, el: NodeId) {
+    pub(crate) fn restyle_subtree(&mut self, dom: &Dom, el: NodeId) {
         let Some(slot) = self.table.slot(el) else {
             return;
         };

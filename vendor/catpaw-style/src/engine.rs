@@ -153,7 +153,8 @@ pub struct StyleEngine {
     fonts_generation: u64,
     stylist: Stylist,
     pub(crate) snapshots: SnapshotMap,
-    animations: style::animation::DocumentAnimationSet,
+    pub(crate) animations: style::animation::DocumentAnimationSet,
+    pub(crate) animation_time: f64,
     pub(crate) url_data: UrlExtraData,
     pub(crate) quirks_mode: QuirksMode,
     /// The author stylesheets in cascade order, each with the key it was
@@ -220,6 +221,7 @@ impl StyleEngine {
             stylist,
             snapshots: SnapshotMap::new(),
             animations: Default::default(),
+            animation_time: 0.,
             url_data,
             quirks_mode: QuirksMode::NoQuirks,
             author_sheets: Vec::new(),
@@ -539,6 +541,7 @@ impl StyleEngine {
             stylist,
             snapshots,
             animations,
+            animation_time,
             resolved,
             ..
         } = self;
@@ -559,7 +562,7 @@ impl StyleEngine {
                 visited_styles_enabled: false,
                 options: GLOBAL_STYLE_DATA.options.clone(),
                 guards,
-                current_time_for_animations: 0.0,
+                current_time_for_animations: *animation_time,
                 traversal_flags: TraversalFlags::empty(),
                 snapshot_map: snapshots,
                 animations: animations.clone(),
@@ -611,6 +614,96 @@ impl StyleEngine {
     /// for the styles.
     pub fn ensure_slots(&mut self, dom: &Dom) {
         self.sync(dom);
+    }
+
+    /// Compile a script-created effect without inserting stylesheet rules,
+    /// adding attributes or modifying the element's author style.
+    pub fn add_effect(
+        &mut self,
+        dom: &Dom,
+        element: NodeId,
+        id: u32,
+        frames: Vec<(f32, String)>,
+        timing: &str,
+    ) -> bool {
+        use style::animation::{Animation, AnimationSetKey};
+        use style::properties::parse_style_attribute;
+        use style::style_resolver::{PseudoElementResolution, StyleResolverForElement};
+        use style::stylesheets::{
+            CssRuleType,
+            keyframes_rule::{Keyframe, KeyframeSelectors, KeyframesAnimation},
+        };
+        self.restyle(dom);
+        let Some(base) = self.primary_style(element) else {
+            return false;
+        };
+        let node = CatNode::new(element);
+        let lock = self.table.lock().clone();
+        let parse = |text: &str| {
+            parse_style_attribute(
+                text,
+                &self.url_data,
+                None,
+                self.quirks_mode,
+                CssRuleType::Style,
+            )
+        };
+        let frames: Vec<_> = frames
+            .into_iter()
+            .map(|(fraction, text)| {
+                Arc::new(lock.wrap(Keyframe {
+                    selector: KeyframeSelectors::at_fraction(fraction),
+                    block: Arc::new(lock.wrap(parse(&text))),
+                    source_location: cssparser::SourceLocation { line: 0, column: 1 },
+                }))
+            })
+            .collect();
+        let timing = parse(timing);
+        let animation = with_style_context(dom, &self.table, || {
+            thread_state::enter(ThreadState::LAYOUT);
+            let guard = lock.read();
+            let frames = KeyframesAnimation::from_keyframes(&frames, None, &guard);
+            let shared = SharedStyleContext {
+                stylist: &self.stylist,
+                visited_styles_enabled: false,
+                options: GLOBAL_STYLE_DATA.options.clone(),
+                guards: StylesheetGuards {
+                    author: &guard,
+                    ua_or_user: &guard,
+                },
+                current_time_for_animations: self.animation_time,
+                traversal_flags: TraversalFlags::empty(),
+                snapshot_map: &self.snapshots,
+                animations: self.animations.clone(),
+                registered_speculative_painters: &NoPainters,
+            };
+            let mut local = ThreadLocalStyleContext::new();
+            local.current_dom_depth = node.depth();
+            let mut context = StyleContext {
+                shared: &shared,
+                thread_local: &mut local,
+            };
+            let mut resolver = StyleResolverForElement::new(
+                node,
+                &mut context,
+                RuleInclusion::All,
+                PseudoElementResolution::IfApplicable,
+            );
+            let result =
+                Animation::for_script(node, &shared, &base, &mut resolver, id, &frames, timing);
+            drop(local);
+            thread_state::exit(ThreadState::LAYOUT);
+            result
+        });
+        {
+            let key = AnimationSetKey::new_for_non_pseudo(node.opaque());
+            let mut sets = self.animations.sets.write();
+            let set = sets.entry(key).or_default();
+            set.animations.push(animation);
+            set.dirty = true;
+        }
+        self.restyle_subtree(dom, element);
+        true
     }
 
     /// Brings the styles of the whole document up to date: from scratch
@@ -689,6 +782,7 @@ impl StyleEngine {
             stylist,
             snapshots,
             animations,
+            animation_time,
             ..
         } = self;
         with_style_context(dom, table, || {
@@ -710,7 +804,7 @@ impl StyleEngine {
                 visited_styles_enabled: false,
                 options: GLOBAL_STYLE_DATA.options.clone(),
                 guards,
-                current_time_for_animations: 0.0,
+                current_time_for_animations: *animation_time,
                 traversal_flags: TraversalFlags::empty(),
                 snapshot_map: snapshots,
                 animations: animations.clone(),

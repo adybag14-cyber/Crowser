@@ -129,3 +129,10 @@ All 50,743 files are [accounted for](bench/wpt/0.3.0-dev.7/README.md). The next 
 ### Verified at 2b394c1
 
 All 50,743 files are [accounted for](bench/wpt/0.3.0-dev.8/README.md). The remaining file totals needed to pass Blood are 3,110 functional and 3,545 visual, assuming the current passes hold. Prioritize missing passes and investigate the 25 functional and 291 visual regressions separately.
+
+### Timing, masking and HTTP requests
+
+- [x] Add document-local freshness, validation, invalidation and Vary handling for eligible Fetch responses.
+- [x] Render layered alpha and luminance masks, support positioned clip rectangles and preserve the union of overlapping SVG clip silhouettes.
+- [x] Sample CSS animation, transition and script timing in live layout and screenshots.
+- [ ] Verify the combined changes on all 50,743 IDs and identify the next largest groups of failures.

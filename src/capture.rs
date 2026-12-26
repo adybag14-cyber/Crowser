@@ -260,8 +260,15 @@ pub fn paint(
                 .insert(name.to_owned(), image.clone());
             image
         };
+        let timeline = match &tab.content {
+            Content::Live(p) => catpaw_web::capture_animations(p.state()),
+            _ => None,
+        };
         let mut render = |styles: &mut StyleEngine| -> Result<Pixmap> {
             styles.restyle(d);
+            if let Some(state) = &timeline {
+                styles.use_snapshot(d, state);
+            }
             // Screenshots and print use a separate render tree. Keep
             // container query lengths in sync with its actual viewport.
             let mut pass = 0;

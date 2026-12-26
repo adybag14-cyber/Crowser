@@ -38,6 +38,10 @@ pub(crate) struct Layouts {
     builds: Cell<u64>,
 }
 
+pub(crate) fn animation_tick(page: &PageState) {
+    page.layouts.current.set(None);
+}
+
 /// Lets go of the layout kept for a document that is being replaced, so
 /// that it does not stay alive while the next one loads.
 pub(crate) fn release(page: &PageState) {

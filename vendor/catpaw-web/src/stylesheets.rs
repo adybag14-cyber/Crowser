@@ -464,7 +464,57 @@ pub(crate) fn with_engine<R>(page: &PageState, f: impl FnOnce(&mut StyleEngine, 
         }
         page.styles.version.set(Some(version));
     }
+    if engine.sample_time(&dom, page.clock.peek() / 1000.) {
+        crate::layout::animation_tick(page);
+    }
     f(engine, &dom)
+}
+
+pub fn control_animation(
+    page: &PageState,
+    node: NodeId,
+    slot: usize,
+    transition: bool,
+    time: Option<f64>,
+    paused: bool,
+) -> bool {
+    with_engine(page, |engine, dom| {
+        restyle(engine, dom);
+        let changed = engine.control_animation(dom, node, slot, transition, time, paused);
+        if changed {
+            crate::layout::animation_tick(page);
+        }
+        changed
+    })
+}
+
+pub fn add_effect(
+    page: &PageState,
+    node: NodeId,
+    id: u32,
+    frames: Vec<(f32, String)>,
+    timing: &str,
+) -> bool {
+    with_engine(page, |engine, dom| {
+        let created = engine.add_effect(dom, node, id, frames, timing);
+        if created {
+            crate::layout::animation_tick(page);
+        }
+        created
+    })
+}
+
+pub fn animation_info(page: &PageState) -> Vec<catpaw_style::AnimationInfo> {
+    with_styles(page, |engine, _| engine.animation_info())
+}
+
+/// Capture uses different fonts and a different stylesheet lock. Hand
+/// it only timeline state from the document that has already been styled.
+pub fn capture_animations(page: &PageState) -> Option<catpaw_style::AnimationSnapshot> {
+    if page.styles.engine.borrow().is_none() {
+        return None;
+    }
+    with_styles(page, |engine, _| engine.animation_snapshot())
 }
 
 /// Brings every element's style up to date: only what changed is

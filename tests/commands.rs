@@ -1957,3 +1957,98 @@ fn typed_style_uses_computed_dimensions_and_retains_authored_numeric_units() {
         json!(["auto", true, "0px", "percent", 50, "number", 0.8])
     );
 }
+
+#[test]
+fn css_animations_seek_with_shared_document_timing() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html>
+<style>
+@keyframes shift { from { width: 20px; background-color: rgb(255,0,0); } to { width:100px; background-color:rgb(0,0,255);} }
+body{margin:0}
+#box {height:30px; animation: shift 1s linear both paused;}
+</style><div id="box"></div>"#,
+        "--script",
+        r#"(()=>{const el=document.getElementById("box"), list=el.getAnimations(), a=list[0];if(!a)return ["missing",list.length,getComputedStyle(el).animationName];const s=getComputedStyle(el);
+const result=[a.animationName,a.playState,a===document.getAnimations()[0],a.effect.target===el,a.timeline===document.timeline,a.effect.getTiming().duration,s.width];
+a.currentTime=500;result.push(s.width,s.backgroundColor,a.currentTime,a.effect.getComputedTiming().progress);
+a.currentTime=750;result.push(s.width);a.finish();result.push(s.width,a.playState);return result})()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            "shift",
+            "paused",
+            true,
+            true,
+            true,
+            1000,
+            "20px",
+            "60px",
+            "rgb(128, 0, 128)",
+            500,
+            0.5,
+            "80px",
+            "100px",
+            "finished"
+        ])
+    );
+}
+
+#[test]
+fn scripted_keyframes_interpolate_without_mutating_author_styles() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<body>",
+        "--script",
+        r#"(()=>{const out=[];
+        const el=document.createElement('div'); el.style.cssText='width:10px;height:30px';document.body.append(el);
+ const a=el.animate([{width:"20px",backgroundColor:"red"},{width:"100px",backgroundColor:"blue"}],{duration:2000,fill:"both",id:"motion"});
+ out.push(a instanceof Animation,el.getAnimations()[0]===a,a.effect.target===el,a.id);
+ a.pause(); a.currentTime=1000;
+ out.push(a.playState,el.offsetWidth,getComputedStyle(el).backgroundColor,el.style.width,a.effect.getKeyframes().length);
+ a.currentTime=1500;out.push(el.offsetWidth);a.cancel();out.push(el.offsetWidth,a.playState,el.getAnimations().length)
+        return out})()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true,
+            true,
+            true,
+            "motion",
+            "paused",
+            60,
+            "rgb(128, 0, 128)",
+            "10px",
+            2,
+            80,
+            10,
+            "idle",
+            0
+        ])
+    );
+}
+
+#[test]
+fn transition_progress_updates_live_geometry() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<body>",
+        "--script",
+        r#"
+        const el=document.createElement("div");
+        el.style.cssText="width:20px;transition:width 1s linear";
+        document.body.append(el);
+        const start=el.offsetWidth;
+        el.style.width="100px";
+        const animation=el.getAnimations()[0];
+        animation.pause(); animation.currentTime=500;
+        [start,animation instanceof CSSTransition, animation.transitionProperty,el.offsetWidth,animation.currentTime,animation.playState]
+    "#,
+    ]);
+    assert_eq!(out, json!([20, true, "width", 60, 500, "paused"]));
+}

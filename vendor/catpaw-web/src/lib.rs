@@ -98,7 +98,10 @@ pub use page::{
     NavigationRequest, PageConfig, PageState, PlatformObject,
 };
 pub use selection::text_selection_changed;
-pub use stylesheets::computed_value as computed_property;
+pub use stylesheets::{
+    add_effect, animation_info, capture_animations, computed_value as computed_property,
+    control_animation,
+};
 
 /// The type every generated `XImpl` trait is implemented on.
 pub struct Web;

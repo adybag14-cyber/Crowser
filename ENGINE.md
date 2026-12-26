@@ -107,3 +107,9 @@ Forms expose indexed and named controls, include external owners and submitters 
 Crowser keeps a bounded, document-local HTTP cache for same-origin, buffered Fetch and XMLHttpRequest responses. It implements [Fetch cache modes](https://fetch.spec.whatwg.org/#concept-request-cache-mode), conditional revalidation, freshness, Vary and invalidation based on [HTTP caching](https://www.rfc-editor.org/rfc/rfc9111.html). Ranges, shared caches, durable storage and cross-origin reuse are outside this implementation. The request path also computes [Fetch Metadata](https://www.w3.org/TR/fetch-metadata/) for supported secure destinations using [psl](https://docs.rs/psl/2.1.281/psl/fn.domain_str.html) for registrable domains.
 
 The compositor supports raster and gradient masks, luminance and alpha coverage, mask intersections and other layer operators, legacy clip rectangles and separated background repeats. Local SVG mask references, SVG geometry clip boxes and CSS mask animations are incomplete. See [CSS Masking](https://www.w3.org/TR/css-masking-1/) for the compositing model.
+
+## 0.3.0-dev.11 development
+
+The [document timeline](vendor/catpaw-style/src/motion.rs) samples CSS keyframes and transitions using the page clock. Script-created effects pass normalized keyframes to Stylo. The [script interface](vendor/catpaw-bindings-boa/src/extensions/motion.js) exposes document and element animation lists, timing, seeking, pause, play, finish and cancel. Captures copy timeline state into their own style tree. The tests verify sampled widths and colours, including matching midpoint pixels in script and CSS animations.
+
+The engine still lacks complete Web Animations support. Standalone effect construction, editing a running effect's keyframes, playback rates, automatic event delivery, pseudo-element handles, scroll timelines and disconnected targets are incomplete. CSS event and timing comparisons remain open.

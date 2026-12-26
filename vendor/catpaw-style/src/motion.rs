@@ -1,0 +1,297 @@
+//! Sample CSS keyframes and transitions against the document clock. A capture
+//! builds its own style tree, so copy timing and transition values, never
+//! element style slots or locks, from the interactive document.
+use crate::StyleEngine;
+use catpaw_dom::{Dom, NodeId};
+use slotmap::KeyData;
+use style::animation::{AnimationSetKey, AnimationState, KeyframesIterationState, Transition};
+use style_traits::ToCss;
+
+pub struct AnimationInfo {
+    pub node: NodeId,
+    pub slot: usize,
+    pub keyframes: Vec<(f64, String, String)>,
+    pub script_id: Option<u32>,
+    pub name: String,
+    pub direction: String,
+    pub fill: String,
+    pub easing: String,
+    pub transition: bool,
+    pub start_ms: f64,
+    pub duration_ms: f64,
+    pub delay_ms: f64,
+    pub iterations: f64,
+    pub paused_at: Option<f64>,
+}
+
+struct ClockState {
+    scripted: Option<style::animation::Animation>,
+    start: f64,
+    state: AnimationState,
+    iteration: KeyframesIterationState,
+}
+pub struct AnimationSnapshot {
+    time: f64,
+    values: Vec<(AnimationSetKey, Vec<ClockState>, Vec<Transition>)>,
+}
+
+fn node(key: &AnimationSetKey) -> NodeId {
+    KeyData::from_ffi(key.node.0 as u64).into()
+}
+
+fn serialize_frames(
+    steps: Vec<(
+        f64,
+        style::values::computed::TimingFunction,
+        style::properties::PropertyDeclarationBlock,
+    )>,
+) -> Vec<(f64, String, String)> {
+    steps
+        .into_iter()
+        .map(|(offset, timing, block)| {
+            let mut css = style_traits::CssStringWriter::new();
+            let _ = block.to_css(&mut css);
+            (offset, timing.to_css_string(), css.to_string())
+        })
+        .collect()
+}
+
+impl StyleEngine {
+    pub fn sample_time(&mut self, dom: &Dom, time: f64) -> bool {
+        if self.animation_time == time {
+            return false;
+        }
+        self.animation_time = time;
+        let mut targets = Vec::new();
+        {
+            let mut sets = self.animations.sets.write();
+            sets.retain(|key, set| {
+                let el = node(key);
+                if !dom.contains(el) || !dom.is_connected(el) {
+                    return false;
+                }
+                if !set.needs_animation_ticks() {
+                    return true;
+                }
+                for anim in &mut set.animations {
+                    if anim.state == AnimationState::Pending && time >= anim.started_at {
+                        anim.state = AnimationState::Running;
+                    }
+                    if anim.state == AnimationState::Running && anim.duration > 0. {
+                        let count = ((time - anim.started_at) / anim.duration).floor();
+                        if count >= 1. && count.is_finite() {
+                            anim.iterate_by(count);
+                        }
+                    }
+                }
+                for tr in &mut set.transitions {
+                    if tr.state == AnimationState::Pending && time >= tr.start_time {
+                        tr.state = AnimationState::Running;
+                    }
+                    if tr.state == AnimationState::Running && tr.has_ended(time) {
+                        tr.state = AnimationState::Finished;
+                    }
+                }
+                targets.push(el);
+                true
+            });
+        }
+        for &target in &targets {
+            self.restyle_subtree(dom, target);
+        }
+        !targets.is_empty()
+    }
+
+    pub fn animation_info(&self) -> Vec<AnimationInfo> {
+        let mut result = Vec::new();
+        let sets = self.animations.sets.read();
+        for (key, set) in sets.iter() {
+            if key.pseudo_element.is_some() {
+                continue;
+            }
+            let node = node(key);
+            for (slot, a) in set.animations.iter().enumerate() {
+                if matches!(a.state, AnimationState::Canceled | AnimationState::Finished)
+                    || (a.script_id.is_none()
+                        && a.has_ended(self.animation_time)
+                        && !matches!(a.fill_mode.to_css_string().as_str(), "both" | "forwards"))
+                {
+                    continue;
+                }
+                let (iter, total) = match a.iteration_state {
+                    KeyframesIterationState::Finite(n, max) => (n, max),
+                    KeyframesIterationState::Infinite(n) => (n, f64::INFINITY),
+                };
+                result.push(AnimationInfo {
+                    node,
+                    slot,
+                    script_id: a.script_id,
+                    keyframes: if a.script_id.is_none() {
+                        serialize_frames(a.resolved_steps())
+                    } else {
+                        vec![]
+                    },
+                    name: a.name.to_string(),
+                    direction: a.direction.to_css_string(),
+                    fill: a.fill_mode.to_css_string(),
+                    // Keyframe animation easing belongs to the individual
+                    // keyframe segments rather than the overall effect.
+                    easing: "linear".into(),
+                    transition: false,
+                    start_ms: (a.started_at - a.delay - iter * a.duration) * 1000.,
+                    duration_ms: a.duration * 1000.,
+                    delay_ms: a.delay * 1000.,
+                    iterations: total,
+                    paused_at: match a.state {
+                        AnimationState::Paused(p) => {
+                            Some(((p + iter) * a.duration + a.delay) * 1000.)
+                        }
+                        _ => None,
+                    },
+                });
+            }
+            for (slot, t) in set.transitions.iter().enumerate() {
+                if matches!(t.state, AnimationState::Canceled | AnimationState::Finished) {
+                    continue;
+                }
+                result.push(AnimationInfo {
+                    node,
+                    slot,
+                    script_id: None,
+                    keyframes: serialize_frames(t.resolved_steps()),
+                    name: t.property_animation.property_id().to_css_string(),
+                    transition: true,
+                    direction: "normal".into(),
+                    fill: "backwards".into(),
+                    easing: self
+                        .primary_style(node)
+                        .map(|s| {
+                            s.get_ui()
+                                .transition_timing_function_mod(slot)
+                                .to_css_string()
+                        })
+                        .unwrap_or_else(|| "linear".into()),
+                    start_ms: (t.start_time - t.delay) * 1000.,
+                    duration_ms: t.property_animation.duration * 1000.,
+                    delay_ms: t.delay * 1000.,
+                    iterations: 1.,
+                    paused_at: match t.state {
+                        AnimationState::Paused(p) => {
+                            Some((p * t.property_animation.duration + t.delay) * 1000.)
+                        }
+                        _ => None,
+                    },
+                });
+            }
+        }
+        result
+    }
+
+    /// Seek or pause a style-generated effect. Times exposed to script
+    /// are milliseconds relative to the start, including the delay.
+    pub fn control_animation(
+        &mut self,
+        dom: &Dom,
+        element: NodeId,
+        slot: usize,
+        transition: bool,
+        elapsed: Option<f64>,
+        paused: bool,
+    ) -> bool {
+        let now = self.animation_time;
+        let mut sets = self.animations.sets.write();
+        let Some((_, set)) = sets
+            .iter_mut()
+            .find(|(key, _)| key.pseudo_element.is_none() && node(key) == element)
+        else {
+            return false;
+        };
+        if transition {
+            let Some(t) = set.transitions.get_mut(slot) else {
+                return false;
+            };
+            if let Some(ms) = elapsed {
+                let pos = ms / 1000. - t.delay;
+                t.start_time = now - pos;
+                t.state = if paused {
+                    AnimationState::Paused(pos / t.property_animation.duration.max(f64::EPSILON))
+                } else {
+                    AnimationState::Running
+                };
+            } else {
+                t.state = AnimationState::Canceled;
+            }
+        } else {
+            let Some(a) = set.animations.get_mut(slot) else {
+                return false;
+            };
+            if let Some(ms) = elapsed {
+                a.seek(now, ms / 1000., paused);
+            } else {
+                a.state = AnimationState::Canceled;
+            }
+        }
+        set.dirty = true;
+        drop(sets);
+        self.restyle_subtree(dom, element);
+        true
+    }
+
+    pub fn animation_snapshot(&self) -> Option<AnimationSnapshot> {
+        let sets = self.animations.sets.read();
+        if sets.is_empty() {
+            return None;
+        }
+        Some(AnimationSnapshot {
+            time: self.animation_time,
+            values: sets
+                .iter()
+                .map(|(key, set)| {
+                    (
+                        key.clone(),
+                        set.animations
+                            .iter()
+                            .map(|a| ClockState {
+                                start: a.started_at,
+                                state: a.state.clone(),
+                                iteration: a.iteration_state.clone(),
+                                scripted: a.script_id.map(|_| a.clone()),
+                            })
+                            .collect(),
+                        set.transitions.clone(),
+                    )
+                })
+                .collect(),
+        })
+    }
+
+    pub fn use_snapshot(&mut self, dom: &Dom, snapshot: &AnimationSnapshot) {
+        self.animation_time = snapshot.time;
+        {
+            let mut sets = self.animations.sets.write();
+            for (key, states, transitions) in &snapshot.values {
+                let set = sets.entry(key.clone()).or_default();
+                set.animations.retain(|a| a.script_id.is_none());
+                for (a, state) in set
+                    .animations
+                    .iter_mut()
+                    .zip(states.iter().filter(|s| s.scripted.is_none()))
+                {
+                    a.started_at = state.start;
+                    a.state = state.state.clone();
+                    a.iteration_state = state.iteration.clone();
+                }
+                set.animations
+                    .extend(states.iter().filter_map(|s| s.scripted.clone()));
+                set.transitions.clone_from(transitions);
+                set.dirty = true;
+            }
+        }
+        for (key, _, _) in &snapshot.values {
+            if dom.contains(node(key)) {
+                self.restyle_subtree(dom, node(key));
+            }
+        }
+        self.restyle(dom);
+    }
+}

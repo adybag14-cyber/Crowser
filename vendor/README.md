@@ -44,3 +44,7 @@ The controller work uses [catpaw-boa-engine 0.22.0](catpaw-boa-engine/CATPAW.md)
 The [resvg library](resvg/src/path.rs) comes from the resvg 0.51.0 crate with SHA-256 `30b1d5d388d99fc4d575e4bb7c649638990e4468b1f4ac17ac6a92f974f96851`. The library-only copy omits the binary, examples and development dependencies. Crowser avoids a second filtering pass for a vector pattern already rasterized into exact device pixels. Fractional placement and non-orthogonal transforms retain bicubic sampling. The original [Apache](resvg/LICENSE-APACHE) and [MIT](resvg/LICENSE-MIT) licences accompany the source.
 
 The SVG clip compositor combines sibling silhouettes as a union and intersects a child with its own clip before combining it. An overlap no longer toggles pixels out of the parent's coverage.
+
+## Document timeline
+
+Stylo's servo animation implementation now exposes iteration seeking and resolved keyframes and constructs effects for script-provided keyframes. The CSS parser supplies the same normalized frame declarations and interpolation path as stylesheet animations. The property generator also exposes the four logical and physical intrinsic containment sizes, the corresponding shorthand and content visibility.

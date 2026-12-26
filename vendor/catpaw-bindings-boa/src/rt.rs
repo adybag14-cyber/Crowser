@@ -276,6 +276,7 @@ pub struct Runtime {
     builtins: RefCell<HashMap<&'static str, JsValue>>,
     service: RefCell<Option<JsObject>>,
     stream_api: RefCell<Option<JsObject>>,
+    motion_api: RefCell<Option<JsObject>>,
     frame_intrinsics: RefCell<HashMap<NodeId, JsObject>>,
     validation: RefCell<Option<JsObject>>,
     /// The key under which a proxy's `get` trap hands out its target.
@@ -395,6 +396,7 @@ impl Runtime {
             builtins: RefCell::new(HashMap::new()),
             service: RefCell::new(None),
             stream_api: RefCell::new(None),
+            motion_api: RefCell::new(None),
             frame_intrinsics: RefCell::new(HashMap::new()),
             validation: RefCell::new(None),
             target_symbol: JsSymbol::new(Some(js_string!("catpaw.target")))
@@ -2306,7 +2308,57 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
             },
         );
     }
+    if matches!(def.id, I::Element | I::Document) {
+        let iface = def.id;
+        let get = NativeFunction::from_copy_closure(move |this, args, ctx| {
+            this_node(this, iface, ctx)?;
+            let subtree = iface == I::Document
+                || dictionary_object(arg(args, 0), "GetAnimationsOptions")?
+                    .map(|o| o.get(js_string!("subtree"), ctx))
+                    .transpose()?
+                    .is_some_and(|v| v.to_boolean());
+            let list = motion_api(ctx)?.get(js_string!("list"), ctx)?;
+            list.as_callable()
+                .ok_or_else(|| type_error("Invalid animation list"))?
+                .call(&JsValue::undefined(), &[this.clone(), subtree.into()], ctx)
+        });
+        member_holder.insert_property(
+            js_string!("getAnimations"),
+            method_descriptor(function(ctx, get, "getAnimations", 0, false)),
+        );
+        if iface == I::Document {
+            define_attr(
+                ctx,
+                member_holder,
+                &AttrDef {
+                    name: "timeline",
+                    setter: None,
+                    getter: |this, _, ctx| {
+                        this_node(this, I::Document, ctx)?;
+                        motion_api(ctx)?.get(js_string!("timeline"), ctx)
+                    },
+                },
+            );
+        }
+    }
     if def.id == I::Element {
+        define_op(
+            ctx,
+            member_holder,
+            &OpDef {
+                name: "animate",
+                length: 1,
+                func: |this, args, ctx| {
+                    this_node(this, I::Element, ctx)?;
+                    require_args(args, 1, "Element.animate")?;
+                    motion_api(ctx)?
+                        .get(js_string!("animate"), ctx)?
+                        .as_callable()
+                        .ok_or_else(|| type_error("Missing animation factory"))?
+                        .call(this, args, ctx)
+                },
+            },
+        );
         define_op(
             ctx,
             member_holder,
@@ -3078,6 +3130,96 @@ fn install_frame_properties(ctx: &mut Context, proto: &JsObject) {
     }
 }
 
+fn motion_api(ctx: &mut Context) -> JsResult<JsObject> {
+    let rt = runtime(ctx);
+    if let Some(api) = rt.motion_api.borrow().clone() {
+        return Ok(api);
+    }
+    let read = NativeFunction::from_copy_closure(|_, _, ctx| {
+        let rt = runtime(ctx);
+        let all = catpaw_web::animation_info(&rt.page);
+        let mut rows = Vec::<JsValue>::with_capacity(all.len());
+        for a in all {
+            let target = rt.wrap_node(a.node, ctx);
+            let mut steps = Vec::<JsValue>::new();
+            for (offset, easing, css) in a.keyframes {
+                let values = [
+                    JsValue::from(offset),
+                    JsString::from(easing.as_str()).into(),
+                    JsString::from(css.as_str()).into(),
+                ];
+                steps.push(JsArray::from_iter(values, ctx).into());
+            }
+            let data = [
+                target,
+                (a.slot as u32).into(),
+                a.transition.into(),
+                JsString::from(a.name.as_str()).into(),
+                a.start_ms.into(),
+                a.duration_ms.into(),
+                a.delay_ms.into(),
+                a.iterations.into(),
+                a.paused_at.map(JsValue::from).unwrap_or_else(JsValue::null),
+                JsString::from(a.direction.as_str()).into(),
+                JsString::from(a.fill.as_str()).into(),
+                JsString::from(a.easing.as_str()).into(),
+                a.script_id.map(JsValue::from).unwrap_or_else(JsValue::null),
+                JsArray::from_iter(steps, ctx).into(),
+            ];
+            rows.push(JsArray::from_iter(data, ctx).into());
+        }
+        Ok(JsArray::from_iter(rows, ctx).into())
+    });
+    let update = NativeFunction::from_copy_closure(|_, args, ctx| {
+        let node = node_from_js(arg(args, 0), I::Element, ctx)?;
+        let slot = arg(args, 1).to_u32(ctx)? as usize;
+        let time = if arg(args, 3).is_null() {
+            None
+        } else {
+            Some(arg(args, 3).to_number(ctx)?)
+        };
+        Ok(catpaw_web::control_animation(
+            &runtime(ctx).page,
+            node,
+            slot,
+            arg(args, 2).to_boolean(),
+            time,
+            arg(args, 4).to_boolean(),
+        )
+        .into())
+    });
+    let clock =
+        NativeFunction::from_copy_closure(|_, _, ctx| Ok(runtime(ctx).page.clock.peek().into()));
+    let create = NativeFunction::from_copy_closure(|_, args, ctx| {
+        let node = node_from_js(arg(args, 0), I::Element, ctx)?;
+        let id = arg(args, 1).to_u32(ctx)?;
+        let frames = sequence_from_js(arg(args, 2), ctx, |pair, ctx| {
+            let row = pair
+                .as_object()
+                .ok_or_else(|| type_error("Invalid keyframe"))?;
+            let offset = row.get(0, ctx)?.to_number(ctx)?;
+            if !(0. ..=1.).contains(&offset) {
+                return Err(type_error("Keyframe offset must be between zero and one"));
+            }
+            let text = string_from_js(&row.get(1, ctx)?, ctx)?;
+            Ok((offset as f32, text))
+        })?;
+        let timing = string_from_js(arg(args, 3), ctx)?;
+        Ok(catpaw_web::add_effect(&runtime(ctx).page, node, id, frames, &timing).into())
+    });
+    let args = [
+        function(ctx, read, "effects", 0, false).into(),
+        function(ctx, update, "seek", 5, false).into(),
+        function(ctx, clock, "clock", 0, false).into(),
+        function(ctx, create, "create", 4, false).into(),
+    ];
+    let api = extension_call(ctx, include_str!("extensions/motion.js"), &args)?
+        .as_object()
+        .ok_or_else(|| type_error("Missing animation API"))?;
+    *rt.motion_api.borrow_mut() = Some(api.clone());
+    Ok(api)
+}
+
 fn stream_api(ctx: &mut Context) -> JsResult<JsObject> {
     let rt = runtime(ctx);
     if let Some(api) = rt.stream_api.borrow().clone() {
@@ -3426,6 +3568,9 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
             "TouchEvent" => ctx.eval(boa_engine::Source::from_bytes(include_str!(
                 "extensions/touch.js"
             )))?,
+            "Animation" | "CSSAnimation" | "CSSTransition" => {
+                motion_api(ctx)?.get(JsString::from(key), ctx)?
+            }
             key if STREAM_NAMES.contains(&key) => stream_api(ctx)?.get(JsString::from(key), ctx)?,
             _ => legacy_constructor(ctx, key)?,
         };
@@ -3538,6 +3683,9 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
     }
     typed::globals(ctx, realm);
     if matches!(realm, Realm::Window) {
+        for key in ["Animation", "CSSAnimation", "CSSTransition"] {
+            lazy_builtin(ctx, key);
+        }
         for key in ["TouchEvent", "Image", "Audio", "Option", "visualViewport"] {
             if !global.has_own_property(JsString::from(key), ctx)? {
                 lazy_builtin(ctx, key);

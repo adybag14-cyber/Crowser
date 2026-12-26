@@ -679,41 +679,60 @@ impl TElement for CatNode {
     }
 
     fn may_have_animations(&self) -> bool {
-        false
+        // An author style change can introduce the first animation.
+        true
     }
 
-    fn has_animations(&self, _context: &SharedStyleContext) -> bool {
-        false
+    fn has_animations(&self, context: &SharedStyleContext) -> bool {
+        self.has_css_animations(context, None) || self.has_css_transitions(context, None)
     }
 
     fn has_css_animations(
         &self,
-        _context: &SharedStyleContext,
-        _pseudo_element: Option<PseudoElement>,
+        context: &SharedStyleContext,
+        pseudo: Option<PseudoElement>,
     ) -> bool {
-        false
+        context
+            .animations
+            .has_active_animations(&style::animation::AnimationSetKey::new(
+                TNode::opaque(self),
+                pseudo,
+            ))
     }
 
     fn has_css_transitions(
         &self,
-        _context: &SharedStyleContext,
-        _pseudo_element: Option<PseudoElement>,
+        context: &SharedStyleContext,
+        pseudo: Option<PseudoElement>,
     ) -> bool {
-        false
+        context
+            .animations
+            .has_active_transitions(&style::animation::AnimationSetKey::new(
+                TNode::opaque(self),
+                pseudo,
+            ))
     }
 
     fn animation_rule(
         &self,
-        _context: &SharedStyleContext,
+        context: &SharedStyleContext,
     ) -> Option<Arc<Locked<PropertyDeclarationBlock>>> {
-        None
+        context.animations.get_animation_declarations(
+            &style::animation::AnimationSetKey::new_for_non_pseudo(TNode::opaque(self)),
+            context.current_time_for_animations,
+            self.table().lock(),
+        )
     }
 
     fn transition_rule(
         &self,
-        _context: &SharedStyleContext,
+        context: &SharedStyleContext,
     ) -> Option<Arc<Locked<PropertyDeclarationBlock>>> {
-        None
+        context.animations.get_transition_declarations(
+            &style::animation::AnimationSetKey::new_for_non_pseudo(TNode::opaque(self)),
+            context.current_time_for_animations,
+            self.table().lock(),
+        )
     }
 
     fn shadow_root(&self) -> Option<<Self::ConcreteNode as TNode>::ConcreteShadowRoot> {

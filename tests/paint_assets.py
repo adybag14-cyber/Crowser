@@ -163,3 +163,20 @@ with tempfile.TemporaryDirectory() as root:
     for point,expect in {(9,9):lime,(20,20):lime,(37,37):lime,(8,37):white,(45,45):white}.items():
         assert image.getpixel(point)==expect,(point,image.getpixel(point),expect)
     print("Nested SVG clip union and intersection passed")
+
+    for source in ("css","script"):
+        animation = ("animation: grow 1s both linear paused" if source=="css" else "")
+        handle=("box.getAnimations()[0]" if source=="css" else
+            "box.animate({width:['20px','100px'],backgroundColor:['red','blue']},{duration:1000,fill:'both'})")
+        page.write_text(f"""<!doctype html><style>
+          body{{margin:0}}
+          @keyframes grow{{from{{width:20px;background:red}}to{{width:100px;background:blue}}}}
+          div{{height:30px;{animation}}}
+        </style><div></div><script>
+          const box=document.querySelector('div'),anim={handle};
+          anim.pause();anim.currentTime=500;
+        </script>""")
+        image=capture(page.as_uri())
+        for point,expect in {(5,5):(128,0,128),(59,12):(128,0,128),(60,12):white}.items():
+            assert image.getpixel(point)==expect, (source,point,image.getpixel(point),expect)
+    print("Captured CSS and script-created animation midpoints passed")

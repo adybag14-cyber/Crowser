@@ -206,6 +206,11 @@ impl Parse for KeyframeSelector {
 pub struct KeyframeSelectors(#[css(iterable)] Vec<KeyframeSelector>);
 
 impl KeyframeSelectors {
+    /// A normalized Web Animations keyframe offset.
+    pub fn at_fraction(offset: f32) -> Self {
+        Self(vec![KeyframeSelector::from_percentage(KeyframePercentage::new(offset))])
+    }
+
     /// A dummy public function so we can write a unit test for this.
     pub fn new_for_unit_testing(percentages: Vec<KeyframePercentage>) -> KeyframeSelectors {
         KeyframeSelectors(

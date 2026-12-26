@@ -559,6 +559,8 @@ impl ComputedKeyframe {
 /// A CSS Animation
 #[derive(Clone, MallocSizeOf)]
 pub struct Animation {
+    /// Identity of an Element.animate effect, independent of CSS names.
+    pub script_id: Option<u32>,
     /// The name of this animation as defined by the style.
     pub name: Atom,
 
@@ -616,6 +618,100 @@ impl Animation {
         new_ui.animation_duration_mod(index).seconds() == 0.
     }
 
+    /// Resolve property-indexed or sequence keyframes through the same
+    /// cascade and interpolation code as an author-defined CSS animation.
+    pub fn for_script<E: TElement>(
+        element: E,
+        context: &SharedStyleContext,
+        base: &Arc<ComputedValues>,
+        resolver: &mut StyleResolverForElement<E>,
+        id: u32,
+        frames: &KeyframesAnimation,
+        timing: PropertyDeclarationBlock,
+    ) -> Self {
+        let mut parameters = IntermediateComputedKeyframe::new(0.);
+        parameters.declarations = timing;
+        let computed = parameters.resolve_style(element, context, base, resolver);
+        let ui = computed.get_ui();
+        let delay = ui.animation_delay_mod(0).seconds() as f64;
+        let duration = (ui.animation_duration_mod(0).seconds() as f64).max(f64::EPSILON);
+        let iterations = ui.animation_iteration_count_mod(0).0 as f64;
+        let direction = ui.animation_direction_mod(0);
+        let mut properties = PropertyDeclarationIdSet::default();
+        let mut count = 0;
+        for p in frames.properties_changed.iter() {
+            if properties.insert(p.to_physical(base.writing_mode)) { count += 1; }
+        }
+        let computed_steps = if count == 0 {
+            Vec::new().into_boxed_slice()
+        } else {
+            ComputedKeyframe::generate_for_keyframes(
+                element, frames, context, base,
+                ui.animation_timing_function_mod(0), ui.animation_composition_mod(0),
+                resolver, properties, count,
+            )
+        };
+        let mut value = Self {
+            script_id: Some(id),
+            name: Atom::from(""),
+            properties_changed: frames.properties_changed.clone(),
+            computed_steps,
+            started_at: context.current_time_for_animations + delay,
+            duration,
+            fill_mode: ui.animation_fill_mode_mod(0),
+            delay,
+            iteration_state: if iterations.is_infinite() {
+                KeyframesIterationState::Infinite(0.)
+            } else { KeyframesIterationState::Finite(0., iterations) },
+            state: AnimationState::Running,
+            direction,
+            current_direction: match direction {
+                AnimationDirection::Normal | AnimationDirection::Alternate => AnimationDirection::Normal,
+                _ => AnimationDirection::Reverse,
+            },
+            number_of_animating_properties: count,
+            is_new: true,
+        };
+        if delay < 0. { value.iterate_by(-delay / duration); }
+        value
+    }
+
+    /// Reposition an animation in either direction, restoring the
+    /// original iteration parity before calculating the new position.
+    pub fn seek(&mut self, now: f64, elapsed: f64, paused: bool) {
+        match &mut self.iteration_state {
+            KeyframesIterationState::Infinite(i) | KeyframesIterationState::Finite(i, _) => *i = 0.,
+        }
+        self.current_direction = match self.direction {
+            AnimationDirection::Normal | AnimationDirection::Alternate => AnimationDirection::Normal,
+            _ => AnimationDirection::Reverse,
+        };
+        self.started_at = now + self.delay - elapsed;
+        self.state = AnimationState::Running;
+        if self.duration > 0. {
+            let count = (elapsed - self.delay) / self.duration;
+            if count >= 1. && count.is_finite() {
+                self.iterate_by(count);
+            }
+            if paused {
+                self.state = AnimationState::Paused((now - self.started_at) / self.duration);
+            }
+        }
+    }
+
+    /// Resolved keyframes available through the animation effect API.
+    pub fn resolved_steps(&self) -> Vec<(f64, TimingFunction, PropertyDeclarationBlock)> {
+        self.computed_steps.iter().map(|step| {
+            let mut block = PropertyDeclarationBlock::new();
+            for value in step.values.iter() {
+                if let AnimationValueOrReference::AnimationValue(value) = value {
+                    block.push(value.uncompute(), Importance::Normal);
+                }
+            }
+            (step.start_percentage, step.timing_function.clone(), block)
+        }).collect()
+    }
+
     /// Given the current time, advances this animation to the next iteration,
     /// updates times, and then toggles the direction if appropriate. Otherwise
     /// does nothing. Returns true if this animation has iterated.
@@ -635,7 +731,7 @@ impl Animation {
     /// Attempts to advance this animation by `n` iterations, but stops when reaching
     /// the last iteration, and doesn't perform fractional iterations.
     /// Returns the actual number of iterations that happened.
-    fn iterate_by(&mut self, n: f64) -> f64 {
+    pub fn iterate_by(&mut self, n: f64) -> f64 {
         let n = n.trunc().min(self.remaining_iterations().ceil() - 1.0);
         if n < 1. {
             return 0.;
@@ -1154,6 +1250,16 @@ impl Transition {
         }
     }
 
+    /// The computed endpoints before applying the transition's easing.
+    pub fn resolved_steps(&self) -> Vec<(f64, TimingFunction, PropertyDeclarationBlock)> {
+        let p = &self.property_animation;
+        [(0., &p.from), (1., &p.to)].into_iter().map(|(offset, value)| {
+            let mut block = PropertyDeclarationBlock::new();
+            block.push(value.uncompute(), Importance::Normal);
+            (offset, p.timing_function.clone(), block)
+        }).collect()
+    }
+
     /// Whether or not this animation has ended at the provided time. This does
     /// not take into account canceling i.e. when an animation or transition is
     /// canceled due to changes in the style.
@@ -1163,7 +1269,9 @@ impl Transition {
 
     /// Update the given animation at a given point of progress.
     pub fn calculate_value(&self, time: f64) -> AnimationValue {
-        let progress = if time < self.start_time {
+        let progress = if let AnimationState::Paused(progress) = self.state {
+            progress.clamp(0.0, 1.0)
+        } else if time < self.start_time {
             0.0
         } else if self.property_animation.duration == 0.0 {
             1.0
@@ -1295,7 +1403,7 @@ impl ElementAnimationSet {
         E: TElement,
     {
         for animation in self.animations.iter_mut() {
-            if animation.is_cancelled_in_new_style(new_style) {
+            if animation.script_id.is_none() && animation.is_cancelled_in_new_style(new_style) {
                 animation.state = AnimationState::Canceled;
             }
         }
@@ -1883,6 +1991,7 @@ pub fn maybe_start_animations<E>(
         );
 
         let mut new_animation = Animation {
+            script_id: None,
             name: name.clone(),
             properties_changed: keyframe_animation.properties_changed.clone(),
             computed_steps,

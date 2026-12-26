@@ -13,9 +13,11 @@
 pub mod computed;
 pub mod cssom;
 pub mod engine;
+mod motion;
+pub use motion::{AnimationInfo, AnimationSnapshot};
 pub mod fonts;
-pub mod inline;
 mod hints;
+pub mod inline;
 mod invalidation;
 pub mod media;
 pub mod node;
