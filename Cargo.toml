@@ -29,7 +29,10 @@ catpaw-paint = "=0.2.1"
 catpaw-text = "=0.2.1"
 boa_engine = { package = "catpaw-boa-engine", version = "=0.22.0", default-features = false }
 clap = { version = "4.5", features = ["derive"] }
+ctrlc = { version = "3.5", features = ["termination"] }
+encoding_rs = "0.8"
 flate2 = "1"
+getrandom = "0.3"
 http = "1"
 httparse = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }

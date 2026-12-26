@@ -102,7 +102,7 @@ pub fn run(args: Vec<String>) -> Result<u8> {
         }
         "doctor" => {
             println!(
-                "Crowser {} • {} {} • {} logical CPUs",
+                "Crowser {} • {} {} • {} logical CPUs • memory limits per job",
                 env!("CARGO_PKG_VERSION"),
                 std::env::consts::OS,
                 std::env::consts::ARCH,
@@ -132,6 +132,7 @@ pub fn run(args: Vec<String>) -> Result<u8> {
     let mut sync = false;
     let mut jar = None;
     let mut cookies = vec![];
+    let mut viewport = false;
     let mut workers = 4usize;
     while let Some(arg) = args.next() {
         if arg == "--" {
@@ -166,6 +167,10 @@ pub fn run(args: Vec<String>) -> Result<u8> {
                 .context("bad_request: unknown short flag")?,
         }
         .replace('-', "_");
+        ensure!(
+            !viewport || !matches!(key.as_str(), "width" | "height"),
+            "bad_request: conflicting viewport"
+        );
         match key.as_str() {
             "help" => {
                 println!("{HELP}");
@@ -183,9 +188,20 @@ pub fn run(args: Vec<String>) -> Result<u8> {
                 let (k, v) = h
                     .split_once(':')
                     .context("bad_request: expected name: value")?;
+                ensure!(
+                    !matches!(
+                        k.trim().to_ascii_lowercase().as_str(),
+                        "host" | "connection" | "transfer-encoding" | "content-length"
+                    ),
+                    "bad_request: reserved header"
+                );
                 data["headers"][k.trim()] = v.trim().into()
             }
-            "cookie" => cookies.push(V::from(value()?)),
+            "cookie" => {
+                let c = value()?;
+                ensure!(c.contains('='), "bad_request: expected name=value");
+                cookies.push(V::from(c))
+            }
             "cookie_file" => match cookie_input(
                 &fs::read_to_string(value()?).context("io: reading cookie file")?,
             )? {
@@ -199,6 +215,11 @@ pub fn run(args: Vec<String>) -> Result<u8> {
             },
             "cookie_jar" => jar = Some(value()?),
             "viewport" => {
+                ensure!(
+                    data["width"].is_null() && data["height"].is_null(),
+                    "bad_request: conflicting viewport"
+                );
+                viewport = true;
                 let s = value()?;
                 let (w, h) = s
                     .split_once('x')
@@ -245,6 +266,18 @@ pub fn run(args: Vec<String>) -> Result<u8> {
         if cmd == "extract" && data["spec"].is_null() {
             data["spec"] =
                 serde_json::from_str(&urls.pop().unwrap()).context("bad_request: invalid spec")?
+        }
+    }
+    if let Some(proxy) = data["proxy"].as_str() {
+        if !proxy.contains("://") {
+            data["proxy"] = format!("http://{proxy}").into()
+        } else {
+            ensure!(
+                proxy.starts_with("http://")
+                    || proxy.starts_with("https://")
+                    || proxy.starts_with("socks5://"),
+                "bad_request: invalid proxy scheme"
+            )
         }
     }
     if !cookies.is_empty() {

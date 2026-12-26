@@ -30,7 +30,7 @@ impl Reader<'_> {
             && rows.iter().any(|&n| d.child_elements(n).count() > 1)
             && first(d, t, "table,h1,h2,h3,hr").is_none()
     }
-    fn grid(&self, t: Id) -> Rows {
+    fn grid(&self, t: Id, md: bool) -> Rows {
         let d = self.dom;
         let rows = self.rows(t);
         let mut g: Vec<Vec<Option<String>>> = vec![vec![]; rows.len().min(65536)];
@@ -55,7 +55,16 @@ impl Reader<'_> {
                 if width > 4096 || width * g.len() > 1_000_000 {
                     return Vec::new();
                 }
-                let s = collapse(&self.text_at(cell, false));
+                let s = if md && first(d, cell, "table").is_none() {
+                    self.text_at(cell, true)
+                        .lines()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("<br>")
+                } else {
+                    collapse(&self.text_at(cell, false))
+                };
                 bytes += s.len() * h;
                 if bytes > 32 * 1024 * 1024 {
                     return Vec::new();
@@ -83,7 +92,7 @@ impl Reader<'_> {
         self.dom
             .traverse(self.root)
             .filter(|&n| tag(self.dom, n) == "table" && !self.hidden(n) && self.is_data_table(n))
-            .map(|n| self.grid(n))
+            .map(|n| self.grid(n, false))
             .filter(|g| !g.is_empty())
             .collect()
     }
@@ -113,7 +122,27 @@ impl Reader<'_> {
     }
     pub(super) fn table_md(&self, t: Id) -> String {
         let mut lines = Vec::new();
-        for (i, row) in self.grid(t).into_iter().enumerate() {
+        let d = self.dom;
+        if let Some(cap) = first(d, t, "caption") {
+            let label = self.text_at(cap, false);
+            if !label.is_empty() {
+                lines.push(format!("*{label}*\n"))
+            }
+        }
+        let mut align = Vec::new();
+        if let Some(&row) = self.rows(t).first() {
+            for cell in d.child_elements(row) {
+                align.push(
+                    match self.attr(cell, "align").to_ascii_lowercase().as_str() {
+                        "left" => ":--",
+                        "center" => ":-:",
+                        "right" => "--:",
+                        _ => "---",
+                    },
+                )
+            }
+        }
+        for (i, row) in self.grid(t, true).into_iter().enumerate() {
             let cols = row.len();
             lines.push(format!(
                 "| {} |",
@@ -123,7 +152,8 @@ impl Reader<'_> {
                     .join(" | ")
             ));
             if i == 0 {
-                lines.push(format!("|{}", " --- |".repeat(cols)))
+                align.resize(cols, "---");
+                lines.push(format!("| {} |", align.join(" | ")))
             }
         }
         lines.join("\n")

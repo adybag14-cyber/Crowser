@@ -1,0 +1,374 @@
+//! Stateful automation. A context shares cookies and local storage, while tabs
+//! own separate documents, history, JS heaps and element references.
+use crate::{
+    job::Job,
+    net::{self, Session},
+    page::Tab,
+    read::{self, first, tag},
+};
+use anyhow::{Context, Result, ensure};
+use catpaw_dom::{Dom, NodeId};
+use serde_json::{Value as V, json};
+use std::collections::{BTreeMap, HashMap};
+
+#[derive(Default)]
+struct History {
+    entries: Vec<String>,
+    at: usize,
+}
+
+pub struct Browser {
+    pub tabs: BTreeMap<String, Tab>,
+    pub current: String,
+    pub config: Job,
+    pub contexts: BTreeMap<String, Session>,
+    pub groups: HashMap<String, String>,
+    pub serial: u64,
+    history: HashMap<String, History>,
+    refs: HashMap<String, (String, NodeId)>,
+    reverse: HashMap<(String, NodeId), String>,
+}
+impl Browser {
+    pub fn new(private: bool, files: bool) -> Self {
+        let default = Session {
+            private,
+            files,
+            ..Default::default()
+        };
+        Self {
+            tabs: BTreeMap::new(),
+            current: String::new(),
+            config: Job::default(),
+            contexts: BTreeMap::from([(String::new(), default)]),
+            groups: HashMap::new(),
+            serial: 0,
+            history: HashMap::new(),
+            refs: HashMap::new(),
+            reverse: HashMap::new(),
+        }
+    }
+    pub fn id(&mut self, prefix: &str) -> String {
+        self.serial += 1;
+        format!("{prefix}{}", self.serial)
+    }
+    pub fn context(&mut self) -> String {
+        let key = self.id("context-");
+        let s = &self.contexts[""];
+        self.contexts.insert(
+            key.clone(),
+            Session {
+                private: s.private,
+                files: s.files,
+                ..Default::default()
+            },
+        );
+        key
+    }
+    pub fn group(&self) -> String {
+        self.groups.get(&self.current).cloned().unwrap_or_default()
+    }
+    pub fn tab(&self) -> Result<&Tab> {
+        self.tabs
+            .get(&self.current)
+            .context("no_such_element: no active page")
+    }
+    pub fn tab_mut(&mut self) -> Result<&mut Tab> {
+        self.tabs
+            .get_mut(&self.current)
+            .context("no_such_element: no active page")
+    }
+    pub fn ensure_tab(&mut self) -> Result<()> {
+        if self.tabs.is_empty() {
+            self.create("about:blank", "")?;
+        }
+        Ok(())
+    }
+    pub fn sync(&mut self) {
+        let g = self.group();
+        if let Some(tab) = self.tabs.get(&self.current)
+            && let Some(s) = self.contexts.get_mut(&g)
+        {
+            s.remember(tab)
+        }
+    }
+    pub fn switch(&mut self, name: &str) -> Result<()> {
+        ensure!(self.tabs.contains_key(name), "no_such_element: unknown tab");
+        if name != self.current {
+            self.sync();
+            self.current = name.to_owned();
+            if let Some(jar) = self.contexts[&self.group()].jar.clone() {
+                let cookies = self.tab_mut()?.live()?.net().client().cookies();
+                cookies.clear();
+                cookies.load_json(&jar).map_err(anyhow::Error::msg)?;
+            }
+        }
+        Ok(())
+    }
+    pub fn create(&mut self, url: &str, group: &str) -> Result<String> {
+        ensure!(self.tabs.len() < 64, "busy: tab limit reached");
+        ensure!(
+            self.contexts.contains_key(group),
+            "bad_request: unknown browser context"
+        );
+        self.sync();
+        let previous = self.current.clone();
+        self.current = self.id("tab-");
+        self.groups.insert(self.current.clone(), group.into());
+        if let Err(err) = self.goto(url, None) {
+            self.groups.remove(&self.current);
+            self.current = previous;
+            return Err(err);
+        }
+        Ok(self.current.clone())
+    }
+    fn invalidate(&mut self, name: &str) {
+        self.refs.retain(|_, (id, _)| id != name);
+        self.reverse.retain(|(id, _), _| id != name)
+    }
+    pub fn close(&mut self, name: &str) -> Result<()> {
+        if name == self.current {
+            self.sync()
+        }
+        self.tabs
+            .remove(name)
+            .context("no_such_element: unknown tab")?;
+        self.history.remove(name);
+        self.groups.remove(name);
+        self.invalidate(name);
+        if name == self.current {
+            self.current = self.tabs.keys().next().cloned().unwrap_or_default()
+        }
+        Ok(())
+    }
+    pub fn goto(&mut self, url: &str, html: Option<String>) -> Result<()> {
+        self.load(url, html)?;
+        let h = self.history.entry(self.current.clone()).or_default();
+        h.entries.truncate(h.at + 1);
+        h.entries.push(url.into());
+        if h.entries.len() > 50 {
+            h.entries.remove(0);
+        }
+        h.at = h.entries.len() - 1;
+        Ok(())
+    }
+    fn load(&mut self, url: &str, html: Option<String>) -> Result<()> {
+        ensure!(!self.current.is_empty(), "no_such_element: no active tab");
+        self.sync();
+        let group = self.group();
+        let j = Job {
+            url: url.to_owned(),
+            html,
+            ..self.config.clone()
+        };
+        j.validate()?;
+        let tab = self
+            .contexts
+            .get_mut(&group)
+            .context("bad_request: no context")?
+            .open(&j, true)?;
+        let id = self.current.clone();
+        self.invalidate(&id);
+        self.tabs.insert(id, tab);
+        Ok(())
+    }
+    pub fn travel(&mut self, delta: isize) -> Result<()> {
+        let h = self
+            .history
+            .get_mut(&self.current)
+            .context("no_such_element: no history")?;
+        let at = h.at.saturating_add_signed(delta).min(h.entries.len() - 1);
+        if at != h.at || delta == 0 {
+            h.at = at;
+            let url = h.entries[at].clone();
+            self.load(&url, None)?
+        }
+        Ok(())
+    }
+    pub fn list(&self) -> V {
+        V::Array(self.tabs.iter().map(|(id,t)|json!({"tab":id,"url":t.url.as_str(),"title":t.title(),"active":id==&self.current})).collect())
+    }
+    pub fn bind(&mut self, n: NodeId) -> String {
+        let key = (self.current.clone(), n);
+        if let Some(id) = self.reverse.get(&key) {
+            return id.clone();
+        }
+        let id = self.id("e");
+        self.refs.insert(id.clone(), key.clone());
+        self.reverse.insert(key, id.clone());
+        id
+    }
+    pub fn node(&self, id: &str) -> Result<NodeId> {
+        let (tab, n) = self
+            .refs
+            .get(id)
+            .context("no_such_element: stale reference")?;
+        ensure!(
+            tab == &self.current
+                && self
+                    .tab()?
+                    .with_dom(|d| d.contains(*n) && d.is_connected(*n)),
+            "no_such_element: detached element"
+        );
+        Ok(*n)
+    }
+    pub fn selector(&self, id: &str) -> Result<String> {
+        let node = self.node(id)?;
+        Ok(self.tab()?.with_dom(|d| path(d, node)))
+    }
+    pub fn by(&self, query: &V) -> Result<Vec<NodeId>> {
+        if let Some(id) = query["ref"].as_str() {
+            return Ok(vec![self.node(id)?]);
+        }
+        let css = query["selector"].as_str().unwrap_or("*");
+        Ok(self.tab()?.with_dom(|d| {
+            read::all(d, d.document(), css)
+                .into_iter()
+                .filter(|&n| {
+                    if let Some(role) = query["role"].as_str()
+                        && role != role_of(d, n)
+                    {
+                        return false;
+                    }
+                    if let Some(name) = query["name"].as_str()
+                        && name != name_of(d, n)
+                    {
+                        return false;
+                    }
+                    if let Some(text) = query["text"].as_str() {
+                        if !read::collapse(&d.text_content(n)).contains(text) {
+                            return false;
+                        }
+                        if d.child_elements(n)
+                            .any(|c| read::collapse(&d.text_content(c)).contains(text))
+                        {
+                            return false;
+                        }
+                    }
+                    true
+                })
+                .collect()
+        }))
+    }
+    pub fn target(&self, q: &V) -> Result<String> {
+        ensure!(
+            ["ref", "selector", "role", "name", "text"]
+                .iter()
+                .any(|k| q[*k].is_string()),
+            "bad_request: a target is required"
+        );
+        let list = self.by(q)?;
+        ensure!(
+            list.len() == 1,
+            "no_such_element: expected one match, got {}",
+            list.len()
+        );
+        Ok(self.tab()?.with_dom(|d| path(d, list[0])))
+    }
+    pub fn elements(&mut self, query: &V) -> Result<V> {
+        let list = self.by(query)?;
+        let mut rows = vec![];
+        for n in list.into_iter().take(5000) {
+            let name = self.bind(n);
+            rows.push(self.tab()?.with_dom(|d|json!({"ref":name,"tag":tag(d,n),"role":role_of(d,n),"name":name_of(d,n),"disabled":d.attr(n,"disabled").is_some()})));
+        }
+        Ok(rows.into())
+    }
+    pub fn cookie_list(&mut self) -> Result<V> {
+        Ok(net::cookies(
+            self.tab_mut()?.live()?.net().client().cookies(),
+        ))
+    }
+    pub fn set_cookies(&mut self, values: &V) -> Result<()> {
+        let p = self.tab_mut()?.live()?;
+        net::add_cookies(p.net().client().cookies(), &p.url(), values)?;
+        self.sync();
+        Ok(())
+    }
+}
+pub fn path(d: &Dom, n: NodeId) -> String {
+    let mut parts = Vec::new();
+    let mut id = n;
+    while let Some(p) = d.parent(id) {
+        let index = d
+            .child_elements(p)
+            .position(|i| i == id)
+            .unwrap_or_default()
+            + 1;
+        parts.push(format!(":nth-child({index})"));
+        id = p;
+    }
+    parts.reverse();
+    parts.join(" > ")
+}
+pub fn role_of(d: &Dom, n: NodeId) -> &str {
+    if let Some(role) = d.attr(n, "role") {
+        return role;
+    }
+    match tag(d, n) {
+        "a" if d.attr(n, "href").is_some() => "link",
+        "button" => "button",
+        "select" => "combobox",
+        "option" => "option",
+        "textarea" => "textbox",
+        "input" => match d.attr(n, "type").unwrap_or("") {
+            "radio" => "radio",
+            "checkbox" => "checkbox",
+            "submit" | "reset" | "button" => "button",
+            "range" => "slider",
+            "number" => "spinbutton",
+            _ => "textbox",
+        },
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => "heading",
+        "img" => "img",
+        "table" => "table",
+        "tr" => "row",
+        "td" => "cell",
+        "th" => "columnheader",
+        "ul" | "ol" => "list",
+        "li" => "listitem",
+        "main" => "main",
+        "nav" => "navigation",
+        "form" => "form",
+        "p" => "paragraph",
+        "article" => "article",
+        _ => "generic",
+    }
+}
+pub fn name_of(d: &Dom, n: NodeId) -> String {
+    if let Some(a) = d.attr(n, "aria-label").or(d.attr(n, "alt")) {
+        return read::collapse(a);
+    }
+    if let Some(ids) = d.attr(n, "aria-labelledby") {
+        return ids
+            .split_ascii_whitespace()
+            .filter_map(|id| first(d, d.document(), &format!("#{id}")))
+            .map(|n| read::collapse(&d.text_content(n)))
+            .collect::<Vec<_>>()
+            .join(" ");
+    }
+    if matches!(tag(d, n), "input" | "textarea" | "select") {
+        if let Some(id) = d.attr(n, "id")
+            && let Some(label) = first(
+                d,
+                d.document(),
+                &format!("label[for={}]", crate::page::quote(id)),
+            )
+        {
+            return read::collapse(&d.text_content(label));
+        }
+        if let Some(label) = d.ancestors(n).find(|&id| tag(d, id) == "label") {
+            return read::collapse(&d.text_content(label));
+        }
+        return d
+            .attr(n, "placeholder")
+            .or(d.attr(n, "title"))
+            .unwrap_or_default()
+            .into();
+    }
+    let label = read::collapse(&d.text_content(n));
+    if label.is_empty() {
+        d.attr(n, "title").unwrap_or_default().into()
+    } else {
+        label.chars().take(512).collect()
+    }
+}

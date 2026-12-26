@@ -25,7 +25,7 @@ pub struct Tab {
     pub headers: V,
     pub notes: Vec<String>,
     pub markdown: Option<String>,
-    pub job: Job,
+    pub folder: Option<std::path::PathBuf>,
 }
 pub fn quote(s: &str) -> String {
     V::from(s).to_string()
@@ -55,12 +55,13 @@ impl Session {
             mut status,
             mut html,
             markdown,
+            encoding,
             headers,
         } = self.load(j, &mut options, url)?;
         let mut notes = Vec::new();
         let raw = markdown.then(|| html.clone());
         // Parse only once on script-free pages, including large scraping jobs.
-        let needs_script = j.javascript && !j.blocked("script") && regex_script(&html);
+        let needs_script = j.javascript && !j.blocked("script") && has_active_markup(&html);
         let live = interactive
             || needs_script
             || j.wants("data")
@@ -100,6 +101,9 @@ impl Session {
                 }
                 html = catpaw_dom::to_html(&d, d.document(), true);
             }
+            if j.javascript && !j.blocked("script") && needs_script {
+                html = prepare_scripts(html, &url, j, &options, encoding, start, &mut notes)?;
+            }
             if !self.init.is_empty() {
                 let source = self.init.join("\n;\n").replace("</script", "<\\/script");
                 let pre = format!("<script>{source}\ndocument.currentScript?.remove()</script>");
@@ -109,7 +113,44 @@ impl Session {
                     .map_or(0, |i| i + 1);
                 html.insert_str(offset, &pre);
             }
-            let p = Page::from_html(&url, &html, &options).map_err(script_error)?;
+            let time_left = Duration::from_millis(j.timeout_ms).saturating_sub(start.elapsed());
+            options.net.timeout = time_left.mul_f32(0.8).max(Duration::from_millis(1));
+            let mut p = Page::from_html(&url, &html, &options).map_err(script_error)?;
+            p.eval(include_str!("visibility.js"))
+                .map_err(script_error)?;
+            if !j.blocked("style") {
+                let preloads = read::all(&p.dom(), p.dom().document(), "link");
+                for (index, n) in preloads.into_iter().enumerate().take(64) {
+                    if p.dom().attr(n, "rel") != Some("preload") {
+                        continue;
+                    }
+                    if p.dom().attr(n, "as") != Some("style")
+                        && p.eval(&format!("document.querySelectorAll('link')[{index}].as"))
+                            .as_deref()
+                            != Ok("style")
+                    {
+                        continue;
+                    }
+                    let href = p.dom().attr(n, "href").and_then(|s| url.join(s).ok());
+                    if let Some(link) = href
+                        && let Ok(sheet) = net::asset(&options, j, &link, None)
+                    {
+                        let css = quote(&String::from_utf8_lossy(&sheet));
+                        let js = format!(
+                            r#"(()=>{{
+                            let el=document.querySelectorAll('link')[{index}];
+                            if(!el)return;
+                            el.dispatchEvent(new Event('load'));
+                            if(el.rel==='stylesheet'){{
+                                const style=document.createElement('style');style.textContent={css};
+                                document.head.appendChild(style);
+                            }}
+                        }})()"#
+                        );
+                        let _ = p.eval(&js);
+                    }
+                }
+            }
             if p.url() != url {
                 url = p.url();
                 status = p.document().status
@@ -124,12 +165,19 @@ impl Session {
         let mut tab = Tab {
             content,
             options,
-            url,
+            url: url.clone(),
             status,
             headers,
             notes,
+            folder: if self.files && j.html.is_none() && url.scheme() == "file" {
+                url.to_file_path()
+                    .ok()
+                    .and_then(|p| p.canonicalize().ok())
+                    .and_then(|p| p.parent().map(std::path::Path::to_owned))
+            } else {
+                None
+            },
             markdown: raw,
-            job: j.clone(),
         };
         if !markdown {
             tab.perform(j, start + Duration::from_millis(j.timeout_ms))?
@@ -146,17 +194,128 @@ impl Session {
         }
     }
 }
-fn regex_script(html: &str) -> bool {
-    use std::sync::OnceLock;
-    static ACTIVE: OnceLock<regex::Regex> = OnceLock::new();
-    ACTIVE
-        .get_or_init(|| {
-            regex::Regex::new(
-                r"(?i)<(?:script|iframe|frame|object)\b|\son(?:load|error|pageshow|focus)\s*=",
+// Legacy pages supply a fallback charset for classic scripts. A short deadline
+// must leave time for the parser to finish even when a blocking request stalls.
+fn prepare_scripts(
+    html: String,
+    url: &Url,
+    j: &Job,
+    opt: &PageOptions,
+    encoding: &str,
+    start: Instant,
+    notes: &mut Vec<String>,
+) -> Result<String> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use encoding_rs::Encoding;
+    if (encoding == "UTF-8" && j.timeout_ms > 5000) || !matches!(url.scheme(), "http" | "https") {
+        return Ok(html);
+    }
+    let mut doc = parse(&html, url, true);
+    let mut changed = false;
+    let mut timeout = false;
+    let mut staged = 0usize;
+    for n in read::all(&doc, doc.document(), "script") {
+        if timeout {
+            doc.detach(n);
+            continue;
+        }
+        let Some(src) = doc.attr(n, "src").and_then(|s| url.join(s).ok()) else {
+            continue;
+        };
+        if src.origin() != url.origin()
+            || net::host_blocked(j, &src)
+            || ["integrity", "async", "defer", "crossorigin", "nomodule"]
+                .iter()
+                .any(|s| doc.attr(n, s).is_some())
+            || !matches!(
+                doc.attr(n, "type"),
+                None | Some("" | "application/javascript" | "text/javascript")
             )
+        {
+            continue;
+        }
+        let fallback = doc
+            .attr(n, "charset")
+            .and_then(|s| Encoding::for_label(s.as_bytes()))
+            .or_else(|| Encoding::for_label(encoding.as_bytes()))
+            .unwrap_or(encoding_rs::UTF_8);
+        if fallback == encoding_rs::UTF_8 && j.timeout_ms > 5000 {
+            continue;
+        }
+        let left = Duration::from_millis(j.timeout_ms).saturating_sub(start.elapsed());
+        let net = catpaw_engine::SharedNet::new(catpaw_net::NetConfig {
+            timeout: left.mul_f32(0.70).max(Duration::from_millis(1)),
+            ..opt.net.clone()
+        })?;
+        let mut request = catpaw_net::RequestOptions {
+            follow_redirects: false,
+            ..Default::default()
+        };
+        request.headers.insert("accept", "*/*".parse()?);
+        let resp = match net.block_on(net.client().request(http::Method::GET, &src, request)) {
+            Ok(resp) if resp.status.is_success() => resp,
+            Err(catpaw_net::NetError::Timeout(_)) => {
+                timeout = true;
+                changed = true;
+                doc.detach(n);
+                notes.push("page did not settle: stopped loading scripts at deadline".into());
+                continue;
+            }
+            _ => continue,
+        };
+        let enc = resp
+            .charset()
+            .and_then(|s| Encoding::for_label(s.as_bytes()))
+            .unwrap_or(fallback);
+        let script = enc.decode(&resp.body).0;
+        staged += script.len();
+        ensure!(
+            staged <= 32 * 1024 * 1024,
+            "too_large: script budget exceeded"
+        );
+        let data = format!(
+            "data:application/javascript;base64,{}",
+            STANDARD.encode(script.as_bytes())
+        );
+        doc.element_mut(n)
             .unwrap()
-        })
-        .is_match(html)
+            .attrs
+            .iter_mut()
+            .find(|v| &**v.local() == "src")
+            .unwrap()
+            .value = data;
+        changed = true
+    }
+    Ok(if changed {
+        catpaw_dom::to_html(&doc, doc.document(), true)
+    } else {
+        html
+    })
+}
+fn has_active_markup(html: &str) -> bool {
+    // A conservative scan keeps pages with event attributes on the active path.
+    // False positives cost a realm, false negatives would change the result.
+    for chunk in html.as_bytes().split(|&c| c == b'<') {
+        let name = chunk
+            .split(|c| c.is_ascii_whitespace() || matches!(c, b'>' | b'/'))
+            .next()
+            .unwrap_or_default();
+        if [b"script".as_slice(), b"iframe", b"frame", b"object"]
+            .iter()
+            .any(|s| s.eq_ignore_ascii_case(name))
+        {
+            return true;
+        }
+        let attrs = chunk.split(|&c| c == b'>').next().unwrap_or_default();
+        if attrs.contains(&b'=')
+            && attrs
+                .split(u8::is_ascii_whitespace)
+                .any(|v| v.len() > 2 && v[..2].eq_ignore_ascii_case(b"on"))
+        {
+            return true;
+        }
+    }
+    false
 }
 impl Tab {
     pub fn live(&mut self) -> Result<&mut Page> {
@@ -181,7 +340,7 @@ impl Tab {
             return Ok(md.clone().into());
         }
         self.with_dom(|d| {
-            let r = Reader::new(d, &self.url, j)?;
+            let r = Reader::styled(d, &self.url, j, Some(&self.options), self.folder.as_deref())?;
             Ok(match kind {
                 "html" => r.html().into(),
                 "text" => r.text(false).into(),

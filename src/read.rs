@@ -9,6 +9,7 @@ use url::Url;
 
 mod data;
 mod grid;
+mod markup;
 
 pub fn first(d: &Dom, root: Id, css: &str) -> Option<Id> {
     if css.is_empty() || css == ":scope" {
@@ -46,6 +47,15 @@ pub struct Reader<'a> {
 }
 impl<'a> Reader<'a> {
     pub fn new(dom: &'a Dom, url: &'a Url, job: &'a Job) -> Result<Self> {
+        Self::styled(dom, url, job, None, None)
+    }
+    pub fn styled(
+        dom: &'a Dom,
+        url: &'a Url,
+        job: &'a Job,
+        options: Option<&catpaw_engine::PageOptions>,
+        folder: Option<&std::path::Path>,
+    ) -> Result<Self> {
         let Some(root) = first(dom, dom.document(), &job.selector) else {
             bail!("no_such_element: nothing matches {}", job.selector)
         };
@@ -55,7 +65,8 @@ impl<'a> Reader<'a> {
         // Avoid building a style tree on documents with only browser defaults.
         let mut style = None;
         if !matches!(job.kind.as_str(), "html" | "metadata")
-            && first(dom, dom.document(), "style,[style]").is_some()
+            && !job.blocked("style")
+            && first(dom, dom.document(), "style,[style],link[rel~=stylesheet]").is_some()
         {
             let mut st = StyleEngine::new(&StyleOptions {
                 viewport_width: job.width as _,
@@ -65,8 +76,18 @@ impl<'a> Reader<'a> {
                 base_url: base.clone(),
             });
             st.set_quirks_mode(dom.quirks_mode());
-            for id in all(dom, dom.document(), "style") {
-                st.add_author_stylesheet(&dom.text_content(id));
+            for id in all(dom, dom.document(), "style,link[rel~=stylesheet]")
+                .into_iter()
+                .take(256)
+            {
+                if tag(dom, id) == "style" {
+                    st.add_author_stylesheet(&dom.text_content(id));
+                } else if let Some(opt) = options
+                    && let Some(url) = dom.attr(id, "href").and_then(|s| base.join(s).ok())
+                    && let Ok(css) = crate::net::asset(opt, job, &url, folder)
+                {
+                    st.add_author_stylesheet(&String::from_utf8_lossy(&css));
+                }
             }
             st.restyle(dom);
             style = Some(st);
@@ -105,11 +126,29 @@ impl<'a> Reader<'a> {
         if !d.is_element(n) {
             return false;
         }
+        if self.job.main_only && matches!(tag(d, n), "aside" | "nav" | "footer") {
+            return true;
+        }
+        if self.attr(n, "class").split_ascii_whitespace().any(|c| {
+            matches!(
+                c,
+                "sr-only"
+                    | "visually-hidden"
+                    | "screen-reader-text"
+                    | "material-icons"
+                    | "material-symbols-outlined"
+                    | "katex-html"
+            )
+        }) {
+            return true;
+        }
         match tag(d, n) {
             "head" | "title" | "style" | "script" | "template" | "datalist" | "select"
-            | "textarea" | "canvas" | "iframe" | "object" | "progress" | "meter" | "source"
-            | "track" | "rp" => return true,
+            | "textarea" | "canvas" | "progress" | "meter" | "source" | "track" | "rp" => {
+                return true;
+            }
             "noscript" if self.job.javascript => return true,
+            "audio" if d.attr(n, "controls").is_none() => return true,
             "dialog" if d.attr(n, "open").is_none() => return true,
             _ => {}
         }
@@ -202,7 +241,13 @@ impl<'a> Reader<'a> {
     }
     fn walk(&self, w: &mut Writer, n: Id, md: bool, depth: usize, list: usize) {
         let d = self.dom;
-        if depth > 512 || self.skip(n) {
+        if depth > 512 {
+            return;
+        }
+        if md && matches!(tag(d, n), "script" | "math" | "mjx-container") && self.equation(n, w) {
+            return;
+        }
+        if self.skip(n) {
             return;
         }
         if let Some(txt) = d.node(n).as_text() {
@@ -237,6 +282,7 @@ impl<'a> Reader<'a> {
                     | "blockquote"
                     | "ol"
                     | "ul"
+                    | "menu"
                     | "li"
                     | "dl"
                     | "dt"
@@ -249,7 +295,9 @@ impl<'a> Reader<'a> {
                 .style
                 .as_ref()
                 .is_some_and(|s| d.is_element(n) && s.is_block_level(n) == Some(true));
-        let sep = if t == "p" || md && block && !matches!(t, "li" | "tr" | "dt" | "dd") {
+        let sep = if md && list > 0 && matches!(t, "ul" | "ol" | "menu") {
+            1
+        } else if t == "p" || md && block && !matches!(t, "li" | "tr" | "dt" | "dd") {
             2
         } else if block {
             1
@@ -260,58 +308,88 @@ impl<'a> Reader<'a> {
             w.space(sep)
         }
         if heading && md {
-            w.raw(&format!(
-                "{} ",
-                "#".repeat((t.as_bytes()[1] - b'0') as usize)
-            ))
+            let mut inner = Writer {
+                heading: true,
+                ..Default::default()
+            };
+            for x in d.iter_rendered_children(n) {
+                self.walk(&mut inner, x, true, depth + 1, list)
+            }
+            if !inner.out.trim().is_empty() {
+                w.raw(&format!(
+                    "{} {}",
+                    "#".repeat((t.as_bytes()[1] - b'0') as usize),
+                    inner.out.trim()
+                ));
+                w.space(2)
+            }
+            return;
         }
-        let mut close = String::new();
         let mut children = true;
         match t {
+            "br" if w.heading => w.blank = true,
             "br" => {
-                if md {
-                    w.out.push_str("  ")
+                if w.hard_break {
+                    w.hard_break = false;
+                    w.space(2)
+                } else if md && w.pending == 0 {
+                    w.hard_break = true;
+                    w.space(1)
+                } else {
+                    w.space(1)
                 }
-                w.space(1);
             }
             "hr" if md => w.raw("---"),
             "pre" => {
-                let text = d.text_content(n);
-                if md {
-                    let lang = d
-                        .first_child(n)
-                        .and_then(|x| d.attr(x, "class"))
-                        .and_then(|c| c.strip_prefix("language-"))
-                        .and_then(|c| c.split_whitespace().next())
-                        .unwrap_or_default();
+                let mut text = String::new();
+                self.pre_text(n, 0, &mut text);
+                if md && !text.trim().is_empty() {
+                    let lang = markup::language(d, n);
                     let fence = fence(&text, 3);
                     w.raw(&format!(
                         "{fence}{lang}\n{}\n{fence}",
                         text.trim_end_matches('\n')
                     ));
-                } else {
+                } else if !md {
                     w.raw(&text)
                 }
                 children = false
             }
-            "ol" | "ul" if md => {
-                let mut idx = self.attr(n, "start").parse::<i64>().unwrap_or(1);
-                for li in d
+            "ol" | "ul" | "menu" if md => {
+                let reversed = d.attr(n, "reversed").is_some();
+                let items = d
                     .child_elements(n)
                     .filter(|&x| tag(d, x) == "li" && !self.skip(x))
-                {
+                    .collect::<Vec<_>>();
+                let mut idx = self.attr(n, "start").parse::<i64>().unwrap_or(if reversed {
+                    items.len() as i64
+                } else {
+                    1
+                });
+                for li in items {
                     w.space(1);
                     idx = self.attr(li, "value").parse().unwrap_or(idx);
-                    let mark = if t == "ol" {
+                    let mut mark = if t == "ol" {
                         format!("{idx}. ")
                     } else {
                         "- ".into()
                     };
-                    w.raw(&format!("{}{mark}", "  ".repeat(list)));
-                    for x in d.iter_rendered_children(li) {
-                        self.walk(w, x, md, depth + 1, list + 1)
+                    let mut item = self.inside(li, w, depth, list + 1).out;
+                    if let Some(id) = d.attr(li, "id")
+                        && let Some((label, back)) = w.notes.get(id)
+                    {
+                        mark = format!("[^{label}]: ");
+                        if let Some(start) = item.rfind('[')
+                            && item[start..].contains(&format!("#{back})"))
+                        {
+                            item.truncate(start);
+                            item.truncate(item.trim_end().len())
+                        }
                     }
-                    idx = idx.saturating_add(1);
+                    let indent = " ".repeat(mark.len());
+                    let content = item.trim_start().replace('\n', &format!("\n{indent}"));
+                    w.raw(&format!("{mark}{content}"));
+                    idx = idx.saturating_add(if reversed { -1 } else { 1 });
                 }
                 children = false
             }
@@ -322,7 +400,7 @@ impl<'a> Reader<'a> {
                 }
                 for line in q.out.lines() {
                     w.space(1);
-                    w.raw("> ");
+                    w.raw(if line.is_empty() { ">" } else { "> " });
                     w.raw(line)
                 }
                 children = false
@@ -331,25 +409,77 @@ impl<'a> Reader<'a> {
                 w.raw(&self.table_md(n));
                 children = false
             }
-            "th" | "td" if d.prev_sibling(n).is_some_and(|p| d.is_element(p)) => w.raw("\t"),
-            "img" if md && self.job.images => {
-                let alt = self.attr(n, "alt").replace(']', "\\]");
-                w.raw(&format!(
-                    "![{alt}]({})",
-                    destination(&self.abs(self.attr(n, "src")))
-                ))
+            "th" | "td" if d.prev_sibling(n).is_some_and(|p| d.is_element(p)) => {
+                w.raw(if md { " " } else { "\t" })
             }
-            "a" if md && self.job.links => {
-                let url = self.abs(self.attr(n, "href"));
-                if !url.is_empty() {
-                    w.raw("[");
-                    close = format!("]({})", destination(&url))
+            "img" if md && self.job.images => self.image(w, n),
+            "video" | "audio" | "iframe" | "embed" | "object" if md => {
+                self.media(w, n);
+                children = false
+            }
+            "a" if md => {
+                self.anchor(w, n, depth, list);
+                children = false
+            }
+            "sup" if md && d.attr(n, "id").is_some() && first(d, n, "a[href^='#']").is_some() => {
+                let a = first(d, n, "a[href^='#']").unwrap();
+                let target = self.attr(a, "href").trim_start_matches('#');
+                let label = collapse(&d.text_content(a));
+                if !label.is_empty()
+                    && first(
+                        d,
+                        d.document(),
+                        &format!("li[id={}]", crate::page::quote(target)),
+                    )
+                    .is_some()
+                {
+                    w.notes
+                        .insert(target.into(), (label.clone(), self.attr(n, "id").into()));
+                    w.raw(&format!("[^{label}]"));
+                } else {
+                    self.mark(w, n, "<sup>", depth, list)
                 }
+                children = false
+            }
+            "abbr" if md => {
+                let inner = self.inside(n, w, depth, list);
+                w.raw(&inner.out);
+                let title = self.attr(n, "title").trim();
+                if !title.is_empty() && w.abbreviations.insert(title.into()) {
+                    w.raw(&format!(" ({title})"))
+                }
+                children = false
+            }
+            "dl" if md => {
+                for child in d.child_elements(n) {
+                    let text = self.inside(child, w, depth + 1, list).out;
+                    if tag(d, child) == "dt" {
+                        w.space(1);
+                        w.raw(&format!("**{text}**"))
+                    } else if tag(d, child) == "dd" {
+                        w.raw(&format!(": {text}"))
+                    }
+                }
+                children = false
             }
             "code" | "tt" | "samp" if md => {
                 let txt = d.text_content(n).replace('\n', " ");
-                let fence = fence(&txt, 1);
-                w.raw(&format!("{fence}{txt}{fence}"));
+                if txt.starts_with(char::is_whitespace) {
+                    w.blank = true
+                }
+                let trimmed = txt.trim();
+                if !trimmed.is_empty() {
+                    let fence = fence(trimmed, 1);
+                    let pad = if trimmed.starts_with('\x60') || trimmed.ends_with('\x60') {
+                        " "
+                    } else {
+                        ""
+                    };
+                    w.raw(&format!("{fence}{pad}{trimmed}{pad}{fence}"));
+                }
+                if txt.ends_with(char::is_whitespace) {
+                    w.blank = true
+                }
                 children = false
             }
             "input" if md && self.attr(n, "type") == "checkbox" => {
@@ -372,7 +502,7 @@ impl<'a> Reader<'a> {
             _ if md && !heading => {
                 let mark = match t {
                     "strong" | "b" | "summary" => "**",
-                    "em" | "i" | "cite" | "dfn" | "var" => "*",
+                    "em" | "i" | "cite" | "dfn" | "var" | "figcaption" => "*",
                     "del" | "s" | "strike" => "~~",
                     "sub" => "<sub>",
                     "sup" => "<sup>",
@@ -381,12 +511,8 @@ impl<'a> Reader<'a> {
                     _ => "",
                 };
                 if !mark.is_empty() {
-                    w.raw(mark);
-                    close = match t {
-                        "sub" | "sup" | "kbd" => format!("</{t}>"),
-                        "q" => "”".into(),
-                        _ => mark.into(),
-                    }
+                    self.mark(w, n, mark, depth, list);
+                    children = false;
                 }
             }
             _ => {}
@@ -396,18 +522,10 @@ impl<'a> Reader<'a> {
                 self.walk(w, x, md, depth + 1, list)
             }
         }
-        if !close.is_empty() {
-            w.out.push_str(&close)
-        }
         if sep > 0 {
             w.space(sep)
         }
     }
-}
-fn destination(s: &str) -> String {
-    s.replace(' ', "%20")
-        .replace('(', "%28")
-        .replace(')', "%29")
 }
 fn fence(text: &str, min: usize) -> String {
     let n = text.split(|c| c != '\x60').map(str::len).max().unwrap_or(0);
@@ -418,6 +536,11 @@ struct Writer {
     out: String,
     pending: u8,
     blank: bool,
+    hard_break: bool,
+    leading: bool,
+    heading: bool,
+    abbreviations: HashSet<String>,
+    notes: std::collections::HashMap<String, (String, String)>,
 }
 impl Writer {
     fn space(&mut self, n: u8) {
@@ -427,6 +550,9 @@ impl Writer {
     fn flush(&mut self) {
         if !self.out.is_empty() {
             if self.pending != 0 {
+                if self.hard_break && self.pending == 1 {
+                    self.out.push_str("  ")
+                }
                 for _ in 0..self.pending {
                     self.out.push('\n')
                 }
@@ -434,6 +560,7 @@ impl Writer {
                 self.out.push(' ')
             }
         }
+        self.hard_break = false;
         self.pending = 0;
         self.blank = false
     }
@@ -444,14 +571,60 @@ impl Writer {
         }
     }
     fn words(&mut self, s: &str, md: bool) {
-        for c in s.chars() {
-            if c.is_ascii_whitespace() {
+        let b = s.as_bytes();
+        for (i, c) in s.char_indices() {
+            if matches!(c, '\u{ad}' | '\u{200b}') {
+                continue;
+            }
+            if c.is_ascii_whitespace() || c == '\u{a0}' {
+                if self.out.is_empty() {
+                    self.leading = true
+                }
                 self.blank = true;
                 continue;
             }
+            let start = self.out.is_empty() || self.pending != 0;
             self.flush();
-            if md && matches!(c, '*' | '\\' | '\x60') {
-                self.out.push('\\')
+            if md {
+                let before = i
+                    .checked_sub(1)
+                    .and_then(|j| b.get(j))
+                    .copied()
+                    .unwrap_or(b' ');
+                let after = b.get(i + 1).copied().unwrap_or(b' ');
+                let tail = &s[i..];
+                let escape = match c {
+                    '\\' | '\x60' => true,
+                    '*' => !before.is_ascii_whitespace() || !after.is_ascii_whitespace(),
+                    '_' => !before.is_ascii_alphanumeric() || !after.is_ascii_alphanumeric(),
+                    '~' => before.is_ascii_alphanumeric() && after.is_ascii_whitespace(),
+                    '<' => after.is_ascii_alphabetic() && tail.contains('>'),
+                    '&' => tail[1..].split_once(';').is_some_and(|(n, _)| {
+                        !n.is_empty()
+                            && n.len() <= 32
+                            && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '#')
+                    }),
+                    '(' => before == b']',
+                    '>' | '-' | '+' | '=' if start => {
+                        after.is_ascii_whitespace()
+                            || tail.starts_with("---")
+                            || tail.starts_with("===")
+                    }
+                    '#' if start => tail
+                        .trim_start_matches('#')
+                        .starts_with(char::is_whitespace),
+                    '.' | ')' if after.is_ascii_whitespace() => {
+                        let line = self
+                            .out
+                            .rsplit_once('\n')
+                            .map_or(self.out.as_str(), |(_, line)| line);
+                        (1..=9).contains(&line.len()) && line.bytes().all(|b| b.is_ascii_digit())
+                    }
+                    _ => false,
+                };
+                if escape {
+                    self.out.push('\\')
+                }
             }
             self.out.push(c)
         }

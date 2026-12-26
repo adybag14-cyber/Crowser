@@ -10,7 +10,7 @@ use serde_json::{Value as V, json};
 use std::{collections::HashMap, time::Duration};
 use url::Url;
 
-#[derive(Default, Clone)]
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Session {
     pub private: bool,
     pub files: bool,
@@ -23,14 +23,26 @@ pub struct Input {
     pub status: u16,
     pub html: String,
     pub markdown: bool,
+    pub encoding: &'static str,
     pub headers: V,
 }
 pub fn parse_url(s: &str) -> Result<Url> {
     let s = s.trim();
-    let raw = if s.is_empty() {
+    let raw = if s.get(..5).is_some_and(|t| t.eq_ignore_ascii_case("file:")) {
+        s.to_owned()
+    } else if s.is_empty() {
         "about:blank".into()
     } else if !s.contains("://") && !s.starts_with("data:") && !s.starts_with("about:") {
-        format!("https://{s}")
+        let host = s.split([':', '/']).next().unwrap_or_default();
+        let scheme = if host == "localhost"
+            || host.parse::<std::net::IpAddr>().is_ok()
+            || s.starts_with("[::1]")
+        {
+            "http"
+        } else {
+            "https"
+        };
+        format!("{scheme}://{s}")
     } else {
         s.into()
     };
@@ -179,6 +191,7 @@ impl Session {
         let mut status = 0;
         let mut headers = json!({});
         let mut md = false;
+        let mut encoding = "UTF-8";
         let html = if let Some(s) = &j.html {
             s.clone()
         } else if url.as_str() == "about:blank" {
@@ -186,10 +199,12 @@ impl Session {
         } else {
             let (mime, bytes, charset) = match url.scheme() {
                 "data" => {
+                    status = 200;
                     let (mime, data) = data(url.as_str())?;
                     (mime, data, Some("utf-8".into()))
                 }
                 "file" => {
+                    status = 200;
                     ensure!(self.files, "blocked: local file access disabled");
                     let path = url
                         .to_file_path()
@@ -254,7 +269,9 @@ impl Session {
                 }
                 _ => bail!("bad_url: unsupported scheme"),
             };
-            let decoded = catpaw_fetch::decode_document(&bytes, charset.as_deref()).text;
+            let doc = catpaw_fetch::decode_document(&bytes, charset.as_deref());
+            encoding = doc.encoding;
+            let decoded = doc.text;
             md = j.prefer_markdown && mime == "text/markdown" && j.kind == "markdown";
             if !md
                 && matches!(
@@ -263,7 +280,7 @@ impl Session {
                 )
             {
                 format!(
-                    "<pre>{}</pre>",
+                    "<pre style=\"white-space:pre-wrap;overflow-wrap:anywhere\">{}</pre>",
                     decoded
                         .replace('&', "&amp;")
                         .replace('<', "&lt;")
@@ -282,6 +299,7 @@ impl Session {
             status,
             html,
             markdown: md,
+            encoding,
             headers,
         })
     }
@@ -294,7 +312,24 @@ pub fn host_blocked(j: &Job, url: &Url) -> bool {
         })
     })
 }
-pub fn asset(opt: &PageOptions, j: &Job, url: &Url) -> Result<Vec<u8>> {
+pub fn asset(
+    opt: &PageOptions,
+    j: &Job,
+    url: &Url,
+    folder: Option<&std::path::Path>,
+) -> Result<Vec<u8>> {
+    if url.scheme() == "file" {
+        let dir = folder.context("blocked: file resource denied")?;
+        let path = url
+            .to_file_path()
+            .map_err(|_| anyhow!("bad_url: invalid resource"))?
+            .canonicalize()?;
+        ensure!(
+            path.starts_with(dir) && path.is_file() && path.metadata()?.len() < 32 * 1024 * 1024,
+            "blocked: file outside document folder"
+        );
+        return Ok(std::fs::read(path)?);
+    }
     ensure!(!host_blocked(j, url), "blocked: host denied");
     if url.scheme() == "data" {
         return Ok(data(url.as_str())?.1);

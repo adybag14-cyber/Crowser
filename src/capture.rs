@@ -104,6 +104,13 @@ fn bitmap(bytes: &[u8]) -> Option<Pixmap> {
     }
     Some(map)
 }
+/// The bundled font collection is addressable through generic families.
+fn font_fallback(css: &str) -> String {
+    use std::sync::OnceLock;
+    static FAMILY: OnceLock<regex::Regex> = OnceLock::new();
+    let pat=FAMILY.get_or_init(||regex::Regex::new(r#"(?i)([\s:])(?:['"]?(?:Arial|Helvetica|Verdana|Tahoma|Roboto|Segoe UI)['"]?)(\s*[;}])"#).unwrap());
+    pat.replace_all(css, "${1}sans-serif${2}").into_owned()
+}
 pub fn pixels(tab: &Tab, j: &Job) -> Result<RgbaImage> {
     tab.with_dom(|d| {
         let base = first(d, d.document(), "base[href]")
@@ -123,11 +130,11 @@ pub fn pixels(tab: &Tab, j: &Job) -> Result<RgbaImage> {
                 .take(256)
             {
                 if tag(d, n) == "style" {
-                    styles.add_author_stylesheet(&d.text_content(n))
+                    styles.add_author_stylesheet(&font_fallback(&d.text_content(n)))
                 } else if let Some(url) = d.attr(n, "href").and_then(|s| base.join(s).ok())
-                    && let Ok(b) = net::asset(&tab.options, j, &url)
+                    && let Ok(b) = net::asset(&tab.options, j, &url, tab.folder.as_deref())
                 {
-                    styles.add_author_stylesheet(&String::from_utf8_lossy(&b))
+                    styles.add_author_stylesheet(&font_fallback(&String::from_utf8_lossy(&b)))
                 }
             }
         }
@@ -147,7 +154,7 @@ pub fn pixels(tab: &Tab, j: &Job) -> Result<RgbaImage> {
             let mut size = 0usize;
             for n in all(d, d.document(), "img[src]").into_iter().take(128) {
                 if let Some(url) = d.attr(n, "src").and_then(|s| base.join(s).ok())
-                    && let Ok(bytes) = net::asset(&tab.options, j, &url)
+                    && let Ok(bytes) = net::asset(&tab.options, j, &url, tab.folder.as_deref())
                     && let Some(map) = bitmap(&bytes)
                 {
                     size += map.data().len();

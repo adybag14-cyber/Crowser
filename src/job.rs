@@ -162,6 +162,10 @@ impl Job {
         if let Some(source) = data.as_object_mut().and_then(|v| v.remove("source")) {
             data["script"] = source
         }
+        if let Some(spec) = data["spec"].as_str() {
+            data["spec"] = serde_json::from_str(spec)
+                .map_err(|_| anyhow::anyhow!("bad_request: invalid spec"))?;
+        }
         let job: Self =
             serde_json::from_value(data).map_err(|e| anyhow::anyhow!("bad_request: {e}"))?;
         job.validate()?;
@@ -197,7 +201,7 @@ impl Job {
             "bad_request: quality must be 1..100"
         );
         ensure!(
-            (1..=3_600_000).contains(&self.timeout_ms) && self.delay_ms <= self.timeout_ms,
+            (1..=3_600_000).contains(&self.timeout_ms),
             "bad_request: invalid timeout or delay"
         );
         ensure!(
