@@ -40,6 +40,9 @@ fn module(ctx: &mut Context, index: usize) -> JsResult<JsObject> {
                 &[core.into()],
             )?
         }
+        3 => ctx.eval(boa_engine::Source::from_bytes(include_str!(
+            "extensions/elements.js"
+        )))?,
         _ => ctx.eval(boa_engine::Source::from_bytes(include_str!(
             "extensions/typed.js"
         )))?,
@@ -143,7 +146,42 @@ pub(super) fn factories(ctx: &Context, css: &JsObject) {
     }
 }
 
+fn dom_function(ctx: &Context, key: &'static str, name: &'static str, length: usize) -> JsObject {
+    let native = NativeFunction::from_copy_closure(move |this, args, ctx| {
+        let method = module(ctx, 3)?.get(JsString::from(key), ctx)?;
+        method
+            .as_callable()
+            .ok_or_else(|| type_error("Missing element operation"))?
+            .call(this, args, ctx)
+    });
+    function(ctx, native, name, length, false)
+}
+
+pub(super) fn editing(ctx: &Context, proto: &JsObject) {
+    proto.insert_property(
+        js_string!("contentEditable"),
+        PropertyDescriptor::builder()
+            .get(dom_function(ctx, "editable", "get contentEditable", 0))
+            .set(dom_function(ctx, "setEditable", "set contentEditable", 1))
+            .enumerable(true)
+            .configurable(true)
+            .build(),
+    );
+    proto.insert_property(
+        js_string!("isContentEditable"),
+        PropertyDescriptor::builder()
+            .get(dom_function(ctx, "isEditable", "get isContentEditable", 0))
+            .enumerable(true)
+            .configurable(true)
+            .build(),
+    );
+}
+
 pub(super) fn element(ctx: &Context, proto: &JsObject) {
+    proto.insert_property(
+        js_string!("checkVisibility"),
+        method_descriptor(dom_function(ctx, "visible", "checkVisibility", 0)),
+    );
     let inline = NativeFunction::from_copy_closure(|this, _, ctx| {
         let f = member(ctx, "inline")?;
         f.as_callable()

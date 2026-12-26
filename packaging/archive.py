@@ -56,6 +56,8 @@ def test(exe, version):
         return [e.style.width, p.x, p.y, new Image(12).width, structuredClone({a:3}).a];
     })()"""
     assert json.loads(run(str(exe),"eval","--html",doc,"--script",script)) == ["18px",10,31,12,3]
+    loop = "Array.from({length:3},(_,i)=>[new Image(i+2).width,CSS.px(i).value])"
+    assert json.loads(run(str(exe),"eval","--html",doc,"--script",loop)) == [[2,0],[3,1],[4,2]]
     png = subprocess.check_output([str(exe),"screenshot","--html",doc,
                                    "--viewport","320x200"],timeout=60)
     assert png[:8] == b"\x89PNG\r\n\x1a\n"

@@ -272,7 +272,8 @@ pub struct Runtime {
     /// `WeakRef` and `WeakRef.prototype.deref`, captured at startup.
     weak_ref: RefCell<Option<(JsObject, JsObject)>>,
     pub(crate) prelude: RefCell<Option<Prelude>>,
-    typed: RefCell<[Option<JsObject>; 3]>,
+    typed: RefCell<[Option<JsObject>; 4]>,
+    builtins: RefCell<HashMap<&'static str, JsValue>>,
     /// The key under which a proxy's `get` trap hands out its target.
     target_symbol: JsSymbol,
     /// How deeply Rust is nested inside calls into script.
@@ -384,7 +385,8 @@ impl Runtime {
             window_cache: RefCell::new(Vec::new()),
             weak_ref: RefCell::new(None),
             prelude: RefCell::new(None),
-            typed: RefCell::new([None, None, None]),
+            typed: RefCell::new([None, None, None, None]),
+            builtins: RefCell::new(HashMap::new()),
             target_symbol: JsSymbol::new(Some(js_string!("catpaw.target")))
                 .expect("symbol allocation cannot fail this early"),
             depth: Cell::new(0),
@@ -1961,13 +1963,38 @@ fn define_attr(ctx: &Context, holder: &JsObject, attr: &AttrDef) {
 }
 
 fn define_op(ctx: &Context, holder: &JsObject, op: &OpDef) {
-    let f = function(
-        ctx,
-        NativeFunction::from_fn_ptr(op.func),
-        op.name,
-        op.length,
-        false,
-    );
+    let native = if op.name == "matchMedia" {
+        // The embedded media parser cannot represent reduced-motion defaults.
+        // Device emulation may still override this configurable result.
+        let func = op.func;
+        NativeFunction::from_copy_closure(move |this, args, ctx| {
+            let value = func(this, args, ctx)?;
+            if let Some(query) = arg(args, 0).as_string() {
+                let normalized = query
+                    .to_std_string_lossy()
+                    .split_ascii_whitespace()
+                    .collect::<String>();
+                if normalized.eq_ignore_ascii_case("(prefers-reduced-motion:no-preference)")
+                    && let Some(result) = value.as_object()
+                {
+                    result.define_property_or_throw(
+                        js_string!("matches"),
+                        PropertyDescriptor::builder()
+                            .value(true)
+                            .writable(false)
+                            .enumerable(false)
+                            .configurable(true)
+                            .build(),
+                        ctx,
+                    )?;
+                }
+            }
+            Ok(value)
+        })
+    } else {
+        NativeFunction::from_fn_ptr(op.func)
+    };
+    let f = function(ctx, native, op.name, op.length, false);
     holder.insert_property(JsString::from(op.name), method_descriptor(f));
 }
 
@@ -2248,6 +2275,8 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
     // when the first access comes from a native wrapper instead of a global.
     if def.name == "Element" {
         typed::element(ctx, &proto);
+    } else if def.name == "HTMLElement" {
+        typed::editing(ctx, &proto);
     }
     let extra = match def.name {
         "HTMLTableRowElement"
@@ -2272,7 +2301,7 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
 #[path = "typed.rs"]
 mod typed;
 
-fn install_namespace(ctx: &mut Context, def: &'static NamespaceDef) {
+fn namespace_object(ctx: &Context, def: &'static NamespaceDef) -> JsObject {
     let namespace = JsObject::with_object_proto(ctx.intrinsics());
     if def.name == "CSS" {
         typed::factories(ctx, &namespace);
@@ -2289,8 +2318,7 @@ fn install_namespace(ctx: &mut Context, def: &'static NamespaceDef) {
             .configurable(true)
             .build(),
     );
-    ctx.global_object()
-        .insert_property(JsString::from(def.name), hidden_descriptor(namespace));
+    namespace
 }
 
 fn extension_call(ctx: &mut Context, source: &str, args: &[JsValue]) -> JsResult<JsValue> {
@@ -2323,7 +2351,23 @@ fn legacy_constructor(ctx: &mut Context, key: &'static str) -> JsResult<JsValue>
 // has already replaced it. Each factory runs in its own document realm.
 fn lazy_builtin(ctx: &mut Context, key: &'static str) {
     let getter = NativeFunction::from_copy_closure(move |_, _, ctx| {
+        let rt = runtime(ctx);
+        // A running Boa inline cache can remember the getter slot. Never
+        // replace that slot with a data value while executing the getter.
+        if let Some(value) = rt.builtins.borrow().get(key).cloned() {
+            return Ok(value);
+        }
         let value = match key {
+            "visualViewport" => ctx.eval(boa_engine::Source::from_bytes(include_str!(
+                "extensions/viewport.js"
+            )))?,
+            "CSS" => {
+                let def = crate::generated::NAMESPACES
+                    .iter()
+                    .find(|def| def.name == key)
+                    .ok_or_else(|| type_error("Missing CSS namespace"))?;
+                namespace_object(ctx, def).into()
+            }
             "NodeFilter" => ctx.eval(boa_engine::Source::from_bytes(include_str!(
                 "extensions/filter.js"
             )))?,
@@ -2337,15 +2381,18 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
             )?,
             _ => legacy_constructor(ctx, key)?,
         };
-        ctx.global_object().define_property_or_throw(
-            JsString::from(key),
-            hidden_descriptor(value.clone()),
-            ctx,
-        )?;
+        rt.builtins.borrow_mut().insert(key, value.clone());
         Ok(value)
     });
     let setter = NativeFunction::from_copy_closure(move |this, args, ctx| {
         let receiver = this.as_object().unwrap_or_else(|| ctx.global_object());
+        if JsObject::equals(&receiver, &ctx.global_object()) {
+            runtime(ctx)
+                .builtins
+                .borrow_mut()
+                .insert(key, arg(args, 0).clone());
+            return Ok(JsValue::undefined());
+        }
         receiver.define_property_or_throw(
             JsString::from(key),
             hidden_descriptor(arg(args, 0).clone()),
@@ -2427,7 +2474,14 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
     }
     for def in crate::generated::NAMESPACES {
         if def.exposed.includes(realm) {
-            install_namespace(ctx, def);
+            if def.name == "CSS" {
+                lazy_builtin(ctx, def.name);
+            } else {
+                global.insert_property(
+                    JsString::from(def.name),
+                    hidden_descriptor(namespace_object(ctx, def)),
+                );
+            }
         }
     }
     for key in [
@@ -2439,13 +2493,17 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
     }
     typed::globals(ctx, realm);
     if matches!(realm, Realm::Window) {
-        for key in ["TouchEvent", "Image", "Audio", "Option"] {
+        for key in ["TouchEvent", "Image", "Audio", "Option", "visualViewport"] {
             if !global.has_own_property(JsString::from(key), ctx)? {
                 lazy_builtin(ctx, key);
             }
         }
     }
     let offscreen = NativeFunction::from_copy_closure(|_, _, ctx| {
+        let rt = runtime(ctx);
+        if let Some(value) = rt.builtins.borrow().get("OffscreenCanvas").cloned() {
+            return Ok(value);
+        }
         let allocate = NativeFunction::from_copy_closure(|_, _, ctx| {
             let rt = runtime(ctx);
             let id = rt
@@ -2461,11 +2519,9 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
             .as_callable()
             .ok_or_else(|| type_error("Canvas factory"))?;
         let class = create.call(&JsValue::undefined(), &[make.into()], ctx)?;
-        ctx.global_object().define_property_or_throw(
-            js_string!("OffscreenCanvas"),
-            hidden_descriptor(class.clone()),
-            ctx,
-        )?;
+        rt.builtins
+            .borrow_mut()
+            .insert("OffscreenCanvas", class.clone());
         Ok(class)
     });
     let alias = NativeFunction::from_copy_closure(|_, _, ctx| {

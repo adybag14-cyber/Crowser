@@ -17,6 +17,12 @@ mod sheets;
 mod tools;
 mod worker;
 
+// The Linux workers perform many small, short-lived DOM and JS allocations.
+// Use the same allocator on glibc and musl. Other targets retain the system one.
+#[cfg(target_os = "linux")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 const STACK: usize = catpaw_engine::PAGE_STACK_SIZE;
 
 fn dispatch() -> anyhow::Result<u8> {

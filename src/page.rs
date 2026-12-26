@@ -143,13 +143,14 @@ impl Session {
                 html = prepared.0;
                 sources = prepared.1;
             }
-            let device = json!({"dark":j.dark,"reduce":j.reduced_motion,"print":j.print_media,"width":j.width,"height":j.height,"scale":j.scale});
-            let platform = format!(
-                "{}\n{}\n__crowserDevice({device});",
-                include_str!("web.js"),
-                include_str!("visibility.js")
-            );
-            options.document_start = Some(platform.into());
+            // Standard viewport metrics already come from PageConfig. Only
+            // interactive emulation and explicit media overrides need the
+            // dynamic device hook, which must run before document scripts.
+            if interactive || j.dark || j.reduced_motion || j.print_media {
+                let device = json!({"dark":j.dark,"reduce":j.reduced_motion,"print":j.print_media,"width":j.width,"height":j.height,"scale":j.scale});
+                let platform = format!("{}\n__crowserDevice({device});", include_str!("web.js"));
+                options.document_start = Some(platform.into());
+            }
             if !self.init.is_empty() {
                 let source = self.init.join("\n;\n").replace("</script", "<\\/script");
                 let pre = format!("<script>{source}\ndocument.currentScript?.remove()</script>");

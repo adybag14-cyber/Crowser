@@ -87,6 +87,7 @@ sudo unshare --mount --net --pid --fork bash -eu -c '
     test "$(invoke eval --html "<p>hello</p>" --script "document.body.textContent.length")" = 5
     test "$(invoke eval --html "<p>Android</p>" --script "new DOMMatrix().scale(3).transformPoint({x:4}).x")" = 12
     test "$(invoke eval --html "<p>Android</p>" --script "CSS.cm(2.54).to(CSS.px(0).unit).value.toFixed(0) === String(96)")" = true
+    test "$(invoke eval --html "<p>Android</p>" --script "Array.from({length:3},(_,i)=>new Image(i+1).width).join(String()) === String(123)")" = true
     invoke screenshot --html "<h1>Android</h1>" --viewport 200x100 -o /data/local/tmp/shot.png
     file root/data/local/tmp/shot.png | grep "PNG image data, 200 x 100"
 '

@@ -37,3 +37,9 @@ Each checked item above records an implemented work area. [Coverage](COVERAGE.md
 - [x] Profile JS startup, transport, visibility and capture. Recheck previous losing workloads using the unchanged inputs.
 - [x] Publish verified follow-up archives, notices, checksums, per-case results and limitations.
 - [ ] Close the remaining Chromium conformance gap. Functional, visual and crash counts must be checked separately.
+
+## 0.2.2 fixes
+
+- [x] Correct repeated global reads, default media queries and editing state. Exercise loops and setter overrides.
+- [x] Evaluate an alternative Linux allocator and defer optional page setup.
+- [ ] Verify the package checks and repeat the same paired measurements for the fixed version.

@@ -64,6 +64,9 @@ def validate(file, platform, version, commit):
         for required in ["LICENSE","NOTICE.md","THIRD-PARTY.txt","licenses/DejaVu.txt",
                          "licenses/CatPaw.txt","README.md","COVERAGE.md"]:
             assert read(stem+"/"+required)
+        if platform.startswith("linux-") and tuple(map(int,version.split(".")))>=(0,2,2):
+            assert b"Microsoft Corporation" in read(stem+"/licenses/mimalloc.txt")
+            assert b"libmimalloc-sys" in read(stem+"/THIRD-PARTY.txt")
         info=json.loads(read(stem+"/BUILD.json"))
         assert (info["platform"],info["version"],info["target"])==(platform,version,PLATFORMS[platform])
         assert info["source"]==commit, (info["source"],commit)
@@ -82,7 +85,7 @@ def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("directory",type=Path)
     parser.add_argument("revision",help="full 40-character Git commit used for the build")
-    parser.add_argument("--version",default="0.2.0")
+    parser.add_argument("--version",default="0.2.2")
     parser.add_argument("--targets",nargs="+",choices=PLATFORMS,default=sorted(PLATFORMS))
     args=parser.parse_args()
     if not __debug__ or len(args.revision)!=40:

@@ -1,41 +1,6 @@
 // DOM and Web IDL members missing from the embedded engine. These additions
 // stay within the document realm and never receive bindings to host services.
 (() => {
-  const define = (prototype, name, get, set) => {
-    if (prototype && !(name in prototype))
-      Object.defineProperty(prototype, name, { configurable: true, get, set });
-  };
-  const reflect = (prototype, name, attr = name) => {
-    define(
-      prototype,
-      name,
-      function () {
-        return this.getAttribute(attr) ?? "";
-      },
-      function (value) {
-        this.setAttribute(attr, String(value));
-      },
-    );
-  };
-  reflect(HTMLElement.prototype, "contentEditable", "contenteditable");
-  define(HTMLElement.prototype, "isContentEditable", function () {
-    const a = this.closest("[contenteditable]");
-    return !!a && a.getAttribute("contenteditable").toLowerCase() !== "false";
-  });
-  if (!globalThis.visualViewport) {
-    const viewport = new EventTarget();
-    const fields = {
-      width: () => innerWidth,
-      height: () => innerHeight,
-      pageLeft: () => scrollX,
-      pageTop: () => scrollY,
-      offsetLeft: () => 0,
-      offsetTop: () => 0,
-      scale: () => 1,
-    };
-    for (const [name, get] of Object.entries(fields)) define(viewport, name, get);
-    define(globalThis, "visualViewport", () => viewport);
-  }
   const match = globalThis.matchMedia?.bind(globalThis);
   const device = {};
   if (match) {

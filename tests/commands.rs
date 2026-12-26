@@ -419,3 +419,97 @@ fn typed_expressions_keep_units_and_reject_non_css_input() {
         json!([true, 3, "em", 106, "--ink", "--fallback", true])
     );
 }
+
+#[test]
+fn default_viewport_and_dom_hooks_are_available_before_inline_scripts() {
+    let result = json(&[
+        "eval",
+        "--viewport",
+        "640x420",
+        "--scale",
+        "2",
+        "--html",
+        r#"
+       <div contenteditable><span id="item">tea</span></div>
+       <script>
+          const item=document.getElementById('item');
+          const inherited=item.isContentEditable;
+          item.contentEditable="false";
+          const disabled=!item.isContentEditable;
+          item.contentEditable="inherit";
+          globalThis.result=[innerWidth,innerHeight,screen.width,devicePixelRatio,visualViewport.width,
+            inherited,disabled,item.contentEditable,item.isContentEditable,item.checkVisibility(),
+            matchMedia('screen').matches,CSS.px(8).value];
+       </script>"#,
+        "--script",
+        "result",
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            640, 420, 640, 2, 640, true, true, "inherit", true, true, true, 8
+        ])
+    );
+}
+#[test]
+fn requested_media_preferences_apply_before_script() {
+    let result = json(&[
+        "eval",
+        "--dark",
+        "--html",
+        "<script>window.dark=matchMedia('(prefers-color-scheme: dark)').matches</script>",
+        "--script",
+        "dark",
+    ]);
+    assert_eq!(result, json!(true));
+}
+
+#[test]
+fn repeated_lazy_access_keeps_constructor_and_namespace_identity() {
+    let result = json(&[
+        "eval",
+        "--html",
+        "<main></main>",
+        "--script",
+        r#"(()=>{
+        const uses=Array.from({length:4},(_,i)=>[
+            new Image(i+5).width, new Option("text",String(i)).value, NodeFilter.FILTER_ACCEPT,
+            new OffscreenCanvas(3,4).height,CSS.px(i).value,CSS.supports("width","4px"),
+            visualViewport === visualViewport,typeof TouchEvent
+        ]);
+        const original=Image;
+        Image=class {constructor(){this.width=12}};
+        const widths=Array.from({length:2},()=>new Image().width);
+        Image=original;
+        return [uses,widths,new Image(15).width];
+    })()"#,
+    ]);
+    for i in 0..4 {
+        assert_eq!(
+            result[0][i],
+            json!([i + 5, i.to_string(), 1, 4, i, true, true, "function"])
+        );
+    }
+    assert_eq!(result[1], json!([12, 12]));
+    assert_eq!(result[2], 15);
+}
+
+#[test]
+fn media_queries_follow_default_and_emulated_motion_preferences() {
+    let expr = r#"["(prefers-reduced-motion: no-preference)", "(prefers-reduced-motion: reduce)"].map(q=>matchMedia(q).matches)"#;
+    assert_eq!(
+        json(&["eval", "--html", "<p>doc</p>", "--script", expr]),
+        json!([true, false])
+    );
+    assert_eq!(
+        json(&[
+            "eval",
+            "--html",
+            "<p>doc</p>",
+            "--reduced-motion",
+            "--script",
+            expr
+        ]),
+        json!([false, true])
+    );
+}

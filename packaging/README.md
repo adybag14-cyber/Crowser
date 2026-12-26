@@ -1,6 +1,6 @@
-# Crowser 0.2.1 downloads
+# Crowser 0.2.2 downloads
 
-The [GitHub release](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.2.1) has ten archives. Choose the operating system and processor of the machine where Crowser will run. Intel and AMD desktop PCs usually use x64. Apple silicon uses arm64.
+The [GitHub release](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.2.2) has ten archives. Choose the operating system and processor of the machine where Crowser will run. Intel and AMD desktop PCs usually use x64. Apple silicon uses arm64.
 
 | Build | CPU | Runtime checks |
 | --- | --- | --- |
@@ -10,26 +10,26 @@ The [GitHub release](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.2
 | Linux musl | x64 and arm64 | Static binaries on Ubuntu 24.04. Additional x64 verification on Ubuntu 20.04 |
 | Android NDK | x64 and arm64 | API 26 build target. Command-line execution with the API 28 linker and Bionic on Linux hosts of each CPU type |
 
-Android packages contain a command-line executable for an environment that allows native programs. There is no APK, phone UI, iOS package or physical device test. No release binary has a publisher signature or macOS notarization. The portable builds override the repository’s CPU-specific flag while keeping the optimised release profile.
+Android packages contain a command-line executable for an environment that allows native programs. There is no APK, phone UI, iOS package or physical device test. No release binary has a publisher signature or macOS notarization. Linux uses mimalloc on both glibc and musl. The portable builds override the repository’s CPU-specific flag while keeping the optimised release profile.
 
 ## Check and run
 
 Download the archive and SHA256SUMS from the same release. Compare the SHA-256 digest with the line naming your archive. On Windows PowerShell, run the following from the download directory.
 
 ```powershell
-$name = 'crowser-0.2.1-windows-x64.zip'
+$name = 'crowser-0.2.2-windows-x64.zip'
 $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $name).Hash
 if ((Get-Content -LiteralPath SHA256SUMS) -notcontains "$hash  $name") { throw 'Digest mismatch' }
 Expand-Archive -LiteralPath $name -DestinationPath .
-.\crowser-0.2.1-windows-x64\crowser.exe version
+.\crowser-0.2.2-windows-x64\crowser.exe version
 ```
 
 On Linux, using the static x64 example, run these commands from the download directory.
 
 ```sh
-grep '  crowser-0.2.1-linux-musl-x64.tar.gz$' SHA256SUMS | sha256sum -c - &&
-tar -xzf crowser-0.2.1-linux-musl-x64.tar.gz &&
-./crowser-0.2.1-linux-musl-x64/crowser markdown --html '<h1>Ready</h1>'
+grep '  crowser-0.2.2-linux-musl-x64.tar.gz$' SHA256SUMS | sha256sum -c - &&
+tar -xzf crowser-0.2.2-linux-musl-x64.tar.gz &&
+./crowser-0.2.2-linux-musl-x64/crowser markdown --html '<h1>Ready</h1>'
 ```
 
 On macOS, select macos-arm64 or macos-x64 and use `shasum -a 256 -c -` in place of `sha256sum -c -`. Each archive contains BUILD.json with the exact source, compiler, build flags, platform, test type and executable digest.
@@ -41,11 +41,11 @@ The [packaging workflow](../.github/workflows/platforms.yml) uses Rust 1.99.1. T
 The [archive verifier](verify.py) checks target, source, required notices, executable bits, binary architecture and checksums before writing SHA256SUMS. The [upload check](check_upload.py) compares every filename, size and SHA-256 digest against the GitHub API and checks the published tag. To repeat these checks from the repository with Python 3.12, Git and the GitHub CLI, use the commands below while the original workflow artifacts remain available. For published downloads the archive hashes remain available in SHA256SUMS after workflow artifacts expire.
 
 ```sh
-REV=$(git rev-list -n 1 v0.2.1)
+REV=$(git rev-list -n 1 v0.2.2)
 RUN=$(gh run list --commit "$REV" --status success --json databaseId --jq '.[0].databaseId')
-gh run download "$RUN" --dir dist/0.2.1
-python3 packaging/verify.py dist/0.2.1 "$REV" --version 0.2.1
-python3 packaging/check_upload.py dist/0.2.1 "$REV" --version 0.2.1
+gh run download "$RUN" --dir dist/0.2.2
+python3 packaging/verify.py dist/0.2.2 "$REV" --version 0.2.2
+python3 packaging/check_upload.py dist/0.2.2 "$REV" --version 0.2.2
 ```
 
 Run the last command with `--draft` to check assets before publication. The git tag points to the revision used to compile the programs. Benchmark reports, lab scripts and subsequent documentation are maintained on [the port branch](https://github.com/adybag14-cyber/Crowser/tree/port/rust-browser).

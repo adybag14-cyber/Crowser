@@ -2,6 +2,10 @@
 
 Baseline source [7930f96](https://github.com/context-dot-dev/blood-browser/tree/7930f96fe879378198cea02b83ea434246986418) and [released Blood Browser 0.1.1](https://github.com/context-dot-dev/blood-browser/releases/tag/v0.1.1). Crowser implements the application and reading logic in Rust. It uses external Rust engine components instead of translating the original VM, rendering engine and networking stack line by line. The application contains no fallback to the Blood executable.
 
+## 0.2.2 changes
+
+The page caches its lazy properties in a per-realm table. It leaves the active getter intact when returning a value. This fixes a repeated `new Image(...)` loop failing after the first pass. HTML editing states now inherit from the nearest valid ancestor. The standard page viewport comes directly from the engine. The capture and emulation paths retain their scale and explicit preference support. Linux builds share an allocator choice across glibc and musl. See the [mimalloc notice](licenses/mimalloc.txt).
+
 ## 0.2.1 additions
 
 - **Web fonts and stylesheets.** [Font loading](src/fonts.rs) and [stylesheet imports](src/sheets.rs) apply to screenshot and print layout. They handle same-origin, embedded and permitted local sources, media queries and bounded import chains. WOFF and WOFF2 decoding uses wuff. Remote font files are scoped to a single capture. Cross-origin font loading, all CSS descriptors, advanced import conditions, script layout metrics and document.fonts events remain incomplete.

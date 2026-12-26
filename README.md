@@ -6,11 +6,13 @@ A Rust port of [Blood Browser](https://github.com/context-dot-dev/blood-browser)
 
 [Performance results](bench/RESULTS.md) · [Feature coverage and limits](COVERAGE.md) · [Test instructions](TESTING.md) · [Plan](PLAN.md) · [Work log](WORKLOG.md)
 
-## Download Crowser 0.2.1
+## Download Crowser 0.2.2
 
-[Get a release archive](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.2.1) for Windows, macOS, Linux with glibc, Linux with musl or Android. Each comes in x64 and ARM64. Android support is for the command line. The [download guide](packaging/README.md) includes checksum verification, runtime checks and platform limits.
+[Get a release archive](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.2.2) for Windows, macOS, Linux with glibc, Linux with musl or Android. Each comes in x64 and ARM64. Android support is for the command line. The [download guide](packaging/README.md) includes checksum verification, runtime checks and platform limits.
 
 Unpack the archive and run `crowser version` or `.\crowser.exe version`. Add the unpacked directory to PATH to run the examples below. These experimental packages use portable CPU settings and have no publisher signature.
+
+0.2.2 fixes repeated constructor access inside loops, defers more browser setup, corrects editing inheritance and uses mimalloc on Linux. The downloadable archives include earlier measurements for reference. Current reports live on the [port branch](https://github.com/adybag14-cyber/Crowser/tree/port/rust-browser/bench).
 
 0.2.1 adds local and same-origin web fonts in captures, CSS imports, partial CSS Typed OM, matrix and point geometry, and deferred loading of script interfaces. The [coverage notes](COVERAGE.md) describe the supported subset.
 
@@ -20,7 +22,7 @@ Unpack the archive and run `crowser version` or `.\crowser.exe version`. Add the
 
 Crowser 0.2.1 matched the released Blood CLI on all 364 extraction inputs. The full set of CDP, Puppeteer and Playwright checks passed 222 of 360 cases with Crowser and 345 with Blood. Review the [individual outcomes](bench/protocol-results.json) for the operations you rely on. The [coverage notes](COVERAGE.md) also describe JavaScript, graphics and isolation limits.
 
-### Speed against Blood Browser 0.1.1
+### 0.2.1 speed against Blood Browser 0.1.1
 
 The same Linux host ran 100 measured pairs per job. Each cell shows **Crowser wins / Blood wins / inconclusive** out of 12 comparable jobs. PDF is timed separately because the two programs produce different documents.
 
@@ -32,7 +34,7 @@ The same Linux host ran 100 measured pairs per job. Each cell shows **Crowser wi
 
 On this machine the native port took 5.743 ms for a warm worker to create and query 200 DOM nodes. Blood took 4.612 ms. The native loopback HTTP lead was narrow. Its bootstrap interval started at 1.001×. The reports include input definitions, output checks, sample data and uncertainty.
 
-### Standards coverage
+### 0.2.1 standards coverage
 
 Crowser is well below Chromium on functional and visual coverage. The [paired WPT report](bench/wpt/README.md) uses Blood’s pinned selection of 50,743 files, including every error and timeout. This is a local subset of Web Platform Tests.
 

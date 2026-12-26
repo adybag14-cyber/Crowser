@@ -11,3 +11,5 @@ Cargo uses local path overrides so these changes apply to the engine and its cal
 These patches are part of Crowser’s build and must be reviewed when updating CatPaw. The other dependencies are locked registry packages.
 
 In 0.2.1 the bindings also defer the clone algorithm and attach stream, table, form and media helpers at first use. The new [typed CSS and geometry bindings](catpaw-bindings-boa/src/typed.rs) have document-local caches. Their scripts use the same CSS declarations as the existing CSSOM. Font loading, font decoding limits and stylesheet imports live in the application layer.
+
+In 0.2.2 newly created built-in values are cached in the owning realm instead of overwriting a live accessor during its own getter. Viewport, editing, CSS namespace and visibility helpers initialize when requested. Ordinary pages get their dimensions from the engine configuration. Interactive sessions and explicitly emulated media still receive the document-start override script.
