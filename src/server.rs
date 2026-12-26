@@ -588,6 +588,14 @@ fn connection(stream: TcpStream, state: &State) -> Result<()> {
 }
 pub fn serve(args: Vec<String>) -> Result<u8> {
     let mut opts = Options::parse_from(args);
+    // Connection threads are short lived. A delayed purge can keep hundreds
+    // of their free pages resident after a burst, even when the server is
+    // idle. Apply this only to the listener process, preserving a supplied
+    // allocator setting. Page workers start fresh with their own heaps.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("MIMALLOC_PURGE_DELAY").is_none() {
+        mimalloc::option_set(mimalloc::sys::mi_option_purge_delay, 0);
+    }
     if let Some(file) = &opts.token_file {
         opts.token = Some(
             std::fs::read_to_string(file)
