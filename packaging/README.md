@@ -48,4 +48,10 @@ python3 packaging/verify.py dist/0.2.2 "$REV" --version 0.2.2
 python3 packaging/check_upload.py dist/0.2.2 "$REV" --version 0.2.2
 ```
 
-Run the last command with `--draft` to check assets before publication. The git tag points to the revision used to compile the programs. Benchmark reports, lab scripts and subsequent documentation are maintained on [the port branch](https://github.com/adybag14-cyber/Crowser/tree/port/rust-browser).
+Run the last command with `--draft` to check assets before publication. The git tag points to the revision used to compile the programs. Benchmark reports, lab scripts and subsequent documentation are maintained on [main](https://github.com/adybag14-cyber/Crowser/tree/main).
+
+## Retrying an unavailable macOS ARM64 runner
+
+The [Apple silicon retry workflow](../.github/workflows/macos-retry.yml) takes the original full Git revision and runner image. Both native runner choices use the same target and run the command, DOM and screenshot checks. A separately supported Intel host builds the Apple silicon target with the macOS SDK and checks the architecture, executable type, linked system library and ad hoc linker signature. Its BUILD.json records that validation mode. Such a cross-build has no Apple silicon execution result.
+
+Keep the exact checked-out revision for the release. Verify every archive with `packaging/verify.py`, including any separately retried artifact, and compare all remote digests after upload. The earlier [Android verification workflow](../.github/workflows/android-cli.yml) can consume both Android artifacts from the main build when the job matrix stops before running its Bionic tests.

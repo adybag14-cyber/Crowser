@@ -65,13 +65,22 @@ def test(exe, version):
 
 
 def main():
+    global ROOT
     arg = argparse.ArgumentParser()
     arg.add_argument("platform")
     arg.add_argument("target")
+    arg.add_argument("--source",type=Path,help="Use a separately checked-out build tree")
+    arg.add_argument("--cross-apple-silicon",action="store_true",
+                     help="Inspect an Apple silicon Mach-O cross-built on Intel macOS")
     args = arg.parse_args()
     if not __debug__:
         raise RuntimeError("enable assertions")
+    if args.source:
+        ROOT=args.source.resolve(strict=True)
     triple = args.target
+    if args.cross_apple_silicon and (args.platform!="macos-arm64" or triple!="aarch64-apple-darwin"
+            or platform.system()!="Darwin" or platform.machine()!="x86_64"):
+        arg.error("--cross-apple-silicon requires an ARM64 target and Intel macOS host")
     windows = args.platform.startswith("windows")
     android = args.platform.startswith("android")
     metadata = json.loads(run("cargo","metadata","--format-version","1","--locked",
@@ -102,6 +111,17 @@ def main():
             assert "ELF64" in header and "/system/bin/linker64" in interpreter
             assert ("AArch64" if "arm64" in args.platform else "X86-64") in header
             info.update(validation="Android NDK cross-build and ELF inspection",android_min_api=int(os.environ["ANDROID_MIN_API"]))
+        elif args.cross_apple_silicon:
+            assert "host: x86_64-apple-darwin" in info["rustc"]
+            arm=folder/exe.name
+            assert run("lipo","-archs",str(arm)).strip()=="arm64"
+            header=run("otool","-hv",str(arm))
+            assert "ARM64" in header and "EXECUTE" in header
+            linked=run("otool","-L",str(arm))
+            assert "libSystem.B.dylib" in linked
+            run("codesign","--verify",str(arm))
+            info.update(validation="Intel macOS cross-build, ARM64 Mach-O and linker signature inspection",
+                        host="x86_64-apple-darwin")
         else:
             assert "host: "+triple.split("-")[0]+"-" in info["rustc"]
             if "musl" in triple:

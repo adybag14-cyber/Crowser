@@ -6,11 +6,12 @@ on:
         description: Full Git revision of the portable build
         required: true
       runner:
-        description: Apple silicon environment
+        description: Apple silicon build environment (Intel uses cross-compilation)
         type: choice
         options:
           - macos-26
           - macos-15
+          - macos-15-intel
         required: true
 permissions:
   contents: read
@@ -26,40 +27,60 @@ jobs:
       CARGO_PROFILE_RELEASE_STRIP: symbols
       RUSTFLAGS: '-C debuginfo=0'
       REVISION: ${{ inputs.revision }}
+      CROSS_ARM: ${{ inputs.runner == 'macos-15-intel' }}
     steps:
       - name: Confirm revision and architecture
         shell: bash
         run: |
           set -euo pipefail
           [[ "$REVISION" =~ ^[a-f0-9]{40}$ ]]
-          test "$(uname -m)" = arm64
+          if [[ "$CROSS_ARM" == true ]]; then test "$(uname -m)" = x86_64; else test "$(uname -m)" = arm64; fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          path: tooling
+          sparse-checkout: packaging
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           ref: ${{ inputs.revision }}
-      - name: Select native toolchain
+          path: browser
+      - name: Select host toolchain and ARM64 target
+        working-directory: browser
         shell: bash
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$REVISION"
-          rustup toolchain install "$TOOLCHAIN-$TARGET" --profile minimal --no-self-update
-          echo "RUSTUP_TOOLCHAIN=$TOOLCHAIN-$TARGET" >> "$GITHUB_ENV"
-          rustc "+$TOOLCHAIN-$TARGET" -Vv
+          host="$TARGET"
+          if [[ "$CROSS_ARM" == true ]]; then host=x86_64-apple-darwin; fi
+          rustup toolchain install "$TOOLCHAIN-$host" --profile minimal --no-self-update
+          if [[ "$CROSS_ARM" == true ]]; then
+            rustup target add --toolchain "$TOOLCHAIN-$host" "$TARGET"
+            echo "SDKROOT=$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
+            echo "MACOSX_DEPLOYMENT_TARGET=11.0" >> "$GITHUB_ENV"
+          fi
+          echo "RUSTUP_TOOLCHAIN=$TOOLCHAIN-$host" >> "$GITHUB_ENV"
+          rustc "+$TOOLCHAIN-$host" -Vv
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          path: target
-          key: portable-2-${{ env.TARGET }}-${{ env.TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: portable-2-${{ env.TARGET }}-${{ env.TOOLCHAIN }}-
-      - name: Compile and test the archive
+          path: browser/target
+          key: portable-2-${{ inputs.runner }}-${{ env.TARGET }}-${{ env.TOOLCHAIN }}-${{ hashFiles('browser/Cargo.lock') }}
+          restore-keys: portable-2-${{ inputs.runner }}-${{ env.TARGET }}-${{ env.TOOLCHAIN }}-
+      - name: Compile and check the archive
+        working-directory: browser
         shell: bash
         run: |
           set -euo pipefail
           cargo build --locked --release --target "$TARGET"
-          python3 packaging/archive.py macos-arm64 "$TARGET"
+          if [[ "$CROSS_ARM" == true ]]; then
+            python3 ../tooling/packaging/archive.py macos-arm64 "$TARGET" --source . --cross-apple-silicon
+          else
+            python3 packaging/archive.py macos-arm64 "$TARGET"
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: crowser-macos-arm64
-          path: dist/*
+          path: browser/dist/*
           if-no-files-found: error
           compression-level: 0
           retention-days: 7

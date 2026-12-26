@@ -71,7 +71,11 @@ def validate(file, platform, version, commit):
         assert (info["platform"],info["version"],info["target"])==(platform,version,PLATFORMS[platform])
         assert info["source"]==commit, (info["source"],commit)
         assert info["rustflags"] and "target-cpu=native" not in info["rustflags"]
-        assert info["validation"].startswith("Android" if platform.startswith("android") else "Native")
+        cross = platform=="macos-arm64" and info["validation"]=="Intel macOS cross-build, ARM64 Mach-O and linker signature inspection"
+        if cross:
+            assert info["host"]=="x86_64-apple-darwin" and "host: x86_64-apple-darwin" in info["rustc"]
+        else:
+            assert info["validation"].startswith("Android" if platform.startswith("android") else "Native")
         data=read(exe)
         assert digest(data)==info["binary_sha256"]
         machine(data,platform)

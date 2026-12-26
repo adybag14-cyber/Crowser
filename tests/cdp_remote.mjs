@@ -125,6 +125,28 @@ try {
   assert.equal((await fetch(base+"/json/close/"+newTarget.id)).status,200);
   assert.ok(!(await (await fetch(base+"/json/list")).json()).some(t=>t.id===newTarget.id));
   console.log("CDP page creation, discovery, reconnection and closure passed");
+  const browser=(await (await fetch(base+"/json/version")).json()).webSocketDebuggerUrl;
+  await connect(browser);
+  const {targetId:kept}=await send("Target.createTarget",{url:"about:blank"});
+  const {browserContextId}=await send("Target.createBrowserContext",{disposeOnDetach:true});
+  const {targetId:transient}=await send("Target.createTarget",{url:"about:blank",browserContextId});
+  const closed=once(ws,"close");
+  ws.close();
+  await closed;
+  await connect(browser);
+  const openPages=async()=>(await send("Target.getTargets")).targetInfos.map(t=>t.targetId);
+  let targets=await openPages();
+  for(let i=0;i<20&&targets.includes(transient);i++) {
+    await new Promise(r=>setTimeout(r,20));
+    targets=await openPages();
+  }
+  assert.ok(targets.includes(kept));
+  assert.ok(!targets.includes(transient));
+  const values=await Promise.all(Array.from({length:160},()=>run(
+    "window.sequence=(window.sequence||0)+1")));
+  assert.deepEqual(values.map(v=>v.result.value), Array.from({length:160},(_,i)=>i+1));
+  await send("Target.closeTarget",{targetId:kept});
+  console.log("Shared targets, disposal on disconnect and pipelined commands passed");
 } finally {
   ws?.close();
   child.kill();
