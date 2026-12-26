@@ -70,3 +70,9 @@ In dev.18 the graph encoder returns private handles for stream transport. CatPaw
 ## Collapsed table borders
 
 Crowser's CatPaw layout and painting changes share a grid of resolved border segments. The Stylo to Taffy wrapper accepts optional per-side used widths. Computed CSS values remain available to script. No extra rendering dependency is required.
+
+## Counter styles
+
+Stylo accepts counter style rules and uses initial device font metrics for numeric descriptor calculations. CatPaw Style exposes the winning descriptors and implements checked CSSOM edits. CatPaw Layout formats markers and generated counter text.
+
+The [additional stylesheet](catpaw-style/src/counter-styles.css) contains the 134 named styles in the W3C [Ready-made Counter Styles source](https://github.com/w3c/predefined-counter-styles/blob/0705852c9edacef11520e7b30a9dfc1b283c9b8c/index.html) outside Stylo's existing predefined list. The source SHA-256 is 7b043317aa58e6a2320969946fff34e5c180ee0f20a941a8502d21569343254f. The embedded CSS rules were extracted without comments and with whitespace normalized. See the [W3C license and attribution](../licenses/w3c-counter-styles.txt).

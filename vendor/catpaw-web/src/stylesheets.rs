@@ -511,6 +511,9 @@ pub(crate) fn with_engine<R>(page: &PageState, f: impl FnOnce(&mut StyleEngine, 
                 sheets.iter().map(|(key, text)| (*key, &**text)).collect();
             let mut changed = engine.set_author_stylesheets(&keyed);
             changed |= apply_shadow_sheets(page, &dom, engine);
+            if changed {
+                crate::layout::sheets_changed(page);
+            }
             crate::layout::log_step(if changed { "sheets-changed" } else { "sheets" }, started);
         }
         if page.fonts.generation.get() != 0 {

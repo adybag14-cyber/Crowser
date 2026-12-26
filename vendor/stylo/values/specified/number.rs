@@ -487,6 +487,36 @@ impl Integer {
         })
     }
 
+    /// Counter style descriptors have no originating element. Resolve
+    /// font-relative lengths in their number expressions with the same
+    /// initial metrics used by the document device.
+    pub fn resolve_counter(&self) -> Option<CSSInteger> {
+        use crate::values::specified::font::*;
+        use crate::values::specified::length::{LengthUnit, NoCalcLength};
+        let Unpacked::Boxed(calc) = self.0.unpack() else {
+            return self.get();
+        };
+        let resolved = calc.node.map_leaves(|leaf| {
+            let Leaf::Length(length) = leaf else {
+                return leaf.clone();
+            };
+            let metric = match length.length_unit() {
+                LengthUnit::Em | LengthUnit::Rem => FONT_MEDIUM_PX,
+                LengthUnit::Ex | LengthUnit::Rex => FONT_MEDIUM_EX_PX,
+                LengthUnit::Ch | LengthUnit::Rch => FONT_MEDIUM_CH_PX,
+                LengthUnit::Cap | LengthUnit::Rcap => FONT_MEDIUM_CAP_PX,
+                LengthUnit::Ic | LengthUnit::Ric => FONT_MEDIUM_IC_PX,
+                LengthUnit::Lh | LengthUnit::Rlh => FONT_MEDIUM_LINE_HEIGHT_PX,
+                _ => return leaf.to_computed_value(None, None),
+            };
+            Leaf::Length(NoCalcLength::from_px(length.unitless_value() * metric))
+        });
+        let Leaf::Number(number) = resolved.resolve().ok()? else {
+            return None;
+        };
+        Some((calc.clamping_mode.clamp(number.get()) + 0.5).floor() as CSSInteger)
+    }
+
     /// Makes sure this number matches the clamping, or errors otherwise.
     pub fn ensure_clamping_mode(&mut self, clamping_mode: AllowedNumericType) -> Result<(), ()> {
         match self.0.unpack_mut() {

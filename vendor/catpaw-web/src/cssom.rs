@@ -345,6 +345,9 @@ pub fn condition_text(cx: &Cx<'_>, this: ObjectId) -> Fallible<String> {
 pub fn rule_name(page: &PageState, id: ObjectId) -> Option<&'static str> {
     page.try_with::<RuleObject, _>(id, |r| {
         let data = r.entry.rule.borrow();
+        if data.kind == 11 {
+            return Some("CSSCounterStyleRule");
+        }
         match data.header.as_deref()?.split_whitespace().next()? {
             "@media" => Some("CSSMediaRule"),
             "@supports" => Some("CSSSupportsRule"),
@@ -356,6 +359,24 @@ pub fn rule_name(page: &PageState, id: ObjectId) -> Option<&'static str> {
         }
     })
     .flatten()
+}
+
+pub fn counter_descriptor(
+    cx: &mut Cx<'_>,
+    this: ObjectId,
+    key: &str,
+    value: Option<&str>,
+) -> Fallible<String> {
+    let (_, entry) = rule_entry(cx, this)?;
+    let (text, mutated) = entry
+        .rule
+        .borrow_mut()
+        .counter_descriptor(key, value)
+        .ok_or_else(|| Exception::type_error("Expected a counter style rule"))?;
+    if mutated {
+        changed(cx.page);
+    }
+    Ok(text)
 }
 
 pub fn insert_group_rule(

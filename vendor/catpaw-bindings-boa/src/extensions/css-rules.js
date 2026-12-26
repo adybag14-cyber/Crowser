@@ -1,4 +1,13 @@
-(Grouping, condition, media) => {
+(Grouping, condition, media, Rule, counter) => {
+  class CSSCounterStyleRule extends Rule {}
+  for (const key of ["name", "system", "symbols", "additiveSymbols", "negative", "prefix",
+                     "suffix", "range", "pad", "fallback", "speakAs"]) {
+    Object.defineProperty(CSSCounterStyleRule.prototype, key, {
+      configurable: true, enumerable: true,
+      get() { return counter(this, key); },
+      set(value) { counter(this, key, value); },
+    });
+  }
   class CSSConditionRule extends Grouping {
     get conditionText() { return condition(this); }
   }
@@ -21,7 +30,7 @@
   }
   class CSSScopeRule extends Grouping {}
   class CSSStartingStyleRule extends Grouping {}
-  const classes = { CSSConditionRule, CSSMediaRule, CSSSupportsRule, CSSContainerRule,
+  const classes = { CSSCounterStyleRule, CSSConditionRule, CSSMediaRule, CSSSupportsRule, CSSContainerRule,
     CSSLayerBlockRule, CSSScopeRule, CSSStartingStyleRule };
   for (const [name, ctor] of Object.entries(classes)) {
     Object.defineProperty(ctor.prototype, Symbol.toStringTag, {value:name, configurable:true});

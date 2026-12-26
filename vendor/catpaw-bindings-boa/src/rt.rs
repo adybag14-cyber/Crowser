@@ -552,7 +552,7 @@ impl Runtime {
         ctx: &mut Context,
     ) -> JsResult<JsObject> {
         let mut proto = proto.or_else(|| self.wrapper_proto(iface, ctx));
-        if iface == I::CSSGroupingRule
+        if matches!(iface, I::CSSGroupingRule | I::CSSRule)
             && let Some(name) = catpaw_web::cssom::rule_name(&self.page, id)
         {
             let ctor = group_class(ctx, name)?
@@ -3827,6 +3827,7 @@ fn read_origin(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsV
 }
 
 const CSS_GROUPS: &[&str] = &[
+    "CSSCounterStyleRule",
     "CSSConditionRule",
     "CSSMediaRule",
     "CSSSupportsRule",
@@ -3863,10 +3864,29 @@ fn group_class(ctx: &mut Context, name: &'static str) -> JsResult<JsValue> {
         Ok(obj)
     });
     let media = function(ctx, media, "media", 1, false);
+    let counter = NativeFunction::from_copy_closure(|_, args, ctx| {
+        let id = object_from_js(arg(args, 0), I::CSSRule, ctx)?;
+        let key = string_from_js(arg(args, 1), ctx)?;
+        let value = args.get(2).map(|v| string_from_js(v, ctx)).transpose()?;
+        let result = with_cx(ctx, |cx| {
+            catpaw_web::cssom::counter_descriptor(cx, id, &key, value.as_deref())
+        });
+        ret(result, ctx)
+    });
+    let counter = function(ctx, counter, "counterDescriptor", 2, false);
+    let rule = rt.constructors.borrow()[I::CSSRule as usize]
+        .clone()
+        .ok_or_else(illegal_invocation)?;
     let classes = extension_call(
         ctx,
         include_str!("extensions/css-rules.js"),
-        &[base.into(), read.into(), media.into()],
+        &[
+            base.into(),
+            read.into(),
+            media.into(),
+            rule.into(),
+            counter.into(),
+        ],
     )?
     .as_object()
     .ok_or_else(illegal_invocation)?;

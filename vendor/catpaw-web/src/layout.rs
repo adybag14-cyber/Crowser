@@ -66,6 +66,13 @@ pub(crate) fn log_step(what: &str, started: Instant) {
     }
 }
 
+/// A counter style or other named rule can change generated content
+/// without changing the computed properties of any individual element.
+/// Keep the previous tree for reuse, but re-evaluate its layout inputs.
+pub(crate) fn sheets_changed(page: &PageState) {
+    page.layouts.current.set(None);
+}
+
 pub(crate) fn invalidate_resources(page: &PageState) {
     page.layouts.current.set(None);
     page.layouts.tree.borrow_mut().take();

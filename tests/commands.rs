@@ -3357,3 +3357,73 @@ fn collapsed_table_tracks_reserve_only_the_winning_half_borders() {
         ])
     );
 }
+
+#[test]
+fn editable_counter_descriptors_keep_identity_and_validate_before_replacement() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<style>@counter-style Foo {system:fixed 3;symbols: A B C}</style><body>"#,
+        "--script",
+        r#"
+        const sheet=document.styleSheets[0], rule=sheet.cssRules[0];
+        const r=[rule.constructor.name,rule instanceof CSSRule,rule instanceof CSSGroupingRule,
+          CSSRule.COUNTER_STYLE_RULE===rule.type,rule.name,rule.system,rule.symbols,rule.prefix];
+        rule.system="numeric";rule.name="none";rule.symbols="X Y; suffix: '!'";
+        r.push(rule.name,rule.system,rule.symbols);
+        rule.name="Demo";rule.system="fixed -1";rule.negative="'<' '>'";
+        rule.suffix="'!'";rule.fallback="UPPER-ROMAN";
+        r.push(sheet.cssRules[0]===rule,rule.name,rule.system,rule.negative,rule.suffix,rule.fallback,
+          rule.cssText.includes("fixed -1"),rule.parentStyleSheet===sheet);
+        sheet.deleteRule(0);r.push(rule.parentStyleSheet===null);r
+        "#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            "CSSCounterStyleRule",
+            true,
+            false,
+            true,
+            "Foo",
+            "fixed 3",
+            "A B C",
+            "",
+            "Foo",
+            "fixed 3",
+            "A B C",
+            true,
+            "Demo",
+            "fixed -1",
+            "\"<\" \">\"",
+            "\"!\"",
+            "upper-roman",
+            true,
+            true,
+            true
+        ])
+    );
+}
+
+#[test]
+fn counter_rule_renaming_and_symbol_edits_restyle_live_generated_content() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<style>
+        @counter-style item {system:fixed;symbols:"a"}
+        span {display:inline-block; font:20px monospace;counter-reset:x 1}
+        span::before {content:counter(x,item)}
+        </style><span></span>"#,
+        "--script",
+        r#"
+        const box=document.querySelector('span'), rule=document.styleSheets[0].cssRules[0];
+        const w=box.offsetWidth;
+        rule.symbols='"longer"';
+        const larger=box.offsetWidth;
+        rule.name='changed';
+        [w>0,larger>5*w,box.offsetWidth===w]
+        "#,
+    ]);
+    assert_eq!(out, json!([true, true, true]));
+}

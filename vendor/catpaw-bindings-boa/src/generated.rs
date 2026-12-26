@@ -4752,6 +4752,7 @@ pub mod css_rule {
             ("PAGE_RULE", 6_f64),
             ("MARGIN_RULE", 9_f64),
             ("NAMESPACE_RULE", 10_f64),
+            ("COUNTER_STYLE_RULE", 11_f64),
         ],
         iterable: rt::Iterable::None,
         exotic: None,

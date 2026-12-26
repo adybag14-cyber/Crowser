@@ -13,6 +13,18 @@ use url::Url;
 
 use crate::engine::set_prefs;
 
+/// A detached copy of the parsed rule. Script edits stay in this sheet's
+/// CSSOM entry until the next style update reparses the changed sheet.
+#[derive(Clone, Debug)]
+struct CounterRule(style::counter_style::CounterStyleRule);
+
+impl PartialEq for CounterRule {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.name() == other.0.name() && self.0.descriptors() == other.0.descriptors()
+    }
+}
+impl Eq for CounterRule {}
+
 /// A top-level rule.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rule {
@@ -25,6 +37,7 @@ pub struct Rule {
     pub header: Option<String>,
     pub declarations: Option<String>,
     pub children: Vec<Rule>,
+    counter: Option<Box<CounterRule>>,
 }
 
 /// `CSSRule.STYLE_RULE`.
@@ -129,6 +142,10 @@ fn rule_view(rule: &CssRule, guard: &style::shared_lock::SharedRwLockReadGuard) 
     };
     Rule {
         kind: rule_type(rule),
+        counter: match rule {
+            CssRule::CounterStyle(r) => Some(Box::new(CounterRule(r.read_with(guard).clone()))),
+            _ => None,
+        },
         css_text,
         selector_text,
         header,
@@ -199,5 +216,79 @@ mod tests {
             "an unclosed block still parses"
         );
         assert!(parse_rule("@nonsense x;", None).is_err());
+    }
+}
+
+impl Rule {
+    /// Access one CSSCounterStyleRule attribute. Stylo's typed setter
+    /// rejects invalid syntax and changes of algorithm without mutation.
+    pub fn counter_descriptor(&mut self, key: &str, value: Option<&str>) -> Option<(String, bool)> {
+        use std::borrow::Cow;
+        use style::counter_style::{DescriptorId, parse_counter_style_name_definition};
+        use style::custom_properties::AttrTaint;
+        use style::parser::ParserContext;
+        use style::stylesheets::Namespaces;
+        use style_traits::{CssStringWriter, ParsingMode};
+        let rule = &mut self.counter.as_mut()?.0;
+        let id = match key {
+            "name" => None,
+            "system" => Some(DescriptorId::System),
+            "symbols" => Some(DescriptorId::Symbols),
+            "additiveSymbols" => Some(DescriptorId::AdditiveSymbols),
+            "negative" => Some(DescriptorId::Negative),
+            "prefix" => Some(DescriptorId::Prefix),
+            "suffix" => Some(DescriptorId::Suffix),
+            "range" => Some(DescriptorId::Range),
+            "pad" => Some(DescriptorId::Pad),
+            "fallback" => Some(DescriptorId::Fallback),
+            "speakAs" => Some(DescriptorId::SpeakAs),
+            _ => return None,
+        };
+        let mut changed = false;
+        if let Some(value) = value {
+            let mut input = cssparser::Parser::new(value);
+            if let Some(id) = id {
+                let base = UrlExtraData(Arc::new(Url::parse("about:blank").unwrap()));
+                let namespaces = Namespaces::default();
+                let context = ParserContext::new(
+                    Origin::Author,
+                    &base,
+                    Some(CssRuleType::CounterStyle),
+                    ParsingMode::DEFAULT,
+                    QuirksMode::NoQuirks,
+                    Cow::Borrowed(&namespaces),
+                    None,
+                    None,
+                    AttrTaint::default(),
+                );
+                // A setter can fail after consuming a prefix. Publish only
+                // when the entire descriptor and all system checks succeed.
+                let mut candidate = rule.clone();
+                if matches!(
+                    input.parse_entirely(|p| candidate.set_descriptor(id, &context, p)),
+                    Ok(true)
+                ) {
+                    *rule = candidate;
+                    changed = true;
+                }
+            } else if let Ok(name) = input.parse_entirely(parse_counter_style_name_definition)
+                && name != *rule.name()
+            {
+                rule.set_name(name);
+                changed = true;
+            }
+            if changed {
+                let lock = SharedRwLock::new();
+                self.css_text = rule.to_css_string(&lock.read());
+            }
+        }
+        let result = if let Some(id) = id {
+            let mut out = CssStringWriter::new();
+            rule.descriptors().get(id, &mut out).ok()?;
+            out.to_string()
+        } else {
+            rule.name().0.to_string()
+        };
+        Some((result, changed))
     }
 }

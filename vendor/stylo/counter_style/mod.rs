@@ -200,6 +200,20 @@ fn parse_counter_style_name(input: &mut Parser) -> Result<CustomIdent, ParseErro
 
 /// This allows the reserved counter style names "decimal" and "disc".
 fn counter_style_name_from_ident<'i>(ident: &CowRcStr<'i>) -> Result<CustomIdent, ParseError> {
+    // East Asian longhand aliases serialize with their canonical name.
+    for (alias, canonical) in [
+        ("japanese-informal", "japanese"),
+        ("korean-hangul-formal", "korean-hangul"),
+        ("korean-hanja-informal", "korean-hanja"),
+        ("simp-chinese-informal", "simp-chinese"),
+        ("trad-chinese-informal", "trad-chinese"),
+        ("cjk-ideographic", "trad-chinese"),
+        ("nko-ordinal", "nko-ordinal"),
+    ] {
+        if ident.eq_ignore_ascii_case(alias) || ident.eq_ignore_ascii_case(canonical) {
+            return Ok(CustomIdent(Atom::from(canonical)));
+        }
+    }
     macro_rules! predefined {
         ($($name: tt,)+) => {{
             ascii_case_insensitive_phf_map! {
@@ -593,8 +607,8 @@ impl Parse for CounterRanges {
             if let (CounterBound::Integer(s), CounterBound::Integer(e)) = (&start, &end) {
                 // Rejects calc expressions that cannot be resolved at parse time,
                 // since @counter-style descriptors require concrete values.
-                let s = s.resolve();
-                let e = e.resolve();
+                let s = s.resolve_counter();
+                let e = e.resolve_counter();
                 if s.is_none() || e.is_none() || s.unwrap() > e.unwrap() {
                     return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
                 }
@@ -624,7 +638,7 @@ impl Parse for Pad {
         let min_length = Integer::parse_non_negative(context, input)?;
         // Rejects calc expressions that cannot be resolved at parse time,
         // since @counter-style descriptors require concrete values.
-        if min_length.resolve().is_none() {
+        if min_length.resolve_counter().is_none() {
             return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
         }
         let pad_with = pad_with.or_else(|_| Symbol::parse(context, input))?;
@@ -674,13 +688,13 @@ pub struct AdditiveSymbols(#[css(iterable)] pub crate::OwnedSlice<AdditiveTuple>
 impl Parse for AdditiveSymbols {
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         let tuples = Vec::<AdditiveTuple>::parse(context, input)?;
-        if tuples.iter().any(|t| t.weight.resolve().is_none()) {
+        if tuples.iter().any(|t| t.weight.resolve_counter().is_none()) {
             return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
         }
         // FIXME maybe? https://github.com/w3c/csswg-drafts/issues/1220
         if tuples
             .windows(2)
-            .any(|window| window[0].weight.get() <= window[1].weight.get())
+            .any(|window| window[0].weight.resolve_counter() <= window[1].weight.resolve_counter())
         {
             return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
         }

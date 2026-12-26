@@ -209,5 +209,10 @@ The [dev.13 native comparison](bench/wpt/0.3.0-dev.13/README.md) needs another 2
 
 ### Counter styles
 
-- [ ] Enable the existing Stylo rule parser, connect effective styles to generated content and implement the predefined numbering systems.
-- [ ] Verify the counter() and counters() functions, list markers, range, padding, fallback and extends cycles.
+- [x] Enable the existing Stylo rule parser, connect effective styles to generated content and implement the predefined numbering systems.
+- [x] Verify the counter() and counters() functions, list markers, range, padding, fallback and extends cycles.
+
+### Alignment
+
+- [ ] Compute fit-content dimensions for aligned blocks and absolute boxes. Resolve safe and unsafe overflow in the containing block's axes.
+- [ ] Check mixed writing directions and rerun existing absolute positioning and normal flow cases.

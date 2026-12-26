@@ -196,6 +196,59 @@ pub struct StyleEngine {
 const SHADOW_CACHE: usize = 512;
 
 impl StyleEngine {
+    /// The winning effective rule in document scope, including cascade
+    /// layers and conditional stylesheet activation. Avoid holding a
+    /// stylesheet read guard while resolving a fallback or extends chain.
+    pub fn counter_style(&self, name: &str) -> Option<style::counter_style::Descriptors> {
+        let atom = style::Atom::from(name);
+        for (data, _) in self.stylist.iter_extra_data_origins() {
+            if let Some(rule) = data.counter_styles.get(&atom) {
+                let lock = self.table.lock().clone();
+                let guard = lock.read();
+                return Some(rule.read_with(&guard).descriptors().clone());
+            }
+        }
+        None
+    }
+
+    /// Parse the additional W3C number systems lazily using the regular CSS
+    /// parser. Nothing in this sheet depends on a page's URL or environment.
+    pub fn additional_counter_style(name: &str) -> Option<style::counter_style::Descriptors> {
+        use style::counter_style::Descriptors;
+        use style::stylesheets::CssRule;
+        static RULES: std::sync::OnceLock<HashMap<String, Descriptors>> =
+            std::sync::OnceLock::new();
+        let rules = RULES.get_or_init(|| {
+            let lock = SharedRwLock::new();
+            let data = UrlExtraData(Arc::new(Url::parse("about:blank").unwrap()));
+            let sheet = make_stylesheet(
+                include_str!("counter-styles.css"),
+                Origin::UserAgent,
+                &lock,
+                &data,
+                QuirksMode::NoQuirks,
+            );
+            let guard = lock.read();
+            sheet
+                .0
+                .contents
+                .read_with(&guard)
+                .rules
+                .read_with(&guard)
+                .0
+                .iter()
+                .filter_map(|r| {
+                    let CssRule::CounterStyle(rule) = r else {
+                        return None;
+                    };
+                    let rule = rule.read_with(&guard);
+                    Some((rule.name().0.to_string(), rule.descriptors().clone()))
+                })
+                .collect()
+        });
+        rules.get(&name.to_ascii_lowercase()).cloned()
+    }
+
     pub fn new(options: &StyleOptions) -> Self {
         set_prefs();
         let lock = SharedRwLock::new();

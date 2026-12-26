@@ -337,3 +337,27 @@ with tempfile.TemporaryDirectory() as root:
     }.items():
         assert image.getpixel(point)==expected,(point,image.getpixel(point),expected)
     print("Collapsed grid edges, hidden sides and column conflict priority passed")
+
+    # A marker can include affixes. Generated counter text uses just the
+    # number, including when a different style supplies the fallback.
+    base="""<!doctype html><meta charset=utf-8><style>
+      body{margin:0;font:14px/16px monospace}
+      @counter-style bits {system:numeric;symbols:'A' 'B';prefix:'[';suffix:']';pad:5 'x'}
+      @counter-style signed {system:extends bits;negative:'(' ')'}
+      @counter-style small {system:fixed 2;symbols:'two' 'three';fallback:upper-roman}
+      @counter-style a {system:fixed;symbols:'a';fallback:b}
+      @counter-style b {system:fixed;symbols:'b';fallback:a}
+      div::before{content:counter(n,bits)}
+      div{counter-reset:n 5}
+      .s{counter-reset:n -5}.s::before{content:counter(n,signed)}
+      .f::before{content:counter(n,small)}.cycle::before{content:counter(n,a)}
+      .binary::before{content:counter(n,binary)}
+      ol{list-style:inside bits;margin:0;padding:0}
+    </style>"""
+    page.write_text(base+"""<div></div><div class=s></div><div class=f></div>
+      <div class=cycle></div><div class=binary></div><ol start=5><li>ok</li></ol>""",encoding="utf8")
+    counters=capture(page.as_uri())
+    page.write_text(base+"xxBAB<br>(BAB)<br>V<br>5<br>101<br>[xxBAB]ok",encoding="utf8")
+    reference=capture(page.as_uri())
+    assert counters.tobytes()==reference.tobytes(), "Counter or marker representation"
+    print("Counter affixes, negative padding, fallback cycles and binary digits passed")

@@ -3,7 +3,7 @@
 use catpaw_dom::{Dom, NodeId};
 use catpaw_style::{Pseudo, StyleEngine};
 use std::collections::HashMap;
-use style::counter_style::CounterStyle;
+mod counters;
 use style::properties::ComputedValues;
 use style::values::computed::{
     Quotes,
@@ -20,68 +20,6 @@ pub(crate) struct Generated {
 struct State {
     counters: HashMap<String, Vec<(usize, i32)>>,
     quotes: usize,
-}
-
-fn number(n: i32, style: &CounterStyle) -> String {
-    let name = match style {
-        CounterStyle::None => return String::new(),
-        CounterStyle::String(text) => return text.0.to_string(),
-        CounterStyle::Name(name) => name.0.to_string(),
-        _ => return n.to_string(),
-    };
-    match name.as_str() {
-        "disc" => "•".into(),
-        "square" => "▪".into(),
-        "circle" => "◦".into(),
-        "disclosure-open" => "▾".into(),
-        "disclosure-closed" => "▸".into(),
-        "decimal-leading-zero" if (-9..0).contains(&n) => format!("-0{}", -n),
-        "decimal-leading-zero" => format!("{n:02}"),
-        "lower-alpha" | "upper-alpha" | "lower-latin" | "upper-latin" if n > 0 => {
-            let mut n = n;
-            let mut result = String::new();
-            let base = if name.starts_with("upper") {
-                b'A'
-            } else {
-                b'a'
-            };
-            while n > 0 {
-                n -= 1;
-                result.insert(0, (base + (n % 26) as u8) as char);
-                n /= 26;
-            }
-            result
-        }
-        "lower-roman" | "upper-roman" if (1..4000).contains(&n) => {
-            let mut n = n;
-            let mut out = String::new();
-            for (v, s) in [
-                (1000, "M"),
-                (900, "CM"),
-                (500, "D"),
-                (400, "CD"),
-                (100, "C"),
-                (90, "XC"),
-                (50, "L"),
-                (40, "XL"),
-                (10, "X"),
-                (9, "IX"),
-                (5, "V"),
-                (4, "IV"),
-                (1, "I"),
-            ] {
-                while n >= v {
-                    out.push_str(s);
-                    n -= v;
-                }
-            }
-            if name == "lower-roman" {
-                out.make_ascii_lowercase();
-            }
-            out
-        }
-        _ => n.to_string(),
-    }
 }
 
 impl State {
@@ -136,9 +74,12 @@ impl State {
         for item in items.items.iter().take(items.alt_start) {
             match item {
                 ContentItem::String(text) => out.push_str(text),
-                ContentItem::Counter(name, format) => {
-                    out.push_str(&number(*self.counter(&name.0.to_string(), level), format))
-                }
+                ContentItem::Counter(name, format) => out.push_str(&counters::format(
+                    *self.counter(&name.0.to_string(), level),
+                    format,
+                    styles,
+                    None,
+                )),
                 ContentItem::Counters(name, sep, format) => {
                     let name = name.0.to_string();
                     self.counter(&name, level);
@@ -146,7 +87,7 @@ impl State {
                         if i != 0 {
                             out.push_str(sep);
                         }
-                        out.push_str(&number(v, format));
+                        out.push_str(&counters::format(v, format, styles, None));
                     }
                 }
                 ContentItem::OpenQuote
@@ -232,14 +173,10 @@ impl Generated {
                     *count = count.saturating_add(if reversed { -1 } else { 1 });
                 }
                 let list_type = &style.get_list().list_style_type.0;
-                let mut text = number(*count, list_type);
+                let inside = style.clone_list_style_position()
+                    == style::computed_values::list_style_position::T::Inside;
+                let text = counters::format(*count, list_type, styles, Some(inside));
                 if !text.is_empty() {
-                    if !list_type.is_bullet() && !matches!(list_type, CounterStyle::String(_)) {
-                        text.push('.');
-                    }
-                    if !matches!(list_type, CounterStyle::String(_)) {
-                        text.push('\u{a0}');
-                    }
                     generated.markers.insert(node, text);
                 }
             }
