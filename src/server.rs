@@ -21,7 +21,7 @@ use std::{
 };
 use tungstenite::{WebSocket, handshake::derive_accept_key, protocol::Role};
 
-#[derive(Parser)]
+#[derive(Clone, Parser)]
 #[command(about = "Crowser HTTP jobs and browser automation")]
 pub struct Options {
     #[arg(long, alias = "remote-debugging-address", default_value = "127.0.0.1")]
@@ -67,7 +67,7 @@ pub struct Options {
     #[arg(long, alias = "no-startup-window")]
     pub no_first_page: bool,
     #[arg(long, default_value_t = 16)]
-    max_sessions: usize,
+    pub max_sessions: usize,
     #[arg(long, default_value = "")]
     url_base: String,
     #[arg(long)]
@@ -102,6 +102,8 @@ impl Actor {
 }
 pub struct State {
     pub opts: Options,
+    pub cdp_targets: crate::cdp::Targets,
+    pub cdp_hub: crate::cdp::Hub,
     pub address: SocketAddr,
     pool: Pool,
     jars: Mutex<HashMap<String, Arc<Mutex<Session>>>>,
@@ -156,6 +158,7 @@ pub struct Request {
     pub method: String,
     pub path: String,
     pub query: HashMap<String, String>,
+    pub raw_query: String,
     pub headers: HashMap<String, String>,
     pub body: Vec<u8>,
 }
@@ -253,6 +256,7 @@ impl Request {
         Ok(Some(Self {
             method: req.method.unwrap_or_default().to_string(),
             path: path.into(),
+            raw_query: params.to_string(),
             query: url::form_urlencoded::parse(params.as_bytes())
                 .into_owned()
                 .collect(),
@@ -661,6 +665,8 @@ pub fn serve(args: Vec<String>) -> Result<u8> {
     }
     let state = Arc::new(State {
         opts,
+        cdp_targets: Default::default(),
+        cdp_hub: Default::default(),
         address,
         pool,
         jars: Default::default(),

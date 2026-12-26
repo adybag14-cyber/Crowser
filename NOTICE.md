@@ -13,3 +13,5 @@ The independent engine development code uses [resvg](https://github.com/linebend
 The local [Stylo 0.22.0](vendor/stylo) sources are from [Servo's published revision](https://github.com/servo/stylo/tree/34d25f741765a0bdb894f8271852e633299352d8/style), available under [MPL 2.0](vendor/stylo/LICENSE). Changes enable the container rule, the container shorthand and query length units for the Servo build. The [adapter](vendor/catpaw-stylo-taffy/CATPAW.md) includes the original project and licence notices.
 
 The subsequent development tree enables the counter-set property in Stylo and includes [Parley 0.11.1](vendor/parley) with changes to preserved whitespace handling. The original [MIT](vendor/parley/LICENSE-MIT) and [Apache 2.0](vendor/parley/LICENSE-APACHE) licences accompany its sources.
+
+The DevTools controller includes local source for [catpaw-boa-engine 0.22.0](vendor/catpaw-boa-engine/CATPAW.md) with a host cancellation flag. The [Boa MIT licence](vendor/catpaw-boa-engine/LICENSE-MIT) and [Unlicense](vendor/catpaw-boa-engine/LICENSE-UNLICENSE) are included from [Boa v0.22](https://github.com/boa-dev/boa/tree/v0.22).

@@ -28,6 +28,7 @@ enum Behavior {
     Reset,
     Label,
     Summary,
+    File,
     Toggle(Toggle),
 }
 
@@ -46,6 +47,7 @@ fn behavior_of(dom: &Dom, el: NodeId) -> Option<Behavior> {
             Some("reset") => Some(Behavior::Reset),
             Some("checkbox") => Some(Behavior::Toggle(Toggle::Checkbox)),
             Some("radio") => Some(Behavior::Toggle(Toggle::Radio)),
+            Some("file") => Some(Behavior::File),
             _ => None,
         },
         "label" => Some(Behavior::Label),
@@ -243,6 +245,11 @@ fn run_behavior(cx: &mut Cx<'_>, el: NodeId, control: NodeId, behavior: Behavior
                     let _ = element::set_attr(cx, details, "open", String::new());
                 }
                 events::fire(cx, EventTargetRef::Node(details), "toggle", false, false);
+            }
+        }
+        Behavior::File => {
+            if trusted || cx.page.consume_user_activation() {
+                cx.page.file_request.set(Some(control));
             }
         }
         Behavior::Toggle(_) => {}

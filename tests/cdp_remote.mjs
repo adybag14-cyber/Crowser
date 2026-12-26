@@ -1,0 +1,132 @@
+// Test descriptor inspection and JS handle lifetimes directly on the CDP wire.
+import assert from "node:assert/strict";
+import {spawn} from "node:child_process";
+import {once} from "node:events";
+import {resolve} from "node:path";
+import {createInterface} from "node:readline";
+
+const child=spawn(resolve(process.argv[2]),["serve","--cdp","--port","0"],
+  {stdio:["ignore","ignore","pipe"]});
+const stderr=createInterface({input:child.stderr});
+let ws;
+try {
+  const [first]=await once(stderr,"line");
+  const base=first.match(/http:\/\/[^ ]+/)[0];
+  const [target]=await (await fetch(base+"/json/list")).json();
+  const pending=new Map(),notifications=[];
+  let seq=0;
+  async function connect(url){
+    ws=new WebSocket(url);
+    await once(ws,"open");
+    ws.onmessage=({data})=>{
+    const r=JSON.parse(data),callback=pending.get(r.id);
+    if(r.method)notifications.push(r);
+      if (callback){pending.delete(r.id);callback(r);}
+    };
+  }
+  await connect(target.webSocketDebuggerUrl);
+  function send(method,params={}){
+    return new Promise((resolve,reject)=>{
+      const id=++seq;
+      const timer=setTimeout(()=>reject(new Error("Timed out on "+method)),6000);
+      pending.set(id,r=>{
+        clearTimeout(timer);
+        if(r.error)reject(new Error(r.error.message));
+        else resolve(r.result);
+      });
+      ws.send(JSON.stringify({id,method,params}));
+    });
+  }
+  const run=async (expression,extra={})=>send("Runtime.evaluate",{expression,...extra});
+  const {result}=await run("window.calls=0;({n:3,get counted(){calls++;return 6},[Symbol.iterator]:null})",
+    {objectGroup:"inspected"});
+  const objectId=result.objectId;
+  const {result:props}=await send("Runtime.getProperties",{objectId,ownProperties:true});
+  assert.deepEqual(props.map(x=>x.name),["n","counted","Symbol(Symbol.iterator)"]);
+  assert.equal(props[1].get.type,"function");
+  assert.equal(props[2].symbol.type,"symbol");
+  assert.equal((await run("window.calls")).result.value,0);
+  const accessors=await send("Runtime.getProperties",{objectId,ownProperties:true,accessorPropertiesOnly:true});
+  assert.deepEqual(accessors.result.map(d=>d.name),["counted"]);
+  await send("Runtime.releaseObjectGroup",{objectGroup:"inspected"});
+  await assert.rejects(send("Runtime.getProperties",{objectId}),/Could not find object/);
+  await assert.rejects(send("Runtime.getProperties"));
+  await assert.rejects(send("Runtime.callFunctionOn",{functionDeclaration:"()=>1"}));
+  await assert.rejects(send("DOM.describeNode"));
+  assert.equal((await run("-0")).result.unserializableValue,"-0");
+  const {exceptionDetails:e}=await run("function outer(){throw new TypeError('problem')}\nouter()\n//# sourceURL=fragment.js");
+  assert.equal(e.exception.className,"TypeError");
+  assert.equal(e.stackTrace.callFrames[0].functionName,"outer");
+  assert.equal(e.stackTrace.callFrames[0].url,"fragment.js");
+  await assert.rejects(run("const a={};a.self=a;a",{returnByValue:true}),/chain is too long/);
+  console.log("CDP descriptor flags, symbols, releases, exceptions and by-value cycles passed");
+  await run(`document.body.innerHTML='<textarea></textarea>';
+    const editField=document.querySelector('textarea');
+    const steps=[];
+    editField.focus();
+    for(const type of ['keydown','keypress','input','keyup']) editField.addEventListener(type,()=>steps.push(type));`);
+  const enter=(type,text="")=>send("Input.dispatchKeyEvent",{type,key:"Enter",code:"Enter",text});
+  await enter("keyDown");
+  assert.equal((await run("editField.value")).result.value,"");
+  await enter("char","\r");
+  await enter("keyUp");
+  assert.equal((await run("editField.value")).result.value,"\n");
+  assert.equal((await run("steps.join(',')")).result.value,"keydown,keypress,input,keyup");
+  await enter("keyDown","\r");
+  await enter("keyUp");
+  assert.equal((await run("editField.value")).result.value,"\n\n");
+  await run(`document.body.innerHTML='<button style="height:44px;width:110px">Go</button>';
+    const mouseLog=[];
+    for(const type of ["mousedown","mouseup","click"])document.body.addEventListener(type,()=>mouseLog.push(type))`);
+  const click=(type,button)=>send("Input.dispatchMouseEvent",{type,button,x:20,y:20,clickCount:1});
+  await click("mousePressed","left");
+  await click("mouseReleased","none");
+  assert.equal((await run("mouseLog.join()")).result.value,"mousedown");
+  await click("mousePressed","left");
+  await click("mouseReleased","left");
+  assert.equal((await run("mouseLog.join()")).result.value,"mousedown,mousedown,mouseup,click");
+  await run("document.body.innerHTML='<div><i></i>text</div>'");
+  await send("DOM.enable");
+  const firstTree=(await send("DOM.getDocument",{depth:-1})).root;
+  const child=(node,name)=>node.children.find(n=>n.nodeName===name);
+  const parent=child(child(child(firstTree,"HTML"),"BODY"),"DIV");
+  const text=parent.children[1].nodeId;
+  await send("DOM.getDocument",{depth:3});
+  notifications.length=0;
+  await send("DOM.setNodeValue",{nodeId:text,value:" "});
+  assert.deepEqual(notifications.find(n=>n.method==="DOM.childNodeCountUpdated")?.params,
+                   {nodeId:parent.nodeId,childNodeCount:1});
+  await send("DOM.requestChildNodes",{nodeId:parent.nodeId});
+  await send("DOM.setNodeValue",{nodeId:text,value:"restored"});
+  assert.equal(notifications.find(n=>n.method==="DOM.childNodeInserted")?.params.node.nodeValue,"restored");
+  console.log("Collapsed and expanded inspector DOM updates passed");
+  const budget=await run("for(let n=0;n<10000000;n++)Math.sqrt(n)",{timeout:25});
+  assert.ok(budget.exceptionDetails);
+  assert.equal((await run("7*6")).result.value,42);
+  const msg=await run("'ok'.repeat(300000)");
+  assert.equal(msg.result.value.length,600000);
+  console.log("Global bindings, separate key events, cancellation, timeout recovery and strings passed");
+  ws.close();
+  const location="data:text/html,"+encodeURIComponent("<title>A & B</title><p>stored</p>");
+  const newTarget=await (await fetch(base+"/json/new?"+location,{method:"PUT"})).json();
+  assert.ok(newTarget.id && newTarget.webSocketDebuggerUrl);
+  assert.equal((await fetch(base+"/json/activate/"+newTarget.id)).status,200);
+  await connect(newTarget.webSocketDebuggerUrl);
+  assert.equal((await send("Page.getFrameTree")).frameTree.frame.id,newTarget.id);
+  assert.equal((await run("document.querySelector('p').textContent")).result.value,"stored");
+  await run("globalThis.counter=4;document.title='Modified'");
+  ws.close();
+  await connect(newTarget.webSocketDebuggerUrl);
+  assert.equal((await run("++globalThis.counter")).result.value,5);
+  const list=await (await fetch(base+"/json/list")).json();
+  assert.equal(list[0].id,newTarget.id);
+  assert.equal(list[0].title,"Modified");
+  ws.close();
+  assert.equal((await fetch(base+"/json/close/"+newTarget.id)).status,200);
+  assert.ok(!(await (await fetch(base+"/json/list")).json()).some(t=>t.id===newTarget.id));
+  console.log("CDP page creation, discovery, reconnection and closure passed");
+} finally {
+  ws?.close();
+  child.kill();
+  stderr.close();
+}

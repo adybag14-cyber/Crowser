@@ -79,5 +79,8 @@ See [the WPT report](bench/wpt/README.md), [client results](bench/protocol-resul
 - [x] Publish ten portable packages, exercise both Android builds, and verify every upload for 0.3.0-dev.2.
 - [x] Add live form validation, font-relative sizing, indentation, CSS counters, markers and focus state.
 - [ ] Check remaining image and SVG sizing issues and compare the visual regressions by ID.
-- [ ] Measure 0.3.0-dev.3 with the original inventory and a separate native performance run.
+- [x] Recheck the 100- and 1,000-pair native runs for aa66453. Both sets of outputs match the earlier comparison criteria.
+- [ ] Measure 0.3.0-dev.3 with the original WPT inventory and verify its portable packages.
+- [x] Run all 40 direct upstream protocol cases on the revised controller, including concurrent clients, timeouts, events and context lifetimes.
+- [ ] Verify the full client matrix on the optimized controller and preserve unresolved failures.
 - [ ] Reach Chromium coverage with the independent Rust engine. Keep gaps open until verified.

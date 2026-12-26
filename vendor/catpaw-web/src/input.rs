@@ -62,6 +62,8 @@ pub struct InputState {
     /// The element under the pointer, as of the last move.
     hover: Cell<Option<NodeId>>,
     pointer: Cell<(f32, f32)>,
+    down_target: Cell<Option<(NodeId, i16)>>,
+    key_cancelled: Cell<bool>,
     /// Typing changed the focused control's value since it took focus, so
     /// `change` fires when focus leaves it.
     typed: Cell<bool>,
@@ -511,6 +513,58 @@ impl ClickOptions {
 /// clicks (and activates) each time and fires `dblclick` after a second,
 /// the right one opens the context menu (`contextmenu`), the middle one
 /// fires `auxclick`.
+/// Dispatch one phase. A release without an identified button cancels
+/// the pending click without synthesizing another press.
+pub fn mouse_button(cx: &mut Cx<'_>, x: f32, y: f32, pressed: bool, options: Option<ClickOptions>) {
+    let Some(o) = options else {
+        if !pressed {
+            cx.page.input.down_target.set(None);
+        }
+        return;
+    };
+    let count = i32::from(o.count);
+    if pressed {
+        let Some(target) = pointer_move(cx, x, y) else {
+            cx.page.input.down_target.set(None);
+            return;
+        };
+        cx.page.input.down_target.set(Some((target, o.button)));
+        let down = o.state(cx, x, y, o.bit(), count);
+        let pointer = fire_pointer(cx, target, "pointerdown", true, down.clone());
+        let allow = !pointer || fire_pointer(cx, target, "mousedown", true, down);
+        if allow {
+            let focus = focus_target(&cx.dom(), target);
+            focus_for_input(cx, focus);
+        }
+        if o.button == 2 {
+            let menu = o.state(cx, x, y, o.bit(), count);
+            fire_pointer(cx, target, "contextmenu", true, menu);
+        }
+    } else {
+        let origin = cx.page.input.down_target.take();
+        let Some(target) = target_at(cx, x, y) else {
+            return;
+        };
+        let up = o.state(cx, x, y, 0, count);
+        fire_pointer(cx, target, "pointerup", true, up.clone());
+        fire_pointer(cx, target, "mouseup", true, up);
+        if origin != Some((target, o.button)) || !cx.dom().contains(target) {
+            return;
+        }
+        let state = o.state(cx, x, y, 0, count);
+        if o.button == 0 {
+            let click = pointer_event(cx, InterfaceId::PointerEvent, "click", true, true, state);
+            activation::click_with(cx, target, true, Some(click));
+            if count == 2 && cx.dom().contains(target) {
+                let double = o.state(cx, x, y, 0, count);
+                fire_pointer(cx, target, "dblclick", true, double);
+            }
+        } else {
+            fire_pointer(cx, target, "auxclick", true, state);
+        }
+    }
+}
+
 pub fn click_at_with(cx: &mut Cx<'_>, x: f32, y: f32, options: ClickOptions) -> Option<NodeId> {
     if options == ClickOptions::default() {
         return click_at(cx, x, y);
@@ -900,6 +954,57 @@ pub fn press(cx: &mut Cx<'_>, spec: &str) -> Result<(), InputError> {
 
 fn press_on(cx: &mut Cx<'_>, target: NodeId, key: &Key, kind: Option<Editable>) {
     let proceed = fire_key(cx, target, "keydown", key);
+    key_default(cx, target, key, kind, proceed);
+    if cx.dom().contains(target) {
+        fire_key(cx, target, "keyup", key);
+    }
+}
+
+/// CDP delivers text either on keyDown or in a subsequent char event.
+/// Keep the normal editing and activation algorithms in one place.
+pub fn dispatch_key(
+    cx: &mut Cx<'_>,
+    phase: &str,
+    name: &str,
+    text: &str,
+    code: &str,
+    modifiers: u32,
+) -> Result<(), InputError> {
+    let target = keyboard_target(cx).ok_or(InputError::Detached)?;
+    let kind = editable(&cx.dom(), target);
+    let mut key = parse_key(if name.is_empty() { text } else { name });
+    key.modifiers.shift = modifiers & 8 != 0;
+    key.modifiers.ctrl = modifiers & 2 != 0;
+    key.modifiers.meta = modifiers & 4 != 0;
+    key.modifiers.alt = modifiers & 1 != 0;
+    if !code.is_empty() {
+        key.code = code.into();
+    }
+    if !text.is_empty() && name != "Enter" {
+        key.text = Some(text.into());
+    }
+    match phase {
+        "keyDown" | "rawKeyDown" => {
+            let proceed = fire_key(cx, target, "keydown", &key);
+            cx.page.input.key_cancelled.set(!proceed);
+            if key.text.is_none() || !text.is_empty() {
+                key_default(cx, target, &key, kind, proceed);
+            }
+        }
+        "char" => {
+            let proceed = !cx.page.input.key_cancelled.get();
+            key_default(cx, target, &key, kind, proceed);
+        }
+        "keyUp" => {
+            cx.page.input.key_cancelled.set(false);
+            fire_key(cx, target, "keyup", &key);
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn key_default(cx: &mut Cx<'_>, target: NodeId, key: &Key, kind: Option<Editable>, proceed: bool) {
     let mut default_done = false;
     if proceed {
         if let Some(text) = &key.text {
@@ -992,9 +1097,6 @@ fn press_on(cx: &mut Cx<'_>, target: NodeId, key: &Key, kind: Option<Editable>) 
         }
     }
     let _ = default_done;
-    if cx.dom().contains(target) {
-        fire_key(cx, target, "keyup", key);
-    }
 }
 
 /// The element after (or before) `from` in sequential focus order.

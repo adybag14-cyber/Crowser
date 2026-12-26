@@ -38,6 +38,14 @@ Changes for 0.3.0-dev.3 include the following capabilities.
 - [Image geometry](vendor/catpaw-paint/src/geometry.rs) covers object fitting and positioning, basic CSS clip paths and rounded corners. The renderer applies individual transforms before the transform list. Rounded borders of different colours, CSS animations, SVG references and 3D perspective remain incomplete.
 - [Generated text](vendor/catpaw-layout/src/generated.rs) supports counter reset, set, increment, nested counters, quotation depth and common list marker formats. Custom counter styles and complex marker placement are incomplete. Painting and inline layout now use the same document font metrics for CSS units. The [line breaker](vendor/parley/src/layout/line_break.rs) distinguishes hanging spaces from individually wrapped preserved spaces.
 
+## Later automation work
+
+After aa66453 the CDP controller uses a [shared browser actor](src/cdp_hub.rs) and per-client session state. Direct HTTP-created [targets](src/cdp_targets.rs) own a page and retain its DOM across WebSocket reconnects. The inspector reads property descriptors without invoking getters, reports thrown values and stack frames, honors object release and group release, and distinguishes collapsed DOM parents from expanded views. Browser clients can close a target during script execution through a cooperative interrupt. A Page.crash command tears down its target and reports the event while keeping the browser process alive.
+
+A [direct protocol check](tests/cdp_remote.mjs) exercises object handles, getters, symbols, exceptions, DOM visibility, controller deadlines, input event phases and target reconnection. The full upstream protocol subset has 40 cases. The additional Puppeteer and Playwright client tests cover many APIs outside that subset. Neither the protocol subset nor the extraction corpus is evidence of WPT parity.
+
+Current limits include serial execution on the browser controller thread, limited cross-client event forwarding and incomplete handling of popups, cross-origin frames, file picker UI and third-party client workflows. A cancel request interrupts bytecode at VM safe points. It cannot interrupt every native call.
+
 ## Reproduce targeted checks
 
 Run from the repository root with the environment described in [TESTING.md](TESTING.md). The paint and font tests require Pillow. The font test reads three resources from the [pinned WPT lab](tests/wpt/README.md).

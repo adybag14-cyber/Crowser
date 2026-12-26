@@ -31,6 +31,7 @@ npm install --prefix "$LAB" --ignore-scripts --no-audit --no-fund \
   playwright-core@1.66.1 puppeteer-core@26.3.0 ws@8.23.4 \
   @modelcontextprotocol/sdk@1.32.3 @modelcontextprotocol/client@2.6.0 ajv@8 zod@4
 (cd "$LAB" && node "$ROOT/tests/clients.mjs" "$CROWSER")
+node tests/cdp_remote.mjs "$CROWSER"
 python tests/selenium_client.py "$CROWSER"
 ```
 
@@ -125,3 +126,16 @@ Use the pinned WPT checkout to verify glyph bounds, font blocking, relative impo
 ```sh
 python tests/fonts.py "$CROWSER" "$TESTROOT/suite"
 ```
+
+## Development benchmark repeat
+
+Build aa66453 in a separate checkout with its native release configuration to repeat the 0.3.0-dev.3 timings. Use the locked Linux executable from that source for both trials. Keep both program paths absolute. Use the same versions of Pillow and pypdf as above.
+
+```sh
+python bench/compare.py "$BLOOD" "$CROWSER" --runs 100 --warmup 4 --output bench/dev/0.3.0-dev.3.json
+python bench/compare.py "$BLOOD" "$CROWSER" --runs 1000 --warmup 4 --output bench/dev/0.3.0-dev.3-repeat.json
+python bench/dev/report.py 0.3.0-dev.3
+python bench/dev/report.py 0.3.0-dev.3 --repeat
+```
+
+The report generator validates each output digest against the original release jobs. When WPT data is present it also checks that the binary SHA-256 matches the one used in the corresponding WPT report. Use a separate output directory for measurements with another binary.

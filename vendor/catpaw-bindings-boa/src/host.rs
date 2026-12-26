@@ -87,10 +87,18 @@ impl<'a> BoaHost<'a> {
     /// the microtasks run on leaving spend from as well.
     fn enter(&mut self) {
         let depth = self.rt.depth.get();
-        if depth == 0
-            && let Some(budget) = self.rt.page.config.script_budget
-        {
-            self.ctx.set_deadline(Some(Instant::now() + budget));
+        if depth == 0 {
+            let budget = self
+                .rt
+                .page
+                .config
+                .script_budget
+                .into_iter()
+                .chain(self.rt.inspection_timeout.get())
+                .min();
+            if let Some(value) = budget {
+                self.ctx.set_deadline(Some(Instant::now() + value));
+            }
         }
         self.rt.depth.set(depth + 1);
     }

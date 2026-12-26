@@ -280,6 +280,8 @@ pub struct Runtime {
     target_symbol: JsSymbol,
     /// How deeply Rust is nested inside calls into script.
     pub(crate) depth: Cell<u32>,
+    /// Additional time limit for the current debugger expression.
+    pub inspection_timeout: Cell<Option<std::time::Duration>>,
     /// A microtask checkpoint is running (they do not nest).
     pub(crate) in_checkpoint: Cell<bool>,
     /// Number of wrapped objects at which the next sweep happens.
@@ -394,6 +396,7 @@ impl Runtime {
             target_symbol: JsSymbol::new(Some(js_string!("catpaw.target")))
                 .expect("symbol allocation cannot fail this early"),
             depth: Cell::new(0),
+            inspection_timeout: Cell::new(None),
             in_checkpoint: Cell::new(false),
             sweep_at: Cell::new(4096),
             rejections: RefCell::new(Vec::new()),

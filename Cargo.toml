@@ -1,6 +1,6 @@
 [package]
 name = "crowser"
-version = "0.3.0-dev.3"
+version = "0.3.0-dev.4"
 edition = "2024"
 license = "MIT"
 description = "A Rust port of Blood Browser's headless page and automation tools"
@@ -52,6 +52,7 @@ wuff = "=0.2.10"
 mimalloc = "=3.7.3"
 
 [patch.crates-io]
+catpaw-boa-engine = {path="vendor/catpaw-boa-engine"}
 catpaw-dom = {path="vendor/catpaw-dom"}
 parley = { path = "vendor/parley" }
 stylo = { path = "vendor/stylo" }

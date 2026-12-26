@@ -105,14 +105,30 @@ impl Browser {
         Ok(())
     }
     pub fn create(&mut self, url: &str, group: &str) -> Result<String> {
+        self.create_named(url, group, None)
+    }
+
+    /// A target advertised over HTTP keeps its ID in the browser protocol.
+    pub(crate) fn create_named(
+        &mut self,
+        url: &str,
+        group: &str,
+        requested: Option<String>,
+    ) -> Result<String> {
         ensure!(self.tabs.len() < 64, "busy: tab limit reached");
+        ensure!(
+            requested
+                .as_ref()
+                .is_none_or(|id| !id.is_empty() && !self.tabs.contains_key(id)),
+            "bad_request: duplicate target ID"
+        );
         ensure!(
             self.contexts.contains_key(group),
             "bad_request: unknown browser context"
         );
         self.sync();
         let previous = self.current.clone();
-        self.current = self.id("tab-");
+        self.current = requested.unwrap_or_else(|| self.id("tab-"));
         self.groups.insert(self.current.clone(), group.into());
         if let Err(err) = self.goto(url, None) {
             self.groups.remove(&self.current);

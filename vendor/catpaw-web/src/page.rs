@@ -402,6 +402,8 @@ pub struct PageState {
     /// When the user last activated the page (a trusted click or key),
     /// on the page clock: transient activation lasts five seconds.
     pub user_activation: Cell<Option<f64>>,
+    /// A file picker activation is reported to the host. No local file is selected implicitly.
+    pub file_request: Cell<Option<NodeId>>,
     /// The page's dedicated workers, or its role as one.
     pub workers: crate::workers::WorkerState,
     pub(crate) channels: crate::channels::Channels,
@@ -539,6 +541,7 @@ impl PageState {
             input: Default::default(),
             frames: Default::default(),
             user_activation: Cell::new(None),
+            file_request: Cell::new(None),
             workers: Default::default(),
             channels: Default::default(),
             sockets: Default::default(),

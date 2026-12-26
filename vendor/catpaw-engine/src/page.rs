@@ -2649,6 +2649,67 @@ impl Page {
     /// a rejection, or says that the promise never settled.
     pub fn eval_awaited(&mut self, source: &str, limits: &LoopLimits) -> Result<String, String> {
         let value = self.current_boa().eval(source)?;
+        self.await_value(value, limits)
+    }
+
+    /// Attach or remove the controller's cooperative cancellation flag.
+    /// Only the selected frame can observe this handle.
+    pub fn inspect_interrupt(
+        &mut self,
+        value: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    ) {
+        let _ = self.current_boa().context().replace_host_interrupt(value);
+    }
+
+    /// Evaluate a debugger script in the selected global lexical environment.
+    /// Pass its completion (or thrown value) to a realm-local mapper without
+    /// converting objects to strings or installing temporary global bindings.
+    pub fn eval_mapped(
+        &mut self,
+        source: &str,
+        url: &str,
+        mapper: &str,
+        limits: &LoopLimits,
+        timeout: Option<std::time::Duration>,
+        encode_text: fn(String) -> String,
+    ) -> Result<String, String> {
+        let runtime = self.current_boa().runtime().clone();
+        let result = self.current_boa().with_cx(|cx| {
+            let transform = cx
+                .script
+                .eval_script(mapper, "crowser:inspector", 1)
+                .map_err(|e| cx.script.describe_exception(&e))?;
+            let cb = cx
+                .script
+                .as_callback(&transform)
+                .ok_or("Missing result mapper")?;
+            let saved = runtime.inspection_timeout.replace(timeout);
+            let raw = cx.script.eval_script(source, url, 1);
+            runtime.inspection_timeout.set(saved);
+            let (value, thrown) = match raw {
+                // A string already crossed the JS boundary. Encode it in the
+                // host instead of making another copy in the JS serializer.
+                Ok(Value::String(text)) => return Ok(Err(text)),
+                Ok(value) => (value, false),
+                Err(catpaw_js::Exception::Thrown(root)) => (Value::Opaque(root), true),
+                Err(catpaw_js::Exception::Value(v)) => (v, true),
+                Err(error) => return Err(cx.script.describe_exception(&error)),
+            };
+            cx.script
+                .call(&cb, &Value::Undefined, &[value, Value::Bool(thrown)])
+                .map(Ok)
+                .map_err(|e| cx.script.describe_exception(&e))
+        })?;
+        match result {
+            Ok(value) => self.await_value(value, limits),
+            Err(text) => {
+                self.settle(limits);
+                Ok(encode_text(text))
+            }
+        }
+    }
+
+    fn await_value(&mut self, value: Value, limits: &LoopLimits) -> Result<String, String> {
         let outcome: Rc<RefCell<Option<Result<Value, Value>>>> = Rc::default();
         let slot = outcome.clone();
         self.current_boa().with_cx(|cx| {
