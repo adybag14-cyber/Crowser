@@ -947,6 +947,13 @@ impl Context {
             }
 
             if exit_early {
+                // A nested JS function threw through a host call. Its exit
+                // frame is popped by JsObject::call, but the arguments and
+                // registers above the caller must be gone before Rust can
+                // translate the throw to (for example) a rejected promise.
+                self.vm.frame_mut().environments.truncate(env_fp as usize);
+                let boundary = self.vm.frames.last().expect("frame must exist");
+                self.vm.stack.truncate_to_frame(boundary);
                 return ControlFlow::Break(CompletionRecord::Throw(
                     self.vm
                         .pending_exception

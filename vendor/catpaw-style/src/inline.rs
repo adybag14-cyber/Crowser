@@ -22,6 +22,7 @@ thread_local! {
 /// Parses a property name as CSS writes it. Custom properties keep their
 /// case; everything else is ASCII case-insensitive.
 fn property_id(name: &str) -> Option<PropertyId> {
+    crate::engine::set_prefs();
     if name.starts_with("--") {
         PropertyId::parse_enabled_for_all_content(name).ok()
     } else {
@@ -39,6 +40,7 @@ pub fn is_supported_property(name: &str) -> bool {
 /// `cssFloat` to `float`, `webkitTransform` to `-webkit-transform`.
 /// `None` if no supported property has that attribute.
 pub fn idl_to_css_property(name: &str) -> Option<String> {
+    crate::engine::set_prefs();
     if name == "cssFloat" {
         return Some("float".to_string());
     }
@@ -73,6 +75,7 @@ impl InlineStyle {
     /// Parses the value of a `style` attribute. Invalid declarations are
     /// dropped, as the cascade would drop them.
     pub fn parse(attribute: &str) -> Self {
+        crate::engine::set_prefs();
         URL_DATA.with(|url_data| {
             Self(parse_style_attribute(
                 attribute,

@@ -103,9 +103,6 @@ impl Builder<'_> {
         match display.inside() {
             DisplayInside::Flex => BoxKind::Flex,
             DisplayInside::Grid => BoxKind::Grid,
-            // Standalone rows use flex layout. In a table the parent lays out
-            // the entire row group with shared columns.
-            DisplayInside::TableRow => BoxKind::Flex,
             _ => BoxKind::Block,
         }
     }
@@ -360,10 +357,122 @@ impl Builder<'_> {
         })
     }
 
+    fn display_of(&self, item: &FlowItem) -> Option<Display> {
+        match item {
+            FlowItem::Block(id) | FlowItem::Inline(InlineItem::Atomic(id)) => {
+                Some(self.tree.boxes[*id].style.clone_display())
+            }
+            _ => None,
+        }
+    }
+
+    fn internal_table_item(&self, item: &FlowItem) -> bool {
+        self.display_of(item).is_some_and(|d| {
+            matches!(
+                d.outside(),
+                DisplayOutside::InternalTable | DisplayOutside::TableCaption
+            )
+        })
+    }
+
+    fn table_wrapper(&mut self, parent: BoxId, display: Display, items: Vec<FlowItem>) -> FlowItem {
+        let parent_style = &self.tree.boxes[parent].style;
+        let mut style = self.styles.anonymous_block_style(parent_style);
+        Arc::make_mut(&mut style).mutate_box().set_display(display);
+        let id = self.make_anonymous(parent, style);
+        for item in &items {
+            match item {
+                FlowItem::Block(child) | FlowItem::Inline(InlineItem::Atomic(child)) => {
+                    self.tree.boxes[*child].parent = Some(id)
+                }
+                FlowItem::Inline(InlineItem::Text(node)) => {
+                    self.tree.inline_owner.insert(*node, id);
+                }
+                FlowItem::Inline(InlineItem::Element(node, _)) => {
+                    self.tree.inline_owner.insert(*node, id);
+                    self.reown_inline_descendants(*node, id);
+                }
+                FlowItem::Inline(InlineItem::Pseudo(_)) => {}
+            }
+        }
+        self.attach(id, items);
+        FlowItem::Block(id)
+    }
+
+    /// CSS 2.2 section 17.2.1. Group consecutive improper children before
+    /// splitting inline runs. This gives all inferred rows a shared grid
+    /// while preserving actual cells as geometry and paint targets.
+    fn table_fixup(&mut self, container: BoxId, mut items: Vec<FlowItem>) -> Vec<FlowItem> {
+        use DisplayInside as D;
+        let parent = self.tree.boxes[container].style.clone_display().inside();
+        let wrapper = match parent {
+            D::TableColumn => return Vec::new(),
+            D::TableColumnGroup => {
+                items.retain(|item| self.display_of(item) == Some(Display::TableColumn));
+                return items;
+            }
+            D::Table | D::TableRowGroup | D::TableHeaderGroup | D::TableFooterGroup => {
+                Display::TableRow
+            }
+            D::TableRow => Display::TableCell,
+            _ if !items.iter().any(|item| self.internal_table_item(item)) => return items,
+            _ => Display::Table,
+        };
+        let needs_wrapper = |this: &Self, item: &FlowItem| {
+            let display = this.display_of(item);
+            match parent {
+                D::Table => !this.internal_table_item(item) || display == Some(Display::TableCell),
+                D::TableRowGroup | D::TableHeaderGroup | D::TableFooterGroup => {
+                    display != Some(Display::TableRow)
+                }
+                D::TableRow => display != Some(Display::TableCell),
+                _ => this.internal_table_item(item),
+            }
+        };
+        let mut children = Vec::new();
+        let mut group = Vec::new();
+        let mut iter = items.into_iter().peekable();
+        let mut previous_table = false;
+        while let Some(item) = iter.next() {
+            let is_table = self.internal_table_item(&item);
+            if let FlowItem::Inline(InlineItem::Text(node)) = &item
+                && self.dom.node(*node).as_text().is_some_and(|text| {
+                    text.chars()
+                        .all(|c| matches!(c, ' ' | '\n' | '\r' | '\t' | '\x0C'))
+                })
+                && (wrapper != Display::Table || previous_table)
+                && iter
+                    .peek()
+                    .map_or(wrapper != Display::Table, |i| self.internal_table_item(i))
+                && (previous_table || children.is_empty() && group.is_empty())
+            {
+                continue;
+            }
+            previous_table = is_table;
+            if needs_wrapper(self, &item) {
+                group.push(item);
+            } else {
+                if !group.is_empty() {
+                    children.push(self.table_wrapper(
+                        container,
+                        wrapper,
+                        std::mem::take(&mut group),
+                    ));
+                }
+                children.push(item);
+            }
+        }
+        if !group.is_empty() {
+            children.push(self.table_wrapper(container, wrapper, group));
+        }
+        children
+    }
+
     /// Turns the items into the container's children: all inline makes the
     /// container an inline root; a mix wraps each run of inline items in an
     /// anonymous block.
     fn attach(&mut self, container: BoxId, items: Vec<FlowItem>) {
+        let items = self.table_fixup(container, items);
         let kind = self.tree.boxes[container].kind;
         let has_block = items.iter().any(|i| matches!(i, FlowItem::Block(_)));
         let item_container = matches!(kind, BoxKind::Flex | BoxKind::Grid);

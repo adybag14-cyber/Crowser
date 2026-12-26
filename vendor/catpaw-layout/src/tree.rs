@@ -5,7 +5,7 @@ mod table;
 
 use style::Atom;
 use style::properties::ComputedValues;
-use stylo_taffy::TaffyStyloStyle;
+use stylo_taffy::{Axes, TaffyStyloStyle};
 use taffy::prelude::*;
 use taffy::{
     AvailableSpace, BlockContext, BoxSizing, CacheTree, CoreStyle, LayoutBlockContainer,
@@ -21,7 +21,11 @@ pub(crate) fn perform_layout(tree: &mut LayoutTree) {
     let Some(root) = tree.root else {
         return;
     };
-    let viewport = tree.viewport;
+    tree.axes = Axes::of(&tree.boxes[root].style);
+    let viewport = tree.axes.size(Size {
+        width: tree.viewport.width,
+        height: tree.viewport.height,
+    });
     compute_root_layout(
         tree,
         root.to_taffy(),
@@ -35,13 +39,62 @@ pub(crate) fn perform_layout(tree: &mut LayoutTree) {
 /// Lays out the boxes positioned against the initial containing block,
 /// which is the viewport.
 pub(crate) fn layout_root_oof(tree: &mut LayoutTree) {
-    let viewport = Size {
+    let viewport = tree.axes.size(Size {
         width: tree.viewport.width,
         height: tree.viewport.height,
-    };
+    });
     for child in tree.oof_root.clone() {
         tree.layout_absolute_child(child, viewport, taffy::Rect::ZERO, taffy::Rect::ZERO);
     }
+}
+
+/// Convert results once, after all min/max-content probes and final layout.
+/// The containing block positions its child, even for an orthogonal flow.
+pub(crate) fn place_physical(tree: &mut LayoutTree) {
+    let mut stack: Vec<_> = tree
+        .root
+        .into_iter()
+        .chain(tree.oof_root.iter().copied())
+        .map(|id| (id, tree.axes, tree.viewport.width))
+        .collect();
+    while let Some((id, axes, width)) = stack.pop() {
+        let b = &mut tree.boxes[id];
+        let layout = &mut b.layout;
+        if axes.vertical() {
+            let pos = layout.location;
+            layout.size = axes.size(layout.size);
+            layout.location.y = pos.x;
+            layout.location.x = if axes == Axes::VerticalRl {
+                width - pos.y - layout.size.width
+            } else {
+                pos.y
+            };
+            layout.margin = axes.physical(layout.margin);
+            layout.padding = axes.physical(layout.padding);
+            layout.border = axes.physical(layout.border);
+            layout.scrollbar_size = axes.size(layout.scrollbar_size);
+            let r = layout.scrollable_overflow_rect;
+            let span = (layout.size.width - layout.border.left - layout.border.right).max(0.);
+            let (left, right) = if axes == Axes::VerticalRl {
+                (span - r.bottom, span - r.top)
+            } else {
+                (r.top, r.bottom)
+            };
+            layout.scrollable_overflow_rect = taffy::Rect {
+                left,
+                right,
+                top: r.left,
+                bottom: r.right,
+            };
+        }
+        let child_axes = Axes::of(&b.style);
+        stack.extend(
+            b.children
+                .iter()
+                .map(|&child| (child, child_axes, layout.size.width)),
+        );
+    }
+    tree.axes = Axes::Horizontal;
 }
 
 type ChildIter<'a> = std::iter::Map<std::slice::Iter<'a, BoxId>, fn(&BoxId) -> NodeId>;
@@ -52,10 +105,58 @@ fn to_taffy(id: &BoxId) -> NodeId {
 
 impl LayoutTree {
     fn style_of(&self, id: NodeId) -> TaffyStyloStyle<&ComputedValues> {
-        TaffyStyloStyle(&*self.boxes[BoxId::from_taffy(id)].style)
+        let b = &self.boxes[BoxId::from_taffy(id)];
+        TaffyStyloStyle(&*b.style, self.axes, b.kind == BoxKind::Replaced)
     }
 
     fn dispatch(
+        &mut self,
+        id: NodeId,
+        mut inputs: LayoutInput,
+        block_ctx: Option<&mut BlockContext<'_>>,
+    ) -> LayoutOutput {
+        let b = &self.boxes[BoxId::from_taffy(id)];
+        let next = Axes::of(&b.style);
+        let parent = self.axes;
+        if next == parent || b.kind == BoxKind::Replaced {
+            return self.dispatch_inner(id, inputs, block_ctx);
+        }
+        let orthogonal = next.vertical() != parent.vertical();
+        if orthogonal {
+            let swap = Axes::VerticalLr;
+            inputs.known_dimensions = swap.size(inputs.known_dimensions);
+            inputs.known_dimensions_are_definite = swap.size(inputs.known_dimensions_are_definite);
+            inputs.parent_size = swap.size(inputs.parent_size);
+            inputs.available_space = swap.size(inputs.available_space);
+            inputs.axis = match inputs.axis {
+                RequestedAxis::Horizontal => RequestedAxis::Vertical,
+                RequestedAxis::Vertical => RequestedAxis::Horizontal,
+                RequestedAxis::Both => RequestedAxis::Both,
+            };
+            inputs.vertical_margins_are_collapsible = taffy::Line {
+                start: false,
+                end: false,
+            };
+        }
+        self.axes = next;
+        let output = self.dispatch_inner(id, inputs, None);
+        self.axes = parent;
+        if !orthogonal {
+            return output;
+        }
+        let r = output.scrollable_overflow_rect;
+        LayoutOutput::from_sizes(
+            Axes::VerticalLr.size(output.size),
+            taffy::Rect {
+                left: r.top,
+                right: r.bottom,
+                top: r.left,
+                bottom: r.right,
+            },
+        )
+    }
+
+    fn dispatch_inner(
         &mut self,
         id: NodeId,
         inputs: LayoutInput,
@@ -64,12 +165,11 @@ impl LayoutTree {
         let kind = self.boxes[BoxId::from_taffy(id)].kind;
         match kind {
             BoxKind::Block
-                if self.boxes[BoxId::from_taffy(id)].node.is_some()
-                    && self.boxes[BoxId::from_taffy(id)]
-                        .style
-                        .clone_display()
-                        .inside()
-                        == style::values::specified::box_::DisplayInside::Table =>
+                if self.boxes[BoxId::from_taffy(id)]
+                    .style
+                    .clone_display()
+                    .inside()
+                    == style::values::specified::box_::DisplayInside::Table =>
             {
                 self.compute_table(BoxId::from_taffy(id), inputs)
             }
@@ -80,7 +180,12 @@ impl LayoutTree {
                 self.compute_inline_layout(BoxId::from_taffy(id), inputs, block_ctx)
             }
             BoxKind::Replaced => {
-                let intrinsic = self.boxes[BoxId::from_taffy(id)].intrinsic;
+                let mut intrinsic = self.boxes[BoxId::from_taffy(id)].intrinsic;
+                if self.axes.vertical() {
+                    std::mem::swap(&mut intrinsic.width, &mut intrinsic.height);
+                    std::mem::swap(&mut intrinsic.default_width, &mut intrinsic.default_height);
+                    intrinsic.ratio = intrinsic.ratio.map(f32::recip);
+                }
                 let style = self.style_of(id);
                 compute_leaf_layout(inputs, &style, resolve_calc_value, |known, _available| {
                     let width = known.width.or(intrinsic.width);
@@ -339,10 +444,27 @@ impl LayoutTree {
                         ..child_inputs
                     },
                 );
-                let location = Point {
+                let mut location = Point {
                     x: pb.left + x + margin.left,
                     y: pb.top + y + margin.top,
                 };
+                if self.boxes[child].positioning == crate::Positioning::Relative {
+                    let offsets = self.style_of(child.to_taffy()).inset();
+                    let offset = |start: taffy::LengthPercentageAuto,
+                                  end: taffy::LengthPercentageAuto,
+                                  basis: Option<f32>| {
+                        start
+                            .maybe_resolve(basis, resolve_calc_value)
+                            .or_else(|| end.maybe_resolve(basis, resolve_calc_value).map(|n| -n))
+                            .unwrap_or(0.)
+                    };
+                    location.x += offset(offsets.left, offsets.right, Some(width));
+                    location.y += offset(
+                        offsets.top,
+                        offsets.bottom,
+                        Some((outer.height - pb_sum.height).max(0.)),
+                    );
+                }
                 self.set_child_layout(
                     child,
                     location,
@@ -431,7 +553,8 @@ impl LayoutTree {
             width: (container.width - border.left - border.right).max(0.0),
             height: (container.height - border.top - border.bottom).max(0.0),
         };
-        let (inset, margin, size) = {
+        let replaced = self.boxes[child].kind == BoxKind::Replaced;
+        let (inset, mut margin, auto, size) = {
             let style = self.style_of(child.to_taffy());
             let inset = style.inset();
             let inset = taffy::Rect {
@@ -448,23 +571,45 @@ impl LayoutTree {
                     .bottom
                     .maybe_resolve(Some(padding_box.height), resolve_calc_value),
             };
+            let auto = style.margin().map(|v| v.is_auto());
             let margin = style
                 .margin()
                 .resolve_or_zero(Some(padding_box.width), resolve_calc_value);
+            let extra = if style.box_sizing() == BoxSizing::ContentBox {
+                let basis = Some(padding_box.width);
+                (style.padding().resolve_or_zero(basis, resolve_calc_value)
+                    + style.border().resolve_or_zero(basis, resolve_calc_value))
+                .sum_axes()
+            } else {
+                Size::ZERO
+            };
+            let basis = padding_box.map(Some);
             let size = style
                 .size()
-                .maybe_resolve(padding_box.map(Some), resolve_calc_value);
-            (inset, margin, size)
+                .maybe_resolve(basis, resolve_calc_value)
+                .maybe_apply_aspect_ratio(style.aspect_ratio())
+                .maybe_add(extra)
+                .maybe_clamp(
+                    style
+                        .min_size()
+                        .maybe_resolve(basis, resolve_calc_value)
+                        .maybe_add(extra),
+                    style
+                        .max_size()
+                        .maybe_resolve(basis, resolve_calc_value)
+                        .maybe_add(extra),
+                );
+            (inset, margin, auto, size)
         };
         let known = Size {
             width: match (inset.left, inset.right, size.width) {
-                (Some(l), Some(r), None) => {
+                (Some(l), Some(r), None) if !replaced => {
                     Some((padding_box.width - l - r - margin.left - margin.right).max(0.0))
                 }
                 (_, _, w) => w,
             },
             height: match (inset.top, inset.bottom, size.height) {
-                (Some(t), Some(b), None) => {
+                (Some(t), Some(b), None) if !replaced => {
                     Some((padding_box.height - t - b - margin.top - margin.bottom).max(0.0))
                 }
                 (_, _, h) => h,
@@ -483,7 +628,46 @@ impl LayoutTree {
                 vertical_margins_are_collapsible: taffy::Line::FALSE,
             },
         );
+        let rtl = self.boxes[child]
+            .parent
+            .is_some_and(|p| !self.boxes[p].style.writing_mode.is_bidi_ltr());
+        // Auto margins absorb the free space only for a definite pair of
+        // insets and a non-auto size (including a replaced natural size).
+        if let (Some(left), Some(right)) = (inset.left, inset.right)
+            && (size.width.is_some() || replaced)
+        {
+            let free =
+                padding_box.width - output.size.width - left - right - margin.left - margin.right;
+            match (auto.left, auto.right) {
+                (true, true) if free >= 0. => {
+                    margin.left = free / 2.;
+                    margin.right = free / 2.;
+                }
+                (true, true) if rtl => margin.left = free,
+                (_, true) => margin.right = free,
+                (true, false) => margin.left = free,
+                _ => {}
+            }
+        }
+        if let (Some(top), Some(bottom)) = (inset.top, inset.bottom)
+            && (size.height.is_some() || replaced)
+        {
+            let free =
+                padding_box.height - output.size.height - top - bottom - margin.top - margin.bottom;
+            match (auto.top, auto.bottom) {
+                (true, true) => {
+                    margin.top = free / 2.;
+                    margin.bottom = free / 2.;
+                }
+                (true, false) => margin.top = free,
+                (false, true) => margin.bottom = free,
+                _ => {}
+            }
+        }
         let x = match (inset.left, inset.right) {
+            (Some(_), Some(r)) if rtl => {
+                border.left + padding_box.width - r - margin.right - output.size.width
+            }
             (Some(l), _) => border.left + l + margin.left,
             (None, Some(r)) => {
                 border.left + padding_box.width - r - margin.right - output.size.width

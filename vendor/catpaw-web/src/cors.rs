@@ -240,15 +240,58 @@ pub(crate) fn is_no_cors_safelisted_request_header(name: &str, value: &str) -> b
 
 /// <https://fetch.spec.whatwg.org/#cors-safelisted-request-header>
 pub(crate) fn is_safelisted_request_header(name: &str, value: &str) -> bool {
-    if value.len() > 128 {
+    // WebIDL ByteString is one byte per code point, independent of the
+    // internal UTF-8 representation.
+    if value.chars().count() > 128 || value.chars().any(|c| c as u32 > 255) {
         return false;
     }
+    let unsafe_byte = |c: char| {
+        (c < ' ' && c != '\t')
+            || matches!(
+                c,
+                '"' | '('
+                    | ')'
+                    | ':'
+                    | '<'
+                    | '>'
+                    | '?'
+                    | '@'
+                    | '['
+                    | '\\'
+                    | ']'
+                    | '{'
+                    | '}'
+                    | '\x7f'
+            )
+    };
     match name {
-        "accept" | "accept-language" | "content-language" => true,
-        "content-type" => matches!(
-            mime_essence(value).as_str(),
-            "application/x-www-form-urlencoded" | "multipart/form-data" | "text/plain"
-        ),
+        "accept" => !value.contains(unsafe_byte),
+        "accept-language" | "content-language" => value.chars().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, ' ' | '*' | ',' | '-' | '.' | ';' | '=')
+        }),
+        "content-type" => {
+            !value.contains(unsafe_byte)
+                && matches!(
+                    mime_essence(value).as_str(),
+                    "application/x-www-form-urlencoded" | "multipart/form-data" | "text/plain"
+                )
+        }
+        "range" => {
+            let Some((start, end)) = value.strip_prefix("bytes=").and_then(|v| v.split_once('-'))
+            else {
+                return false;
+            };
+            let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+            if start.is_empty() || !digits(start) || !digits(end) {
+                return false;
+            }
+            if end.is_empty() {
+                return true;
+            }
+            let start = start.trim_start_matches('0');
+            let end = end.trim_start_matches('0');
+            (start.len(), start) <= (end.len(), end)
+        }
         _ => false,
     }
 }

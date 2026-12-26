@@ -51,6 +51,9 @@ fn checked_header(name: &str, value: &str) -> Fallible<(String, String)> {
     if !cors::is_header_name(name) {
         return Err(invalid_header("name", name));
     }
+    if value.chars().any(|c| c as u32 > 255) {
+        return Err(invalid_header("value", value));
+    }
     let value =
         cors::normalize_header_value(value).ok_or_else(|| invalid_header("value", value))?;
     Ok((name.to_ascii_lowercase(), value))
@@ -251,15 +254,23 @@ impl web::HeadersImpl for Web {
     }
 
     fn iterate(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<Vec<(String, String)>> {
-        // Sorted by name, values of the same name combined.
+        // Fetch sorts names stably and never folds Set-Cookie fields.
         with_headers(cx, this, |list, _| {
-            let mut names: Vec<&String> = list.iter().map(|(n, _)| n).collect();
-            names.sort();
-            names.dedup();
-            names
-                .into_iter()
-                .filter_map(|name| header_get(list, name).map(|value| (name.clone(), value)))
-                .collect()
+            let mut sorted: Vec<_> = list.iter().collect();
+            sorted.sort_by_key(|(name, _)| name);
+            let mut out = HeaderList::new();
+            for (name, value) in sorted {
+                if name != "set-cookie"
+                    && let Some((last, combined)) = out.last_mut()
+                    && last == name
+                {
+                    combined.push_str(", ");
+                    combined.push_str(value);
+                } else {
+                    out.push((name.clone(), value.clone()));
+                }
+            }
+            out
         })
     }
 }
@@ -334,6 +345,98 @@ fn with_body<R>(
     cx.page.with::<RequestObject, _>(this, |r| {
         (f.take().expect("called once"))(&mut r.body, &mut r.body_used, &mut r.body_stream)
     })
+}
+
+/// Inspect an existing transport without materialising an unused body.
+pub fn existing_body_stream(cx: &Cx<'_>, id: ObjectId) -> Fallible<Option<ObjectId>> {
+    with_body(cx, id, |_, _, stream| *stream)
+}
+
+/// The adapter now owns the underlying bytes and any data already queued.
+pub fn set_body_stream(cx: &Cx<'_>, id: ObjectId, stream: ObjectId) -> Fallible<()> {
+    with_body(cx, id, |bytes, _, slot| {
+        *bytes = None;
+        *slot = Some(stream);
+    })
+}
+
+fn copy_request(cx: &Cx<'_>, this: ObjectId, body_stream: Option<ObjectId>) -> Fallible<ObjectId> {
+    let copy = request(cx, this, |r| {
+        if r.body_used {
+            return Err(Exception::type_error("The request's body has been used"));
+        }
+        Ok(RequestObject {
+            method: r.method.clone(),
+            url: r.url.clone(),
+            headers: r.headers.clone(),
+            body: r.body.clone(),
+            body_used: false,
+            body_stream,
+            mode: r.mode,
+            credentials: r.credentials,
+            cache: r.cache,
+            redirect: r.redirect,
+            referrer: r.referrer.clone(),
+            referrer_policy: r.referrer_policy,
+            integrity: r.integrity.clone(),
+            keepalive: r.keepalive,
+            signal: r.signal,
+            headers_object: None,
+        })
+    })??;
+    Ok(cx.page.alloc(copy))
+}
+
+fn copy_response(cx: &Cx<'_>, this: ObjectId, body_stream: Option<ObjectId>) -> Fallible<ObjectId> {
+    let copy = response(cx, this, |r| {
+        if r.body_used {
+            return Err(Exception::type_error("The response's body has been used"));
+        }
+        Ok(ResponseObject {
+            kind: r.kind,
+            url: r.url.clone(),
+            redirected: r.redirected,
+            status: r.status,
+            status_text: r.status_text.clone(),
+            headers: r.headers.clone(),
+            body: r.body.clone(),
+            body_used: false,
+            body_stream,
+            from_network: r.from_network,
+            headers_object: None,
+        })
+    })??;
+    Ok(cx.page.alloc(copy))
+}
+
+/// Preserve the type and identity of chunks from a script-provided body.
+/// Only body consumption (as opposed to cloning) requires byte chunks.
+pub fn clone_with_tee(
+    cx: &Cx<'_>,
+    id: ObjectId,
+    first: ObjectId,
+    second: ObjectId,
+) -> Fallible<ObjectId> {
+    let copy = if cx.page.try_with::<ResponseObject, _>(id, |_| ()).is_some() {
+        copy_response(cx, id, Some(second))?
+    } else {
+        copy_request(cx, id, Some(second))?
+    };
+    set_body_stream(cx, id, first)?;
+    set_body_stream(cx, copy, second)?;
+    Ok(copy)
+}
+
+fn clone_body_stream(cx: &mut Cx<'_>, id: ObjectId) -> Fallible<Option<ObjectId>> {
+    if body_is_used(cx, id)? {
+        return Err(Exception::type_error("The body is locked or disturbed"));
+    }
+    let Some(stream) = existing_body_stream(cx, id)? else {
+        return Ok(None);
+    };
+    let branches = crate::streams::tee(cx, stream)?;
+    set_body_stream(cx, id, branches[0])?;
+    Ok(Some(branches[1]))
 }
 
 /// Whether the body was used: read here, or read or locked through its
@@ -411,17 +514,21 @@ impl web::BodyImpl for Web {
         if let Some(stream) = stream {
             return Ok(Some(stream));
         }
-        // No body, or one read already: nothing to stream.
-        let Some(bytes) = bytes.filter(|_| !used) else {
+        // A previously consumed non-null body still exposes a closed stream.
+        if bytes.is_none() && !used {
             return Ok(None);
-        };
-        let stream = crate::streams::readable_from_bytes(cx, bytes)?;
+        }
+        let stream = crate::streams::readable_from_bytes(cx, bytes.unwrap_or_default())?;
+        if used {
+            crate::streams::mark_disturbed(cx, stream);
+        }
         with_body(cx, this, |_, _, slot| *slot = Some(stream))?;
         Ok(Some(stream))
     }
 
     fn body_used(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<bool> {
-        body_is_used(cx, this)
+        let (used, stream) = with_body(cx, this, |_, used, stream| (*used, *stream))?;
+        Ok(used || stream.is_some_and(|s| crate::streams::is_disturbed(cx, s)))
     }
 
     fn blob(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<PromiseRef> {
@@ -516,6 +623,10 @@ fn build_request(
     input: RequestOrString,
     init: RequestInit,
 ) -> Fallible<RequestObject> {
+    if !matches!(init.window, Value::Undefined | Value::Null) {
+        return Err(Exception::type_error("RequestInit.window must be null"));
+    }
+    let mut inherit_body = None;
     let mut request = match input {
         RequestOrString::String(text) => {
             let url = cx
@@ -547,30 +658,25 @@ fn build_request(
             }
         }
         RequestOrString::Request(id) => cx.page.with::<RequestObject, _>(id, |source| {
-            if source.body_used {
-                return Err(Exception::type_error(
-                    "Cannot construct a Request with a Request object that has already been used",
-                ));
-            }
-            // The bytes move to the new request; a stream handed out for
-            // them stays with the source, which counts as used. A body that
-            // is a stream moves as it is.
-            let body = source.body.take();
-            let body_stream = if body.is_some() {
-                None
-            } else {
-                source.body_stream.take()
-            };
-            if body.is_some() || body_stream.is_some() {
-                source.body_used = true;
+            // Delay disturbing the input until validation has succeeded.
+            // An explicit replacement body does not consume the original.
+            if init.body.is_none() {
+                if source.body_used {
+                    return Err(Exception::type_error(
+                        "The input Request body has been used",
+                    ));
+                }
+                if source.body.is_some() || source.body_stream.is_some() {
+                    inherit_body = Some(id);
+                }
             }
             Ok(RequestObject {
                 method: source.method.clone(),
                 url: source.url.clone(),
                 headers: source.headers.clone(),
-                body,
+                body: None,
                 body_used: false,
-                body_stream,
+                body_stream: None,
                 mode: source.mode,
                 credentials: source.credentials,
                 cache: source.cache,
@@ -601,6 +707,11 @@ fn build_request(
     }
     if let Some(cache) = init.cache {
         request.cache = cache;
+    }
+    if request.cache == RequestCache::OnlyIfCached && request.mode != RequestMode::SameOrigin {
+        return Err(Exception::type_error(
+            "only-if-cached requires same-origin mode",
+        ));
     }
     if let Some(redirect) = init.redirect {
         request.redirect = redirect;
@@ -647,19 +758,42 @@ fn build_request(
                 request.method
             )));
         }
-        request
-            .headers
-            .retain(|(name, value)| cors::is_no_cors_safelisted_request_header(name, value));
+        for pair in std::mem::take(&mut request.headers) {
+            if guard_allows(&request.headers, Guard::RequestNoCors, &pair) {
+                request.headers.push(pair);
+            }
+        }
     }
 
-    if let Some(body) = init.body {
-        if matches!(request.method.as_str(), "GET" | "HEAD") {
+    if (init.body.is_some() || inherit_body.is_some())
+        && matches!(request.method.as_str(), "GET" | "HEAD")
+    {
+        return Err(Exception::type_error(
+            "Request with GET/HEAD method cannot have body",
+        ));
+    }
+    if let Some(id) = inherit_body {
+        if body_is_used(cx, id)? {
             return Err(Exception::type_error(
-                "Request with GET/HEAD method cannot have body",
+                "The input Request body is locked or disturbed",
             ));
         }
+        cx.page.with::<RequestObject, _>(id, |source| {
+            request.body = source.body.take();
+            if request.body.is_none() {
+                request.body_stream = source.body_stream;
+            }
+            source.body_used = true;
+        })?;
+    }
+    if let Some(body) = init.body {
         // A stream is read when the request is sent or its body read.
         if let BodyInit::ReadableStream(stream) = body {
+            if request.keepalive || request.mode == RequestMode::NoCors {
+                return Err(Exception::type_error(
+                    "A streaming body requires CORS or same-origin mode and no keepalive",
+                ));
+            }
             if init.duplex != Some(web::RequestDuplex::Half) {
                 return Err(Exception::type_error(
                     "The duplex option must be \"half\" to send a ReadableStream body",
@@ -766,30 +900,8 @@ impl web::RequestImpl for Web {
     }
 
     fn clone(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<ObjectId> {
-        let copy = request(cx, this, |r| {
-            if r.body_used {
-                return Err(Exception::type_error("The request's body has been used"));
-            }
-            Ok(RequestObject {
-                method: r.method.clone(),
-                url: r.url.clone(),
-                headers: r.headers.clone(),
-                body: r.body.clone(),
-                body_used: false,
-                body_stream: None,
-                mode: r.mode,
-                credentials: r.credentials,
-                cache: r.cache,
-                redirect: r.redirect,
-                referrer: r.referrer.clone(),
-                referrer_policy: r.referrer_policy,
-                integrity: r.integrity.clone(),
-                keepalive: r.keepalive,
-                signal: r.signal,
-                headers_object: None,
-            })
-        })??;
-        Ok(cx.page.alloc(copy))
+        let body_stream = clone_body_stream(cx, this)?;
+        copy_request(cx, this, body_stream)
     }
 
     fn constructor(
@@ -836,7 +948,11 @@ fn synthetic_response(
             init.status
         )));
     }
-    if init.status_text.bytes().any(|b| b == b'\r' || b == b'\n') {
+    if init
+        .status_text
+        .chars()
+        .any(|c| !matches!(c, '\t' | ' '..='~' | '\u{80}'..='\u{ff}'))
+    {
         return Err(Exception::type_error("Invalid statusText"));
     }
     let mut headers = header_list_from_init(init.headers)?;
@@ -973,25 +1089,8 @@ impl web::ResponseImpl for Web {
     }
 
     fn clone(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<ObjectId> {
-        let copy = response(cx, this, |r| {
-            if r.body_used {
-                return Err(Exception::type_error("The response's body has been used"));
-            }
-            Ok(ResponseObject {
-                kind: r.kind,
-                url: r.url.clone(),
-                redirected: r.redirected,
-                status: r.status,
-                status_text: r.status_text.clone(),
-                headers: r.headers.clone(),
-                body: r.body.clone(),
-                body_used: false,
-                body_stream: None,
-                from_network: r.from_network,
-                headers_object: None,
-            })
-        })??;
-        Ok(cx.page.alloc(copy))
+        let body_stream = clone_body_stream(cx, this)?;
+        copy_response(cx, this, body_stream)
     }
 
     fn constructor(
@@ -1107,10 +1206,24 @@ impl Web {
     /// Sends a built request and settles `promise` with the response.
     fn send_built(cx: &mut Cx<'_>, promise: &PromiseRef, request: RequestObject) -> Fallible<()> {
         let url = request.url.clone();
+        let head = request.method == "HEAD";
+        if url.scheme() == "blob" && request.method != "GET" {
+            return Err(Exception::type_error("Blob URLs require GET"));
+        }
+        // Repeated request fields share one wire value, in insertion order.
+        let mut headers = HeaderList::new();
+        for (name, value) in request.headers {
+            if let Some((_, current)) = headers.iter_mut().find(|(n, _)| *n == name) {
+                current.push_str(", ");
+                current.push_str(&value);
+            } else {
+                headers.push((name, value));
+            }
+        }
         let out = Outgoing {
             method: request.method,
             url: url.clone(),
-            headers: request.headers,
+            headers,
             body: request.body,
             mode: match request.mode {
                 RequestMode::SameOrigin => Mode::SameOrigin,
@@ -1146,6 +1259,9 @@ impl Web {
             Ok(readable) => {
                 let streaming = readable.response.streaming;
                 let mut exposed = response_from_network(readable);
+                if head {
+                    exposed.body = None;
+                }
                 if let Some(token) = streaming
                     && exposed.body.is_some()
                 {

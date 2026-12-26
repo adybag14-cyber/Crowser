@@ -39,6 +39,7 @@ def assess(previous, current, reference):
                           gained=b and not a, lost=a and not b,
                           both=b and c, need=c and not b, extra=b and not c,
                           port_gap=c and d and not b, missed_blood=d and not b,
+                          only_rust=b and not d,
                           fixed_port=c and d and b and not a, missed_both=c and not b and not d,
                           shared_subtests=c and b and row["crowser_total"]==row["chromium_total"],
                           blank=row["crowser"]=="pass-blank")
@@ -56,11 +57,34 @@ def rate(passed,n):
     return f"{passed:,} ({passed/n:.1%})"
 
 
+def blood_lead(results):
+    return all(results[k]["current"] > results[k]["blood"] for k in ("testharness", "reftest"))
+
+
+def goal_report(results):
+    lines = ["## Blood comparison", "",
+             "Both functional and visual totals lead Blood." if blood_lead(results) else
+             "The goal requires a strict lead on both functional and visual totals. A tie is insufficient. Crash checks are separate.",
+             "", "| Suite | Crowser only | Blood only | Net | More passes to lead |",
+             "| --- | ---: | ---: | ---: | ---: |"]
+    for kind, label in LABELS.items():
+        row = results[kind]
+        delta = row["current"] - row["blood"]
+        if row["only_rust"] - row["missed_blood"] != delta:
+            raise ValueError("Blood comparison disagrees with pass totals")
+        need = f"{max(0,1-delta):,}" if kind != "crashtest" else "n/a"
+        lines.append(f"| {label} | {row['only_rust']:,} | {row['missed_blood']:,} | {delta:+,} | {need} |")
+    return lines
+
+
 def main():
     p=argparse.ArgumentParser()
     p.add_argument("--version",default="0.3.0-dev.5")
     p.add_argument("--previous",default="0.2.2")
     p.add_argument("--require-parity",action="store_true",help="Exit unsuccessfully when a Chromium pass is missing")
+    p.add_argument("--require-blood-lead",action="store_true",
+                   help="Require more functional and visual file passes than Blood on this inventory")
+    p.add_argument("--check-only",action="store_true",help="Verify results without rewriting the report")
     args=p.parse_args()
     previous,current,blood=read(args.previous),read(args.version),read("blood-0.1.1")
     results=assess(previous,current,blood)
@@ -82,6 +106,7 @@ def main():
         r=results[kind]
         rates=" | ".join(rate(r[name],r["files"]) for name in ("previous","current","blood","chrome"))
         lines.append(f"| {label} | {r['files']:,} | {rates} |")
+    lines.extend(["", *goal_report(results)])
     lines.extend(["","## File-by-file comparison","",
         "A new pass or lost pass is relative to the previous Rust build. The Chromium gap counts the files it passes that this build misses. The Blood column of that gap counts the subset where the original Blood browser also passed. Extra Rust passes do not cancel missing Chromium passes.","",
         "| Suite | New passes | Lost passes | Net | Both Rust and Chromium | Chromium gap | Of gap, Blood passes | Rust passes and Chromium misses |",
@@ -118,9 +143,10 @@ def main():
         f"SHA-256 of the native Rust executable is `{latest['crowser_sha256']}`. The test build used opt-level 3, fat LTO, one codegen unit, abort on panic and target-cpu=native.",
         "",
         "[File results (CSV, gzip)](per-file.csv.gz) · [All directory results (JSON)](summary.json) · [Prior Rust release](../0.2.2/summary.json) · [Blood control](../blood-0.1.1/summary.json) · [Engine notes](../../../ENGINE.md)",""])
-    (ROOT/args.version/"README.md").write_text("\n".join(lines),encoding="utf8")
-    print("\n".join(lines[:19]))
-    if args.require_parity and gaps:
+    if not args.check_only:
+        (ROOT/args.version/"README.md").write_text("\n".join(lines),encoding="utf8")
+    print("\n".join(lines[:lines.index("## File-by-file comparison")]))
+    if (args.require_parity and gaps) or (args.require_blood_lead and not blood_lead(results)):
         raise SystemExit(1)
 
 

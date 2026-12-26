@@ -185,6 +185,8 @@ pub struct BuildInput<'a> {
 
 /// A laid-out box tree.
 pub struct LayoutTree {
+    /// Active containing block axes while Taffy is measuring the tree.
+    axes: stylo_taffy::Axes,
     pub(crate) boxes: SlotMap<BoxId, LayoutBox>,
     pub(crate) root: Option<BoxId>,
     /// Boxes positioned against the initial containing block: absolutely
@@ -238,6 +240,7 @@ impl LayoutTree {
 
     fn build_reusing(input: BuildInput<'_>, mut reuse: Option<reuse::Reuse>) -> Self {
         let mut tree = Self {
+            axes: stylo_taffy::Axes::Horizontal,
             boxes: SlotMap::with_key(),
             root: None,
             oof_root: Vec::new(),
@@ -272,13 +275,30 @@ impl LayoutTree {
             }
         }
         reuse::fingerprint(&mut tree);
-        if let Some(reuse) = reuse {
+        let vertical = tree
+            .boxes
+            .values()
+            .any(|b| b.style.writing_mode.is_vertical());
+        // Stored layouts below vertical ancestors are in physical coordinates.
+        // Reuse shaping, but never transpose an already converted subtree.
+        if let Some(reuse) = reuse
+            && !vertical
+        {
             reuse.transplant(&mut tree);
         }
         tree::perform_layout(&mut tree);
         tree::layout_root_oof(&mut tree);
+        if vertical {
+            tree::place_physical(&mut tree);
+        }
         query::place(&mut tree);
-        if !tree.oof_root.is_empty() {
+        if !tree.oof_root.is_empty()
+            || tree.boxes.values().any(|b| {
+                b.positioning == Positioning::Absolute
+                    && b.parent
+                        .is_some_and(|parent| tree.boxes[parent].inline.is_some())
+            })
+        {
             tree.position_auto_insets(input.dom);
             query::place(&mut tree);
         }

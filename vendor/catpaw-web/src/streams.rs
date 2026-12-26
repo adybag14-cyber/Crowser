@@ -639,6 +639,9 @@ fn acquire_reader(cx: &mut Cx<'_>, stream_id: ObjectId) -> Fallible<ObjectId> {
         ReadableState::Closed => resolved(cx, Value::Undefined),
         ReadableState::Errored(reason) => rejected(cx, reason),
     };
+    // Internal reader.closed promises are handled by the stream
+    // machinery. Read requests still surface the original rejection.
+    when_settled(cx, Value::Promise(closed.clone()), |_, _| {});
     let reader_id = cx.page.alloc(ReadableReaderObject {
         stream: Some(stream_id),
         read_requests: VecDeque::new(),
@@ -756,6 +759,10 @@ fn release_reader(cx: &mut Cx<'_>, reader_id: ObjectId) -> Fallible<()> {
 /// makes a body "used".
 pub(crate) fn is_disturbed_or_locked(cx: &Cx<'_>, stream_id: ObjectId) -> bool {
     stream(cx, stream_id, |s| s.disturbed || s.reader.is_some()).unwrap_or(false)
+}
+
+pub(crate) fn is_disturbed(cx: &Cx<'_>, id: ObjectId) -> bool {
+    stream(cx, id, |s| s.disturbed).unwrap_or(false)
 }
 
 /// Marks a stream as read from.
@@ -988,7 +995,7 @@ impl web::ReadableStreamDefaultControllerImpl for Web {
 }
 
 /// <https://streams.spec.whatwg.org/#abstract-opdef-readablestreamdefaulttee>
-fn tee(cx: &mut Cx<'_>, stream_id: ObjectId) -> Fallible<Vec<ObjectId>> {
+pub(crate) fn tee(cx: &mut Cx<'_>, stream_id: ObjectId) -> Fallible<Vec<ObjectId>> {
     let reader_id = acquire_reader(cx, stream_id)?;
     // What both branches share: the reader and the cancellations so far.
     let shared = cx.page.alloc(TeeObject {

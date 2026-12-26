@@ -91,7 +91,12 @@
     if (!["http:","https:","blob:","data:"].includes(address.protocol))
       return end(source,entry,false);
     const headers = {Accept: "text/event-stream"};
-    if (entry.last) headers["Last-Event-ID"] = entry.last;
+    if (entry.last) {
+      // Event IDs are Unicode. Headers takes a ByteString, and the wire
+      // representation required for Last-Event-ID is UTF-8.
+      headers["Last-Event-ID"] = Array.from(new TextEncoder().encode(entry.last),
+        byte => String.fromCharCode(byte)).join("");
+    }
     try {
       entry.controller = new AbortController();
       const res = await request(entry.href, {

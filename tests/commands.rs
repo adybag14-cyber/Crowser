@@ -1342,3 +1342,270 @@ fn focus_and_control_pseudo_classes_follow_live_state() {
         ])
     );
 }
+
+#[test]
+fn byob_reading_transfers_ownership_and_respects_body_locks() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<p>body</p>",
+        "--script",
+        r#"(async()=>{
+        const response = new Response("abc");
+        const stream = response.body;
+        const reader = stream.getReader({mode:'byob'});
+        const result = [stream===response.body,stream instanceof ReadableStream,stream.locked,response.bodyUsed];
+        const rejected = p => p.then(()=>false,e=>e instanceof TypeError);
+        // Promise conversion while another call is on the evaluation stack.
+        result.push(await rejected(response.text()));
+        const target = new Uint8Array(5);
+        const first = await reader.read(target);
+        result.push(target.buffer.detached,...first.value,first.done,response.bodyUsed);
+        result.push((await reader.read(new Uint8Array(1))).done);
+        reader.releaseLock();
+        result.push(stream.locked,await rejected(response.bytes()));
+        const empty=new Response(null);
+        result.push(empty.body,await empty.text(),empty.bodyUsed);
+        return result;
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true, true, true, false, true, true, 97, 98, 99, false, true, true, false, true, null,
+            "", false
+        ])
+    );
+}
+
+#[test]
+fn stream_tee_and_request_body_ownership() {
+    let out = json(&[
+        "eval",
+        "https://example.test/",
+        "--html",
+        "<body>",
+        "--script",
+        r#"(async()=>{
+        const source=new ReadableStream({
+          start(c){ c.enqueue(new Uint8Array([65,66])); c.close() }
+        });
+        const response=new Response(source);
+        const same=response.body===source;
+        const copy=response.clone();
+        const pair=await Promise.all([response.text(),copy.text()]);
+        const r=new Request('/data',{method:'POST',body:'original'});
+        const oldBody=r.body;
+        let error;
+        try{new Request(r,{method:'GET'})}catch(e){error=e.name}
+        const replacement=new Request(r,{body:'new'});
+        const unused=!r.bodyUsed && !oldBody.locked;
+        const moved=new Request(r);
+        return [same,source.locked,...pair,error,unused,r.bodyUsed,oldBody===r.body,
+                moved.body!==oldBody,await replacement.text(),await moved.text()];
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true,
+            true,
+            "AB",
+            "AB",
+            "TypeError",
+            true,
+            true,
+            true,
+            true,
+            "new",
+            "original"
+        ])
+    );
+}
+
+#[test]
+fn transfers_are_atomic_and_preserve_aliases() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<p>transfer</p>",
+        "--script",
+        r#"(async()=>{
+        const buf=new Uint8Array([1,2,3,4]).buffer;
+        const view=new Uint8Array(buf,1,2);
+        const errors=[];
+        for(const list of [[buf,buf],[buf,{}]]){
+          try{structuredClone(buf,{transfer:list})}catch(e){errors.push(e.name,buf.byteLength)}
+        }
+        try{structuredClone({bad:()=>0},{transfer:[buf]})}catch(e){errors.push(e.name,buf.byteLength)}
+        const a={buf,view};a.self=a;
+        const result=structuredClone(a,{transfer:[buf]});
+        const ts=new TransformStream({transform(n,c){c.enqueue(n+2)}});
+        const transfer=structuredClone(ts,{transfer:[ts]});
+        const writer=transfer.writable.getWriter();
+        const read=transfer.readable.getReader().read();
+        await writer.write(15);
+        await writer.close();
+        return [...errors,buf.detached,result.self===result,result.buf===result.view.buffer,
+          ...result.view,ts.readable.locked,ts.writable.locked,(await read).value];
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            "DataCloneError",
+            4,
+            "DataCloneError",
+            4,
+            "DataCloneError",
+            4,
+            true,
+            true,
+            true,
+            2,
+            3,
+            true,
+            true,
+            17
+        ])
+    );
+}
+
+#[test]
+fn header_iteration_tracks_mutations_and_separate_cookies() {
+    let out = json(&[
+        "eval",
+        "https://example.test",
+        "--html",
+        "<body>",
+        "--script",
+        r#"(() => {
+      const h=new Headers([['set-cookie','first=1'],['X-t','1'],['set-cookie','second=2'],['x-t','2']]);
+      const it=h.entries(), first=it.next();
+      h.append('test','foo');
+      let invalid=0;
+      for (const fn of [()=>h.append('field','\u0100'),()=>new Request('/',{cache:'only-if-cached'}),()=>new Response(null,{statusText:'\u0100'})]) {
+        try {fn()} catch(e){if(e instanceof TypeError) invalid++}
+      }
+      return [first.value,...it,h.get('set-cookie'),invalid];
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            ["set-cookie", "first=1"],
+            ["set-cookie", "second=2"],
+            ["test", "foo"],
+            ["x-t", "1, 2"],
+            "first=1, second=2",
+            3
+        ])
+    );
+}
+
+#[test]
+fn dynamic_table_parts_get_shared_anonymous_rows_and_columns() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<style>.row{display:table-row}i{display:table-cell;height:20px}</style>
+      <div><span class=row><i style="width:20px"></i><i style="width:15px"></i></span>
+      <span class=row><i style="width:60px"></i><i style="width:25px"></i></span></div>"#,
+        "--script",
+        r#"
+      const nodes=[...document.querySelectorAll('i')];
+      const rect=i=>nodes[i].getBoundingClientRect();
+      const sizes=()=>[rect(1).left-rect(0).left,rect(3).left-rect(2).left,rect(2).top-rect(0).top];
+      const before=sizes();nodes[2].style.width="35px";[...before,...sizes()]
+    "#,
+    ]);
+    assert_eq!(out, json!([60, 60, 20, 35, 35, 20]));
+}
+
+#[test]
+fn vertical_block_progression_converts_back_to_physical_coordinates() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<body>",
+        "--script",
+        r#"
+      const box=document.createElement('div');
+      box.style.cssText='writing-mode:vertical-lr;width:100px;height:80px';
+      box.innerHTML='<div style="width:30px;height:20px"></div><div style="width:12px;height:15px"></div>';
+      document.body.append(box);
+      const offsets=()=>{const r=box.getBoundingClientRect();
+        return [getComputedStyle(box).writingMode,...[...box.children].flatMap(e=>{
+          const c=e.getBoundingClientRect();return [c.x-r.x,c.y-r.y,c.width,c.height]
+        })]};
+      const lr=offsets();box.style.writingMode='vertical-rl';
+      const rl=offsets();box.style.writingMode='horizontal-tb';
+      [lr,rl,offsets()]
+    "#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            ["vertical-lr", 0, 0, 30, 20, 30, 0, 12, 15],
+            ["vertical-rl", 70, 0, 30, 20, 58, 0, 12, 15],
+            ["horizontal-tb", 0, 0, 30, 20, 0, 20, 12, 15]
+        ])
+    );
+}
+
+#[test]
+fn xhr_parses_inert_documents_and_reports_request_progress() {
+    let out = json(&[
+        "eval",
+        "https://host.test/",
+        "--html",
+        "<body>",
+        "--script",
+        r#"(async()=>{
+      function load(url,kind){
+        return new Promise((resolve,reject)=>{
+          const xhr = new XMLHttpRequest();
+          xhr.open("GET",url); xhr.responseType=kind;
+          const events=[];
+          xhr.onloadstart=e=>events.push([e.loaded,e.total,e.lengthComputable]);
+          xhr.onerror=()=>reject(new Error("failed to load"));
+          xhr.onload=()=>{
+             const doc=xhr.responseXML;
+             resolve([events,doc?.documentElement?.localName,doc?.contentType,
+               doc===xhr.responseXML,kind==="document" ? xhr.response===doc : typeof xhr.response==="string",
+               doc?.defaultView===null]);
+          };
+          xhr.send();
+        });
+      }
+      return [await load("data:application/xml,%3Cx%3Ehi%3C/x%3E",""),
+              await load("data:text/html,%3Cbody%3Einert","document")];
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            [[[0, 0, false]], "x", "application/xml", true, true, true],
+            [[[0, 0, false]], "html", "text/html", true, true, true]
+        ])
+    );
+}
+
+#[test]
+fn cloned_body_stream_preserves_nonbyte_chunk_types() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<p>stream</p>",
+        "--script",
+        r#"(async()=>{
+      const value=new Int16Array([13,14,15]);
+      const r=new Response(new ReadableStream({start(c){c.enqueue(value);c.close()}}));
+      const copy=r.clone();
+      const first=(await r.body.getReader().read()).value;
+      const other=(await copy.body.getReader().read()).value;
+      return [first===value,other!==first,other instanceof Int16Array,...other]
+    })()"#,
+    ]);
+    assert_eq!(out, json!([true, true, true, 13, 14, 15]));
+}

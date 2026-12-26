@@ -40,6 +40,8 @@ pub struct XhrObject {
     pending: Option<Pending>,
     timer: Option<i32>,
     response: Option<NetResponse>,
+    /// A parsed document, or a cached parse failure for this response.
+    parsed_document: Option<Option<catpaw_dom::NodeId>>,
     /// Bumped whenever the current request is abandoned, so that a late
     /// completion can tell it is no longer wanted.
     generation: u32,
@@ -66,7 +68,18 @@ fn fire(cx: &mut Cx<'_>, this: ObjectId, type_: &str) {
 }
 
 fn fire_progress(cx: &mut Cx<'_>, this: ObjectId, type_: &str, loaded: usize) {
-    let event = events::progress_event(cx, type_, loaded as f64, Some(loaded as f64));
+    let total = xhr(cx, this, |x| {
+        x.response.as_ref().and_then(|r| {
+            r.headers
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case("content-length"))
+                .and_then(|(_, value)| value.parse::<u64>().ok())
+                .filter(|&n| n > 0)
+        })
+    })
+    .ok()
+    .flatten();
+    let event = events::progress_event(cx, type_, loaded as f64, total.map(|n| n as f64));
     events::dispatch(cx, EventTargetRef::Object(this), event);
 }
 
@@ -112,7 +125,12 @@ fn upload_in_progress(cx: &Cx<'_>, this: ObjectId) -> Option<(ObjectId, usize)> 
 }
 
 fn fire_progress_on(cx: &mut Cx<'_>, target: ObjectId, type_: &str, loaded: usize, total: usize) {
-    let event = events::progress_event(cx, type_, loaded as f64, Some(total as f64));
+    let event = events::progress_event(
+        cx,
+        type_,
+        loaded as f64,
+        (total > 0).then_some(total as f64),
+    );
     events::dispatch(cx, EventTargetRef::Object(target), event);
 }
 
@@ -125,14 +143,29 @@ fn succeed(cx: &mut Cx<'_>, this: ObjectId, response: NetResponse) {
         let _ = xhr(cx, this, |x| x.upload_total = 0);
     }
     let loaded = response.body.len();
+    let generation = xhr(cx, this, |x| x.generation).ok();
+    let active = |cx: &Cx<'_>| {
+        xhr(cx, this, |x| Some(x.generation) == generation && x.sending).unwrap_or(false)
+    };
     let _ = xhr(cx, this, |x| {
         x.response = Some(response);
         x.state = HEADERS_RECEIVED;
     });
     fire(cx, this, "readystatechange");
-    let _ = xhr(cx, this, |x| x.state = LOADING);
-    fire(cx, this, "readystatechange");
+    if !active(cx) {
+        return;
+    }
+    if loaded != 0 {
+        let _ = xhr(cx, this, |x| x.state = LOADING);
+        fire(cx, this, "readystatechange");
+        if !active(cx) {
+            return;
+        }
+    }
     fire_progress(cx, this, "progress", loaded);
+    if !active(cx) {
+        return;
+    }
     let _ = xhr(cx, this, |x| {
         x.state = DONE;
         x.sending = false;
@@ -293,6 +326,7 @@ fn open(
         x.is_async = is_async;
         x.request_headers.clear();
         x.response = None;
+        x.parsed_document = None;
         let changed = x.state != OPENED;
         x.state = OPENED;
         changed
@@ -301,6 +335,87 @@ fn open(
         fire(cx, this, "readystatechange");
     }
     Ok(())
+}
+
+/// Parse an inert document only on demand, keeping its identity for both
+/// responseXML and response. A malformed XML resource yields null.
+pub fn response_document(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<Option<catpaw_dom::NodeId>> {
+    let (kind, ready, cached) = xhr(cx, this, |x| {
+        (x.response_type, x.state == DONE, x.parsed_document)
+    })?;
+    if !matches!(kind, ResponseType::Empty | ResponseType::Document) {
+        return Err(invalid_state(
+            "responseXML requires an empty or document responseType",
+        ));
+    }
+    if !ready {
+        return Ok(None);
+    }
+    if let Some(doc) = cached {
+        return Ok(doc);
+    }
+    let input = xhr(cx, this, |x| {
+        let response = x.response.as_ref()?;
+        let content_type = x
+            .override_mime
+            .as_deref()
+            .or_else(|| response.header("content-type"))
+            .unwrap_or("text/xml");
+        let mime = content_type.split(';').next()?.trim().to_ascii_lowercase();
+        let xml = matches!(mime.as_str(), "text/xml" | "application/xml") || mime.ends_with("+xml");
+        if !xml && !(kind == ResponseType::Document && mime == "text/html") {
+            return None;
+        }
+        let encoding = charset_of(Some(content_type))
+            .or_else(|| xml_declared_encoding(Some(content_type), &response.body))
+            .unwrap_or(encoding_rs::UTF_8);
+        let text = encoding.decode(&response.body).0.into_owned();
+        let mut url = response.url.clone();
+        url.set_fragment(None);
+        Some((xml, url, mime, text))
+    })?;
+    let mut parsed = None;
+    if let Some((xml, url, mime, text)) = input {
+        let doc = cx.dom_mut().create_document(catpaw_dom::DocumentData {
+            url: Some(url),
+            content_type: Some(mime),
+            is_xml: xml,
+            ..Default::default()
+        });
+        if xml {
+            let errors = catpaw_dom::parse_xml_into(&cx.page.dom, doc, &text);
+            let mut dom = cx.dom_mut();
+            if let Some(first) = dom.first_child(doc)
+                && matches!(dom.kind(first), catpaw_dom::NodeKind::ProcessingInstruction { target, .. } if target == "xml")
+            {
+                dom.detach(first);
+            }
+            if !crate::implementation::is_fatal(&errors) && dom.child_elements(doc).count() == 1 {
+                parsed = Some(doc);
+            }
+        } else {
+            catpaw_dom::parse_document_into(
+                &cx.page.dom,
+                doc,
+                &text,
+                &catpaw_dom::HtmlParseOptions {
+                    scripting_enabled: false,
+                    ..Default::default()
+                },
+            );
+            let mut dom = cx.dom_mut();
+            let scripts: Vec<_> = dom
+                .descendants(doc)
+                .filter(|&n| dom.is_html_element(n, "script"))
+                .collect();
+            for script in scripts {
+                dom.set_script_already_started(script, true);
+            }
+            parsed = Some(doc);
+        }
+    }
+    xhr(cx, this, |x| x.parsed_document = Some(parsed))?;
+    Ok(parsed)
 }
 
 impl web::XMLHttpRequestImpl for Web {
@@ -330,6 +445,11 @@ impl web::XMLHttpRequestImpl for Web {
         name: String,
         value: String,
     ) -> Fallible<()> {
+        if name.chars().chain(value.chars()).any(|c| c as u32 > 255) {
+            return Err(Exception::type_error(
+                "Header names and values must be ByteStrings",
+            ));
+        }
         let value = cors::normalize_header_value(&value)
             .filter(|_| cors::is_header_name(&name))
             .ok_or_else(|| Exception::syntax("Invalid header name or value"))?;
@@ -593,6 +713,8 @@ impl web::XMLHttpRequestImpl for Web {
         xhr(cx, this, |x| {
             if x.state == DONE {
                 x.state = UNSENT;
+                x.response = None;
+                x.parsed_document = None;
             }
             x.sending = false;
         })
@@ -650,10 +772,19 @@ impl web::XMLHttpRequestImpl for Web {
                 .map(|(n, v)| (n.to_ascii_lowercase(), v.as_str()))
                 .collect();
             headers.sort_by(|a, b| a.0.cmp(&b.0));
-            headers
-                .into_iter()
-                .map(|(name, value)| format!("{name}: {value}\r\n"))
-                .collect()
+            let mut result = String::new();
+            for fields in headers.chunk_by(|a, b| a.0 == b.0) {
+                result.push_str(&fields[0].0);
+                result.push_str(": ");
+                for (index, (_, value)) in fields.iter().enumerate() {
+                    if index > 0 {
+                        result.push_str(", ");
+                    }
+                    result.push_str(value);
+                }
+                result.push_str("\r\n");
+            }
+            result
         })
     }
 
@@ -674,7 +805,17 @@ impl web::XMLHttpRequestImpl for Web {
     }
 
     fn set_response_type(cx: &mut Cx<'_>, this: ObjectId, value: ResponseType) -> Fallible<()> {
+        let worker = cx.page.workers.role().is_some();
+        if worker && value == ResponseType::Document {
+            return Ok(());
+        }
         xhr(cx, this, |x| {
+            if !worker && !x.is_async && x.state == OPENED {
+                return Err(Exception::dom(
+                    "InvalidAccessError",
+                    "Synchronous requests in a Window cannot set responseType".to_string(),
+                ));
+            }
             if x.state >= LOADING {
                 return Err(invalid_state(
                     "The response type cannot be changed once loading has started",
@@ -709,8 +850,7 @@ impl web::XMLHttpRequestImpl for Web {
                 }
                 None => Value::Null,
             },
-            // Document responses are not supported yet.
-            ResponseType::Document => Value::Null,
+            ResponseType::Document => response_document(cx, this)?.map_or(Value::Null, Value::Node),
         })
     }
 
@@ -741,6 +881,7 @@ impl web::XMLHttpRequestImpl for Web {
             pending: None,
             timer: None,
             response: None,
+            parsed_document: None,
             generation: 0,
             pinned: false,
             upload_total: 0,

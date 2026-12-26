@@ -188,7 +188,17 @@ impl LayoutTree {
     /// For an out-of-flow element with both insets automatic on an axis,
     /// preserve the hypothetical position in its original formatting context.
     pub(crate) fn position_auto_insets(&mut self, dom: &Dom) {
-        for id in self.oof_root.clone() {
+        let mut positioned: Vec<_> = self.oof_root.iter().map(|&id| (id, None)).collect();
+        for (id, b) in &self.boxes {
+            if b.positioning == Positioning::Absolute
+                && let Some(parent) = b.parent
+                && self.boxes[parent].inline.is_some()
+                && self.boxes[parent].children.contains(&id)
+            {
+                positioned.push((id, Some(parent)));
+            }
+        }
+        for (id, containing) in positioned {
             let b = &self.boxes[id];
             let Some(node) = b.node else { continue };
             let Some(parent) = dom.parent_element(node).and_then(|el| self.box_of(el)) else {
@@ -200,27 +210,93 @@ impl LayoutTree {
                 continue;
             }
             let content = self.content_box(parent);
-            let mut y = content.y;
+            let mode = self.boxes[parent].style.writing_mode;
+            let margin = b.layout.margin;
+            let size = b.layout.size;
+            let inline = b.style.get_box().original_display.outside()
+                == style::values::specified::box_::DisplayOutside::Inline;
+            let mut block = 0.;
+            let mut advance = 0.;
             let mut prev = dom.prev_sibling(node);
             while let Some(el) = prev {
+                if let Some(context) = self.boxes[parent].inline.as_ref() {
+                    let mut found = false;
+                    for line in context.layout.lines() {
+                        for item in line.items() {
+                            let end = match item {
+                                parley::PositionedLayoutItem::GlyphRun(run)
+                                    if Self::within(dom, node_of_brush(run.style().brush), el) =>
+                                {
+                                    Some(run.offset() + run.advance())
+                                }
+                                parley::PositionedLayoutItem::InlineBox(atom) => {
+                                    let child = BoxId::from_taffy(taffy::NodeId::from(atom.id));
+                                    self.boxes
+                                        .get(child)
+                                        .and_then(|b| b.node)
+                                        .filter(|&n| Self::within(dom, n, el))
+                                        .map(|_| atom.x + atom.width)
+                                }
+                                _ => None,
+                            };
+                            if let Some(end) = end {
+                                found = true;
+                                if inline {
+                                    block = line.metrics().block_min_coord;
+                                    advance = end;
+                                } else {
+                                    block = line.metrics().block_max_coord;
+                                }
+                            }
+                        }
+                    }
+                    if found {
+                        break;
+                    }
+                }
                 if let Some(other) = self.box_of(el) {
                     let other_box = &self.boxes[other];
                     if matches!(
                         other_box.positioning,
                         Positioning::Static | Positioning::Relative
                     ) {
-                        y = self.border_box(other).bottom() + other_box.layout.margin.bottom;
+                        let r = self.border_box(other);
+                        let m = other_box.layout.margin;
+                        block = if mode.is_vertical_rl() {
+                            content.right() - r.x + m.left
+                        } else if mode.is_vertical() {
+                            r.right() - content.x + m.right
+                        } else {
+                            r.bottom() - content.y + m.bottom
+                        };
                         break;
                     }
                 }
                 prev = dom.prev_sibling(el);
             }
+            let (base_x, base_y) = containing.map_or((0., 0.), |p| self.boxes[p].origin);
             let layout = &mut self.boxes[id].layout;
             if auto_x {
-                layout.location.x = content.x + layout.margin.left;
+                let x = if mode.is_vertical_rl() {
+                    content.right() - block - size.width - margin.right
+                } else if mode.is_vertical() {
+                    content.x + block + margin.left
+                } else if mode.is_bidi_ltr() {
+                    content.x + advance + margin.left
+                } else {
+                    content.right() - advance - size.width - margin.right
+                };
+                layout.location.x = x - base_x;
             }
             if auto_y {
-                layout.location.y = y + layout.margin.top;
+                let y = if !mode.is_vertical() {
+                    content.y + block + margin.top
+                } else if mode.is_inline_tb() {
+                    content.y + advance + margin.top
+                } else {
+                    content.bottom() - advance - size.height - margin.bottom
+                };
+                layout.location.y = y - base_y;
             }
         }
         let mut order = std::mem::take(&mut self.oof_root);

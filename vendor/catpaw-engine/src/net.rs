@@ -351,13 +351,27 @@ fn client_request(request: NetRequest) -> Result<(Method, Url, RequestOptions), 
     {
         options.headers.insert(REFERER, value);
     }
+    // Network-facing Web IDL header values are ByteStrings. A UTF-8
+    // encoding of the Rust String would encode non-ASCII bytes twice.
     for (name, value) in &request.headers {
+        let bytes: Vec<u8> = value
+            .chars()
+            .map(|c| u8::try_from(c as u32))
+            .collect::<Result<_, _>>()
+            .map_err(|_| "invalid header value")?;
         if let (Ok(name), Ok(value)) = (
             HeaderName::from_bytes(name.as_bytes()),
-            HeaderValue::from_bytes(value.as_bytes()),
+            HeaderValue::from_bytes(&bytes),
         ) {
             options.headers.insert(name, value);
         }
+    }
+    if matches!(method, Method::POST | Method::PUT)
+        && request.body.as_ref().is_none_or(|body| body.is_empty())
+    {
+        options
+            .headers
+            .insert(http::header::CONTENT_LENGTH, HeaderValue::from_static("0"));
     }
     if request.kind == RequestKind::Fetch
         && options
@@ -441,7 +455,11 @@ fn header_pairs(headers: &http::HeaderMap) -> Vec<(String, String)> {
         .map(|(name, value)| {
             (
                 name.as_str().to_string(),
-                String::from_utf8_lossy(value.as_bytes()).into_owned(),
+                value
+                    .as_bytes()
+                    .iter()
+                    .map(|&byte| char::from(byte))
+                    .collect(),
             )
         })
         .collect()

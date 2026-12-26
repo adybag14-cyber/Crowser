@@ -275,6 +275,7 @@ pub struct Runtime {
     typed: RefCell<[Option<JsObject>; 4]>,
     builtins: RefCell<HashMap<&'static str, JsValue>>,
     service: RefCell<Option<JsObject>>,
+    stream_api: RefCell<Option<JsObject>>,
     validation: RefCell<Option<JsObject>>,
     /// The key under which a proxy's `get` trap hands out its target.
     target_symbol: JsSymbol,
@@ -392,6 +393,7 @@ impl Runtime {
             typed: RefCell::new([None, None, None, None]),
             builtins: RefCell::new(HashMap::new()),
             service: RefCell::new(None),
+            stream_api: RefCell::new(None),
             validation: RefCell::new(None),
             target_symbol: JsSymbol::new(Some(js_string!("catpaw.target")))
                 .expect("symbol allocation cannot fail this early"),
@@ -1247,15 +1249,14 @@ pub fn record_from_js<T>(
         .ok_or_else(|| type_error("The provided value is not an object."))?;
     let mut out = Vec::new();
     for key in obj.own_property_keys(ctx)? {
-        let Some(name) = key_to_string(&key) else {
-            continue;
-        };
         let enumerable = own_descriptor(&obj, &key, ctx)?
             .and_then(|d| d.get(js_string!("enumerable"), ctx).ok())
             .is_some_and(|e| e.to_boolean());
         if !enumerable {
             continue;
         }
+        let name =
+            key_to_string(&key).ok_or_else(|| type_error("Cannot convert symbol to string"))?;
         let value = obj.get(key, ctx)?;
         out.push((name, f(&value, ctx)?));
     }
@@ -2016,14 +2017,6 @@ fn iterator_of(value: &JsValue, ctx: &mut Context) -> JsResult<JsValue> {
     method.call(value, &[], ctx)
 }
 
-/// Splits the `[key, value]` array `pair`.
-fn split_pair(pair: &JsValue, ctx: &mut Context) -> JsResult<(JsValue, JsValue)> {
-    let pair = pair
-        .as_object()
-        .ok_or_else(|| type_error("The entry is not an array."))?;
-    Ok((pair.get(0, ctx)?, pair.get(1, ctx)?))
-}
-
 fn pairs_of(
     pairs: NativeFunctionPointer,
     this: &JsValue,
@@ -2042,51 +2035,25 @@ fn pairs_of(
     Ok(out)
 }
 
-/// Installs `entries`, `keys`, `values`, `forEach` and `@@iterator` for a
-/// pair iterable whose entries come from `pairs`.
-fn define_pair_iteration(ctx: &mut Context, proto: &JsObject, pairs: NativeFunctionPointer) {
-    let entries = NativeFunction::from_copy_closure(move |this, _args, ctx| {
-        let items = pairs_of(pairs, this, ctx)?;
-        let array: JsValue = JsArray::from_iter(items, ctx).into();
-        iterator_of(&array, ctx)
-    });
-    let keys = NativeFunction::from_copy_closure(move |this, _args, ctx| {
-        let mut items = Vec::new();
-        for pair in pairs_of(pairs, this, ctx)? {
-            items.push(split_pair(&pair, ctx)?.0);
-        }
-        let array: JsValue = JsArray::from_iter(items, ctx).into();
-        iterator_of(&array, ctx)
-    });
-    let values = NativeFunction::from_copy_closure(move |this, _args, ctx| {
-        let mut items = Vec::new();
-        for pair in pairs_of(pairs, this, ctx)? {
-            items.push(split_pair(&pair, ctx)?.1);
-        }
-        let array: JsValue = JsArray::from_iter(items, ctx).into();
-        iterator_of(&array, ctx)
-    });
-    let for_each = NativeFunction::from_copy_closure(move |this, args, ctx| {
-        let callback = arg(args, 0)
-            .as_callable()
-            .ok_or_else(|| type_error("The callback provided as parameter is not a function."))?;
-        let this_arg = arg(args, 1).clone();
-        for pair in pairs_of(pairs, this, ctx)? {
-            let (key, value) = split_pair(&pair, ctx)?;
-            callback.call(&this_arg, &[value, key, this.clone()], ctx)?;
-        }
-        Ok(JsValue::undefined())
-    });
-
-    let entries = function(ctx, entries, "entries", 0, false);
-    proto.insert_property(js_string!("entries"), method_descriptor(entries.clone()));
-    proto.insert_property(JsSymbol::iterator(), hidden_descriptor(entries));
-    let keys = function(ctx, keys, "keys", 0, false);
-    proto.insert_property(js_string!("keys"), method_descriptor(keys));
-    let values = function(ctx, values, "values", 0, false);
-    proto.insert_property(js_string!("values"), method_descriptor(values));
-    let for_each = function(ctx, for_each, "forEach", 1, false);
-    proto.insert_property(js_string!("forEach"), method_descriptor(for_each));
+/// Pair iterables are live. Each advancement reads the current collection,
+/// including edits made by the previous forEach callback.
+fn define_pair_iteration(
+    ctx: &mut Context,
+    proto: &JsObject,
+    pairs: NativeFunctionPointer,
+    name: &'static str,
+) -> JsResult<()> {
+    let snapshot = function(ctx, NativeFunction::from_fn_ptr(pairs), "pairs", 0, false);
+    extension_call(
+        ctx,
+        include_str!("extensions/pairs.js"),
+        &[
+            proto.clone().into(),
+            JsString::from(name).into(),
+            snapshot.into(),
+        ],
+    )?;
+    Ok(())
 }
 
 /// Installs the read-only half of `setlike<V>`: `size`, `has`, `entries`,
@@ -2297,6 +2264,21 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
     for op in def.ops {
         define_op(ctx, member_holder, op);
     }
+    if def.id == I::XMLHttpRequest && matches!(rt.realm.get(), Realm::Window) {
+        define_attr(
+            ctx,
+            member_holder,
+            &AttrDef {
+                name: "responseXML",
+                setter: None,
+                getter: |this, _, ctx| {
+                    let id = this_object(this, I::XMLHttpRequest, ctx)?;
+                    let doc = with_cx(ctx, |cx| catpaw_web::response_document(cx, id));
+                    ret(doc, ctx)
+                },
+            },
+        );
+    }
     if def.id == I::CatPawRemoteWindow {
         define_attr(
             ctx,
@@ -2408,7 +2390,7 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
             }
         }
         Iterable::Values => define_value_iteration(ctx, &proto)?,
-        Iterable::Pairs(pairs) => define_pair_iteration(ctx, &proto, pairs),
+        Iterable::Pairs(pairs) => define_pair_iteration(ctx, &proto, pairs, def.name)?,
         Iterable::Set(values) => define_set_iteration(ctx, &proto, values),
     }
 
@@ -2550,6 +2532,7 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
             include_str!("extensions/misc.js")
         }
         "ReadableStream" => include_str!("extensions/streams.js"),
+        "Request" => include_str!("extensions/request.js"),
         _ => return Ok(()),
     };
     let info = if def.id == I::HTMLImageElement {
@@ -2692,6 +2675,232 @@ fn validation_api(ctx: &mut Context) -> JsResult<JsObject> {
         .ok_or_else(|| type_error("Missing validity API"))?;
     *rt.validation.borrow_mut() = Some(api.clone());
     Ok(api)
+}
+
+const STREAM_NAMES: &[&str] = &[
+    "ReadableStream",
+    "ReadableStreamDefaultReader",
+    "ReadableStreamDefaultController",
+    "ReadableByteStreamController",
+    "ReadableStreamBYOBRequest",
+    "ReadableStreamBYOBReader",
+    "WritableStream",
+    "WritableStreamDefaultController",
+    "WritableStreamDefaultWriter",
+    "TransformStream",
+    "TransformStreamDefaultController",
+    "CountQueuingStrategy",
+    "ByteLengthQueuingStrategy",
+];
+
+pub fn structured_clone(args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let rt = runtime(ctx);
+    BoaHost::new(ctx, rt).clone_js(args)
+}
+
+pub fn post_local(args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    require_args(args, 1, "Window.postMessage")?;
+    let rt = runtime(ctx);
+    let second = arg(args, 1);
+    let (target, options) = if second.is_object() || second.is_null_or_undefined() {
+        let options = second.as_object().unwrap_or_else(|| new_plain_object(ctx));
+        let origin = options.get(js_string!("targetOrigin"), ctx)?;
+        let target = if origin.is_undefined() {
+            "/".into()
+        } else {
+            string_from_js(&origin, ctx)?
+        };
+        (target, options)
+    } else {
+        let options = new_plain_object(ctx);
+        options.create_data_property_or_throw(js_string!("transfer"), arg(args, 2).clone(), ctx)?;
+        (string_from_js(second, ctx)?, options)
+    };
+    let target = catpaw_web::frames::checked_target_origin(&rt.page, target)
+        .map_err(|e| exception_to_js(e, ctx))?;
+    let data = structured_clone(&[args[0].clone(), options.into()], ctx)?;
+    catpaw_web::frames::post_local_cloned(&rt.page, &target, Value::Opaque(root(data)));
+    Ok(JsValue::undefined())
+}
+
+fn stream_api(ctx: &mut Context) -> JsResult<JsObject> {
+    let rt = runtime(ctx);
+    if let Some(api) = rt.stream_api.borrow().clone() {
+        return Ok(api);
+    }
+    rt.ensure(I::ReadableStream, ctx)?;
+    let native = rt.constructors.borrow()[I::ReadableStream as usize]
+        .clone()
+        .ok_or_else(|| type_error("Missing native stream constructor"))?;
+    // Load the private CommonJS export only on first use in this realm.
+    let api = extension_call(
+        ctx,
+        concat!(
+            "((native) => { const api = {}; (function(exports,module,define){\n",
+            include_str!("extensions/web-streams/ponyfill.js"),
+            "\n})(api,{},undefined); return (",
+            include_str!("extensions/stream-bridge.js"),
+            ")(native,api); })"
+        ),
+        &[native.into()],
+    )?
+    .as_object()
+    .ok_or_else(|| type_error("Missing stream API"))?;
+    *rt.stream_api.borrow_mut() = Some(api.clone());
+    Ok(api)
+}
+
+fn stream_call(key: &str, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    stream_api(ctx)?
+        .get(JsString::from(key), ctx)?
+        .as_callable()
+        .ok_or_else(|| type_error("Invalid stream adapter"))?
+        .call(&JsValue::undefined(), args, ctx)
+}
+
+pub fn imported_readable(v: &JsValue, ctx: &mut Context) -> JsResult<Option<ObjectId>> {
+    if !v.is_object() || runtime(ctx).stream_api.borrow().is_none() {
+        return Ok(None);
+    }
+    let native = stream_call("fromJS", std::slice::from_ref(v), ctx)?;
+    if native.is_undefined() {
+        return Ok(None);
+    }
+    object_from_js(&native, I::ReadableStream, ctx).map(Some)
+}
+
+pub fn body_stream(v: JsValue, used: bool, ctx: &mut Context) -> JsResult<JsValue> {
+    if v.is_null_or_undefined() {
+        return Ok(v);
+    }
+    stream_call("wrap", &[v, used.into()], ctx)
+}
+
+fn existing_stream(id: ObjectId, ctx: &mut Context) -> JsResult<Option<JsValue>> {
+    if runtime(ctx).stream_api.borrow().is_none() {
+        return Ok(None);
+    }
+    let stream = with_cx(ctx, |cx| catpaw_web::existing_body_stream(cx, id))
+        .map_err(|e| exception_to_js(e, ctx))?;
+    stream
+        .map(|stream| runtime(ctx).wrap_object(stream, ctx))
+        .transpose()
+}
+
+pub fn body_used(id: ObjectId, ctx: &mut Context) -> JsResult<bool> {
+    use catpaw_web::{Web, generated::BodyImpl};
+    if with_cx(ctx, |cx| Web::body_used(cx, id)).map_err(|e| exception_to_js(e, ctx))? {
+        return Ok(true);
+    }
+    let Some(stream) = existing_stream(id, ctx)? else {
+        return Ok(false);
+    };
+    Ok(stream_call("disturbed", &[stream], ctx)?.to_boolean())
+}
+
+/// Acquire the script-facing reader synchronously. Reading and teeing the
+/// original Rust source directly would bypass locks or queued BYOB data.
+pub fn reserve_body(id: ObjectId, ctx: &mut Context) -> JsResult<()> {
+    let Some(stream) = existing_stream(id, ctx)? else {
+        return Ok(());
+    };
+    let reserved = stream_call("reserve", &[stream], ctx)?;
+    if !reserved.is_undefined() {
+        let native = object_from_js(&reserved, I::ReadableStream, ctx)?;
+        with_cx(ctx, |cx| catpaw_web::set_body_stream(cx, id, native))
+            .map_err(|e| exception_to_js(e, ctx))?;
+    }
+    Ok(())
+}
+
+/// Preserve a script-visible request body until all options are valid.
+/// A successful move locks that stream and exposes a distinct destination.
+pub fn make_request(
+    input: catpaw_web::generated::RequestOrString,
+    init: catpaw_web::generated::RequestInit,
+    ctx: &mut Context,
+) -> JsResult<ObjectId> {
+    use catpaw_web::{
+        Web,
+        generated::{RequestImpl, RequestOrString},
+    };
+    let source = match &input {
+        RequestOrString::Request(id) if init.body.is_none() => existing_stream(*id, ctx)?,
+        _ => None,
+    };
+    if let Some(stream) = &source {
+        stream_call("check", std::slice::from_ref(stream), ctx)?;
+    }
+    let id = with_cx(ctx, |cx| <Web as RequestImpl>::constructor(cx, input, init))
+        .map_err(|e| exception_to_js(e, ctx))?;
+    if let Some(stream) = source {
+        let moved = stream_call("move", &[stream], ctx)?;
+        if !moved.is_undefined() {
+            let native = object_from_js(&moved, I::ReadableStream, ctx)?;
+            with_cx(ctx, |cx| catpaw_web::set_body_stream(cx, id, native))
+                .map_err(|e| exception_to_js(e, ctx))?;
+        }
+    }
+    Ok(id)
+}
+
+/// Web IDL converts argument and validation errors to rejected promises
+/// for promise-returning operations.
+pub fn fetch(args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    use catpaw_web::{
+        Web,
+        generated::{RequestInit, RequestOrString, WindowOrWorkerGlobalScopeImpl},
+    };
+    let result = (|| {
+        require_args(args, 1, "fetch")?;
+        let mut input = RequestOrString::from_js(arg(args, 0), ctx)?;
+        let mut init = RequestInit::from_js(arg(args, 1), ctx)?;
+        if matches!(input, RequestOrString::Request(_))
+            && init.body.is_none()
+            && runtime(ctx).stream_api.borrow().is_some()
+        {
+            input = RequestOrString::Request(make_request(input, init, ctx)?);
+            init = RequestInit::from_js(&JsValue::undefined(), ctx)?;
+        }
+        let result = with_cx(ctx, |cx| Web::fetch(cx, input, init));
+        ret(result, ctx)
+    })();
+    match result {
+        Err(e) if e.as_engine().is_none() => Ok(JsPromise::reject(e, ctx)?.into()),
+        other => other,
+    }
+}
+
+pub fn clone_body(
+    id: ObjectId,
+    ctx: &mut Context,
+    clone: fn(&mut Cx<'_>, ObjectId) -> Fallible<ObjectId>,
+) -> JsResult<JsValue> {
+    if let Some(stream) = existing_stream(id, ctx)?
+        && let Some(branches) = stream_call("tee", &[stream], ctx)?.as_object()
+    {
+        let first = object_from_js(&branches.get(0, ctx)?, I::ReadableStream, ctx)?;
+        let second = object_from_js(&branches.get(1, ctx)?, I::ReadableStream, ctx)?;
+        let result = with_cx(ctx, |cx| catpaw_web::clone_with_tee(cx, id, first, second));
+        return ret(result, ctx);
+    }
+    let result = with_cx(ctx, |cx| clone(cx, id));
+    ret(result, ctx)
+}
+
+pub fn consume_body(
+    id: ObjectId,
+    ctx: &mut Context,
+    consume: fn(&mut Cx<'_>, ObjectId) -> Fallible<PromiseRef>,
+) -> JsResult<JsValue> {
+    if let Err(error) = reserve_body(id, ctx) {
+        if error.as_engine().is_some() {
+            return Err(error);
+        }
+        return Ok(JsPromise::reject(error, ctx)?.into());
+    }
+    let result = with_cx(ctx, |cx| consume(cx, id));
+    ret(result, ctx)
 }
 
 fn service_api(ctx: &mut Context) -> JsResult<JsObject> {
@@ -2862,11 +3071,7 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
             "TouchEvent" => ctx.eval(boa_engine::Source::from_bytes(include_str!(
                 "extensions/touch.js"
             )))?,
-            "CountQueuingStrategy" | "ByteLengthQueuingStrategy" => extension_call(
-                ctx,
-                include_str!("extensions/strategy.js"),
-                &[JsString::from(key).into()],
-            )?,
+            key if STREAM_NAMES.contains(&key) => stream_api(ctx)?.get(JsString::from(key), ctx)?,
             _ => legacy_constructor(ctx, key)?,
         };
         rt.builtins.borrow_mut().insert(key, value.clone());
@@ -2972,11 +3177,8 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
             }
         }
     }
-    for key in [
-        "NodeFilter",
-        "CountQueuingStrategy",
-        "ByteLengthQueuingStrategy",
-    ] {
+    lazy_builtin(ctx, "NodeFilter");
+    for &key in STREAM_NAMES {
         lazy_builtin(ctx, key);
     }
     typed::globals(ctx, realm);

@@ -144,6 +144,33 @@ impl<'a> BoaHost<'a> {
         }
     }
 
+    pub(crate) fn clone_js(&mut self, args: &[JsValue]) -> Result<JsValue, JsError> {
+        // No realm state crosses page boundaries. Resolve the algorithm once
+        // with the original error constructors captured during bootstrap.
+
+        let cached = self
+            .rt
+            .prelude
+            .borrow()
+            .as_ref()
+            .and_then(|p| p.structured_clone.clone());
+        let function = if let Some(function) = cached {
+            function
+        } else {
+            let source = Source::from_bytes(include_str!("extensions/clone.js"));
+            let factory = self.ctx.eval(source)?;
+            let function = self
+                .prelude_call(|p| &p.make_cloner, &[factory])?
+                .as_object()
+                .ok_or_else(|| rt::type_error("Missing clone algorithm"))?;
+            if let Some(prelude) = self.rt.prelude.borrow_mut().as_mut() {
+                prelude.structured_clone = Some(function.clone());
+            }
+            function
+        };
+        function.call(&JsValue::undefined(), args, self.ctx)
+    }
+
     fn prelude_call(
         &mut self,
         pick: fn(&rt::Prelude) -> &boa_engine::JsObject,
@@ -455,31 +482,7 @@ impl ScriptHost for BoaHost<'_> {
 
     fn structured_clone(&mut self, value: &Value) -> Fallible<Value> {
         let value = self.js_value(value);
-        // No realm state crosses page boundaries. Resolve the algorithm once
-        // with the original error constructors captured during bootstrap.
-        let result = (|| {
-            let cached = self
-                .rt
-                .prelude
-                .borrow()
-                .as_ref()
-                .and_then(|p| p.structured_clone.clone());
-            let function = if let Some(function) = cached {
-                function
-            } else {
-                let source = Source::from_bytes(include_str!("extensions/clone.js"));
-                let factory = self.ctx.eval(source)?;
-                let function = self
-                    .prelude_call(|p| &p.make_cloner, &[factory])?
-                    .as_object()
-                    .ok_or_else(|| rt::type_error("Missing clone algorithm"))?;
-                if let Some(prelude) = self.rt.prelude.borrow_mut().as_mut() {
-                    prelude.structured_clone = Some(function.clone());
-                }
-                function
-            };
-            function.call(&JsValue::undefined(), &[value], self.ctx)
-        })();
+        let result = self.clone_js(&[value]);
         self.finish(result)
     }
 

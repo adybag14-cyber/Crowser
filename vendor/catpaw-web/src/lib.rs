@@ -82,9 +82,11 @@ mod window;
 pub mod workers;
 pub use window::named_window_property;
 mod xhr;
+pub use xhr::response_document;
 mod xpath;
 
 pub use element::interface_for_node;
+pub use fetch::{clone_with_tee, existing_body_stream, set_body_stream};
 pub use generated::InterfaceId;
 pub use node::move_before;
 pub use page::{

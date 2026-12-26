@@ -75,3 +75,11 @@ python3 tests/fonts.py "$CROWSER" "$TESTROOT/suite"
 ```
 
 The comparison uses normal browser APIs and a fixed selection of WPT files. Chromium and Blood are separate comparison programs. Crowser never reads expected images, test answers or other browser results. Changing a test inventory or dropping failures cannot establish parity. Only count a full comparison after verifying every ID and both sides of each pair.
+
+## 0.3.0-dev.7 engine changes
+
+The Rust engine loads [web-streams-polyfill 4.5.1](licenses/web-streams-polyfill.txt) into Boa on first use in a realm. The [adapter](vendor/catpaw-bindings-boa/src/extensions/stream-bridge.js) connects script streams to Fetch and Blob. The Rust transport still applies origin checks and owns network cancellation. Script-readable bodies use byte streams with caller-supplied buffers, locking and cancellation. Script-supplied streams preserve object identity. Local structured cloning supports ArrayBuffer and stream transfers. Passing streams to a separate worker or across frames remains incomplete. The transport still buffers some responses and request uploads.
+
+The [layout adapter](vendor/catpaw-stylo-taffy/src/wrapper.rs) maps physical sizes, edges and offsets into logical axes for Taffy. The layout tree maps results back before hit testing and paint. Vertical writing has partial support including rotated runs and upright text. Bidirectional text, mixed script orientation, intrinsic sizing in orthogonal flows and inline fragmentation need more work. [Box construction](vendor/catpaw-layout/src/construct.rs) groups improper table children and creates missing rows and cells following [CSS 2.2 section 17.2.1](https://www.w3.org/TR/CSS22/tables.html#anonymous-boxes). Replaced blocks use their intrinsic size, and positioned inline children can derive their static position from preceding line content.
+
+The [progress check](tests/wpt/progress.py) uses complete paired file lists. `--require-blood-lead` requires more complete functional files and more complete reftests than the Blood control. `--require-parity` also checks for missing Chromium passes across all three suites. A result on an individual directory says nothing about the totals outside it.

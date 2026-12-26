@@ -7,7 +7,10 @@ use boa_macros::{Finalize, Trace};
 
 use crate::{
     JsString,
-    object::shape::{Shape, WeakShape, slot::Slot},
+    object::shape::{
+        Shape, WeakShape,
+        slot::{Slot, SlotAttributes},
+    },
 };
 
 #[cfg(test)]
@@ -99,7 +102,26 @@ impl InlineCache {
         while i < entries.len() {
             if let Some(upgraded) = entries[i].shape.upgrade() {
                 if upgraded.to_addr_usize() == shape_addr {
-                    result = Some((upgraded, entries[i].slot));
+                    let slot = entries[i].slot;
+                    // A prototype can add or remove properties without changing
+                    // the receiver shape. Check inherited slot identity before
+                    // using a cached offset on the current prototype.
+                    if slot.attributes.contains(SlotAttributes::PROTOTYPE) {
+                        let current = upgraded.prototype().and_then(|prototype| {
+                            prototype.borrow().shape().lookup(&self.name.clone().into())
+                        });
+                        if !current.is_some_and(|s| {
+                            s.index == slot.index
+                                && s.attributes.difference(SlotAttributes::INLINE_CACHE_BITS)
+                                    == slot
+                                        .attributes
+                                        .difference(SlotAttributes::INLINE_CACHE_BITS)
+                        }) {
+                            entries.swap_remove(i);
+                            continue;
+                        }
+                    }
+                    result = Some((upgraded, slot));
                     break;
                 }
                 i += 1;

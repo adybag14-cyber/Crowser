@@ -534,6 +534,27 @@ fn resolve_target_origin(page: &PageState, target_origin: String) -> String {
     }
 }
 
+/// Parse the destination before transferring any of the sender's objects.
+pub fn checked_target_origin(page: &PageState, target_origin: String) -> Fallible<String> {
+    let target_origin = resolve_target_origin(page, target_origin);
+    if target_origin != "*" && Url::parse(&target_origin).is_err() {
+        return Err(Exception::dom(
+            "SyntaxError",
+            format!("Invalid target origin '{target_origin}' in a call to 'postMessage'"),
+        ));
+    }
+    Ok(target_origin)
+}
+
+/// Enqueue a message already structured-cloned in this realm. Inter-frame
+/// messages still travel through the embedder and cannot share JS handles.
+pub fn post_local_cloned(page: &PageState, target_origin: &str, data: Value) {
+    let origin = origin_of(&page.url.borrow());
+    if origin_allows(target_origin, &origin) {
+        deliver_message(page, MessageData::Value(data), origin, page.frames.id());
+    }
+}
+
 /// `postMessage` to the window of `frame`, this page's own included.
 pub(crate) fn post_to_frame(
     cx: &mut Cx<'_>,
@@ -541,13 +562,7 @@ pub(crate) fn post_to_frame(
     data: Value,
     target_origin: String,
 ) -> Fallible<()> {
-    let target_origin = resolve_target_origin(cx.page, target_origin);
-    if target_origin != "*" && Url::parse(&target_origin).is_err() {
-        return Err(Exception::dom(
-            "SyntaxError",
-            format!("Invalid target origin '{target_origin}' in a call to 'postMessage'"),
-        ));
-    }
+    let target_origin = checked_target_origin(cx.page, target_origin)?;
     let me = cx.page.frames.id();
     if frame.is_none() || frame == me {
         let url = cx.page.url.borrow().clone();

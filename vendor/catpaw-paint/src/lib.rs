@@ -933,6 +933,13 @@ impl Painter<'_> {
         };
         let root_node = tree.element_of(id);
         let root_style: &ComputedValues = &tree.get(id).style;
+        let mode = root_style.writing_mode;
+        let vertical = mode.is_vertical();
+        let track = if vertical {
+            tree.content_box(id).width
+        } else {
+            0.
+        };
         let scale = self.scale;
         for line in layout.lines() {
             for item in line.items() {
@@ -941,8 +948,8 @@ impl Painter<'_> {
                 };
                 let font = run.run().font();
                 let size = run.run().font_size();
-                let glyphs_show =
-                    match self.run_ink(font, size, run.positioned_glyphs(), origin_x, origin_y) {
+                let glyphs_show = vertical
+                    || match self.run_ink(font, size, run.positioned_glyphs(), origin_x, origin_y) {
                         Some(ink) => !matches!(self.reach(ink), Reach::Nowhere),
                         None => true,
                     };
@@ -982,11 +989,37 @@ impl Painter<'_> {
                         let Some(path) = self.glyph_path(font, glyph.id, size, coords) else {
                             continue;
                         };
-                        let transform = Transform::from_translate(
-                            origin_x + glyph.x * scale,
-                            origin_y + glyph.y * scale,
-                        )
-                        .pre_scale(scale, scale);
+                        let transform = if vertical {
+                            let line = line.metrics();
+                            let block = if mode.is_vertical_rl() {
+                                track - glyph.y
+                            } else {
+                                line.block_min_coord + line.block_max_coord - glyph.y
+                            };
+                            let x = origin_x + block * scale;
+                            let y = origin_y + glyph.x * scale;
+                            if style.writing_mode.is_upright() {
+                                let bounds = path.bounds();
+                                let center = if mode.is_vertical_rl() {
+                                    track - (line.block_max_coord + line.block_min_coord) * 0.5
+                                } else {
+                                    (line.block_max_coord + line.block_min_coord) * 0.5
+                                };
+                                Transform::from_translate(
+                                    origin_x + (center - bounds.x() - bounds.width() * 0.5) * scale,
+                                    y + (size - bounds.height()) * scale * 0.5 - bounds.y() * scale,
+                                )
+                                .pre_scale(scale, scale)
+                            } else {
+                                Transform::from_row(0., scale, -scale, 0., x, y)
+                            }
+                        } else {
+                            Transform::from_translate(
+                                origin_x + glyph.x * scale,
+                                origin_y + glyph.y * scale,
+                            )
+                            .pre_scale(scale, scale)
+                        };
                         let bounds = transformed_bounds(path.bounds(), transform);
                         self.draw_clipped(bounds, |pixmap, mask| {
                             pixmap.fill_path(&path, &paint, FillRule::Winding, transform, mask);

@@ -239,7 +239,18 @@ impl LayoutTree {
                 .resolve_or_zero(inputs.parent_size.width, resolve_calc_value);
         let edges = pb.sum_axes();
         let specified = self.preferred_box(id, inputs.parent_size);
-        let forced = inputs.known_dimensions.width.or(specified.width);
+        // An absolutely positioned table wrapper with auto width uses
+        // shrink-to-fit even if both inline insets were specified.
+        let positioned_auto = specified.width.is_none()
+            && matches!(
+                self.boxes[id].positioning,
+                crate::Positioning::Absolute | crate::Positioning::Fixed
+            );
+        let forced = if positioned_auto {
+            None
+        } else {
+            inputs.known_dimensions.width.or(specified.width)
+        };
         let fixed = forced.is_some() && table.clone_table_layout() == table_layout::T::Fixed;
         let extra_width = edges.width + gx * (count + 1) as f32;
         let basis = forced.map(|v| (v - extra_width).max(0.));
@@ -328,6 +339,11 @@ impl LayoutTree {
             AvailableSpace::Definite(w) => w.min(max_width),
             AvailableSpace::MinContent => min_width,
             AvailableSpace::MaxContent => max_width,
+        };
+        let fit = if positioned_auto {
+            fit.min(inputs.known_dimensions.width.unwrap_or(fit))
+        } else {
+            fit
         };
         let width = forced.unwrap_or(fit).max(min_width);
         let inner = (width - extra_width).max(0.);

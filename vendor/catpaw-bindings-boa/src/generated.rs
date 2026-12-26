@@ -3997,6 +3997,9 @@ impl FromJs for web::ReadableStreamOrBlobOrBufferSourceOrFormDataOrURLSearchPara
         if rt::is_instance(v, I::ReadableStream, ctx) {
             return Ok(web::ReadableStreamOrBlobOrBufferSourceOrFormDataOrURLSearchParamsOrString::ReadableStream(rt::object_from_js(v, I::ReadableStream, ctx)?));
         }
+        if let Some(id) = rt::imported_readable(v, ctx)? {
+            return Ok(Self::ReadableStream(id));
+        }
         if rt::is_instance(v, I::Blob, ctx) {
             return Ok(
                 web::ReadableStreamOrBlobOrBufferSourceOrFormDataOrURLSearchParamsOrString::Blob(
@@ -4553,7 +4556,7 @@ pub mod blob {
         let _ = (this_js, args);
         let this = rt::this_object(this_js, I::Blob, ctx)?;
         let r = rt::with_cx(ctx, |cx| <Web as web::BlobImpl>::stream(cx, this));
-        rt::ret(r, ctx)
+        rt::ret(r, ctx).and_then(|v| rt::body_stream(v, false, ctx))
     }
 
     fn op_text(this_js: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -16759,20 +16762,18 @@ pub mod request {
     fn get_body(this_js: &JsValue, _args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         let this = rt::this_object(this_js, I::Request, ctx)?;
         let r = rt::with_cx(ctx, |cx| <Web as web::BodyImpl>::body(cx, this));
-        rt::ret(r, ctx)
+        rt::ret(r, ctx).and_then(|v| rt::body_stream(v, rt::body_used(this, ctx)?, ctx))
     }
 
     fn get_body_used(this_js: &JsValue, _args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         let this = rt::this_object(this_js, I::Request, ctx)?;
-        let r = rt::with_cx(ctx, |cx| <Web as web::BodyImpl>::body_used(cx, this));
-        rt::ret(r, ctx)
+        rt::body_used(this, ctx).map(Into::into)
     }
 
     fn op_clone(this_js: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         let _ = (this_js, args);
         let this = rt::this_object(this_js, I::Request, ctx)?;
-        let r = rt::with_cx(ctx, |cx| <Web as web::RequestImpl>::clone(cx, this));
-        rt::ret(r, ctx)
+        rt::clone_body(this, ctx, <Web as web::RequestImpl>::clone)
     }
 
     fn op_array_buffer(
@@ -16782,43 +16783,37 @@ pub mod request {
     ) -> JsResult<JsValue> {
         let _ = (this_js, args);
         let this = rt::this_object(this_js, I::Request, ctx)?;
-        let r = rt::with_cx(ctx, |cx| <Web as web::BodyImpl>::array_buffer(cx, this));
-        rt::ret(r, ctx)
+        rt::consume_body(this, ctx, <Web as web::BodyImpl>::array_buffer)
     }
 
     fn op_blob(this_js: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         let _ = (this_js, args);
         let this = rt::this_object(this_js, I::Request, ctx)?;
-        let r = rt::with_cx(ctx, |cx| <Web as web::BodyImpl>::blob(cx, this));
-        rt::ret(r, ctx)
+        rt::consume_body(this, ctx, <Web as web::BodyImpl>::blob)
     }
 
     fn op_bytes(this_js: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         let _ = (this_js, args);
         let this = rt::this_object(this_js, I::Request, ctx)?;
-        let r = rt::with_cx(ctx, |cx| <Web as web::BodyImpl>::bytes(cx, this));
-        rt::ret(r, ctx)
+        rt::consume_body(this, ctx, <Web as web::BodyImpl>::bytes)
     }
 
     fn op_form_data(this_js: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         let _ = (this_js, args);
         let this = rt::this_object(this_js, I::Request, ctx)?;
-        let r = rt::with_cx(ctx, |cx| <Web as web::BodyImpl>::form_data(cx, this));
-        rt::ret(r, ctx)
+        rt::consume_body(this, ctx, <Web as web::BodyImpl>::form_data)
     }
 
     fn op_json(this_js: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         let _ = (this_js, args);
         let this = rt::this_object(this_js, I::Request, ctx)?;
-        let r = rt::with_cx(ctx, |cx| <Web as web::BodyImpl>::json(cx, this));
-        rt::ret(r, ctx)
+        rt::consume_body(this, ctx, <Web as web::BodyImpl>::json)
     }
 
     fn op_text(this_js: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         let _ = (this_js, args);
         let this = rt::this_object(this_js, I::Request, ctx)?;
-        let r = rt::with_cx(ctx, |cx| <Web as web::BodyImpl>::text(cx, this));
-        rt::ret(r, ctx)
+        rt::consume_body(this, ctx, <Web as web::BodyImpl>::text)
     }
 
     fn ctor(new_target: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -16826,8 +16821,7 @@ pub mod request {
         rt::require_args(args, 1, "Request constructor")?;
         let a0 = <web::RequestOrString as FromJs>::from_js(rt::arg(args, 0), ctx)?;
         let a1 = <web::RequestInit as FromJs>::from_js(rt::arg(args, 1), ctx)?;
-        let r = rt::with_cx(ctx, |cx| <Web as web::RequestImpl>::constructor(cx, a0, a1));
-        let id = r.map_err(|e| rt::exception_to_js(e, ctx))?;
+        let id = rt::make_request(a0, a1, ctx)?;
         return rt::wrap_constructed_object(id, new_target, I::Request, ctx);
     }
 
@@ -17273,13 +17267,12 @@ pub mod response {
     fn get_body(this_js: &JsValue, _args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         let this = rt::this_object(this_js, I::Response, ctx)?;
         let r = rt::with_cx(ctx, |cx| <Web as web::BodyImpl>::body(cx, this));
-        rt::ret(r, ctx)
+        rt::ret(r, ctx).and_then(|v| rt::body_stream(v, rt::body_used(this, ctx)?, ctx))
     }
 
     fn get_body_used(this_js: &JsValue, _args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         let this = rt::this_object(this_js, I::Response, ctx)?;
-        let r = rt::with_cx(ctx, |cx| <Web as web::BodyImpl>::body_used(cx, this));
-        rt::ret(r, ctx)
+        rt::body_used(this, ctx).map(Into::into)
     }
 
     fn static_op_error(
@@ -17321,8 +17314,7 @@ pub mod response {
     fn op_clone(this_js: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         let _ = (this_js, args);
         let this = rt::this_object(this_js, I::Response, ctx)?;
-        let r = rt::with_cx(ctx, |cx| <Web as web::ResponseImpl>::clone(cx, this));
-        rt::ret(r, ctx)
+        rt::clone_body(this, ctx, <Web as web::ResponseImpl>::clone)
     }
 
     fn op_array_buffer(
@@ -17332,43 +17324,37 @@ pub mod response {
     ) -> JsResult<JsValue> {
         let _ = (this_js, args);
         let this = rt::this_object(this_js, I::Response, ctx)?;
-        let r = rt::with_cx(ctx, |cx| <Web as web::BodyImpl>::array_buffer(cx, this));
-        rt::ret(r, ctx)
+        rt::consume_body(this, ctx, <Web as web::BodyImpl>::array_buffer)
     }
 
     fn op_blob(this_js: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         let _ = (this_js, args);
         let this = rt::this_object(this_js, I::Response, ctx)?;
-        let r = rt::with_cx(ctx, |cx| <Web as web::BodyImpl>::blob(cx, this));
-        rt::ret(r, ctx)
+        rt::consume_body(this, ctx, <Web as web::BodyImpl>::blob)
     }
 
     fn op_bytes(this_js: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         let _ = (this_js, args);
         let this = rt::this_object(this_js, I::Response, ctx)?;
-        let r = rt::with_cx(ctx, |cx| <Web as web::BodyImpl>::bytes(cx, this));
-        rt::ret(r, ctx)
+        rt::consume_body(this, ctx, <Web as web::BodyImpl>::bytes)
     }
 
     fn op_form_data(this_js: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         let _ = (this_js, args);
         let this = rt::this_object(this_js, I::Response, ctx)?;
-        let r = rt::with_cx(ctx, |cx| <Web as web::BodyImpl>::form_data(cx, this));
-        rt::ret(r, ctx)
+        rt::consume_body(this, ctx, <Web as web::BodyImpl>::form_data)
     }
 
     fn op_json(this_js: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         let _ = (this_js, args);
         let this = rt::this_object(this_js, I::Response, ctx)?;
-        let r = rt::with_cx(ctx, |cx| <Web as web::BodyImpl>::json(cx, this));
-        rt::ret(r, ctx)
+        rt::consume_body(this, ctx, <Web as web::BodyImpl>::json)
     }
 
     fn op_text(this_js: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         let _ = (this_js, args);
         let this = rt::this_object(this_js, I::Response, ctx)?;
-        let r = rt::with_cx(ctx, |cx| <Web as web::BodyImpl>::text(cx, this));
-        rt::ret(r, ctx)
+        rt::consume_body(this, ctx, <Web as web::BodyImpl>::text)
     }
 
     fn ctor(new_target: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -23986,36 +23972,7 @@ pub mod window {
     ) -> JsResult<JsValue> {
         let _ = (this_js, args);
         rt::this_window(this_js, ctx)?;
-        if args.len() >= 1
-            && (rt::arg(args, 1).is_null_or_undefined() || rt::arg(args, 1).is_object())
-        {
-            rt::require_args(args, 1, "Window.postMessage")?;
-            let a0 = rt::value_from_js(rt::arg(args, 0), ctx)?;
-            let a1 = <web::WindowPostMessageOptions as FromJs>::from_js(rt::arg(args, 1), ctx)?;
-            let r = rt::with_cx(ctx, |cx| {
-                <Web as web::WindowImpl>::post_message_overload2(cx, a0, a1)
-            });
-            rt::ret(r, ctx)
-        } else if args.len() >= 2 && true {
-            rt::require_args(args, 2, "Window.postMessage")?;
-            let a0 = rt::value_from_js(rt::arg(args, 0), ctx)?;
-            let a1 = rt::string_from_js(rt::arg(args, 1), ctx)?;
-            let a2 = if args.len() > 2 && !args[2].is_undefined() {
-                rt::sequence_from_js(rt::arg(args, 2), ctx, |v, ctx| {
-                    Ok(rt::value_from_js(v, ctx)?)
-                })?
-            } else {
-                Vec::new()
-            };
-            let r = rt::with_cx(ctx, |cx| {
-                <Web as web::WindowImpl>::post_message(cx, a0, a1, a2)
-            });
-            rt::ret(r, ctx)
-        } else {
-            Err(rt::type_error(
-                "Window.postMessage: no overload matches the arguments",
-            ))
-        }
+        rt::post_local(args, ctx)
     }
 
     fn op_get_selection(
@@ -24032,13 +23989,7 @@ pub mod window {
     fn op_fetch(this_js: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         let _ = (this_js, args);
         rt::this_window(this_js, ctx)?;
-        rt::require_args(args, 1, "Window.fetch")?;
-        let a0 = <web::RequestOrString as FromJs>::from_js(rt::arg(args, 0), ctx)?;
-        let a1 = <web::RequestInit as FromJs>::from_js(rt::arg(args, 1), ctx)?;
-        let r = rt::with_cx(ctx, |cx| {
-            <Web as web::WindowOrWorkerGlobalScopeImpl>::fetch(cx, a0, a1)
-        });
-        rt::ret(r, ctx)
+        rt::fetch(args, ctx)
     }
 
     fn op_report_error(
@@ -24183,12 +24134,7 @@ pub mod window {
         let _ = (this_js, args);
         rt::this_window(this_js, ctx)?;
         rt::require_args(args, 1, "Window.structuredClone")?;
-        let a0 = rt::value_from_js(rt::arg(args, 0), ctx)?;
-        let a1 = <web::StructuredSerializeOptions as FromJs>::from_js(rt::arg(args, 1), ctx)?;
-        let r = rt::with_cx(ctx, |cx| {
-            <Web as web::WindowOrWorkerGlobalScopeImpl>::structured_clone(cx, a0, a1)
-        });
-        rt::ret(r, ctx)
+        rt::structured_clone(args, ctx)
     }
 
     fn op_request_animation_frame(
@@ -25504,13 +25450,7 @@ pub mod worker_global_scope {
     fn op_fetch(this_js: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         let _ = (this_js, args);
         rt::this_window(this_js, ctx)?;
-        rt::require_args(args, 1, "WorkerGlobalScope.fetch")?;
-        let a0 = <web::RequestOrString as FromJs>::from_js(rt::arg(args, 0), ctx)?;
-        let a1 = <web::RequestInit as FromJs>::from_js(rt::arg(args, 1), ctx)?;
-        let r = rt::with_cx(ctx, |cx| {
-            <Web as web::WindowOrWorkerGlobalScopeImpl>::fetch(cx, a0, a1)
-        });
-        rt::ret(r, ctx)
+        rt::fetch(args, ctx)
     }
 
     fn op_report_error(
@@ -25655,12 +25595,7 @@ pub mod worker_global_scope {
         let _ = (this_js, args);
         rt::this_window(this_js, ctx)?;
         rt::require_args(args, 1, "WorkerGlobalScope.structuredClone")?;
-        let a0 = rt::value_from_js(rt::arg(args, 0), ctx)?;
-        let a1 = <web::StructuredSerializeOptions as FromJs>::from_js(rt::arg(args, 1), ctx)?;
-        let r = rt::with_cx(ctx, |cx| {
-            <Web as web::WindowOrWorkerGlobalScopeImpl>::structured_clone(cx, a0, a1)
-        });
-        rt::ret(r, ctx)
+        rt::structured_clone(args, ctx)
     }
 
     pub static DEF: rt::InterfaceDef = rt::InterfaceDef {

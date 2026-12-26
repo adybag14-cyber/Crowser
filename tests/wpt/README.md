@@ -157,3 +157,8 @@ for binary in ("./candidate", "./nextbrowser"):
 | 0.2.1 | Reference | 9,900 | 0 |
 
 This local replay is a diagnostic. The original report uses all RGBA bytes from the HTTP run.
+
+
+## Independent engine goal
+
+Run `python tests/wpt/progress.py --version 0.3.0-dev.5 --previous 0.2.2 --require-blood-lead --check-only` to verify the existing baseline. Substitute a later complete build as results become available. This requires both file totals to exceed the corresponding Blood control. Ties fail. The command checks the same ID inventory, selection and Chromium control and reports each side's unique passes. Crash checks are counted separately. Use `--require-parity` for the stronger criterion of covering every Chromium pass, including crash tests.

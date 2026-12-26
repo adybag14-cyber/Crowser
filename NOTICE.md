@@ -15,3 +15,5 @@ The local [Stylo 0.22.0](vendor/stylo) sources are from [Servo's published revis
 The subsequent development tree enables the counter-set property in Stylo and includes [Parley 0.11.1](vendor/parley) with changes to preserved whitespace handling. The original [MIT](vendor/parley/LICENSE-MIT) and [Apache 2.0](vendor/parley/LICENSE-APACHE) licences accompany its sources.
 
 The DevTools controller includes local source for [catpaw-boa-engine 0.22.0](vendor/catpaw-boa-engine/CATPAW.md) with a host cancellation flag. The [Boa MIT licence](vendor/catpaw-boa-engine/LICENSE-MIT) and [Unlicense](vendor/catpaw-boa-engine/LICENSE-UNLICENSE) are included from [Boa v0.22](https://github.com/boa-dev/boa/tree/v0.22).
+
+The web bindings embed [web-streams-polyfill 4.5.1](https://github.com/MattiasBuelens/web-streams-polyfill) under the [MIT licence](licenses/web-streams-polyfill.txt).
