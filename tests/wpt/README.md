@@ -78,3 +78,38 @@ python3 tests/wpt/compare.py
 The original Blood run began after HTTP became ready, before HTTPS was listening. The first four secure URLs were refused. The runner now waits for both a verified HTTPS connection and an HTTP/2 connection. The recorded Blood comparison replaces every one of the 1,059 secure harness IDs with the corresponding repeated result. The change is limited to startup readiness. The other runs had no connection refusals at startup. The secure rerun is optional for future runs that use the updated readiness check.
 
 The summary refuses to compare different ID sets or changed Chromium outcomes. The complete inventory hash is pinned in the report program. Only the file totals, pass transitions and category counts are compared across runs. Conformance timing is affected by concurrency and should not be interpreted as a speed test.
+
+## Checking a changed visual result
+
+Both old images in one [vertical writing-mode test](https://github.com/web-platform-tests/wpt/blob/38815ba225aac5315b7a87d3f9e300f48053e2e7/css/css-writing-modes/abs-pos-non-replaced-icb-vlr-003.xht) matched even though neither rendered the required green square. The HTML parser left the CDATA markers around the stylesheet. The old style path ignored the affected rules. The new capture path applies them, exposing a positioning error. The result rightly counts as a failure in 0.2.1. This example does not explain every change.
+
+To inspect those particular pixels locally, run the following in the prepared lab with Pillow installed.
+
+```python
+import io
+import subprocess
+from pathlib import Path
+from PIL import Image
+
+files = [
+    "css-writing-modes/abs-pos-non-replaced-icb-vlr-003.xht",
+    "reference/ref-filled-green-100px-square.xht",
+]
+for binary in ("./candidate", "./nextbrowser"):
+    for name in files:
+        url = (Path("suite/css") / name).resolve().as_uri()
+        png = subprocess.check_output([binary, "screenshot", url,
+                                       "--viewport", "800x600", "--animations", "run"])
+        image = Image.open(io.BytesIO(png)).convert("RGB")
+        counts = {color: n for n, color in image.getcolors(800 * 600)}
+        print(binary, name, counts.get((0, 128, 0), 0), counts.get((255, 0, 0), 0))
+```
+
+| Version | Page | Pure green pixels | Pure red pixels |
+| --- | --- | ---: | ---: |
+| 0.2.0 | Test | 0 | 0 |
+| 0.2.0 | Reference | 0 | 0 |
+| 0.2.1 | Test | 10,000 | 5,392 |
+| 0.2.1 | Reference | 9,900 | 0 |
+
+This local replay is a diagnostic. The original report uses all RGBA bytes from the HTTP run.

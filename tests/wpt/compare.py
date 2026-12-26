@@ -92,7 +92,15 @@ def main():
             gained += y and not x
             lost += x and not y
         lines.append(f"| {label} | {gained:,} | {lost:,} | {gained-lost:+,} |")
-    lines += ["","## Selected areas","","These rows include the API and font groups changed in 0.2.1 and the five largest remaining gaps in each of the functional and visual groups. The JSON includes every directory.","",
+    old_visual=a["groups"]["reftest"]["all"]
+    lines += ["",f"Visual passes shared with Chromium changed from {old_visual['both']:,} to {visual['both']:,}. The number of nonwhite passes changed from {old_visual['crowser']-old_visual['crowser_blank']:,} to {visual['crowser']-visual['crowser_blank']:,}. The main table retains all white passes for both releases.","",
+        "### Largest net visual changes","","| Directory | 0.2.0 | 0.2.1 | Change | Chromium |","| --- | ---: | ---: | ---: | ---: |"]
+    old_ref=a["groups"]["reftest"]
+    new_ref=b["groups"]["reftest"]
+    changes=sorted(((new_ref[k]["crowser"]-old_ref[k]["crowser"],k) for k in new_ref if k!="all"))
+    for delta,name in [*changes[:5],*reversed(changes[-5:])]:
+        lines.append(f"| {name} | {old_ref[name]['crowser']:,} | {new_ref[name]['crowser']:,} | {delta:+,} | {new_ref[name]['chromium']:,} |")
+    lines += ["", "## Selected areas","","These rows include the API and font groups changed in 0.2.1 and the five largest remaining gaps in each of the functional and visual groups. The JSON includes every directory.","",
         "| Group | Directory | IDs | 0.2.0 | 0.2.1 | Blood | Chromium |","| --- | --- | ---: | ---: | ---: | ---: | ---: |"]
     for kind in ["testharness","reftest"]:
         rows=b["groups"][kind]
@@ -102,6 +110,7 @@ def main():
             r=rows[name]
             lines.append(f"| {LABELS[kind]} | {name} | {r['files']:,} | {a['groups'][kind][name]['crowser']:,} | {r['crowser']:,} | {reference['groups'][kind][name]['blood']:,} | {r['chromium']:,} |")
     font=b["groups"]["reftest"]["css/WOFF2"]
+    lines.extend(["", "The [vertical writing-mode example](../../tests/wpt/README.md#checking-a-changed-visual-result) shows why a visual match can change after enabling styles that were previously ignored."])
     lines += ["",f"The WOFF2 comparison covers {font['files']:,} visual tests. Crowser 0.2.1 and Chromium shared {font['both']:,} passes. Crowser alone passed {font['crowser']-font['both']:,} and Chromium alone passed {font['chromium']-font['both']:,}. Matching totals can mask different results.","",
         "## Reproduction and downloads","",
         f"The [lab guide](../../tests/wpt/README.md) describes the network namespace, timeouts and secure test reruns. All four programs ran on Linux x86-64. The control used Chrome for Testing headless shell {b['chromium']}. Both Crowser versions used local Rust 1.99.0 native release builds. The distributed packages use portable CPU settings and are measured separately in the [speed benchmark](../PORTABLE.md).",""]

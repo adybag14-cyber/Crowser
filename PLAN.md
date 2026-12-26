@@ -33,7 +33,7 @@ Each checked item above records an implemented work area. [Coverage](COVERAGE.md
 - [x] Publish the 0.2.0 binaries and upload checksums. Verify all eleven downloads against the public API.
 - [x] Build a follow-up implementation for web fonts, stylesheet imports, numeric CSS, transform geometry and lazy JavaScript setup.
 - [x] Build and check the follow-up packages on the same ten targets.
-- [ ] Measure Crowser against Chromium on the same pinned Web Platform Tests. Keep timeouts and failures in the denominator.
-- [ ] Profile JS startup, transport, visibility and capture. Recheck previous losing workloads using the unchanged inputs.
-- [ ] Publish verified follow-up archives, notices, checksums, per-case results and limitations.
+- [x] Measure Crowser against Chromium on the same pinned Web Platform Tests. Keep timeouts and failures in the denominator.
+- [x] Profile JS startup, transport, visibility and capture. Recheck previous losing workloads using the unchanged inputs.
+- [x] Publish verified follow-up archives, notices, checksums, per-case results and limitations.
 - [ ] Close the remaining Chromium conformance gap. Functional, visual and crash counts must be checked separately.

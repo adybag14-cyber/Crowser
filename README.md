@@ -20,11 +20,29 @@ Unpack the archive and run `crowser version` or `.\crowser.exe version`. Add the
 
 Crowser 0.2.1 matched the released Blood CLI on all 364 extraction inputs. The full set of CDP, Puppeteer and Playwright checks passed 222 of 360 cases with Crowser and 345 with Blood. Review the [individual outcomes](bench/protocol-results.json) for the operations you rely on. The [coverage notes](COVERAGE.md) also describe JavaScript, graphics and isolation limits.
 
-## Previous results for 0.1.0 on the test machine
+### Speed against Blood Browser 0.1.1
 
-With the requested release settings, Crowser led on 7 of 12 comparable CLI workloads, Blood led on 2 and 3 were inconclusive. For persistent HTTP workers each led on 3, with 6 inconclusive. The largest Crowser speedup was in the type-and-click example. Blood led on the JavaScript DOM test and the loopback fetch in both modes. PDF is reported without a winner. The Linux Crowser binary was 59.1 MB compared with 26.9 MB for Blood.
+The same Linux host ran 100 measured pairs per job. Each cell shows **Crowser wins / Blood wins / inconclusive** out of 12 comparable jobs. PDF is timed separately because the two programs produce different documents.
 
-Crowser matched the released Blood CLI on **364 of 364** extraction fixtures. The upstream automation suite passed **223 of 360** for Crowser and **345 of 360** for Blood. See [case-level results](bench/history/v0.1.0-protocols.json) before choosing the port for an existing workflow.
+| 0.2.1 build | Fresh CLI | Resident HTTP |
+| --- | ---: | ---: |
+| [Native CPU](bench/RESULTS.md) | 12 / 0 / 0 | 11 / 1 / 0 |
+| [Portable glibc](bench/GNU.md) | 10 / 1 / 1 | 11 / 1 / 0 |
+| [Portable musl](bench/PORTABLE.md) | 8 / 1 / 3 | 3 / 6 / 3 |
+
+On this machine the native port took 5.743 ms for a warm worker to create and query 200 DOM nodes. Blood took 4.612 ms. The native loopback HTTP lead was narrow. Its bootstrap interval started at 1.001×. The reports include input definitions, output checks, sample data and uncertainty.
+
+### Standards coverage
+
+Crowser is well below Chromium on functional and visual coverage. The [paired WPT report](bench/wpt/README.md) uses Blood’s pinned selection of 50,743 files, including every error and timeout. This is a local subset of Web Platform Tests.
+
+| Group | Crowser 0.2.1 | Blood 0.1.1 | Chromium |
+| --- | ---: | ---: | ---: |
+| Functional | 7,805 / 21,686 | 14,883 | 18,710 |
+| Visual | 9,984 / 27,375 | 17,768 | 23,543 |
+| Crash checks | 1,677 / 1,682 | 1,682 | 1,641 |
+
+Crash checks only require an image. Visual matches include entirely white pages. Compared to 0.2.0, the new version gained 163 functional passes, lost 90 visual passes and had 508 fewer white visual passes. See [the directory results](bench/wpt/0.2.1/summary.json) and [a changed rendering example](tests/wpt/README.md#checking-a-changed-visual-result).
 
 ## Build
 

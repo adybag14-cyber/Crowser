@@ -83,9 +83,11 @@ The extraction replay uses the CLI with scripts off and the corpus base URL. It 
 Stop other builds and suites before timing. Run the same two executables in the same Linux environment. Keep the Python environment above active. The comparison driver starts its own short-lived loopback servers. A mismatch or failed job is listed as excluded and makes the driver exit unsuccessfully.
 
 ```sh
-python bench/compare.py "$BLOOD" "$CROWSER" --runs 30 --warmup 4
+python bench/compare.py "$BLOOD" "$CROWSER" --runs 100 --warmup 4
 python bench/report.py
 ```
+
+The report generator reads the checked-in 0.1.0 and 0.2.0 reference runs and requires matching jobs, controls and normalized outputs. To regenerate the 0.2.0 reference, build [628f68c](https://github.com/adybag14-cyber/Crowser/commit/628f68c3ec660c02a4d96867f5c1063e9676b1c0) with the local native profile and use that executable as the second argument to compare.py with `--runs 100 --warmup 4 --output bench/history/v0.2.0-native.json`.
 
 See [the generated report](bench/RESULTS.md) for the run host, units, uncertainty, equality checks and exclusions. Rebuild with the requested profile on the machine being measured. Any build using overridden Rust flags or a different profile is a different experiment.
 
@@ -96,10 +98,20 @@ See [release packaging](packaging/README.md) for native checks and binary verifi
 To repeat the distributed binary benchmark, unpack the Linux musl x64 release to the lab directory and use the same Python environment and reference program as above.
 
 ```sh
-python bench/compare.py "$BLOOD" "$LAB/crowser-0.2.0-linux-musl-x64/crowser" \
-  --runs 30 --warmup 4 --output bench/portable.json
+python bench/compare.py "$BLOOD" "$LAB/crowser-0.2.1-linux-musl-x64/crowser" \
+  --runs 100 --warmup 4 --output bench/portable.json
 python bench/report.py --portable
 ```
+
+The [Linux glibc run](bench/GNU.md) used the same script and the unmodified Linux x64 GNU archive. On an Ubuntu 22.04 installation with Python 3.12, use the commands below.
+
+```sh
+python bench/compare.py "$BLOOD" "$LAB/crowser-0.2.1-linux-x64/crowser" \
+  --runs 100 --warmup 4 --output bench/gnu.json
+python bench/report.py --gnu
+```
+
+For the recorded run, both programs ran as the same unprivileged user with only loopback networking in a fresh [Ubuntu Base 22.04.5 amd64](https://cdimage.ubuntu.com/ubuntu-base/releases/22.04/release/) filesystem under WSL2. The root image digest was `242cd8898b33ea806ef5f13b1076ed7c76f9f989d18384452f7166692438ff1a`, verified against the signed Ubuntu manifest. The existing Python 3.12 environment and its OpenSSL 1.1 libraries were copied in for the Python driver. The two browser processes used the base image's glibc 2.35. The other trials ran in Ubuntu 20.04. Compare browser ratios within each experiment, as the environment and host load differ.
 
 Use the pinned WPT checkout to verify glyph bounds, font blocking, relative imports and fallback behaviour.
 
