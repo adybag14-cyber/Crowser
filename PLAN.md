@@ -353,6 +353,7 @@ Keep the independent engine and the pinned 21,686 functional files. A strict fun
 - [x] Add same-document and element-scoped view transitions, including callback order and actual frame capture.
 - [ ] Implement named view-transition pseudo-element animations and navigation transitions.
 - [ ] Allow rendering at parser pauses once render blockers clear.
+- [x] Apply sandbox restrictions to each committed document and preserve explicit allocator settings.
 - [ ] Recheck the large SVG table allocation and range mutations on a native build.
 - [ ] Recheck the entire dev.56 build after the window, agent cluster, cascade and iframe changes.
 

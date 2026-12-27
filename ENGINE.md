@@ -371,3 +371,9 @@ The JS engine fills a string builder directly when repeating a string, keeping t
 [View transitions](https://drafts.csswg.org/css-view-transitions-1/) support asynchronous updates, promise settlement, skipping, replacement and duplicate capture checks. The [scoped API](https://drafts.csswg.org/css-view-transitions-2/) includes mutable types, root selector matching and waitUntil. A document capture holds frame callbacks while the update runs. The viewport renderer crossfades the old pixels into the live layout within the affected bounds. Captures have a combined 64 MiB budget per document.
 
 This first implementation uses a rectangular clip and a 250 ms linear fade. It does not reconstruct each named pseudo-element as a separately animated layer. Full-page, transparent and custom clip exports use the live page. Cross-document transitions and author control over timing remain open.
+
+## 0.3.0-dev.60 development
+
+Sandbox flags belong to the committed document. A replacement document can clear a restriction from the pending blank document, while changing the element alone leaves the current document's policy intact.
+
+On GNU/Linux with a small address-space limit, the CLI reduces the number of [glibc allocation arenas](https://sourceware.org/glibc/manual/latest/html_node/Malloc-Tunable-Parameters.html) before creating browser threads. This reserves more of the existing limit for stacks and heap allocations. Unlimited processes, other platforms and explicit arena settings keep their previous behavior. Rust still uses mimalloc on Linux.

@@ -325,10 +325,16 @@ pub struct FrameState {
 
 impl FrameState {
     pub fn assign_cluster(&self, page: &PageState, headers: &[(String, String)]) {
-        if page.config.sandbox_domain
-            && let Some(frame) = self.id()
-        {
-            self.tree().borrow_mut().restricted.insert(frame);
+        // The flags of a committed document replace the initial blank
+        // document's restrictions. An element edit alone never relaxes them.
+        if let Some(frame) = self.id() {
+            let tree = self.tree();
+            let mut tree = tree.borrow_mut();
+            if page.config.sandbox_domain {
+                tree.restricted.insert(frame);
+            } else {
+                tree.restricted.remove(&frame);
+            }
         }
         let Some(origin) = page.storage_origin() else {
             self.origin_keyed.set(true);
@@ -1045,7 +1051,9 @@ fn open_child(page: &PageState, me: FrameId, el: NodeId, url: Option<Url>, srcdo
     let deferred = {
         let dom = page.dom.borrow();
         let mut tree = tree.borrow_mut();
-        if tree.restricted.contains(&me) || dom.attr(el, "sandbox").is_some() {
+        if tree.active_document(frame).is_none()
+            && (tree.restricted.contains(&me) || dom.attr(el, "sandbox").is_some())
+        {
             tree.restricted.insert(frame);
         }
         !page.config.sandbox_scripts

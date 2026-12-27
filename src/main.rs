@@ -56,7 +56,44 @@ fn dispatch() -> anyhow::Result<u8> {
         _ => cli::run(args),
     }
 }
+// Native libraries and thread startup still use glibc even with mimalloc
+// as the Rust allocator. Each glibc arena can reserve 64 MiB of address
+// space, leaving very little for the DOM, script heap and page stacks.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn configure_arenas() {
+    if std::env::var_os("MALLOC_ARENA_MAX").is_some()
+        || std::env::var_os("MALLOC_ARENA_TEST").is_some()
+        || std::env::var_os("GLIBC_TUNABLES").is_some_and(|s| {
+            s.to_string_lossy()
+                .split(':')
+                .any(|v| v.starts_with("glibc.malloc.arena_"))
+        })
+    {
+        return;
+    }
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: limit is writable and getrlimit does not retain the pointer.
+    if unsafe { libc::getrlimit(libc::RLIMIT_AS, &mut limit) } != 0
+        || limit.rlim_cur == libc::RLIM_INFINITY
+    {
+        return;
+    }
+    let count = limit.rlim_cur / (512 * 1024 * 1024);
+    if count < 16 {
+        // SAFETY: main runs before any browser thread. M_ARENA_MAX accepts
+        // a positive int. Keep the process default on an unsupported libc.
+        unsafe {
+            libc::mallopt(libc::M_ARENA_MAX, count.max(1) as libc::c_int);
+        }
+    }
+}
+
 fn main() -> std::process::ExitCode {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    configure_arenas();
     // The CLI starts a stack-sized thread per job. Persistent controllers run
     // directly on a page thread, while the HTTP supervisor stays on the main thread.
     if !matches!(
