@@ -251,7 +251,7 @@ pub fn data_url_response(url: &Url) -> Option<NetResult> {
     }))
 }
 
-fn percent_decode(input: &[u8]) -> Vec<u8> {
+pub(crate) fn percent_decode(input: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(input.len());
     let mut i = 0;
     while i < input.len() {

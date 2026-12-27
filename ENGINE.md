@@ -377,3 +377,9 @@ This first implementation uses a rectangular clip and a 250 ms linear fade. It d
 Sandbox flags belong to the committed document. A replacement document can clear a restriction from the pending blank document, while changing the element alone leaves the current document's policy intact.
 
 On GNU/Linux with a small address-space limit, the CLI reduces the number of [glibc allocation arenas](https://sourceware.org/glibc/manual/latest/html_node/Malloc-Tunable-Parameters.html) before creating browser threads. This reserves more of the existing limit for stacks and heap allocations. Unlimited processes, other platforms and explicit arena settings keep their previous behavior. Rust still uses mimalloc on Linux.
+
+## 0.3.0-dev.61 development
+
+Parser-blocking network scripts can yield to timers and frame callbacks in the body. The engine checks [internal resource links](https://html.spec.whatwg.org/multipage/links.html#link-type-expect) against the current document, media and fragment. A head link can hold rendering until its named target is parsed. A shadow tree can supply the link, while the fragment must resolve in the document tree.
+
+This models waits on external classic scripts. It does not yet handle every stylesheet, async script, module or cross-frame scheduling dependency.

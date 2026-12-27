@@ -37,6 +37,9 @@ pub struct ScriptState {
     /// `document.write`). While positive, `document.write` has an insertion
     /// point.
     parser_script_depth: Cell<u32>,
+    /// Expectations may only be added before the body starts. Once a
+    /// target has been parsed it stays satisfied even if later removed.
+    render_links: RefCell<Option<Vec<NodeId>>>,
     /// How many external or module scripts are running: while positive,
     /// `document.open()` (and `document.write()` without an insertion
     /// point) does nothing rather than wipe the document (the HTML
@@ -498,8 +501,24 @@ fn prepare(cx: &mut Cx<'_>, el: NodeId, parser_inserted: bool) {
     request.referrer = crate::referrer::for_document(cx.page, &url);
 
     if parser_inserted && !module && !is_async && !is_defer {
-        // Parser-blocking: nothing else happens until it has run.
-        let result = net::fetch_blocking(cx.page, request);
+        // The parser waits for the script, but the window can still paint
+        // and run timers while a network response is outstanding.
+        let result = if cx.page.scripts.parser_script_depth.get() == 0
+            && cx.page.scripts.render_links.borrow().is_some()
+            && (cx.page.raf.borrow().is_requested()
+                || cx
+                    .page
+                    .timers
+                    .borrow()
+                    .next_deadline()
+                    .is_some_and(|t| t <= cx.page.clock.peek() + 250.))
+            && matches!(request.url.scheme(), "http" | "https")
+            && cx.page.net().is_some()
+        {
+            crate::event_loop::parser_fetch(cx, el, request)
+        } else {
+            net::fetch_blocking(cx.page, request)
+        };
         execute_fetched(cx, el, &url, result, true, false);
         return;
     }
@@ -563,7 +582,67 @@ fn prepare(cx: &mut Cx<'_>, el: NodeId, parser_inserted: bool) {
     });
 }
 
+/// The internal resource link is valid only when the resolved URL
+/// identifies an element in this document.
+fn expected_target(page: &PageState, dom: &catpaw_dom::Dom, el: NodeId) -> Option<String> {
+    let has = |attr: &str, token: &str| {
+        dom.attr(el, attr).is_some_and(|s| {
+            s.split_ascii_whitespace()
+                .any(|s| s.eq_ignore_ascii_case(token))
+        })
+    };
+    if !dom.is_html_element(el, "link")
+        || !dom.is_connected(el)
+        || !has("rel", "expect")
+        || !has("blocking", "render")
+        || !stylesheets::media_applies(page, dom.attr(el, "media"))
+    {
+        return None;
+    }
+    let url = page.resolve_url(dom.attr(el, "href")?)?;
+    // A URL slice before the fragment still includes its delimiter.
+    if url.as_str().split('#').next() != page.url.borrow().as_str().split('#').next() {
+        return None;
+    }
+    let fragment = url.fragment()?;
+    Some(String::from_utf8_lossy(&net::percent_decode(fragment.as_bytes())).into_owned())
+}
+
+pub(crate) fn rendering_blocked(page: &PageState, script: NodeId) -> bool {
+    let mut links = page.scripts.render_links.borrow_mut();
+    let dom = page.dom.borrow();
+    if links.is_none() {
+        if crate::document::body(&dom, dom.document()).is_none() {
+            return true;
+        }
+        let head = crate::document::head(&dom, dom.document());
+        *links = Some(
+            head.into_iter()
+                .flat_map(|id| dom.shadow_including_tree(id))
+                .filter(|&el| expected_target(page, &dom, el).is_some())
+                .collect(),
+        );
+    }
+    let links = links.as_mut().expect("body initialized");
+    links.retain(|&el| {
+        let Some(name) = expected_target(page, &dom, el) else {
+            return false;
+        };
+        if name.is_empty() {
+            return true;
+        }
+        !dom.descendants(dom.document()).any(|node| {
+            let named = dom.attr(node, "id") == Some(&name)
+                || (dom.is_html_element(node, "a") && dom.attr(node, "name") == Some(&name));
+            // An ancestor open at this insertion point can still gain children.
+            named && !dom.ancestors(script).any(|open| open == node)
+        })
+    });
+    !links.is_empty()
+}
+
 fn run_parser_script(cx: &mut Cx<'_>, el: NodeId) {
+    rendering_blocked(cx.page, el);
     // A script sees the styles of the sheets that come before it.
     stylesheets::wait_for_blocking_sheets(cx);
     // Microtasks queued by earlier scripts run before the next one starts.
@@ -920,6 +999,7 @@ pub(crate) fn document_open(cx: &mut Cx<'_>) {
     let stream = new_stream(cx);
     *cx.page.scripts.parser.borrow_mut() = Some(stream);
     cx.page.scripts.script_created_parser.set(true);
+    cx.page.scripts.render_links.borrow_mut().take();
     cx.page.document_state.borrow_mut().ready_state = DocumentReadyState::Loading;
 }
 

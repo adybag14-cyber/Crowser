@@ -79,7 +79,7 @@ pub(crate) fn link_url(page: &PageState, el: NodeId) -> Option<Url> {
     page.styles.links.borrow().get(&el).map(|l| l.url.clone())
 }
 
-fn media_applies(page: &PageState, media: Option<&str>) -> bool {
+pub(crate) fn media_applies(page: &PageState, media: Option<&str>) -> bool {
     match media.map(str::trim) {
         None | Some("") => true,
         Some(query) => MediaQueryList::parse(query).matches(&media::device(page)),

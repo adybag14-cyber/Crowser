@@ -1625,9 +1625,10 @@ impl web::DOMTokenListImpl for Web {
             .map(|e| e.name.local.to_string())
             .unwrap_or_default();
         match (attr.as_str(), local.as_str()) {
-            // The link types this browser acts on. Pages use this to decide
-            // whether to polyfill preloading; nothing is preloaded here.
-            ("rel", "link") => Ok(token.eq_ignore_ascii_case("stylesheet")),
+            ("blocking", "link" | "style" | "script") => Ok(token.eq_ignore_ascii_case("render")),
+            ("rel", "link") => Ok(["stylesheet", "expect", "modulepreload"]
+                .iter()
+                .any(|t| token.eq_ignore_ascii_case(t))),
             ("rel", "a" | "area" | "form") | ("sandbox", "iframe") => Ok(false),
             _ => Err(Exception::type_error(
                 "This token list has no supported tokens",

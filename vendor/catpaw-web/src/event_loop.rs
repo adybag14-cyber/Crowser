@@ -321,6 +321,63 @@ fn run_frame_callbacks(cx: &mut Cx<'_>) {
     crate::resize_observer::update(cx);
 }
 
+/// Keep the current parser insertion point while waiting. Network time
+/// bounds virtual time, so a fast response cannot be overtaken by a timer
+/// arbitrarily far in the future.
+pub(crate) fn parser_fetch(
+    cx: &mut Cx<'_>,
+    script: catpaw_dom::NodeId,
+    request: net::NetRequest,
+) -> net::NetResult {
+    let page = cx.page;
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let ready = slot.clone();
+    let token = net::start_request(page, request, move |_, response| {
+        *ready.borrow_mut() = Some(response)
+    });
+    let start = Instant::now();
+    let wall = page.config.script_budget.unwrap_or(Duration::from_secs(30));
+    let initial = page.clock.peek();
+    let mut steps = 0;
+    loop {
+        let left = wall.saturating_sub(start.elapsed());
+        if left.is_zero() || page.navigation.borrow().is_some() {
+            if let Some(token) = token {
+                net::abort_request(page, token);
+            }
+            return Err("parser script fetch interrupted".into());
+        }
+        net::deliver(cx, Some(Duration::from_millis(8).min(left)));
+        if let Some(result) = slot.borrow_mut().take() {
+            return result;
+        }
+        if page.clock.is_virtual() {
+            page.clock
+                .advance_to(initial + start.elapsed().as_secs_f64() * 1000.);
+        }
+        if steps >= 1024 {
+            continue;
+        }
+        let now = page.clock.peek();
+        let due = page.timers.borrow_mut().pop_due(now);
+        if let Some((at, timer)) = due {
+            run_timer(cx, at, timer);
+            steps += 1;
+        }
+        if page
+            .raf
+            .borrow()
+            .deadline
+            .is_some_and(|deadline| deadline <= now)
+            && !crate::view_transitions::holding(page)
+            && !crate::scripting::rendering_blocked(page, script)
+        {
+            run_frame(cx);
+            steps += 1;
+        }
+    }
+}
+
 /// Bounds on one run of the event loop.
 #[derive(Clone, Debug)]
 pub struct LoopLimits {
