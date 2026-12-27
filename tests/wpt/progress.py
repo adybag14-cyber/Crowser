@@ -84,8 +84,8 @@ def goal_report(results):
 
 def main():
     p=argparse.ArgumentParser()
-    p.add_argument("--version",default="0.3.0-dev.60")
-    p.add_argument("--previous",default="0.3.0-dev.56")
+    p.add_argument("--version",default="0.3.0-dev.65")
+    p.add_argument("--previous",default="0.3.0-dev.60")
     p.add_argument("--require-parity",action="store_true",help="Exit unsuccessfully when a Chromium pass is missing")
     p.add_argument("--require-functional-lead", action="store_true",
                    help="Require a strict lead over Blood on all 21,686 functional files")
@@ -98,6 +98,9 @@ def main():
     before,latest,control=previous[0],current[0],blood[0]
     gaps=any(row["need"] for row in results.values())
     extra=[]
+    if args.version=="0.3.0-dev.72":
+        extra.append("- The b016285 run used the same inventory, deadlines, controls and worker counts as dev.65. Concurrent development activity may affect timing.")
+        extra.append("- Changes include worker and broadcast messaging, same-origin callbacks, UTF-16 JSON, stylesheets, keyframe editing, registered custom properties, additive animation and lazy media.")
     if args.version=="0.3.0-dev.65":
         extra.append("- The ac3fca4 run used 12 functional, eight visual and three crash workers on the same selection and deadlines as dev.60. Other activity can affect timings.")
         extra.append("- This build includes parser scheduling, image and canvas changes, media decoding, module loading, sandboxed history checks and document input streams.")
