@@ -190,8 +190,21 @@ impl Session {
             }
             let time_left = Duration::from_millis(j.timeout_ms).saturating_sub(start.elapsed());
             options.net.timeout = time_left.mul_f32(0.8).max(Duration::from_millis(1));
-            let mut p = Page::from_decoded_html(&url, &html, encoding, &mime, &options)
-                .map_err(script_error)?;
+            let response_headers = headers
+                .as_object()
+                .into_iter()
+                .flat_map(|obj| obj.iter())
+                .filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_owned())))
+                .collect();
+            let mut p = Page::from_decoded_response(
+                &url,
+                &html,
+                encoding,
+                &mime,
+                response_headers,
+                &options,
+            )
+            .map_err(script_error)?;
             if !sources.is_empty() && p.url() == url {
                 // The fallback decoder stages bytes in data URLs. Restore each
                 // unchanged source attribute before exposing the live document.

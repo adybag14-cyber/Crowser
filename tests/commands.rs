@@ -5659,3 +5659,52 @@ fn wasm_modules_are_received_only_in_a_matching_realm() {
     ]);
     assert_eq!(out, json!([true, "rejected"]));
 }
+
+#[test]
+fn effective_domains_are_limited_to_the_current_registrable_domain() {
+    let out = json(&[
+        "eval",
+        "https://service.accounts.example.com/",
+        "--html",
+        "<p>site</p>",
+        "--script",
+        r#"
+      const a=[window.originAgentCluster,document.domain];
+      for(const value of ["example.net","com","ccounts.example.com","accounts.example.com","service.accounts.example.com","example.com"]){
+        try{document.domain=value;a.push(document.domain)}catch(e){a.push(e.name)}
+      }
+      a.push(location.hostname,location.origin);a"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            false,
+            "service.accounts.example.com",
+            "SecurityError",
+            "SecurityError",
+            "SecurityError",
+            "accounts.example.com",
+            "SecurityError",
+            "example.com",
+            "service.accounts.example.com",
+            "https://service.accounts.example.com"
+        ])
+    );
+}
+
+#[test]
+fn frame_element_is_visible_only_to_the_matching_principal() {
+    let out = json(&[
+        "eval",
+        "https://example.com/",
+        "--html",
+        r#"<body><script>
+        const seen=[];onmessage=e=>seen.push(e.data)
+        </script>
+        <iframe id="visible" srcdoc="&lt;script>parent.postMessage(frameElement?.id??null,'*')&lt;/script>"></iframe>
+        <iframe sandbox="allow-scripts" id="hidden" srcdoc="&lt;script>parent.postMessage(frameElement?.id??null,'*')&lt;/script>"></iframe>"#,
+        "--script",
+        "[frameElement,seen]",
+    ]);
+    assert_eq!(out, json!([null, ["visible", null]]));
+}

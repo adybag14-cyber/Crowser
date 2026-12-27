@@ -698,23 +698,47 @@ impl web::DocumentImpl for Web {
         if !has_window(cx, this) {
             return Ok(String::new());
         }
+        if let Some(value) = cx.page.frames.domain.borrow().as_ref() {
+            return Ok(value.clone());
+        }
         Ok(cx
             .page
-            .url
-            .borrow()
-            .host_str()
-            .unwrap_or_default()
-            .to_string())
+            .storage_origin()
+            .and_then(|s| url::Url::parse(s).ok())
+            .and_then(|url| url.host_str().map(str::to_owned))
+            .unwrap_or_default())
     }
 
     fn set_domain(cx: &mut Cx<'_>, this: NodeId, value: String) -> Fallible<()> {
-        // Relaxing the same-origin policy is not on offer; the one value
-        // that changes nothing is let through.
-        let current = <Web as web::DocumentImpl>::domain(cx, this)?;
-        if value == current && !value.is_empty() {
-            return Ok(());
+        let deny = || Exception::security("Invalid or restricted document.domain assignment");
+        if !has_window(cx, this)
+            || cx.page.frames.domain_restricted()
+            || cx.page.storage_denied
+            || !matches!(cx.page.url.borrow().scheme(), "http" | "https")
+        {
+            return Err(deny());
         }
-        Err(Exception::security("document.domain cannot be changed"))
+        let current = <Web as web::DocumentImpl>::domain(cx, this)?;
+        let host = url::Host::parse(&current).map_err(|_| deny())?;
+        let suffix = url::Host::parse(&value).map_err(|_| deny())?;
+        if suffix != host {
+            let (url::Host::Domain(original), url::Host::Domain(requested)) = (&host, &suffix)
+            else {
+                return Err(deny());
+            };
+            if !original
+                .strip_suffix(requested.as_str())
+                .is_some_and(|v| v.ends_with('.'))
+                || psl::domain_str(requested).is_none()
+                || psl::domain_str(original) != psl::domain_str(requested)
+            {
+                return Err(deny());
+            }
+        }
+        if !cx.page.frames.origin_keyed() {
+            *cx.page.frames.domain.borrow_mut() = Some(suffix.to_string());
+        }
+        Ok(())
     }
 
     fn referrer(cx: &mut Cx<'_>, this: NodeId) -> Fallible<String> {

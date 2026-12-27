@@ -332,3 +332,5 @@
 - 12:27 UTC. Started the complete dev.49 comparison after checking all five release settings on the archived source. Binary SHA-256 988c9d07de0720b4d4f6ed2aca842e41360ac4093b88f0d1480766f08f183ab1. The initial crash group passed 1,678 with an additional deadline in the recursive custom-element case.
 
 - 12:30–12:37 UTC. Added Wasmi 2.0.6 with binary validation, portable dispatch and extra checks. Checked typed calls and clone identity against the Chromium control. Verified that an unbounded loop exhausted the fuel budget and invalid response MIME was rejected. All 213 Rust tests and client and network integrations passed. The agent-cluster work needs the browser's origin policy and top response headers as well as module delivery.
+
+- 12:37–12:42 UTC. Forwarded top-level response headers and added origin-keyed document decisions, mutually opted-in legacy DOM domain checks and guarded frameElement access. The new domain and embedding probes passed. The windows directory reached 31/53, up 28 against dev.40. Clippy, all 215 Rust tests, client, rendering and network checks passed. The larger origin directory is running separately.

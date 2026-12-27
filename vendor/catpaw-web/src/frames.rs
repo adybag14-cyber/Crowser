@@ -57,6 +57,8 @@ pub struct FrameTree {
     no_referrer: HashSet<FrameId>,
     closing: HashSet<FrameId>,
     restricted: HashSet<FrameId>,
+    /// The first decision for a tuple origin persists within a browsing context group.
+    cluster_keys: HashMap<String, bool>,
     /// How the dialogs of every frame in the tree are answered.
     pub dialog_policy: crate::page::DialogPolicy,
     pub(crate) storage: crate::storage::Namespace,
@@ -73,6 +75,7 @@ impl Default for FrameTree {
             no_referrer: Default::default(),
             closing: Default::default(),
             restricted: Default::default(),
+            cluster_keys: Default::default(),
             dialog_policy: Default::default(),
             storage: Default::default(),
         }
@@ -151,10 +154,33 @@ impl FrameTree {
             {
                 return true;
             }
-            return !caller.storage_denied
-                && !doc.storage_denied
-                && caller.storage_origin().is_some()
-                && caller.storage_origin() == doc.storage_origin();
+            if caller.storage_denied
+                || doc.storage_denied
+                || caller.storage_origin().is_none()
+                || !self
+                    .active_document(me)
+                    .is_some_and(|p| std::ptr::eq(p.as_ref(), caller))
+            {
+                return false;
+            }
+            // Same-origin-domain is a DOM check only. Neither peer may
+            // opt into it on behalf of the other. Storage, fetch, module
+            // transfer, and message origins retain the original tuples.
+            return match (
+                &*caller.frames.domain.borrow(),
+                &*doc.frames.domain.borrow(),
+            ) {
+                (None, None) => caller.storage_origin() == doc.storage_origin(),
+                (Some(a), Some(b)) => {
+                    a == b
+                        && !self.restricted.contains(&me)
+                        && !self.restricted.contains(&to)
+                        && !caller.frames.origin_keyed()
+                        && !doc.frames.origin_keyed()
+                        && caller.url.borrow().scheme() == doc.url.borrow().scheme()
+                }
+                _ => false,
+            };
         }
         // A pending child's initial blank document inherits its creator.
         !self.restricted.contains(&to)
@@ -279,6 +305,8 @@ pub struct FrameState {
     pending: RefCell<HashSet<NodeId>>,
     /// The page asked to close itself (`window.close()` in a popup).
     closing: Cell<bool>,
+    origin_keyed: Cell<bool>,
+    pub(crate) domain: RefCell<Option<String>>,
     commands: RefCell<Vec<FrameCommand>>,
     /// Something besides a command wants the embedder (a frame's document
     /// that arrived); see [`FrameState::ask_embedder`].
@@ -286,6 +314,49 @@ pub struct FrameState {
 }
 
 impl FrameState {
+    pub fn assign_cluster(&self, page: &PageState, headers: &[(String, String)]) {
+        let Some(origin) = page.storage_origin() else {
+            self.origin_keyed.set(true);
+            return;
+        };
+        let tree = self.tree();
+        let mut tree = tree.borrow_mut();
+        let mut secure = crate::window::is_secure(&page.url.borrow());
+        let mut cursor = self.id().and_then(|id| tree.parent_of(id));
+        while let Some(id) = cursor {
+            secure &= tree
+                .active_document(id)
+                .is_some_and(|p| crate::window::is_secure(&p.url.borrow()));
+            cursor = tree.parent_of(id);
+        }
+        let header = |key: &str| {
+            let mut values = headers
+                .iter()
+                .filter(|(k, _)| k.eq_ignore_ascii_case(key))
+                .map(|(_, v)| v.trim());
+            let first = values.next()?;
+            values.next().is_none().then_some(first)
+        };
+        let isolated = header("cross-origin-opener-policy") == Some("same-origin")
+            && matches!(
+                header("cross-origin-embedder-policy"),
+                Some("require-corp" | "credentialless")
+            );
+        let request = secure && (isolated || header("origin-agent-cluster") == Some("?1"));
+        let keyed = *tree
+            .cluster_keys
+            .entry(origin.to_owned())
+            .or_insert(request);
+        self.origin_keyed.set(keyed || (secure && isolated));
+    }
+    pub fn origin_keyed(&self) -> bool {
+        self.origin_keyed.get()
+    }
+    pub(crate) fn domain_restricted(&self) -> bool {
+        self.id()
+            .is_none_or(|id| self.tree().borrow().restricted.contains(&id))
+    }
+
     pub fn publish_realm<T: 'static>(&self, context: &Rc<RefCell<T>>) {
         use std::sync::atomic::{AtomicU64, Ordering};
         static EPOCH: AtomicU64 = AtomicU64::new(1);
@@ -983,7 +1054,7 @@ pub fn import_document(page: &PageState, source: &catpaw_dom::Dom, url: Url) -> 
 /// available synchronously, before the embedder has run its first task.
 fn child_document(page: &PageState, element: NodeId) -> Option<NodeId> {
     let frames = &page.frames;
-    frames.child_of(element)?;
+    let frame = frames.child_of(element)?;
     {
         let dom = page.dom.borrow();
         if !dom.contains(element)
@@ -993,8 +1064,27 @@ fn child_document(page: &PageState, element: NodeId) -> Option<NodeId> {
             return None;
         }
     }
-    if let Some(doc) = frames.views.borrow().get(&element) {
-        return *doc;
+    let tree = frames.tree();
+    let peer = tree.borrow().active_document(frame);
+    if let Some(peer) = peer.as_ref()
+        && (peer.frames.domain.borrow().is_some() || frames.domain.borrow().is_some())
+        && !tree.borrow().may_read(page, frame)
+    {
+        return None;
+    }
+    let view = frames.views.borrow().get(&element).copied();
+    if let Some(doc) = view {
+        if doc.is_some() {
+            return doc;
+        }
+        if !tree.borrow().may_read(page, frame) || frames.domain.borrow().is_none() {
+            return None;
+        }
+        let active = peer?;
+        let source = active.dom.try_borrow().ok()?;
+        let imported = import_document(page, &source, active.url.borrow().clone());
+        frames.register_view(element, imported);
+        return Some(imported);
     }
     let doc = page
         .dom
@@ -1006,6 +1096,53 @@ fn child_document(page: &PageState, element: NodeId) -> Option<NodeId> {
     catpaw_dom::parse_document_into(&page.dom, doc, "", &Default::default());
     frames.register_view(element, doc);
     Some(doc)
+}
+
+pub fn checked_document(cx: &Cx<'_>, window: ObjectId) -> Fallible<Option<NodeId>> {
+    let frame = frame_of(cx, window)?;
+    let tree = cx.page.frames.tree();
+    if tree
+        .borrow()
+        .active_document(frame)
+        .is_some_and(|p| matches!(p.url.borrow().scheme(), "http" | "https" | "blob"))
+        && !tree.borrow().may_read(cx.page, frame)
+    {
+        return Err(Exception::security("Cross-origin documents cannot be read"));
+    }
+    window_document(cx, window)
+}
+
+pub(crate) fn embedding_element(cx: &mut Cx<'_>) -> Fallible<Option<NodeId>> {
+    let Some(parent) = cx.page.frames.parent() else {
+        return Ok(None);
+    };
+    let Some(me) = cx.page.frames.id() else {
+        return Ok(None);
+    };
+    let tree = cx.page.frames.tree();
+    if !tree.borrow().may_read(cx.page, parent) {
+        return Ok(None);
+    }
+    let Some(active) = tree.borrow().active_document(parent) else {
+        return Ok(None);
+    };
+    let Some(el) = active.frames.element_of(me) else {
+        return Ok(None);
+    };
+    let parent_window = remote_window(cx, parent);
+    let Some(view) = window_document(cx, parent_window)? else {
+        return Ok(None);
+    };
+    let dom = active.dom.borrow();
+    let Some(pos) = dom.descendants(dom.document()).position(|id| id == el) else {
+        return Ok(None);
+    };
+    // Return the corresponding element in this realm's document view.
+    let local = cx.dom();
+    Ok(local
+        .descendants(view)
+        .nth(pos)
+        .filter(|&n| is_frame_element(&local, n)))
 }
 
 pub fn window_document(cx: &Cx<'_>, window: ObjectId) -> Fallible<Option<NodeId>> {

@@ -302,10 +302,8 @@ impl web::WindowImpl for Web {
         Ok(Some(crate::frames::parent_window(cx)))
     }
 
-    fn frame_element(_cx: &mut Cx<'_>) -> Fallible<Option<NodeId>> {
-        // The element lives in the parent's document, which is another
-        // page: not reachable, as across origins.
-        Ok(None)
+    fn frame_element(cx: &mut Cx<'_>) -> Fallible<Option<NodeId>> {
+        crate::frames::embedding_element(cx)
     }
 
     fn post_message(

@@ -331,3 +331,9 @@ Document views are still snapshots, and full browser history traversal, initial 
 The [WebAssembly JavaScript API](https://webassembly.github.io/spec/js-api/) uses [Wasmi](https://docs.rs/wasmi/latest/wasmi/) to validate and interpret binary modules. The browser supports compilation from buffers and responses, reflection on module declarations and custom sections, instantiation and calls to numeric function exports. Module cloning sends bytes and compiles in the receiving realm. Cross-origin module delivery triggers messageerror. No process handles, OS imports or file APIs are linked into a module.
 
 This first implementation caps module input at 16 MiB, linear memory at 32 MiB per instance, tables at 65,536 elements and execution at ten million fuel units per call or start. It also applies Wasmi's strict module limits. Host imports, non-function exports, streaming compilation before a full response arrives, SIMD and JS reference values are not implemented. Use an isolated environment for trusted content.
+
+## 0.3.0-dev.53 development
+
+The [origin-keyed agent cluster flag](https://html.spec.whatwg.org/multipage/browsers.html#origin-keyed-agent-clusters) now uses the top and frame responses. The frame tree remembers secure opt-in decisions for each tuple origin. Opaque origins are isolated. For eligible HTTP(S) pages with site-keyed agents, the [legacy domain setter](https://html.spec.whatwg.org/multipage/browsers.html#dom-document-domain) checks host syntax, suffix boundaries and the public suffix list. The DOM check requires both documents to opt into the same effective domain and scheme. Storage, networking, author callbacks, message origins and Wasm transfer still check their own principals.
+
+Readable embedding elements are local document views. Full opener grouping, cross-origin isolation, page policy inheritance and active frame synchronization remain incomplete. The engine is for trusted content in isolation.

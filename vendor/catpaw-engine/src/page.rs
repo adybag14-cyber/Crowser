@@ -520,6 +520,7 @@ fn load(
     );
     state.set_net(net.clone());
     state.frames.place(placement.frame, placement.tree);
+    state.frames.assign_cluster(&state, &info.headers);
     {
         let mut document = state.document_state.borrow_mut();
         document.charset = info.encoding.to_string();
@@ -1186,8 +1187,22 @@ impl Page {
         mime: &str,
         options: &PageOptions,
     ) -> Result<Self, EngineError> {
+        Self::from_decoded_response(url, html, encoding, mime, Vec::new(), options)
+    }
+
+    /// Keep the top document's response policy available before the first
+    /// parser script runs, just like a frame loaded through the engine.
+    pub fn from_decoded_response(
+        url: &Url,
+        html: &str,
+        encoding: &'static str,
+        mime: &str,
+        headers: Vec<(String, String)>,
+        options: &PageOptions,
+    ) -> Result<Self, EngineError> {
         let net = Rc::new(EngineNet::new(options.net.clone())?);
         let mut info = DocumentInfo::local(url, html);
+        info.headers = headers;
         info.encoding = encoding;
         info.mime = Some(mime.into());
         let tree = Rc::new(RefCell::new(FrameTree::default()));

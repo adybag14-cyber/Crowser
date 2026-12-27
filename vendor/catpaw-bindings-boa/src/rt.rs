@@ -3115,6 +3115,20 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
             },
         );
     }
+    if def.id == I::Window {
+        define_attr(
+            ctx,
+            member_holder,
+            &AttrDef {
+                name: "originAgentCluster",
+                setter: None,
+                getter: |this, _, ctx| {
+                    this_window(this, ctx)?;
+                    Ok(runtime(ctx).page.frames.origin_keyed().into())
+                },
+            },
+        );
+    }
     if matches!(def.id, I::Window | I::CatPawRemoteWindow) {
         let remote = def.id == I::CatPawRemoteWindow;
         let receiver = move |this: &JsValue, ctx: &mut Context| -> JsResult<WindowRef> {
@@ -3214,7 +3228,7 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
                 setter: None,
                 getter: |this, _, ctx| {
                     let id = this_object(this, I::CatPawRemoteWindow, ctx)?;
-                    let result = with_cx(ctx, |cx| catpaw_web::frames::window_document(cx, id));
+                    let result = with_cx(ctx, |cx| catpaw_web::frames::checked_document(cx, id));
                     ret(result, ctx)
                 },
             },
