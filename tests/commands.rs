@@ -7372,3 +7372,46 @@ fn svg_transform_attributes_use_fill_bounds_and_preserve_the_dom() {
         json!(["center", "translate(-80 0)", "rgb(0, 128, 0)", false])
     );
 }
+
+#[test]
+fn static_alignment_uses_the_original_formatting_context_and_respects_explicit_insets() {
+    for (source, expected) in [
+        (
+            r#"<!doctype html><body style="margin:40px"><div style="border:4px solid;padding:3px;width:100px;height:100px;display:grid;align-items:center;justify-items:end;"><div id=t style="height:40px;width:50px;position:absolute;"></div></div>"#,
+            json!([97, 77]),
+        ),
+        (
+            r#"<!doctype html><body style="margin:40px"><div style="border:4px solid;padding:3px;width:100px;height:100px;display:flex;justify-content:center;align-items:end"><div id=t style="height:40px;width:50px;position:absolute;"></div></div>"#,
+            json!([72, 107]),
+        ),
+        (
+            r#"<!doctype html><body style="margin:40px"><div style="border:4px solid;padding:3px;width:100px;height:100px;display:flex;align-items:end;flex-direction:column-reverse"><div id=t style="height:40px;width:50px;position:absolute;"></div></div>"#,
+            json!([97, 107]),
+        ),
+        (
+            r#"<!doctype html><body style="margin:40px"><div style="border:4px solid;padding:3px;width:100px;height:100px;display:grid;direction:rtl;align-items:end;justify-items:end"><div id=t style="height:40px;width:50px;position:absolute;"></div></div>"#,
+            json!([47, 107]),
+        ),
+        (
+            r#"<!doctype html><body style="margin:40px"><div style="border:4px solid;padding:3px;width:100px;height:100px;display:block;"><div id=t style="height:40px;width:50px;position:absolute;align-self:center;justify-self:end"></div></div>"#,
+            json!([97, 27]),
+        ),
+        (
+            r#"<!doctype html><body style="margin:40px"><div style="border:4px solid;padding:3px;width:100px;height:100px;display:grid;align-items:center;justify-items:center;"><div id=t style="height:40px;width:50px;position:absolute;left:15px"></div></div>"#,
+            json!([15, 77]),
+        ),
+        (
+            r#"<!doctype html><body style="margin:40px"><div style="border:4px solid;padding:3px;width:100px;height:100px;display:grid;place-items:center"><div id=t style="height:40px;width:50px;position:absolute;width:150px;height:200px"></div></div>"#,
+            json!([22, -3]),
+        ),
+    ] {
+        let out = json(&[
+            "eval",
+            "--html",
+            source,
+            "--script",
+            r#"[t.getBoundingClientRect().x,t.getBoundingClientRect().y]"#,
+        ]);
+        assert_eq!(out, expected, "{source}");
+    }
+}

@@ -523,3 +523,7 @@ The columns shorthand accepts a height after a slash and resets column-wrap. Lay
 ## 0.3.0-dev.94 development
 
 SVG transform, origin and basic paint attributes enter the cascade as presentation hints. Inline graphics share the CSS transform matrix code and use shape, stroke or viewport bounds. Computed paint and transforms are serialized only for rasterization. Public XML serialization retains author attributes. Deep group bounds, nested coordinate systems, vector hit testing and 3D projection within an SVG remain incomplete.
+
+## 0.3.0-dev.95 development
+
+Absolute and fixed descendants positioned against a more distant containing block use their original grid or flex container to compute static offsets. Explicit insets still win independently on each axis. Block alignment uses the hypothetical block-start line. Centered shrink-to-fit sizing requires more work.

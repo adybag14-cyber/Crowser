@@ -689,6 +689,106 @@ impl LayoutTree {
         order
     }
 
+    /// Return the hypothetical position when the element's original
+    /// flex/grid formatting context is not its containing block. Taffy
+    /// resolves the in-flow case and positioned direct children itself.
+    fn static_item_position(&self, id: BoxId, parent: BoxId, content: Rect) -> (f32, f32) {
+        use style::computed_values::{flex_direction::T as Direction, flex_wrap::T as Wrap};
+        use style::values::specified::align::AlignFlags as A;
+        let child = &self.boxes[id];
+        let container = &self.boxes[parent];
+        let mode = container.style.writing_mode;
+        let own = child.style.writing_mode;
+        let pos = container.style.get_position();
+        let target = child.style.get_position();
+        let row = matches!(pos.flex_direction, Direction::Row | Direction::RowReverse);
+        let flex = container.kind == BoxKind::Flex;
+        let margin = child.layout.margin;
+        let size = child.layout.size;
+        let offset = |horizontal: bool, free: f32| {
+            let inline = horizontal != mode.is_vertical();
+            let rtl = if horizontal {
+                if inline {
+                    !mode.is_bidi_ltr()
+                } else {
+                    mode.is_vertical_rl()
+                }
+            } else {
+                inline && !mode.is_inline_tb()
+            };
+            let own_reverse = if horizontal {
+                if own.is_vertical() {
+                    own.is_vertical_rl()
+                } else {
+                    !own.is_bidi_ltr()
+                }
+            } else {
+                own.is_vertical() && !own.is_inline_tb()
+            };
+            let main = flex && inline == row;
+            let reverse = flex
+                && if main {
+                    matches!(
+                        pos.flex_direction,
+                        Direction::RowReverse | Direction::ColumnReverse
+                    )
+                } else {
+                    pos.flex_wrap.contains(Wrap::WRAP_REVERSE)
+                };
+            let align = if main {
+                pos.justify_content.primary()
+            } else if !flex && inline {
+                let v = target.justify_self.0;
+                if v.value() == A::AUTO {
+                    (pos.justify_items.computed.0).0
+                } else {
+                    v
+                }
+            } else {
+                let v = target.align_self.0;
+                if v.value() == A::AUTO {
+                    pos.align_items.0
+                } else {
+                    v
+                }
+            };
+            let v = align.value();
+            let start = if rtl { free } else { 0. };
+            if free < 0.
+                && (align.flags().contains(A::SAFE)
+                    || matches!(v, A::SPACE_AROUND | A::SPACE_EVENLY))
+            {
+                return start;
+            }
+            let high = match v {
+                A::CENTER | A::SPACE_AROUND | A::SPACE_EVENLY => return free * 0.5,
+                A::LEFT if inline => false,
+                A::RIGHT if inline => true,
+                A::SELF_START => own_reverse,
+                A::SELF_END => !own_reverse,
+                A::END | A::LAST_BASELINE => !rtl,
+                A::START | A::BASELINE => rtl,
+                A::FLEX_END => !(rtl ^ reverse),
+                _ => rtl ^ reverse,
+            };
+            if high { free } else { 0. }
+        };
+        (
+            content.x
+                + margin.left
+                + offset(
+                    true,
+                    content.width - size.width - margin.left - margin.right,
+                ),
+            content.y
+                + margin.top
+                + offset(
+                    false,
+                    content.height - size.height - margin.top - margin.bottom,
+                ),
+        )
+    }
+
     /// For an out-of-flow element with both insets automatic on an axis,
     /// preserve the hypothetical position in its original formatting context.
     pub(crate) fn position_auto_insets(&mut self, dom: &Dom) {
@@ -696,10 +796,14 @@ impl LayoutTree {
         for (id, b) in &self.boxes {
             if b.positioning == Positioning::Absolute
                 && let Some(parent) = b.parent
-                && matches!(
+                && (matches!(
                     self.boxes[parent].kind,
                     BoxKind::Block | BoxKind::InlineRoot
-                )
+                ) || b
+                    .node
+                    .and_then(|n| dom.parent_element(n))
+                    .and_then(|n| self.box_of(n))
+                    != Some(parent))
                 && self.boxes[parent].children.contains(&id)
             {
                 positioned.push((id, Some(parent)));
@@ -717,6 +821,18 @@ impl LayoutTree {
                 continue;
             }
             let content = self.content_box(parent);
+            let (base_x, base_y) = containing.map_or((0., 0.), |p| self.boxes[p].origin);
+            if matches!(self.boxes[parent].kind, BoxKind::Flex | BoxKind::Grid) {
+                let (x, y) = self.static_item_position(id, parent, content);
+                let layout = &mut self.boxes[id].layout;
+                if auto_x {
+                    layout.location.x = x - base_x;
+                }
+                if auto_y {
+                    layout.location.y = y - base_y;
+                }
+                continue;
+            }
             let mode = self.boxes[parent].style.writing_mode;
             let margin = b.layout.margin;
             let size = b.layout.size;
@@ -798,7 +914,6 @@ impl LayoutTree {
                 }
                 prev = dom.prev_sibling(el);
             }
-            let (base_x, base_y) = containing.map_or((0., 0.), |p| self.boxes[p].origin);
             // A block-level static position spans the containing content
             // box on its inline axis, even if both insets are auto.
             let alignment = if !inline {
@@ -814,6 +929,29 @@ impl LayoutTree {
             } else {
                 None
             };
+            // The block-axis static rectangle has zero extent at the
+            // hypothetical block start. Center and end align around it.
+            if !inline {
+                use taffy::BlockItemStyle;
+                let align = stylo_taffy::TaffyStyloStyle(
+                    &*b.style,
+                    stylo_taffy::Axes::of(&self.boxes[parent].style),
+                    b.kind == BoxKind::Replaced,
+                    None,
+                    b.intrinsic.ratio,
+                )
+                .block_alignment(false, false);
+                if let Some(a) = align
+                    && a.safe != Some(true)
+                {
+                    let extent = if mode.is_vertical() {
+                        size.width + margin.left + margin.right
+                    } else {
+                        size.height + margin.top + margin.bottom
+                    };
+                    block -= extent * a.fraction;
+                }
+            }
             let layout = &mut self.boxes[id].layout;
             if auto_x {
                 let x = if mode.is_vertical_rl() {

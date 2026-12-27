@@ -492,3 +492,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Add wrapped rows, shorthand resets, maximum height handling, intrinsic spanners, tab stops and line-break anywhere. Next connect SVG presentation attributes and CSS transforms to rasterization.
 
 - [x] Connect SVG transforms to CSS and verify attribute preservation. Next improve automatic insets for grid, flex and block descendants.
+
+- [x] Align hoisted absolute children in the original formatting context. Next wire selected image-set densities into painting and expand gradient rendering.
