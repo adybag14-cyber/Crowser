@@ -121,15 +121,7 @@ pub(super) fn globals(ctx: &mut Context, realm: Realm) {
             )?;
             Ok(JsValue::undefined())
         });
-        global.insert_property(
-            JsString::from(name),
-            PropertyDescriptor::builder()
-                .get(function(ctx, get, name, 0, false))
-                .set(function(ctx, set, name, 1, false))
-                .enumerable(false)
-                .configurable(true)
-                .build(),
-        );
+        lazy_property(ctx, &global, JsString::from(name), get, set);
     }
 }
 

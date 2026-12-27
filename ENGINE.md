@@ -261,3 +261,7 @@ Grid, flex and column gaps accept comma-separated rule lists, positive integer r
 ## 0.3.0-dev.39 development
 
 The layout adapter treats a degenerate ratio as absent. Replaced elements can use a resource's natural ratio or an authored value. Borders, padding, size containment and definite dimensions participate in [ratio transfer and sizing constraints](https://drafts.csswg.org/css-sizing-4/). Blocks with an automatic minimum can grow to hold content. Orthogonal sizing, floats, intrinsic contributions in grids and flex items, and some containment combinations remain incomplete.
+
+## 0.3.0-dev.40 development
+
+The browser installs editing methods with stable prototype descriptors and creates the editing implementation in the calling document on first use. The evaluator now passes source as data to a realm-local function and uses the original JSON and promise operations for the result. Author scripts still see their own global replacements. The browser handles completion values, thenables, undefined and BigInt conversion without compiling a new wrapper around each command.

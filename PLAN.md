@@ -283,7 +283,8 @@ The [dev.13 native comparison](bench/wpt/0.3.0-dev.13/README.md) needs another 2
 - [x] Track scoped custom-element registries during creation, parsing, cloning and upgrades.
 - [x] Parse declarative shadow roots, support deferred registries and clone opt-in shadow trees.
 - [x] Resolve more aspect-ratio and intrinsic sizing cases, including replaced elements and min/max constraints.
-- [ ] Defer document editing initialization until it is used. Recheck editing semantics and time the optimized build.
+- [x] Defer document editing initialization until it is used. Recheck editing semantics.
+- [ ] Measure the optimized dev.40 build on all 50,743 IDs and both timing sample sizes. Verify the platform downloads.
 
 ## Full comparison at cb76b14
 

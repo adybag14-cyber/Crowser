@@ -100,6 +100,18 @@ def test(exe, version):
             <section id="port"><article></article><article></article></section>"""
         scroll = "port.scrollBy(0,3);[port.scrollTop,getComputedStyle(grid).gridTemplateColumns]"
         assert json.loads(run(str(exe),"eval","--html",grid,"--script",scroll)) == [60,"90px 180px"]
+    if version.startswith("0.3.0-dev.") and int(version.rsplit(".",1)[-1])>=40:
+        root = """<!doctype html><main><template shadowrootmode="open" shadowrootcustomelementregistry>
+                 <x-local></x-local></template></main>"""
+        check = """const reg=new CustomElementRegistry();
+            reg.define("x-local",class extends HTMLElement{});
+            const host=document.querySelector("main"), sr=host.shadowRoot;
+            reg.initialize(sr);
+            host.style.rule='4px solid green';
+            host.style.width='90px';host.style.aspectRatio='3/1';host.style.minHeight='0';
+            [sr.querySelector('x-local') instanceof reg.get('x-local'),
+             getComputedStyle(host).rowRuleWidth,host.offsetHeight,document.queryCommandSupported("bold")]"""
+        assert json.loads(run(str(exe),"eval","--html",root,"--script",check)) == [True,"4px",30,True]
     png = subprocess.check_output([str(exe),"screenshot","--html",doc,
                                    "--viewport","320x200"],timeout=60)
     assert png[:8] == b"\x89PNG\r\n\x1a\n"

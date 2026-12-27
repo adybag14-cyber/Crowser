@@ -4796,3 +4796,67 @@ fn contained_and_intrinsically_sized_canvases_use_the_author_ratio() {
     ]);
     assert_eq!(out, json!([[50, 50], [50, 50], [100, 100], [100, 50]]));
 }
+
+#[test]
+fn lazy_editor_preserves_method_identity_and_ignores_replaced_globals() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><div contenteditable>alpha</div>",
+        "--script",
+        r#"const method=document.execCommand;
+        const saved=Object.getOwnPropertyDescriptor(Document.prototype,'designMode');
+        window.WeakSet=class{constructor(){throw new Error('page WeakSet used')}};
+        window.String=()=>{throw new Error('page String used')};
+        const before=document.designMode;document.designMode="ON";
+        const other=document.implementation.createHTMLDocument("");
+        [before,document.designMode,other.designMode,document.queryCommandSupported('BoLd'),
+         document.queryCommandSupported('__proto__'),document.queryCommandSupported('constructor'),
+         document.execCommand===method,method.name,method.length,
+         Object.getOwnPropertyDescriptor(Document.prototype,'designMode').get===saved.get]"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            "off",
+            "on",
+            "off",
+            true,
+            false,
+            false,
+            true,
+            "execCommand",
+            1,
+            true
+        ])
+    );
+}
+
+#[test]
+fn evaluating_commands_uses_page_local_intrinsics_and_awaits_thenables() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><script>
+        window.eval=()=>'page evaluator';
+        JSON.stringify=()=>'page serializer';
+        Promise.resolve=()=>'page resolve';
+        window.String=()=>'page string';
+        </script>"#,
+        "--script",
+        r#"
+        const name='a "quoted" string\nwith a second line';
+        ({then(done){done([eval('4'),JSON.stringify(8),name,345n,undefined])}})
+        "#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            "page evaluator",
+            "page serializer",
+            "a \"quoted\" string\nwith a second line",
+            "345",
+            null
+        ])
+    );
+}

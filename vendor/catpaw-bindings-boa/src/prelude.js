@@ -69,6 +69,12 @@
     enumerable: false,
   });
 
+  const editingSet = WeakSet, intrinsicString = String;
+  // Capture the evaluator and serializer once per realm. Page replacements
+  // must remain visible to evaluated code without replacing the host bridge.
+  const indirect = eval, encode = JSON.stringify, resolve = Promise.resolve.bind(Promise);
+  const apply = Reflect.apply, then = Promise.prototype.then;
+  const encodeResult = value => encode(value, (_,v) => typeof v === "bigint" ? intrinsicString(v) : v) ?? "null";
   const objectToString = Object.prototype.toString;
   const errorConstructors = {
     EvalError,
@@ -81,6 +87,8 @@
 
   return {
     DOMException,
+    makeEditor: factory => factory(editingSet, intrinsicString),
+    evaluateJson: source => apply(then, resolve(indirect(source)), [encodeResult]),
     makeCloner: (factory, port, pipes) => factory(DOMException, objectToString, errorConstructors, port, pipes),
     jsonParse: JSON.parse,
     jsonStringify: JSON.stringify,

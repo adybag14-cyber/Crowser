@@ -231,6 +231,9 @@ impl BoaPage {
         *runtime.prelude.borrow_mut() = Some(Prelude {
             dom_exception: export("DOMException")?,
             make_cloner: export("makeCloner")?,
+            make_editor: export("makeEditor")?,
+            evaluate_json: export("evaluateJson")?,
+            editor: None,
             structured_clone: None,
             message_codec: None,
             json_parse: export("jsonParse")?,
@@ -385,6 +388,32 @@ impl BoaPage {
         self.with_cx(|cx| match cx.script.eval_script(source, &url, 1) {
             Ok(value) => Ok(value),
             Err(e) => Err(cx.script.describe_exception(&e)),
+        })
+    }
+
+    /// Pass source as an argument to the realm's indirect-eval bridge.
+    /// Using the normal callback path retains interruption and script budgets.
+    pub fn eval_json(&mut self, source: &str) -> Result<Value, String> {
+        let evaluate = self
+            .runtime
+            .prelude
+            .borrow()
+            .as_ref()
+            .ok_or("Missing page prelude")?
+            .evaluate_json
+            .clone();
+        let callback = catpaw_js::Callback {
+            root: rt::root(evaluate.into()),
+            kind: catpaw_js::CallbackKind::Function,
+        };
+        self.with_cx(|cx| {
+            cx.script
+                .call(
+                    &callback,
+                    &Value::Undefined,
+                    &[Value::String(source.to_owned())],
+                )
+                .map_err(|e| cx.script.describe_exception(&e))
         })
     }
 

@@ -1,10 +1,9 @@
-(proto) => {
+(WeakSet, String) => {
   "use strict";
   const design = new WeakSet(), busy = new WeakSet();
-  const tags = {bold:"b", italic:"i", underline:"u", strikeThrough:"s", subscript:"sub", superscript:"sup"};
-  const format = new Map(Object.entries(tags).map(([k,v])=>[k.toLowerCase(),v]));
-  const commands = new Set([...format.keys(),"selectall","inserttext","insertlinebreak",
-    "insertparagraph","insertimage","inserthtml","createlink","unlink","delete","forwarddelete"]);
+  const format = {__proto__:null,bold:"b",italic:"i",underline:"u",strikethrough:"s",subscript:"sub",superscript:"sup"};
+  const commands = {__proto__:null,...format,selectall:true,inserttext:true,insertlinebreak:true,
+    insertparagraph:true,insertimage:true,inserthtml:true,createlink:true,unlink:true,delete:true,forwarddelete:true};
   function host(doc, selection) {
     const active=doc.activeElement;
     if (active && /^(TEXTAREA|INPUT)$/.test(active.tagName) && !active.disabled &&
@@ -23,7 +22,7 @@
     el.dispatchEvent(typeof InputEvent==="function" ? new InputEvent("input",opts) : new Event("input",opts));
   }
   function enabled(doc,key) {
-    if (!commands.has(key)) return false;
+    if (!commands[key]) return false;
     const s=doc.getSelection();
     if (!s) return false;
     if (key==="selectall") return true;
@@ -72,9 +71,9 @@
       return true;
     }
     let item, inputType, retain=false;
-    if (format.has(key) || key==="createlink") {
+    if (format[key] || key==="createlink") {
       if (r.collapsed || (key==="createlink" && !value)) return false;
-      item=doc.createElement(format.get(key)||"a");
+      item=doc.createElement(format[key]||"a");
       if (key==="createlink") item.setAttribute("href",value);
       item.appendChild(r.extractContents());
       retain=true;
@@ -106,13 +105,10 @@
     emit(el,inputType,key==="inserttext"?value:null);
     return true;
   }
-  Object.defineProperty(proto,"designMode",{
-    configurable:true,enumerable:true,
-    get(){return design.has(this)?"on":"off"},
-    set(v){v=String(v).toLowerCase();if(v==="on")design.add(this);else if(v==="off")design.delete(this)}
-  });
-  const methods={
-    queryCommandSupported(command){return commands.has(String(command).toLowerCase())},
+  return {
+    getDesignMode(){return design.has(this)?"on":"off"},
+    setDesignMode(v){v=String(v).toLowerCase();if(v==="on")design.add(this);else if(v==="off")design.delete(this)},
+    queryCommandSupported(command){return !!commands[String(command).toLowerCase()]},
     queryCommandEnabled(command){return enabled(this,String(command).toLowerCase())},
     execCommand(command,showUI=false,value="") {
       const key=String(command).toLowerCase();
@@ -122,5 +118,4 @@
       finally {busy.delete(this);}
     }
   };
-  Object.defineProperties(proto,Object.getOwnPropertyDescriptors(methods));
 }

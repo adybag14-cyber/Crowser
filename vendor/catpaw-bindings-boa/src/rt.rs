@@ -197,6 +197,9 @@ struct ObjectSlot {
 pub(crate) struct Prelude {
     pub dom_exception: JsObject,
     pub make_cloner: JsObject,
+    pub make_editor: JsObject,
+    pub evaluate_json: JsObject,
+    pub editor: Option<JsObject>,
     pub structured_clone: Option<JsObject>,
     pub message_codec: Option<JsObject>,
     pub json_parse: JsObject,
@@ -2003,6 +2006,31 @@ fn function(
         .into()
 }
 
+/// The property and its two lazy accessor functions share one name.
+/// Only immutable strings are shared, never objects from another realm.
+fn lazy_property(
+    ctx: &Context,
+    object: &JsObject,
+    key: JsString,
+    get: NativeFunction,
+    set: NativeFunction,
+) {
+    let accessor = |native, length| {
+        FunctionObjectBuilder::new(ctx.realm(), native)
+            .name(key.clone())
+            .length(length)
+            .constructor(false)
+            .build()
+    };
+    let descriptor = PropertyDescriptor::builder()
+        .get(accessor(get, 0))
+        .set(accessor(set, 1))
+        .enumerable(false)
+        .configurable(true)
+        .build();
+    object.insert_property(key, descriptor);
+}
+
 fn method_descriptor(function: JsObject) -> PropertyDescriptor {
     PropertyDescriptor::builder()
         .value(function)
@@ -2078,8 +2106,13 @@ fn define_op(ctx: &Context, holder: &JsObject, op: &OpDef) {
     } else {
         NativeFunction::from_fn_ptr(op.func)
     };
-    let f = function(ctx, native, op.name, op.length, false);
-    holder.insert_property(JsString::from(op.name), method_descriptor(f));
+    let name = JsString::from(op.name);
+    let f = FunctionObjectBuilder::new(ctx.realm(), native)
+        .name(name.clone())
+        .length(op.length)
+        .constructor(false)
+        .build();
+    holder.insert_property(name, method_descriptor(f.into()));
 }
 
 fn iterator_of(value: &JsValue, ctx: &mut Context) -> JsResult<JsValue> {
@@ -3417,7 +3450,10 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
         }
         "ReadableStream" => include_str!("extensions/streams.js"),
         "Request" => include_str!("extensions/request.js"),
-        "Document" => include_str!("extensions/editing.js"),
+        "Document" => {
+            install_editing(ctx, &proto);
+            return Ok(());
+        }
         _ => return Ok(()),
     };
     let info = if matches!(def.id, I::HTMLInputElement | I::HTMLTextAreaElement) {
@@ -3489,6 +3525,64 @@ mod peer;
 
 #[path = "typed.rs"]
 mod typed;
+
+/// Materialize the editing implementation only when an editing operation
+/// is invoked. Keep stable native methods on the public prototype so that
+/// property descriptors and user overrides remain untouched.
+fn editing_api(ctx: &mut Context) -> JsResult<JsObject> {
+    let rt = runtime(ctx);
+    let factory = {
+        let prelude = rt.prelude.borrow();
+        let prelude = prelude
+            .as_ref()
+            .ok_or_else(|| type_error("Missing document prelude"))?;
+        if let Some(editor) = &prelude.editor {
+            return Ok(editor.clone());
+        }
+        prelude.make_editor.clone()
+    };
+    let source = ctx.eval(boa_engine::Source::from_bytes(include_str!(
+        "extensions/editing.js"
+    )))?;
+    let editor = factory
+        .call(&JsValue::undefined(), &[source], ctx)?
+        .as_object()
+        .ok_or_else(|| type_error("Missing document editing methods"))?;
+    if let Some(prelude) = rt.prelude.borrow_mut().as_mut() {
+        prelude.editor = Some(editor.clone());
+    }
+    Ok(editor)
+}
+
+fn install_editing(ctx: &Context, proto: &JsObject) {
+    let bind = |name: &'static str, operation: &'static str, length| {
+        let call = NativeFunction::from_copy_closure(move |this, args, ctx| {
+            this_node(this, I::Document, ctx)?;
+            let f = editing_api(ctx)?
+                .get(JsString::from(operation), ctx)?
+                .as_callable()
+                .ok_or_else(|| type_error("Invalid editing operation"))?;
+            f.call(this, args, ctx)
+        });
+        function(ctx, call, name, length, false)
+    };
+    for name in [
+        "queryCommandSupported",
+        "queryCommandEnabled",
+        "execCommand",
+    ] {
+        proto.insert_property(JsString::from(name), method_descriptor(bind(name, name, 1)));
+    }
+    proto.insert_property(
+        js_string!("designMode"),
+        PropertyDescriptor::builder()
+            .get(bind("get designMode", "getDesignMode", 0))
+            .set(bind("set designMode", "setDesignMode", 1))
+            .enumerable(true)
+            .configurable(true)
+            .build(),
+    );
+}
 
 fn namespace_object(ctx: &Context, def: &'static NamespaceDef) -> JsObject {
     let namespace = JsObject::with_object_proto(ctx.intrinsics());
@@ -4474,14 +4568,12 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
         )?;
         Ok(JsValue::undefined())
     });
-    ctx.global_object().insert_property(
+    lazy_property(
+        ctx,
+        &ctx.global_object(),
         JsString::from(key),
-        PropertyDescriptor::builder()
-            .get(function(ctx, getter, key, 0, false))
-            .set(function(ctx, setter, key, 1, false))
-            .enumerable(false)
-            .configurable(true)
-            .build(),
+        getter,
+        setter,
     );
 }
 
@@ -4536,15 +4628,7 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
             )?;
             Ok(JsValue::undefined())
         });
-        global.insert_property(
-            key,
-            PropertyDescriptor::builder()
-                .get(function(ctx, getter, def.name, 0, false))
-                .set(function(ctx, setter, def.name, 1, false))
-                .enumerable(false)
-                .configurable(true)
-                .build(),
-        );
+        lazy_property(ctx, &global, key, getter, setter);
     }
     for def in crate::generated::NAMESPACES {
         if def.exposed.includes(realm) {

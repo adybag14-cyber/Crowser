@@ -2746,6 +2746,17 @@ impl Page {
         self.await_value(value, limits)
     }
 
+    /// Serialize the completion value with the selected document's
+    /// original JSON and promise intrinsics.
+    pub fn eval_json_awaited(
+        &mut self,
+        source: &str,
+        limits: &LoopLimits,
+    ) -> Result<String, String> {
+        let value = self.current_boa().eval_json(source)?;
+        self.await_value(value, limits)
+    }
+
     /// Attach or remove the controller's cooperative cancellation flag.
     /// Only the selected frame can observe this handle.
     pub fn inspect_interrupt(

@@ -462,12 +462,7 @@ impl Tab {
     pub fn eval(&mut self, src: &str) -> Result<V> {
         let limits = self.options.limits.clone();
         let page = self.live()?;
-        // Keep the completion value, including multi-statement scripts and promises.
-        let code = format!(
-            "Promise.resolve((0,eval)({})).then(v=>JSON.stringify(v,(_,v)=>typeof v==='bigint'?String(v):v)??'null')",
-            quote(src)
-        );
-        let value = page.eval_awaited(&code, &limits).map_err(script_error)?;
+        let value = page.eval_json_awaited(src, &limits).map_err(script_error)?;
         let v = serde_json::from_str(&value)
             .map_err(|e| script_error(format!("invalid script result: {e}")))?;
         page.follow_navigations().map_err(script_error)?;
