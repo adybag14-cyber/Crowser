@@ -36,6 +36,13 @@ version = "0.2.1"
 [dependencies.catpaw-text]
 version = "0.2.1"
 
+[dependencies.kurbo]
+version = "0.13"
+
+[dependencies.style_traits]
+version = "0.22"
+package = "stylo_traits"
+
 [dependencies.markup5ever]
 version = "0.40"
 

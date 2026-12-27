@@ -503,3 +503,7 @@ The first rendered HTML body supplies the [principal writing mode](https://draft
 ## 0.3.0-dev.89 development
 
 The screenshot path composites committed frame surfaces with alpha and a shared pixel budget. Recognized HTML object and embed resources use frame navigation, response type and embedding policy checks. Parent script access remains subject to origin checks. This does not yet cover arbitrary plugin formats, all fallback-representation transitions or live mirroring of every parent-side change.
+
+## 0.3.0-dev.90 development
+
+[Motion path geometry](https://www.w3.org/TR/motion-1/#offset-transform) now drives the same matrix for layout queries, hit testing and rendering. Rays use the reference box and anchor. Circles, ellipses, polygons, rectangular paths and SVG path strings use arc length, tangents and closed-path wrapping. Referenced SVG elements, rounded corners on inset paths and CSS shape() commands remain incomplete.

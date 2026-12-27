@@ -7203,3 +7203,35 @@ fn initial_empty_document_keeps_synchronous_mutations_and_ignores_media_fallback
         ])
     );
 }
+
+#[test]
+fn motion_paths_use_distance_anchor_and_rotation_for_geometry_and_hit_testing() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>body{margin:0}main{position:relative;left:10px;top:25px;width:200px;height:100px}div{position:absolute;left:0;top:0;background:green;width:20px;height:10px}</style><main><div id=t></div></main>"#,
+        "--script",
+        r#"(()=>{const out=[];for (const [p,d] of [['ray(90deg closest-side)','50%'],['circle(40px at center)','25%'],['path("M 0 0 L100 0 L100 50")','125px'],['polygon(0 0, 100px 0, 100px 50px, 0 50px)','-25px']]){t.style.offsetPath=p;t.style.offsetDistance=d;let r=t.getBoundingClientRect();out.push([Math.round(r.x),Math.round(r.y),Math.round(r.width),Math.round(r.height),document.elementFromPoint(r.x+4,r.y+4)===t]);}return out})()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            [125, 70, 20, 10, true],
+            [100, 110, 20, 10, true],
+            [105, 40, 10, 20, true],
+            [5, 40, 10, 20, true]
+        ])
+    );
+}
+
+#[test]
+fn offset_path_string_starts_at_positioned_box_and_wraps_closed_paths() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><div id=t style="position:absolute;left:67px;top:45px;transform-origin:0 0;width:20px;height:30px;offset-path:path('M0 0 h200 v150 z');offset-distance:120%"></div>"#,
+        "--script",
+        "[Math.round(t.getBoundingClientRect().x),Math.round(t.getBoundingClientRect().y)]",
+    ]);
+    assert_eq!(out, json!([187, 45]));
+}

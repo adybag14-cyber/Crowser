@@ -481,3 +481,6 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [ ] Paint embedded documents, then extend motion path geometry and fragmentation.
 
 - [x] Paint embedded documents and recheck the initial empty document regression. Next implement CSS motion paths.
+
+- [x] Add offset paths and exercise visual and functional cases.
+- [ ] Verify the five revisions together under the native profile, including the motion interpolation deadlines. Check multicolumn continuation and overflow geometry next.

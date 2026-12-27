@@ -21,6 +21,7 @@ mod anchor_position;
 pub mod gaps;
 mod generated;
 mod inline;
+mod motion;
 pub mod projection;
 mod query;
 mod reuse;

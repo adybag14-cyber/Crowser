@@ -7,7 +7,10 @@ use style::values::computed::transform::{Rotate, Scale, Transform, TransformOper
 use style::values::specified::box_::Overflow;
 
 pub(crate) fn transformed(style: &style::properties::ComputedValues) -> bool {
-    !style.get_box().transform.0.is_empty()
+    !matches!(
+        style.get_box().offset_path,
+        style::values::computed::OffsetPath::None
+    ) || !style.get_box().transform.0.is_empty()
         || !matches!(style.clone_translate(), Translate::None)
         || !matches!(style.clone_rotate(), Rotate::None)
         || !matches!(style.clone_scale(), Scale::None)
@@ -405,13 +408,6 @@ impl LayoutTree {
             ops.push(TransformOperation::Scale3D(x, y, z));
         }
         let transform = &b.style.get_box().transform.0;
-        let list = if ops.is_empty() {
-            &transform[..]
-        } else {
-            ops.extend_from_slice(transform);
-            &ops[..]
-        };
-        let (m, _) = Transform::components_to_transform_3d_matrix(list, Some(&bounds)).ok()?;
         let origin = b.style.clone_transform_origin();
         let x = border.x + origin.horizontal.resolve(width).px();
         let y = border.y + origin.vertical.resolve(height).px();
@@ -421,7 +417,26 @@ impl LayoutTree {
                 .then(&matrix)
                 .then(&Transform3D::translation(x, y, z))
         };
-        let mut m = about(m, x, y, z);
+        // Individual transforms precede the offset transform, which in
+        // turn precedes the transform list (rightmost matrix acts first).
+        let mut m = if let Some(offset) = self.offset_matrix(id, border, (x, y)) {
+            let (list, _) =
+                Transform::components_to_transform_3d_matrix(transform, Some(&bounds)).ok()?;
+            let (individual, _) =
+                Transform::components_to_transform_3d_matrix(&ops, Some(&bounds)).ok()?;
+            about(list, x, y, z)
+                .then(&offset)
+                .then(&about(individual, x, y, z))
+        } else {
+            let list = if ops.is_empty() {
+                &transform[..]
+            } else {
+                ops.extend_from_slice(transform);
+                &ops[..]
+            };
+            let (m, _) = Transform::components_to_transform_3d_matrix(list, Some(&bounds)).ok()?;
+            about(m, x, y, z)
+        };
         if let Some(&parent) = self.perspective_parents.get(&id)
             && let Perspective::Length(distance) = self.get(parent).style.clone_perspective()
         {
