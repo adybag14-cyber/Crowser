@@ -10,15 +10,15 @@ The port implements eleven page commands and the surrounding automation protocol
 
 ### Web Platform Tests
 
-[The complete native run at b016285](bench/wpt/0.3.0-dev.72/README.md) covers the same 50,743 files as the Blood control. Since ac3fca4, Crowser gained 191 functional files and 4 visual references on net. Reaching a strict lead over Blood still needs **299 more functional and 713 more visual passes**. Chromium passes 4,921 functional and 7,301 visual files that this build misses.
+[The complete native run at 99d1992](bench/wpt/0.3.0-dev.79/README.md) covers the same 50,743 files as the Blood control. Since b016285, Crowser gained 247 functional files and 12 visual references on net. Reaching a strict lead over Blood still needs **52 more functional and 701 more visual passes**. Chromium passes 4,687 functional and 7,290 visual files that this build misses.
 
-| Group | Files | Crowser 0.3.0-dev.65 | Crowser 0.3.0-dev.72 | Blood 0.1.1 | Chromium |
+| Group | Files | Crowser 0.3.0-dev.72 | Crowser 0.3.0-dev.79 | Blood 0.1.1 | Chromium |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Functional | 21,686 | 14,394 | 14,585 | 14,883 | 18,710 |
-| Visual | 27,375 | 17,052 | 17,056 | 17,768 | 23,543 |
+| Functional | 21,686 | 14,585 | 14,832 | 14,883 | 18,710 |
+| Visual | 27,375 | 17,056 | 17,068 | 17,768 | 23,543 |
 | Crash checks | 1,682 | 1,680 | 1,680 | 1,682 | 1,641 |
 
-The visual count includes 504 fully white matches. Later scroll, lifecycle, navigation and typed CSS work is separate.
+The visual count includes 504 fully white matches. Later observer, storage, alignment, URL, style and frame changes will be compared separately.
 
 [Results by version and feature](bench/wpt/PROGRESS.md) include gained and lost passes, fully white images and per-file outcomes. A crash check asks only whether capture finished within budget. The [earlier releases](bench/wpt/README.md) use the same controls.
 

@@ -92,8 +92,8 @@ def goal_report(results):
 
 def main():
     p=argparse.ArgumentParser()
-    p.add_argument("--version",default="0.3.0-dev.72")
-    p.add_argument("--previous",default="0.3.0-dev.65")
+    p.add_argument("--version",default="0.3.0-dev.79")
+    p.add_argument("--previous",default="0.3.0-dev.72")
     p.add_argument("--require-parity",action="store_true",help="Exit unsuccessfully when a Chromium pass is missing")
     p.add_argument("--require-functional-lead", action="store_true",
                    help="Require a strict lead over Blood on all 21,686 functional files")
@@ -106,6 +106,9 @@ def main():
     before,latest,control=previous[0],current[0],blood[0]
     gaps=any(row["need"] for row in results.values())
     extra=[]
+    if args.version=="0.3.0-dev.85":
+        extra.append("- The 1454fd5 run used the same pinned files, controls, deadlines and worker counts as dev.79. Concurrent activity can affect timing.")
+        extra.append("- This build adds visibility and delay for observers, live storage estimates, baseline alignment, document URL and CSS fixes, and frame parser and referrer handling.")
     if args.version=="0.3.0-dev.79":
         extra.append("- The 99d1992 run used the same pinned files, controls, deadlines and worker counts as dev.72. Concurrent activity can affect timing.")
         extra.append("- This run includes scroll-state queries, animation events, refresh and opener navigation, system colors, typed CSS and HTML template updates.")

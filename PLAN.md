@@ -443,3 +443,7 @@ Use CanvasText for explicit initial foregrounds. Verify the native case together
 ## Version for joint verification
 
 Use a single dev.85 source for the next 50,743-file evaluation and the portable preview. Verify the functional goal against the unchanged Blood control. Record the per-file comparison, platform jobs, archive manifests and release digests.
+
+## Full dev.79 result
+
+[Dev.79](bench/wpt/0.3.0-dev.79/README.md) reached 14,832 functional passes, 51 behind Blood. The strict functional target remains 14,884. Use the complete dev.85 run at 1454fd5 to test the next six revisions. Do not add local diagnostic gains to dev.79.

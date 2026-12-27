@@ -180,3 +180,24 @@ python bench/dev/confirm_jobs.py "$BLOOD" "$CROWSER46" 0.3.0-dev.46
 ```
 
 The first confirmation tests the only inconclusive comparable job from the dev.40 repeat. The second checks every job left inconclusive by the new 100-pair trial and reuses the first confirmation if present in that set. These follow-ups deliberately select jobs, so report their intervals individually. Different hosts may select different jobs. Both PDF jobs remain unranked until the documents agree.
+
+## Frame, media and URL checks for dev.85
+
+Use the built executable, the checkout and a local copy of the pinned WPT suite described in [the lab guide](tests/wpt/README.md). These loopback tests run independently of the WPT score.
+
+```sh
+for case in frame_policy frame_order frame_sandbox popup_groups document_refresh encoding module_fetch parser_render canvas_origins text_tracks event_source; do
+    python3 "tests/$case.py" "$CROWSER" || exit 1
+done
+python3 tests/media_playback.py "$CROWSER" "$TESTROOT/suite"
+python3 tests/wpt/test_goal.py
+```
+
+The popup checks exercise ordinary, strict, parameterized, malformed and repeated opener policies across two ports. The refresh checks cover a policy change after insertion and the headers actually received before and after a redirect. The encoding check distinguishes the original hyperlink from the result of assigning the search component.
+
+For timings with the native executable from 1454fd5, use a fresh output path in a scratch checkout. Finish concurrent WPT and compiler work before timing. The report verifies the job inventory and comparable outputs against the earlier trials. It also compares the executable digest when the complete WPT summary is present.
+
+```sh
+python bench/compare.py "$BLOOD" "$CROWSER" --runs 100 --warmup 4 --output bench/dev/0.3.0-dev.85.json
+python bench/dev/report.py 0.3.0-dev.85
+```
