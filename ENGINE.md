@@ -189,3 +189,9 @@ The bridge limits each source to 8,192 live exports. Native objects and arrays s
 ## 0.3.0-dev.23 development
 
 The CLI moves single-job inputs into the parser. Serializing a selected HTML subtree skips base URL discovery and style resolution. A bundle shares a reader and a selection for HTML, Markdown and plain text while keeping script output last. Static positions of inline boxes following a right-to-left run now use the logical end of the last occupied line.
+
+## 0.3.0-dev.24 development
+
+The [column layout code](vendor/catpaw-layout/src/tree/columns.rs) measures content at the used column width, identifies forced and avoided breaks, and balances content on either side of full-width spanners. It keeps line boxes, replaced elements and scrollable containers together where possible. Client rectangles, offsets, hit testing and painting share a fragment map. Stylo now exposes break rules, column dividers, fill and inherited line-count constraints. See [CSS Multi-column Layout](https://www.w3.org/TR/css-multicol-1/) and [CSS Fragmentation](https://www.w3.org/TR/css-break-3/).
+
+Crowser limits the number of columns and fragments per flow to 1,024 and limits recursive spanner traversal to 128 levels. The painter caps work at 16,384 column fragments per image. Nested breaks in tables, grids and flex items, decorations that repeat at a break, margin handling, transformed content, print pagination and complex spanners remain incomplete.

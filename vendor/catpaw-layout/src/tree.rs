@@ -1,6 +1,8 @@
 //! Taffy's view of the box tree, and the layout of the boxes Taffy leaves
 //! to us: inline roots (Parley) and replaced elements.
 
+mod columns;
+pub use columns::ColumnFragment;
 mod shapes;
 mod table;
 
@@ -280,6 +282,13 @@ impl LayoutTree {
     ) -> LayoutOutput {
         let kind = self.boxes[BoxId::from_taffy(id)].kind;
         self.apply_size_containment(id, &mut inputs);
+        let box_id = BoxId::from_taffy(id);
+        if matches!(kind, BoxKind::Block | BoxKind::InlineRoot)
+            && self.boxes[box_id].style.get_column().is_multicol()
+            && let Some(result) = self.compute_columns(box_id, inputs)
+        {
+            return result;
+        }
         match kind {
             BoxKind::Block
                 if self.boxes[BoxId::from_taffy(id)]

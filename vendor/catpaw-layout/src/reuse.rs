@@ -92,6 +92,7 @@ fn same_box(new: &LayoutTree, n: BoxId, old: &LayoutTree, o: BoxId) -> bool {
     // A reused grid would refer to old BoxIds and could miss a change
     // in a neighboring cell's winning borders.
     !old.has_collapsed_border(o)
+        && old.columns(o).is_empty()
         && a.fingerprint == b.fingerprint
         && a.node == b.node
         && a.kind == b.kind

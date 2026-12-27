@@ -361,3 +361,17 @@ with tempfile.TemporaryDirectory() as root:
     reference=capture(page.as_uri())
     assert counters.tobytes()==reference.tobytes(), "Counter or marker representation"
     print("Counter affixes, negative padding, fallback cycles and binary digits passed")
+
+    page.write_text("""<!doctype html><style>
+        body{margin:0}main{columns:2;column-gap:10px;height:50px;width:110px;
+                           column-fill:auto;column-rule:2px solid blue}
+        i,b{display:block;height:75px;background:lime}b{background:black;height:50px}
+        </style><main><i></i><b></b></main>""")
+    image=capture(page.as_uri())
+    for point,expected in {
+        (0,0):lime,(49,49):lime,(50,5):white,(54,10):blue,(55,48):blue,(56,5):white,
+        (60,0):lime,(109,24):lime,(74,25):(0,0,0),(75,49):(0,0,0),
+        (120,24):(0,0,0),(139,25):white,(45,51):white,
+    }.items():
+        assert image.getpixel(point)==expected,(point,image.getpixel(point),expected)
+    print("Multicolumn gaps, rules, clipped continuations and overflow columns passed")

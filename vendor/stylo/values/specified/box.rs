@@ -1998,6 +1998,9 @@ impl Appearance {
 #[repr(u8)]
 pub enum BreakBetween {
     Always,
+    Column,
+    AvoidColumn,
+    AvoidPage,
     Auto,
     Page,
     Avoid,
@@ -2018,7 +2021,7 @@ impl BreakBetween {
             BreakBetween::Auto | BreakBetween::Avoid | BreakBetween::Left | BreakBetween::Right => {
                 Ok(break_value)
             },
-            BreakBetween::Page => Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError)),
+            _ => Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError)),
         }
     }
 
@@ -2035,7 +2038,7 @@ impl BreakBetween {
                 self.to_css(dest)
             },
             BreakBetween::Page => dest.write_str("always"),
-            BreakBetween::Always => Ok(()),
+            _ => Ok(()),
         }
     }
 }

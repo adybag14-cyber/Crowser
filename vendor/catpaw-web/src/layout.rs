@@ -625,11 +625,12 @@ pub(crate) struct Offsets {
 
 pub(crate) fn offsets(page: &PageState, node: NodeId) -> Offsets {
     with_layout(page, |tree, dom| {
-        let Some(rect) = tree
+        let mut fragments = tree
             .box_of(node)
-            .map(|id| tree.border_box(id))
-            .or_else(|| tree.bounding_rect(dom, node))
-        else {
+            .map(|id| tree.offset_rects(id))
+            .unwrap_or_default()
+            .into_iter();
+        let Some(rect) = fragments.next().or_else(|| tree.bounding_rect(dom, node)) else {
             return Offsets {
                 parent: None,
                 top: 0.0,
@@ -638,6 +639,7 @@ pub(crate) fn offsets(page: &PageState, node: NodeId) -> Offsets {
                 height: 0.0,
             };
         };
+        let bounds = fragments.fold(rect, |a, b| a.union(&b));
         let parent = tree.offset_parent(dom, node);
         let (_, body, _) = document_parts(dom, node);
         // Against the body, offsets are measured from the initial
@@ -654,8 +656,8 @@ pub(crate) fn offsets(page: &PageState, node: NodeId) -> Offsets {
             parent,
             top: rect.y - origin_y,
             left: rect.x - origin_x,
-            width: rect.width,
-            height: rect.height,
+            width: bounds.width,
+            height: bounds.height,
         }
     })
 }

@@ -185,6 +185,8 @@ fn render_counting(
         tree,
         dom,
         scroll: options.scroll,
+        fragment_offset: (0., 0.),
+        fragments_painted: 0,
         scale: options.scale,
         clip: None,
         clip_mask: ClipMask::default(),
@@ -240,6 +242,8 @@ struct Painter<'a> {
     tree: &'a LayoutTree,
     dom: &'a Dom,
     scroll: (f32, f32),
+    fragment_offset: (f32, f32),
+    fragments_painted: usize,
     scale: f32,
     /// The clip in output coordinates, if any box above clips.
     clip: Option<Rect>,
@@ -416,8 +420,8 @@ impl Painter<'_> {
     fn to_output(&self, rect: Rect, fixed: bool) -> Rect {
         let (sx, sy) = if fixed { (0.0, 0.0) } else { self.scroll };
         Rect::new(
-            (rect.x - sx) * self.scale,
-            (rect.y - sy) * self.scale,
+            (rect.x + self.fragment_offset.0 - sx) * self.scale,
+            (rect.y + self.fragment_offset.1 - sy) * self.scale,
             rect.width * self.scale,
             rect.height * self.scale,
         )
@@ -883,56 +887,11 @@ impl Painter<'_> {
         if clips {
             self.clip = self.intersect_clip(padding_box).or(Some(Rect::default()));
         }
-        // Nothing inside a clip that hides everything can show.
         if !self.clipped_away() {
-            if visible && let Some(marker) = tree.outside_marker(id) {
-                let content = self.to_output(tree.content_box(id), fixed);
-                let origin = if style.clone_direction() == style::computed_values::direction::T::Rtl
-                {
-                    content.right()
-                } else {
-                    content.x - marker.full_width() * self.scale
-                };
-                let baseline = tree
-                    .inline_layout(id)
-                    .and_then(|l| l.lines().next())
-                    .map(|l| l.metrics().baseline);
-                let marker_baseline = marker.lines().next().map_or(0., |l| l.metrics().baseline);
-                let y = content.y
-                    + (baseline.unwrap_or(marker_baseline) - marker_baseline) * self.scale;
-                self.paint_layout(&marker, origin, y, text_color(style));
-            }
-            if visible && b.kind == BoxKind::InlineRoot {
-                let content = self.to_output(tree.content_box(id), fixed);
-                self.inline_backgrounds(id, fixed);
-                self.paint_inline(id, content.x, content.y);
-            }
-            if visible
-                && b.kind == BoxKind::Replaced
-                && let Some(node) = b.node
-            {
-                let content = self.to_output(tree.content_box(id), fixed);
-                // The bitmap comes as a copy: only asked for when it can
-                // show.
-                let bounds = [
-                    padding_box.x,
-                    padding_box.y,
-                    padding_box.right(),
-                    padding_box.bottom(),
-                ];
-                if matches!(self.reach(bounds), Reach::Nowhere) {
-                    self.stats.culled += 1;
-                } else if let Some((svg, density)) = (self.vector)(node) {
-                    self.paint_vector(svg, density, style, content);
-                } else if let Some(bitmap) = (self.replaced)(node) {
-                    self.paint_replaced(&bitmap, style, content);
-                } else if let Some(face) = (self.controls)(node) {
-                    let focused = self.focused == Some(node);
-                    self.paint_control(id, &face, content, padding_box, focused);
-                }
-            }
-            for child in tree.paint_order(id) {
-                self.paint_box(child);
+            if tree.columns(id).is_empty() {
+                self.paint_contents(id, fixed, visible, padding_box);
+            } else {
+                self.paint_columns(id, fixed, visible, padding_box);
             }
         }
         self.clip = outer_clip;
@@ -943,6 +902,135 @@ impl Painter<'_> {
             && self.shows_focus_ring(node)
         {
             self.paint_focus_ring(border_box);
+        }
+    }
+
+    fn paint_columns(&mut self, id: BoxId, fixed: bool, visible: bool, padding_box: Rect) {
+        let tree = self.tree;
+        let origin = tree.content_box(id);
+        let style = &tree.get(id).style;
+        let columns = tree.columns(id);
+        let offset = self.fragment_offset;
+        let clip = self.clip;
+        let rule = &style.get_column();
+        if visible && !rule.column_rule_style.none_or_hidden() {
+            let width = rule.column_rule_width.0.to_f32_px();
+            let color = Rgba::from_style(
+                &rule
+                    .column_rule_color
+                    .resolve_to_absolute(&style.clone_color()),
+            );
+            for pair in columns.windows(2) {
+                if pair[0].row != pair[1].row {
+                    continue;
+                }
+                let start = pair[0].rule_start;
+                let len = pair[0].rule_length;
+                let a = pair[0].destination;
+                let b = pair[1].destination;
+                let rect = if pair[0].vertical {
+                    let y = (a.y + b.y + a.height) * 0.5;
+                    Rect::new(origin.x + start, origin.y + y - width * 0.5, len, width)
+                } else {
+                    let x = (a.x + b.x + a.width) * 0.5;
+                    Rect::new(origin.x + x - width * 0.5, origin.y + start, width, len)
+                };
+                self.fill_rect(backgrounds::snap(self.to_output(rect, fixed)), color);
+            }
+        }
+        for column in columns {
+            self.fragment_offset = offset;
+            self.clip = clip;
+            let bounds = column.destination.translate(origin.x, origin.y);
+            let mut bounds = backgrounds::snap(self.to_output(bounds, fixed));
+            // Cut between successive parts of the continuous flow. The
+            // inline edge of a column is not an overflow clip.
+            if column.vertical {
+                bounds.y = 0.;
+                bounds.height = self.pixmap.height() as f32;
+            } else {
+                bounds.x = 0.;
+                bounds.width = self.pixmap.width() as f32;
+            }
+            if self.off_output(bounds) {
+                continue;
+            }
+            let Some(clipped) = self.intersect_clip(bounds) else {
+                continue;
+            };
+            // Bound work for deeply nested fragmentation contexts.
+            if self.fragments_painted >= 16384 {
+                break;
+            }
+            self.fragments_painted += 1;
+            self.clip = Some(clipped);
+            self.fragment_offset = (offset.0 + column.dx, offset.1 + column.dy);
+            self.paint_contents(id, fixed, visible, padding_box);
+        }
+        self.clip = clip;
+        self.fragment_offset = offset;
+        // A positioned child whose containing block is the multicol box
+        // itself belongs to that box rather than any individual column.
+        for child in tree.paint_order(id) {
+            if tree.positioned_in_columns(id, child) {
+                self.paint_box(child);
+            }
+        }
+    }
+
+    fn paint_contents(&mut self, id: BoxId, fixed: bool, visible: bool, padding_box: Rect) {
+        let tree = self.tree;
+        let b = tree.get(id);
+        let style = &*b.style;
+        if visible && let Some(marker) = tree.outside_marker(id) {
+            let content = self.to_output(tree.content_box(id), fixed);
+            let origin = if style.clone_direction() == style::computed_values::direction::T::Rtl {
+                content.right()
+            } else {
+                content.x - marker.full_width() * self.scale
+            };
+            let baseline = tree
+                .inline_layout(id)
+                .and_then(|l| l.lines().next())
+                .map(|l| l.metrics().baseline);
+            let marker_baseline = marker.lines().next().map_or(0., |l| l.metrics().baseline);
+            let y =
+                content.y + (baseline.unwrap_or(marker_baseline) - marker_baseline) * self.scale;
+            self.paint_layout(&marker, origin, y, text_color(style));
+        }
+        if visible && b.kind == BoxKind::InlineRoot {
+            let content = self.to_output(tree.content_box(id), fixed);
+            self.inline_backgrounds(id, fixed);
+            self.paint_inline(id, content.x, content.y);
+        }
+        if visible
+            && b.kind == BoxKind::Replaced
+            && let Some(node) = b.node
+        {
+            let content = self.to_output(tree.content_box(id), fixed);
+            // The bitmap comes as a copy: only asked for when it can
+            // show.
+            let bounds = [
+                padding_box.x,
+                padding_box.y,
+                padding_box.right(),
+                padding_box.bottom(),
+            ];
+            if matches!(self.reach(bounds), Reach::Nowhere) {
+                self.stats.culled += 1;
+            } else if let Some((svg, density)) = (self.vector)(node) {
+                self.paint_vector(svg, density, style, content);
+            } else if let Some(bitmap) = (self.replaced)(node) {
+                self.paint_replaced(&bitmap, style, content);
+            } else if let Some(face) = (self.controls)(node) {
+                let focused = self.focused == Some(node);
+                self.paint_control(id, &face, content, padding_box, focused);
+            }
+        }
+        for child in tree.paint_order(id) {
+            if tree.columns(id).is_empty() || !tree.positioned_in_columns(id, child) {
+                self.paint_box(child);
+            }
         }
     }
 

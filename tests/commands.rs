@@ -3560,3 +3560,116 @@ fn html_serialization_skips_styling_but_keeps_the_selected_root() {
     let failure: serde_json::Value = serde_json::from_slice(&missing.stdout).unwrap();
     assert!(failure.to_string().contains("no_such_element"));
 }
+
+#[test]
+fn multicol_rects_hit_testing_and_overflow_share_fragment_boundaries() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>body{margin:0}
+        main{width:110px;height:50px;columns:2;column-gap:10px;column-fill:auto}
+        section{height:125px;background:lime}
+        </style><main><section></section></main>"#,
+        "--script",
+        r#"
+        const s=document.querySelector("section"), m=s.parentNode;
+        const boxes=()=>[...s.getClientRects()].map(r=>[r.x,r.y,r.width,r.height]);
+        const r=[boxes(),document.elementFromPoint(78,8)===s,document.elementFromPoint(54,8)===m,
+          m.scrollWidth,m.scrollHeight];
+        m.style.direction="rtl";r.push(boxes());r
+        "#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            [[0, 0, 50, 50], [60, 0, 50, 50], [120, 0, 50, 25]],
+            true,
+            true,
+            170,
+            50,
+            [[60, 0, 50, 50], [0, 0, 50, 50], [-60, 0, 50, 25]]
+        ])
+    );
+}
+
+#[test]
+fn balanced_columns_respect_forced_breaks_and_avoid_splitting_boxes() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>body{margin:0}
+        main{width:120px;columns:2;column-gap:0}
+        section{height:30px;break-inside:avoid}
+        </style><main><section></section><section></section><section></section></main>"#,
+        "--script",
+        r#"
+        const m=document.querySelector("main"),s=m.children;
+        const bounds=e=>{const r=e.getBoundingClientRect();return [r.x,r.y,r.width,r.height]};
+        const r=[bounds(m),bounds(s[1]),bounds(s[2])];
+        s[1].style.breakBefore="column";
+        r.push(bounds(s[1]),bounds(s[2]));
+        r
+        "#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            [0, 0, 120, 60],
+            [0, 30, 60, 30],
+            [60, 0, 60, 30],
+            [60, 0, 60, 30],
+            [60, 30, 60, 30]
+        ])
+    );
+}
+
+#[test]
+fn column_spanner_resets_the_flow_and_uses_the_full_width() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+            body{margin:0}main{width:120px;columns:2;column-gap:0}
+            section{height:100px}header{column-span:all;height:20px}
+            </style><main><section></section><header></header><section></section></main>"#,
+        "--script",
+        r#"const m=document.querySelector("main");
+        const box=e=>[...e.getClientRects()].map(r=>[r.left,r.top,r.width,r.height]);
+        [m.offsetHeight,...Array.from(m.children,box),m.lastChild.offsetTop,m.lastChild.offsetWidth,
+            document.elementFromPoint(95,58)===m.children[1]]"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            120,
+            [[0, 0, 60, 50], [60, 0, 60, 50]],
+            [[0, 50, 120, 20]],
+            [[0, 70, 60, 50], [60, 70, 60, 50]],
+            70,
+            120,
+            true
+        ])
+    );
+}
+
+#[test]
+fn column_line_constraints_and_overflowing_transforms_are_observable() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+        body{margin:0}main{columns:2;column-gap:0;width:160px}
+        article{line-height:20px;widows:2;orphans:2}
+        footer{columns:2;height:50px;column-fill:auto}
+        aside{width:25px;height:25px;transform:translate(25px,70px)}
+        </style><main><article>a<br>b<br>c</article></main>
+        <footer><aside></aside></footer>"#,
+        "--script",
+        r#"const m=document.querySelector("main"),a=m.firstChild,f=document.querySelector("footer");
+        const result=[m.offsetHeight,getComputedStyle(a).widows,getComputedStyle(a).orphans];
+        a.style.widows=1;a.style.orphans=1;
+        result.push(m.offsetHeight,document.elementFromPoint(26,f.offsetTop+72)===f.firstChild);
+        result"#,
+    ]);
+    assert_eq!(out, json!([60, "2", "2", 40, true]));
+}

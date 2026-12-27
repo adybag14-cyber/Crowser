@@ -371,7 +371,10 @@ impl LayoutTree {
         if b.children.is_empty() && extra.is_none() {
             return Vec::new();
         }
-        let boundary = b.parent.is_none() || self.stacking_key(id).1 || self.clips_overflow(id);
+        let boundary = b.parent.is_none()
+            || self.stacking_key(id).1
+            || self.clips_overflow(id)
+            || !self.columns(id).is_empty();
         let mut order = Vec::with_capacity(b.children.len());
         if !boundary {
             order.extend(
@@ -388,7 +391,7 @@ impl LayoutTree {
             if layer || direct {
                 order.push(n);
             }
-            if !layer && !self.clips_overflow(n) {
+            if !layer && !self.clips_overflow(n) && self.columns(n).is_empty() {
                 pending.extend(
                     self.boxes[n]
                         .children
@@ -655,7 +658,7 @@ impl LayoutTree {
     /// what is not rendered.
     pub fn node_rects(&self, dom: &Dom, node: NodeId) -> Vec<Rect> {
         if let Some(id) = self.node_box.get(node) {
-            return vec![self.visual_rect(*id, self.border_box(*id))];
+            return self.fragment_rects(*id, self.border_box(*id), false);
         }
         let Some(&owner) = self.inline_owner.get(node) else {
             return Vec::new();
@@ -665,13 +668,13 @@ impl LayoutTree {
         fragments
             .into_iter()
             .enumerate()
-            .map(|(i, r)| {
+            .flat_map(|(i, r)| {
                 let rect = if dom.is_element(node) {
                     self.inline_edges(owner, node, r, i == 0, i + 1 == count).0
                 } else {
                     r
                 };
-                self.visual_rect(owner, rect)
+                self.fragment_rects(owner, rect, true)
             })
             .collect()
     }
@@ -1001,6 +1004,18 @@ impl LayoutTree {
         };
         right = right.max(children_right + padding.right);
         bottom = bottom.max(children_bottom + padding.bottom);
+        if !self.columns(id).is_empty() {
+            right = client.width;
+            bottom = client.height;
+            for column in self.columns(id) {
+                right = right.max(
+                    inset.left + column.destination.right() + padding.right - b.layout.border.left,
+                );
+                bottom = bottom.max(
+                    inset.top + column.destination.bottom() + padding.bottom - b.layout.border.top,
+                );
+            }
+        }
         ScrollMetrics {
             client,
             scroll_width: right.max(0.0),
@@ -1146,14 +1161,47 @@ impl LayoutTree {
         if !inside && self.clips_overflow(id) {
             return None;
         }
-        // Later siblings paint over earlier ones; positioned boxes over
-        // static ones.
         let order = self.paint_order(id);
-        for child in order.into_iter().rev() {
-            if let Some(hit) = self.hit_box(dom, child, px, py, (0.0, 0.0)) {
-                return Some(hit);
+        if !self.columns(id).is_empty() {
+            for &child in order.iter().rev() {
+                if self.positioned_in_columns(id, child)
+                    && let Some(hit) = self.hit_box(dom, child, px, py, (0., 0.))
+                {
+                    return Some(hit);
+                }
             }
         }
+        let mut local = None;
+        let content = self.content_box(id);
+        for column in self.columns(id).iter().rev() {
+            let bounds = column.destination.translate(content.x, content.y);
+            if if column.vertical {
+                px < bounds.x || px >= bounds.right()
+            } else {
+                py < bounds.y || py >= bounds.bottom()
+            } {
+                continue;
+            }
+            let point = (px - column.dx, py - column.dy);
+            for &child in order.iter().rev() {
+                if !self.positioned_in_columns(id, child)
+                    && let Some(hit) = self.hit_box(dom, child, point.0, point.1, (0., 0.))
+                {
+                    return Some(hit);
+                }
+            }
+            if bounds.contains(px, py) {
+                local = Some(point);
+            }
+        }
+        if self.columns(id).is_empty() {
+            for child in order.into_iter().rev() {
+                if let Some(hit) = self.hit_box(dom, child, px, py, (0.0, 0.0)) {
+                    return Some(hit);
+                }
+            }
+        }
+        let (px, py) = local.unwrap_or((px, py));
         // A box that takes no pointer lets it through to what is under it;
         // its children may take it again (above).
         if !inside || !self.takes_pointer(id) {

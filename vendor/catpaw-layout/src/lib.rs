@@ -15,6 +15,7 @@
 //! kept apart from the DOM.
 
 mod construct;
+pub use tree::ColumnFragment;
 mod generated;
 mod inline;
 mod query;
@@ -209,6 +210,7 @@ pub struct LayoutTree {
     pub(crate) viewport_layers: HashMap<BoxId, Vec<BoxId>>,
     collapsed: HashMap<BoxId, taffy::Rect<f32>>,
     table_edges: HashMap<BoxId, Vec<TableEdge>>,
+    column_fragments: HashMap<BoxId, Vec<ColumnFragment>>,
     needs_backdrop: bool,
     has_text_trim: bool,
     /// The principal box of each element that has one.
@@ -278,6 +280,7 @@ impl LayoutTree {
             viewport_layers: HashMap::new(),
             collapsed: HashMap::new(),
             table_edges: HashMap::new(),
+            column_fragments: HashMap::new(),
             needs_backdrop: false,
             has_text_trim: false,
             node_box: SecondaryMap::new(),

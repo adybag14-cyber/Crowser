@@ -235,3 +235,9 @@ The [dev.13 native comparison](bench/wpt/0.3.0-dev.13/README.md) needs another 2
 - [x] Investigate the 80 writing-mode losses and compare against both dev.13 and dev.17.
 
 - [ ] Resolve the 14 remaining writing-mode regressions relative to 249d7d1. The dev.23 diagnostic regained 66 earlier passes.
+
+### Fragmentation and deadlines
+
+- [x] Expose column fill, rules, forced breaks and line-count constraints, with matching layout, painting, hit testing and geometry.
+- [ ] Improve multicolumn placement of flex and grid items and nested spanners. Recheck the full selection after changes.
+- [ ] Reduce copying in repeated JavaScript string additions while preserving snapshots, mixed encodings and slices. Retry the remaining crash checks with the original limits.
