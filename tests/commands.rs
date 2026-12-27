@@ -6899,3 +6899,22 @@ fn quota_failure_is_a_dom_exception_with_optional_amounts() {
         json!(["QuotaExceededError", 22, true, true, null, null, 15, 30, 0])
     );
 }
+
+#[test]
+fn differently_sized_last_lines_share_a_grid_or_flex_baseline() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+      main{display:grid;grid-auto-flow:column;grid-template-rows:120px;align-items:last baseline;
+           width:200px;height:120px;position:relative;line-height:0}
+      span{display:inline-block;width:1em;height:1em}
+      section:first-child{margin-bottom:20px;padding-bottom:20px;font-size:20px}
+      section:last-child{font-size:30px}
+    </style><main id=m><section><span></span><br><span></span></section><section><span></span><br><span></span></section></main>"#,
+        "--script",
+        r#"(()=>{const rows=()=>Array.from(m.children,c=>c.offsetTop);
+          const grid=rows();m.style.display='flex';return [grid,rows()]})()"#,
+    ]);
+    assert_eq!(out, json!([[40, 20], [40, 20]]));
+}

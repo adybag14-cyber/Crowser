@@ -471,3 +471,7 @@ The HTML tokenizer distinguishes processing instructions from ordinary comments.
 ## 0.3.0-dev.81 development
 
 [StorageManager](https://storage.spec.whatwg.org/#storagemanager) reports the local storage area's actual UTF-16 usage and its 5 MiB limit. Workers can inspect the same origin's usage. The ephemeral profile denies persistent storage requests. Session storage has a separate allowance. Quota failures expose the [Web IDL exception type](https://webidl.spec.whatwg.org/#quotaexceedederror) with optional limits. IndexedDB and persistent storage buckets remain unsupported.
+
+## 0.3.0-dev.82 development
+
+The layout pass refines [baseline-sharing groups](https://drafts.csswg.org/css-align-3/#baseline-sharing-group) using line metrics, resolved track edges, logical margins and writing modes. It can align last baselines, synthesize missing baselines and grow single-line auto-sized containers. Multiple flex lines, intrinsic sizing, percentage-dependent tracks and baselines exported by complex tables and columns remain partial.

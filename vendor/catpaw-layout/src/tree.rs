@@ -1,6 +1,7 @@
 //! Taffy's view of the box tree, and the layout of the boxes Taffy leaves
 //! to us: inline roots (Parley) and replaced elements.
 
+mod baseline;
 mod columns;
 pub use columns::ColumnFragment;
 mod shapes;
@@ -330,8 +331,17 @@ impl LayoutTree {
                 self.compute_table(BoxId::from_taffy(id), inputs)
             }
             BoxKind::Block => compute_block_layout(self, id, inputs, block_ctx),
-            BoxKind::Flex => compute_flexbox_layout(self, id, inputs),
-            BoxKind::Grid => compute_grid_layout(self, id, inputs),
+            BoxKind::Flex | BoxKind::Grid => {
+                let mut layout = if kind == BoxKind::Flex {
+                    compute_flexbox_layout(self, id, inputs)
+                } else {
+                    compute_grid_layout(self, id, inputs)
+                };
+                if inputs.run_mode == RunMode::PerformLayout {
+                    self.align_baselines(box_id, &mut layout);
+                }
+                layout
+            }
             BoxKind::InlineRoot => {
                 self.compute_inline_layout(BoxId::from_taffy(id), inputs, block_ctx)
             }

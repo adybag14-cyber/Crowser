@@ -427,3 +427,7 @@ The dev.79 native comparison uses 99d1992, before observer visibility. Retest it
 ## Storage and layout
 
 Recheck simultaneous quota allocation and inherited origins on the next native build. Work on the first and last baseline groups shared by Grid and Flexbox.
+
+## Baseline alignment
+
+Dev.82 gained 16 alignment files over dev.72. Continue with inherited document base URLs, script-created documents and HTML query encoding. Preserve UTF-8 component setters.
