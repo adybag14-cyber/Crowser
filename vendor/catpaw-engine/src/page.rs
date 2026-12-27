@@ -1964,7 +1964,7 @@ impl Page {
         let inner: Vec<FrameId> = self
             .frames
             .iter()
-            .filter(|f| f.parent == id)
+            .filter(|f| f.parent == id && f.element.is_some())
             .map(|f| f.id)
             .collect();
         for child in inner {
@@ -2326,7 +2326,12 @@ impl Page {
             return;
         };
         let (parent, element) = (self.frames[index].parent, self.frames[index].element);
-        let Some(parent_page) = self.page_of(parent).cloned() else {
+        let context = if element.is_none() && self.page_of(parent).is_none() {
+            id
+        } else {
+            parent
+        };
+        let Some(parent_page) = self.page_of(context).cloned() else {
             return;
         };
         if self.frames[index].navigations >= self.options.max_navigations {
@@ -2418,7 +2423,12 @@ impl Page {
             return;
         };
         let (parent, element) = (self.frames[index].parent, self.frames[index].element);
-        let Some(parent_page) = self.page_of(parent).cloned() else {
+        let context = if element.is_none() && self.page_of(parent).is_none() {
+            id
+        } else {
+            parent
+        };
+        let Some(parent_page) = self.page_of(context).cloned() else {
             return;
         };
         let frame = &self.frames[index];
@@ -2435,7 +2445,7 @@ impl Page {
         let inner: Vec<FrameId> = self
             .frames
             .iter()
-            .filter(|f| f.parent == id)
+            .filter(|f| f.parent == id && f.element.is_some())
             .map(|f| f.id)
             .collect();
         for child in inner {

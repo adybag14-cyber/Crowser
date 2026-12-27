@@ -218,11 +218,13 @@ impl FrameTree {
         children
     }
 
-    /// Forgets a frame and the frames inside it (and the popups it
-    /// opened).
+    /// A popup is an independent top-level traversable. Its opener proxy
+    /// may outlive the document that opened it and will report closed.
     pub fn remove(&mut self, frame: FrameId) {
         for child in self.children_of(frame) {
-            self.remove(child);
+            if !self.is_popup(child) || self.active_document(child).is_none() {
+                self.remove(child);
+            }
         }
         self.histories.remove(&frame);
         for history in self.histories.values_mut() {

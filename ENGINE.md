@@ -455,3 +455,7 @@ The HTTP Refresh header and HTML meta element share [declarative refresh parsing
 ## 0.3.0-dev.77 development
 
 The style engine parses a document’s color-scheme metadata with the CSS property parser, invalidates computed colors after changes and leaves the media preference intact. The root uses CanvasText. Typed maps preserve opaque lists and distinguish specified keywords from computed timing functions. Additional SVG, typography and layout properties participate in parsing and the cascade. Some of these properties still lack painting, layout or hit testing effects.
+
+## 0.3.0-dev.78 development
+
+Top-level document policies receive the original repeated HTTP fields. The command path also processes declarative refresh on pages without scripts when scripting is enabled. Removing an iframe leaves its loaded popups alive, and a popup can observe its opener closing. Pending initial fetches still depend on the initiating frame.

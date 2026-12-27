@@ -62,6 +62,7 @@ impl Session {
             encoding,
             raw_source,
             headers,
+            response_fields,
         } = self.load(j, &mut options, url, interactive)?;
         let source = interactive.then(|| raw_source.unwrap_or_else(|| html.clone()));
         let mut notes = Vec::new();
@@ -118,7 +119,21 @@ impl Session {
             });
             parsed = Some(dom)
         }
+        let refresh = response_fields
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("refresh"))
+            || html.as_bytes().split(|&b| b == b'<').any(|tag| {
+                tag.get(..4)
+                    .is_some_and(|s| s.eq_ignore_ascii_case(b"meta"))
+                    && tag
+                        .split(|&b| b == b'>')
+                        .next()
+                        .unwrap_or_default()
+                        .windows(7)
+                        .any(|s| s.eq_ignore_ascii_case(b"refresh"))
+            });
         let live = interactive
+            || (refresh && j.javascript && !j.blocked("script"))
             || needs_script
             || j.wants("data")
             || !j.actions.is_empty()
@@ -190,18 +205,12 @@ impl Session {
             }
             let time_left = Duration::from_millis(j.timeout_ms).saturating_sub(start.elapsed());
             options.net.timeout = time_left.mul_f32(0.8).max(Duration::from_millis(1));
-            let response_headers = headers
-                .as_object()
-                .into_iter()
-                .flat_map(|obj| obj.iter())
-                .filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_owned())))
-                .collect();
             let mut p = Page::from_decoded_response(
                 &url,
                 &html,
                 encoding,
                 &mime,
-                response_headers,
+                response_fields,
                 &options,
             )
             .map_err(script_error)?;

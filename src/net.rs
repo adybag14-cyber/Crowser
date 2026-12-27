@@ -27,6 +27,9 @@ pub struct Input {
     pub encoding: &'static str,
     pub raw_source: Option<String>,
     pub headers: V,
+    /// Preserve repeated response fields for document policies. The public
+    /// response object still uses its single-value JSON representation.
+    pub response_fields: Vec<(String, String)>,
 }
 pub fn parse_url(s: &str) -> Result<Url> {
     let s = s.trim();
@@ -231,6 +234,7 @@ impl Session {
     ) -> Result<Input> {
         let mut status = 0;
         let mut headers = json!({});
+        let mut response_fields = Vec::new();
         let mut md = false;
         let mut content_type = "text/html".to_owned();
         let mut encoding = "UTF-8";
@@ -308,6 +312,10 @@ impl Session {
                     status = resp.status.as_u16();
                     url = resp.url.clone();
                     for (k, v) in &resp.headers {
+                        response_fields.push((
+                            k.as_str().to_owned(),
+                            String::from_utf8_lossy(v.as_bytes()).into_owned(),
+                        ));
                         headers[k.as_str()] = v.to_str().unwrap_or_default().into()
                     }
                     (
@@ -358,6 +366,7 @@ impl Session {
             encoding,
             raw_source,
             headers,
+            response_fields,
         })
     }
 }

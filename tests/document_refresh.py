@@ -11,7 +11,12 @@ class RefreshHandler(Handler):
         self.server.paths.append(self.path)
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
-        if self.path == "/start":
+        if self.path == "/html-only":
+            body = '<meta http-equiv=refresh content="0;/next">'
+        elif self.path == "/header-only":
+            self.send_header("Refresh", "0; /next")
+            body = "redirecting"
+        elif self.path == "/start":
             body = """<!doctype html><body><script>
               const log={};
               for(const id of ["header","element","bad","script","late","blocked"]){
@@ -60,4 +65,8 @@ if __name__ == "__main__":
                 expected.append(["next", base + "/" + key])
             assert log[key] == expected, (log, server.paths)
         assert server.paths.count("/next") == 3 and "/unexpected" not in server.paths, server.paths
+        for source in ("/html-only", "/header-only"):
+            proc = subprocess.run([binary, "text", base + source], text=True, capture_output=True,
+                                  timeout=20, check=True)
+            assert proc.stdout.strip() == "next", proc.stdout
         print("HTTP, meta, dynamic refresh and frame referrer checks passed")

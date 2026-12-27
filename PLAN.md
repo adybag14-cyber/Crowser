@@ -407,3 +407,7 @@ Test group switches, iframe access and popup names in the next complete run. Ext
 ## Page color schemes and typed CSS
 
 Every metadata color-scheme file passed. Typed OM reached 243/340. Next fix duplicate response field handling, script-free refresh and popup lifetime. Then address declarative DOM updates.
+
+## Functional result pending the visual run
+
+The dev.72 native functional run completed with 14,585 passes. A strict Blood lead requires another 299. Verify all subsequent changes on one source revision and keep partial directory diagnostics out of the total.

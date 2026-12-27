@@ -20,7 +20,35 @@ class PopupHandler(Handler):
         }.get(kind)
         if value:
             self.send_header("Cross-Origin-Opener-Policy", value)
-        if path.endswith("-main"):
+        if kind == "repeated":
+            for _ in range(2):
+                self.send_header("Cross-Origin-Opener-Policy", "same-origin")
+        if path == "/lifecycle":
+            body = """<!doctype html><body><iframe src="/creator"></iframe>
+            <script>
+            const bus=new BroadcastChannel('lifetime'),log=[];
+            bus.onmessage=e=>{
+                log.push(e.data);
+                if(e.data==="opened"){
+                    document.querySelector('iframe').remove();
+                    bus.postMessage("ping");
+                }
+            }
+            </script>"""
+        elif path == "/creator":
+            body = "<script>open('/independent','independent')</script>"
+        elif path == "/independent":
+            body = """<script>
+            const bus=new BroadcastChannel('lifetime');
+            bus.onmessage=e=>{
+                if(e.data==="ping"){
+                    bus.postMessage(opener.closed);
+                    close();
+                }
+            };
+            bus.postMessage("opened");
+            </script>"""
+        elif path.endswith("-main"):
             body = """<!doctype html><body>
             <form action=/neutral-form target=report>
               <input name=q value=ok>
@@ -53,6 +81,7 @@ if __name__ == "__main__":
         binary = str(Path(sys.argv[1]).resolve())
         for mode, kept in [
             ("neutral", {"neutral", "bad", "report"}),
+            ("repeated", {"neutral", "bad", "report"}),
             ("strict", {"strict", "param"}),
             ("allow", {"allow", "neutral", "bad", "report"}),
         ]:
@@ -66,4 +95,7 @@ if __name__ == "__main__":
             assert sorted(reports) == sorted([
                 ["/" + k, k in kept, k if k in kept else ""] for k in keys[:-1]
             ] + [["/neutral-form", "report" in kept, "report" if "report" in kept else ""]]), reports
-        print("Opener policy, named forms, cross-origin separation and disconnected handles passed")
+        proc = subprocess.run([binary, "eval", base + "/lifecycle", "--script", "log", "--json"],
+                              text=True, capture_output=True, timeout=25, check=True)
+        assert json.loads(proc.stdout)["data"] == ["opened", True], proc.stdout
+        print("Opener policy, repeated fields, named forms, disconnected handles and lifetime passed")
