@@ -27,4 +27,7 @@ pub use value::{
 pub struct MessagePacket {
     pub text: String,
     pub attachments: Vec<Vec<u8>>,
+    /// Present only for packets containing compiled Wasm modules.
+    /// Derived from the sending realm, never from the author object.
+    pub module_origin: Option<String>,
 }

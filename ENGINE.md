@@ -325,3 +325,9 @@ Private, script-enabled headless sessions can create virtual windows without a g
 Related windows now expose Location objects backed by the frame tree. The document and its window share a location per document generation. Same-document hash changes keep the object, while a saved reference from a retired document cannot navigate its replacement. Foreign property reads, writes and descriptor inspection check the active principal. The parent or opener can navigate an allowed target without reading its URL.
 
 Document views are still snapshots, and full browser history traversal, initial blank navigation races and the complete cross-origin property model need further work.
+
+## 0.3.0-dev.52 development
+
+The [WebAssembly JavaScript API](https://webassembly.github.io/spec/js-api/) uses [Wasmi](https://docs.rs/wasmi/latest/wasmi/) to validate and interpret binary modules. The browser supports compilation from buffers and responses, reflection on module declarations and custom sections, instantiation and calls to numeric function exports. Module cloning sends bytes and compiles in the receiving realm. Cross-origin module delivery triggers messageerror. No process handles, OS imports or file APIs are linked into a module.
+
+This first implementation caps module input at 16 MiB, linear memory at 32 MiB per instance, tables at 65,536 elements and execution at ten million fuel units per call or start. It also applies Wasmi's strict module limits. Host imports, non-function exports, streaming compilation before a full response arrives, SIMD and JS reference values are not implemented. Use an isolated environment for trusted content.

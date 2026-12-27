@@ -89,7 +89,7 @@
     DOMException,
     makeEditor: factory => factory(editingSet, intrinsicString),
     evaluateJson: source => apply(then, resolve(indirect(source)), [encodeResult]),
-    makeCloner: (factory, port, pipes) => factory(DOMException, objectToString, errorConstructors, port, pipes),
+    makeCloner: (factory, port, pipes, wasm) => factory(DOMException, objectToString, errorConstructors, port, pipes, wasm),
     jsonParse: JSON.parse,
     jsonStringify: JSON.stringify,
   };

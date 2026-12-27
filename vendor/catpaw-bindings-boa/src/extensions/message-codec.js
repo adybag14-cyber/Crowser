@@ -1,4 +1,4 @@
-(DOMException, objectToString, errors, unused, pipes) => {
+(DOMException, objectToString, errors, unused, pipes, wasm) => {
   "use strict";
   // Only the record graph and raw byte payloads cross an engine boundary.
   // Keep one record per object; references use indexes even for cycles.
@@ -10,6 +10,7 @@
   const fail = () => { throw new DOMException("The value could not be cloned", "DataCloneError"); };
   function encode(value, ports, streams) {
     const records = [], queue = [], objects = new Map(), bytes = [];
+    let hasModule = false;
     const handles = new Map();
     for (let i = 0; i < ports.length; ++i) handles.set(ports[i], i);
     const endpoints = new Map();
@@ -84,6 +85,10 @@
           if (item.detached) fail();
           records.push([kind, bytes.push(item) - 1, item.resizable ? item.maxByteLength : null]);
           break;
+        case "WebAssembly.Module":
+          hasModule = true;
+          records.push([kind, bytes.push(wasm(item,false)) - 1]);
+          break;
         case "Blob": case "File":
           records.push([kind, bytes.push(item) - 1, item.type, item.name, item.lastModified]);
           break;
@@ -112,7 +117,7 @@
         throw error;
       }
     }
-    return [[root, records], bytes, commit];
+    return [[root, records], bytes, commit, hasModule];
   }
 
   function decode(packet, bytes, ports) {
@@ -158,6 +163,7 @@
           }
           break;
         }
+        case "WebAssembly.Module": objects[i] = wasm(bytes[a],true); break;
         case "Blob": objects[i] = new Blob([bytes[a]], {type:b}); break;
         case "File": objects[i] = new File([bytes[a]], c, {type:b, lastModified:d}); break;
         case "view": break;

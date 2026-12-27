@@ -20,6 +20,19 @@ use catpaw_web::profile;
 use crate::modules::PageModuleLoader;
 use crate::rt::{self, IntoJs, Runtime};
 
+fn module_principal(page: &catpaw_web::PageState) -> String {
+    if let Some(origin) = page.storage_origin() {
+        return origin.to_owned();
+    }
+    if page.workers.role().is_some() {
+        let origin = page.url.borrow().origin();
+        if origin.is_tuple() {
+            return origin.ascii_serialization();
+        }
+    }
+    format!("opaque:{}", page.epoch)
+}
+
 pub struct BoaHost<'a> {
     ctx: &'a mut Context,
     rt: Rc<Runtime>,
@@ -181,8 +194,9 @@ impl<'a> BoaHost<'a> {
             let pipes = self.ctx.eval(Source::from_bytes(include_str!(
                 "extensions/stream-transfer.js"
             )))?;
+            let wasm = rt::wasm::clone_helper(self.ctx);
             let function = self
-                .prelude_call(|p| &p.make_cloner, &[factory, port.into(), pipes])?
+                .prelude_call(|p| &p.make_cloner, &[factory, port.into(), pipes, wasm])?
                 .as_object()
                 .ok_or_else(|| rt::type_error("Missing clone algorithm"))?;
             if let Some(prelude) = self.rt.prelude.borrow_mut().as_mut() {
@@ -226,8 +240,12 @@ impl<'a> BoaHost<'a> {
         let pipes = self.ctx.eval(Source::from_bytes(include_str!(
             "extensions/stream-transfer.js"
         )))?;
+        let wasm = rt::wasm::clone_helper(self.ctx);
         let codec = self
-            .prelude_call(|p| &p.make_cloner, &[factory, JsValue::undefined(), pipes])?
+            .prelude_call(
+                |p| &p.make_cloner,
+                &[factory, JsValue::undefined(), pipes, wasm],
+            )?
             .as_object()
             .ok_or_else(|| rt::type_error("Message codec unavailable"))?;
         if let Some(prelude) = self.rt.prelude.borrow_mut().as_mut() {
@@ -705,7 +723,19 @@ impl ScriptHost for BoaHost<'_> {
                 .detach(&JsValue::undefined())
                 .map_err(|_| invalid())?;
         }
-        Ok((catpaw_js::MessagePacket { text, attachments }, hidden))
+        let has_module = encoded
+            .get(3u32, self.ctx)
+            .map_err(|_| invalid())?
+            .to_boolean();
+        let module_origin = has_module.then(|| module_principal(&self.rt.page));
+        Ok((
+            catpaw_js::MessagePacket {
+                text,
+                attachments,
+                module_origin,
+            },
+            hidden,
+        ))
     }
 
     fn decode_message(
@@ -713,6 +743,14 @@ impl ScriptHost for BoaHost<'_> {
         packet: catpaw_js::MessagePacket,
         ports: &[ObjectId],
     ) -> Fallible<Value> {
+        if packet
+            .module_origin
+            .is_some_and(|origin| origin != module_principal(&self.rt.page))
+        {
+            return Err(Exception::data_clone(
+                "WebAssembly modules cannot cross origins",
+            ));
+        }
         let parsed = self
             .prelude_call(|p| &p.json_parse, &[JsString::from(packet.text).into()])
             .map_err(|e| rt::exception_from_js(e, self.ctx))?;

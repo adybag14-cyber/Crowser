@@ -342,4 +342,4 @@ Keep the independent engine and the pinned 21,686 functional files. A strict fun
 - [ ] Check functional losses and prioritize shared causes across directories, then measure the combined changes.
 
 - [ ] Bound deep custom element reactions and retest the recursive slot case.
-- [ ] Add validated WebAssembly compilation, numeric exports and module cloning with origin checks.
+- [x] Add validated WebAssembly compilation, numeric exports and module cloning with origin checks.

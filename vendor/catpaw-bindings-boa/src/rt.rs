@@ -38,6 +38,8 @@ use crate::host::BoaHost;
 mod internals_api;
 #[path = "overlays.rs"]
 mod overlay_api;
+#[path = "wasm.rs"]
+pub(crate) mod wasm;
 
 // ---------------------------------------------------------------- tables
 
@@ -4690,6 +4692,7 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
                     .ok_or_else(|| type_error("Missing CSS namespace"))?;
                 namespace_object(ctx, def).into()
             }
+            "WebAssembly" => return wasm::namespace(ctx),
             "FileReaderSync" => {
                 let read = NativeFunction::from_copy_closure(|_, args, ctx| {
                     let id = object_from_js(arg(args, 0), I::Blob, ctx)?;
@@ -4920,6 +4923,7 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
     lazy_builtin(ctx, "EventSource");
     lazy_builtin(ctx, "TextEncoderStream");
     lazy_builtin(ctx, "TextDecoderStream");
+    lazy_builtin(ctx, "WebAssembly");
     if matches!(realm, Realm::Worker) {
         lazy_builtin(ctx, "FileReaderSync");
     }

@@ -1,4 +1,4 @@
-(DOMException, objectToString, errorConstructors, port, pipes) => {
+(DOMException, objectToString, errorConstructors, port, pipes, wasm) => {
   "use strict";
   // The structured clone algorithm for values that stay in this realm.
   const transfer = ArrayBuffer.prototype.transfer;
@@ -111,6 +111,8 @@
           return remember(new DOMException(input.message, input.name));
         case "File":
           return remember(new File([input], input.name, {type: input.type, lastModified: input.lastModified}));
+        case "WebAssembly.Module":
+          return remember(wasm(wasm(input,false),true));
         case "Blob":
           return remember(input.slice(0, input.size, input.type));
         case "ArrayBuffer": {

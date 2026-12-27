@@ -5611,3 +5611,51 @@ fn cross_origin_frame_does_not_expose_location_properties_or_descriptors() {
     ]);
     assert_eq!(data, json!(vec!["SecurityError"; 6]));
 }
+
+#[test]
+fn wasm_modules_execute_numeric_exports_and_clone_into_a_fresh_instance() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html>"#,
+        "--script",
+        r#"(async()=>{
+        const bytes=new Uint8Array([0,97,115,109,1,0,0,0,1,6,1,96,1,127,1,127,3,2,1,0,7,7,1,3,105,110,99,0,0,10,9,1,7,0,32,0,65,4,106,11]);
+        const {module,instance}=await WebAssembly.instantiate(bytes);
+        const other=structuredClone({module,again:module});
+        const copy=await WebAssembly.instantiate(other.module);
+        const a=[WebAssembly.validate(bytes),WebAssembly.Module.imports(module),WebAssembly.Module.exports(module),
+           instance.exports.inc(38),copy.exports.inc(-12),instance.exports.inc.length,
+           other.module!==module,other.module===other.again,other.module instanceof WebAssembly.Module,
+           Object.getPrototypeOf(instance.exports)===null,Object.isFrozen(instance.exports)];
+        bytes[0]=1;a.push(WebAssembly.validate(bytes));
+        try{await WebAssembly.compile(bytes)}catch(e){a.push(e instanceof WebAssembly.CompileError)}
+        return a})()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([true,[],[{"name":"inc","kind":"function"}],42,-8,1,true,true,true,true,true,false,true])
+    );
+}
+
+#[test]
+fn wasm_modules_are_received_only_in_a_matching_realm() {
+    let out = json(&[
+        "eval",
+        "https://host.test/",
+        "--html",
+        r#"<!doctype html><body>"#,
+        "--script",
+        r#"(async()=>{
+        const m=await WebAssembly.compile(new Uint8Array([0,97,115,109,1,0,0,0]));
+        async function probe(sandbox) {
+          const f=document.createElement('iframe');if(sandbox)f.setAttribute('sandbox','allow-scripts');
+          f.srcdoc='<script>onmessage=e=>parent.postMessage(e.data.module instanceof WebAssembly.Module,"*");onmessageerror=()=>parent.postMessage("rejected","*")<\/script>';
+          return new Promise(resolve=>{window.onmessage=e=>resolve(e.data);
+            f.onload=()=>f.contentWindow.postMessage({module:m},"*");document.body.appendChild(f)})
+        }
+        return [await probe(false),await probe(true)];
+      })()"#,
+    ]);
+    assert_eq!(out, json!([true, "rejected"]));
+}
