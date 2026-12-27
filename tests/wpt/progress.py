@@ -84,8 +84,8 @@ def goal_report(results):
 
 def main():
     p=argparse.ArgumentParser()
-    p.add_argument("--version",default="0.3.0-dev.40")
-    p.add_argument("--previous",default="0.3.0-dev.33")
+    p.add_argument("--version",default="0.3.0-dev.49")
+    p.add_argument("--previous",default="0.3.0-dev.40")
     p.add_argument("--require-parity",action="store_true",help="Exit unsuccessfully when a Chromium pass is missing")
     p.add_argument("--require-functional-lead", action="store_true",
                    help="Require a strict lead over Blood on all 21,686 functional files")
@@ -98,6 +98,9 @@ def main():
     before,latest,control=previous[0],current[0],blood[0]
     gaps=any(row["need"] for row in results.values())
     extra=[]
+    if args.version=="0.3.0-dev.56":
+        extra.append("- The b2757cf run used 12 functional, eight visual and three crash workers on the same inventory and deadlines as dev.49. Scheduling and other builds can affect timeouts.")
+        extra.append("- This checkpoint includes frame targeting, locations, agent cluster decisions, WebAssembly, CSS scoping, frame sandbox and lazy loading, custom element recursion limits and canvas stroke fixes.")
     if args.version=="0.3.0-dev.49":
         extra.append("- The b965581 run used 12 functional, eight visual and three crash workers. Dev.40 used two crash workers. Deadlines and the complete selection were unchanged. Other development work ran concurrently and may affect timing.")
         extra.append("- Dev.49 includes HTTP/2 WebSockets, CSS projection, top layer elements, custom element internals, HTML tokenization, File API and canvas changes. Later navigation and cascade work is outside this comparison.")

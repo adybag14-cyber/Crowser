@@ -313,7 +313,7 @@ The [dev.33 report](bench/wpt/0.3.0-dev.33/README.md) needs another 1,671 functi
 The [dev.40 results](bench/wpt/0.3.0-dev.40/README.md) leave 1,552 more functional passes and 908 more visual passes to lead Blood. Chromium passes another 6,023 functional, 7,483 visual and three crash files that dev.40 misses. Check both goals with the same pinned controls on the next native run. The [1,000-pair repeat](bench/dev/0.3.0-dev.40-repeat.md) leaves fresh-process HTML timing unresolved and two PDFs unranked.
 
 - [x] Improve fresh CLI HTML handling while retaining scripting, tree and serialization semantics.
-- [ ] Consolidate the changes after dev.40 into another complete native comparison.
+- [x] Consolidate the changes after dev.40 into another complete native comparison.
 - [ ] Finish custom element form assignment callbacks for moves and dynamic form and fieldset changes.
 - [x] Extend tokenization of ordinary HTML tags with stream-boundary equivalence tests.
 
@@ -329,14 +329,14 @@ The [dev.40 results](bench/wpt/0.3.0-dev.40/README.md) leave 1,552 more function
 
 - [x] Keep per-file outcomes for the native dev.46 directories and the later File API and canvas changes.
 - [x] Repeat all three inconclusive dev.46 timing jobs at 1,000 pairs each. Keep the loopback result open.
-- [ ] Rebuild the latest source and run the entire pinned selection. Do not add the directory gains to the dev.40 results.
+- [x] Rebuild dev.49 and run the entire pinned selection. Do not add the directory gains to the dev.40 results.
 - [ ] Prioritize navigation and browsing contexts, custom element lifecycle, frame interactions and the remaining CSS visual differences. Continue comparing individual Chromium passes.
 
 ## Functional priority after 5bf5103
 
 Keep the independent engine and the pinned 21,686 functional files. A strict functional lead needs at least 14,884 fully passing files. Retain all failures, timeouts and regressions. The separate two-suite goal still requires a visual lead.
 
-- [ ] Rebuild dev.49 and measure every group with the existing controls.
+- [x] Rebuild dev.49 and measure every group with the existing controls.
 - [x] Support headless auxiliary browsing contexts, target keywords, name reuse and opener isolation.
 - [ ] Improve same-origin frame navigation and event delivery. Keep sandbox and origin protections in place.
 - [ ] Check functional losses and prioritize shared causes across directories, then measure the combined changes.
@@ -349,3 +349,7 @@ Keep the independent engine and the pinned 21,686 functional files. A strict fun
 
 - [ ] Handle joint frame session history and replacement during initial loads.
 - [ ] Recheck the entire dev.56 build after the window, agent cluster, cascade and iframe changes.
+
+## Complete result for dev.49
+
+[Dev.49](bench/wpt/0.3.0-dev.49/README.md) passed 13,756 functional files, with 1,128 more needed to lead Blood. The visual group needs another 802. Check the functional milestone independently with `python tests/wpt/progress.py --require-functional-lead --check-only`. Keep the two-suite and Chromium checks separate.
