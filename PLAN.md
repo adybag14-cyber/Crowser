@@ -278,4 +278,5 @@ The [dev.13 native comparison](bench/wpt/0.3.0-dev.13/README.md) needs another 2
 ## DOM and visual layout
 
 - [x] Avoid repeated range index scans on append. Verify fragment mutation records and shadow-tree callbacks.
-- [ ] Paint grid and flex gap decorations from layout measurements and test rule declarations.
+- [x] Paint grid and flex gap decorations from layout measurements and test rule declarations.
+- [ ] Resolve rule lists and repetitions, and skip collapsed tracks when assigning decorations.

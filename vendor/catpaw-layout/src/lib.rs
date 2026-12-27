@@ -18,6 +18,7 @@ pub mod anchor;
 mod construct;
 pub use tree::ColumnFragment;
 mod anchor_position;
+pub mod gaps;
 mod generated;
 mod inline;
 mod query;
@@ -213,7 +214,7 @@ pub struct LayoutTree {
     pub(crate) viewport_layers: HashMap<BoxId, Vec<BoxId>>,
     /// Track positions retained only for grid containers. Layout cache
     /// hits can reuse the data without copying every line or name.
-    grid_tracks: HashMap<BoxId, StdArc<[taffy::DetailedGridTracksInfo<style::Atom>; 2]>>,
+    grid_tracks: HashMap<BoxId, StdArc<taffy::DetailedGridInfo<style::Atom>>>,
     collapsed: HashMap<BoxId, taffy::Rect<f32>>,
     table_edges: HashMap<BoxId, Vec<TableEdge>>,
     column_fragments: HashMap<BoxId, Vec<ColumnFragment>>,
@@ -387,7 +388,8 @@ impl LayoutTree {
         if matches!(template, Template::Subgrid(_) | Template::Masonry) {
             return None;
         }
-        let tracks = &self.grid_tracks.get(&id)?[usize::from(!columns)];
+        let info = self.grid_tracks.get(&id)?;
+        let tracks = if columns { &info.columns } else { &info.rows };
         Some(tracks.to_track_list_string())
     }
 

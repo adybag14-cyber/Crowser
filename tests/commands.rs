@@ -4432,3 +4432,39 @@ fn shadow_tree_custom_elements_upgrade_connect_and_disconnect_in_tree_order() {
         ])
     );
 }
+
+#[test]
+fn gap_rule_shorthands_expand_into_independent_axes_and_edges() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><section id='grid'></section>",
+        "--script",
+        r#"const s=grid.style;
+        s.rule='4px solid rgb(10, 20, 30)';
+        s.ruleInset='2px 3px / 5px overlap-join';
+        s.ruleBreak='intersection';s.ruleOverlap='column-over-row';s.ruleVisibilityItems='around';
+        const g=getComputedStyle(grid);
+        const a=[g.rowRuleColor,g.columnRuleWidth,g.rowRuleStyle,g.columnRuleBreak,
+                 g.rowRuleVisibilityItems,g.ruleOverlap,s.rowRuleInsetCapEnd,
+                 s.columnRuleInsetJunctionStart,s.rowRuleInsetJunctionEnd];
+        s.rowRuleWidth="10px";s.rowRuleWidth="-1px";a.concat(g.columnRuleWidth,g.rowRuleWidth,s.ruleWidth)"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            "rgb(10, 20, 30)",
+            "4px",
+            "solid",
+            "intersection",
+            "around",
+            "column-over-row",
+            "3px",
+            "5px",
+            "overlap-join",
+            "4px",
+            "10px",
+            ""
+        ])
+    );
+}

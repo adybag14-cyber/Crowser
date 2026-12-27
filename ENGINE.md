@@ -241,3 +241,7 @@ This is a partial embedding policy implementation. It does not cover CSP as a wh
 ## 0.3.0-dev.34 development
 
 A single-node DOM insertion borrows its input until insertion finishes. Fragments retain the list of nodes being moved. Appending at the end no longer scans earlier siblings, since a valid live range cannot extend past that point. Insertions before a sibling and removals still update live ranges. Frames and custom-element reactions now follow [shadow-including tree order](https://dom.spec.whatwg.org/#concept-shadow-including-tree-order) without allocating a child list at each step. Scoped custom-element registries are still missing.
+
+## 0.3.0-dev.35 development
+
+The style engine parses row and column rules, shared rule shorthands, break modes, overlap order, visibility and endpoint insets. Grid decorations use the placed track and span data. Flex rules group the physical items by line. The painter clips rules, supports solid, dashed, dotted and double strokes, and applies the configured crossing order. Lists, collapsed tracks, fragmented grids, grid lanes, complex flex alignment and the full [gap decorations model](https://drafts.csswg.org/css-gaps-1/) still need work.

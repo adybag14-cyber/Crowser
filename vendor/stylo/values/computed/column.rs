@@ -9,3 +9,8 @@ use crate::values::generics::column::GenericColumnCount;
 
 /// A computed type for `column-count` values.
 pub type ColumnCount = GenericColumnCount<PositiveInteger>;
+
+pub use crate::values::specified::column::{RuleBreak, RuleOverlap, RuleVisibilityItems};
+
+/// The computed offset of a gap decoration endpoint.
+pub type RuleInset = crate::values::generics::column::GenericRuleInset<super::LengthPercentage>;

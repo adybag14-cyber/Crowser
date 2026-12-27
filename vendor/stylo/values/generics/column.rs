@@ -42,3 +42,31 @@ impl<I> ColumnCount<I> {
         matches!(self, ColumnCount::Auto)
     }
 }
+
+/// Offset at a gap decoration endpoint.
+#[derive(
+    Animate,
+    Clone,
+    ComputeSquaredDistance,
+    Debug,
+    MallocSizeOf,
+    Parse,
+    PartialEq,
+    SpecifiedValueInfo,
+    ToAnimatedValue,
+    ToAnimatedZero,
+    ToComputedValue,
+    ToCss,
+    ToResolvedValue,
+    ToShmem,
+    ToTyped,
+)]
+#[repr(u8)]
+#[typed(todo_derive_fields)]
+pub enum GenericRuleInset<L> {
+    /// Join the perpendicular decoration at an intersection.
+    #[animation(error)]
+    OverlapJoin,
+    /// Lengths are resolved against the corresponding gap size.
+    LengthPercentage(L),
+}

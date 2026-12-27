@@ -615,6 +615,129 @@ initial_specified_value = "specified::BorderSideWidth::medium()"
 spec = "https://drafts.csswg.org/css-multicol/#propdef-column-rule-width"
 affects = "layout"
 
+[row-rule-color]
+type = "Color"
+initial = "computed_value::T::currentcolor()"
+struct = "column"
+servo_pref = "layout.columns.enabled"
+ignored_when_colors_disabled = true
+spec = "https://drafts.csswg.org/css-gaps-1/#propdef-row-rule-color"
+affects = "paint"
+
+[row-rule-style]
+type = "BorderStyle"
+initial = "computed::BorderStyle::None"
+struct = "column"
+servo_pref = "layout.columns.enabled"
+animation_type = "discrete"
+spec = "https://drafts.csswg.org/css-gaps-1/#propdef-row-rule-style"
+affects = "paint"
+
+[row-rule-width]
+type = "BorderSideWidth"
+initial = "computed::BorderSideWidth::medium()"
+struct = "column"
+servo_pref = "layout.columns.enabled"
+initial_specified_value = "specified::BorderSideWidth::medium()"
+spec = "https://drafts.csswg.org/css-gaps-1/#propdef-row-rule-width"
+affects = "layout"
+
+[rule-overlap]
+type = "RuleOverlap"
+initial = "computed::RuleOverlap::RowOverColumn"
+struct = "column"
+spec = "https://drafts.csswg.org/css-gaps-1/"
+animation_type = "discrete"
+affects = "paint"
+
+[column-rule-break]
+type = "RuleBreak"
+initial = "computed::RuleBreak::Normal"
+struct = "column"
+spec = "https://drafts.csswg.org/css-gaps-1/"
+animation_type = "discrete"
+affects = "paint"
+
+[column-rule-visibility-items]
+type = "RuleVisibilityItems"
+initial = "computed::RuleVisibilityItems::Normal"
+struct = "column"
+spec = "https://drafts.csswg.org/css-gaps-1/"
+animation_type = "discrete"
+affects = "paint"
+
+[column-rule-inset-cap-start]
+type = "RuleInset"
+initial = "computed::RuleInset::LengthPercentage(computed::LengthPercentage::new_length(computed::Length::new(0.)))"
+struct = "column"
+spec = "https://drafts.csswg.org/css-gaps-1/"
+affects = "paint"
+
+[column-rule-inset-cap-end]
+type = "RuleInset"
+initial = "computed::RuleInset::LengthPercentage(computed::LengthPercentage::new_length(computed::Length::new(0.)))"
+struct = "column"
+spec = "https://drafts.csswg.org/css-gaps-1/"
+affects = "paint"
+
+[column-rule-inset-junction-start]
+type = "RuleInset"
+initial = "computed::RuleInset::LengthPercentage(computed::LengthPercentage::new_length(computed::Length::new(0.)))"
+struct = "column"
+spec = "https://drafts.csswg.org/css-gaps-1/"
+affects = "paint"
+
+[column-rule-inset-junction-end]
+type = "RuleInset"
+initial = "computed::RuleInset::LengthPercentage(computed::LengthPercentage::new_length(computed::Length::new(0.)))"
+struct = "column"
+spec = "https://drafts.csswg.org/css-gaps-1/"
+affects = "paint"
+
+[row-rule-break]
+type = "RuleBreak"
+initial = "computed::RuleBreak::Normal"
+struct = "column"
+spec = "https://drafts.csswg.org/css-gaps-1/"
+animation_type = "discrete"
+affects = "paint"
+
+[row-rule-visibility-items]
+type = "RuleVisibilityItems"
+initial = "computed::RuleVisibilityItems::Normal"
+struct = "column"
+spec = "https://drafts.csswg.org/css-gaps-1/"
+animation_type = "discrete"
+affects = "paint"
+
+[row-rule-inset-cap-start]
+type = "RuleInset"
+initial = "computed::RuleInset::LengthPercentage(computed::LengthPercentage::new_length(computed::Length::new(0.)))"
+struct = "column"
+spec = "https://drafts.csswg.org/css-gaps-1/"
+affects = "paint"
+
+[row-rule-inset-cap-end]
+type = "RuleInset"
+initial = "computed::RuleInset::LengthPercentage(computed::LengthPercentage::new_length(computed::Length::new(0.)))"
+struct = "column"
+spec = "https://drafts.csswg.org/css-gaps-1/"
+affects = "paint"
+
+[row-rule-inset-junction-start]
+type = "RuleInset"
+initial = "computed::RuleInset::LengthPercentage(computed::LengthPercentage::new_length(computed::Length::new(0.)))"
+struct = "column"
+spec = "https://drafts.csswg.org/css-gaps-1/"
+affects = "paint"
+
+[row-rule-inset-junction-end]
+type = "RuleInset"
+initial = "computed::RuleInset::LengthPercentage(computed::LengthPercentage::new_length(computed::Length::new(0.)))"
+struct = "column"
+spec = "https://drafts.csswg.org/css-gaps-1/"
+affects = "paint"
+
 [column-width]
 type = "length::NonNegativeLengthOrAuto"
 initial = "computed::length::NonNegativeLengthOrAuto::auto()"

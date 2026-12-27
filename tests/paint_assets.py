@@ -375,3 +375,26 @@ with tempfile.TemporaryDirectory() as root:
     }.items():
         assert image.getpixel(point)==expected,(point,image.getpixel(point),expected)
     print("Multicolumn gaps, rules, clipped continuations and overflow columns passed")
+
+    for layout in ("grid", "flex"):
+        page.write_text("""<!doctype html><style>
+          body{margin:0}main{width:110px;height:90px;gap:10px;
+          grid-template:40px 40px / 50px 50px;flex-wrap:wrap;
+          column-rule:4px solid blue;row-rule:6px solid lime}
+          i{width:50px;height:40px;background:black}
+          </style><main style="display:""" + layout + """"><i></i><i></i><i></i><i></i></main>""")
+        image=capture(page.as_uri())
+        for point,expected in {
+            (0,0):(0,0,0),(52,5):white,(53,5):blue,(56,70):blue,(57,70):white,
+            (5,41):white,(5,42):lime,(105,47):lime,(105,48):white,(55,45):lime,
+        }.items():
+            assert image.getpixel(point)==expected,(layout,point,image.getpixel(point),expected)
+    page.write_text("""<!doctype html><style>
+      body{margin:0}main{display:grid;grid-template:40px 40px / 50px 50px;gap:10px;
+      column-rule:4px solid blue;column-rule-inset-cap:5px 7px}
+      i{grid-column:span 2}
+      </style><main><i></i><b></b><b></b></main>""")
+    image=capture(page.as_uri())
+    for point,expected in {(55,10):white,(55,51):blue,(55,82):blue,(55,83):white}.items():
+        assert image.getpixel(point)==expected,(point,image.getpixel(point),expected)
+    print("Grid and flex decorations, overlap, spans and cap insets passed")

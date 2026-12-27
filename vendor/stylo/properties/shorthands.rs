@@ -812,6 +812,127 @@ pub mod columns {
     }
 }
 
+// Gap decorations share the border grammar used by column-rule.
+macro_rules! decoration {
+    ($module:ident, $width:ident, $style:ident, $color:ident $(, $w:ident,$s:ident,$c:ident)?) => {
+        pub mod $module {
+            pub use crate::properties::generated::shorthands::$module::*;
+            use super::*;
+            pub fn parse_value(context:&ParserContext,input:&mut Parser)->Result<Longhands,ParseError>{
+                let rule=column_rule::parse_value(context,input)?;
+                Ok(Longhands{
+                    $($w:rule.column_rule_width.clone(),$s:rule.column_rule_style.clone(),$c:rule.column_rule_color.clone(),)?
+                    $width:rule.column_rule_width,$style:rule.column_rule_style,$color:rule.column_rule_color,
+                })
+            }
+            impl<'a> ToCss for LonghandsToSerialize<'a> {
+                fn to_css<W:fmt::Write>(&self,dest:&mut CssWriter<W>)->fmt::Result{
+                    $(if self.$w!=self.$width || self.$s!=self.$style || self.$c!=self.$color {return Ok(());})?
+                    serialize_directional_border(dest,self.$width,self.$style,self.$color)
+                }
+            }
+        }
+    }
+}
+decoration!(row_rule,row_rule_width,row_rule_style,row_rule_color);
+decoration!(rule,column_rule_width,column_rule_style,column_rule_color,row_rule_width,row_rule_style,row_rule_color);
+
+macro_rules! common_rule {
+    ($module:ident,$col:ident,$row:ident) => {
+        pub mod $module {
+            pub use crate::properties::generated::shorthands::$module::*;
+            use super::*;
+            pub fn parse_value(context:&ParserContext,input:&mut Parser)->Result<Longhands,ParseError>{
+                let v=crate::properties::longhands::$col::parse(context,input)?;
+                Ok(expanded!{$col:v.clone(),$row:v})
+            }
+            impl<'a> ToCss for LonghandsToSerialize<'a> {
+                fn to_css<W:fmt::Write>(&self,dest:&mut CssWriter<W>)->fmt::Result{
+                    if self.$col!=self.$row {return Ok(());}
+                    self.$col.to_css(dest)
+                }
+            }
+        }
+    }
+}
+common_rule!(rule_break,column_rule_break,row_rule_break);
+common_rule!(rule_visibility_items,column_rule_visibility_items,row_rule_visibility_items);
+common_rule!(rule_width,column_rule_width,row_rule_width);
+common_rule!(rule_style,column_rule_style,row_rule_style);
+common_rule!(rule_color,column_rule_color,row_rule_color);
+
+fn inset_pair(context:&ParserContext,input:&mut Parser)->Result<[specified::RuleInset;2],ParseError>{
+    let start=specified::RuleInset::parse(context,input)?;
+    let end=input.try_parse(|i|specified::RuleInset::parse(context,i)).unwrap_or_else(|_|start.clone());
+    Ok([start,end])
+}
+
+macro_rules! edge_insets {
+    ($module:ident,$a:ident,$b:ident $(,$a2:ident,$b2:ident)?) => {
+        pub mod $module {
+            pub use crate::properties::generated::shorthands::$module::*;
+            use super::*;
+            pub fn parse_value(context:&ParserContext,input:&mut Parser)->Result<Longhands,ParseError>{
+                let [start,end]=inset_pair(context,input)?;
+                Ok(expanded!{$($a2:start.clone(),$b2:end.clone(),)?$a:start,$b:end})
+            }
+            impl<'a> ToCss for LonghandsToSerialize<'a> {
+                fn to_css<W:fmt::Write>(&self,dest:&mut CssWriter<W>)->fmt::Result{
+                    $(if self.$a!=self.$a2 || self.$b!=self.$b2 {return Ok(());})?
+                    self.$a.to_css(dest)?;
+                    if self.$a!=self.$b {
+                        dest.write_char(' ')?;
+                        self.$b.to_css(dest)?;
+                    }
+                    Ok(())
+                }
+            }
+        }
+    }
+}
+edge_insets!(column_rule_inset_cap,column_rule_inset_cap_start,column_rule_inset_cap_end);
+edge_insets!(column_rule_inset_junction,column_rule_inset_junction_start,column_rule_inset_junction_end);
+edge_insets!(row_rule_inset_cap,row_rule_inset_cap_start,row_rule_inset_cap_end);
+edge_insets!(row_rule_inset_junction,row_rule_inset_junction_start,row_rule_inset_junction_end);
+edge_insets!(rule_inset_cap,column_rule_inset_cap_start,column_rule_inset_cap_end,row_rule_inset_cap_start,row_rule_inset_cap_end);
+edge_insets!(rule_inset_junction,column_rule_inset_junction_start,column_rule_inset_junction_end,row_rule_inset_junction_start,row_rule_inset_junction_end);
+
+macro_rules! rule_insets {
+    ($module:ident,$a:ident,$b:ident,$c:ident,$d:ident $(,$a2:ident,$b2:ident,$c2:ident,$d2:ident)?) => {
+        pub mod $module {
+            pub use crate::properties::generated::shorthands::$module::*;
+            use super::*;
+            pub fn parse_value(context:&ParserContext,input:&mut Parser)->Result<Longhands,ParseError>{
+                let cap=inset_pair(context,input)?;
+                let [c,d]=if input.try_parse(|i|i.expect_delim('/')).is_ok(){inset_pair(context,input)?}else{cap.clone()};
+                let [a,b]=cap;
+                Ok(expanded!{
+                    $($a2:a.clone(),$b2:b.clone(),$c2:c.clone(),$d2:d.clone(),)?
+                    $a:a,$b:b,$c:c,$d:d
+                })
+            }
+            impl<'a> ToCss for LonghandsToSerialize<'a> {
+                fn to_css<W:fmt::Write>(&self,dest:&mut CssWriter<W>)->fmt::Result{
+                    $(if self.$a!=self.$a2 || self.$b!=self.$b2 || self.$c!=self.$c2 || self.$d!=self.$d2 {return Ok(());})?
+                    self.$a.to_css(dest)?;
+                    if self.$a!=self.$b || self.$a!=self.$c || self.$a!=self.$d {
+                        dest.write_char(' ')?;
+                        self.$b.to_css(dest)?;
+                        dest.write_str(" / ")?;
+                        self.$c.to_css(dest)?;
+                        dest.write_char(' ')?;
+                        self.$d.to_css(dest)?;
+                    }
+                    Ok(())
+                }
+            }
+        }
+    }
+}
+rule_insets!(column_rule_inset,column_rule_inset_cap_start,column_rule_inset_cap_end,column_rule_inset_junction_start,column_rule_inset_junction_end);
+rule_insets!(row_rule_inset,row_rule_inset_cap_start,row_rule_inset_cap_end,row_rule_inset_junction_start,row_rule_inset_junction_end);
+rule_insets!(rule_inset,column_rule_inset_cap_start,column_rule_inset_cap_end,column_rule_inset_junction_start,column_rule_inset_junction_end,row_rule_inset_cap_start,row_rule_inset_cap_end,row_rule_inset_junction_start,row_rule_inset_junction_end);
+
 pub mod column_rule {
     pub use crate::properties::generated::shorthands::column_rule::*;
 

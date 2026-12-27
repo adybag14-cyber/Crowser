@@ -47,6 +47,7 @@ mod backgrounds;
 pub mod canvas;
 pub mod controls;
 mod effects;
+mod gaps;
 mod geometry;
 mod inline;
 
@@ -944,7 +945,12 @@ impl Painter<'_> {
                     let x = (a.x + b.x + a.width) * 0.5;
                     Rect::new(origin.x + x - width * 0.5, origin.y + start, width, len)
                 };
-                self.fill_rect(backgrounds::snap(self.to_output(rect, fixed)), color);
+                self.draw_rule(
+                    self.to_output(rect, fixed),
+                    !pair[0].vertical,
+                    rule.column_rule_style,
+                    color,
+                );
             }
         }
         for column in columns {
@@ -991,6 +997,9 @@ impl Painter<'_> {
         let tree = self.tree;
         let b = tree.get(id);
         let style = &*b.style;
+        if visible {
+            self.paint_gap_rules(id, fixed);
+        }
         if visible && let Some(marker) = tree.outside_marker(id) {
             let content = self.to_output(tree.content_box(id), fixed);
             let origin = if style.clone_direction() == style::computed_values::direction::T::Rtl {
