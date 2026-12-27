@@ -579,3 +579,7 @@ Tree-root lookup uses the current light tree. Inserting a leaf avoids walking it
 ## 0.3.0-dev.108 development
 
 Script and keyboard edits share UTF-16 offsets and direction. Arrow keys, range replacement, triple-click selection and insertText use the same editing state. Pointer movement updates the hit element and ancestor hover state before dispatch. Press and release expose active state to selectors. Complex graphemes, pointer capture, vertical caret navigation and editing of rich content remain partial.
+
+## 0.3.0-dev.109 development
+
+Document exposes caretPositionFromPoint and the legacy caretRangeFromPoint. Text selections, caret hits and control measurements share the shaped text, including loaded page fonts. Position queries honor explicit shadow roots and support same-origin frames, scaled SVG text and replaced content. General nested SVG text transforms and full support for complex text runs are incomplete.

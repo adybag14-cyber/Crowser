@@ -193,7 +193,7 @@ impl Painter<'_> {
                 } else {
                     text_color(&style)
                 };
-                let layout = catpaw_layout::shape_control_text(
+                let layout = self.tree.control_text(
                     &style,
                     visible_text(text),
                     Some((content.width / self.scale).max(1.0)),
@@ -210,7 +210,7 @@ impl Painter<'_> {
                 }
             }
             ControlFace::Button { label } => {
-                let layout = catpaw_layout::shape_control_text(&style, label, None);
+                let layout = self.tree.control_text(&style, label, None);
                 let (x, y) = self.centered(&layout, content);
                 self.paint_layout(&layout, x, y, text_color(&style));
             }
@@ -232,7 +232,7 @@ impl Painter<'_> {
                     (content.width - room).max(0.0),
                     content.height,
                 );
-                let layout = catpaw_layout::shape_control_text(&style, label, None);
+                let layout = self.tree.control_text(&style, label, None);
                 let y = text_box.y + (text_box.height - layout.height() * self.scale) / 2.0;
                 let label_clip = self.clip;
                 self.clip = self.intersect_clip(text_box).or(Some(Rect::default()));
@@ -249,7 +249,7 @@ impl Painter<'_> {
                     content.y
                 };
                 for (label, selected) in options {
-                    let layout = catpaw_layout::shape_control_text(&style, label, None);
+                    let layout = self.tree.control_text(&style, label, None);
                     let row = layout.height() * self.scale;
                     if reversed_lines {
                         y -= row;
@@ -269,14 +269,14 @@ impl Painter<'_> {
                 }
             }
             ControlFace::File { label } => {
-                let button = catpaw_layout::shape_control_text(&style, "Choose File", None);
+                let button = self.tree.control_text(&style, "Choose File", None);
                 let width = (button.width() + 12.0) * self.scale;
                 let face = Rect::new(content.x, content.y, width, content.height);
                 self.fill_rect(face, BUTTON_FACE);
                 self.frame(face, self.scale, BORDER);
                 let (x, y) = self.centered(&button, face);
                 self.paint_layout(&button, x, y, text_color(&style));
-                let layout = catpaw_layout::shape_control_text(&style, label, None);
+                let layout = self.tree.control_text(&style, label, None);
                 let y = content.y + (content.height - layout.height() * self.scale) / 2.0;
                 self.paint_layout(
                     &layout,
@@ -314,7 +314,7 @@ impl Painter<'_> {
         content: Rect,
         focused: bool,
     ) {
-        let layout = catpaw_layout::shape_control_text(style, visible_text(text), None);
+        let layout = self.tree.control_text(style, visible_text(text), None);
         let width = layout.width() * self.scale;
         let caret_room = 2.0 * self.scale;
         let x = if focused && !placeholder && width + caret_room > content.width {

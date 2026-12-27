@@ -311,6 +311,11 @@ pub fn check_visibility(page: &PageState, node: NodeId, opacity: bool, visibilit
 
 /// The rectangles of a node in viewport coordinates, one per fragment.
 pub(crate) fn text_range_rects(page: &PageState, node: NodeId, start: u32, end: u32) -> Vec<Rect> {
+    if let Some(rects) = with_frame_layout(page, node, |_, tree, dom, id| {
+        tree.text_range_rects(dom, id, start, end)
+    }) {
+        return rects;
+    }
     with_layout(page, |tree, dom| {
         let fixed = in_fixed(tree, node);
         tree.text_range_rects(dom, node, start, end)
@@ -351,7 +356,8 @@ pub(crate) fn with_frame_layout<R>(
         device.base_url = url.clone();
     }
     *child.document_data_mut() = data;
-    let mapped = crate::frames::copy_contents(&mut child, root, &source, document, Some(node))?;
+    let mapped = crate::frames::copy_contents(&mut child, root, &source, document, Some(node));
+    let mapped = if node == document { root } else { mapped? };
     let mut engine = StyleEngine::new(&device);
     engine.set_quirks_mode(child.quirks_mode());
     for id in source.descendants(document) {
@@ -1398,6 +1404,221 @@ pub(crate) fn offsets(page: &PageState, node: NodeId) -> Offsets {
             height: bounds.height,
         }
     })
+}
+
+/// A text control's value is outside the DOM text tree. Use the same
+/// shaping and wrap width as the control painter for its insertion point.
+fn control_offset(
+    tree: &LayoutTree,
+    dom: &Dom,
+    el: NodeId,
+    text: &str,
+    x: f32,
+    y: f32,
+) -> Option<u32> {
+    let id = tree.box_of(el)?;
+    let area = tree.content_box(id);
+    let style = &tree.get(id).style;
+    let vertical = style.writing_mode.is_vertical();
+    let (advance, block, width) = if vertical {
+        (y - area.y, area.right() - x, area.height)
+    } else {
+        (x - area.x, y - area.y, area.width)
+    };
+    let layout = tree.control_text(
+        style,
+        text,
+        dom.is_html_element(el, "textarea").then_some(width.max(1.)),
+    );
+    if block >= layout.height() {
+        return Some(text.encode_utf16().count() as u32);
+    }
+    if block < 0. {
+        return Some(0);
+    }
+    let cursor = catpaw_text::parley::Cursor::from_point(&layout, advance, block);
+    Some(
+        text.get(..cursor.index())
+            .unwrap_or(text)
+            .encode_utf16()
+            .count() as u32,
+    )
+}
+
+/// Return the physical edge of the shaped cluster at a control offset.
+pub fn control_caret_rect(page: &PageState, node: NodeId, offset: u32) -> Option<ObjectId> {
+    use catpaw_text::parley::{Affinity, Cursor};
+    let rect = with_layout(page, |tree, dom| {
+        let id = tree.box_of(node)?;
+        let area = tree.content_box(id);
+        let style = &tree.get(id).style;
+        let vertical = style.writing_mode.is_vertical();
+        let multiline = dom.is_html_element(node, "textarea");
+        let text = page
+            .form_state
+            .borrow()
+            .get(&node)
+            .and_then(|s| s.value.clone())
+            .unwrap_or_else(|| {
+                if multiline {
+                    dom.text_content(node)
+                } else {
+                    dom.attr(node, "value").unwrap_or_default().into()
+                }
+            });
+        let advance = if vertical { area.height } else { area.width };
+        let layout = tree.control_text(style, &text, multiline.then_some(advance.max(1.)));
+        let mut units = 0;
+        let mut byte = 0;
+        for ch in text.chars() {
+            if units >= offset {
+                break;
+            }
+            units += ch.len_utf16() as u32;
+            byte += ch.len_utf8();
+        }
+        let bounds =
+            Cursor::from_byte_index(&layout, byte, Affinity::Downstream).geometry(&layout, 0.);
+        let shift = if multiline {
+            0.
+        } else {
+            ((if vertical { area.width } else { area.height }) - layout.height()) * 0.5
+        };
+        let extent = (bounds.y1 - bounds.y0) as f32;
+        let r = if vertical {
+            Rect::new(
+                area.right() - shift - bounds.y1 as f32,
+                area.y + bounds.x0 as f32,
+                extent,
+                0.,
+            )
+        } else {
+            Rect::new(
+                area.x + bounds.x0 as f32,
+                area.y + shift + bounds.y0 as f32,
+                0.,
+                extent,
+            )
+        };
+        Some(to_viewport(
+            page,
+            tree.visual_rect(id, r),
+            in_fixed(tree, node),
+        ))
+    })?;
+    Some(rect_object(page, rect))
+}
+
+fn caret_hit(
+    page: &PageState,
+    styles: &StyleEngine,
+    tree: &LayoutTree,
+    dom: &Dom,
+    point: (f32, f32),
+    scroll: (f32, f32),
+    roots: &[NodeId],
+) -> Option<(NodeId, u32)> {
+    let (x, y) = point;
+    if x < 0. || y < 0. || x >= tree.viewport().width || y >= tree.viewport().height {
+        return None;
+    }
+    let el = tree
+        .hit_test(dom, x + scroll.0, y + scroll.1, scroll)?
+        .element;
+    let (x, y) = if in_fixed(tree, el) {
+        (x, y)
+    } else {
+        (x + scroll.0, y + scroll.1)
+    };
+    let before = |n| -> Option<(NodeId, u32)> {
+        let parent = dom.parent(n)?;
+        Some((parent, dom.children(parent).position(|c| c == n)? as u32))
+    };
+    let mut root = dom.root_of(el);
+    let mut retarget = None;
+    while let Some(host) = dom.shadow_host(root) {
+        if !roots.contains(&root) {
+            retarget = Some(host);
+        }
+        root = dom.root_of(host);
+    }
+    if let Some(host) = retarget {
+        return before(host);
+    }
+    if dom.is_html_element(el, "textarea") || dom.is_html_element(el, "input") {
+        let value = if std::ptr::eq(dom, &*page.dom.borrow()) {
+            page.form_state
+                .borrow()
+                .get(&el)
+                .and_then(|s| s.value.clone())
+        } else {
+            None
+        }
+        .unwrap_or_else(|| {
+            if dom.is_html_element(el, "textarea") {
+                dom.text_content(el)
+            } else {
+                dom.attr(el, "value").unwrap_or_default().into()
+            }
+        });
+        return Some((el, control_offset(tree, dom, el, &value, x, y)?));
+    }
+    if let Some(id) = tree.box_of(el) {
+        if dom.local_name(el).is_some_and(|v| &**v == "svg") {
+            let r = tree.visual_rect(id, tree.content_box(id));
+            if let Some(offset) = catpaw_layout::svg::text_offset(tree, dom, styles, el, r, x, y) {
+                return Some(offset);
+            }
+            return Some((
+                catpaw_layout::svg::shape_at(dom, el, r, x, y).unwrap_or(el),
+                0,
+            ));
+        }
+        if tree.get(id).kind == catpaw_layout::BoxKind::Replaced {
+            return before(el);
+        }
+    }
+    let mut best = None;
+    for node in dom.descendants(el) {
+        if dom.node(node).as_text().is_none() {
+            continue;
+        }
+        if let Some((offset, dist)) = tree.nearest_text_offset(dom, node, x, y)
+            && best.is_none_or(|(_, _, d)| dist < d)
+        {
+            best = Some((node, offset, dist));
+        }
+    }
+    Some(best.map(|(n, o, _)| (n, o)).unwrap_or((el, 0)))
+}
+
+pub fn caret_position(
+    page: &PageState,
+    document: NodeId,
+    x: f32,
+    y: f32,
+    roots: &[NodeId],
+) -> Option<(NodeId, u32)> {
+    if document == page.document() {
+        return stylesheets::with_engine(page, |engine, dom| {
+            update_layout(page, engine, dom);
+            let tree = page.layouts.tree.borrow();
+            caret_hit(
+                page,
+                engine,
+                tree.as_ref()?,
+                dom,
+                (x, y),
+                window_scroll(page),
+                roots,
+            )
+        });
+    }
+    with_frame_layout(page, document, |engine, tree, dom, root| {
+        let (node, offset) = caret_hit(page, engine, tree, dom, (x, y), (0., 0.), &[])?;
+        let idx = dom.descendants(root).position(|n| n == node)?;
+        Some((page.dom.borrow().descendants(document).nth(idx)?, offset))
+    })?
 }
 
 /// `elementFromPoint`: viewport coordinates in, the topmost element out.

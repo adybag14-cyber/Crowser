@@ -7955,3 +7955,39 @@ fn template_contents_retain_a_separate_root_through_cloning() {
     ]);
     assert_eq!(out, json!([3, "first", "last", "inner", true, true]));
 }
+
+#[test]
+fn caret_at_viewport_point_uses_rendered_offsets_and_shadow_boundaries() {
+    for (html, script, expected) in [
+        (
+            r#"<!doctype html><body style="margin:0"><div id=t style="font:16px/20px monospace">ABCDEF</div>"#,
+            r#"let a=document.caretPositionFromPoint(19,10),r=document.caretRangeFromPoint(19,10);[a instanceof CaretPosition,a.offsetNode===t.firstChild,a.offset,Math.round(a.getClientRect().x),r.collapsed,r.startOffset,document.caretPositionFromPoint(-1,0)===null]"#,
+            json!([true, true, 2, 19, true, 2, true]),
+        ),
+        (
+            r#"<!doctype html><body style="margin:0"><textarea id=t style="height:140px;width:180px;font:20px/20px monospace">HELLO</textarea>"#,
+            r#"let a=document.caretPositionFromPoint(90,105);[a.offsetNode===t,a.offset,a.getClientRect()?.width]"#,
+            json!([true, 5, 0]),
+        ),
+        (
+            r#"<!doctype html><body style="margin:0"><div id=t></div>"#,
+            r#"let s=t.attachShadow({mode:'open'});s.innerHTML='<p style="font:16px/20px monospace;margin:0">ABCDEF</p>';let a=document.caretPositionFromPoint(19,10),b=document.caretPositionFromPoint(19,10,{shadowRoots:[s]});[a.offsetNode===document.body,a.offset,b.offsetNode===s.firstChild.firstChild,b.offset]"#,
+            json!([true, 0, true, 2]),
+        ),
+    ] {
+        let out = json(&["eval", "--html", html, "--script", script]);
+        assert_eq!(out, expected, "{html}");
+    }
+}
+
+#[test]
+fn svg_caret_uses_viewbox_and_per_glyph_coordinates() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><body style="margin:0"><svg style="display:block" width="300" height="300" viewBox="0 0 100 100"><text id=t x="10 10" y="25 55" style="font:12px monospace">AB</text></svg>"#,
+        "--script",
+        r#"[21,51].map(y=>{let p=document.caretPositionFromPoint(33,y*3);return [p.offsetNode===t.firstChild,p.offset]})"#,
+    ]);
+    assert_eq!(out, json!([[true, 0], [true, 1]]));
+}

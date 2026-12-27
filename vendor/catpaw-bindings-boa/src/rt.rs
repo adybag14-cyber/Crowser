@@ -291,6 +291,7 @@ pub struct Runtime {
     motion_api: RefCell<Option<JsObject>>,
     view_api: RefCell<Option<JsObject>>,
     highlight_api: RefCell<Option<JsObject>>,
+    caret_api: RefCell<Option<JsObject>>,
     tracks_api: RefCell<Option<JsObject>>,
     frame_intrinsics: RefCell<HashMap<NodeId, JsObject>>,
     frame_methods: RefCell<HashMap<(NodeId, &'static str), JsObject>>,
@@ -418,6 +419,7 @@ impl Runtime {
             motion_api: RefCell::new(None),
             view_api: RefCell::new(None),
             highlight_api: RefCell::new(None),
+            caret_api: RefCell::new(None),
             tracks_api: RefCell::new(None),
             frame_intrinsics: RefCell::new(HashMap::new()),
             frame_methods: Default::default(),
@@ -3353,6 +3355,38 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
             },
         );
     }
+    if def.id == I::Document {
+        define_op(
+            ctx,
+            member_holder,
+            &OpDef {
+                name: "caretPositionFromPoint",
+                length: 2,
+                func: |this, args, ctx| {
+                    caret_api(ctx)?
+                        .get(js_string!("position"), ctx)?
+                        .as_callable()
+                        .ok_or_else(illegal_invocation)?
+                        .call(this, args, ctx)
+                },
+            },
+        );
+        define_op(
+            ctx,
+            member_holder,
+            &OpDef {
+                name: "caretRangeFromPoint",
+                length: 2,
+                func: |this, args, ctx| {
+                    caret_api(ctx)?
+                        .get(js_string!("range"), ctx)?
+                        .as_callable()
+                        .ok_or_else(illegal_invocation)?
+                        .call(this, args, ctx)
+                },
+            },
+        );
+    }
     if matches!(def.id, I::Document | I::Element | I::ShadowRoot) {
         define_attr(
             ctx,
@@ -4739,6 +4773,50 @@ pub(crate) fn track_call(ctx: &mut Context, key: &str, args: &[JsValue]) -> JsRe
         .call(&JsValue::undefined(), args, ctx)
 }
 
+fn caret_api(ctx: &mut Context) -> JsResult<JsObject> {
+    let rt = runtime(ctx);
+    if let Some(api) = rt.caret_api.borrow().clone() {
+        return Ok(api);
+    }
+    let hit = NativeFunction::from_copy_closure(|_, args, ctx| {
+        let doc = node_from_js(arg(args, 0), I::Document, ctx)?;
+        let x = arg(args, 1).to_number(ctx)?;
+        let y = arg(args, 2).to_number(ctx)?;
+        if !x.is_finite() || !y.is_finite() {
+            return Err(type_error("Expected finite coordinates"));
+        }
+        let roots = sequence_from_js(arg(args, 3), ctx, |item, ctx| {
+            node_from_js(item, I::ShadowRoot, ctx)
+        })?;
+        let rt = runtime(ctx);
+        let Some((node, offset)) =
+            catpaw_web::caret_position(&rt.page, doc, x as f32, y as f32, &roots)
+        else {
+            return Ok(JsValue::null());
+        };
+        Ok(JsArray::from_iter([rt.wrap_node(node, ctx), JsValue::from(offset)], ctx).into())
+    });
+    let bounds = NativeFunction::from_copy_closure(|_, args, ctx| {
+        let node = node_from_js(arg(args, 0), I::Element, ctx)?;
+        let offset = arg(args, 1).to_u32(ctx)?;
+        let rt = runtime(ctx);
+        if let Some(id) = catpaw_web::control_caret_rect(&rt.page, node, offset) {
+            rt.wrap_object(id, ctx)
+        } else {
+            Ok(JsValue::null())
+        }
+    });
+    let args = [
+        function(ctx, hit, "caretAt", 4, false).into(),
+        function(ctx, bounds, "controlCaretRect", 2, false).into(),
+    ];
+    let api = extension_call(ctx, include_str!("extensions/caret.js"), &args)?
+        .as_object()
+        .ok_or_else(illegal_invocation)?;
+    *rt.caret_api.borrow_mut() = Some(api.clone());
+    Ok(api)
+}
+
 fn highlight_api(ctx: &mut Context) -> JsResult<JsObject> {
     let rt = runtime(ctx);
     if let Some(api) = rt.highlight_api.borrow().clone() {
@@ -5548,6 +5626,7 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
             "TouchEvent" => ctx.eval(boa_engine::Source::from_bytes(include_str!(
                 "extensions/touch.js"
             )))?,
+            "CaretPosition" => caret_api(ctx)?.get(js_string!("CaretPosition"), ctx)?,
             "Highlight" | "HighlightRegistry" => {
                 highlight_api(ctx)?.get(JsString::from(key), ctx)?
             }
@@ -5678,6 +5757,7 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
             "ViewTransitionTypeSet",
             "Highlight",
             "HighlightRegistry",
+            "CaretPosition",
         ] {
             lazy_builtin(ctx, key);
         }

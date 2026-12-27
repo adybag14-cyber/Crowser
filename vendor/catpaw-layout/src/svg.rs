@@ -213,3 +213,129 @@ pub fn image(dom: &Dom, styles: &StyleEngine, root: NodeId, width: f32, height: 
     };
     catpaw_dom::serialize::svg_image_with_style(dom, root, width, height, &resolve)
 }
+
+/// Hit test basic SVG graphics in the inline viewport's user space.
+pub fn shape_at(dom: &Dom, root: NodeId, rect: Rect, x: f32, y: f32) -> Option<NodeId> {
+    if rect.width <= 0. || rect.height <= 0. {
+        return None;
+    }
+    let view = viewport(
+        dom.element(root)?,
+        Rect::new(0., 0., rect.width, rect.height),
+    );
+    let x = view.x + (x - rect.x) * view.width / rect.width;
+    let y = view.y + (y - rect.y) * view.height / rect.height;
+    dom.descendants(root)
+        .filter(|&id| {
+            let Some(element) = dom.element(id) else {
+                return false;
+            };
+            if element.name.ns != ns!(svg) || element.attr("pointer-events") == Some("none") {
+                return false;
+            }
+            let Some(bounds) = geometry(element, view, 16.) else {
+                return false;
+            };
+            if !bounds.contains(x, y) {
+                return false;
+            }
+            match &*element.name.local {
+                "ellipse" | "circle" => {
+                    ((x - bounds.x) / bounds.width - 0.5)
+                        .hypot((y - bounds.y) / bounds.height - 0.5)
+                        <= 0.5
+                }
+                "path" => element
+                    .attr("d")
+                    .and_then(|d| BezPath::from_svg(d).ok())
+                    .is_some_and(|p| p.winding(kurbo::Point::new(x as f64, y as f64)) != 0),
+                "rect" | "image" | "foreignObject" | "use" => true,
+                _ => false,
+            }
+        })
+        .last()
+}
+
+/// SVG text positions are user coordinates. Resolve per-character
+/// coordinates before converting the closest glyph edge to a DOM offset.
+pub fn text_offset(
+    tree: &LayoutTree,
+    dom: &Dom,
+    styles: &StyleEngine,
+    root: NodeId,
+    rect: Rect,
+    x: f32,
+    y: f32,
+) -> Option<(NodeId, u32)> {
+    if rect.width <= 0. || rect.height <= 0. {
+        return None;
+    }
+    let view = viewport(
+        dom.element(root)?,
+        Rect::new(0., 0., rect.width, rect.height),
+    );
+    let x = view.x + (x - rect.x) * view.width / rect.width;
+    let y = view.y + (y - rect.y) * view.height / rect.height;
+    let mut found = None;
+    for id in dom.descendants(root) {
+        let Some(el) = dom.element(id) else { continue };
+        if !matches!(&*el.name.local, "text" | "tspan") {
+            continue;
+        }
+        let Some(style) = styles.primary_style(id) else {
+            continue;
+        };
+        let em = style.clone_font_size().used_size().px();
+        let values = |attribute: &str, basis: f32| {
+            el.attr(attribute)
+                .unwrap_or_default()
+                .split(|c: char| c.is_ascii_whitespace() || c == ',')
+                .filter_map(|t| length(t, basis, em))
+                .collect::<Vec<_>>()
+        };
+        let xs = values("x", view.width);
+        let ys = values("y", view.height);
+        let dx = values("dx", view.width);
+        let dy = values("dy", view.height);
+        let (mut n, mut pen_x, mut pen_y) = (0, 0., 0.);
+        for child in dom.children(id) {
+            let Some(text) = dom.node(child).as_text() else {
+                continue;
+            };
+            let layout = tree.control_text(&style, text, None);
+            let mut offset = 0;
+            for line in layout.lines() {
+                for item in line.items() {
+                    let catpaw_text::parley::PositionedLayoutItem::GlyphRun(run) = item else {
+                        continue;
+                    };
+                    let metrics = run.run().metrics();
+                    for cluster in run.run().clusters() {
+                        pen_x =
+                            xs.get(n).copied().unwrap_or(pen_x) + dx.get(n).copied().unwrap_or(0.);
+                        pen_y =
+                            ys.get(n).copied().unwrap_or(pen_y) + dy.get(n).copied().unwrap_or(0.);
+                        let width = cluster.advance();
+                        let unit = text
+                            .get(cluster.text_range())
+                            .unwrap_or_default()
+                            .encode_utf16()
+                            .count() as u32;
+                        if x >= pen_x
+                            && x <= pen_x + width
+                            && y >= pen_y - metrics.ascent
+                            && y <= pen_y + metrics.descent
+                        {
+                            let end = (x - pen_x >= width * 0.5) ^ cluster.is_rtl();
+                            found = Some((child, offset + if end { unit } else { 0 }));
+                        }
+                        offset += unit;
+                        n += 1;
+                        pen_x += width;
+                    }
+                }
+            }
+        }
+    }
+    found
+}

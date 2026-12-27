@@ -452,6 +452,16 @@ impl LayoutTree {
         Some(tracks.to_track_list_string())
     }
 
+    /// Shape control text with the fonts loaded by this document.
+    pub fn control_text(
+        &self,
+        style: &ComputedValues,
+        text: &str,
+        wrap: Option<f32>,
+    ) -> parley::Layout<catpaw_text::Brush> {
+        inline::shape_label(style, text, wrap, self.fonts.clone())
+    }
+
     pub fn viewport(&self) -> Viewport {
         self.viewport
     }

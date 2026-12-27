@@ -1219,17 +1219,12 @@ impl LayoutTree {
             .collect()
     }
 
-    /// Continuous coordinates before fragment translation and CSS transforms.
-    pub fn text_range_ink(
+    fn text_units(
         &self,
         dom: &Dom,
         node: NodeId,
-        start: u32,
-        end: u32,
-    ) -> Vec<(BoxId, Rect)> {
-        let Some(&owner) = self.inline_owner.get(node) else {
-            return Vec::new();
-        };
+        owner: BoxId,
+    ) -> Vec<(u32, u32, usize, Rect, bool)> {
         let Some(context) = self.boxes[owner].inline.as_ref() else {
             return Vec::new();
         };
@@ -1273,8 +1268,7 @@ impl LayoutTree {
         clusters.dedup_by_key(|(span, ..)| span.start);
         let mut raw = text.chars().peekable();
         let mut cursor = 0u32;
-        let mut lines: Vec<(usize, bool, Rect)> = Vec::new();
-        let mut caret = None;
+        let mut units = Vec::new();
         for (span, row, rect, reverse) in clusters {
             let Some(shaped) = context.text.get(span) else {
                 continue;
@@ -1292,6 +1286,57 @@ impl LayoutTree {
                     cursor += c.len_utf16() as u32;
                 }
             }
+            units.push((lo, cursor, row, rect, reverse));
+        }
+        units
+    }
+
+    /// Compare the leading and trailing edges in physical space. This
+    /// keeps caret hit testing consistent with measured Range fragments.
+    pub fn nearest_text_offset(
+        &self,
+        dom: &Dom,
+        node: NodeId,
+        x: f32,
+        y: f32,
+    ) -> Option<(u32, f32)> {
+        let owner = *self.inline_owner.get(node)?;
+        let vertical = self.boxes[owner].style.writing_mode.is_vertical();
+        let mut best = None;
+        for (lo, hi, _, rect, reverse) in self.text_units(dom, node, owner) {
+            for r in self.fragment_rects(owner, rect, true) {
+                let (start, end, cross) = if vertical {
+                    (r.y, r.bottom(), x - x.clamp(r.x, r.right()))
+                } else {
+                    (r.x, r.right(), y - y.clamp(r.y, r.bottom()))
+                };
+                let point = if vertical { y } else { x };
+                let trailing = point >= (start + end) * 0.5;
+                let delta = if trailing { end - point } else { start - point };
+                let score = delta * delta + cross * cross;
+                if best.is_none_or(|(_, prior)| score < prior) {
+                    best = Some((if trailing ^ reverse { hi } else { lo }, score));
+                }
+            }
+        }
+        best
+    }
+
+    /// Continuous coordinates before fragment translation and CSS transforms.
+    pub fn text_range_ink(
+        &self,
+        dom: &Dom,
+        node: NodeId,
+        start: u32,
+        end: u32,
+    ) -> Vec<(BoxId, Rect)> {
+        let Some(&owner) = self.inline_owner.get(node) else {
+            return Vec::new();
+        };
+        let mode = self.boxes[owner].style.writing_mode;
+        let mut lines: Vec<(usize, bool, Rect)> = Vec::new();
+        let mut caret = None;
+        for (lo, cursor, row, rect, reverse) in self.text_units(dom, node, owner) {
             let edge = |trailing: bool| {
                 if mode.is_vertical() {
                     Rect::new(
