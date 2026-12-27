@@ -483,3 +483,7 @@ Blank and srcdoc documents retain their creator’s [fallback base URL](https://
 ## 0.3.0-dev.84 development
 
 The initial text color resolves through the [used color scheme](https://drafts.csswg.org/css-color-adjust/#color-scheme-processing). The CSS cascade now accepts additional print, page, typography, text decoration, motion path, SVG and UI declarations. Several properties have syntax and computed style support only. Motion path painting, font palette selection, automatic field sizing and text clipping remain incomplete.
+
+## 0.3.0-dev.85 development
+
+A DOM parser created in a same-origin child window tracks the constructor document for URL resolution. [Ancestor origin lists](https://html.spec.whatwg.org/multipage/dom.html#ancestor-origins) expose a read-only sequence and change to an empty list when the document is detached. Iframe navigations capture their referrer policy before the first request, including for inherited initial documents. This remains a partial implementation of navigation and cross-realm DOM behavior.

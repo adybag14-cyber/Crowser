@@ -6965,3 +6965,67 @@ fn initial_foreground_tracks_system_color_and_live_scheme() {
     ]);
     assert_eq!(out, json!([true, true, true, true, true, true, true]));
 }
+
+#[test]
+fn ancestor_origin_snapshots_are_masked_and_inactive_lists_are_empty() {
+    let out = json(&[
+        "eval",
+        "https://sample.test/",
+        "--html",
+        r#"<!doctype html><iframe id=f srcdoc="yes"></iframe><iframe id=g referrerpolicy=no-referrer srcdoc="yes"></iframe>"#,
+        "--script",
+        r#"(()=>{
+          const l=f.contentWindow.location;
+          const before=l.ancestorOrigins, suppressed=g.contentWindow.location.ancestorOrigins;
+          const out=[before instanceof DOMStringList,before===l.ancestorOrigins,before.length,
+            before.contains(location.origin),before.item(99),Array.from(before),Array.from(suppressed)];
+          f.remove();g.removeAttribute("referrerpolicy");
+          return [...out,l.ancestorOrigins.length,before!==l.ancestorOrigins,
+            l.ancestorOrigins===l.ancestorOrigins,Array.from(g.contentWindow.location.ancestorOrigins)];
+        })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true,
+            true,
+            1,
+            true,
+            null,
+            ["https://sample.test"],
+            ["null"],
+            0,
+            true,
+            true,
+            ["null"]
+        ])
+    );
+}
+
+#[test]
+fn dom_parser_uses_its_own_document_when_called_across_realms() {
+    let out = json(&[
+        "eval",
+        "https://sample.test/start",
+        "--html",
+        r#"<!doctype html><base href="/elsewhere/"><iframe id=f srcdoc="yes"></iframe>"#,
+        "--script",
+        r#"(()=>{
+          const FrameParser=f.contentWindow.DOMParser;
+          const a=new FrameParser(), b=new DOMParser();
+          const doc=DOMParser.prototype.parseFromString.call(a,"<p>hello</p>","text/html");
+          const xml=FrameParser.prototype.parseFromString.call(b,"<node/>","text/xml");
+          return [doc.URL,doc.baseURI,xml.URL,xml.baseURI,doc.body.textContent];
+        })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            "about:srcdoc",
+            "about:srcdoc",
+            "https://sample.test/start",
+            "https://sample.test/start",
+            "hello"
+        ])
+    );
+}

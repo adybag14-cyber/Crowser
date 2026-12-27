@@ -439,3 +439,7 @@ Run HTML URL and URL API diagnostics, then check the changes against the full na
 ## Foreground and CSS parsing
 
 Use CanvasText for explicit initial foregrounds. Verify the native case together with the isolated URL deadlines. The functional milestone is reported separately from the simultaneous visual and functional goal.
+
+## Version for joint verification
+
+Use a single dev.85 source for the next 50,743-file evaluation and the portable preview. Verify the functional goal against the unchanged Blood control. Record the per-file comparison, platform jobs, archive manifests and release digests.

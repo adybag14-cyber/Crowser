@@ -1594,17 +1594,18 @@ impl Page {
         ) else {
             return;
         };
+        let source = if matches!(&load.purpose, LoadPurpose::Open(_)) {
+            self.tree
+                .borrow()
+                .frame_referrer(load.frame, &load.referrer, &load.url)
+        } else {
+            Some(load.referrer.clone())
+        };
         load.token = host.start_document_hop(
             &load.method,
             &load.url,
             load.body.clone(),
-            if matches!(&load.purpose, LoadPurpose::Open(_))
-                && self.tree.borrow().suppress_referrer(load.frame)
-            {
-                None
-            } else {
-                Some(&load.referrer)
-            },
+            source.as_ref(),
             load.hop_timeout,
         );
         let mut request = NetRequest::get(load.url.clone(), RequestKind::Document);
@@ -1906,12 +1907,12 @@ impl Page {
             history: (0, 0),
         };
         let net = Rc::new(self.net.child());
-        let send_referrer = !self.tree.borrow().suppress_referrer(id);
+        let source = self.tree.borrow().frame_referrer(id, referrer, &info.url);
         let boa = match load(
             &net,
             &info,
             &html,
-            send_referrer.then_some(referrer),
+            source.as_ref(),
             &self.options,
             &self.storage,
             placement,

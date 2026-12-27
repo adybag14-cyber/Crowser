@@ -58,6 +58,7 @@ pub struct FrameTree {
     names: HashMap<FrameId, String>,
     disowned: HashSet<FrameId>,
     no_referrer: HashSet<FrameId>,
+    frame_policy: HashMap<FrameId, web::ReferrerPolicy>,
     closing: HashSet<FrameId>,
     restricted: HashSet<FrameId>,
     pub(crate) histories: HashMap<FrameId, crate::history::JointHistory>,
@@ -78,6 +79,7 @@ impl Default for FrameTree {
             names: Default::default(),
             disowned: Default::default(),
             no_referrer: Default::default(),
+            frame_policy: Default::default(),
             closing: Default::default(),
             restricted: Default::default(),
             cluster_keys: Default::default(),
@@ -119,8 +121,21 @@ impl FrameTree {
         }
     }
 
-    pub fn suppress_referrer(&self, frame: FrameId) -> bool {
-        self.no_referrer.contains(&frame)
+    pub fn frame_referrer(&self, frame: FrameId, source: &Url, target: &Url) -> Option<Url> {
+        if self.no_referrer.contains(&frame) {
+            return None;
+        }
+        let policy = self
+            .frame_policy
+            .get(&frame)
+            .copied()
+            .unwrap_or(web::ReferrerPolicy::Empty);
+        let destination = if target.scheme() == "about" {
+            source
+        } else {
+            target
+        };
+        crate::referrer::determine(policy, source, destination)
     }
 
     pub fn may_target(&self, from: FrameId, to: FrameId) -> bool {
@@ -237,6 +252,7 @@ impl FrameTree {
         self.names.remove(&frame);
         self.disowned.remove(&frame);
         self.no_referrer.remove(&frame);
+        self.frame_policy.remove(&frame);
         self.restricted.remove(&frame);
         self.closing.remove(&frame);
     }
@@ -334,6 +350,7 @@ pub struct FrameState {
     /// The page asked to close itself (`window.close()` in a popup).
     closing: Cell<bool>,
     origin_keyed: Cell<bool>,
+    ancestor_origins: RefCell<Vec<String>>,
     loaded: Cell<bool>,
     pub(crate) domain: RefCell<Option<String>>,
     commands: RefCell<Vec<FrameCommand>>,
@@ -353,6 +370,17 @@ impl FrameState {
                 tree.restricted.insert(frame);
             } else {
                 tree.restricted.remove(&frame);
+            }
+            if let Some(parent) = tree
+                .parent_of(frame)
+                .and_then(|id| tree.active_document(id))
+            {
+                self.ancestor_origins.replace(ancestor_list(
+                    &tree,
+                    &parent,
+                    frame,
+                    page.storage_origin(),
+                ));
             }
             tree.commit_opener_policy(frame, page, headers)
         } else {
@@ -1075,6 +1103,16 @@ fn open_child(page: &PageState, me: FrameId, el: NodeId, url: Option<Url>, srcdo
     let deferred = {
         let dom = page.dom.borrow();
         let mut tree = tree.borrow_mut();
+        // Capture the attribute at the start of each navigation. Changes
+        // while loading must not relax this document's policy.
+        let policy = if dom.is_html_element(el, "iframe") {
+            dom.attr(el, "referrerpolicy")
+                .and_then(|v| crate::referrer::from_token(&v.to_ascii_lowercase()))
+        } else {
+            None
+        };
+        tree.frame_policy
+            .insert(frame, policy.unwrap_or(web::ReferrerPolicy::Empty));
         if tree.active_document(frame).is_none()
             && (tree.restricted.contains(&me) || dom.attr(el, "sandbox").is_some())
         {
@@ -1429,6 +1467,60 @@ fn location_for(cx: &mut Cx<'_>, frame: FrameId) -> ObjectId {
     loc
 }
 
+/// Snapshot the creator's ancestor list at document commit. A masked
+/// parent also hides the consecutive same-origin ancestors above it.
+fn ancestor_list(
+    tree: &FrameTree,
+    parent: &PageState,
+    frame: FrameId,
+    child_origin: Option<&str>,
+) -> Vec<String> {
+    let origin = parent.storage_origin().unwrap_or("null");
+    let mut mask = match tree.frame_policy.get(&frame) {
+        Some(web::ReferrerPolicy::NoReferrer) => true,
+        Some(web::ReferrerPolicy::SameOrigin) => child_origin != Some(origin) || origin == "null",
+        _ => false,
+    };
+    let mut values = vec![if mask { "null" } else { origin }.to_owned()];
+    for ancestor in parent.frames.ancestor_origins.borrow().iter() {
+        mask &= ancestor == origin && origin != "null";
+        values.push(if mask {
+            "null".to_owned()
+        } else {
+            ancestor.clone()
+        });
+    }
+    values
+}
+
+pub fn location_ancestors(page: &PageState, id: ObjectId) -> Fallible<Option<Vec<String>>> {
+    let (frame, epoch) = page.with(id, |loc: &mut crate::window::LocationObject| (loc.0, loc.1))?;
+    let Some(frame) = frame else {
+        return Ok(Some(page.frames.ancestor_origins.borrow().clone()));
+    };
+    let tree = page.frames.tree();
+    let tree = tree.borrow();
+    let peer = tree.active_document(frame);
+    if !tree.contains(frame) || epoch != peer.as_ref().map_or(0, |p| p.epoch) {
+        return Ok(None);
+    }
+    if !tree.may_read(page, frame) {
+        return Err(Exception::security(
+            "Cross-origin location access is restricted",
+        ));
+    }
+    if let Some(peer) = peer {
+        return Ok(Some(peer.frames.ancestor_origins.borrow().clone()));
+    }
+    Ok(Some(
+        tree.parent_of(frame)
+            .and_then(|id| tree.active_document(id))
+            .map_or_else(Vec::new, |p| {
+                ancestor_list(&tree, &p, frame, p.storage_origin())
+            }),
+    ))
+}
+
 pub fn location_is_remote(page: &PageState, id: ObjectId) -> bool {
     page.try_with(id, |loc: &mut crate::window::LocationObject| {
         loc.0.is_some()
@@ -1446,7 +1538,7 @@ pub fn location_readable(page: &PageState, id: ObjectId) -> bool {
     };
     let tree = page.frames.tree();
     let tree = tree.borrow();
-    if epoch != tree.active_document(frame).map_or(0, |p| p.epoch) {
+    if !tree.contains(frame) || epoch != tree.active_document(frame).map_or(0, |p| p.epoch) {
         return valid;
     }
     tree.may_read(page, frame)

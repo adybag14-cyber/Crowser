@@ -49,6 +49,7 @@ pub mod html_names;
 mod http_cache;
 mod hyperlink;
 mod implementation;
+pub use implementation::parser_for_document;
 pub mod input;
 pub mod intersection_observer;
 mod layout;

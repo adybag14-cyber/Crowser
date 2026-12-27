@@ -9,9 +9,28 @@ from frame_policy import origin, Handler
 class RefreshHandler(Handler):
     def do_GET(self):
         self.server.paths.append(self.path)
+        if self.path == "/probe":
+            self.server.before_redirect = self.headers.get("Referer")
+            self.send_response(302)
+            self.send_header("Location", "/after")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
-        if self.path == "/html-only":
+        if self.path == "/masked":
+            body = """<!doctype html><body><script>
+            const f=document.createElement("iframe"), log=[];
+            f.src="/probe";
+            f.referrerPolicy="no-referrer";
+            f.onload=()=>log.push([f.contentDocument.referrer, Array.from(f.contentWindow.location.ancestorOrigins)]);
+            document.body.appendChild(f);
+            f.referrerPolicy="origin";
+            </script>"""
+        elif self.path == "/after":
+            self.server.observed = self.headers.get("Referer")
+            body = "ready"
+        elif self.path == "/html-only":
             body = '<meta http-equiv=refresh content="0;/next">'
         elif self.path == "/header-only":
             self.send_header("Refresh", "0; /next")
@@ -69,4 +88,9 @@ if __name__ == "__main__":
             proc = subprocess.run([binary, "text", base + source], text=True, capture_output=True,
                                   timeout=20, check=True)
             assert proc.stdout.strip() == "next", proc.stdout
+        proc = subprocess.run([binary, "eval", base + "/masked", "--script", "log", "--json"],
+                              text=True, capture_output=True, timeout=20, check=True)
+        assert json.loads(proc.stdout)["data"] == [["", ["null"]]], proc.stdout
+        assert server.before_redirect is None, server.before_redirect
+        assert server.observed is None, server.observed
         print("HTTP, meta, dynamic refresh and frame referrer checks passed")

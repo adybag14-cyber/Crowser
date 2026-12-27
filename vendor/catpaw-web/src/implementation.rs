@@ -25,7 +25,22 @@ pub struct ImplementationObject {
 }
 platform_object!(ImplementationObject, DOMImplementation);
 
-pub struct ParserObject;
+pub struct ParserObject {
+    document: Option<NodeId>,
+    snapshot: Option<url::Url>,
+}
+/// The parser belongs to its constructor's global, independent of
+/// which realm contributes the parseFromString function.
+pub fn parser_for_document(cx: &mut Cx<'_>, document: NodeId) -> Fallible<ObjectId> {
+    let snapshot = cx
+        .dom()
+        .document_data_of(document)
+        .and_then(|d| d.url.clone());
+    Ok(cx.page.alloc(ParserObject {
+        document: Some(document),
+        snapshot,
+    }))
+}
 platform_object!(ParserObject, DOMParser);
 
 /// The `implementation` object of `document`.
@@ -143,16 +158,27 @@ pub(crate) fn is_fatal(errors: &[std::borrow::Cow<'static, str>]) -> bool {
 
 impl web::DOMParserImpl for Web {
     fn constructor(cx: &mut Cx<'_>) -> Fallible<ObjectId> {
-        Ok(cx.page.alloc(ParserObject))
+        Ok(cx.page.alloc(ParserObject {
+            document: None,
+            snapshot: None,
+        }))
     }
 
     fn parse_from_string(
         cx: &mut Cx<'_>,
-        _this: ObjectId,
+        this: ObjectId,
         string: String,
         type_: DOMParserSupportedType,
     ) -> Fallible<NodeId> {
-        let url = Some(cx.page.url.borrow().clone());
+        let (owner, snapshot) = cx.page.with(this, |p: &mut ParserObject| {
+            (p.document, p.snapshot.clone())
+        })?;
+        let url = match owner {
+            Some(doc) => crate::frames::peer_page(cx.page, doc)
+                .map(|page| page.url.borrow().clone())
+                .or(snapshot),
+            None => Some(cx.page.url.borrow().clone()),
+        };
         if type_ == DOMParserSupportedType::TextHtml {
             let document = new_document(
                 cx,

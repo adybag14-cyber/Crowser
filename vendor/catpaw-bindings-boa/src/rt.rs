@@ -292,6 +292,8 @@ pub struct Runtime {
     view_api: RefCell<Option<JsObject>>,
     tracks_api: RefCell<Option<JsObject>>,
     frame_intrinsics: RefCell<HashMap<NodeId, JsObject>>,
+    parsers: RefCell<HashMap<NodeId, JsObject>>,
+    string_lists: RefCell<Option<JsObject>>,
     peers: peer::Registry,
     validation: RefCell<Option<JsObject>>,
     /// The key under which a proxy's `get` trap hands out its target.
@@ -416,6 +418,8 @@ impl Runtime {
             view_api: RefCell::new(None),
             tracks_api: RefCell::new(None),
             frame_intrinsics: RefCell::new(HashMap::new()),
+            parsers: Default::default(),
+            string_lists: Default::default(),
             peers: peer::Registry::default(),
             validation: RefCell::new(None),
             target_symbol: JsSymbol::new(Some(js_string!("catpaw.target")))
@@ -613,6 +617,26 @@ impl Runtime {
         }
         let target = JsObject::from_proto_and_data(proto, ObjectWrapper { id, iface });
         if iface == I::Location {
+            let read = NativeFunction::from_copy_closure(|this, _, ctx| {
+                let id = this_object(this, I::Location, ctx)?;
+                let locations = catpaw_web::frames::location_ancestors(&runtime(ctx).page, id)
+                    .map_err(|err| exception_to_js(err, ctx))?;
+                let list = locations.into_js(ctx)?;
+                let api = string_list_api(ctx)?;
+                let getter = api
+                    .get(js_string!("get"), ctx)?
+                    .as_object()
+                    .ok_or_else(illegal_invocation)?;
+                getter.call(&JsValue::undefined(), &[this.clone(), list], ctx)
+            });
+            target.insert_property(
+                js_string!("ancestorOrigins"),
+                PropertyDescriptor::builder()
+                    .get(function(ctx, read, "get ancestorOrigins", 0, false))
+                    .enumerable(true)
+                    .configurable(false)
+                    .build(),
+            );
             // The Location conversion methods are unforgeable own properties.
             for name in ["valueOf", "toString"] {
                 let key = JsString::from(name);
@@ -2664,6 +2688,44 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
             ctx,
             member_holder,
             &AttrDef {
+                name: "referrerPolicy",
+                getter: |this, _, ctx| {
+                    let element = this_node(this, I::HTMLIFrameElement, ctx)?;
+                    let value = runtime(ctx)
+                        .page
+                        .dom
+                        .borrow()
+                        .attr(element, "referrerpolicy")
+                        .unwrap_or_default()
+                        .to_ascii_lowercase();
+                    match value.as_str() {
+                        "no-referrer"
+                        | "no-referrer-when-downgrade"
+                        | "origin"
+                        | "origin-when-cross-origin"
+                        | "same-origin"
+                        | "strict-origin"
+                        | "strict-origin-when-cross-origin"
+                        | "unsafe-url" => Ok(JsString::from(value.as_str()).into()),
+                        _ => Ok(js_string!("").into()),
+                    }
+                },
+                setter: Some(|this, args, ctx| {
+                    let element = this_node(this, I::HTMLIFrameElement, ctx)?;
+                    let value = string_from_js(arg(args, 0), ctx)?;
+                    with_ce_reactions(ctx, |ctx| {
+                        let result = with_cx(ctx, |cx| {
+                            catpaw_web::reflect::set_string(cx, element, "referrerpolicy", value)
+                        });
+                        ret(result, ctx)
+                    })
+                }),
+            },
+        );
+        define_attr(
+            ctx,
+            member_holder,
+            &AttrDef {
                 name: "loading",
                 getter: |this, _, ctx| {
                     let element = this_node(this, I::HTMLIFrameElement, ctx)?;
@@ -4388,6 +4450,7 @@ fn install_frame_properties(ctx: &mut Context, proto: &JsObject) {
     const WEB: &[&str] = &[
         "Selection",
         "Range",
+        "DOMParser",
         "Element",
         "HTMLElement",
         "Node",
@@ -4411,6 +4474,40 @@ fn install_frame_properties(ctx: &mut Context, proto: &JsObject) {
                 return Ok(JsValue::undefined());
             };
             let rt = runtime(ctx);
+            if name == "DOMParser" {
+                if let Some(ctor) = rt.parsers.borrow().get(&doc).cloned() {
+                    return Ok(ctor.into());
+                }
+                rt.ensure(I::DOMParser, ctx)?;
+                let ctor = function(
+                    ctx,
+                    NativeFunction::from_copy_closure(move |new_target, _, ctx| {
+                        if new_target.is_undefined() {
+                            return Err(type_error("DOMParser requires new"));
+                        }
+                        let id = with_cx(ctx, |cx| catpaw_web::parser_for_document(cx, doc))
+                            .map_err(|e| exception_to_js(e, ctx))?;
+                        runtime(ctx).wrap_object(id, ctx)
+                    }),
+                    "DOMParser",
+                    0,
+                    true,
+                );
+                let proto = rt.proto(I::DOMParser).ok_or_else(illegal_invocation)?;
+                ctor.insert_property(
+                    js_string!("prototype"),
+                    PropertyDescriptor::builder()
+                        .value(proto)
+                        .writable(false)
+                        .configurable(false)
+                        .enumerable(false)
+                        .build(),
+                );
+                let mut parsers = rt.parsers.borrow_mut();
+                parsers.retain(|&id, _| rt.page.frames.document_owner(id).is_some());
+                parsers.insert(doc, ctor.clone());
+                return Ok(ctor.into());
+            }
             if WEB.contains(&name) {
                 let Some(def) = crate::generated::INTERFACES
                     .iter()
@@ -4824,6 +4921,21 @@ pub fn consume_body(
     ret(result, ctx)
 }
 
+fn string_list_api(ctx: &mut Context) -> JsResult<JsObject> {
+    let rt = runtime(ctx);
+    if let Some(api) = rt.string_lists.borrow().clone() {
+        return Ok(api);
+    }
+    let api = ctx
+        .eval(boa_engine::Source::from_bytes(include_str!(
+            "extensions/string-list.js"
+        )))?
+        .as_object()
+        .ok_or_else(|| type_error("Missing DOMStringList"))?;
+    rt.string_lists.replace(Some(api.clone()));
+    Ok(api)
+}
+
 fn storage_manager_api(ctx: &mut Context) -> JsResult<JsObject> {
     let rt = runtime(ctx);
     if let Some(value) = rt.storage_manager.borrow().clone() {
@@ -5221,6 +5333,7 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
                 let connect = function(ctx, connect, "connect", 2, false);
                 extension_call(ctx, include_str!("extensions/shared.js"), &[connect.into()])?
             }
+            "DOMStringList" => string_list_api(ctx)?.get(js_string!("DOMStringList"), ctx)?,
             "StorageManager" | "Permissions" | "PermissionStatus" => {
                 storage_manager_api(ctx)?.get(JsString::from(key), ctx)?
             }
@@ -5381,6 +5494,7 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
     lazy_builtin(ctx, "SharedWorker");
     if rt.realm.get() == Realm::Window {
         lazy_builtin(ctx, "ValidityState");
+        lazy_builtin(ctx, "DOMStringList");
     }
     lazy_builtin(ctx, "Origin");
     lazy_builtin(ctx, "EventSource");
