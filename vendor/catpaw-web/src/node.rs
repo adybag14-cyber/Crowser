@@ -192,6 +192,15 @@ fn hierarchy(message: &str) -> Exception {
 /// Whether `node` is `other` or one of its ancestors, crossing from a
 /// template's contents (or a shadow root) to its host.
 fn is_host_including_inclusive_ancestor(dom: &Dom, node: NodeId, other: NodeId) -> bool {
+    // A newly created leaf cannot contain the proposed parent. Keep
+    // the host check for elements with otherwise invisible descendants.
+    if dom.first_child(node).is_none()
+        && dom
+            .element(node)
+            .is_none_or(|e| e.template_contents.is_none() && e.shadow_root.is_none())
+    {
+        return node == other;
+    }
     let mut cur = other;
     loop {
         if cur == node {

@@ -1,5 +1,22 @@
 # Browser client compatibility
 
+## Dev.98
+
+The [native preview source](https://github.com/adybag14-cyber/Crowser/commit/271616b3567493be330ff696061f1d0dfd363d48) passed **258 of 360** cases. Blood 0.1.1 passed **345**. The comparison uses the same 360 test names, including repeated names in occurrence order, and the same Blood results. The upstream case files and runner matched the [pinned checkout](https://github.com/context-dot-dev/blood-browser/tree/7930f96fe879378198cea02b83ea434246986418/tests/cdp) byte for byte.
+
+| Client | Cases | Dev.4 | Dev.98 | Blood | Both dev.98 and Blood |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Playwright | 163 | 90 | 101 | 156 | 97 |
+| Puppeteer | 157 | 114 | 117 | 157 | 117 |
+| Direct CDP | 40 | 40 | 40 | 32 | 32 |
+| Total | 360 | 244 | 258 | 345 | 246 |
+
+Dev.98 gained 15 cases and lost the Playwright fill case relative to dev.4. Gains included frame DOM methods, dialogs, stylesheet injection, selection and masked screenshots. The [individual outcomes](0.3.0-dev.98-protocol.json) include every failure. Client tests ran during other development activity, which can affect deadlines. They are separate from WPT.
+
+The executable SHA-256 is `d71710e9d02f3c9df48a098728710fd178231c791a65bd8fe438721f29b9f5b2`. This matches the [complete dev.98 WPT run](../wpt/0.3.0-dev.98/README.md).
+
+## Dev.4
+
 The native [controller build at db9b616](https://github.com/adybag14-cyber/Crowser/tree/db9b6169340fa108fa14561943d6336c59ca6310) passed **244 of 360** upstream cases on Linux x64. It recovered 22 cases without losing an earlier pass. The original Blood Browser 0.1.1 passed 345. Protocol coverage alone does not predict the outcome of a full client suite.
 
 | Client | Cases | Crowser 0.3.0-dev.2 | Crowser 0.3.0-dev.4 | Blood 0.1.1 | Both newer Crowser and Blood |

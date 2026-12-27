@@ -7904,3 +7904,54 @@ fn anchored_position_stays_stable_when_the_original_side_becomes_available() {
     ]);
     assert_eq!(out, json!([200, 310, 10]));
 }
+
+#[test]
+fn detached_subtree_roots_survive_clone_move_detach_and_shadow_boundaries() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><main></main><aside></aside>"#,
+        "--script",
+        r#"let root=document.createElement('article'),end=root;
+ for(let i=0;i<2500;i++){const el=document.createElement('div');end.appendChild(el);end=el}
+ let leaf=document.createTextNode('last');end.append(leaf);
+ const clone=root.cloneNode(true);
+ let log=[leaf.getRootNode()===root,clone.textContent,clone.firstChild.getRootNode()===clone];
+ const host=document.querySelector('main'),shadow=host.attachShadow({mode:'open',clonable:true});
+ shadow.append(root);
+ log.push(leaf.getRootNode()===shadow,leaf.getRootNode({composed:true})===document,leaf.isConnected);
+ try{root.append(host)}catch(e){log.push(e.name)}
+ const copy=host.cloneNode(true);
+ log.push(copy.shadowRoot.firstChild.getRootNode()===copy.shadowRoot,copy.shadowRoot.textContent);
+ document.querySelector('aside').append(root);log.push(leaf.getRootNode()===document);
+ root.remove();log.push(leaf.getRootNode()===root,leaf.isConnected);log"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true,
+            "last",
+            true,
+            true,
+            true,
+            true,
+            "HierarchyRequestError",
+            true,
+            "last",
+            true,
+            true,
+            false
+        ])
+    );
+}
+#[test]
+fn template_contents_retain_a_separate_root_through_cloning() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><template id=t><b>first</b><template><i>inner</i></template><b>last</b></template>",
+        "--script",
+        "let a=t.cloneNode(true),c=a.content,n=c.children[1].content;[c.children.length,c.firstChild.textContent,c.lastChild.textContent,n.textContent,c.firstChild.getRootNode()===c,n.firstChild.getRootNode()===n]",
+    ]);
+    assert_eq!(out, json!([3, "first", "last", "inner", true, true]));
+}

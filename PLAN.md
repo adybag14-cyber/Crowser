@@ -524,3 +524,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 
 - [x] [Dev.98](bench/wpt/0.3.0-dev.98/README.md) passes both Blood file-count gates on a single native binary. Leads of 240 functional and 242 visual files. A separate common nonwhite selection favors Crowser by 103.
 - [ ] Close the 107-file deficit when discounting each browser’s own all-white matches. Check progress on dev.106. Target the 4,425 functional and 6,343 visual Chromium-only passes and two outstanding crash deadlines.
+
+- [x] Improve nested DOM construction and cloning while retaining cycle prevention. Next address CSS hover and text editing in real browser clients.

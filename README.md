@@ -26,7 +26,7 @@ The visual count includes 488 fully white matches. Each browser renders its own 
 
 ### Browser clients
 
-The [controller at db9b616](bench/dev/CONTROLLER.md) passed **244 of 360** upstream automation cases, including all 40 direct CDP cases. The remaining failures are in Puppeteer and Playwright. Blood passed 345 cases. These separate client tests cover automation and do not count toward WPT.
+The [native dev.98 client comparison](bench/dev/CONTROLLER.md) passed **258 of 360** upstream automation cases. That includes 101 of 163 Playwright cases, 117 of 157 Puppeteer cases and all 40 direct CDP cases. Blood passed 345 overall. These tests are separate from WPT.
 
 ### Native Linux performance
 

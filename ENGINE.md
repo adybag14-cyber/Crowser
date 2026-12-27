@@ -571,3 +571,7 @@ Scripted and static capture use the same form-control drawing code, including ga
 ## 0.3.0-dev.106 development
 
 Positioned elements remember a fitting alternative across successive layout trees. The choice is checked against the originating element, layout parent, base declarations and chosen fallback. Frame processing records the last choice after script callbacks. Intermediate style reads do not commit a placement. Explicit anchor offsets within a position-area now use that track’s bounds.
+
+## 0.3.0-dev.107 development
+
+Tree-root lookup uses the current light tree. Inserting a leaf avoids walking its new ancestors when no host relationship is possible. A cross-tree move updates the roots of its ordinary descendants and keeps template and shadow trees separate. Clones are linked top down with an explicit work list. Moving a large subtree across roots still visits each moved node.

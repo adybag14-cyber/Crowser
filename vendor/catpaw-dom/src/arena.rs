@@ -246,6 +246,9 @@ pub enum NodeKind {
 #[derive(Debug)]
 pub struct Node {
     parent: Option<NodeId>,
+    // The light-tree root. Detached roots, documents, template content
+    // and shadow roots have no parent and name themselves implicitly.
+    tree_root: Option<NodeId>,
     prev_sibling: Option<NodeId>,
     next_sibling: Option<NodeId>,
     first_child: Option<NodeId>,
@@ -262,6 +265,7 @@ impl Node {
     pub fn new(kind: NodeKind) -> Self {
         Self {
             parent: None,
+            tree_root: None,
             prev_sibling: None,
             next_sibling: None,
             first_child: None,
@@ -904,11 +908,7 @@ impl Dom {
 
     /// The root of the tree containing `id` (the node without a parent).
     pub fn root_of(&self, id: NodeId) -> NodeId {
-        let mut cur = id;
-        while let Some(p) = self.nodes[cur].parent {
-            cur = p;
-        }
-        cur
+        self.nodes[id].tree_root.unwrap_or(id)
     }
 
     /// The root of the tree containing `id`, crossing from a shadow root to
@@ -1233,7 +1233,8 @@ impl Dom {
             reference.is_none_or(|r| self.nodes[r].parent == Some(parent)),
             "reference node is not a child of parent"
         );
-        self.detach(child);
+        self.unlink(child);
+        self.set_tree_root(child, self.root_of(parent));
         self.log(Change::Inserted {
             parent,
             node: child,
@@ -1289,6 +1290,25 @@ impl Dom {
     /// Removes `id` from its parent. The node and its subtree stay alive in
     /// the arena until [`Dom::remove_subtree`] frees them.
     pub fn detach(&mut self, id: NodeId) {
+        self.unlink(id);
+        self.set_tree_root(id, id);
+    }
+
+    /// Update only the moved light tree, never a host's separate roots.
+    /// Same-tree moves avoid two subtree walks through a temporary detach.
+    fn set_tree_root(&mut self, id: NodeId, root: NodeId) {
+        if self.root_of(id) == root {
+            return;
+        }
+        self.nodes[id].tree_root = (id != root).then_some(root);
+        let mut next = self.nodes[id].first_child;
+        while let Some(child) = next {
+            self.nodes[child].tree_root = Some(root);
+            next = self.next_in_preorder(child, id);
+        }
+    }
+
+    fn unlink(&mut self, id: NodeId) {
         let (parent, prev, next) = {
             let n = &self.nodes[id];
             (n.parent, n.prev_sibling, n.next_sibling)
@@ -1330,7 +1350,7 @@ impl Dom {
     /// Detaches `id` and frees it together with its whole subtree
     /// (including template contents).
     pub fn remove_subtree(&mut self, id: NodeId) {
-        self.detach(id);
+        self.unlink(id);
         self.log(Change::Freed(id));
         let mut stack = vec![id];
         while let Some(n) = stack.pop() {
@@ -1389,10 +1409,41 @@ impl Dom {
         }
     }
 
-    /// Deep-clones `id` (including template contents) into a new detached
-    /// subtree and returns its root. Parser flags such as "already started"
-    /// and the form owner are not copied, per the DOM cloning steps.
+    /// Deep clone without recursive stack growth. Link each copy before
+    /// filling it so root updates cost constant time per ordinary node.
     pub fn clone_subtree(&mut self, id: NodeId) -> NodeId {
+        let result = self.clone_single(id);
+        let mut work = vec![(id, result)];
+        while let Some((source, copy)) = work.pop() {
+            if let (Some(old), Some(new)) = (self.element(source), self.element(copy)) {
+                if let (Some(a), Some(b)) = (old.template_contents, new.template_contents) {
+                    work.push((a, b));
+                }
+                if let (Some(a), Some(b)) = (old.shadow_root, new.shadow_root) {
+                    work.push((a, b));
+                }
+            }
+            let mut next = self.first_child(source);
+            while let Some(child) = next {
+                next = self.next_sibling(child);
+                let new = self.clone_single(child);
+                self.append_child(copy, new);
+                if self.first_child(child).is_some()
+                    || self
+                        .element(child)
+                        .is_some_and(|e| e.template_contents.is_some() || e.shadow_root.is_some())
+                {
+                    work.push((child, new));
+                }
+            }
+        }
+        if matches!(self.kind(id), NodeKind::Document(_)) {
+            self.adopt_subtree(result, result);
+        }
+        result
+    }
+
+    fn clone_single(&mut self, id: NodeId) -> NodeId {
         let (kind, template_contents) = match &self.nodes[id].kind {
             NodeKind::Element(el) => {
                 let mut cloned = ElementData::new(el.name.clone(), el.attrs.clone());
@@ -1415,23 +1466,11 @@ impl Dom {
         let new = self.create(kind);
         self.nodes[new].owner = if is_document { new } else { owner };
         self.nodes[new].cdata = self.nodes[id].cdata;
-        self.clone_shadow_tree(id, new, true);
+        self.clone_shadow_tree(id, new, false);
         if let Some(contents) = template_contents {
-            let new_contents = self.create_fragment(FragmentKind::TemplateContents { host: new });
-            let kids: Vec<NodeId> = self.children(contents).collect();
-            for c in kids {
-                let cc = self.clone_subtree(c);
-                self.append_child(new_contents, cc);
-            }
-            self.element_mut(new).unwrap().template_contents = Some(new_contents);
-        }
-        let kids: Vec<NodeId> = self.children(id).collect();
-        for c in kids {
-            let cc = self.clone_subtree(c);
-            self.append_child(new, cc);
-        }
-        if is_document {
-            self.adopt_subtree(new, new);
+            let fragment = self.create_fragment(FragmentKind::TemplateContents { host: new });
+            self.nodes[fragment].owner = self.nodes[contents].owner;
+            self.element_mut(new).unwrap().template_contents = Some(fragment);
         }
         new
     }
@@ -1597,6 +1636,31 @@ mod tests {
     }
 
     #[test]
+    fn subtree_root_follows_detach_reparent_and_clone() {
+        let mut dom = Dom::new();
+        let doc = dom.document();
+        let a = p(&mut dom, "section");
+        let b = p(&mut dom, "aside");
+        let c = p(&mut dom, "span");
+        let d = dom.create_text("leaf");
+        dom.append_child(a, c);
+        dom.append_child(c, d);
+        assert_eq!(dom.root_of(d), a);
+        dom.append_child(doc, a);
+        assert_eq!(dom.root_of(d), doc);
+        dom.detach(c);
+        assert_eq!(dom.root_of(d), c);
+        dom.append_child(b, c);
+        assert_eq!(dom.root_of(d), b);
+        let copy = dom.clone_subtree(b);
+        assert!(dom.descendants(copy).all(|n| dom.root_of(n) == copy));
+        dom.append_child(a, b);
+        dom.insert_before(a, c, Some(b));
+        assert_eq!(dom.root_of(d), doc);
+        assert!(dom.descendants(copy).all(|n| dom.root_of(n) == copy));
+    }
+
+    #[test]
     fn the_journal_logs_changes_and_skips_bookkeeping() {
         let mut dom = Dom::new();
         let doc = dom.document();
@@ -1629,9 +1693,18 @@ mod tests {
 
         // Bookkeeping that no cache reads is written without a trace.
         dom.set_script_already_started(script, true);
-        dom.set_custom_element_state(div, CustomElementState::Failed);
         dom.set_is_value(div, Some("x-y".into()));
         assert_eq!(dom.version(), after_writes);
+
+        // A real state change invalidates :defined. Repeating the
+        // same state must not create another journal entry.
+        dom.set_custom_element_state(div, CustomElementState::Failed);
+        dom.set_custom_element_state(div, CustomElementState::Failed);
+        assert_eq!(
+            dom.changes_since(after_writes).unwrap(),
+            &[Change::Data(div)]
+        );
+        let after_state = dom.version();
         assert!(dom.element(script).unwrap().script_already_started);
         assert_eq!(
             dom.element(div).unwrap().custom_element_state,
@@ -1643,7 +1716,7 @@ mod tests {
         dom.append_child(doc, script);
         dom.remove_subtree(div);
         assert_eq!(
-            dom.changes_since(after_writes).unwrap(),
+            dom.changes_since(after_state).unwrap(),
             &[
                 Change::Removed {
                     parent: div,
