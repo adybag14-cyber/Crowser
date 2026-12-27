@@ -6320,10 +6320,10 @@ pub mod canvas_rendering_context2_d {
     ) -> JsResult<JsValue> {
         let _ = (this_js, args);
         let this = rt::this_object(this_js, I::CanvasRenderingContext2D, ctx)?;
-        if args.len() >= 2 && rt::arg(args, 0).is_number() {
+        if args.len() >= 2 {
             rt::require_args(args, 2, "CanvasRenderingContext2D.createImageData")?;
-            let a0 = rt::arg(args, 0).to_i32(ctx)?;
-            let a1 = rt::arg(args, 1).to_i32(ctx)?;
+            let a0 = rt::pixel_coordinate(rt::arg(args, 0), ctx)?;
+            let a1 = rt::pixel_coordinate(rt::arg(args, 1), ctx)?;
             let a2 = <web::ImageDataSettings as FromJs>::from_js(rt::arg(args, 2), ctx)?;
             let r = rt::with_cx(ctx, |cx| {
                 <Web as web::CanvasImageDataImpl>::create_image_data(cx, this, a0, a1, a2)
@@ -6351,10 +6351,10 @@ pub mod canvas_rendering_context2_d {
         let _ = (this_js, args);
         let this = rt::this_object(this_js, I::CanvasRenderingContext2D, ctx)?;
         rt::require_args(args, 4, "CanvasRenderingContext2D.getImageData")?;
-        let a0 = rt::arg(args, 0).to_i32(ctx)?;
-        let a1 = rt::arg(args, 1).to_i32(ctx)?;
-        let a2 = rt::arg(args, 2).to_i32(ctx)?;
-        let a3 = rt::arg(args, 3).to_i32(ctx)?;
+        let a0 = rt::pixel_coordinate(rt::arg(args, 0), ctx)?;
+        let a1 = rt::pixel_coordinate(rt::arg(args, 1), ctx)?;
+        let a2 = rt::pixel_coordinate(rt::arg(args, 2), ctx)?;
+        let a3 = rt::pixel_coordinate(rt::arg(args, 3), ctx)?;
         let a4 = <web::ImageDataSettings as FromJs>::from_js(rt::arg(args, 4), ctx)?;
         let r = rt::with_cx(ctx, |cx| {
             <Web as web::CanvasImageDataImpl>::get_image_data(cx, this, a0, a1, a2, a3, a4)
@@ -6372,12 +6372,12 @@ pub mod canvas_rendering_context2_d {
         if args.len() >= 7 && true {
             rt::require_args(args, 7, "CanvasRenderingContext2D.putImageData")?;
             let a0 = rt::object_from_js(rt::arg(args, 0), I::ImageData, ctx)?;
-            let a1 = rt::arg(args, 1).to_i32(ctx)?;
-            let a2 = rt::arg(args, 2).to_i32(ctx)?;
-            let a3 = rt::arg(args, 3).to_i32(ctx)?;
-            let a4 = rt::arg(args, 4).to_i32(ctx)?;
-            let a5 = rt::arg(args, 5).to_i32(ctx)?;
-            let a6 = rt::arg(args, 6).to_i32(ctx)?;
+            let a1 = rt::pixel_coordinate(rt::arg(args, 1), ctx)?;
+            let a2 = rt::pixel_coordinate(rt::arg(args, 2), ctx)?;
+            let a3 = rt::pixel_coordinate(rt::arg(args, 3), ctx)?;
+            let a4 = rt::pixel_coordinate(rt::arg(args, 4), ctx)?;
+            let a5 = rt::pixel_coordinate(rt::arg(args, 5), ctx)?;
+            let a6 = rt::pixel_coordinate(rt::arg(args, 6), ctx)?;
             let r = rt::with_cx(ctx, |cx| {
                 <Web as web::CanvasImageDataImpl>::put_image_data_overload2(
                     cx, this, a0, a1, a2, a3, a4, a5, a6,
@@ -6387,8 +6387,8 @@ pub mod canvas_rendering_context2_d {
         } else if args.len() >= 3 && true {
             rt::require_args(args, 3, "CanvasRenderingContext2D.putImageData")?;
             let a0 = rt::object_from_js(rt::arg(args, 0), I::ImageData, ctx)?;
-            let a1 = rt::arg(args, 1).to_i32(ctx)?;
-            let a2 = rt::arg(args, 2).to_i32(ctx)?;
+            let a1 = rt::pixel_coordinate(rt::arg(args, 1), ctx)?;
+            let a2 = rt::pixel_coordinate(rt::arg(args, 2), ctx)?;
             let r = rt::with_cx(ctx, |cx| {
                 <Web as web::CanvasImageDataImpl>::put_image_data(cx, this, a0, a1, a2)
             });

@@ -324,4 +324,6 @@ The [dev.40 results](bench/wpt/0.3.0-dev.40/README.md) leave 1,552 more function
 - [ ] Repeat the fixed browser jobs and the one remaining inconclusive CLI job with the same input and warmup.
 - [x] Extend FileReader, Blob and worker APIs, then check the entire selected FileAPI directory.
 
-- [ ] Check canvas pixel bounds and partial writes, including offscreen canvases.
+- [x] Check canvas pixel bounds and partial writes, including offscreen canvases.
+
+- [ ] Extend canvas typography state, relative font sizes and glyph shaping.

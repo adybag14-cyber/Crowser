@@ -305,3 +305,7 @@ The HTML tokenizer reads lowercase ASCII tag names and ordinary quoted attribute
 [File API](https://w3c.github.io/FileAPI/) reads keep a generation number so events from an aborted operation cannot overwrite a later read. Progress runs during loading and empty inputs skip it. Array buffer results retain their identity. Text reads use the explicit label, then the MIME charset, and default to UTF-8, with BOM handling. Blob streams support text decoding. Workers can use FileReaderSync. Blob slices use clamped offsets and detached views contribute no bytes. Request clones and opened XHR objects retain a reference to the resolved blob even when the URL is revoked. New requests must still resolve the name and use GET.
 
 Cross-document revocation, worker partitions, MIME parameter parsing, byte ranges and teardown during a read need further work. The pinned Chromium build differs on the charset fallback and a read started by an abort listener. The tests for those cases follow the File API requirements.
+
+## 0.3.0-dev.48 development
+
+[Canvas pixel operations](https://html.spec.whatwg.org/multipage/canvas.html#pixel-manipulation) enforce signed coordinate ranges, leave out-of-bounds samples transparent, normalize negative dirty rectangles and clip before copying. The drawing code treats an empty stroke rectangle as a no-op, includes points on path edges and ignores nonfinite corner radii. Path curves are still approximated by segments for hit tests. High dynamic range and floating-point image data are incomplete.

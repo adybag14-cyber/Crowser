@@ -1528,20 +1528,16 @@ impl web::CanvasImageDataImpl for Web {
     ) -> Fallible<()> {
         ctx(cx, this, |c| readable(&c.bitmap.borrow()))??;
         let (w, h, data) = image_data_bytes(cx, image_data)?;
-        let (mut x0, mut dw) = (dirty_x, dirty_width);
-        let (mut y0, mut dh) = (dirty_y, dirty_height);
-        if dw < 0 {
-            x0 += dw;
-            dw = -dw;
-        }
-        if dh < 0 {
-            y0 += dh;
-            dh = -dh;
-        }
-        let x0 = x0.max(0);
-        let y0 = y0.max(0);
-        let x1 = (dirty_x.max(x0) + dw).min(w as i32);
-        let y1 = (dirty_y.max(y0) + dh).min(h as i32);
+        // Intersect endpoints, not the clamped origin plus the original
+        // extent. Widen first so even i32::MIN is a valid negative extent.
+        let axis = |origin: i32, extent: i32, limit: u32| {
+            let a = i64::from(origin);
+            let b = a + i64::from(extent);
+            let bound = |n: i64| n.clamp(0, i64::from(limit)) as i32;
+            (bound(a.min(b)), bound(a.max(b)))
+        };
+        let (x0, x1) = axis(dirty_x, dirty_width, w);
+        let (y0, y1) = axis(dirty_y, dirty_height, h);
         if x1 <= x0 || y1 <= y0 {
             return Ok(());
         }
@@ -1552,7 +1548,7 @@ impl web::CanvasImageDataImpl for Web {
             part.extend_from_slice(&data[start..start + (cw * 4) as usize]);
         }
         with_canvas(cx, this, |c| {
-            c.put_image_data(&part, cw, ch, dx + x0, dy + y0)
+            c.put_image_data(&part, cw, ch, dx.saturating_add(x0), dy.saturating_add(y0))
         })
     }
 }
@@ -1755,7 +1751,7 @@ fn with_path<R>(cx: &Cx<'_>, this: ObjectId, f: impl FnOnce(&mut Path2d) -> R) -
 
 fn radii_of(
     radii: web::DoubleOrDOMPointInitOrDoubleOrDOMPointInitSequence,
-) -> Fallible<[(f32, f32); 4]> {
+) -> Fallible<Option<[(f32, f32); 4]>> {
     use web::DoubleOrDOMPointInit as Radius;
     use web::DoubleOrDOMPointInitOrDoubleOrDOMPointInitSequence as List;
     let values = match radii {
@@ -1774,18 +1770,21 @@ fn radii_of(
             Radius::Double(d) => (*d, *d),
             Radius::DOMPointInit(p) => (p.x, p.y),
         };
+        if !x.is_finite() || !y.is_finite() {
+            return Ok(None);
+        }
         if x < 0. || y < 0. {
             return Err(Exception::range_error("Corner radii must not be negative"));
         }
         sizes[i] = (f(x), f(y));
     }
     let [a, b, c, d] = sizes;
-    Ok(match values.len() {
+    Ok(Some(match values.len() {
         1 => [a; 4],
         2 => [a, b, a, b],
         3 => [a, b, c, b],
         _ => [a, b, c, d],
-    })
+    }))
 }
 
 impl web::CanvasPathImpl for Web {
@@ -1861,7 +1860,9 @@ impl web::CanvasPathImpl for Web {
         if ![x, y, w, h].into_iter().all(f64::is_finite) {
             return Ok(());
         }
-        let radii = radii_of(radii)?;
+        let Some(radii) = radii_of(radii)? else {
+            return Ok(());
+        };
         with_path(cx, this, |p| p.round_rect(f(x), f(y), f(w), f(h), radii))
     }
     #[allow(clippy::too_many_arguments)]
@@ -2042,14 +2043,14 @@ impl web::ImageDataImpl for Web {
         sh: Option<u32>,
         _settings: web::ImageDataSettings,
     ) -> Fallible<ObjectId> {
-        if sw == 0 || !data.len().is_multiple_of(4) || data.is_empty() {
+        if !data.len().is_multiple_of(4) || data.is_empty() {
             return Err(Exception::dom(
                 "InvalidStateError",
                 "the data length must be a non-zero multiple of 4",
             ));
         }
         let pixels = (data.len() / 4) as u32;
-        if !pixels.is_multiple_of(sw) {
+        if sw == 0 || !pixels.is_multiple_of(sw) {
             return Err(Exception::dom(
                 "IndexSizeError",
                 "the data length is not a multiple of the width",

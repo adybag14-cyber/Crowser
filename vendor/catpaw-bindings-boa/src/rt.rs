@@ -2353,6 +2353,17 @@ fn encode_into(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<
     Ok(summary.into())
 }
 
+/// Web IDL [EnforceRange] long truncates fractions before the range check.
+pub fn pixel_coordinate(v: &JsValue, ctx: &mut Context) -> JsResult<i32> {
+    let n = v.to_number(ctx)?.trunc();
+    if !(i32::MIN as f64..=i32::MAX as f64).contains(&n) {
+        return Err(type_error(
+            "Pixel coordinate is outside the signed 32-bit range",
+        ));
+    }
+    Ok(n as i32)
+}
+
 fn image_data_ctor(new_target: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     use catpaw_web::{Web, generated as web};
     require_new(new_target, "ImageData")?;
@@ -2362,6 +2373,12 @@ fn image_data_ctor(new_target: &JsValue, args: &[JsValue], ctx: &mut Context) ->
         .as_object()
         .is_some_and(|obj| JsTypedArray::from_object(obj).is_ok());
     let id = if array {
+        let array = first.as_object().ok_or_else(illegal_invocation)?;
+        if boa_engine::object::builtins::JsUint8ClampedArray::from_object(array.clone()).is_err()
+            && boa_engine::object::builtins::JsFloat32Array::from_object(array).is_err()
+        {
+            return Err(type_error("Unsupported ImageData array type"));
+        }
         let data = buffer_from_js(first, ctx)?;
         let w = arg(args, 1).to_u32(ctx)?;
         let h = if arg(args, 2).is_undefined() {

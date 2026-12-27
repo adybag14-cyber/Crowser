@@ -5409,3 +5409,53 @@ fn blob_fetch_and_xhr_capture_the_resource_before_revocation() {
     ]);
     assert_eq!(out, json!(["retained", "retained", "TypeError", 0]));
 }
+
+#[test]
+fn canvas_dirty_rectangles_clip_and_reverse_without_displacing_pixels() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><canvas width=6 height=3 id="tile"></canvas>"#,
+        "--script",
+        r#"const x=tile.getContext("2d");const data=x.createImageData(4,2);
+        for(let i=0;i<8;i++){data.data[i*4]=i+1;data.data[i*4+3]=255}
+        x.putImageData(data,1,1,3,2,-2,-1);x.putImageData(data,1,0,-2,0,3,1);
+        const a=Array.from(x.getImageData(0,0,6,3).data).filter((_,i)=>i%4===0);
+        a.push(...x.getImageData(7,0,1,1).data);a"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 7, 0, 0, 0, 0, 0, 0
+        ])
+    );
+}
+
+#[test]
+fn pixel_apis_enforce_ranges_and_path_edges_are_inclusive() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><canvas width=10 height=10 id="tile"></canvas>"#,
+        "--script",
+        r#"const ctx=tile.getContext('2d'),a=[];
+        for(const f of [()=>ctx.createImageData(Infinity,2),()=>ctx.getImageData(1,NaN,3,2),()=>ctx.putImageData(ctx.createImageData(2,2),0,0,0,0,2,2**32),()=>new ImageData(new Uint8ClampedArray(4),0),()=>new ImageData(new Uint8Array(4),1)]){
+        try{f();a.push(false)}catch(e){a.push(e.name)}}
+        ctx.rect(2,1,6,7);ctx.roundRect(0,0,1,1,[-Infinity]);a.push(ctx.isPointInPath(8,1),ctx.isPointInPath(8,8),ctx.isPointInPath(8.01,5));
+        ctx.lineCap="round";ctx.lineWidth=8;ctx.strokeRect(5,5,0,0);a.push(ctx.getImageData(5,5,1,1).data[3]);a"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            "TypeError",
+            "TypeError",
+            "TypeError",
+            "IndexSizeError",
+            "TypeError",
+            true,
+            true,
+            false,
+            0
+        ])
+    );
+}

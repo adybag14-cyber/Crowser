@@ -1285,8 +1285,16 @@ impl Canvas2d {
     }
 
     pub fn stroke_rect(&mut self, x: f32, y: f32, w: f32, h: f32) {
+        if w == 0. && h == 0. {
+            return;
+        }
         let mut path = Path2d::default();
-        path.rect(x, y, w, h);
+        if w == 0. || h == 0. {
+            path.move_to(x, y);
+            path.line_to(x + w, y + h);
+        } else {
+            path.rect(x, y, w, h);
+        }
         self.stroke_path(&path);
     }
 
@@ -1664,7 +1672,7 @@ impl Canvas2d {
         for row in 0..h {
             for col in 0..w {
                 let (px, py) = (x.saturating_add(col as i32), y.saturating_add(row as i32));
-                if px < 0 || py < 0 {
+                if px < 0 || py < 0 || px as u32 >= self.width() || py as u32 >= self.height() {
                     continue;
                 }
                 let Some(pixel) = self.pixmap.pixel(px as u32, py as u32) else {
@@ -1685,6 +1693,13 @@ impl Canvas2d {
     /// there (no blending, transform or clip, as `putImageData` does).
     pub fn put_image_data(&mut self, data: &[u8], w: u32, h: u32, x: i32, y: i32) {
         if w == 0 || h == 0 || data.len() < (w as usize) * (h as usize) * 4 {
+            return;
+        }
+        if x >= self.width() as i32
+            || y >= self.height() as i32
+            || i64::from(x) + i64::from(w) <= 0
+            || i64::from(y) + i64::from(h) <= 0
+        {
             return;
         }
         let Some(mut part) = Pixmap::new(w, h) else {
@@ -1728,7 +1743,21 @@ fn point_in_path(path: &Path, x: f32, y: f32, even_odd: bool) -> bool {
     let mut crossings = 0u32;
     let mut start = Point::zero();
     let mut last = Point::zero();
+    if !x.is_finite() || !y.is_finite() {
+        return false;
+    }
+    let mut on_edge = false;
     let mut edge = |a: Point, b: Point| {
+        if a != b
+            && x >= a.x.min(b.x)
+            && x <= a.x.max(b.x)
+            && y >= a.y.min(b.y)
+            && y <= a.y.max(b.y)
+        {
+            let dx = f64::from(b.x) - f64::from(a.x);
+            let dy = f64::from(b.y) - f64::from(a.y);
+            on_edge |= (f64::from(x) - f64::from(a.x)) * dy == (f64::from(y) - f64::from(a.y)) * dx;
+        }
         if (a.y > y) != (b.y > y) {
             let t = (y - a.y) / (b.y - a.y);
             let ix = a.x + t * (b.x - a.x);
@@ -1795,7 +1824,9 @@ fn point_in_path(path: &Path, x: f32, y: f32, even_odd: bool) -> bool {
     if last != start {
         edge(last, start);
     }
-    if even_odd {
+    if on_edge {
+        true
+    } else if even_odd {
         crossings % 2 == 1
     } else {
         winding != 0
