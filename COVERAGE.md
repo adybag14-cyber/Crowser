@@ -6,9 +6,11 @@ Baseline source [7930f96](https://github.com/context-dot-dev/blood-browser/tree/
 
 The [engine guide](ENGINE.md) maps implemented features to source files and identifies which features shipped in each preview. The [WPT progress report](bench/wpt/PROGRESS.md) compares the complete selected files against Blood and Chromium. Its missing-pass counts exclude extra passes on different tests.
 
-The [dev.85 portable release](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.85) passed the package checks on all ten targets. Linux musl x64 also passed the upstream MCP RPC and saved-script suites. Both the native Linux x64 binary and the portable musl x64 binary matched Blood on all 364 CLI extraction inputs. Each program matched 359 component-level expectations. The upstream JS smoke suite on the same package passed 44/49. The five deep recursion cases still timed out on CLI evaluation, capture, HTTP, WebDriver and CDP.
+The [dev.98 preview](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.98) is built from [271616b](https://github.com/adybag14-cyber/Crowser/commit/271616b3567493be330ff696061f1d0dfd363d48). All ten package jobs and both Android Bionic checks passed. The Linux musl x64 package also passed the upstream MCP and saved-script checks. Both the native Linux x64 binary and this package agreed with Blood on all 364 extraction inputs. Each browser matched 359 of the original expected results. The package passed 44 of 49 JavaScript smoke checks. Five extreme recursion cases still timed out across CLI evaluation, screenshots, HTTP, WebDriver and CDP.
 
-The [full controller comparison](bench/dev/CONTROLLER.md) for db9b616 shows 244 of 360 passes, up from 222 in 0.2.2. The controller passed all 40 direct CDP cases. It still missed 73 Playwright and 43 Puppeteer cases, including the Playwright history case that reached the client memory limit. The table below documents the older stable release.
+The [dev.98 native WPT comparison](bench/wpt/0.3.0-dev.98/README.md) first cleared both Blood totals with the same executable. Some visual references match when both images are white. The report shows the impact of two filters and the exact files Chromium passed that Crowser missed.
+
+The [dev.98 client comparison](bench/dev/CONTROLLER.md) passed 258 of 360 cases, including all 40 direct CDP cases. Blood passed 345. The remaining failures include 62 Playwright and 40 Puppeteer cases. Changes to the input and pointer implementation on main postdate this run.
 
 ## 0.2.2 changes
 

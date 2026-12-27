@@ -83,6 +83,8 @@ try {
   await send("Input.dispatchKeyEvent",{type:"rawKeyDown",key:"ArrowLeft",code:"ArrowLeft"});
   await send("Input.insertText",{text:"好"});
   assert.equal((await run("editField.value")).result.value,"A好éB");
+  await send("Input.dispatchKeyEvent",{type:"rawKeyDown",key:"a",code:"KeyA",modifiers:2});
+  assert.equal((await run("[editField.selectionStart,editField.selectionEnd].join()")).result.value,"0,4");
   await run("editField.addEventListener('beforeinput',e=>e.preventDefault(),{once:true})");
   await send("Input.insertText",{text:"ignored"});
   assert.equal((await run("editField.value")).result.value,"A好éB");

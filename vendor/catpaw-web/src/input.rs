@@ -1181,6 +1181,8 @@ pub fn dispatch_key(
     }
     if !text.is_empty() && name != "Enter" {
         key.text = Some(text.into());
+    } else if text.is_empty() && (key.modifiers.ctrl || key.modifiers.meta) {
+        key.text = None;
     }
     match phase {
         "keyDown" | "rawKeyDown" => {

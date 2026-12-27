@@ -530,3 +530,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Check controller text input and hover against both upstream clients. Next expose caret positions from rendered text, including shadow-root retargeting.
 
 - [x] Recover all six selected caret-position cases. Next correct Selection event scheduling, bidi movement, table whitespace and invalid node errors.
+
+- [x] Verify directional selection and control selection events. Next include overlapping boxes, SVG shapes and shadow tree scoping in elementsFromPoint.

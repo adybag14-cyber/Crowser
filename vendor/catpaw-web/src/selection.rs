@@ -36,15 +36,24 @@ pub fn text_selection_changed(cx: &Cx<'_>, node: NodeId, selected: bool) {
                 .borrow_mut()
                 .pending_text_selections
                 .remove(&node);
-            if cx.dom().contains(node) {
-                crate::events::fire(
-                    cx,
-                    EventTargetRef::Node(node),
-                    "selectionchange",
-                    true,
-                    false,
-                );
-            }
+            let target = {
+                let dom = cx.dom();
+                if !dom.contains(node) {
+                    return;
+                }
+                if dom.shadow_host(dom.root_of(node)).is_some() {
+                    dom.owner_document(node)
+                } else {
+                    node
+                }
+            };
+            crate::events::fire(
+                cx,
+                EventTargetRef::Node(target),
+                "selectionchange",
+                target == node,
+                false,
+            );
         });
     }
 }
@@ -129,9 +138,14 @@ fn set_range(
     range: Option<ObjectId>,
     backwards: bool,
 ) -> Fallible<()> {
+    let same_bounds = match (current(cx, this)?, range) {
+        (Some(a), Some(b)) => a == b || range::bounds_of(cx, a)? == range::bounds_of(cx, b)?,
+        (None, None) => true,
+        _ => false,
+    };
     let (old, notify) = with(cx, this, |s| {
         let old = s.range;
-        let notify = !s.change_pending && (old != range || backwards != s.backwards);
+        let notify = !s.change_pending && (!same_bounds || backwards != s.backwards);
         s.range = range;
         s.backwards = backwards;
         s.change_pending |= notify;
@@ -172,6 +186,11 @@ fn in_this_document(cx: &Cx<'_>, this: ObjectId, node: NodeId) -> bool {
 
 fn check_offset(cx: &Cx<'_>, node: NodeId, offset: u32) -> Fallible<()> {
     node::check(cx, node)?;
+    if matches!(cx.dom().kind(node), NodeKind::Doctype(_)) {
+        return Err(Exception::invalid_node_type(
+            "A doctype cannot be a selection boundary.",
+        ));
+    }
     if offset > range::node_length(&cx.dom(), node) {
         return Err(Exception::index_size(
             "The offset is larger than the node's length.",
@@ -209,7 +228,31 @@ fn select(cx: &mut Cx<'_>, this: ObjectId, anchor: Boundary, focus: Boundary) ->
         (anchor, focus)
     };
     let range = range::new_range(cx, start, end);
-    set_range(cx, this, Some(range), backwards)
+    set_range(cx, this, Some(range), backwards)?;
+    let editing_host = {
+        let dom = cx.dom();
+        let mut host = None;
+        for el in std::iter::once(focus.node).chain(dom.ancestors(focus.node)) {
+            if let Some(value) = dom.attr(el, "contenteditable") {
+                if value.eq_ignore_ascii_case("false") {
+                    break;
+                }
+                if value.is_empty()
+                    || value.eq_ignore_ascii_case("true")
+                    || value.eq_ignore_ascii_case("plaintext-only")
+                {
+                    host = Some(el);
+                }
+            }
+        }
+        host.filter(|&n| {
+            crate::element::is_focusable(&dom, n) && dom.owner_document(n) == dom.document()
+        })
+    };
+    if let Some(host) = editing_host {
+        crate::element::move_focus(cx, Some(host));
+    }
+    Ok(())
 }
 
 /// Find a text boundary in document order, using UTF-16 offsets throughout.
@@ -254,6 +297,12 @@ fn movement(
                     | "td"
                     | "th"
                     | "table"
+                    | "thead"
+                    | "tbody"
+                    | "tfoot"
+                    | "col"
+                    | "colgroup"
+                    | "caption"
                     | "h1"
                     | "h2"
                     | "h3"
@@ -566,7 +615,8 @@ impl web::SelectionImpl for Web {
         if !matches!(alter.as_str(), "extend" | "move") {
             return Ok(());
         }
-        let forwards = match direction.unwrap_or_default().to_ascii_lowercase().as_str() {
+        let direction = direction.unwrap_or_default().to_ascii_lowercase();
+        let forwards = match direction.as_str() {
             "forward" | "right" => true,
             "backward" | "left" => false,
             _ => return Ok(()),
@@ -575,7 +625,18 @@ impl web::SelectionImpl for Web {
             return Ok(());
         };
         let grain = granularity.unwrap_or_default().to_ascii_lowercase();
-        let Some(dest) = movement(&cx.dom(), focus, forwards, &grain) else {
+        let visual = if grain == "character" && matches!(direction.as_str(), "left" | "right") {
+            crate::layout::with_layout(cx.page, |tree, dom| {
+                tree.visual_caret_step(dom, focus.node, focus.offset, forwards)
+            })
+            .map(|offset| Boundary {
+                node: focus.node,
+                offset,
+            })
+        } else {
+            None
+        };
+        let Some(dest) = visual.or_else(|| movement(&cx.dom(), focus, forwards, &grain)) else {
             return Ok(());
         };
         select(
@@ -626,7 +687,28 @@ impl web::SelectionImpl for Web {
 
     fn stringify(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<String> {
         match current(cx, this)? {
-            Some(range) => <Web as web::RangeImpl>::stringify(cx, range),
+            Some(range) => {
+                let (start, end) = range::bounds_of(cx, range)?;
+                if start == end {
+                    return Ok(String::new());
+                }
+                if cx.dom().owner_document(start.node) != cx.page.document() {
+                    return <Web as web::RangeImpl>::stringify(cx, range);
+                }
+                Ok(crate::layout::with_layout(cx.page, |tree, dom| {
+                    let mut result = String::new();
+                    for (node, span) in range::fragments(dom, start, end) {
+                        if let Some((a, b)) = span {
+                            if let Some(text) = tree.selected_text(dom, node, a, b) {
+                                result.push_str(&text);
+                            }
+                        } else if dom.is_html_element(node, "br") {
+                            result.push('\n');
+                        }
+                    }
+                    result
+                }))
+            }
             None => Ok(String::new()),
         }
     }

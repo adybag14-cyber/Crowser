@@ -7991,3 +7991,63 @@ fn svg_caret_uses_viewbox_and_per_glyph_coordinates() {
     ]);
     assert_eq!(out, json!([[true, 0], [true, 1]]));
 }
+
+#[test]
+fn selection_replacement_notifies_only_for_new_endpoints() {
+    let html = r#"<!doctype html><div id=t>A<span style="user-select:none">B</span>C</div><script>
+ let results=[],changes=0,s=getSelection();
+ document.addEventListener('selectionchange',()=>changes++);
+ s.selectAllChildren(t);
+ let first=s.getRangeAt(0);
+ setTimeout(()=>{s.selectAllChildren(t);setTimeout(()=>results=[changes,s.toString(),first===s.getRangeAt(0),s.getRangeAt(0).toString()],20)},20)
+ </script>"#;
+    let out = json(&[
+        "eval",
+        "--html",
+        html,
+        "--wait-function",
+        "results.length===4",
+        "--script",
+        "results",
+    ]);
+    assert_eq!(out, json!([1, "AC", false, "ABC"]));
+}
+#[test]
+fn selection_move_tracks_visual_rtl_boundaries_and_rejects_doctypes() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><div id=t dir=ltr>Hello אבגדהו World</div><div id=e contenteditable>test</div>"#,
+        "--script",
+        r#"let s=getSelection(),moves=[];for(let [offset,dir] of [[4,"right"],[11,"left"],[7,"right"],[14,"left"]]){s.collapse(t.firstChild,offset);for(let i=0;i<3;i++)s.modify("move",dir,"character");moves.push(s.focusOffset)}s.collapse(e,0);moves.push(document.activeElement===e);for(let fn of ["collapse","extend"]){try{s[fn](document.doctype,0)}catch(err){moves.push(err.name)}}moves"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            11,
+            4,
+            14,
+            7,
+            true,
+            "InvalidNodeTypeError",
+            "InvalidNodeTypeError"
+        ])
+    );
+}
+#[test]
+fn shadow_field_change_targets_the_document() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><main id=host></main><script>
+ const seen=[],root=host.attachShadow({mode:'open'});root.innerHTML='<input value=abcdef>';
+ document.addEventListener('selectionchange',ev=>seen.push([ev.target===document,ev.bubbles]));
+ root.firstChild.setSelectionRange(1,3);
+ </script>"#,
+        "--wait-function",
+        "seen.length>0",
+        "--script",
+        "seen",
+    ]);
+    assert_eq!(out, json!([[true, false]]));
+}

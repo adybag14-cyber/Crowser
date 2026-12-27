@@ -1291,6 +1291,85 @@ impl LayoutTree {
         units
     }
 
+    /// Move through a text run in visual order. At a bidi boundary the
+    /// edge in the paragraph's base direction is the primary caret.
+    pub fn visual_caret_step(
+        &self,
+        dom: &Dom,
+        node: NodeId,
+        offset: u32,
+        right: bool,
+    ) -> Option<u32> {
+        let owner = *self.inline_owner.get(node)?;
+        let style = &self.boxes[owner].style;
+        if style.writing_mode.is_vertical() {
+            return None;
+        }
+        let rtl = !style.writing_mode.is_bidi_ltr();
+        let mut cells = self.text_units(dom, node, owner);
+        cells.sort_by(|a, b| a.2.cmp(&b.2).then(a.3.x.total_cmp(&b.3.x)));
+        let mut edges = Vec::new();
+        let mut line = None;
+        for (start, end, row, _, reverse) in cells {
+            let (lo, hi) = if reverse { (end, start) } else { (start, end) };
+            if line != Some(row) {
+                edges.push(lo);
+            } else if rtl == reverse
+                && let Some(last) = edges.last_mut()
+            {
+                *last = lo;
+            }
+            edges.push(hi);
+            line = Some(row);
+        }
+        let i = edges.iter().position(|v| *v == offset)?;
+        edges
+            .get(if right { i + 1 } else { i.checked_sub(1)? })
+            .copied()
+    }
+
+    /// Return the visible text in the selected portion of one node.
+    /// A descendant with explicit text selection overrides an ancestor
+    /// that disables it. Visibility and skipped content are independent.
+    pub fn selected_text(&self, dom: &Dom, node: NodeId, start: u32, end: u32) -> Option<String> {
+        use style::values::computed::{ContentVisibility, UserSelect};
+        let owner = *self.inline_owner.get(node)?;
+        let mut selectable = None;
+        let mut visible = None;
+        for ancestor in dom.ancestors(node) {
+            let Some(s) = self
+                .box_of(ancestor)
+                .map(|id| self.get(id).style.as_ref())
+                .or_else(|| self.inline_style(ancestor).map(|s| s.as_ref()))
+            else {
+                continue;
+            };
+            if s.clone_content_visibility() == ContentVisibility::Hidden {
+                return None;
+            }
+            visible.get_or_insert(
+                s.get_inherited_box().visibility == style::computed_values::visibility::T::Visible,
+            );
+            if selectable.is_none() && s.clone_user_select() != UserSelect::Auto {
+                selectable = Some(s.clone_user_select() != UserSelect::None);
+            }
+        }
+        if visible == Some(false) || selectable == Some(false) {
+            return None;
+        }
+        let raw = dom.node(node).as_text()?;
+        let text = raw.encode_utf16().collect::<Vec<_>>();
+        let mut output = String::new();
+        for (lo, hi, _, _, _) in self.text_units(dom, node, owner) {
+            if hi <= start || lo >= end {
+                continue;
+            }
+            let part = &text[lo.max(start) as usize..hi.min(end) as usize];
+            output.push_str(&String::from_utf16_lossy(part));
+        }
+        Some(output)
+    }
+
     /// Compare the leading and trailing edges in physical space. This
     /// keeps caret hit testing consistent with measured Range fragments.
     pub fn nearest_text_offset(

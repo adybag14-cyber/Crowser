@@ -1,5 +1,7 @@
 # Independent engine development
 
+The [dev.98 preview](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.98) packages [271616b](https://github.com/adybag14-cyber/Crowser/commit/271616b3567493be330ff696061f1d0dfd363d48). The [native comparison](bench/wpt/0.3.0-dev.98/README.md) covers all 50,743 IDs. The [portable checks](packaging/README.md) cover ten targets. Development sections below record subsequent changes separately.
+
 The [dev.85 preview](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.85) packages 1454fd5 for ten targets. [Build evidence](packaging/README.md) includes both Windows and Mac architectures, four Linux packages and both Android CLI checks. [Dev.40](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.40) packages 384899b and passed native checks on both Mac architectures. [Preview dev.33](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.33) packages cb76b14 and adds network iframe embedding checks. [Preview dev.26](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.26) packages b4357e7, including the redirect check missing from dev.17. [0.3.0-dev.8](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.8) packages 2b394c1 for ten destinations. [0.3.0-dev.3](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.3) is the portable preview of aa66453. [0.3.0-dev.2](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.2) is the earlier build at e031853. The [0.2.2 release](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.2.2) remains the stable download. All engine results here exclude Chromium as a runtime dependency.
 
 ## Why extraction and WPT diverged
@@ -583,3 +585,7 @@ Script and keyboard edits share UTF-16 offsets and direction. Arrow keys, range 
 ## 0.3.0-dev.109 development
 
 Document exposes caretPositionFromPoint and the legacy caretRangeFromPoint. Text selections, caret hits and control measurements share the shaped text, including loaded page fonts. Position queries honor explicit shadow roots and support same-origin frames, scaled SVG text and replaced content. General nested SVG text transforms and full support for complex text runs are incomplete.
+
+## 0.3.0-dev.110 development
+
+Selection changes compare logical endpoints and direction even when scripts replace the range object. Visual movement uses the shaped runs and primary caret at bidi boundaries. Selected text skips content excluded by user-select or content visibility. Scripted ranges still expose underlying DOM text. Line boundaries and rich editing behavior remain partial.
