@@ -266,5 +266,5 @@ The [dev.13 native comparison](bench/wpt/0.3.0-dev.13/README.md) needs another 2
 - [x] Include nested scrolling and overflow clips when computing intersection entries and root margins. A dev.28 diagnostic passed 65/167 observer files, up from 47 on dev.23.
 - [x] Implement scroll snap positions, relative scroll stops and re-selection when geometry changes.
 - [x] Anchor visible content across layout changes, including overflow-anchor exclusions.
-- [ ] Expose grid track measurements to the CSS object model and preserve them on layout cache hits.
+- [x] Expose grid track measurements to the CSS object model and preserve them on layout cache hits.
 - [ ] Position out-of-flow elements against named CSS anchors and resolve fallback values.

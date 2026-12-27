@@ -1361,6 +1361,13 @@ impl LayoutGridContainer for LayoutTree {
     where
         Self: 'a;
 
+    fn set_detailed_grid_info(&mut self, id: NodeId, info: taffy::DetailedGridInfo<Atom>) {
+        self.grid_tracks.insert(
+            BoxId::from_taffy(id),
+            std::sync::Arc::new([info.columns, info.rows]),
+        );
+    }
+
     fn get_grid_container_style(&self, id: NodeId) -> Self::GridContainerStyle<'_> {
         self.style_of(id)
     }

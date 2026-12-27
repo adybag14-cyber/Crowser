@@ -210,6 +210,11 @@ impl Reuse {
         while let Some((n, o)) = stack.pop() {
             let old = &self.old.boxes[o];
             let new = &mut tree.boxes[n];
+            if old.kind == BoxKind::Grid
+                && let Some(tracks) = self.old.grid_tracks.get(&o)
+            {
+                tree.grid_tracks.insert(n, tracks.clone());
+            }
             new.layout = old.layout;
             new.cell_offset = old.cell_offset;
             new.cache = old.cache.clone();

@@ -210,6 +210,9 @@ pub struct LayoutTree {
     /// A viewport-positioned box can still be part of a nested paint
     /// group. Its layout parent and coordinates remain unchanged.
     pub(crate) viewport_layers: HashMap<BoxId, Vec<BoxId>>,
+    /// Track positions retained only for grid containers. Layout cache
+    /// hits can reuse the data without copying every line or name.
+    grid_tracks: HashMap<BoxId, StdArc<[taffy::DetailedGridTracksInfo<style::Atom>; 2]>>,
     collapsed: HashMap<BoxId, taffy::Rect<f32>>,
     table_edges: HashMap<BoxId, Vec<TableEdge>>,
     column_fragments: HashMap<BoxId, Vec<ColumnFragment>>,
@@ -281,6 +284,7 @@ impl LayoutTree {
             root: None,
             oof_root: Vec::new(),
             viewport_layers: HashMap::new(),
+            grid_tracks: HashMap::new(),
             collapsed: HashMap::new(),
             table_edges: HashMap::new(),
             column_fragments: HashMap::new(),
@@ -362,6 +366,23 @@ impl LayoutTree {
     /// What this tree took from the last one, when it was rebuilt.
     pub fn reused(&self) -> Reused {
         self.reused
+    }
+
+    /// CSS Grid resolved values use actual track sizes, including implicit
+    /// tracks. For a non-grid element the computed declaration is retained.
+    pub fn used_grid_tracks(&self, id: BoxId, columns: bool) -> Option<String> {
+        use style::values::generics::grid::GenericGridTemplateComponent as Template;
+        let style = self.get(id).style.get_position();
+        let template = if columns {
+            &style.grid_template_columns
+        } else {
+            &style.grid_template_rows
+        };
+        if matches!(template, Template::Subgrid(_) | Template::Masonry) {
+            return None;
+        }
+        let tracks = &self.grid_tracks.get(&id)?[usize::from(!columns)];
+        Some(tracks.to_track_list_string())
     }
 
     pub fn viewport(&self) -> Viewport {

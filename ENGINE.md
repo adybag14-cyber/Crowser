@@ -223,3 +223,7 @@ The document scroll range now includes absolute boxes positioned against the ini
 ## 0.3.0-dev.30 development
 
 [Scroll anchoring](https://drafts.csswg.org/css-scroll-anchoring-1/) preserves a visible element or text run when content earlier in a scrolled document moves. The engine uses node identity across reflow, descends into partially visible blocks, prioritizes focus and skips fixed, sticky and excluded subtrees. It clamps offsets after content shrinks and gives snap targets precedence. Changes to an anchor's position, margins, sizing and transform can suppress compensation. Negative scroll ranges, editing, history restoration, nested frame behavior and some fragment layouts remain incomplete.
+
+## 0.3.0-dev.31 development
+
+The layout tree now retains resolved grid tracks and line names for [CSS Grid style queries](https://www.w3.org/TR/css-grid-1/#resolved-track-list). CSSOM reads reflect the layout after changes to container size, the implicit grid and independent subtree reuse. The authored declaration stays intact. Subgrid and masonry sizing remain incomplete.

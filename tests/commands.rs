@@ -4242,3 +4242,39 @@ fn inline_exclusion_applies_to_nested_glyph_runs() {
     ]);
     assert_eq!(out, json!(70));
 }
+
+#[test]
+fn grid_resolved_values_use_actual_tracks_and_remain_live() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+        main{display:grid;width:310px;column-gap:10px;grid-template-columns:[start] 1fr [mid] 2fr [end];grid-auto-rows:35px}
+        section{grid-column:2;grid-row:2}
+        </style><main id="grid"><section></section></main><aside></aside>"#,
+        "--script",
+        r#"
+          const style=getComputedStyle(grid);
+          const out=[style.gridTemplateColumns,style.gridTemplateRows];
+          document.querySelector('aside').style.height='45px';
+          out.push(style.getPropertyValue('grid-template-columns'));
+          grid.style.width='610px';
+          out.push(style.gridTemplateColumns);
+          grid.style.gridTemplateColumns='repeat(2, 1fr)';
+          out.push(style.gridTemplateColumns,grid.style.gridTemplateColumns);
+          grid.style.display='block';out.push(style.gridTemplateColumns);
+          out"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            "[start] 100px [mid] 200px [end]",
+            "35px 35px",
+            "[start] 100px [mid] 200px [end]",
+            "[start] 200px [mid] 400px [end]",
+            "300px 300px",
+            "repeat(2, 1fr)",
+            "repeat(2, 1fr)"
+        ])
+    );
+}
