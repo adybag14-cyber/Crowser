@@ -498,3 +498,6 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Paint image sets and gradient geometry. Next map DOM range boundaries onto the shaped glyph clusters and implement the highlight registry.
 
 - [x] Add text interval geometry, custom highlight registries and point queries. Next paint highlight layers and selection and expose named computed styles.
+
+- [x] Paint named highlights and selection. Validate the combined dev.98 source under the native configuration on all 50,743 IDs and check the 10 portable archives separately.
+- [ ] Require positive functional and visual leads over Blood, track all Chromium-only passes, and retain the prior release as a control.

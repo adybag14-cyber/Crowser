@@ -10,6 +10,8 @@
 //! object for an element, the engine sees that object's rules, so edits
 //! apply. Imported sheets still have limited CSSOM support.
 
+#[path = "highlights.rs"]
+pub(crate) mod highlights;
 use std::cell::{Cell, RefCell};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};

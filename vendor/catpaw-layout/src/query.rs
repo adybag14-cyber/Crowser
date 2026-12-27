@@ -1091,6 +1091,23 @@ impl LayoutTree {
         let Some(&owner) = self.inline_owner.get(node) else {
             return Vec::new();
         };
+        self.text_range_ink(dom, node, start, end)
+            .into_iter()
+            .flat_map(|(_, r)| self.fragment_rects(owner, r, true))
+            .collect()
+    }
+
+    /// Continuous coordinates before fragment translation and CSS transforms.
+    pub fn text_range_ink(
+        &self,
+        dom: &Dom,
+        node: NodeId,
+        start: u32,
+        end: u32,
+    ) -> Vec<(BoxId, Rect)> {
+        let Some(&owner) = self.inline_owner.get(node) else {
+            return Vec::new();
+        };
         let Some(context) = self.boxes[owner].inline.as_ref() else {
             return Vec::new();
         };
@@ -1204,10 +1221,7 @@ impl LayoutTree {
         {
             lines.push((0, false, caret));
         }
-        lines
-            .into_iter()
-            .flat_map(|(_, _, r)| self.fragment_rects(owner, r, true))
-            .collect()
+        lines.into_iter().map(|(_, _, r)| (owner, r)).collect()
     }
 
     fn rects_in_context(&self, dom: &Dom, owner: BoxId, node: NodeId) -> Vec<Rect> {

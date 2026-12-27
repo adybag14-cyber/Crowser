@@ -1245,6 +1245,7 @@ fn render_tree(
                 scale: page.config.device_pixel_ratio as f32,
             },
             &catpaw_paint::Content {
+                highlights: &crate::text_highlights(page, tree, dom),
                 replaced: &|node| {
                     embedded_viewport(page, node, remaining)
                         .or_else(|| page.canvases.pixmap(node))

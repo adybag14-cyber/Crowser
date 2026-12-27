@@ -685,15 +685,20 @@ impl StyleEngine {
             if let Some(style) = self.primary_style(id) {
                 match pseudo {
                     None => return Some(ComputedStyle(style)),
-                    Some(Pseudo::FirstLetter) => {
-                        if let Some(first) = self.pseudo_style(id, Pseudo::FirstLetter) {
-                            return Some(ComputedStyle(first));
+                    Some(key @ (Pseudo::FirstLetter | Pseudo::Selection)) => {
+                        if let Some(pseudo) = self.pseudo_style(id, key) {
+                            return Some(ComputedStyle(pseudo));
                         }
+                        let element = if key == Pseudo::Selection {
+                            PseudoElement::Selection
+                        } else {
+                            PseudoElement::FirstLetter
+                        };
                         let inherited = StyleBuilder::for_inheritance(
                             self.stylist.device(),
                             Some(&self.stylist),
                             Some(&style),
-                            Some(&PseudoElement::FirstLetter),
+                            Some(&element),
                         )
                         .build();
                         return Some(ComputedStyle(inherited));
@@ -750,6 +755,7 @@ impl StyleEngine {
             let pseudo_element = pseudo.map(|pseudo| match pseudo {
                 Pseudo::Before => PseudoElement::Before,
                 Pseudo::After => PseudoElement::After,
+                Pseudo::Selection => PseudoElement::Selection,
                 Pseudo::FirstLetter => PseudoElement::FirstLetter,
                 _ => unreachable!("lazy pseudo resolved separately"),
             });
@@ -1016,6 +1022,7 @@ impl StyleEngine {
         let pseudo = match pseudo {
             Pseudo::Before => PseudoElement::Before,
             Pseudo::After => PseudoElement::After,
+            Pseudo::Selection => PseudoElement::Selection,
             Pseudo::FirstLetter => PseudoElement::FirstLetter,
             _ => return None,
         };

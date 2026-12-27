@@ -462,7 +462,11 @@ pub fn paint(
                 }
             }
             let frame_budget = std::cell::Cell::new(16 * 1024 * 1024);
+            let highlights = active
+                .map(|page| catpaw_web::text_highlights(page, &tree, d))
+                .unwrap_or_default();
             let content = catpaw_paint::Content {
+                highlights: &highlights,
                 background: &background,
                 vector: &|id| vector_sources.get(&id).cloned(),
                 replaced: &|id| {

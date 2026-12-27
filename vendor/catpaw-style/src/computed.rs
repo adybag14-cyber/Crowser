@@ -12,6 +12,7 @@ use style::values::resolved;
 /// A pseudo-element whose style can be asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pseudo {
+    Selection,
     Before,
     After,
     FirstLetter,
@@ -29,6 +30,8 @@ impl Pseudo {
         let name = text.strip_prefix("::").or_else(|| text.strip_prefix(':'))?;
         if name.eq_ignore_ascii_case("before") {
             Some(Pseudo::Before)
+        } else if text.starts_with("::") && name.eq_ignore_ascii_case("selection") {
+            Some(Pseudo::Selection)
         } else if name.eq_ignore_ascii_case("after") {
             Some(Pseudo::After)
         } else if text.starts_with("::") && name.eq_ignore_ascii_case("backdrop") {

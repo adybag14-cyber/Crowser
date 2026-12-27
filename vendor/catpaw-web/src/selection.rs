@@ -53,7 +53,7 @@ pub struct SelectionObject {
     document: NodeId,
     change_pending: bool,
     /// The one range, pinned while selected.
-    range: Option<ObjectId>,
+    pub(crate) range: Option<ObjectId>,
     backwards: bool,
 }
 platform_object!(SelectionObject, Selection);

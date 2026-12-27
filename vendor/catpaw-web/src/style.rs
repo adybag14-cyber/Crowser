@@ -26,8 +26,9 @@ pub struct InlineStyleObject {
 platform_object!(InlineStyleObject, CSSStyleProperties);
 
 /// Whose computed style a declaration shows.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Subject {
+    Highlight(String),
     Element,
     Pseudo(Pseudo),
     ViewTransition,
@@ -49,6 +50,13 @@ pub(crate) fn computed_style(cx: &Cx<'_>, element: NodeId, pseudo: Option<&str>)
         None => Subject::Element,
         Some(selector) if selector.eq_ignore_ascii_case("::view-transition") => {
             Subject::ViewTransition
+        }
+        Some(selector)
+            if selector
+                .get(..12)
+                .is_some_and(|p| p.eq_ignore_ascii_case("::highlight(")) =>
+        {
+            stylesheets::highlights::name(selector).map_or(Subject::Nothing, Subject::Highlight)
         }
         Some(selector) => Pseudo::parse(selector).map_or(Subject::Nothing, Subject::Pseudo),
     };
@@ -91,7 +99,7 @@ fn declaration(cx: &Cx<'_>, this: ObjectId) -> Fallible<Declaration> {
         return Ok(Declaration::Rule(rule));
     }
     cx.page.with::<ComputedStyleObject, _>(this, |style| {
-        Declaration::Computed(style.element, style.subject)
+        Declaration::Computed(style.element, style.subject.clone())
     })
 }
 
@@ -102,6 +110,9 @@ fn read_only() -> Exception {
 fn computed_value(cx: &Cx<'_>, element: NodeId, subject: Subject, property: &str) -> String {
     let pseudo = match subject {
         Subject::Element => None,
+        Subject::Highlight(name) => {
+            return stylesheets::highlights::computed(cx.page, element, &name, property);
+        }
         Subject::Pseudo(pseudo) => Some(pseudo),
         Subject::ViewTransition => {
             let captured = cx.page.captures.borrow().contains_key(&element);

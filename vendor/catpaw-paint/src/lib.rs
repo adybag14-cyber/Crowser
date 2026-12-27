@@ -71,6 +71,39 @@ pub struct Options {
 /// for only when the element can show.
 pub type ReplacedContent<'a> = &'a dyn Fn(NodeId) -> Option<Pixmap>;
 
+/// A selected interval in untransformed text coordinates, already
+/// ordered by highlight priority and registration order.
+pub struct TextHighlight {
+    pub owner: BoxId,
+    pub node: NodeId,
+    pub rect: Rect,
+    foreground: Rgba,
+    background: Rgba,
+    underline: bool,
+}
+impl TextHighlight {
+    pub fn new(owner: BoxId, node: NodeId, rect: Rect, style: Option<&ComputedValues>) -> Self {
+        let (foreground, background, underline) = match style {
+            Some(s) => (
+                text_color(s),
+                background_color(s),
+                s.get_text()
+                    .text_decoration_line
+                    .contains(TextDecorationLine::UNDERLINE),
+            ),
+            None => (Rgba([1., 1., 1., 1.]), Rgba([0.2, 0.4, 0.8, 1.]), false),
+        };
+        Self {
+            owner,
+            node,
+            rect,
+            foreground,
+            background,
+            underline,
+        }
+    }
+}
+
 /// What the page knows that the tree does not: the bitmaps of replaced
 /// elements, what form controls hold, and which element has focus.
 #[derive(Clone, Copy)]
@@ -80,6 +113,7 @@ pub struct Content<'a> {
     pub background: &'a dyn Fn(&str) -> Option<BackgroundImage>,
     pub controls: ControlFaces<'a>,
     pub focused: Option<NodeId>,
+    pub highlights: &'a [TextHighlight],
 }
 
 impl<'a> Content<'a> {
@@ -91,6 +125,7 @@ impl<'a> Content<'a> {
             background: &|_| None,
             controls: &|_| None,
             focused: None,
+            highlights: &[],
         }
     }
 }
@@ -222,6 +257,7 @@ fn paint_surface(
         background: content.background,
         controls: content.controls,
         focused: content.focused,
+        highlights: content.highlights,
         stats: Stats::default(),
         layer_pixels: 0,
     };
@@ -283,6 +319,7 @@ struct Painter<'a> {
     background: &'a dyn Fn(&str) -> Option<BackgroundImage>,
     controls: ControlFaces<'a>,
     focused: Option<NodeId>,
+    highlights: &'a [TextHighlight],
     stats: Stats,
     layer_pixels: u64,
 }
@@ -1286,6 +1323,33 @@ impl Painter<'_> {
             0.
         };
         let scale = self.scale;
+        let highlights = self.highlights;
+        // Paint backgrounds in priority order under all ink on this line.
+        let origin = tree.content_box(id);
+        for mark in highlights.iter().filter(|h| h.owner == id) {
+            let r = mark.rect;
+            let area = Rect::new(
+                origin_x + (r.x - origin.x) * scale,
+                origin_y + (r.y - origin.y) * scale,
+                r.width * scale,
+                r.height * scale,
+            );
+            if !mark.background.is_transparent() {
+                self.fill_rect(backgrounds::snap(area), mark.background);
+            }
+            if mark.underline && !vertical {
+                let weight = (area.height / 16.).max(1.);
+                self.fill_rect(
+                    backgrounds::snap(Rect::new(
+                        area.x,
+                        area.bottom() - 2. * weight,
+                        area.width,
+                        weight,
+                    )),
+                    mark.foreground,
+                );
+            }
+        }
         for line in layout.lines() {
             for item in line.items() {
                 let PositionedLayoutItem::GlyphRun(run) = item else {
@@ -1335,7 +1399,7 @@ impl Painter<'_> {
                     continue;
                 }
                 let color = text_color(style);
-                if color.is_transparent() {
+                if color.is_transparent() && highlights.is_empty() {
                     continue;
                 }
                 if glyphs_show {
@@ -1386,8 +1450,42 @@ impl Painter<'_> {
                             .pre_scale(scale, scale)
                         };
                         let bounds = transformed_bounds(path.bounds(), transform);
+                        let highlight = if highlights.is_empty() {
+                            None
+                        } else {
+                            let inline = glyph.x + glyph.advance * 0.5;
+                            let block = glyph.y + (metrics.descent - metrics.ascent) * 0.5;
+                            let (x, y) = if mode.is_sideways_lr() {
+                                (block, origin.height - inline)
+                            } else if mode.is_vertical_rl() {
+                                (track - block, inline)
+                            } else if vertical {
+                                (
+                                    line.metrics().block_min_coord + line.metrics().block_max_coord
+                                        - block,
+                                    inline,
+                                )
+                            } else {
+                                (inline, block)
+                            };
+                            highlights
+                                .iter()
+                                .rev()
+                                .find(|h| {
+                                    h.owner == id
+                                        && h.node == node
+                                        && h.rect.contains(origin.x + dx + x, origin.y + dy + y)
+                                })
+                                .map(|m| m.foreground.paint())
+                        };
                         self.draw_clipped(bounds, |pixmap, mask| {
-                            pixmap.fill_path(&path, &paint, FillRule::Winding, transform, mask);
+                            pixmap.fill_path(
+                                &path,
+                                highlight.as_ref().unwrap_or(&paint),
+                                FillRule::Winding,
+                                transform,
+                                mask,
+                            );
                         });
                     }
                 }
@@ -1864,6 +1962,7 @@ mod tests {
             vector: &|_| None,
             background: &|_| None,
             controls: &controls,
+            highlights: &[],
             focused,
         };
         let (pixmap, _) = render_counting(&page.tree, &page.dom, &options, &content);

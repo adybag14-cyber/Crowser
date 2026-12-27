@@ -535,3 +535,7 @@ Image sets use the CSS engine’s selected candidate. Natural raster and SVG dim
 ## 0.3.0-dev.97 development
 
 Ranges map UTF-16 endpoints onto visual glyph clusters and group selected fragments by line and direction. Highlight and HighlightRegistry retain live and static ranges, registration order and priority. Point queries use the same text geometry and gate shadow roots. Highlight painting and named pseudo styles follow separately. Generated text and some transformations of source text still lack an exact offset map.
+
+## 0.3.0-dev.98 development
+
+The renderer resolves named CSS highlight rules for each active registry name, then paints selected text backgrounds and glyph colors in priority order with the ordinary selection on top. Ordinary selection and named highlight colors are available from computed style. Highlight inheritance, CSSOM selector serialization, text decorations and container-relative metrics remain partial.

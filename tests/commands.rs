@@ -7487,3 +7487,45 @@ fn range_geometry_splits_collapsed_space_and_includes_contained_elements() {
     ]);
     assert_eq!(out, json!([19, 0, [[0, 19], [19, 19], [19, 19], [39, 19]]]));
 }
+
+#[test]
+fn named_highlight_paint_is_limited_to_selected_glyphs_and_respects_priority() {
+    let source = r#"<!doctype html><style>body{margin:0;font:20px/24px monospace;color:white}
+ ::selection{background-color:blue;color:blue}
+ ::highlight(back){background-color:red;color:red}
+ div::highlight(front){background-color:green;color:green}
+ </style><div id=t>ABCDEF</div><script>
+ function interval(a,b){let r=new Range();r.setStart(t.firstChild,a);r.setEnd(t.firstChild,b);return r}
+ const front=new Highlight(interval(2,4));front.priority=1;
+ CSS.highlights.set("front",front);
+ CSS.highlights.set("back",new Highlight(interval(1,5)));
+ getSelection().addRange(interval(5,6));</script>"#;
+    let out = json(&[
+        "eval",
+        "--html",
+        source,
+        "--script",
+        r#"['::highlight(front)','::highlight(back)','::selection'].map(p=>getComputedStyle(t,p).backgroundColor)"#,
+    ]);
+    assert_eq!(
+        out,
+        json!(["rgb(0, 128, 0)", "rgb(255, 0, 0)", "rgb(0, 0, 255)"])
+    );
+    let bytes = run(&["screenshot", "--html", source, "--viewport", "120x50"]);
+    let image = image::load_from_memory(&bytes).unwrap().to_rgb8();
+    let colors: Vec<_> = [6, 18, 30, 42, 54, 66]
+        .iter()
+        .map(|x| image.get_pixel(*x, 12).0)
+        .collect();
+    assert_eq!(
+        colors,
+        [
+            [255, 255, 255],
+            [255, 0, 0],
+            [0, 128, 0],
+            [0, 128, 0],
+            [255, 0, 0],
+            [0, 0, 255]
+        ]
+    );
+}
