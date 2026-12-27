@@ -284,7 +284,7 @@ The [dev.13 native comparison](bench/wpt/0.3.0-dev.13/README.md) needs another 2
 - [x] Parse declarative shadow roots, support deferred registries and clone opt-in shadow trees.
 - [x] Resolve more aspect-ratio and intrinsic sizing cases, including replaced elements and min/max constraints.
 - [x] Defer document editing initialization until it is used. Recheck editing semantics.
-- [ ] Measure the optimized dev.40 build on all 50,743 IDs and both timing sample sizes. Verify the platform downloads.
+- [x] Measure the optimized dev.40 build on all 50,743 IDs and both timing sample sizes. Verify the platform downloads.
 
 ## Full comparison at cb76b14
 
@@ -307,3 +307,10 @@ The [dev.33 report](bench/wpt/0.3.0-dev.33/README.md) needs another 1,671 functi
 
 - [ ] Give template contents an inert owner document and verify upgrades after insertion into an active document.
 - [ ] Implement custom element internals and state selectors. Check the shadow styling cases lost by dev.40.
+
+## Full comparison at 384899b
+
+The [dev.40 results](bench/wpt/0.3.0-dev.40/README.md) leave 1,552 more functional passes and 908 more visual passes to lead Blood. Chromium passes another 6,023 functional, 7,483 visual and three crash files that dev.40 misses. Check both goals with the same pinned controls on the next native run. The [1,000-pair repeat](bench/dev/0.3.0-dev.40-repeat.md) leaves fresh-process HTML timing unresolved and two PDFs unranked.
+
+- [ ] Improve fresh CLI HTML handling while retaining scripting, tree and serialization semantics.
+- [ ] Consolidate the changes after dev.40 into another complete native comparison.

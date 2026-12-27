@@ -10,15 +10,15 @@ The port implements eleven page commands and the surrounding automation protocol
 
 ### Web Platform Tests
 
-[The complete native run at cb76b14](bench/wpt/0.3.0-dev.33/README.md) covers the same 50,743 files as the Blood control. Since b4357e7, Crowser gained 255 functional files and 90 visual references on net. Reaching a strict lead over Blood still needs **1,671 more functional and 1,135 more visual passes**. Chromium passes 6,131 functional and 7,690 visual files that this build misses.
+[The complete native run at 384899b](bench/wpt/0.3.0-dev.40/README.md) covers the same 50,743 files as the Blood control. Since cb76b14, Crowser gained 119 functional files and 227 visual references on net. Reaching a strict lead over Blood still needs **1,552 more functional and 908 more visual passes**. Chromium passes 6,023 functional and 7,483 visual files that this build misses.
 
-| Group | Files | Crowser 0.3.0-dev.26 | Crowser 0.3.0-dev.33 | Blood 0.1.1 | Chromium |
+| Group | Files | Crowser 0.3.0-dev.33 | Crowser 0.3.0-dev.40 | Blood 0.1.1 | Chromium |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Functional | 21,686 | 12,958 | 13,213 | 14,883 | 18,710 |
-| Visual | 27,375 | 16,544 | 16,634 | 17,768 | 23,543 |
+| Functional | 21,686 | 13,213 | 13,332 | 14,883 | 18,710 |
+| Visual | 27,375 | 16,634 | 16,861 | 17,768 | 23,543 |
 | Crash checks | 1,682 | 1,679 | 1,679 | 1,682 | 1,641 |
 
-The visual count includes 501 fully white matches. This checkpoint includes typed CSS, nested scroll clips, grid track sizing queries, CSS positioning and iframe policy checks. Later DOM, shadow tree and gap decoration changes are outside this run.
+The visual count includes 501 fully white matches. This checkpoint includes DOM traversal, repeated CSS gap rules, scoped custom element registries, shadow roots, intrinsic sizing and scripting changes. HTTP/2 WebSockets, CSS perspective and dialogs are later work on main.
 
 [Results by version and feature](bench/wpt/PROGRESS.md) include gained and lost passes, fully white images and per-file outcomes. A crash check asks only whether capture finished within budget. The [earlier releases](bench/wpt/README.md) use the same controls.
 
@@ -28,7 +28,9 @@ The [controller at db9b616](bench/dev/CONTROLLER.md) passed **244 of 360** upstr
 
 ### Native Linux performance
 
-The [100-pair run at cb76b14](bench/dev/0.3.0-dev.33.md) gave **21 Crowser wins** and **0 Blood wins** out of 24 comparable jobs, with 3 inconclusive. The two PDF jobs produce different documents and remain unranked. The [dev.26 run](bench/dev/0.3.0-dev.26.md) and [earlier 1,000-pair repeat](bench/dev/0.3.0-dev.3-repeat.md) used different builds. These timings measure browser workloads on one Linux x64 machine with native CPU targeting. Portable downloads use different CPU settings.
+In the [1,000-pair repeat](bench/dev/0.3.0-dev.40-repeat.md) Crowser won **23 of 24 comparable jobs**. The remaining job, CLI HTML with 100 paragraphs, took a median 5.422 ms in Crowser and 5.563 ms in Blood. Its 95% ratio interval of 0.997 to 1.057 includes a tie. The [100-pair run](bench/dev/0.3.0-dev.40.md) gave Crowser 21 wins and three inconclusive results. Blood won zero comparable jobs in either trial.
+
+The two PDF jobs produced different documents and remain unranked. Both trials used the same native dev.40 executable on one Linux x64 host. The portable downloads use different CPU settings.
 
 ## Downloads
 

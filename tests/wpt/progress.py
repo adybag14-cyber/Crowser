@@ -79,8 +79,8 @@ def goal_report(results):
 
 def main():
     p=argparse.ArgumentParser()
-    p.add_argument("--version",default="0.3.0-dev.33")
-    p.add_argument("--previous",default="0.3.0-dev.26")
+    p.add_argument("--version",default="0.3.0-dev.40")
+    p.add_argument("--previous",default="0.3.0-dev.33")
     p.add_argument("--require-parity",action="store_true",help="Exit unsuccessfully when a Chromium pass is missing")
     p.add_argument("--require-blood-lead",action="store_true",
                    help="Require more functional and visual file passes than Blood on this inventory")
