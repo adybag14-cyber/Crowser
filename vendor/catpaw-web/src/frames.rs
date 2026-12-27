@@ -315,6 +315,11 @@ pub struct FrameState {
 
 impl FrameState {
     pub fn assign_cluster(&self, page: &PageState, headers: &[(String, String)]) {
+        if page.config.sandbox_domain
+            && let Some(frame) = self.id()
+        {
+            self.tree().borrow_mut().restricted.insert(frame);
+        }
         let Some(origin) = page.storage_origin() else {
             self.origin_keyed.set(true);
             return;
@@ -342,7 +347,11 @@ impl FrameState {
                 header("cross-origin-embedder-policy"),
                 Some("require-corp" | "credentialless")
             );
-        let request = secure && (isolated || header("origin-agent-cluster") == Some("?1"));
+        let request = secure
+            && (isolated
+                || header("origin-agent-cluster").is_some_and(|v| {
+                    v.split(';').next().is_some_and(|v| v.trim() == "?1") && !v.contains(',')
+                }));
         let keyed = *tree
             .cluster_keys
             .entry(origin.to_owned())
@@ -1067,7 +1076,9 @@ fn child_document(page: &PageState, element: NodeId) -> Option<NodeId> {
     let tree = frames.tree();
     let peer = tree.borrow().active_document(frame);
     if let Some(peer) = peer.as_ref()
-        && (peer.frames.domain.borrow().is_some() || frames.domain.borrow().is_some())
+        && (peer.config.sandbox_origin
+            || peer.frames.domain.borrow().is_some()
+            || frames.domain.borrow().is_some())
         && !tree.borrow().may_read(page, frame)
     {
         return None;

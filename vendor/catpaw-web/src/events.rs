@@ -234,6 +234,9 @@ fn handler_owner(page: &PageState, target: EventTargetRef, type_: &str) -> Event
 
 /// The source of the `on<type>` content attribute that applies to `owner`.
 fn content_handler_source(page: &PageState, owner: EventTargetRef, type_: &str) -> Option<String> {
+    if page.config.sandbox_scripts {
+        return None;
+    }
     let dom = page.dom.borrow();
     let name = format!("on{type_}");
     match owner {

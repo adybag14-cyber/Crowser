@@ -434,7 +434,14 @@ impl web::WindowOrWorkerGlobalScopeImpl for Web {
     }
 
     fn origin(cx: &mut Cx<'_>) -> Fallible<String> {
-        Ok(cx.page.url.borrow().origin().ascii_serialization())
+        Ok(if cx.page.config.sandbox_origin {
+            "null".into()
+        } else {
+            cx.page
+                .storage_origin()
+                .map(str::to_owned)
+                .unwrap_or_else(|| cx.page.url.borrow().origin().ascii_serialization())
+        })
     }
 
     fn is_secure_context(cx: &mut Cx<'_>) -> Fallible<bool> {

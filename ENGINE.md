@@ -341,3 +341,9 @@ Readable embedding elements are local document views. Full opener grouping, cros
 ## 0.3.0-dev.54 development
 
 Stylo matches [scoped rules](https://drafts.csswg.org/css-cascade-6/#scope-atrule) with selector roots, limits and proximity, including the style owner's parent as an implicit root in the light tree. Changing that parent changes the cached sheet identity. CSSScopeRule exposes the parsed start and end selector lists. The engine also enables custom-property style queries, font-tech conditions and starting-style parsing. Shadow-root scoping, relative selectors, animated style recalculation and container invalidation are still partial.
+
+## 0.3.0-dev.55 development
+
+Frame loads support HTML, XML and text data URLs with opaque origins. The iframe sandbox and enforced CSP sandbox directives propagate script and origin restrictions into child frames. Script elements and inline handlers obey the script restriction. Report-only policies do not impose it. This is partial sandbox support and does not provide a complete security boundary.
+
+Native reentry from custom element reactions stops at depth 64 with a diagnostic. Ordinary connections after the failing chain continue. Stylo ranks each assigned slot by its original depth so its packed cascade level can saturate without reversing the priority of the outer slots.

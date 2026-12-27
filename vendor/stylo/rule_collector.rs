@@ -298,7 +298,6 @@ where
     fn collect_host_and_slotted_rules(&mut self) {
         let mut slots = SmallVec::<[_; 3]>::new();
         let mut current = self.rule_hash_target.assigned_slot();
-        let mut shadow_cascade_order = ShadowCascadeOrder::for_outermost_shadow_tree();
 
         while let Some(slot) = current {
             debug_assert!(
@@ -307,15 +306,14 @@ where
             );
             slots.push(slot);
             current = slot.assigned_slot();
-            shadow_cascade_order.dec();
         }
 
-        self.collect_host_rules(shadow_cascade_order);
+        self.collect_host_rules(ShadowCascadeOrder::for_slot(slots.len()));
 
         // Match slotted rules in reverse order, so that the outer slotted rules
         // come before the inner rules (and thus have less priority).
-        for slot in slots.iter().rev() {
-            shadow_cascade_order.inc();
+        for (depth, slot) in slots.iter().enumerate().rev() {
+            let shadow_cascade_order = ShadowCascadeOrder::for_slot(depth);
 
             let shadow = slot.containing_shadow().unwrap();
             let data = match shadow.style_data() {

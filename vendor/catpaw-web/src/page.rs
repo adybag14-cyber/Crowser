@@ -109,6 +109,10 @@ pub struct PageConfig {
     /// Automation sessions can open virtual browsing contexts without a gesture.
     pub script_popups: bool,
     pub block_popups: bool,
+    /// Inherited policy from embedding elements and response sandbox directives.
+    pub sandbox_scripts: bool,
+    pub sandbox_origin: bool,
+    pub sandbox_domain: bool,
     /// A fixed time origin (Unix milliseconds) for repeatable runs.
     pub time_origin_unix_ms: Option<f64>,
     /// Seeds `Math.random` and `crypto.getRandomValues` for repeatable runs
@@ -161,6 +165,9 @@ impl Default for PageConfig {
             virtual_time: true,
             script_popups: false,
             block_popups: false,
+            sandbox_scripts: false,
+            sandbox_origin: false,
+            sandbox_domain: false,
             time_origin_unix_ms: None,
             random_seed: None,
             tab: 0,

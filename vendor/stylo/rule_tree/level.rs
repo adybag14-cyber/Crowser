@@ -347,6 +347,13 @@ impl ShadowCascadeOrder {
         Self(-1)
     }
 
+    /// The immediate slot is at -1. Compute from its original index so
+    /// that deeper slots saturate together without shifting outer levels.
+    #[inline]
+    pub fn for_slot(index: usize) -> Self {
+        Self(-1 - index.min((Self::MAX - 1) as usize) as i8)
+    }
+
     /// A level for the element's tree.
     #[inline]
     pub fn for_same_tree() -> Self {

@@ -5749,3 +5749,60 @@ fn container_style_query_reacts_to_a_custom_property_change() {
     ]);
     assert_eq!(out, json!(["auto", "9", "auto"]));
 }
+
+#[test]
+fn bounded_custom_reactions_leave_ordinary_connections_working() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><body><script>
+    let count=0,after=0;
+    customElements.define("x-nest",class extends HTMLElement{
+      connectedCallback(){if(++count<1000)this.appendChild(document.createElement("x-nest"))}
+    });
+    document.body.appendChild(document.createElement('x-nest'));
+    customElements.define("x-after",class extends HTMLElement{connectedCallback(){after++}});
+    document.body.appendChild(document.createElement('x-after'));</script>"#,
+        "--script",
+        "[count>=10,count<1000,after]",
+    ]);
+    assert_eq!(out, json!([true, true, 1]));
+}
+
+#[test]
+fn data_documents_are_opaque_and_sandboxes_disable_scripts_and_inline_handlers() {
+    let out = json(&[
+        "eval",
+        "https://host.test/",
+        "--html",
+        r#"<!doctype html><body>
+      <script>const seen=[];onmessage=e=>seen.push([e.data,e.origin])</script>
+      <iframe sandbox srcdoc="&lt;script>parent.postMessage('script','*')&lt;/script>&lt;body onload=&quot;parent.postMessage('event','*')&quot;>"></iframe>
+      <iframe sandbox="allow-scripts" srcdoc="&lt;script>parent.postMessage('allowed','*')&lt;/script>"></iframe>
+      <iframe src="data:text/html,%3Cscript%3Eparent.postMessage(self.originAgentCluster,'*')%3C%2Fscript%3E"></iframe>"#,
+        "--script",
+        "[seen,Array.from(document.querySelectorAll('iframe'),f=>f.contentDocument===null)]",
+    ]);
+    assert_eq!(
+        out,
+        json!([[["allowed", "null"], [true, "null"]], [true, true, true]])
+    );
+}
+
+#[test]
+fn deep_slot_chains_preserve_outer_priority_for_visible_content() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><div id="host"><span id="target">text</span></div>"#,
+        "--script",
+        r#"let current=host;
+        for(let depth=0;depth<14;depth++){
+          const root=current.attachShadow({mode:"open"});
+          root.innerHTML='<style>::slotted(span){color:'+(depth===0?'green':'red')+'}</style><div><slot></slot></div>';
+          current=root.querySelector("div");
+        }
+        const color=getComputedStyle(target).color;[color,target.getBoundingClientRect().width>0]"#,
+    ]);
+    assert_eq!(out, json!(["rgb(0, 128, 0)", true]));
+}

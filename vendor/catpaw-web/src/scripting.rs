@@ -392,6 +392,9 @@ pub fn unblock_load(page: &PageState) {
 
 /// Prepares a script element: decides whether and when it runs.
 fn prepare(cx: &mut Cx<'_>, el: NodeId, parser_inserted: bool) {
+    if cx.page.config.sandbox_scripts {
+        return;
+    }
     let (src, kind, is_async, is_defer) = {
         let mut dom = cx.dom_mut();
         let Some(data) = dom.element(el) else { return };
@@ -715,7 +718,7 @@ fn finish_parsing(cx: &mut Cx<'_>) {
 
 fn new_stream(cx: &Cx<'_>) -> Rc<HtmlStream> {
     let options = HtmlParseOptions {
-        scripting_enabled: true,
+        scripting_enabled: !cx.page.config.sandbox_scripts,
         iframe_srcdoc: false,
         url: Some(cx.page.url.borrow().clone()),
     };
@@ -821,7 +824,9 @@ pub fn load_document(cx: &mut Cx<'_>, html: &str) {
         load_xml(cx, html, mime);
         return;
     }
-    preload_scripts(cx.page, html);
+    if !cx.page.config.sandbox_scripts {
+        preload_scripts(cx.page, html);
+    }
     let stream = new_stream(cx);
     *cx.page.scripts.parser.borrow_mut() = Some(stream.clone());
     let page = cx.page;

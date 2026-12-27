@@ -78,6 +78,8 @@ pub(crate) struct Registry {
     /// The backup element queue, for reactions enqueued outside any member.
     backup: RefCell<Vec<NodeId>>,
     backup_scheduled: Cell<bool>,
+    /// Author lifecycle callbacks can synchronously trigger more upgrades.
+    reaction_depth: Cell<usize>,
     /// Each element's own reaction queue.
     queues: RefCell<HashMap<NodeId, VecDeque<Reaction>>>,
 }
@@ -450,6 +452,26 @@ fn enqueue_callback(
 
 /// Runs the reactions queued for each element of `queue`, in order.
 fn invoke(cx: &mut Cx<'_>, queue: Vec<NodeId>) {
+    if queue.is_empty() {
+        return;
+    }
+    let state = &cx.page.custom_elements;
+    let depth = state.reaction_depth.get();
+    // A host callback re-enters the VM from the native stack. Keep a
+    // separate bound from the VM's ordinary JS-call recursion limit.
+    if depth >= 64 {
+        let mut queues = state.queues.borrow_mut();
+        for el in queue {
+            queues.remove(&el);
+        }
+        let message = "RangeError: Maximum custom element reaction depth exceeded";
+        let mut errors = cx.page.errors.borrow_mut();
+        if errors.last().is_none_or(|s| s != message) {
+            errors.push(message.to_owned());
+        }
+        return;
+    }
+    state.reaction_depth.set(depth + 1);
     for element in queue {
         loop {
             let next = cx
@@ -475,6 +497,7 @@ fn invoke(cx: &mut Cx<'_>, queue: Vec<NodeId>) {
             }
         }
     }
+    state.reaction_depth.set(depth);
 }
 
 /// <https://html.spec.whatwg.org/multipage/custom-elements.html#concept-upgrade-an-element>

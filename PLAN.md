@@ -341,5 +341,8 @@ Keep the independent engine and the pinned 21,686 functional files. A strict fun
 - [ ] Improve same-origin frame navigation and event delivery. Keep sandbox and origin protections in place.
 - [ ] Check functional losses and prioritize shared causes across directories, then measure the combined changes.
 
-- [ ] Bound deep custom element reactions and retest the recursive slot case.
+- [x] Bound deep custom element reactions and retest the recursive slot case.
 - [x] Add validated WebAssembly compilation, numeric exports and module cloning with origin checks.
+
+- [ ] Retain WindowProxy identity across iframe navigations and defer offscreen lazy frame requests.
+- [ ] Recover the six canvas stroke regressions discovered by the complete dev.49 comparison.

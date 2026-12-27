@@ -66,8 +66,8 @@ class Handler(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def origin():
-    with Server(("127.0.0.1", 0), Handler) as server:
+def origin(handler=Handler):
+    with Server(("127.0.0.1", 0), handler) as server:
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:

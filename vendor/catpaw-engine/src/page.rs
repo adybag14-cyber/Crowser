@@ -485,11 +485,68 @@ enum LoadPurpose {
 struct Placement {
     frame: FrameId,
     sandboxed_storage: bool,
+    sandboxed_scripts: bool,
+    sandboxed_domain: bool,
     tree: Rc<RefCell<FrameTree>>,
     viewport: Option<(u32, u32)>,
     /// Session history entries before and after the document (the top
     /// page only).
     history: (u32, u32),
+}
+
+fn permission(tokens: &str, flag: &str) -> bool {
+    tokens
+        .split_ascii_whitespace()
+        .any(|s| s.eq_ignore_ascii_case(flag))
+}
+
+fn response_sandbox(info: &DocumentInfo, config: &mut PageConfig) {
+    for (_, value) in info
+        .headers
+        .iter()
+        .filter(|(k, _)| k.eq_ignore_ascii_case("content-security-policy"))
+    {
+        for policy in value.split(',') {
+            if let Some(tokens) = policy.split(';').find(|s| {
+                s.split_ascii_whitespace()
+                    .next()
+                    .is_some_and(|name| name.eq_ignore_ascii_case("sandbox"))
+            }) {
+                config.sandbox_domain = true;
+                config.sandbox_origin |= !permission(tokens, "allow-same-origin");
+                config.sandbox_scripts |= !permission(tokens, "allow-scripts");
+                config.block_popups |= !permission(tokens, "allow-popups");
+            }
+        }
+    }
+}
+
+fn data_document(url: &Url) -> Option<(DocumentInfo, String)> {
+    let response = catpaw_web::net::data_url_response(url)?.ok()?;
+    let mime = response
+        .header("content-type")?
+        .split(';')
+        .next()?
+        .trim()
+        .to_ascii_lowercase();
+    let decoded = String::from_utf8_lossy(&response.body);
+    let text = if matches!(
+        mime.as_str(),
+        "text/html" | "text/xml" | "application/xml" | "image/svg+xml" | "application/xhtml+xml"
+    ) {
+        decoded.into_owned()
+    } else {
+        format!(
+            "<pre>{}</pre>",
+            decoded
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+        )
+    };
+    let mut info = DocumentInfo::local(url, &text);
+    info.mime = Some(mime);
+    Some((info, text))
 }
 
 /// Parses `html` as the document at `info.url` in a new realm, running its
@@ -509,15 +566,18 @@ fn load(
         config.viewport_width = width;
         config.viewport_height = height;
     }
+    config.sandbox_origin |= placement.sandboxed_storage;
+    config.sandbox_scripts |= placement.sandboxed_scripts;
+    config.sandbox_domain |= placement.sandboxed_domain;
+    response_sandbox(info, &mut config);
+    let opaque = config.sandbox_origin;
     config.history_before = placement.history.0;
     config.history_after = placement.history.1;
     let state = PageState::new(info.url.clone(), config);
-    let state = placement.tree.borrow_mut().attach_storage(
-        state,
-        placement.frame,
-        placement.sandboxed_storage,
-        storage,
-    );
+    let state = placement
+        .tree
+        .borrow_mut()
+        .attach_storage(state, placement.frame, opaque, storage);
     state.set_net(net.clone());
     state.frames.place(placement.frame, placement.tree);
     state.frames.assign_cluster(&state, &info.headers);
@@ -564,6 +624,8 @@ fn top_placement(tree: &Rc<RefCell<FrameTree>>, history: (u32, u32)) -> Placemen
     Placement {
         frame: FrameId(0),
         sandboxed_storage: false,
+        sandboxed_scripts: false,
+        sandboxed_domain: false,
         tree: tree.clone(),
         viewport: None,
         history,
@@ -1406,6 +1468,17 @@ impl Page {
                 let url = Url::parse("about:srcdoc").expect("about:srcdoc parses");
                 (DocumentInfo::local(&url, &html), html, parent_origin)
             }
+            (None, Some(url)) if url.scheme() == "data" => {
+                if matches!(self.judge_hop(id, true, "GET", &url, None), Gate::Deny(_)) {
+                    fail(&parent_page);
+                    return;
+                }
+                let Some((info, text)) = data_document(&url) else {
+                    fail(&parent_page);
+                    return;
+                };
+                (info, text, "null".to_owned())
+            }
             (None, Some(url)) if url.scheme() == "blob" => {
                 // Resolve only object URLs minted by this parent. Never turn
                 // an arbitrary blob URL into a same-origin document.
@@ -1774,16 +1847,27 @@ impl Page {
         }
         let placement = Placement {
             frame: id,
-            sandboxed_storage: element.is_some_and(|n| {
-                parent_page
-                    .dom
-                    .borrow()
-                    .attr(n, "sandbox")
-                    .is_some_and(|v| {
-                        !v.split_ascii_whitespace()
-                            .any(|s| s.eq_ignore_ascii_case("allow-same-origin"))
-                    })
-            }),
+            sandboxed_scripts: parent_page.config.sandbox_scripts
+                || element.is_some_and(|n| {
+                    parent_page
+                        .dom
+                        .borrow()
+                        .attr(n, "sandbox")
+                        .is_some_and(|s| !permission(s, "allow-scripts"))
+                }),
+            sandboxed_domain: parent_page.config.sandbox_domain
+                || element.is_some_and(|n| parent_page.dom.borrow().attr(n, "sandbox").is_some()),
+            sandboxed_storage: parent_page.config.sandbox_origin
+                || element.is_some_and(|n| {
+                    parent_page
+                        .dom
+                        .borrow()
+                        .attr(n, "sandbox")
+                        .is_some_and(|v| {
+                            !v.split_ascii_whitespace()
+                                .any(|s| s.eq_ignore_ascii_case("allow-same-origin"))
+                        })
+                }),
             tree: self.tree.clone(),
             viewport: element.map(|element| frames::frame_viewport(&parent_page, element)),
             history: (0, 0),
@@ -1805,6 +1889,11 @@ impl Page {
                 frame.fail(&parent_page);
                 return;
             }
+        };
+        let origin = if boa.page().config.sandbox_origin {
+            "null".to_owned()
+        } else {
+            origin
         };
         if element.is_none() {
             self.events.push(PageEvent::PopupOpened {
@@ -2229,6 +2318,12 @@ impl Page {
         }
         // A navigation under way gives way to this one.
         self.drop_loads(|load| load.frame == id);
+        if request.url.scheme() == "data" {
+            if let Some((info, text)) = data_document(&request.url) {
+                self.finish_navigate_frame(id, request.method, info, text, referrer);
+            }
+            return;
+        }
         // `about:blank` is an empty document, from no network.
         if request.url.scheme() == "about" {
             let info = DocumentInfo::local(&request.url, "");
@@ -2296,16 +2391,27 @@ impl Page {
         let depth = self.frames[index].depth;
         let placement = Placement {
             frame: id,
-            sandboxed_storage: element.is_some_and(|n| {
-                parent_page
-                    .dom
-                    .borrow()
-                    .attr(n, "sandbox")
-                    .is_some_and(|v| {
-                        !v.split_ascii_whitespace()
-                            .any(|s| s.eq_ignore_ascii_case("allow-same-origin"))
-                    })
-            }),
+            sandboxed_scripts: parent_page.config.sandbox_scripts
+                || element.is_some_and(|n| {
+                    parent_page
+                        .dom
+                        .borrow()
+                        .attr(n, "sandbox")
+                        .is_some_and(|s| !permission(s, "allow-scripts"))
+                }),
+            sandboxed_domain: parent_page.config.sandbox_domain
+                || element.is_some_and(|n| parent_page.dom.borrow().attr(n, "sandbox").is_some()),
+            sandboxed_storage: parent_page.config.sandbox_origin
+                || element.is_some_and(|n| {
+                    parent_page
+                        .dom
+                        .borrow()
+                        .attr(n, "sandbox")
+                        .is_some_and(|v| {
+                            !v.split_ascii_whitespace()
+                                .any(|s| s.eq_ignore_ascii_case("allow-same-origin"))
+                        })
+                }),
             tree: self.tree.clone(),
             viewport: element.map(|element| frames::frame_viewport(&parent_page, element)),
             history: (0, 0),
@@ -2336,7 +2442,11 @@ impl Page {
             Ok(boa) => {
                 let frame = &mut self.frames[index];
                 frame.boa = boa;
-                frame.origin = frames::origin_of(&info.url);
+                frame.origin = if frame.boa.page().config.sandbox_origin {
+                    "null".to_owned()
+                } else {
+                    frames::origin_of(&info.url)
+                };
                 frame.depth = depth;
                 frame.virtual_used = 0.0;
                 frame.load_reported = false;
@@ -2469,7 +2579,7 @@ impl Page {
                     || (matches!(url.scheme(), "https" | "http" | "blob")
                         && self.origin_of(parent) == frame.origin
                         && frame.origin != "null");
-                if !allowed || !same {
+                if !allowed || !same || state.config.sandbox_origin {
                     return None;
                 }
                 Some((url, state.dom.clone()))

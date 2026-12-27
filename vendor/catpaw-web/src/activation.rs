@@ -291,6 +291,9 @@ fn follow_link(cx: &mut Cx<'_>, link: NodeId) {
         return;
     };
     if url.scheme() == "javascript" {
+        if cx.page.config.sandbox_scripts {
+            return;
+        }
         // `javascript:` URLs run as a script; the value they produce is
         // discarded (a page replaced with the result is rare enough).
         // Everything after `javascript:` (a `?` or `#` in the script
