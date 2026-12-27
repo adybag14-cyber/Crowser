@@ -415,3 +415,7 @@ Workers still share the page thread. This does not provide parallel JavaScript e
 ## 0.3.0-dev.67 development
 
 Same-origin scripts can pass callback functions, arrays and live DOM references between two active frames. A [scoped mutable borrow](https://docs.rs/scoped-tls-hkt/0.1.5/scoped_tls_hkt/) allows a synchronous callback into the exact suspended context. A reference is invalidated after its document generation changes. Cross-frame callback depth is capped at 32. The browser still has separate contexts and partial cross-realm APIs. Longer cycles involving a third busy frame can be rejected.
+
+## 0.3.0-dev.68 development
+
+[JSON.parse](https://tc39.es/ecma262/multipage/structured-data.html#sec-json.parse) uses a direct UTF-16 reader. It preserves individual surrogate code units, negative zero, duplicate keys, data properties named __proto__ and the text of primitive values for a reviver. Parsing does not invoke the JS compiler. The reader limits nesting to 512 levels. JSON.rawJSON and stringification retain their separate implementations.

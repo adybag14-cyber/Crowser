@@ -6368,3 +6368,71 @@ fn same_origin_dom_handles_retain_identity_and_expire_on_detachment() {
         json!([true, "div", ["b", "i"], "newworld", "TypeError"])
     );
 }
+
+#[test]
+fn json_preserves_utf16_negative_zero_and_reviver_source() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<p>data</p>",
+        "--script",
+        r###"(()=>{
+  const log=[];
+  const d=JSON.parse('{"a":-0,"b":1e400,"c":"\\ud800","\\udfff":1.2300,"__proto__":8,"dup":1,"dup":2}',function(k,v,c){
+     if(k)log.push([k.charCodeAt(0),c.source]);
+     return v;
+  });
+  const bad=['01','+2','-.1','0.','1e','[1,]','{"x":2,}',"['str']",'true;','\u00a0false','"\\x41"','"\\uXX12"','"a\nb"','undefined','1 2'];
+  const invalid=bad.map(input=>{try{JSON.parse(input);return false}catch(e){return e instanceof SyntaxError}});
+  const raw=JSON.parse('"'+String.fromCharCode(0xd801)+'"');
+  return [Object.is(d.a,-0),d.b===Infinity,d.c.charCodeAt(0),raw.charCodeAt(0),d.__proto__,Object.getPrototypeOf(d)===Object.prototype,d.dup,log,invalid.every(Boolean)]
+})()"###,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true,
+            true,
+            55296,
+            55297,
+            8,
+            true,
+            2,
+            [
+                [97, "-0"],
+                [98, "1e400"],
+                [99, "\"\\ud800\""],
+                [57343, "1.2300"],
+                [95, "8"],
+                [100, "2"]
+            ],
+            true
+        ])
+    );
+}
+
+#[test]
+fn json_syntax_is_data_only_and_replaced_values_lose_source() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<p>data</p>",
+        "--script",
+        r###"(()=>{
+    let called=false,seen=[];
+    try{JSON.parse('{"x":(called=true)}')}catch(e){seen.push(e.name)}
+    const input='[1,2,3,{"a":"\\uD83D\\uDE00","b":0}]';
+    const a=JSON.parse(input,function(k,v,c){
+       if(k==="0")this[1]=4;
+       if(k==="1")seen.push("source" in c);
+       if(k==="2")return;
+       return v;
+    });
+    return [called,seen,a[1],2 in a,a[3].a.length,a[3].a.codePointAt(0)]
+ })()"###,
+    ]);
+    assert_eq!(
+        out,
+        json!([false, ["SyntaxError", false], 4, false, 2, 128512])
+    );
+}
