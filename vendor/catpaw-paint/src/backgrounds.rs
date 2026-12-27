@@ -25,54 +25,159 @@ fn used(position: &LengthPercentage, basis: f32, scale: f32) -> f32 {
     position.resolve(Length::new(basis / scale)).px() * scale
 }
 
-fn color(value: &style::values::computed::Color, style: &ComputedValues) -> Color {
-    let Rgba([r, g, b, a]) = Rgba::from_style(&value.resolve_to_absolute(&style.clone_color()));
-    Color::from_rgba(
-        r.clamp(0., 1.),
-        g.clamp(0., 1.),
-        b.clamp(0., 1.),
-        a.clamp(0., 1.),
-    )
-    .unwrap_or(Color::TRANSPARENT)
+use style::color::mix::{ColorInterpolationMethod, ColorMixItem, mix_many};
+use style::values::computed::AngleOrPercentage;
+use style::values::generics::color::ColorMixFlags;
+use style::values::generics::image::{Circle, Ellipse, EndingShape, ShapeExtent};
+
+/// Resolve implicit positions before clipping. Stops outside the painted
+/// interval still affect interpolation at both edges.
+struct Ramp {
+    stops: Vec<(f32, Color)>,
+    repeat: bool,
 }
 
-fn stops(
-    items: &[GradientItem<style::values::computed::Color, LengthPercentage>],
-    style: &ComputedValues,
-    len: f32,
-    scale: f32,
-) -> Vec<GradientStop> {
-    let mut values = Vec::new();
-    for item in items {
-        match item {
-            GradientItem::SimpleColorStop(c) => values.push((None, color(c, style))),
-            GradientItem::ComplexColorStop { color: c, position } => {
-                values.push((Some(used(position, len, scale) / len), color(c, style)))
-            }
-            GradientItem::InterpolationHint(_) => {}
+impl Ramp {
+    fn new<T>(
+        items: &[GradientItem<style::values::computed::Color, T>],
+        style: &ComputedValues,
+        method: ColorInterpolationMethod,
+        flags: GradientFlags,
+        position: impl Fn(&T) -> f32,
+    ) -> Option<Self> {
+        let current = style.clone_color();
+        let mut stops = Vec::new();
+        let mut hint = None;
+        let mut last = f32::NEG_INFINITY;
+        let mut fixed = 0;
+        for item in items {
+            let (c, p) = match item {
+                GradientItem::SimpleColorStop(c) => (c, None),
+                GradientItem::ComplexColorStop { color, position: p } => (color, Some(position(p))),
+                GradientItem::InterpolationHint(p) => {
+                    hint = Some(position(p));
+                    continue;
+                }
+            };
+            let p = if stops.is_empty() {
+                Some(p.unwrap_or(0.))
+            } else {
+                p
+            };
+            let p = p.map(|v| {
+                last = last.max(v);
+                last
+            });
+            stops.push((p, c.resolve_to_absolute(&current), hint.take()));
         }
-    }
-    let count = values.len();
-    if count < 2 {
-        return Vec::new();
-    }
-    values[0].0.get_or_insert(0.);
-    values[count - 1].0.get_or_insert(1.);
-    let mut start = 0;
-    let mut position = values[0].0.unwrap_or_default();
-    let mut result = vec![GradientStop::new(position, values[0].1)];
-    for end in 1..count {
-        if let Some(next) = values[end].0 {
-            let next = next.max(position);
-            for (i, (_, c)) in values[start + 1..=end].iter().enumerate() {
-                let t = (i + 1) as f32 / (end - start) as f32;
-                result.push(GradientStop::new(position + t * (next - position), *c));
+        let count = stops.len();
+        stops.last_mut()?.0.get_or_insert(last.max(1.));
+        for i in 1..count {
+            let Some(end) = stops[i].0 else {
+                continue;
+            };
+            let start = stops[fixed].0?;
+            for j in fixed + 1..i {
+                stops[j].0 = Some(start + (end - start) * (j - fixed) as f32 / (i - fixed) as f32);
             }
-            start = end;
-            position = next;
+            fixed = i;
         }
+        let to_rgba = |v: &AbsoluteColor| {
+            let Rgba([r, g, b, a]) = Rgba::from_style(v);
+            Color::from_rgba(
+                r.clamp(0., 1.),
+                g.clamp(0., 1.),
+                b.clamp(0., 1.),
+                a.clamp(0., 1.),
+            )
+            .unwrap_or(Color::TRANSPARENT)
+        };
+        let mut result = vec![(stops[0].0?, to_rgba(&stops[0].1))];
+        // Bound the extra samples per gradient, independent of image size.
+        // Stylo owns hue direction, missing components and premultiplication.
+        let samples = (8192 / count).clamp(1, 512);
+        for pair in stops.windows(2) {
+            let (lo, a, _) = pair[0];
+            let (hi, b, hint) = pair[1];
+            let (lo, hi) = (lo?, hi?);
+            let range = hi - lo;
+            if range > 0. && (method.space != ColorSpace::Srgb || hint.is_some()) {
+                let midpoint = hint
+                    .map(|p| ((p - lo) / range).clamp(0., 1.))
+                    .unwrap_or(0.5);
+                let exponent = 0.5_f32.ln() / midpoint.ln();
+                for i in 1..samples {
+                    let f = i as f32 / samples as f32;
+                    let t = if midpoint == 1. { 0. } else { f.powf(exponent) };
+                    let mixed = mix_many(
+                        method,
+                        [ColorMixItem::new(a, 1. - t), ColorMixItem::new(b, t)],
+                        ColorMixFlags::empty(),
+                    );
+                    result.push((lo + f * range, to_rgba(&mixed)));
+                }
+            }
+            result.push((hi, to_rgba(&b)));
+        }
+        if count == 1 {
+            result.push((1., result[0].1));
+        }
+        Some(Self {
+            stops: result,
+            repeat: flags.contains(GradientFlags::REPEATING),
+        })
     }
-    result
+
+    fn skia(&self) -> Option<Vec<GradientStop>> {
+        if self.repeat || self.stops.first()?.0 < 0. || self.stops.last()?.0 > 1. {
+            return None;
+        }
+        Some(
+            self.stops
+                .iter()
+                .map(|&(p, c)| GradientStop::new(p, c))
+                .collect(),
+        )
+    }
+
+    fn sample(&self, mut p: f32) -> [u8; 4] {
+        let first = self.stops[0];
+        let last = self.stops[self.stops.len() - 1];
+        if self.repeat && last.0 > first.0 {
+            p = first.0 + (p - first.0).rem_euclid(last.0 - first.0);
+        }
+        let rgba = |c: Color| {
+            let c = c.premultiply();
+            [c.red(), c.green(), c.blue(), c.alpha()]
+        };
+        let i = self.stops.partition_point(|(v, _)| *v <= p);
+        let c = if i == 0 {
+            rgba(first.1)
+        } else if i == self.stops.len() {
+            rgba(last.1)
+        } else {
+            let (lo, a) = self.stops[i - 1];
+            let (hi, b) = self.stops[i];
+            let (a, b) = (rgba(a), rgba(b));
+            let t = (p - lo) / (hi - lo);
+            std::array::from_fn(|j| a[j] + (b[j] - a[j]) * t)
+        };
+        c.map(|v| (255. * v).round() as u8)
+    }
+
+    fn paint(&self, w: u32, h: u32, coordinate: impl Fn(f32, f32) -> f32) -> Option<Pixmap> {
+        let mut image = Pixmap::new(w, h)?;
+        for (y, row) in image
+            .data_mut()
+            .chunks_exact_mut(4 * w as usize)
+            .enumerate()
+        {
+            for (x, dst) in row.chunks_exact_mut(4).enumerate() {
+                dst.copy_from_slice(&self.sample(coordinate(x as f32 + 0.5, y as f32 + 0.5)));
+            }
+        }
+        Some(image)
+    }
 }
 
 fn gradient_image(
@@ -87,18 +192,12 @@ fn gradient_image(
     }
     let width = w as f32;
     let height = h as f32;
-    let spread = |flags: GradientFlags| {
-        if flags.contains(GradientFlags::REPEATING) {
-            SpreadMode::Repeat
-        } else {
-            SpreadMode::Pad
-        }
-    };
     let shader = match g {
         Gradient::Linear {
             direction,
             items,
             flags,
+            color_interpolation_method,
             ..
         } => {
             let hori = |x: HorizontalPositionKeyword| {
@@ -128,38 +227,106 @@ fn gradient_image(
             if len <= 0. {
                 return None;
             }
+            let ramp = Ramp::new(items, style, *color_interpolation_method, *flags, |p| {
+                used(p, len, scale) / len
+            })?;
+            let Some(stops) = ramp.skia() else {
+                return ramp.paint(w, h, |u, v| {
+                    0.5 + ((u - width * 0.5) * x + (v - height * 0.5) * y) / len
+                });
+            };
             LinearGradient::new(
                 Point::from_xy((width - x * len) / 2., (height - y * len) / 2.),
                 Point::from_xy((width + x * len) / 2., (height + y * len) / 2.),
-                stops(items, style, len, scale),
-                spread(*flags),
+                stops,
+                SpreadMode::Pad,
                 Transform::identity(),
             )?
         }
         Gradient::Radial {
+            shape,
             items,
             position,
             flags,
+            color_interpolation_method,
             ..
         } => {
             let x = used(&position.horizontal, width, scale);
             let y = used(&position.vertical, height, scale);
-            let r = x
-                .abs()
-                .max((width - x).abs())
-                .hypot(y.abs().max((height - y).abs()));
+            let extent = |e: ShapeExtent, circle: bool| {
+                use ShapeExtent::*;
+                let closest = matches!(e, ClosestCorner | ClosestSide | Contain);
+                let choose = if closest { f32::min } else { f32::max };
+                let dx = choose(x.abs(), (width - x).abs());
+                let dy = choose(y.abs(), (height - y).abs());
+                let corner = matches!(e, ClosestCorner | FarthestCorner | Cover);
+                if circle {
+                    let r = if corner { dx.hypot(dy) } else { choose(dx, dy) };
+                    (r, r)
+                } else if corner {
+                    (dx * std::f32::consts::SQRT_2, dy * std::f32::consts::SQRT_2)
+                } else {
+                    (dx, dy)
+                }
+            };
+            let (rx, ry) = match shape {
+                EndingShape::Circle(Circle::Radius(r)) => {
+                    let px = r.0.px() * scale;
+                    (px, px)
+                }
+                EndingShape::Circle(Circle::Extent(e)) => extent(*e, true),
+                EndingShape::Ellipse(Ellipse::Radii(a, b)) => {
+                    (used(&a.0, width, scale), used(&b.0, height, scale))
+                }
+                EndingShape::Ellipse(Ellipse::Extent(e)) => extent(*e, false),
+            };
+            let r = rx.max(0.0001);
+            let ramp = Ramp::new(items, style, *color_interpolation_method, *flags, |p| {
+                used(p, r, scale) / r
+            })?;
+            if rx <= 0. || ry <= 0. {
+                return ramp.paint(w, h, |_, _| f32::MAX);
+            }
+            let Some(stops) = ramp.skia() else {
+                return ramp.paint(w, h, |u, v| ((u - x) / rx).hypot((v - y) / ry));
+            };
             let center = Point::from_xy(x, y);
+            let ratio = ry / rx;
             tiny_skia::RadialGradient::new(
                 center,
                 0.,
                 center,
                 r,
-                stops(items, style, r, scale),
-                spread(*flags),
-                Transform::identity(),
+                stops,
+                SpreadMode::Pad,
+                Transform::from_row(1., 0., 0., ratio, 0., y * (1. - ratio)),
             )?
         }
-        _ => return None,
+        Gradient::Conic {
+            angle,
+            position,
+            items,
+            flags,
+            color_interpolation_method,
+        } => {
+            use std::f32::consts::TAU;
+            let x = used(&position.horizontal, width, scale);
+            let y = used(&position.vertical, height, scale);
+            let start = angle.radians();
+            let ramp = Ramp::new(
+                items,
+                style,
+                *color_interpolation_method,
+                *flags,
+                |p| match p {
+                    AngleOrPercentage::Percentage(p) => p.0,
+                    AngleOrPercentage::Angle(a) => a.radians() / TAU,
+                },
+            )?;
+            return ramp.paint(w, h, |u, v| {
+                ((u - x).atan2(y - v) - start).rem_euclid(TAU) / TAU
+            });
+        }
     };
     let mut image = Pixmap::new(w, h)?;
     image.fill_rect(
@@ -233,14 +400,29 @@ impl Painter<'_> {
         if origin.width <= 0. || origin.height <= 0. || self.off_output(area) {
             return;
         }
+        // Stylo has already discarded unsupported MIME types, resolved
+        // density against the device and selected the first matching item.
+        let (image, density) = match image {
+            Image::ImageSet(set) => {
+                let Some(candidate) = set.items.get(set.selected_index) else {
+                    return;
+                };
+                let dppx = candidate.resolution.dppx();
+                if !dppx.is_finite() || dppx <= 0. {
+                    return;
+                }
+                (&candidate.image, dppx)
+            }
+            _ => (image, 1.),
+        };
         let source = match image {
             Image::Url(url) => url.url().and_then(|url| (self.background)(url.as_str())),
             _ => None,
         };
         let (iw, ih, ratio) = match &source {
             Some(BackgroundImage::Raster(pix)) => (
-                Some(pix.width() as f32 * self.scale),
-                Some(pix.height() as f32 * self.scale),
+                Some(pix.width() as f32 * self.scale / density),
+                Some(pix.height() as f32 * self.scale / density),
                 Some(pix.width() as f32 / pix.height() as f32),
             ),
             Some(BackgroundImage::Vector {
@@ -249,8 +431,8 @@ impl Painter<'_> {
                 ratio,
                 ..
             }) => (
-                width.map(|v| v * self.scale),
-                height.map(|v| v * self.scale),
+                width.map(|v| v * self.scale / density),
+                height.map(|v| v * self.scale / density),
                 *ratio,
             ),
             None if matches!(image, Image::Gradient(_)) => (None, None, None),

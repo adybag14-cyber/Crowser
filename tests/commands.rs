@@ -7415,3 +7415,25 @@ fn static_alignment_uses_the_original_formatting_context_and_respects_explicit_i
         assert_eq!(out, expected, "{source}");
     }
 }
+
+#[test]
+fn image_sets_and_gradient_geometry_are_painted_at_the_selected_resolution() {
+    let source = r#"<!doctype html><style>body{margin:0}div{width:100px;height:40px}
+ #a{background-image:image-set(linear-gradient(red) 2x,linear-gradient(green) 96dpi,linear-gradient(blue) 1x)}
+ #b{background:repeating-linear-gradient(to right,red 0px 5px, blue 5px 10px)}
+ #c{background:radial-gradient(ellipse 40px 10px at center,green 0% 99%,red 100%)}
+ #d{background:conic-gradient(from 90deg,green 0% 50%,red 50%)}
+ #e{background:linear-gradient(to right,black -100%,white 200%)}
+ </style><div id=a></div><div id=b></div><div id=c></div><div id=d></div><div id=e></div>"#;
+    let bytes = run(&["screenshot", "--html", source, "--viewport", "110x210"]);
+    let image = image::load_from_memory(&bytes).unwrap().to_rgb8();
+    let pixel = |x, y| image.get_pixel(x, y).0;
+    assert_eq!(pixel(40, 15), [0, 128, 0]);
+    assert_eq!(pixel(13, 60), [255, 0, 0]);
+    assert_eq!(pixel(27, 60), [0, 0, 255]);
+    assert_eq!(pixel(80, 100), [0, 128, 0]);
+    assert_eq!(pixel(50, 115), [255, 0, 0]);
+    assert_eq!(pixel(40, 130), [255, 0, 0]);
+    assert_eq!(pixel(40, 150), [0, 128, 0]);
+    assert!((84..=87).contains(&pixel(0, 180)[0]));
+}

@@ -527,3 +527,7 @@ SVG transform, origin and basic paint attributes enter the cascade as presentati
 ## 0.3.0-dev.95 development
 
 Absolute and fixed descendants positioned against a more distant containing block use their original grid or flex container to compute static offsets. Explicit insets still win independently on each axis. Block alignment uses the hypothetical block-start line. Centered shrink-to-fit sizing requires more work.
+
+## 0.3.0-dev.96 development
+
+Image sets use the CSS engine’s selected candidate. Natural raster and SVG dimensions account for the selected density. Color interpolation includes missing stop resolution, transition hints and bounded sampling in the specified color space. Repeating and conic images use the actual stop period. Ellipses use both radii and CSS side or corner extents.

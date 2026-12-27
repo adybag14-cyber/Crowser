@@ -494,3 +494,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Connect SVG transforms to CSS and verify attribute preservation. Next improve automatic insets for grid, flex and block descendants.
 
 - [x] Align hoisted absolute children in the original formatting context. Next wire selected image-set densities into painting and expand gradient rendering.
+
+- [x] Paint image sets and gradient geometry. Next map DOM range boundaries onto the shaped glyph clusters and implement the highlight registry.
