@@ -411,3 +411,7 @@ Every metadata color-scheme file passed. Typed OM reached 243/340. Next fix dupl
 ## Functional result pending the visual run
 
 The dev.72 native functional run completed with 14,585 passes. A strict Blood lead requires another 299. Verify all subsequent changes on one source revision and keep partial directory diagnostics out of the total.
+
+## Complete dev.72 measurement
+
+[Dev.72](bench/wpt/0.3.0-dev.72/README.md) passed 14,585 functional files, 17,056 visual pairs including 504 white matches and 1,680 crash checks. Strict leads need 299 more functional passes and 713 more visual passes. Chromium passed 4,921 functional files the Rust engine missed. Keep targeting the functional deficit first.
