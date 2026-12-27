@@ -50,6 +50,7 @@ mod effects;
 mod gaps;
 mod geometry;
 mod inline;
+mod projection;
 
 pub use controls::{ControlFace, ControlFaces, Gauge};
 
@@ -623,7 +624,12 @@ impl Painter<'_> {
         if legacy.is_some_and(|rect| rect.width <= 0. || rect.height <= 0.) {
             return;
         }
-        let matrix = tree.local_transform(id);
+        let projection = tree.local_projection(id);
+        if projection.is_some_and(|p| p.hidden) && !tree.preserves_depth(id) {
+            return;
+        }
+        let matrix = projection.and_then(|p| p.affine());
+        let projective = projection.filter(|_| matrix.is_none());
         let shape = self.css_clip(id).or_else(|| {
             let bx = b.style.get_box();
             if b.kind == BoxKind::Replaced
@@ -640,7 +646,7 @@ impl Painter<'_> {
             return;
         }
         if shape.is_none()
-            && matrix.is_none()
+            && projection.is_none()
             && alpha == 1.
             && !filtered
             && !isolate
@@ -690,7 +696,8 @@ impl Painter<'_> {
         // transparent layer once so overlapping children do not double-blend.
         let (w, h) = (self.pixmap.width(), self.pixmap.height());
         let pixels = u64::from(w) * u64::from(h);
-        if self.layer_pixels + pixels > 32 * 1024 * 1024 {
+        if self.layer_pixels + pixels * if projective.is_some() { 2 } else { 1 } > 32 * 1024 * 1024
+        {
             return self.paint_subtree(id);
         }
         let Some(mut layer) = Pixmap::new(w, h) else {
@@ -726,6 +733,25 @@ impl Painter<'_> {
             }
         }
         self.clip = clip;
+        let shape = if let Some(plane) = projective {
+            // Clip the unprojected layer in its own local coordinates.
+            if let Some((Some(path), rule)) = shape {
+                let Some(mut mask) = Mask::new(w, h) else {
+                    return;
+                };
+                mask.fill_path(&path, rule, true, Transform::identity());
+                layer.apply_mask(&mask);
+            }
+            let Some(projected) =
+                self.project_layer(&layer, plane, tree.fixed_ancestor(id).is_some())
+            else {
+                return;
+            };
+            layer = projected;
+            None
+        } else {
+            shape
+        };
         let mut mask = self.clip.and_then(|r| {
             let mut mask = Mask::new(w, h)?;
             if let Some(rect) = tiny_skia::Rect::from_xywh(r.x, r.y, r.width, r.height) {
@@ -862,19 +888,22 @@ impl Painter<'_> {
             && !self.tree.is_collapsed_table(id)
             && b.style.clone_opacity() == 1.
             && b.style.get_effects().filter.0.is_empty()
-            && self.tree.local_transform(id).is_none()
+            && self.tree.local_projection(id).is_none()
     }
 
     fn paint_subtree(&mut self, id: BoxId) {
         let tree = self.tree;
         let b = tree.get(id);
         let style: &ComputedValues = &b.style;
-        let visible =
-            style.get_inherited_box().visibility == style::computed_values::visibility::T::Visible;
+        let hidden_face =
+            tree.preserves_depth(id) && tree.local_projection(id).is_some_and(|p| p.hidden);
+        let visible = !hidden_face
+            && style.get_inherited_box().visibility
+                == style::computed_values::visibility::T::Visible;
         let fixed = tree.fixed_ancestor(id).is_some();
         let border_box = backgrounds::snap(self.to_output(tree.border_box(id), fixed));
         let padding_box = backgrounds::snap(self.to_output(tree.padding_box(id), fixed));
-        if !self.grid_backgrounds.remove(&id) {
+        if !self.grid_backgrounds.remove(&id) && !hidden_face {
             self.paint_decoration(id);
         }
         if !tree.table_edges(id).is_empty() {

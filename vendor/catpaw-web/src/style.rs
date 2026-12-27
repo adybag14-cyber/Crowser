@@ -102,6 +102,17 @@ fn computed_value(cx: &Cx<'_>, element: NodeId, subject: Subject, property: &str
         Subject::Nothing => return String::new(),
     };
     if pseudo.is_none()
+        && matches!(
+            property,
+            "transform" | "transform-origin" | "perspective-origin"
+        )
+        && let Some(value) = crate::layout::with_layout(cx.page, |tree, _| {
+            tree.transform_value(tree.box_of(element)?, property)
+        })
+    {
+        return value;
+    }
+    if pseudo.is_none()
         && matches!(property, "grid-template-rows" | "grid-template-columns")
         && let Some(value) = crate::layout::with_layout(cx.page, |tree, _| {
             tree.used_grid_tracks(tree.box_of(element)?, property == "grid-template-columns")

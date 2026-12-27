@@ -271,3 +271,9 @@ The browser installs editing methods with stable prototype descriptors and creat
 Secure WebSockets can negotiate [extended CONNECT over HTTP/2](https://www.rfc-editor.org/rfc/rfc8441.html) with the server's SETTINGS permission. If that permission is unavailable during negotiation, the browser can open a separate HTTP/1.1 connection. It does not retry a rejected CONNECT. Both transports use the configured TLS roots, address and proxy policy, cookie jar, subprotocol validation and WebSocket frames. Responses deliver cookies on the page's network turn. Only explicitly supplied URL credentials are used for Basic authentication over TLS. Handshakes to the same host and port are serialized.
 
 The client uses a dedicated HTTP/2 connection per WebSocket. It has a short negotiation window before falling back, and does not yet pool extended connections, support WebSocket extensions or use HTTP/3. This work postdates the dev.40 comparison.
+
+## 0.3.0-dev.42 development
+
+[CSS transforms](https://drafts.csswg.org/css-transforms-2/) use [reference boxes](https://www.w3.org/TR/css-transforms-1/#transform-box) and resolved origins. The engine projects a plane through a homogeneous matrix, clips its bounds at the camera and inverts the projection for pointer tests. Painting uses a direct affine path when possible and samples a temporary premultiplied layer for perspective. Backface visibility uses the accumulated orientation through unflattened ancestors.
+
+Depth intersection and sorting, nested perspective, SVG reference boxes and some animated transforms remain incomplete. The rendering path still flattens groups to layers.

@@ -21,6 +21,10 @@ pub(crate) fn paint_contained(style: &style::properties::ComputedValues) -> bool
 
 pub(crate) fn establishes_containing_block(style: &style::properties::ComputedValues) -> bool {
     transformed(style)
+        || !matches!(
+            style.clone_perspective(),
+            style::values::computed::Perspective::None
+        )
         || !style.get_effects().filter.0.is_empty()
         || paint_contained(style)
         || style
@@ -248,17 +252,105 @@ impl LayoutTree {
         )
     }
 
-    /// CSS transformation about the element's resolved transform-origin,
-    /// expressed in document coordinates. The z=0 plane uses the same
-    /// affine projection for painting, geometry and pointer hit testing.
-    pub fn local_transform(&self, id: BoxId) -> Option<euclid::default::Transform2D<f32>> {
-        use style::values::computed::length::Length;
+    /// A transform box for normal CSS layout boxes. SVG fill-box and
+    /// stroke-box correspond to content-box and border-box respectively.
+    fn transform_box(&self, id: BoxId) -> Rect {
+        use style::values::computed::TransformBox;
+        match self.get(id).style.clone_transform_box() {
+            TransformBox::ContentBox | TransformBox::FillBox => self.content_box(id),
+            _ => self.border_box(id),
+        }
+    }
+
+    /// CSSOM uses the border box to resolve origin and transform list
+    /// percentages. The individual transform properties stay independent.
+    pub fn transform_value(&self, id: BoxId, name: &str) -> Option<String> {
+        use style::values::computed::Length;
+        let s = &self.get(id).style;
+        let border = self.border_box(id);
+        let (w, h) = (Length::new(border.width), Length::new(border.height));
+        let pair = |x: f32, y: f32| format!("{x}px {y}px");
+        match name {
+            "perspective-origin" => {
+                let o = s.clone_perspective_origin();
+                Some(pair(
+                    o.horizontal.resolve(w).px(),
+                    o.vertical.resolve(h).px(),
+                ))
+            }
+            "transform-origin" => {
+                let o = s.clone_transform_origin();
+                let mut v = pair(o.horizontal.resolve(w).px(), o.vertical.resolve(h).px());
+                if o.depth.px() != 0. {
+                    v += &format!(" {}px", o.depth.px());
+                }
+                Some(v)
+            }
+            "transform" => {
+                let list = &s.get_box().transform.0;
+                if list.is_empty() {
+                    return Some("none".into());
+                }
+                let bounds = euclid::default::Rect::new(
+                    euclid::point2(Length::new(0.), Length::new(0.)),
+                    euclid::size2(w, h),
+                );
+                let (m, _) =
+                    Transform::components_to_transform_3d_matrix(list, Some(&bounds)).ok()?;
+                let css = |v: f32| {
+                    if v.abs() < 1e-7 {
+                        return "0".to_owned();
+                    }
+                    let precision = (5 - v.abs().log10().floor() as i32).max(0) as usize;
+                    let n = format!("{v:.precision$}");
+                    if precision == 0 {
+                        n
+                    } else {
+                        n.trim_end_matches('0').trim_end_matches('.').to_owned()
+                    }
+                };
+                let two = m.m13 == 0.
+                    && m.m14 == 0.
+                    && m.m23 == 0.
+                    && m.m24 == 0.
+                    && m.m31 == 0.
+                    && m.m32 == 0.
+                    && m.m33 == 1.
+                    && m.m34 == 0.
+                    && m.m43 == 0.
+                    && m.m44 == 1.;
+                if two {
+                    Some(format!(
+                        "matrix({})",
+                        [m.m11, m.m12, m.m21, m.m22, m.m41, m.m42]
+                            .map(css)
+                            .join(", ")
+                    ))
+                } else {
+                    Some(format!(
+                        "matrix3d({})",
+                        [
+                            m.m11, m.m12, m.m13, m.m14, m.m21, m.m22, m.m23, m.m24, m.m31, m.m32,
+                            m.m33, m.m34, m.m41, m.m42, m.m43, m.m44
+                        ]
+                        .map(css)
+                        .join(", ")
+                    ))
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn local_matrix(&self, id: BoxId) -> Option<euclid::default::Transform3D<f32>> {
+        use euclid::default::Transform3D;
+        use style::values::computed::{Length, Perspective};
         let b = &self.boxes[id];
         b.node?;
         if !transformed(&b.style) {
             return None;
         }
-        let border = self.border_box(id);
+        let border = self.transform_box(id);
         let width = Length::new(border.width);
         let height = Length::new(border.height);
         let bounds = euclid::default::Rect::new(
@@ -293,40 +385,79 @@ impl LayoutTree {
         let x = border.x + origin.horizontal.resolve(width).px();
         let y = border.y + origin.vertical.resolve(height).px();
         let z = origin.depth.px();
-        Some(euclid::default::Transform2D::new(
-            m.m11,
-            m.m12,
-            m.m21,
-            m.m22,
-            m.m41 + x - m.m11 * x - m.m21 * y - m.m31 * z,
-            m.m42 + y - m.m12 * x - m.m22 * y - m.m32 * z,
-        ))
+        let about = |matrix: Transform3D<f32>, x: f32, y: f32, z: f32| {
+            Transform3D::translation(-x, -y, -z)
+                .then(&matrix)
+                .then(&Transform3D::translation(x, y, z))
+        };
+        let mut m = about(m, x, y, z);
+        if let Some(parent) = b.parent
+            && let Perspective::Length(distance) = self.get(parent).style.clone_perspective()
+        {
+            let origin = self.get(parent).style.clone_perspective_origin();
+            let rect = self.border_box(parent);
+            let x = rect.x + origin.horizontal.resolve(Length::new(rect.width)).px();
+            let y = rect.y + origin.vertical.resolve(Length::new(rect.height)).px();
+            let mut perspective = Transform3D::identity();
+            perspective.m34 = -1. / distance.0.px().max(1.);
+            m = m.then(&about(perspective, x, y, 0.));
+        }
+        Some(m)
+    }
+
+    /// Effects that require an isolated image flatten a preserve-3d group.
+    pub fn preserves_depth(&self, id: BoxId) -> bool {
+        let style = &self.get(id).style;
+        let bx = style.get_box();
+        style.clone_transform_style() == style::values::computed::TransformStyle::Preserve3d
+            && style.clone_opacity() == 1.
+            && style.get_effects().filter.0.is_empty()
+            && matches!(bx.overflow_x, Overflow::Visible | Overflow::Clip)
+            && matches!(bx.overflow_y, Overflow::Visible | Overflow::Clip)
+            && !paint_contained(style)
+    }
+
+    pub fn local_projection(&self, id: BoxId) -> Option<crate::projection::Projection> {
+        use crate::projection::Projection;
+        let b = self.get(id);
+        let hide = b.style.clone_backface_visibility()
+            == style::computed_values::backface_visibility::T::Hidden;
+        let keep = b.parent.is_some_and(|p| self.preserves_depth(p));
+        let matrix = match self.local_matrix(id) {
+            Some(m) => m,
+            None if hide && keep => euclid::default::Transform3D::<f32>::identity(),
+            None => return None,
+        };
+        let mut projection = Projection::from_matrix(matrix, hide);
+        if hide && keep {
+            // Two half turns in the same unflattened group face forward.
+            let mut accumulated = matrix;
+            let mut parent = b.parent;
+            while let Some(p) = parent.filter(|&p| self.preserves_depth(p)) {
+                if let Some(local) = self.local_matrix(p) {
+                    accumulated = accumulated.then(&local);
+                }
+                parent = self.layout_parent(p);
+            }
+            projection.hidden = accumulated.inverse().is_none_or(|m| m.m33 < 0.);
+        }
+        Some(projection)
+    }
+
+    pub fn local_transform(&self, id: BoxId) -> Option<euclid::default::Transform2D<f32>> {
+        self.local_projection(id)?.affine()
     }
 
     pub fn visual_rect(&self, id: BoxId, rect: Rect) -> Rect {
-        let mut transform = euclid::default::Transform2D::<f32>::identity();
+        let mut transform: Option<crate::projection::Projection> = None;
         let mut current = Some(id);
         while let Some(node) = current {
-            if let Some(local) = self.local_transform(node) {
-                transform = transform.then(&local);
+            if let Some(local) = self.local_projection(node) {
+                transform = Some(transform.map_or(local, |inner| inner.then(local)));
             }
             current = self.boxes[node].parent;
         }
-        if transform == euclid::default::Transform2D::identity() {
-            return rect;
-        }
-        let bbox = transform.outer_transformed_rect(&euclid::rect(
-            rect.x,
-            rect.y,
-            rect.width,
-            rect.height,
-        ));
-        Rect::new(
-            bbox.origin.x,
-            bbox.origin.y,
-            bbox.size.width,
-            bbox.size.height,
-        )
+        transform.map_or(rect, |m| m.bounds(rect))
     }
 
     /// Stable tree order breaks ties between siblings in the same layer.
@@ -344,6 +475,10 @@ impl LayoutTree {
         let layered = positioned
             || z != 0
             || transformed(&b.style)
+            || !matches!(
+                b.style.clone_perspective(),
+                style::values::computed::Perspective::None
+            )
             || b.style.clone_opacity() < 1.
             || b.style.clone_isolation() == style::computed_values::isolation::T::Isolate
             || b.style.clone_mix_blend_mode() != style::computed_values::mix_blend_mode::T::Normal
@@ -1157,9 +1292,13 @@ impl LayoutTree {
         } else {
             (x, y)
         };
-        let (px, py) = if let Some(matrix) = self.local_transform(id) {
-            let local = matrix.inverse()?.transform_point(euclid::point2(px, py));
-            (local.x, local.y)
+        let projection = self.local_projection(id);
+        let hidden = projection.is_some_and(|p| p.hidden);
+        let (px, py) = if let Some(matrix) = projection {
+            if hidden && !self.preserves_depth(id) {
+                return None;
+            }
+            matrix.inverse()?.map(px, py)?
         } else {
             (px, py)
         };
@@ -1222,7 +1361,7 @@ impl LayoutTree {
         let (px, py) = local.unwrap_or((px, py));
         // A box that takes no pointer lets it through to what is under it;
         // its children may take it again (above).
-        if !inside || !self.takes_pointer(id) {
+        if hidden || !inside || !self.takes_pointer(id) {
             return None;
         }
         if b.kind == BoxKind::InlineRoot

@@ -293,4 +293,9 @@ The [dev.33 report](bench/wpt/0.3.0-dev.33/README.md) needs another 1,671 functi
 ## Network and transforms
 
 - [x] Support HTTP/2 WebSocket handshakes, retain HTTP/1.1 fallback and verify protocol behavior with local TLS fixtures.
-- [ ] Resolve CSS transform boxes, perspective and backface visibility for painting, geometry queries and hit testing.
+- [x] Resolve CSS transform boxes, perspective and backface visibility for painting, geometry queries and hit testing.
+
+## Dialogs and popovers
+
+- [ ] Implement native dialog and popover transitions, focus management, form submission, invokers and events.
+- [ ] Check top layer ordering, selectors, input, rendering and the matching WPT directory results.

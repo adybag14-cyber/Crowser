@@ -4860,3 +4860,86 @@ fn evaluating_commands_uses_page_local_intrinsics_and_awaits_thenables() {
         ])
     );
 }
+
+#[test]
+fn projected_rects_origins_and_hit_testing_use_the_same_reference_box() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+      body{margin:0}main{perspective:400px;perspective-origin:0 0;width:300px;height:280px}
+      div{width:120px;height:80px;transform:translateZ(200px);background:blue}
+      i{display:block;transform-box:content-box;transform:translate(50%) scale(0.5);
+        padding:20px;border:5px solid;width:100px;height:100px}
+      </style><main><div></div><i></i></main>"#,
+        "--script",
+        r#"
+        const a=Array.from(document.querySelectorAll('main,div,i'),e=>{
+          const s=getComputedStyle(e),r=e.getBoundingClientRect();
+          return [r.x,r.y,r.width,r.height,s.transform,s.transformOrigin,s.perspectiveOrigin]
+        });
+        a.push(document.elementFromPoint(222,64).localName);
+        a"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            [0, 0, 300, 280, "none", "150px 140px", "0px 0px"],
+            [
+                0,
+                0,
+                240,
+                160,
+                "matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 200, 1)",
+                "60px 40px",
+                "60px 40px"
+            ],
+            [
+                87.5,
+                117.5,
+                75,
+                75,
+                "matrix(0.5, 0, 0, 0.5, 75, 0)",
+                "75px 75px",
+                "75px 75px"
+            ],
+            "div"
+        ])
+    );
+}
+
+#[test]
+fn perspective_w_and_backfaces_limit_hit_testing() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+      body{margin:0}main{width:140px;height:100px}
+      div{width:120px;height:60px;transform-origin:0 0;transform:perspective(100px) rotateY(60deg)}
+      </style><main><div id="pane"></div></main>"#,
+        "--script",
+        r#"
+        const r=pane.getBoundingClientRect();const hit=(x,y)=>document.elementFromPoint(x,y)===pane;
+        const a=[Math.round(r.width),Math.round(r.height),hit(20,10),hit(20,55)];
+        pane.style.transform='rotateY(180deg)';pane.style.transformOrigin='center';
+        pane.style.backfaceVisibility='hidden';a.push(hit(30,30));
+        pane.style.backfaceVisibility='visible';a.push(hit(30,30));
+        pane.style.transform='perspective(100px) translateZ(130px)';a.push(hit(30,30));a"#,
+    ]);
+    assert_eq!(out, json!([29, 60, true, false, false, true, false]));
+}
+
+#[test]
+fn backfaces_use_the_accumulated_orientation_in_an_unflattened_group() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>body{margin:0}main,i{display:block;width:80px;height:60px;transform:rotateY(180deg)}
+       main{transform-style:preserve-3d}i{backface-visibility:hidden}</style><main id="p"><i id="child"></i></main>"#,
+        "--script",
+        r#"const hit=()=>document.elementFromPoint(20,25)===child;
+      const a=[hit()];p.style.transformStyle="flat";a.push(hit());p.style.transformStyle="preserve-3d";
+      p.style.backfaceVisibility="hidden";child.style.backfaceVisibility="visible";a.push(hit());a"#,
+    ]);
+    assert_eq!(out, json!([true, false, true]));
+}

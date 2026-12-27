@@ -418,3 +418,15 @@ with tempfile.TemporaryDirectory() as root:
     }.items():
         assert image.getpixel(point)==expected,(point,image.getpixel(point),expected)
     print("Finite and automatic rule patterns and collapsed grid tracks passed")
+
+    page.write_text("""<!doctype html><style>
+        body{margin:0}main{width:120px;height:60px;transform-origin:0 0;
+          transform:perspective(100px) rotateY(60deg);background:lime}
+        section{width:60px;height:40px;transform:rotateY(180deg);
+          background:red;backface-visibility:hidden}
+        </style><main></main><section></section>""")
+    image=capture(page.as_uri())
+    for point,expected in {(4,10):lime,(23,17):lime,(6,45):lime,
+                           (24,52):white,(48,18):white,(38,85):white}.items():
+        assert image.getpixel(point)==expected,(point,image.getpixel(point),expected)
+    print("Perspective projection and hidden backface pixels passed")
