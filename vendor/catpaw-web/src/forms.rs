@@ -563,12 +563,30 @@ pub(crate) fn submit(cx: &mut Cx<'_>, form: NodeId, submitter: Option<NodeId>, h
     };
     cx.unpin(form_data);
     if let Some(request) = request {
-        if !target.is_empty()
-            && let Some(frame) = crate::frames::resolve_target(cx, &target, false)
-            && Some(frame) != cx.page.frames.id()
-        {
-            cx.page.frames.navigate(frame, request);
-            return;
+        if !target.is_empty() {
+            let rel = cx.dom().attr(form, "rel").unwrap_or_default().to_owned();
+            let has = |key: &str| {
+                rel.split_ascii_whitespace()
+                    .any(|item| item.eq_ignore_ascii_case(key))
+            };
+            let features = if has("noreferrer") {
+                "noreferrer"
+            } else if has("noopener") || (target.eq_ignore_ascii_case("_blank") && !has("opener")) {
+                "noopener"
+            } else {
+                ""
+            };
+            match crate::frames::resolve_target(cx, &target, !features.is_empty()) {
+                Some(frame) if Some(frame) != cx.page.frames.id() => {
+                    cx.page.frames.navigate(frame, request);
+                    return;
+                }
+                None if request.method == "GET" => {
+                    crate::frames::open_popup(cx, Some(request.url), &target, features);
+                    return;
+                }
+                _ => {}
+            }
         }
         let mut request = request;
         if cx.page.frames.parent().is_some()

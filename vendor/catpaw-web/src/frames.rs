@@ -9,6 +9,8 @@
 //! Inter-frame messages carry graph metadata and owned binary payloads.
 //! They are materialized in the receiving realm with local prototypes.
 
+mod policy;
+
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -51,6 +53,7 @@ pub struct FrameTree {
     parents: HashMap<FrameId, FrameId>,
     /// Popups: tops of their own, with an opener rather than a parent.
     popups: HashSet<FrameId>,
+    policy: policy::Groups,
     /// Browsing-context state is separate from a document's global.
     names: HashMap<FrameId, String>,
     disowned: HashSet<FrameId>,
@@ -71,6 +74,7 @@ impl Default for FrameTree {
             next: 1,
             parents: HashMap::new(),
             popups: HashSet::new(),
+            policy: Default::default(),
             names: Default::default(),
             disowned: Default::default(),
             no_referrer: Default::default(),
@@ -95,6 +99,7 @@ impl FrameTree {
     fn allocate_popup(&mut self, opener: FrameId) -> FrameId {
         let id = self.allocate(opener);
         self.popups.insert(id);
+        self.popup_group(id, opener);
         id
     }
 
@@ -119,7 +124,11 @@ impl FrameTree {
     }
 
     pub fn may_target(&self, from: FrameId, to: FrameId) -> bool {
-        if !self.contains(from) || !self.contains(to) || self.closing.contains(&to) {
+        if !self.contains(from)
+            || !self.contains(to)
+            || self.closing.contains(&to)
+            || !self.same_group(from, to)
+        {
             return false;
         }
         if from == to || self.is_ancestor(from, to) || self.opener_of(to) == Some(from) {
@@ -142,7 +151,7 @@ impl FrameTree {
         let Some(me) = caller.frames.id() else {
             return false;
         };
-        if !self.contains(to) || self.closing.contains(&to) {
+        if !self.contains(to) || self.closing.contains(&to) || !self.same_group(me, to) {
             return false;
         }
         if to == me {
@@ -222,6 +231,7 @@ impl FrameTree {
         self.storage.forget(frame);
         self.parents.remove(&frame);
         self.popups.remove(&frame);
+        self.forget_group(frame);
         self.names.remove(&frame);
         self.disowned.remove(&frame);
         self.no_referrer.remove(&frame);
@@ -334,7 +344,7 @@ impl FrameState {
     pub fn assign_cluster(&self, page: &PageState, headers: &[(String, String)]) {
         // The flags of a committed document replace the initial blank
         // document's restrictions. An element edit alone never relaxes them.
-        if let Some(frame) = self.id() {
+        let isolated = if let Some(frame) = self.id() {
             let tree = self.tree();
             let mut tree = tree.borrow_mut();
             if page.config.sandbox_domain {
@@ -342,7 +352,10 @@ impl FrameState {
             } else {
                 tree.restricted.remove(&frame);
             }
-        }
+            tree.commit_opener_policy(frame, page, headers)
+        } else {
+            false
+        };
         let Some(origin) = page.storage_origin() else {
             self.origin_keyed.set(true);
             return;
@@ -365,11 +378,6 @@ impl FrameState {
             let first = values.next()?;
             values.next().is_none().then_some(first)
         };
-        let isolated = header("cross-origin-opener-policy") == Some("same-origin")
-            && matches!(
-                header("cross-origin-embedder-policy"),
-                Some("require-corp" | "credentialless")
-            );
         let request = secure
             && (isolated
                 || header("origin-agent-cluster").is_some_and(|v| {
@@ -555,7 +563,9 @@ impl FrameState {
     fn is_open(&self, frame: FrameId) -> bool {
         let tree = self.tree();
         let tree = tree.borrow();
-        tree.contains(frame) && !tree.closing.contains(&frame)
+        tree.contains(frame)
+            && !tree.closing.contains(&frame)
+            && self.id().is_some_and(|me| tree.same_group(me, frame))
     }
 
     /// Takes the commands queued since the last call.
@@ -759,7 +769,9 @@ pub(crate) fn open_popup(
     let me = cx.page.frames.id()?;
     let tree = cx.page.frames.tree();
     let noreferrer = has_feature(features, "noreferrer");
-    let noopener = noreferrer || has_feature(features, "noopener");
+    let noopener = noreferrer
+        || has_feature(features, "noopener")
+        || tree.borrow().force_noopener(me, cx.page);
     let selected = resolve_target(cx, target, noopener);
     if let Some(id) = selected {
         if let Some(url) = url {
@@ -793,7 +805,7 @@ pub(crate) fn open_popup(
             tree.names.insert(frame, target.to_owned());
         }
         if noopener {
-            tree.disowned.insert(frame);
+            tree.switch_group(frame);
         }
         if noreferrer {
             tree.no_referrer.insert(frame);
@@ -1007,6 +1019,9 @@ pub(crate) fn post_to_frame(
         );
         return Ok(());
     }
+    if frame.is_some_and(|target| !cx.page.frames.is_open(target)) {
+        return Ok(());
+    }
     let data = portable(cx, &data, transfer)?;
     cx.page.frames.push(FrameCommand::PostMessage {
         to: frame.unwrap_or(FrameId(0)),
@@ -1185,7 +1200,11 @@ fn child_document(page: &PageState, element: NodeId) -> Option<NodeId> {
         let dom = page.dom.borrow();
         if !dom.contains(element)
             || !dom.is_connected(element)
-            || dom.attr(element, "sandbox").is_some()
+            || dom.attr(element, "sandbox").is_some_and(|value| {
+                !value
+                    .split_ascii_whitespace()
+                    .any(|t| t.eq_ignore_ascii_case("allow-same-origin"))
+            })
         {
             return None;
         }
@@ -1436,7 +1455,7 @@ pub fn indexed_window(cx: &mut Cx<'_>, this: ObjectId, key: &str) -> Option<Wind
     let frame = frame_of(cx, this).ok()?;
     let tree = cx.page.frames.tree();
     let tree = tree.borrow();
-    if !tree.contains(frame) {
+    if !tree.contains(frame) || !tree.same_group(cx.page.frames.id()?, frame) {
         return None;
     }
     if !key.parse::<usize>().is_ok_and(|n| n.to_string() == key) && !tree.may_read(cx.page, frame) {
@@ -1715,7 +1734,14 @@ impl web::CatPawRemoteWindowImpl for Web {
         let frame = frame_of(cx, this)?;
         let tree = cx.page.frames.tree();
         let mut tree = tree.borrow_mut();
-        if tree.is_popup(frame) && tree.closing.insert(frame) {
+        if tree.is_popup(frame)
+            && cx
+                .page
+                .frames
+                .id()
+                .is_some_and(|me| tree.same_group(me, frame))
+            && tree.closing.insert(frame)
+        {
             cx.page.frames.push(FrameCommand::Close { frame });
         }
         Ok(())

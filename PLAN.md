@@ -399,3 +399,7 @@ Recheck transition interpolation and composition deadlines under release optimiz
 ## Frame navigation
 
 Declarative refresh now passes all parsing variants. Check sandboxed documents with `allow-same-origin`, opener policy changes, and newly named form targets. Keep each test directory separate from the complete result.
+
+## Popup policy and document access
+
+Test group switches, iframe access and popup names in the next complete run. Extend system color selection to page metadata and improve the typed CSS property map.

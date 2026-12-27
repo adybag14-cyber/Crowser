@@ -2577,7 +2577,8 @@ impl Page {
                         target_origin,
                     } => {
                         let origin = self.origin_of(id);
-                        if let Some(target) = self.page_of(to)
+                        if self.tree.borrow().same_group(id, to)
+                            && let Some(target) = self.page_of(to)
                             && frames::origin_allows(&target_origin, &self.origin_of(to))
                         {
                             frames::deliver_message(target, data, origin, Some(id));
@@ -2634,7 +2635,10 @@ impl Page {
                 if let Some(node) = frame.element
                     && !self.page_of(frame.parent).is_some_and(|p| {
                         let dom = p.dom.borrow();
-                        dom.contains(node) && dom.attr(node, "sandbox").is_none()
+                        dom.contains(node)
+                            && dom
+                                .attr(node, "sandbox")
+                                .is_none_or(|tokens| permission(tokens, "allow-same-origin"))
                     })
                 {
                     allowed = false;
