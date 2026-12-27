@@ -316,4 +316,10 @@ The [dev.40 results](bench/wpt/0.3.0-dev.40/README.md) leave 1,552 more function
 - [ ] Consolidate the changes after dev.40 into another complete native comparison.
 
 - [ ] Finish custom element form assignment callbacks for moves and dynamic form and fieldset changes.
-- [ ] Extend tokenization of ordinary HTML tags with stream-boundary equivalence tests.
+- [x] Extend tokenization of ordinary HTML tags with stream-boundary equivalence tests.
+
+## Next native checks
+
+- [ ] Recheck all HTML syntax files with the native dev.46 executable and retain timed out cases.
+- [ ] Repeat the fixed browser jobs and the one remaining inconclusive CLI job with the same input and warmup.
+- [ ] Extend FileReader, Blob and worker APIs, then check the entire selected FileAPI directory.

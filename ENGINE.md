@@ -295,3 +295,7 @@ Positioned fit-content boxes use their measured size to distribute automatic mar
 An HTML page has an inert template document. A template clone can adopt the target document's registry when inserted. The explicitly deferred registry case stays distinct. [ElementInternals](https://html.spec.whatwg.org/multipage/custom-elements.html#the-elementinternals-interface) supports custom states, CSS state matching, access to a component's shadow root, accessibility default properties and opt-in form controls. Forms include these controls in their collections, validation, reset and submission. String, File and FormData values participate, with a copy of the submitted entry list. Labels are a live node list. See also the [DOM cloning algorithm](https://dom.spec.whatwg.org/#concept-node-clone).
 
 The accessibility attributes are script-facing defaults. There is no complete platform accessibility tree. Form state restoration, dynamically reassigned owners, callback ordering, scoped registries across documents and shadow focus still have known gaps.
+
+## 0.3.0-dev.46 development
+
+The HTML tokenizer reads lowercase ASCII tag names and ordinary quoted attributes from one buffer. It waits to consume input until the complete tag has been recognized. The existing state machine handles partial tags, control characters, character references, duplicate names and unusual syntax. The paths share token emission and HTML tree construction. Tests compare serialized trees, parse errors and script stops for a whole input, single-character chunks and every two-way split.
