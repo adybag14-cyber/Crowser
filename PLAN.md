@@ -262,7 +262,7 @@ The [dev.13 native comparison](bench/wpt/0.3.0-dev.13/README.md) needs another 2
 [Dev.23](bench/wpt/0.3.0-dev.23/README.md) needs an additional 2,092 functional and 1,675 visual file passes to beat Blood. Chromium passes 6,495 functional, 8,212 visual and four crash files this build misses.
 
 - [x] Publish the dev.26 preview with the redirect fix. Verify ten downloads, both Android runtimes and the tag at b4357e7.
-- [ ] Verify dev.26 across the same complete suites, including all service worker, browser and media cases.
+- [x] Verify dev.26 across the same complete suites, including all service worker, browser and media cases.
 - [x] Include nested scrolling and overflow clips when computing intersection entries and root margins. A dev.28 diagnostic passed 65/167 observer files, up from 47 on dev.23.
 - [x] Implement scroll snap positions, relative scroll stops and re-selection when geometry changes.
 - [x] Anchor visible content across layout changes, including overflow-anchor exclusions.
@@ -270,3 +270,7 @@ The [dev.13 native comparison](bench/wpt/0.3.0-dev.13/README.md) needs another 2
 - [x] Position out-of-flow elements against named CSS anchors and resolve direct fallback values.
 - [ ] Enforce frame embedding permissions on the final navigation response and check nested origins.
 - [ ] Repeat the full optimized comparison with the grid, scrolling and positioning changes.
+
+## Full comparison at b4357e7
+
+[Dev.26](bench/wpt/0.3.0-dev.26/README.md) still needs 1,926 functional and 1,225 visual passes to lead Blood. Chromium passes 6,350 functional, 7,775 visual and three crash files this build misses. The [100-pair comparison](bench/dev/0.3.0-dev.26.md) leaves CLI HTML, CLI loopback and HTTP DOM scripting unresolved. Keep checking outputs, timings and all WPT outcomes with the same inputs.
