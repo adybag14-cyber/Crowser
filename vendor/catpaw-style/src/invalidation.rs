@@ -447,6 +447,12 @@ impl StyleEngine {
     /// A connected element's attributes may have changed.
     fn element_changed(&mut self, dom: &Dom, el: NodeId) {
         let change = self.refresh_slot(dom, el);
+        if dom.custom_states(el).is_some() {
+            // The custom-state set does not appear in an attribute snapshot.
+            // Also restyle when the last state was deleted.
+            self.restyle_subtree(dom, el);
+            self.restyle_later_siblings(dom, el);
+        }
         if change.attrs.as_ref().is_some_and(|old| {
             ["dir", "lang", "part", "exportparts"]
                 .iter()

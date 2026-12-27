@@ -131,16 +131,22 @@ pub fn accepts_shadow_root(data: &ElementData) -> bool {
     data.is_html() && (HOSTS.contains(&name) || is_valid_custom_element_name(name))
 }
 
+fn adopt_parser_child(dom: &mut Dom, parent: NodeId, node: NodeId) {
+    let doc = dom.owner_document(parent);
+    if dom.owner_document(node) != doc {
+        dom.adopt_subtree(node, doc);
+    }
+}
+
 fn note_parser_registry(dom: &mut Dom, parent: NodeId, node: NodeId) {
+    adopt_parser_child(dom, parent, node);
     let deferred = dom.element(parent).is_some_and(|e| e.defer_registry)
         || matches!(
             dom.kind(parent),
-            NodeKind::DocumentFragment(
-                FragmentKind::ShadowRoot {
-                    defer_registry: true,
-                    ..
-                } | FragmentKind::TemplateContents { .. }
-            )
+            NodeKind::DocumentFragment(FragmentKind::ShadowRoot {
+                defer_registry: true,
+                ..
+            })
         );
     if deferred && let Some(data) = dom.element_mut(node) {
         data.defer_registry = true;
@@ -223,6 +229,7 @@ fn append_text(dom: &mut Dom, parent: NodeId, text: &str) {
         return;
     }
     let n = dom.create_text(text);
+    adopt_parser_child(dom, parent, n);
     dom.append_child(parent, n);
 }
 
@@ -390,6 +397,7 @@ impl TreeSink for Sink {
                         return;
                     }
                     let n = dom.create_text(&*t);
+                    adopt_parser_child(dom, parent, n);
                     dom.insert_before(parent, n, Some(*sibling));
                 }
             }

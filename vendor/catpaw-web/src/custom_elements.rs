@@ -4,7 +4,7 @@
 //! Elements the parser makes are upgraded once a definition exists for
 //! them, as are elements made from markup; `createElement()` and `new`
 //! construct synchronously. Customized built-in elements (`is`) are
-//! supported in the same way. Form-associated custom elements are not.
+//! supported in the same way. Form controls can opt in at definition time.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -24,6 +24,11 @@ pub struct Definition {
     pub(crate) constructor: Callback,
     observed_attributes: Vec<String>,
     disable_shadow: bool,
+    disable_internals: bool,
+    form_associated: bool,
+    form_callback: Option<Callback>,
+    disabled_callback: Option<Callback>,
+    reset_callback: Option<Callback>,
     connected: Option<Callback>,
     disconnected: Option<Callback>,
     connected_move: Option<Callback>,
@@ -63,6 +68,10 @@ pub(crate) struct Registry {
     associations: RefCell<HashMap<NodeId, Scope>>,
     used: RefCell<HashSet<ObjectId>>,
     active: RefCell<Vec<u32>>,
+    constructing: RefCell<HashMap<NodeId, u32>>,
+    attached: RefCell<HashSet<NodeId>>,
+    owners: RefCell<HashMap<NodeId, (Option<NodeId>, bool)>>,
+    pub(crate) controls: RefCell<HashMap<NodeId, crate::internals::Control>>,
     /// The custom element reactions stack: one element queue per
     /// `[CEReactions]` member being run.
     stack: RefCell<Vec<Vec<NodeId>>>,
@@ -174,8 +183,15 @@ pub fn registry_for_node(cx: &mut Cx<'_>, node: NodeId) -> Fallible<Option<Objec
 
 /// Parser-created nodes inherit the context's registry before upgrades.
 pub(crate) fn associate_fragment(page: &PageState, root: NodeId, context: NodeId) {
+    let in_template = page.dom.borrow().is_html_element(context, "template");
+    let owner = page.dom.borrow().template_document();
+    if in_template && let Some(owner) = owner {
+        // The content target and any parsed children share an inert
+        // owner. Its registry is null by default, not explicitly deferred.
+        page.dom.borrow_mut().adopt_subtree(root, owner);
+    }
     let dom = page.dom.borrow();
-    let scope = if dom.is_html_element(context, "template") {
+    let scope = if in_template {
         Scope::Null
     } else {
         association(page, &dom, context)
@@ -186,7 +202,9 @@ pub(crate) fn associate_fragment(page: &PageState, root: NodeId, context: NodeId
             let Some(element) = dom.element(node) else {
                 continue;
             };
-            remember(page, node, scope);
+            if Some(dom.owner_document(node)) != dom.template_document() || scope != Scope::Null {
+                remember(page, node, scope);
+            }
             if let Some(shadow) = element.shadow_root {
                 pending.push((shadow, association(page, &dom, shadow)));
             }
@@ -224,6 +242,16 @@ pub(crate) fn copy_associations(
         } else {
             override_scope.unwrap_or(scope)
         };
+        if selected == Scope::Null
+            && Some(dom.owner_document(from)) == dom.template_document()
+            && !page
+                .custom_elements
+                .associations
+                .borrow()
+                .contains_key(&from)
+        {
+            continue;
+        }
         remember(page, to, selected);
     }
 }
@@ -484,7 +512,19 @@ fn upgrade(cx: &mut Cx<'_>, element: NodeId, index: u32) -> Fallible<()> {
     }
 
     cx.page.custom_elements.active.borrow_mut().push(index);
+    page.custom_elements
+        .constructing
+        .borrow_mut()
+        .insert(element, index);
+    let form_associated = with_definition(page, index, |d| d.form_associated).unwrap_or(false);
+    if form_associated && let Some(e) = page.dom.borrow_mut().element_mut(element) {
+        e.form_associated = true;
+    }
     let result = cx.script.construct(&constructor, &[]);
+    page.custom_elements
+        .constructing
+        .borrow_mut()
+        .remove(&element);
     cx.page.custom_elements.active.borrow_mut().pop();
     page.custom_elements
         .definitions
@@ -501,11 +541,17 @@ fn upgrade(cx: &mut Cx<'_>, element: NodeId, index: u32) -> Fallible<()> {
     if result.is_err() {
         // What was queued for the element is dropped with it.
         page.custom_elements.queues.borrow_mut().remove(&element);
+        if form_associated && let Some(e) = page.dom.borrow_mut().element_mut(element) {
+            e.form_associated = false;
+        }
         return result;
     }
     page.dom
         .borrow_mut()
         .set_custom_element_state(element, CustomElementState::Custom(index));
+    if form_associated {
+        update_form(page, element);
+    }
     Ok(())
 }
 
@@ -561,7 +607,12 @@ fn try_upgrade_or_connect(page: &PageState, dom: &Dom, element: NodeId) {
         return;
     };
     match data.custom_element_state {
-        CustomElementState::Custom(index) => enqueue_connected(page, element, index),
+        CustomElementState::Custom(index) => {
+            enqueue_connected(page, element, index);
+            if data.form_associated {
+                update_form(page, element);
+            }
+        }
         CustomElementState::Undefined => {
             if let Some(index) = definition_for(page, dom, element) {
                 enqueue(page, element, Reaction::Upgrade(index));
@@ -597,6 +648,9 @@ pub(crate) fn subtree_moved(page: &PageState, node: NodeId) {
         else {
             continue;
         };
+        if dom.element(element).is_some_and(|e| e.form_associated) {
+            update_form(page, element);
+        }
         if let Some(Some(callback)) = with_definition(page, index, |d| d.connected_move.clone()) {
             enqueue(
                 page,
@@ -676,6 +730,9 @@ pub(crate) fn attribute_changed(
     let Some(CustomElementState::Custom(index)) = state else {
         return;
     };
+    if namespace.is_none() && matches!(local, "form" | "disabled") {
+        update_form(page, element);
+    }
     let callback = with_definition(page, index, |d| {
         let observed = d.observed_attributes.iter().any(|name| name == local);
         observed.then(|| d.attribute_changed.clone()).flatten()
@@ -720,15 +777,93 @@ pub(crate) fn subtree_created(page: &PageState, root: NodeId) {
     }
 }
 
+pub fn attach_internals(cx: &mut Cx<'_>, node: NodeId) -> Fallible<bool> {
+    node::check(cx, node)?;
+    let page = cx.page;
+    let invalid = || {
+        Exception::not_supported("Element internals require an eligible autonomous custom element")
+    };
+    let index = match cx
+        .dom()
+        .element(node)
+        .ok_or_else(invalid)?
+        .custom_element_state
+    {
+        CustomElementState::Custom(index) => index,
+        _ => *page
+            .custom_elements
+            .constructing
+            .borrow()
+            .get(&node)
+            .ok_or_else(invalid)?,
+    };
+    let form = with_definition(page, index, |d| {
+        (d.is_autonomous() && !d.disable_internals).then_some(d.form_associated)
+    })
+    .flatten()
+    .ok_or_else(invalid)?;
+    if !page.custom_elements.attached.borrow_mut().insert(node) {
+        return Err(invalid());
+    }
+    Ok(form)
+}
+
+pub(crate) fn forms_detached(page: &PageState, root: NodeId) {
+    if page.custom_elements.owners.borrow().is_empty() {
+        return;
+    }
+    let dom = page.dom.borrow();
+    for el in dom.shadow_including_tree(root) {
+        if dom.element(el).is_some_and(|e| e.form_associated) {
+            update_form(page, el);
+        }
+    }
+}
+
+pub(crate) fn update_form(page: &PageState, node: NodeId) {
+    let dom = page.dom.borrow();
+    if !dom.element(node).is_some_and(|e| e.form_associated) {
+        return;
+    }
+    let form = crate::forms::form_owner(&dom, node);
+    let disabled = crate::forms::is_disabled(&dom, node);
+    let old = page
+        .custom_elements
+        .owners
+        .borrow_mut()
+        .insert(node, (form, disabled))
+        .unwrap_or_default();
+    if old.0 != form {
+        enqueue_callback(
+            page,
+            node,
+            |d| d.form_callback.clone(),
+            vec![form.map_or(Value::Null, Value::Node)],
+        );
+    }
+    if old.1 != disabled {
+        enqueue_callback(
+            page,
+            node,
+            |d| d.disabled_callback.clone(),
+            vec![Value::Bool(disabled)],
+        );
+    }
+}
+
+pub(crate) fn reset_control(page: &PageState, node: NodeId) {
+    enqueue_callback(page, node, |d| d.reset_callback.clone(), Vec::new());
+}
+
 // ---- creation -------------------------------------------------------------
 
 /// Makes the element a custom element constructor's `super()` call stands
 /// for when there is no element being upgraded: a new one of the
 /// definition's kind.
 pub fn create_for_constructor(cx: &mut Cx<'_>, index: u32, document: NodeId) -> Option<NodeId> {
-    let (local_name, is, scope) = with_definition(cx.page, index, |d| {
+    let (local_name, is, scope, form_associated) = with_definition(cx.page, index, |d| {
         let is = (!d.is_autonomous()).then(|| d.name.clone());
-        (d.local_name.clone(), is, d.scope)
+        (d.local_name.clone(), is, d.scope, d.form_associated)
     })?;
     let mut dom = cx.dom_mut();
     let name = QualName::new(None, ns!(html), LocalName::from(local_name));
@@ -736,6 +871,9 @@ pub fn create_for_constructor(cx: &mut Cx<'_>, index: u32, document: NodeId) -> 
     remember(cx.page, element, scope);
     dom.set_custom_element_state(element, CustomElementState::Custom(index));
     dom.set_is_value(element, is);
+    if form_associated && let Some(e) = dom.element_mut(element) {
+        e.form_associated = true;
+    }
     dom.adopt_subtree(element, document);
     Some(element)
 }
@@ -929,15 +1067,37 @@ impl web::CustomElementRegistryImpl for Web {
                 }
             }
             let disabled = cx.script.get_property(&class, "disabledFeatures")?;
-            let disable_shadow = !matches!(disabled, Value::Undefined)
-                && cx
-                    .script
-                    .to_string_sequence(&disabled)?
-                    .iter()
-                    .any(|name| name == "shadow");
+            let disabled = if disabled.is_undefined() {
+                Vec::new()
+            } else {
+                cx.script.to_string_sequence(&disabled)?
+            };
+            let form_associated = local_name == name
+                && match cx.script.get_property(&class, "formAssociated")? {
+                    Value::Undefined | Value::Null => false,
+                    Value::Bool(v) => v,
+                    Value::Number(n) => n != 0. && !n.is_nan(),
+                    Value::String(s) => !s.is_empty(),
+                    _ => true,
+                };
+            let mut form_hook = |name| {
+                if form_associated {
+                    lifecycle(cx, &prototype, name)
+                } else {
+                    Ok(None)
+                }
+            };
+            let form_callback = form_hook("formAssociatedCallback")?;
+            let reset_callback = form_hook("formResetCallback")?;
+            let disabled_callback = form_hook("formDisabledCallback")?;
             Ok(Definition {
                 scope,
-                disable_shadow,
+                form_associated,
+                form_callback,
+                reset_callback,
+                disabled_callback,
+                disable_shadow: disabled.iter().any(|s| s == "shadow"),
+                disable_internals: disabled.iter().any(|s| s == "internals"),
                 name: name.clone(),
                 local_name: local_name.clone(),
                 constructor: constructor.clone(),

@@ -5140,3 +5140,104 @@ fn pseudo_style_queries_resolve_author_rules_in_place() {
     ]);
     assert_eq!(out, json!(["rgb(1, 2, 3)", "rgb(0, 128, 0)", "11px"]));
 }
+
+#[test]
+fn template_clones_join_the_document_registry_upon_insertion() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><template id="t"><x-item></x-item></template><main></main>"#,
+        "--script",
+        r#"const log=[]; customElements.define('x-item',class extends HTMLElement{constructor(){super();log.push('constructed');this.attachShadow({mode:'open'})}connectedCallback(){log.push('connected')}});
+        const frag=t.content.cloneNode(true),el=frag.firstElementChild;
+        const a=[log.slice(),el.customElementRegistry===null,el.ownerDocument===document];
+        document.querySelector('main').attachShadow({mode:'open'}).append(frag);
+        a.push(log.slice(),el.customElementRegistry===customElements,!!el.shadowRoot);a"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([[], true, false, ["constructed", "connected"], true, true])
+    );
+}
+
+#[test]
+fn internals_are_unique_and_custom_states_invalidate_styles() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>x-light{display:block;color:blue}x-light:state(on){color:red}x-light:state(on) + b{color:green}</style><x-light id="lamp"></x-light><b id="flag">ok</b>"#,
+        "--script",
+        r#"customElements.define("x-light",class extends HTMLElement{
+        constructor(){super();this.info=this.attachInternals();this.attachShadow({mode:"closed"})}
+        });const i=lamp.info,s=i.states;
+        const a=[i instanceof ElementInternals,s instanceof CustomStateSet,s===i.states,!!i.shadowRoot,lamp.shadowRoot===null];
+        const check=()=>[lamp.matches(':state(on)'),getComputedStyle(lamp).color,getComputedStyle(flag).color];
+        a.push(check());s.add("on");s.add("on");a.push(s.size,check());s.delete('on');a.push(check());
+        i.ariaLabel="Task";a.push(i.ariaLabel,lamp.hasAttribute("aria-label"));
+        for(const fn of [()=>lamp.attachInternals(),()=>document.body.attachInternals(),()=>i.setFormValue("x")]){try{fn()}catch(e){a.push(e.name)}}a"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true,
+            true,
+            true,
+            true,
+            true,
+            [false, "rgb(0, 0, 255)", "rgb(0, 0, 0)"],
+            1,
+            [true, "rgb(255, 0, 0)", "rgb(0, 128, 0)"],
+            [false, "rgb(0, 0, 255)", "rgb(0, 0, 0)"],
+            "Task",
+            false,
+            "NotSupportedError",
+            "NotSupportedError",
+            "NotSupportedError"
+        ])
+    );
+}
+
+#[test]
+fn form_associated_custom_element_participates_in_submission_and_validation() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><form id="f"><label for="amount">Qty</label><x-amount name="qty" id="amount"></x-amount></form>"#,
+        "--script",
+        r#"const log=[];customElements.define("x-amount",class extends HTMLElement{
+        static get formAssociated(){return true}
+        constructor(){super();this.info=this.attachInternals()}
+        formDisabledCallback(value){log.push(value)}
+        formResetCallback(){log.push("reset");this.info.setFormValue("1")}
+        });
+        const i=amount.info,data=()=>Array.from(new FormData(f));
+        const a=[i.form===f,i.labels.length,f.elements.length,i.willValidate,i.validity.valid];i.setFormValue("5");a.push(data());
+        const m=new FormData();m.append('x','7');m.append('x','9');i.setFormValue(m);m.delete('x');a.push(data());
+        i.setValidity({rangeOverflow:true},"too high");a.push(i.validationMessage,i.validity.rangeOverflow,f.checkValidity());
+        amount.setAttribute("disabled","");a.push(i.willValidate,data(),f.checkValidity()); amount.removeAttribute("disabled");
+        i.setValidity({});f.reset();a.push(data(),log.slice(),i.validity.valid);
+        i.setFormValue(null);a.push(data());a"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true,
+            1,
+            1,
+            true,
+            true,
+            [["qty", "5"]],
+            [["x", "7"], ["x", "9"]],
+            "too high",
+            true,
+            false,
+            false,
+            [],
+            true,
+            [["qty", "1"]],
+            [true, false, "reset"],
+            true,
+            []
+        ])
+    );
+}

@@ -305,8 +305,8 @@ The [dev.33 report](bench/wpt/0.3.0-dev.33/README.md) needs another 1,671 functi
 
 ## Custom elements and registry regressions
 
-- [ ] Give template contents an inert owner document and verify upgrades after insertion into an active document.
-- [ ] Implement custom element internals and state selectors. Check the shadow styling cases lost by dev.40.
+- [x] Give template contents an inert owner document and verify upgrades after insertion into an active document.
+- [x] Implement custom element internals and state selectors. Check the shadow styling cases lost by dev.40.
 
 ## Full comparison at 384899b
 
@@ -314,3 +314,6 @@ The [dev.40 results](bench/wpt/0.3.0-dev.40/README.md) leave 1,552 more function
 
 - [ ] Improve fresh CLI HTML handling while retaining scripting, tree and serialization semantics.
 - [ ] Consolidate the changes after dev.40 into another complete native comparison.
+
+- [ ] Finish custom element form assignment callbacks for moves and dynamic form and fieldset changes.
+- [ ] Extend tokenization of ordinary HTML tags with stream-boundary equivalence tests.

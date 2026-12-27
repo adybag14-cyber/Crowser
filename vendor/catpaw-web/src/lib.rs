@@ -35,6 +35,7 @@ pub mod events;
 mod faces;
 mod fetch;
 mod file_api;
+pub mod internals;
 pub mod overlays;
 pub use file_api::message_blob_bytes;
 pub mod font_source;

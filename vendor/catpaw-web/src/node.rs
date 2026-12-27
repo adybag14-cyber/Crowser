@@ -507,6 +507,7 @@ pub(crate) fn remove(cx: &mut Cx<'_>, node: NodeId, suppress_observers: bool) {
         dom.detach(node);
         (parent, siblings.0, siblings.1)
     };
+    crate::custom_elements::forms_detached(cx.page, node);
     crate::stylesheets::subtree_removed(cx.page, node);
     if cx.dom().is_html_element(node, "track") {
         crate::media_elements::tracks_changed(cx, parent);

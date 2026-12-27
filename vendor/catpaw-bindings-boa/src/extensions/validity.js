@@ -26,15 +26,7 @@
   function install(proto, isInput) {
     prop(proto,"willValidate",function(){return read(this)[0];});
     prop(proto,"validationMessage",function(){return read(this)[2];});
-    prop(proto,"validity",function(){
-      if (!cached.has(this)) {
-        read(this);
-        const result=Object.create(ValidityState.prototype);
-        elements.set(result,this);
-        cached.set(this,result);
-      }
-      return cached.get(this);
-    });
+    prop(proto,"validity",function(){return validity(this);});
     method(proto,"checkValidity",function checkValidity(){return check(this);});
     method(proto,"reportValidity",function reportValidity(){return check(this);});
     method(proto,"setCustomValidity",function setCustomValidity(message){
@@ -116,5 +108,14 @@
     method(proto,"stepUp",function stepUp(n=1){step(this,n|0);});
     method(proto,"stepDown",function stepDown(n=1){step(this,-(n|0));});
   }
-  return {ValidityState,install};
+  function validity(element) {
+    if (!cached.has(element)) {
+      read(element);
+      const result = Object.create(ValidityState.prototype);
+      elements.set(result, element);
+      cached.set(element, result);
+    }
+    return cached.get(element);
+  }
+  return {ValidityState, install, validity};
 })

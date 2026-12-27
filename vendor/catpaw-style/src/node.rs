@@ -420,6 +420,7 @@ impl Element for CatNode {
             None => crate::engine::element_state(self.dom(), self.id),
         };
         match *pseudo_class {
+            NonTSPseudoClass::CustomState(ref key) => self.has_custom_state(&key.0),
             NonTSPseudoClass::Active => state.contains(ElementState::ACTIVE),
             NonTSPseudoClass::AnyLink => state.intersects(ElementState::VISITED_OR_UNVISITED),
             NonTSPseudoClass::Checked => state.contains(ElementState::CHECKED),
@@ -552,8 +553,12 @@ impl Element for CatNode {
         dom.parent(self.id) == Some(dom.document())
     }
 
-    fn has_custom_state(&self, _name: &AtomIdent) -> bool {
-        false
+    fn has_custom_state(&self, name: &AtomIdent) -> bool {
+        self.dom().custom_states(self.id).is_some_and(|states| {
+            states
+                .iter()
+                .any(|s| CaseSensitivity::CaseSensitive.eq_atom(&Atom::from(s.as_str()), name))
+        })
     }
 
     fn add_element_unique_hashes(&self, filter: &mut selectors::bloom::BloomFilter) -> bool {
@@ -877,10 +882,15 @@ impl TElement for CatNode {
         self.slot().query_size
     }
 
-    fn each_custom_state<F>(&self, _callback: F)
+    fn each_custom_state<F>(&self, mut callback: F)
     where
         F: FnMut(&AtomIdent),
     {
+        if let Some(states) = self.dom().custom_states(self.id) {
+            for state in states {
+                callback(AtomIdent::cast(&Atom::from(state.as_str())));
+            }
+        }
     }
 
     fn has_selector_flags(&self, flags: ElementSelectorFlags) -> bool {

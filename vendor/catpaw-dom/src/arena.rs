@@ -58,6 +58,8 @@ pub struct ElementData {
     pub form_owner: Option<NodeId>,
     /// What became of the element as a custom element.
     pub custom_element_state: CustomElementState,
+    /// The definition opted into the form lifecycle.
+    pub form_associated: bool,
     /// The `is` value of a customized built-in element.
     pub is_value: Option<String>,
     /// The shadow root attached to the element, if any.
@@ -100,6 +102,7 @@ impl ElementData {
             script_force_async: true,
             form_owner: None,
             custom_element_state: CustomElementState::Undefined,
+            form_associated: false,
             is_value: None,
             shadow_root: None,
             defer_registry: false,
@@ -359,6 +362,10 @@ pub struct Dom {
     /// Document top layer in insertion order. The flag distinguishes
     /// modal dialogs from popovers, including a dialog shown as a popover.
     top_layer: Vec<(NodeId, bool)>,
+    /// An HTML document with a browsing context shares one inert owner
+    /// document across its template fragments.
+    template_document: Option<NodeId>,
+    custom_states: std::collections::HashMap<NodeId, Vec<String>>,
     nodes: SlotMap<NodeId, Node>,
     manual_slots: std::collections::HashMap<NodeId, Vec<NodeId>>,
     pub(crate) disabled_shadow: std::collections::HashSet<String>,
@@ -393,6 +400,8 @@ impl Dom {
             journal: Vec::new(),
             journal_base: 0,
             top_layer: Vec::new(),
+            template_document: None,
+            custom_states: Default::default(),
             manual_slots: Default::default(),
             disabled_shadow: Default::default(),
             changes: None,
@@ -671,20 +680,54 @@ impl Dom {
     /// Makes `document` the node document of `id`, of its descendants and
     /// of the contents of the templates among them.
     pub fn adopt_subtree(&mut self, id: NodeId, document: NodeId) {
-        let mut stack = vec![id];
-        while let Some(n) = stack.pop() {
+        let mut stack = vec![(id, document)];
+        while let Some((n, doc)) = stack.pop() {
             let node = &mut self.nodes[n];
+            let mut contents = None;
             match &node.kind {
                 NodeKind::Document(_) => {}
                 NodeKind::Element(el) => {
-                    node.owner = document;
-                    stack.extend(el.template_contents);
-                    stack.extend(el.shadow_root);
+                    node.owner = doc;
+                    contents = el.template_contents;
+                    if let Some(shadow) = el.shadow_root {
+                        stack.push((shadow, doc));
+                    }
                 }
-                _ => node.owner = document,
+                _ => node.owner = doc,
             }
-            stack.extend(self.children(n));
+            if let Some(fragment) = contents {
+                let owner = self.template_owner(doc);
+                stack.push((fragment, owner));
+            }
+            stack.extend(self.children(n).map(|child| (child, doc)));
         }
+    }
+
+    fn template_owner(&mut self, doc: NodeId) -> NodeId {
+        if doc != self.document {
+            return doc;
+        }
+        if let Some(inert) = self.template_document {
+            return inert;
+        }
+        let inert = self.create_document(DocumentData::default());
+        self.template_document = Some(inert);
+        inert
+    }
+
+    pub fn custom_states(&self, id: NodeId) -> Option<&[String]> {
+        self.custom_states.get(&id).map(Vec::as_slice)
+    }
+
+    pub fn set_custom_states(&mut self, id: NodeId, states: Vec<String>) {
+        if self.contains(id) && self.custom_states(id).unwrap_or_default() != states {
+            self.custom_states.insert(id, states);
+            self.log(Change::Data(id));
+        }
+    }
+
+    pub fn template_document(&self) -> Option<NodeId> {
+        self.template_document
     }
 
     /// The data of the document `id`, if it is a document.
@@ -753,7 +796,16 @@ impl Dom {
     }
 
     pub fn create_fragment(&mut self, kind: FragmentKind) -> NodeId {
-        self.create(NodeKind::DocumentFragment(kind))
+        let owner = match &kind {
+            FragmentKind::TemplateContents { host } => {
+                self.template_owner(self.owner_document(*host))
+            }
+            FragmentKind::ShadowRoot { host, .. } => self.owner_document(*host),
+            _ => self.document,
+        };
+        let id = self.create(NodeKind::DocumentFragment(kind));
+        self.nodes[id].owner = owner;
+        id
     }
 
     // ---- links ----------------------------------------------------------
@@ -1258,6 +1310,7 @@ impl Dom {
         self.log(Change::Freed(id));
         let mut stack = vec![id];
         while let Some(n) = stack.pop() {
+            self.custom_states.remove(&n);
             if let Some(node) = self.nodes.remove(n) {
                 let mut c = node.first_child;
                 while let Some(child) = c {
@@ -1325,6 +1378,9 @@ impl Dom {
                 cloned.defer_registry = el.defer_registry;
                 (NodeKind::Element(cloned), el.template_contents)
             }
+            NodeKind::DocumentFragment(FragmentKind::TemplateContents { .. }) => {
+                (NodeKind::DocumentFragment(FragmentKind::Plain), None)
+            }
             other => (other.clone(), None),
         };
         // A clone belongs to the document of its original; a cloned
@@ -1337,7 +1393,6 @@ impl Dom {
         self.clone_shadow_tree(id, new, true);
         if let Some(contents) = template_contents {
             let new_contents = self.create_fragment(FragmentKind::TemplateContents { host: new });
-            self.nodes[new_contents].owner = owner;
             let kids: Vec<NodeId> = self.children(contents).collect();
             for c in kids {
                 let cc = self.clone_subtree(c);

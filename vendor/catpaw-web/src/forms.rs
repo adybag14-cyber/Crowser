@@ -3,7 +3,7 @@
 //!
 //! Submission builds the entry list, lets `formdata` listeners add to it,
 //! encodes it by the form's method and enctype and asks the embedder to
-//! navigate; `dialog` and script-only schemes do nothing here.
+//! navigate, or returns the submitter value to the nearest dialog.
 
 use catpaw_dom::{Dom, NodeId};
 use catpaw_js::{EventTargetRef, Exception, Fallible, ObjectId};
@@ -47,7 +47,7 @@ pub(crate) fn listed_controls(dom: &Dom, form: NodeId) -> Vec<NodeId> {
                         "input" => !el
                             .attr("type")
                             .is_some_and(|t| t.eq_ignore_ascii_case("image")),
-                        _ => false,
+                        _ => el.form_associated,
                     }
             });
             listed && form_owner(dom, n) == Some(form)
@@ -116,7 +116,9 @@ pub fn form_names(cx: &Cx<'_>, form: NodeId) -> Fallible<Vec<String>> {
 /// A control that takes part in submission.
 fn is_submittable(dom: &Dom, el: NodeId) -> bool {
     dom.element(el).is_some_and(|e| {
-        e.is_html() && matches!(&*e.name.local, "button" | "input" | "select" | "textarea")
+        e.is_html()
+            && (e.form_associated
+                || matches!(&*e.name.local, "button" | "input" | "select" | "textarea"))
     })
 }
 
@@ -609,6 +611,11 @@ pub(crate) fn reset(cx: &mut Cx<'_>, form: NodeId) {
                 *entry = Default::default();
                 entry.custom_validation = message;
             }
+        }
+    }
+    for &el in &controls {
+        if cx.dom().element(el).is_some_and(|e| e.form_associated) {
+            crate::custom_elements::reset_control(cx.page, el);
         }
     }
     // File inputs go back to choosing nothing.
@@ -1142,7 +1149,7 @@ pub(crate) fn labeled_control(dom: &Dom, label: NodeId) -> Option<NodeId> {
                     "input" => !el
                         .attr("type")
                         .is_some_and(|t| t.eq_ignore_ascii_case("hidden")),
-                    _ => false,
+                    _ => el.form_associated,
                 }
         })
     };

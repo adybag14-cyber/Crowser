@@ -49,6 +49,8 @@ pub enum ListSource {
     },
     /// `form.elements`.
     FormControls(NodeId),
+    /// Labels for an individual form-associated control.
+    Labels(NodeId),
     /// `select.options`.
     Options(NodeId),
     SelectedOptions(NodeId),
@@ -242,6 +244,17 @@ fn compute(dom: &Dom, source: &ListSource) -> Vec<NodeId> {
         }
         ListSource::DocumentNamed { root, name } => {
             crate::document::named_elements(dom, *root, name)
+        }
+        ListSource::Labels(el) => {
+            if !dom.contains(*el) {
+                return Vec::new();
+            }
+            dom.descendants(dom.root_of(*el))
+                .filter(|&n| {
+                    dom.is_html_element(n, "label")
+                        && crate::forms::labeled_control(dom, n) == Some(*el)
+                })
+                .collect()
         }
         ListSource::FormControls(form) => {
             if !dom.contains(*form) {

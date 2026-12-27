@@ -552,6 +552,26 @@ fn form_data<R>(
     cx.page.with::<FormDataObject, _>(id, f)
 }
 
+/// Snapshot a compound value at setFormValue time. Each entry owns a
+/// reference to its file independently of the source FormData.
+pub(crate) fn snapshot_form_value(
+    cx: &mut Cx<'_>,
+    id: ObjectId,
+) -> Fallible<Vec<(Option<String>, Entry)>> {
+    if let Ok(entries) = form_data(cx, id, |data| data.entries.clone()) {
+        for (_, entry) in &entries {
+            if let Entry::File(file) = entry {
+                cx.pin(*file);
+            }
+        }
+        return Ok(entries
+            .into_iter()
+            .map(|(key, value)| (Some(key), value))
+            .collect());
+    }
+    Ok(vec![(None, file_entry(cx, id, None)?)])
+}
+
 fn entry_value(entry: &Entry) -> FileOrString {
     match entry {
         Entry::Text(t) => FileOrString::String(t.clone()),
@@ -603,7 +623,11 @@ pub(crate) fn entry_list(
             .filter(|&n| {
                 dom.element(n).is_some_and(|el| {
                     el.is_html()
-                        && matches!(&*el.name.local, "input" | "select" | "textarea" | "button")
+                        && (el.form_associated
+                            || matches!(
+                                &*el.name.local,
+                                "input" | "select" | "textarea" | "button"
+                            ))
                 }) && crate::forms::form_owner(&dom, n) == Some(form)
                     && !dom.ancestors(n).any(|a| dom.is_html_element(a, "datalist"))
             })
@@ -632,6 +656,26 @@ pub(crate) fn entry_list(
             )
         };
         if is_disabled {
+            continue;
+        }
+        if cx.dom().element(control).is_some_and(|e| e.form_associated) {
+            let entries = cx
+                .page
+                .custom_elements
+                .controls
+                .borrow()
+                .get(&control)
+                .map(|s| s.entries.clone())
+                .unwrap_or_default();
+            for (key, entry) in entries {
+                if key.is_none() && name.is_empty() {
+                    continue;
+                }
+                if let Entry::File(id) = &entry {
+                    cx.pin(*id);
+                }
+                out.push((key.unwrap_or_else(|| name.clone()), entry));
+            }
             continue;
         }
         if Some(control) == submitter {

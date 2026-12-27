@@ -34,6 +34,8 @@ use catpaw_web::generated::InterfaceId as I;
 use catpaw_web::{Cx, PageState};
 
 use crate::host::BoaHost;
+#[path = "internals.rs"]
+mod internals_api;
 #[path = "overlays.rs"]
 mod overlay_api;
 
@@ -2428,6 +2430,18 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
         define_op(ctx, member_holder, op);
     }
     overlay_api::install(ctx, member_holder, def.id);
+    if def.id == I::HTMLElement {
+        member_holder.insert_property(
+            js_string!("attachInternals"),
+            method_descriptor(function(
+                ctx,
+                NativeFunction::from_fn_ptr(internals_api::attach),
+                "attachInternals",
+                0,
+                false,
+            )),
+        );
+    }
     if def.id == I::HTMLTrackElement {
         define_attr(
             ctx,
@@ -3670,10 +3684,17 @@ fn validation_api(ctx: &mut Context) -> JsResult<JsObject> {
         let id = node_from_js(value, I::HTMLElement, ctx)?;
         let ok = with_cx(ctx, |cx| {
             cx.dom().element(id).is_some_and(|e| {
-                matches!(
-                    &*e.name.local,
-                    "input" | "select" | "button" | "textarea" | "fieldset" | "output" | "object"
-                )
+                e.form_associated
+                    || matches!(
+                        &*e.name.local,
+                        "input"
+                            | "select"
+                            | "button"
+                            | "textarea"
+                            | "fieldset"
+                            | "output"
+                            | "object"
+                    )
             })
         });
         if !ok {
@@ -4472,6 +4493,7 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
                     .ok_or_else(|| type_error("Missing canvas interface"));
             }
             "ToggleEvent" | "CommandEvent" => return overlay_api::event_class(ctx, key),
+            "CustomStateSet" | "ElementInternals" => return internals_api::builtin(ctx, key),
             key if CSS_GROUPS.contains(&key) => return group_class(ctx, key),
             "Origin" => {
                 let read = function(
@@ -4674,6 +4696,8 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
     lazy_builtin(ctx, "NodeFilter");
     lazy_builtin(ctx, "ToggleEvent");
     lazy_builtin(ctx, "CommandEvent");
+    lazy_builtin(ctx, "ElementInternals");
+    lazy_builtin(ctx, "CustomStateSet");
     for &key in STREAM_NAMES {
         lazy_builtin(ctx, key);
     }

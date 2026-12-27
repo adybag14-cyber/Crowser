@@ -281,6 +281,9 @@ pub fn check(cx: &mut Cx<'_>, id: NodeId) -> Fallible<bool> {
 
 pub fn state(cx: &mut Cx<'_>, id: NodeId) -> Fallible<Validity> {
     node::check(cx, id)?;
+    if cx.dom().element(id).is_some_and(|e| e.form_associated) {
+        return Ok(crate::internals::validity(cx, id));
+    }
     let tag = cx
         .dom()
         .element(id)
