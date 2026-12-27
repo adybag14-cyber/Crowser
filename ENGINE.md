@@ -209,3 +209,7 @@ The shared Fetch and XHR [cross-origin checks](vendor/catpaw-web/src/cors.rs) va
 ## 0.3.0-dev.27 development
 
 Stylesheet rules expose the same live typed property map operations as inline styles. CSS numeric arrays, unparsed values and transform lists expose indexed iterators and array-style callbacks. Typed RGB, HSL and HWB values support mutable channel objects and CSS serialization. The canvas also accepts normalized RGBA records. Full color space conversion and parsing of every [CSS Typed OM](https://drafts.css-houdini.org/css-typed-om-1/) color are still incomplete.
+
+## 0.3.0-dev.28 development
+
+Intersection observers walk the target's layout ancestors and intersect nested overflow clips. Scroll margins apply to scrollports, including a scrolling root, independently of root margins. Painting, hit testing and observer geometry allow overflow on an unclipped axis. Unrendered boxes have no intersection. For compatibility with the pinned Chromium tests, vertical margin percentages use height and horizontal percentages use width. This differs from the width basis for both axes in the [Intersection Observer draft](https://w3c.github.io/IntersectionObserver/). Occlusion, nonrectangular clips, delivery timing and cross-document observations remain incomplete.

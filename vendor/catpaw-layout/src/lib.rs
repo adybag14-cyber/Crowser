@@ -362,6 +362,15 @@ impl LayoutTree {
         self.root
     }
 
+    pub fn layout_parent(&self, id: BoxId) -> Option<BoxId> {
+        self.boxes[id].parent
+    }
+
+    /// The block formatting an inline fragment, if it has no principal box.
+    pub fn inline_container(&self, node: NodeId) -> Option<BoxId> {
+        self.inline_owner.get(node).copied()
+    }
+
     pub fn get(&self, id: BoxId) -> &LayoutBox {
         &self.boxes[id]
     }

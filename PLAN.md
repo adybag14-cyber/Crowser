@@ -262,4 +262,5 @@ The [dev.13 native comparison](bench/wpt/0.3.0-dev.13/README.md) needs another 2
 [Dev.23](bench/wpt/0.3.0-dev.23/README.md) needs an additional 2,092 functional and 1,675 visual file passes to beat Blood. Chromium passes 6,495 functional, 8,212 visual and four crash files this build misses.
 
 - [ ] Verify dev.26 across the same complete suites, including all service worker, browser and media cases.
-- [ ] Include nested scrolling and overflow clips when computing intersection entries and root margins.
+- [x] Include nested scrolling and overflow clips when computing intersection entries and root margins. A dev.28 diagnostic passed 65/167 observer files, up from 47 on dev.23.
+- [ ] Implement scroll snap positions, relative scroll stops and re-selection when geometry changes.

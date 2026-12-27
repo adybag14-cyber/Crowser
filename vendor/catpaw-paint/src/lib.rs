@@ -882,10 +882,19 @@ impl Painter<'_> {
         if style.clone_content_visibility() == style::values::computed::ContentVisibility::Hidden {
             return;
         }
-        let clips = tree.clips_overflow(id);
+        let (clip_x, clip_y) = tree.clip_axes(id);
         let outer_clip = self.clip;
-        if clips {
-            self.clip = self.intersect_clip(padding_box).or(Some(Rect::default()));
+        if clip_x || clip_y {
+            let mut clip = padding_box;
+            if !clip_x {
+                clip.x = 0.;
+                clip.width = self.pixmap.width() as f32;
+            }
+            if !clip_y {
+                clip.y = 0.;
+                clip.height = self.pixmap.height() as f32;
+            }
+            self.clip = self.intersect_clip(clip).or(Some(Rect::default()));
         }
         if !self.clipped_away() {
             if tree.columns(id).is_empty() {

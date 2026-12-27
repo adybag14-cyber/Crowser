@@ -1,10 +1,7 @@
 //! `IntersectionObserver` (<https://w3c.github.io/IntersectionObserver/>).
 //!
-//! There is no layout yet (M1), so every box is taken to be empty and at
-//! the origin. By the standard's own rules for empty boxes a target then
-//! intersects its root exactly when it is in the root's tree, with a ratio
-//! of 1. Observers therefore see every target as visible: once when it is
-//! first observed, and again whenever it leaves or enters the tree.
+//! Project the target and each clipping ancestor into viewport
+//! coordinates, then compare against the expanded intersection root.
 
 use std::cell::{Cell, RefCell};
 
@@ -47,11 +44,10 @@ fn parse_margins(text: &str, name: &str) -> Fallible<Margins> {
     let mut sides = Vec::new();
     for token in text.split_ascii_whitespace() {
         let token = token.to_ascii_lowercase();
-        let (number, percent) = match (token.strip_suffix("px"), token.strip_suffix('%')) {
-            (Some(number), _) => (number, false),
-            (_, Some(number)) => (number, true),
-            _ => return Err(invalid()),
-        };
+        let (number, unit) = ["px", "in", "pc", "pt", "cm", "mm", "q", "%"]
+            .into_iter()
+            .find_map(|unit| token.strip_suffix(unit).map(|number| (number, unit)))
+            .ok_or_else(invalid)?;
         let numeric = number.contains(|c: char| c.is_ascii_digit())
             && number
                 .chars()
@@ -61,10 +57,23 @@ fn parse_margins(text: &str, name: &str) -> Fallible<Margins> {
             .ok()
             .filter(|v| numeric && v.is_finite());
         let value = value.ok_or_else(invalid)?;
-        sides.push(if percent {
+        let scale = match unit {
+            "in" => 96.,
+            "pc" => 16.,
+            "pt" => 96. / 72.,
+            "cm" => 96. / 2.54,
+            "mm" => 96. / 25.4,
+            "q" => 96. / 101.6,
+            _ => 1.,
+        };
+        sides.push(if unit == "%" {
             Margin::Percent(value)
         } else {
-            Margin::Px(value)
+            let px = (value * scale).trunc();
+            if !px.is_finite() {
+                return Err(invalid());
+            }
+            Margin::Px(if px == 0. { 0. } else { px })
         });
     }
     Ok(match sides[..] {
@@ -175,37 +184,71 @@ impl Rect {
     }
 }
 
-/// The root intersection rectangle of `root` with `root_margin` applied.
-fn root_bounds_of(page: &PageState, root: Root, root_margin: [Margin; 4]) -> Rect {
-    {
-        let base = match root {
-            Root::Element(root) => {
-                let border = layout::bounding_client_rect(page, root);
-                let client = layout::client_box(page, root);
-                Rect {
-                    x: f64::from(border.x + client.x),
-                    y: f64::from(border.y + client.y),
-                    width: f64::from(client.width),
-                    height: f64::from(client.height),
-                }
-            }
-            Root::Implicit | Root::Document(_) => Rect {
-                x: 0.0,
-                y: 0.0,
+impl Rect {
+    fn expand(self, margins: Margins, base: Rect) -> Self {
+        // Match Chromium's per-axis percentages on non-square roots.
+        // Use the undilated dimensions even when combining both margins.
+        let [top, right, bottom, left] = margins;
+        let (top, bottom) = (top.resolve(base.height), bottom.resolve(base.height));
+        let (left, right) = (left.resolve(base.width), right.resolve(base.width));
+        Self {
+            x: self.x - left,
+            y: self.y - top,
+            width: (self.width + left + right).max(0.),
+            height: (self.height + top + bottom).max(0.),
+        }
+    }
+}
+
+fn viewport_rect(
+    page: &PageState,
+    tree: &catpaw_layout::LayoutTree,
+    id: catpaw_layout::BoxId,
+    rect: catpaw_layout::Rect,
+) -> Rect {
+    let mut rect = tree.visual_rect(id, rect);
+    if tree.fixed_ancestor(id).is_none() {
+        let (sx, sy) = layout::window_scroll(page);
+        rect = rect.translate(-sx, -sy);
+    }
+    Rect::from_layout(rect)
+}
+
+fn root_bounds_of(
+    page: &PageState,
+    root: Root,
+    root_margin: Margins,
+    scroll_margin: Margins,
+) -> Option<Rect> {
+    let (base, scrolls) = match root {
+        Root::Element(element) => layout::with_layout(page, |tree, _| {
+            let id = tree.box_of(element)?;
+            let rect = if tree.clips_overflow(id) {
+                tree.padding_box(id)
+            } else {
+                tree.border_box(id)
+            };
+            Some((
+                viewport_rect(page, tree, id, rect),
+                tree.is_scroll_container(id),
+            ))
+        })?,
+        Root::Implicit | Root::Document(_) => (
+            Rect {
+                x: 0.,
+                y: 0.,
                 width: f64::from(page.config.viewport_width),
                 height: f64::from(page.config.viewport_height),
             },
-        };
-        let [top, right, bottom, left] = root_margin;
-        let (top, bottom) = (top.resolve(base.height), bottom.resolve(base.height));
-        let (left, right) = (left.resolve(base.width), right.resolve(base.width));
-        Rect {
-            x: base.x - left,
-            y: base.y - top,
-            width: (base.width + left + right).max(0.0),
-            height: (base.height + top + bottom).max(0.0),
-        }
-    }
+            true,
+        ),
+    };
+    let expanded = base.expand(root_margin, base);
+    Some(if scrolls {
+        expanded.expand(scroll_margin, base)
+    } else {
+        expanded
+    })
 }
 
 /// What one observation of a target found.
@@ -217,30 +260,90 @@ struct Observation {
     is_intersecting: bool,
 }
 
-/// Observes `target` against `root_bounds`.
-fn observe(page: &PageState, root_bounds: &Rect, target: NodeId) -> Observation {
-    let bounding = Rect::from_layout(layout::bounding_client_rect(page, target));
-    match bounding.intersection(root_bounds) {
-        Some(intersection) => {
-            let ratio = if bounding.area() > 0.0 {
-                (intersection.area() / bounding.area()).clamp(0.0, 1.0)
-            } else {
-                1.0
-            };
-            Observation {
-                bounding,
-                intersection,
-                ratio,
-                is_intersecting: true,
-            }
-        }
-        None => Observation {
-            bounding,
-            intersection: EMPTY,
-            ratio: 0.0,
-            is_intersecting: false,
-        },
+fn hidden() -> Observation {
+    Observation {
+        bounding: EMPTY,
+        intersection: EMPTY,
+        ratio: 0.,
+        is_intersecting: false,
     }
+}
+
+fn observe(
+    page: &PageState,
+    root: Root,
+    root_bounds: Option<Rect>,
+    scroll_margin: Margins,
+    target: NodeId,
+) -> Observation {
+    let Some(root_bounds) = root_bounds else {
+        return hidden();
+    };
+    layout::with_layout(page, |tree, dom| {
+        let Some(mut bounds) = tree.bounding_rect(dom, target) else {
+            return hidden();
+        };
+        let principal = tree.box_of(target);
+        let Some(owner) = principal.or_else(|| tree.inline_container(target)) else {
+            return hidden();
+        };
+        if tree.fixed_ancestor(owner).is_none() {
+            let (sx, sy) = layout::window_scroll(page);
+            bounds = bounds.translate(-sx, -sy);
+        }
+        let bounding = Rect::from_layout(bounds);
+        let stop = match root {
+            Root::Element(el) => tree.box_of(el),
+            _ => None,
+        };
+        let mut visible = Some(bounding);
+        let mut current = if principal.is_some() {
+            tree.layout_parent(owner)
+        } else {
+            Some(owner)
+        };
+        // Walk layout ancestry so a positioned descendant which escapes
+        // an intervening overflow clip is handled by its containing block.
+        while let Some(id) = current {
+            if stop == Some(id) {
+                break;
+            }
+            if tree.clips_overflow(id) && tree.root() != Some(id) {
+                let mut clip = viewport_rect(page, tree, id, tree.padding_box(id));
+                if tree.is_scroll_container(id) {
+                    clip = clip.expand(scroll_margin, clip);
+                }
+                let (clip_x, clip_y) = tree.clip_axes(id);
+                visible = visible.and_then(|r| {
+                    if !clip_x {
+                        clip.x = r.x;
+                        clip.width = r.width;
+                    }
+                    if !clip_y {
+                        clip.y = r.y;
+                        clip.height = r.height;
+                    }
+                    r.intersection(&clip)
+                });
+            }
+            current = tree.layout_parent(id);
+        }
+        if stop.is_some() && stop != current {
+            return hidden();
+        }
+        let intersection = visible.and_then(|r| r.intersection(&root_bounds));
+        let ratio = match intersection {
+            None => 0.,
+            Some(r) if bounding.area() > 0. => (r.area() / bounding.area()).clamp(0., 1.),
+            Some(_) => 1.,
+        };
+        Observation {
+            bounding,
+            intersection: intersection.unwrap_or(EMPTY),
+            ratio,
+            is_intersecting: intersection.is_some(),
+        }
+    })
 }
 
 pub struct IntersectionObserverEntryObject {
@@ -316,9 +419,15 @@ pub(crate) fn update(cx: &mut Cx<'_>) {
                     )
                 })
                 .collect();
-            (o.root, o.root_margin, o.thresholds.clone(), targets)
+            (
+                o.root,
+                o.root_margin,
+                o.scroll_margin,
+                o.thresholds.clone(),
+                targets,
+            )
         });
-        let Some((root, root_margin, thresholds, targets)) = snapshot else {
+        let Some((root, root_margin, scroll_margin, thresholds, targets)) = snapshot else {
             continue;
         };
         let root_in_document = {
@@ -332,7 +441,7 @@ pub(crate) fn update(cx: &mut Cx<'_>) {
         if !root_in_document {
             continue;
         }
-        let root_bounds = root_bounds_of(page, root, root_margin);
+        let root_bounds = root_bounds_of(page, root, root_margin, scroll_margin);
         let mut changed = Vec::new();
         let mut states = Vec::with_capacity(targets.len());
         for (node, previous_index, previous_intersecting) in targets {
@@ -341,7 +450,7 @@ pub(crate) fn update(cx: &mut Cx<'_>) {
                 intersects(&dom, root, node)
             };
             let observation = if intersecting {
-                observe(page, &root_bounds, node)
+                observe(page, root, root_bounds, scroll_margin, node)
             } else {
                 Observation {
                     bounding: EMPTY,
@@ -376,7 +485,7 @@ pub(crate) fn update(cx: &mut Cx<'_>) {
             .map(|(target, observation)| {
                 page.alloc(IntersectionObserverEntryObject {
                     time,
-                    root_bounds,
+                    root_bounds: root_bounds.unwrap_or(EMPTY),
                     observation,
                     target,
                 })

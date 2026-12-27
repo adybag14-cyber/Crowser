@@ -978,14 +978,15 @@ impl LayoutTree {
             let mut end_y = rel_y + c.layout.size.height + c.layout.margin.bottom;
             // Only what reaches past the child's border box counts: within
             // it, the margin box stands (negative margins shrink it).
-            if !self.clips_overflow(*child) {
+            let (clip_x, clip_y) = self.clip_axes(*child);
+            if !clip_x || !clip_y {
                 let overflow = c.layout.scrollable_overflow_rect;
                 let past_x = rel_x + c.layout.border.left + overflow.right;
                 let past_y = rel_y + c.layout.border.top + overflow.bottom;
-                if past_x > rel_x + c.layout.size.width {
+                if !clip_x && past_x > rel_x + c.layout.size.width {
                     end_x = end_x.max(past_x);
                 }
-                if past_y > rel_y + c.layout.size.height {
+                if !clip_y && past_y > rel_y + c.layout.size.height {
                     end_y = end_y.max(past_y);
                 }
             }
@@ -1084,10 +1085,19 @@ impl LayoutTree {
 
     /// Whether the box clips or scrolls its overflow.
     pub fn clips_overflow(&self, id: BoxId) -> bool {
-        let overflow = &self.boxes[id].style.get_box();
-        overflow.overflow_x != Overflow::Visible
-            || overflow.overflow_y != Overflow::Visible
-            || paint_contained(&self.boxes[id].style)
+        let (x, y) = self.clip_axes(id);
+        x || y
+    }
+
+    /// Overflow may be visible on one axis while the other uses clip.
+    pub fn clip_axes(&self, id: BoxId) -> (bool, bool) {
+        let style = &self.boxes[id].style;
+        let overflow = style.get_box();
+        let contained = paint_contained(style);
+        (
+            contained || overflow.overflow_x != Overflow::Visible,
+            contained || overflow.overflow_y != Overflow::Visible,
+        )
     }
 
     /// Whether the box is a scroll container.
@@ -1158,8 +1168,13 @@ impl LayoutTree {
             return None;
         }
         let inside = rect.contains(px, py);
-        if !inside && self.clips_overflow(id) {
-            return None;
+        if !inside {
+            let (clip_x, clip_y) = self.clip_axes(id);
+            if (clip_x && (px < rect.x || px >= rect.right()))
+                || (clip_y && (py < rect.y || py >= rect.bottom()))
+            {
+                return None;
+            }
         }
         let order = self.paint_order(id);
         if !self.columns(id).is_empty() {

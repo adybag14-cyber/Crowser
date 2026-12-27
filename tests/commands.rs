@@ -3900,3 +3900,86 @@ fn typed_colors_follow_mutable_channels_and_canvas_snapshot_rules() {
         ])
     );
 }
+
+#[test]
+fn intersection_observers_account_for_all_scroll_clips_and_unrendered_nodes() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+      body{margin:0}main{height:90px;width:200px;overflow:hidden}
+      section{height:100px;width:100px;overflow:hidden}i{display:block;width:50px;height:50px;margin-top:100px}
+      </style><main><section><i></i></section></main><p hidden></p>"#,
+        "--script",
+        r#"
+        const target=document.querySelector("i"),root=document.querySelector("main");
+        const observe=(node,props)=>new Promise(ok=>{
+            const io=new IntersectionObserver(entries=>{
+                const e=entries[0];io.disconnect();
+                ok([e.isIntersecting,e.intersectionRatio,e.intersectionRect.height]);
+            },props);io.observe(node);
+        });
+        Promise.all([
+          observe(target,{}),
+          observe(target,{scrollMargin:"0px 0px 20px"}),
+          observe(target,{root,rootMargin:"0px 0px 25px",scrollMargin:"0px 0px 10px"}),
+          observe(document.querySelector("p"),{})
+        ])"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            [false, 0, 0],
+            [true, 0.2, 10],
+            [true, 0.2, 10],
+            [false, 0, 0]
+        ])
+    );
+}
+
+#[test]
+fn intersection_margins_use_absolute_lengths_and_root_dimensions() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+      body{margin:0}main{width:200px;height:50px;border:2px solid;overflow:clip}
+      i{display:block;height:30px;width:100px;position:relative;top:45px}
+      </style><main><i></i></main>"#,
+        "--script",
+        r#"
+        const target=document.querySelector("i"),root=target.parentElement;
+        new Promise(ok=>{
+          const io=new IntersectionObserver(([e])=>{
+            ok([e.rootBounds.x,e.rootBounds.y,e.rootBounds.width,e.rootBounds.height,
+                e.intersectionRect.height,io.scrollMargin]);io.disconnect();
+          },{root,rootMargin:"0px 0px 10%",scrollMargin:"1in 12pt 1pc 2.54cm"});
+          io.observe(target);
+        })"#,
+    ]);
+    assert_eq!(out, json!([2, 2, 200, 55, 10, "96px 16px 16px 96px"]));
+}
+
+#[test]
+fn visible_overflow_on_one_axis_allows_intersections_and_hits() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+      body{margin:0}main{position:relative;width:100px;height:50px;overflow:visible clip}
+      i{position:absolute;left:100%;top:20px;width:60px;height:60px;background:red}
+      </style><main><i></i></main>"#,
+        "--script",
+        r#"
+        const target=document.querySelector("i");
+        new Promise(ok=>{
+          const io=new IntersectionObserver(([e])=>{
+            ok([e.isIntersecting,e.intersectionRect.width,e.intersectionRect.height,
+                document.elementFromPoint(120,30)===target,
+                document.elementFromPoint(120,70)===target]);io.disconnect();
+          });
+          io.observe(target);
+        })"#,
+    ]);
+    assert_eq!(out, json!([true, 60, 30, true, false]));
+}
