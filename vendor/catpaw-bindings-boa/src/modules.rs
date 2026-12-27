@@ -69,6 +69,10 @@ impl ModuleType {
 /// A successful JSON import must not satisfy a JavaScript import of that URL.
 pub struct PageModuleLoader {
     page: Rc<PageState>,
+    service: std::cell::Cell<bool>,
+    blobs: RefCell<HashMap<(String, ModuleType), catpaw_web::net::NetResult>>,
+    errors: RefCell<HashMap<(String, ModuleType), boa_engine::JsError>>,
+    fetch_errors: RefCell<Vec<JsObject>>,
     modules: RefCell<HashMap<(String, ModuleType), Module>>,
     /// The loads under way, by URL: an import of a URL being loaded for
     /// another waits for that load (see [`LoadResult`]).
@@ -152,6 +156,10 @@ impl PageModuleLoader {
     pub fn new(page: Rc<PageState>) -> Self {
         Self {
             page,
+            service: std::cell::Cell::new(false),
+            blobs: RefCell::default(),
+            errors: RefCell::default(),
+            fetch_errors: RefCell::default(),
             modules: RefCell::new(HashMap::new()),
             loading: RefCell::new(HashMap::new()),
             prefetched: RefCell::new(HashSet::new()),
@@ -161,15 +169,82 @@ impl PageModuleLoader {
     /// Records the module a script element was evaluated as, so that an
     /// import of the same URL does not load it a second time.
     pub fn register(&self, url: &str, module: Module) {
+        if self.page.url.borrow().as_str() == url {
+            return;
+        }
         self.modules
             .borrow_mut()
             .entry((url.to_string(), ModuleType::JavaScript))
             .or_insert(module);
     }
 
+    pub(crate) fn service_scope(&self) {
+        self.service.set(true);
+    }
+
+    pub(crate) fn cached_root(&self, url: &str) -> Option<JsResult<Module>> {
+        if self.page.url.borrow().as_str() == url {
+            return None;
+        }
+        let key = (url.to_string(), ModuleType::JavaScript);
+        self.modules
+            .borrow()
+            .get(&key)
+            .cloned()
+            .map(Ok)
+            .or_else(|| self.errors.borrow().get(&key).cloned().map(Err))
+    }
+
+    pub(crate) fn remember_parse_error(&self, url: &str, error: boa_engine::JsError) {
+        if self.page.url.borrow().as_str() != url {
+            self.errors
+                .borrow_mut()
+                .insert((url.to_owned(), ModuleType::JavaScript), error);
+        }
+    }
+
+    fn remember_error(
+        &self,
+        key: (String, ModuleType),
+        error: boa_engine::JsError,
+        fetch: bool,
+        ctx: &mut Context,
+    ) -> boa_engine::JsError {
+        // Convert a native exception once so repeated imports reject with
+        // the original exception object from the importing realm.
+        let Ok(value) = error.clone().into_opaque(ctx) else {
+            return error;
+        };
+        if fetch && let Some(obj) = value.as_object() {
+            let mut failures = self.fetch_errors.borrow_mut();
+            if failures.len() >= 128 {
+                failures.remove(0);
+            }
+            failures.push(obj);
+        }
+        let error = boa_engine::JsError::from_opaque(value);
+        // Network and MIME failures leave no module record. A later
+        // import retries them. Parse failures belong to the module map.
+        if !fetch {
+            self.errors.borrow_mut().insert(key, error.clone());
+        }
+        error
+    }
+
+    pub(crate) fn fetch_failed(&self, reason: &boa_engine::JsValue) -> bool {
+        reason.as_object().is_some_and(|obj| {
+            self.fetch_errors
+                .borrow()
+                .iter()
+                .any(|e| JsObject::equals(e, &obj))
+        })
+    }
+
     fn request(&self, url: &Url) -> NetRequest {
         let mut request = NetRequest::get(url.clone(), RequestKind::Script);
         request.referrer = Some(self.page.url.borrow().clone());
+        request.follow_redirects = false;
+        request.credentials = self.page.url.borrow().origin() == url.origin();
         request
     }
 
@@ -177,6 +252,10 @@ impl PageModuleLoader {
     /// statically, so that they are on their way while the engine asks
     /// for them one by one.
     pub fn prefetch_imports(&self, url: &Url, source: &str) {
+        // An import with attributes requires validation before any fetch.
+        if source.contains("with") || source.contains("assert") {
+            return;
+        }
         let mut prefetched = self.prefetched.borrow_mut();
         for specifier in static_imports(source) {
             if prefetched.len() >= MAX_PREFETCHED {
@@ -193,7 +272,11 @@ impl PageModuleLoader {
             {
                 continue;
             }
-            catpaw_web::net::prefetch(&self.page, self.request(&target));
+            if target.origin() == self.page.url.borrow().origin()
+                && !self.page.config.sandbox_origin
+            {
+                catpaw_web::net::prefetch(&self.page, self.request(&target));
+            }
         }
     }
 
@@ -201,10 +284,14 @@ impl PageModuleLoader {
     /// executor, which brings responses in while the imports of a module
     /// are all on their way.
     async fn fetch(&self, url: &Url, kind: ModuleType) -> JsResult<String> {
-        let request = self.request(url);
-        let response = catpaw_web::net::fetch_pending(&self.page, request)
-            .await
-            .map_err(|reason| load_error(format!("Failed to fetch module {url}: {reason}")))?;
+        let mut request = self.request(url);
+        request.credentials = catpaw_web::scripting::module_credentials(&self.page, url, url);
+        let snapshot = self.blobs.borrow_mut().remove(&(url.to_string(), kind));
+        let response = match snapshot {
+            Some(result) => result,
+            None => catpaw_web::net::fetch_pending(&self.page, request).await,
+        }
+        .map_err(|reason| load_error(format!("Failed to fetch module {url}: {reason}")))?;
         if !response.is_success() {
             return Err(load_error(format!(
                 "Failed to fetch module {url}: HTTP {}",
@@ -231,7 +318,9 @@ impl PageModuleLoader {
         kind: ModuleType,
         context: &RefCell<&mut Context>,
     ) -> JsResult<Module> {
-        let text = self.fetch(url, kind).await?;
+        let text = self.fetch(url, kind).await.map_err(|e| {
+            self.remember_error((url.to_string(), kind), e, true, &mut context.borrow_mut())
+        })?;
         let module = match kind {
             ModuleType::Json => {
                 Module::parse_json(JsString::from(text.as_str()), &mut context.borrow_mut())?
@@ -278,6 +367,44 @@ impl PageModuleLoader {
 }
 
 impl ModuleLoader for PageModuleLoader {
+    fn prepare_dynamic_import(
+        self: Rc<Self>,
+        referrer: &Referrer,
+        request: &ModuleRequest,
+    ) -> JsResult<()> {
+        let kind = ModuleType::requested(request)?;
+        if self.service.get() {
+            return Err(load_error(
+                "Dynamic imports are unavailable in service workers".into(),
+            ));
+        }
+        if kind == ModuleType::Css && self.page.workers.role().is_some() {
+            return Err(load_error("CSS modules require a document".into()));
+        }
+        let specifier = request.specifier().to_std_string_lossy();
+        let base = referrer
+            .path()
+            .and_then(Path::to_str)
+            .and_then(|s| Url::parse(s).ok())
+            .unwrap_or_else(|| self.page.base_url());
+        let Some(url) = resolve_module_specifier(&self.page, &specifier, &base) else {
+            return Err(load_error("Unresolvable module specifier".into()));
+        };
+        if url.scheme() == "blob" {
+            let key = (url.to_string(), kind);
+            if !self.modules.borrow().contains_key(&key)
+                && !self.errors.borrow().contains_key(&key)
+                && !self.loading.borrow().contains_key(&key)
+                && let std::collections::hash_map::Entry::Vacant(entry) =
+                    self.blobs.borrow_mut().entry(key)
+                && let Some(snapshot) = catpaw_web::net::local_response(&self.page, &url)
+            {
+                entry.insert(snapshot);
+            }
+        }
+        Ok(())
+    }
+
     async fn load_imported_module(
         self: Rc<Self>,
         referrer: Referrer,
@@ -298,7 +425,11 @@ impl ModuleLoader for PageModuleLoader {
         })?;
 
         let kind = ModuleType::requested(&request)?;
+        catpaw_web::scripting::module_credentials(&self.page, &base, &url);
         let key = (url.to_string(), kind);
+        if let Some(error) = self.errors.borrow().get(&key) {
+            return Err(error.clone());
+        }
         let cached = self.modules.borrow().get(&key).cloned();
         if let Some(module) = cached {
             return Ok(module);
@@ -322,7 +453,16 @@ impl ModuleLoader for PageModuleLoader {
             Ok(mine) => mine,
             Err(theirs) => return LoadResult(theirs).await,
         };
-        let result = self.load_fresh(&url, kind, context).await;
+        let result = self.load_fresh(&url, kind, context).await.map_err(|error| {
+            if error
+                .as_opaque()
+                .is_some_and(|value| self.fetch_failed(value))
+            {
+                error
+            } else {
+                self.remember_error(key.clone(), error, false, &mut context.borrow_mut())
+            }
+        });
         self.loading.borrow_mut().remove(&key);
         *slot.borrow_mut() = Some(result.clone());
         result

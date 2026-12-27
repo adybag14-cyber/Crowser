@@ -415,13 +415,30 @@ impl ScriptHost for BoaHost<'_> {
 
     fn eval_module(&mut self, source: &str, url: &str) -> Fallible<()> {
         self.enter();
-        let parsed = {
+        let cached = self
+            .ctx
+            .downcast_module_loader::<PageModuleLoader>()
+            .and_then(|loader| loader.cached_root(url));
+        let parsed = if let Some(cached) = cached {
+            cached
+        } else {
             let _span = profile::span_bytes("compile", || url.to_string(), source.len());
             Module::parse(
                 Source::from_bytes(source).with_path(Path::new(url)),
                 None,
                 self.ctx,
             )
+            .map_err(|error| {
+                let converted = error
+                    .clone()
+                    .into_opaque(self.ctx)
+                    .map(boa_engine::JsError::from_opaque)
+                    .unwrap_or(error);
+                if let Some(loader) = self.ctx.downcast_module_loader::<PageModuleLoader>() {
+                    loader.remember_parse_error(url, converted.clone());
+                }
+                converted
+            })
         };
         let out = match parsed {
             Ok(module) => {
@@ -445,7 +462,17 @@ impl ScriptHost for BoaHost<'_> {
                             .rejections
                             .borrow_mut()
                             .retain(|p| !boa_engine::JsObject::equals(p, &promise));
-                        Err(Exception::Thrown(rt::root(reason)))
+                        if self
+                            .ctx
+                            .downcast_module_loader::<PageModuleLoader>()
+                            .is_some_and(|loader| loader.fetch_failed(&reason))
+                        {
+                            Err(Exception::network(
+                                "A module dependency could not be fetched",
+                            ))
+                        } else {
+                            Err(Exception::Thrown(rt::root(reason)))
+                        }
                     }
                     // Still pending means top-level await on something the
                     // event loop has yet to deliver.

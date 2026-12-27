@@ -146,6 +146,16 @@ impl From<ActiveRunnable> for Referrer {
 /// `import.meta` requests.
 #[dynify]
 pub trait ModuleLoader: Any {
+    /// Validate an import call and retain any resources associated with
+    /// the request before returning its promise to the caller.
+    fn prepare_dynamic_import(
+        self: Rc<Self>,
+        _referrer: &Referrer,
+        _request: &ModuleRequest,
+    ) -> JsResult<()> {
+        Ok(())
+    }
+
     /// Host hook [`HostLoadImportedModule ( referrer, specifier, hostDefined, payload )`][spec].
     ///
     /// This hook allows to customize the module loading functionality of the engine. Technically,

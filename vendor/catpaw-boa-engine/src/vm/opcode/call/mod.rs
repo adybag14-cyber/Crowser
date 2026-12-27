@@ -399,14 +399,14 @@ async fn load_dyn_import(
         Referrer::Realm(realm) => {
             let mut loaded_modules = realm.loaded_modules().borrow_mut();
             let entry = loaded_modules
-                .entry(request.specifier().clone())
+                .entry(request)
                 .or_insert_with(|| module.clone());
             debug_assert_eq!(&module, entry);
         }
         Referrer::Script(script) => {
             let mut loaded_modules = script.loaded_modules().borrow_mut();
             let entry = loaded_modules
-                .entry(request.specifier().clone())
+                .entry(request)
                 .or_insert_with(|| module.clone());
             debug_assert_eq!(&module, entry);
         }
@@ -599,6 +599,19 @@ impl ImportCall {
                 return Ok(());
             }
         };
+
+        // Host validation and resolution of revocable resources belong to
+        // the call itself. Evaluation still runs in an asynchronous job.
+        if let Err(error) = context
+            .module_loader()
+            .prepare_dynamic_import(&referrer, &request)
+        {
+            let reason = error.into_opaque(context)?;
+            cap.reject()
+                .call(&JsValue::undefined(), &[reason], context)?;
+            context.vm.set_register(specifier_op.into(), promise.into());
+            return Ok(());
+        }
 
         // 8. Perform HostLoadImportedModule(referrer, specifierString, empty, promiseCapability).
         let job = NativeAsyncJob::with_realm(

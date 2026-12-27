@@ -9,7 +9,7 @@
 use std::any::TypeId;
 
 use crate::{
-    Context, HostDefined, JsNativeError, JsObject, JsResult, JsString,
+    Context, HostDefined, JsNativeError, JsObject, JsResult,
     class::Class,
     context::{
         HostHooks,
@@ -68,7 +68,7 @@ struct Inner {
     global_object: JsObject,
     global_this: JsObject,
     template_map: GcRefCell<FxHashMap<u64, JsObject>>,
-    loaded_modules: GcRefCell<FxHashMap<JsString, Module>>,
+    loaded_modules: GcRefCell<FxHashMap<crate::module::ModuleRequest, Module>>,
     host_classes: GcRefCell<FxHashMap<TypeId, StandardConstructor>>,
 
     host_defined: GcRefCell<HostDefined>,
@@ -219,7 +219,9 @@ impl Realm {
         &self.inner.global_this
     }
 
-    pub(crate) fn loaded_modules(&self) -> &GcRefCell<FxHashMap<JsString, Module>> {
+    pub(crate) fn loaded_modules(
+        &self,
+    ) -> &GcRefCell<FxHashMap<crate::module::ModuleRequest, Module>> {
         &self.inner.loaded_modules
     }
 

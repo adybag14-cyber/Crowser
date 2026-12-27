@@ -40,6 +40,7 @@ pub struct ScriptState {
     /// Expectations may only be added before the body starts. Once a
     /// target has been parsed it stays satisfied even if later removed.
     render_links: RefCell<Option<Vec<NodeId>>>,
+    credentials: RefCell<std::collections::HashMap<String, bool>>,
     /// How many external or module scripts are running: while positive,
     /// `document.open()` (and `document.write()` without an insertion
     /// point) does nothing rather than wipe the document (the HTML
@@ -279,7 +280,18 @@ fn execute(cx: &mut Cx<'_>, el: NodeId, source: &str, url: &str, parser_inserted
 }
 
 /// Runs a module script. Returns whether it loaded and evaluated.
-fn execute_module(cx: &mut Cx<'_>, source: &str, url: &str) -> bool {
+fn execute_module(cx: &mut Cx<'_>, element: NodeId, source: &str, url: &str) -> bool {
+    // Inline module graphs can have distinct credential modes even
+    // when their URL is the same as the document's.
+    let include = cx
+        .dom()
+        .attr(element, "crossorigin")
+        .is_some_and(|s| s.eq_ignore_ascii_case("use-credentials"));
+    cx.page
+        .scripts
+        .credentials
+        .borrow_mut()
+        .insert(url.to_string(), include);
     // `document.currentScript` is null while a module runs.
     let previous = cx.page.document_state.borrow_mut().current_script.take();
     let counter = &cx.page.scripts.ignore_destructive_writes;
@@ -290,9 +302,15 @@ fn execute_module(cx: &mut Cx<'_>, source: &str, url: &str) -> bool {
     cx.page.document_state.borrow_mut().current_script = previous;
     match result {
         Ok(()) => true,
+        Err(catpaw_js::Exception::Dom {
+            name: "NetworkError",
+            ..
+        }) => false,
         Err(e) => {
+            // A fetched module with a parse, link or evaluation error
+            // reports the exception on its global. Fetch itself succeeded.
             cx.report_exception(&e);
-            false
+            true
         }
     }
 }
@@ -347,7 +365,7 @@ fn execute_fetched(
             // Module scripts are always UTF-8.
             let source = String::from_utf8_lossy(&response.body);
             let source = source.strip_prefix('\u{FEFF}').unwrap_or(&source);
-            if execute_module(cx, source, response.url.as_str()) {
+            if execute_module(cx, el, source, response.url.as_str()) {
                 fire_simple(cx, el, "load");
             } else {
                 fire_simple(cx, el, "error");
@@ -481,7 +499,9 @@ fn prepare(cx: &mut Cx<'_>, el: NodeId, parser_inserted: bool) {
         } else {
             block_load(cx.page);
             queue_task(cx.page, "module script", move |cx| {
-                execute_module(cx, &source, url.as_str());
+                if !execute_module(cx, el, &source, url.as_str()) {
+                    fire_simple(cx, el, "error");
+                }
                 unblock_load(cx.page);
             });
         }
@@ -523,11 +543,15 @@ fn prepare(cx: &mut Cx<'_>, el: NodeId, parser_inserted: bool) {
         return;
     }
 
+    let include = cx
+        .dom()
+        .attr(el, "crossorigin")
+        .is_some_and(|s| s.eq_ignore_ascii_case("use-credentials"));
     if parser_inserted && !is_async && (module || is_defer) {
         // Fetched while parsing continues; run in order when it ends.
         let result = Rc::new(RefCell::new(None));
         let slot = result.clone();
-        net::start_request(cx.page, request, move |_cx, outcome| {
+        start_script(cx.page, request, module, include, move |_cx, outcome| {
             *slot.borrow_mut() = Some(outcome);
         });
         cx.page.scripts.deferred.borrow_mut().push(Deferred {
@@ -550,7 +574,7 @@ fn prepare(cx: &mut Cx<'_>, el: NodeId, parser_inserted: bool) {
             module,
             pending: Pending::Fetch(slot.clone()),
         });
-        net::start_request(cx.page, request, move |cx, outcome| {
+        start_script(cx.page, request, module, include, move |cx, outcome| {
             *slot.borrow_mut() = Some(outcome);
             loop {
                 let item = {
@@ -576,10 +600,36 @@ fn prepare(cx: &mut Cx<'_>, el: NodeId, parser_inserted: bool) {
 
     // Unordered scripts run as soon as their own fetch completes.
     block_load(cx.page);
-    net::start_request(cx.page, request, move |cx, outcome| {
+    start_script(cx.page, request, module, include, move |cx, outcome| {
         execute_fetched(cx, el, &url, outcome, false, module);
         unblock_load(cx.page);
     });
+}
+
+/// Propagate the root module's credentials setting through its graph.
+pub fn module_credentials(page: &PageState, base: &Url, target: &Url) -> bool {
+    let mut credentials = page.scripts.credentials.borrow_mut();
+    let include = credentials.get(base.as_str()).copied().unwrap_or(false);
+    *credentials.entry(target.to_string()).or_insert(include)
+}
+
+fn start_script(
+    page: &PageState,
+    request: NetRequest,
+    module: bool,
+    include: bool,
+    done: impl FnOnce(&mut Cx<'_>, NetResult) + 'static,
+) {
+    if module {
+        page.scripts
+            .credentials
+            .borrow_mut()
+            .entry(request.url.to_string())
+            .or_insert(include);
+        crate::cors::fetch_module(page, request.url, include, done);
+    } else {
+        net::start_request(page, request, done);
+    }
 }
 
 /// The internal resource link is valid only when the resolved URL
@@ -745,7 +795,9 @@ fn finish_parsing(cx: &mut Cx<'_>) {
         match script.pending {
             Pending::Inline(source) => {
                 cx.checkpoint();
-                execute_module(cx, &source, script.url.as_str());
+                if !execute_module(cx, script.element, &source, script.url.as_str()) {
+                    fire_simple(cx, script.element, "error");
+                }
             }
             Pending::Fetch(slot) => {
                 // Wait for this script's fetch; other fetches complete
@@ -824,6 +876,11 @@ fn preload_scripts(page: &PageState, html: &str) {
         let Some(end) = rest.find('>') else { break };
         let tag = &rest[..end];
         rest = &rest[end + 1..];
+        // Module requests and their redirects need the origin/credentials
+        // policy chosen for the script at preparation time.
+        if tag_attribute(tag, "type").is_some_and(|v| v.trim().eq_ignore_ascii_case("module")) {
+            continue;
+        }
         let Some(src) = tag_attribute(tag, "src") else {
             continue;
         };

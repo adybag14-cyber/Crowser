@@ -959,6 +959,38 @@ fn local_readable(response: NetResponse) -> Readable {
     }
 }
 
+/// Module scripts use CORS even with no crossorigin attribute. The
+/// module map handles their own request sharing and failed loads.
+pub(crate) fn fetch_module(
+    page: &PageState,
+    url: Url,
+    include: bool,
+    done: impl FnOnce(&mut Cx<'_>, crate::net::NetResult) + 'static,
+) {
+    let out = Outgoing {
+        force_preflight: false,
+        blob: crate::file_api::resolve_blob(page, &url),
+        method: "GET".into(),
+        url,
+        headers: Vec::new(),
+        body: None,
+        mode: Mode::Cors,
+        credentials: if include {
+            Credentials::Include
+        } else {
+            Credentials::SameOrigin
+        },
+        redirect: Redirect::Follow,
+        referrer: Some(page.url.borrow().clone()),
+        referrer_policy: ReferrerPolicy::Empty,
+        kind: RequestKind::Script,
+        site: None,
+    };
+    send_with_cache(page, out, RequestCache::NoStore, move |cx, result| {
+        done(cx, result.map(|r| r.response))
+    });
+}
+
 /// Decode-only GET for images and media. The normal Fetch API cannot turn
 /// an opaque response into a readable body. Each redirect still passes
 /// through the same request, credential and CORS checks.

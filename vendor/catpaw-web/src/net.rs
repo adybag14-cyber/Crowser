@@ -446,9 +446,14 @@ pub fn fetch_pending(page: &PageState, request: NetRequest) -> PendingResponse {
         *slot.borrow_mut() = Some(Err("no network available".to_string()));
     } else {
         let filled = slot.clone();
-        start_request(page, request, move |_cx, result| {
-            *filled.borrow_mut() = Some(result);
-        });
+        crate::cors::fetch_module(
+            page,
+            request.url,
+            request.credentials,
+            move |_cx, result| {
+                *filled.borrow_mut() = Some(result);
+            },
+        );
     }
     PendingResponse(slot)
 }

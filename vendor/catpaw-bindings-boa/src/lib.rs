@@ -240,6 +240,9 @@ impl BoaPage {
         client: &url::Url,
     ) -> Result<JsObject, String> {
         let context = &mut *self.context.borrow_mut();
+        if let Some(loader) = context.downcast_module_loader::<modules::PageModuleLoader>() {
+            loader.service_scope();
+        }
         let factory = context
             .eval(Source::from_bytes(include_str!(
                 "extensions/service-scope.js"

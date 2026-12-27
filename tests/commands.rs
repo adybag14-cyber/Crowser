@@ -6144,3 +6144,51 @@ fn canvas_exports_match_the_bitmap_size_and_requested_codec() {
         ])
     );
 }
+
+#[test]
+fn dynamic_import_keeps_the_requested_blob_and_cached_error_identity() {
+    let out = json(&[
+        "eval",
+        "https://demo.test/",
+        "--html",
+        "<!doctype html><body>",
+        "--script",
+        r#"(async()=>{
+      const url=URL.createObjectURL(new Blob(["export const n=17"],{type:"text/javascript"}));
+      const pending=import(url);URL.revokeObjectURL(url);
+      const first=await pending;
+      const bad="data:text/javascript,export%20const%20%3D%201";
+      const a=await import(bad).catch(e=>e),b=await import(bad).catch(e=>e);
+      const order=[];
+      import(bad,{with:{type:"invalid"}}).catch(()=>order.push("rejected"));
+      queueMicrotask(()=>order.push("checkpoint"));
+      await Promise.resolve();
+      return [first.n,(await import(url))===first,a instanceof SyntaxError,a===b,order];
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([17, true, true, true, ["rejected", "checkpoint"]])
+    );
+}
+
+#[test]
+fn external_module_reuses_its_record_and_reports_syntax_errors_to_window() {
+    let out = json(&[
+        "eval",
+        "https://demo.test/",
+        "--html",
+        r#"<!doctype html>
+    <script>window.events=[];window.count=0;window.errors=[];onerror=(m,s,l,c,e)=>errors.push(e)</script>
+    <script type="module" src="data:text/javascript,window.count%2B%2B" onload="events.push('ok')"></script>
+    <script type="module" src="data:text/javascript,window.count%2B%2B" onload="events.push('ok')"></script>
+    <script type="module" src="data:text/javascript,let%20%3D%20%3D" onload="events.push('parsed')" onerror="events.push('network')"></script>
+    <script type="module" src="data:text/javascript,let%20%3D%20%3D" onload="events.push('parsed')" onerror="events.push('network')"></script>"#,
+        "--script",
+        r#"[count,events,errors.length,errors[0] instanceof SyntaxError,errors[0]===errors[1]]"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([1, ["ok", "ok", "parsed", "parsed"], 2, true, true])
+    );
+}

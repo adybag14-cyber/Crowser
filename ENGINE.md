@@ -395,3 +395,9 @@ Lazy image selection observes the viewport and checks already available images f
 [Media elements](vendor/catpaw-web/src/media_elements.rs) select and fetch sources, track readiness, emit [media events](https://html.spec.whatwg.org/multipage/media.html#mediaevents), seek, loop and update played and buffered ranges. [The decoder](vendor/catpaw-web/src/media_decode.rs) counts actual audio samples with [Symphonia](https://docs.rs/symphonia/0.5.5/symphonia/), and reads H.264 in MP4 with [mp4](https://docs.rs/mp4/0.14.0/mp4/) and [rust_h264](https://docs.rs/rust_h264/0.6.1/rust_h264/). Video pixels reach canvas and viewport capture. The media timeline uses the page clock. Audio is decoded without device output.
 
 This headless implementation handles finite files up to 16 MiB, with additional bounds on sample counts, decoded dimensions and time. Video seeks are limited to short runs from a sync sample and the renderer uses 8-bit output. Live streaming, a complete caption compositor, device audio, Media Source Extensions and the full range of browser codecs remain open. The [loopback test](tests/media_playback.py) verifies WAV playback and failure handling, plus an AVC canvas frame when given the WPT directory.
+
+## 0.3.0-dev.64 development
+
+[Module maps](https://html.spec.whatwg.org/multipage/webappapis.html#module-map) distinguish the requested module type in scripts, modules and the realm. Dynamic imports validate attributes before queuing evaluation. In-flight Blob imports retain their selected bytes when a URL is revoked. A parsed module and its parse error keep their identity. Network and MIME failures allow a retry. Module fetches use the browser's CORS redirect checks. Unsupported worker imports reject early.
+
+The module loader does not yet implement all import map scope and conflict rules, deferred evaluation and concurrent error ordering.
