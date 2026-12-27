@@ -324,3 +324,10 @@ The [dev.40 results](bench/wpt/0.3.0-dev.40/README.md) leave 1,552 more function
 - [x] Extend FileReader, Blob and worker APIs, then check the entire selected FileAPI directory.
 - [x] Check canvas pixel bounds and partial writes, including offscreen canvases.
 - [x] Extend canvas typography state, relative font sizes and glyph shaping.
+
+## Remaining goals after dev.49
+
+- [x] Keep per-file outcomes for the native dev.46 directories and the later File API and canvas changes.
+- [x] Repeat all three inconclusive dev.46 timing jobs at 1,000 pairs each. Keep the loopback result open.
+- [ ] Rebuild the latest source and run the entire pinned selection. Do not add the directory gains to the dev.40 results.
+- [ ] Prioritize navigation and browsing contexts, custom element lifecycle, frame interactions and the remaining CSS visual differences. Continue comparing individual Chromium passes.
