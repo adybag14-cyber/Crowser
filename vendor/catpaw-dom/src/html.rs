@@ -6,6 +6,7 @@
 //! arena with the parser instead and drives it through [`HtmlStream`], which
 //! pauses at every `</script>` so the script can run before parsing resumes.
 
+mod patch;
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::fmt;
@@ -164,6 +165,7 @@ pub struct Sink {
     errors: RefCell<Vec<Cow<'static, str>>>,
     current_line: Cell<u64>,
     xml_cdata: Cell<bool>,
+    patches: RefCell<std::collections::HashMap<NodeId, patch::Patch>>,
 }
 
 impl Sink {
@@ -189,6 +191,7 @@ impl Sink {
             errors: RefCell::new(Vec::new()),
             current_line: Cell::new(1),
             xml_cdata: Cell::new(false),
+            patches: Default::default(),
         }
     }
 
@@ -203,6 +206,7 @@ impl Sink {
             errors: RefCell::new(Vec::new()),
             current_line: Cell::new(1),
             xml_cdata: Cell::new(false),
+            patches: Default::default(),
         }
     }
 
@@ -309,16 +313,59 @@ impl TreeSink for Sink {
     }
 
     fn append(&self, parent: &NodeId, child: NodeOrText<NodeId>) {
-        self.with(|dom| match child {
-            NodeOrText::AppendNode(n) => {
-                note_parser_registry(dom, *parent, n);
-                dom.append_child(*parent, n)
+        let redirect = self.patches.borrow().get(parent).copied();
+        self.with(|dom| {
+            let parent = redirect.map_or(*parent, |r| r.parent);
+            if !dom.contains(parent) {
+                return;
             }
-            NodeOrText::AppendText(t) if self.xml_cdata.get() => {
-                let node = dom.create_cdata(&*t);
-                dom.append_child(*parent, node);
+            let before = redirect.and_then(|r| r.before(dom));
+            match child {
+                NodeOrText::AppendNode(n) => {
+                    if let Some(fragment) = dom.element(n).and_then(|el| el.template_contents)
+                        && dom.attr(n, "for").is_some()
+                        && let Some(patch) = patch::Patch::prepare(dom, parent, n)
+                    {
+                        self.patches.borrow_mut().insert(fragment, patch);
+                        return;
+                    }
+                    note_parser_registry(dom, parent, n);
+                    dom.insert_before(parent, n, before);
+                }
+                NodeOrText::AppendText(t) if self.xml_cdata.get() => {
+                    let node = dom.create_cdata(&*t);
+                    dom.insert_before(parent, node, before);
+                }
+                NodeOrText::AppendText(t) => {
+                    if let Some(next) = before {
+                        if let Some(prev) = dom.prev_sibling(next)
+                            && let NodeKind::Text(s) = &mut dom.node_mut(prev).kind
+                        {
+                            s.push_str(&t);
+                            return;
+                        }
+                        let node = dom.create_text(&*t);
+                        adopt_parser_child(dom, parent, node);
+                        dom.insert_before(parent, node, Some(next));
+                    } else {
+                        append_text(dom, parent, &t);
+                    }
+                }
             }
-            NodeOrText::AppendText(t) => append_text(dom, *parent, &t),
+        })
+    }
+
+    fn pop(&self, target: &NodeId) {
+        if self.patches.borrow().is_empty() {
+            return;
+        }
+        self.with(|dom| {
+            if dom.contains(*target)
+                && let Some(fragment) = dom.element(*target).and_then(|el| el.template_contents)
+                && let Some(patch) = self.patches.borrow_mut().remove(&fragment)
+            {
+                patch.finish(dom);
+            }
         })
     }
 

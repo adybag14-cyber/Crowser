@@ -135,7 +135,7 @@ impl FrameTree {
         let top = self.top_of(opener);
         top != opener
             && self.policy.documents.get(&top).is_some_and(|policy| {
-                policy.mode != Mode::UnsafeNone
+                matches!(policy.mode, Mode::SameOrigin | Mode::SameOriginPlusCoep)
                     && (policy.origin.is_none()
                         || policy.origin.as_deref() != page.storage_origin())
             })
@@ -187,9 +187,22 @@ impl FrameTree {
         };
         let previous = self.policy.documents.get(&frame);
         let opening = previous.is_none();
+        let fallback = Policy {
+            mode: Mode::UnsafeNone,
+            origin: None,
+        };
         let source = previous.or_else(|| {
             let opener = self.opener_of(frame)?;
-            self.policy.documents.get(&self.top_of(opener))
+            let top = self.top_of(opener);
+            let policy = self.policy.documents.get(&top)?;
+            if top != opener
+                && self.active_document(opener).is_none_or(|doc| {
+                    policy.origin.is_none() || doc.storage_origin() != policy.origin.as_deref()
+                })
+            {
+                return Some(&fallback);
+            }
+            Some(policy)
         });
         if source.is_some_and(|p| !p.matches(&incoming, opening)) {
             self.switch_group(frame);

@@ -474,6 +474,18 @@ where
 {
     type Handle = Handle;
 
+    fn processing_instruction(&self, target: &str, data: &str, line: u64) -> bool {
+        self.sink.set_current_line(line);
+        self.ignore_lf.set(false);
+        let node = self.sink.create_pi(target.into(), data.into());
+        if self.open_elems.borrow().is_empty() {
+            self.sink.append(&self.doc_handle, AppendNode(node));
+        } else {
+            self.insert_appropriately(AppendNode(node), None);
+        }
+        true
+    }
+
     fn process_token(&self, token: tokenizer::Token, line_number: u64) -> TokenSinkResult<Handle> {
         if line_number != self.current_line.get() {
             self.sink.set_current_line(line_number);
@@ -1183,6 +1195,7 @@ where
             match self.open_elems.borrow_mut().pop() {
                 None => break,
                 Some(elem) => {
+                    self.sink.pop(&elem);
                     if pred(self.sink.elem_name(&elem).expanded()) {
                         break;
                     }

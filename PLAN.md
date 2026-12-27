@@ -415,3 +415,7 @@ The dev.72 native functional run completed with 14,585 passes. A strict Blood le
 ## Complete dev.72 measurement
 
 [Dev.72](bench/wpt/0.3.0-dev.72/README.md) passed 14,585 functional files, 17,056 visual pairs including 504 white matches and 1,680 crash checks. Strict leads need 299 more functional passes and 713 more visual passes. Chromium passed 4,921 functional files the Rust engine missed. Keep targeting the functional deficit first.
+
+## Next native build
+
+Include scroll state, CSS events, top-level and frame refresh, opener lifetime, color schemes, typed CSS and parser updates. Continue with observer visibility and storage. Recheck HTML parsing timeouts in the native run.

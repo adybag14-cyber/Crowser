@@ -163,6 +163,7 @@ pub struct Tokenizer<Sink> {
 
     /// Current comment.
     current_comment: RefCell<StrTendril>,
+    processing_instruction: Cell<bool>,
 
     /// Current doctype token.
     current_doctype: RefCell<Doctype>,
@@ -210,6 +211,7 @@ impl<Sink: TokenSink> Tokenizer<Sink> {
             current_attr_name: RefCell::new(StrTendril::new()),
             current_attr_value: RefCell::new(StrTendril::new()),
             current_comment: RefCell::new(StrTendril::new()),
+            processing_instruction: Cell::new(false),
             current_doctype: RefCell::new(Doctype::default()),
             last_start_tag_name: RefCell::new(start_tag_name),
             temp_buf: RefCell::new(StrTendril::new()),
@@ -586,8 +588,30 @@ impl<Sink: TokenSink> Tokenizer<Sink> {
         self.temp_buf.borrow_mut().clear();
     }
 
+    fn instruction_parts(comment: &str) -> Option<(&str, &str)> {
+        let raw = comment.strip_prefix('?')?;
+        let boundary = raw.find(|c: char| c.is_ascii_whitespace() || c == '?').unwrap_or(raw.len());
+        let target = &raw[..boundary];
+        if !target.as_bytes().first().is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+            || !target.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            || target.eq_ignore_ascii_case("xml")
+            || target.eq_ignore_ascii_case("xml-stylesheet")
+        {
+            return None;
+        }
+        let data = raw[boundary..].trim_start_matches(|c:char| c.is_ascii_whitespace());
+        Some((target, data.strip_suffix('?').unwrap_or(data)))
+    }
+
     fn emit_current_comment(&self) {
         let comment = mem::take(&mut *self.current_comment.borrow_mut());
+        if self.processing_instruction.take() {
+            if let Some((target, data)) = Self::instruction_parts(&comment) {
+                if self.sink.processing_instruction(target, data, self.current_line.get()) {
+                    return;
+                }
+            }
+        }
         self.process_token_and_continue(CommentToken(comment));
     }
 
@@ -1024,9 +1048,9 @@ impl<Sink: TokenSink> Tokenizer<Sink> {
                     },
                     // ↪ U+003F QUESTION MARK (?)
                     '?' => {
-                        // Set the temporary buffer to the empty string.
-                        // Switch to the processing instruction open state.
-                        self.bad_char_error();
+                        // Accumulate the target and data up to the first '>'.
+                        // Ordinary HTML comments never take this path.
+                        self.processing_instruction.set(true);
                         go!(self: clear_comment; reconsume BogusComment)
                     },
                     // ↪ Anything else
@@ -2950,7 +2974,17 @@ impl<Sink: TokenSink> Tokenizer<Sink> {
 
             states::BogusDoctype => go!(self: emit_doctype; to State::Data),
 
-            states::BogusComment => go!(self: emit_comment; to State::Data),
+            states::BogusComment => {
+                if self.processing_instruction.take()
+                    && Self::instruction_parts(&self.current_comment.borrow()).is_some()
+                {
+                    self.bad_eof_error();
+                    self.current_comment.borrow_mut().clear();
+                    go!(self: to State::Data)
+                } else {
+                    go!(self: emit_comment; to State::Data)
+                }
+            },
 
             states::MarkupDeclarationOpen => {
                 self.bad_char_error();

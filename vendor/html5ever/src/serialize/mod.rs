@@ -282,8 +282,10 @@ impl<Wr: Write> Serializer for HtmlSerializer<Wr> {
     fn write_processing_instruction(&mut self, target: &str, data: &str) -> io::Result<()> {
         self.writer.write_all(b"<?")?;
         self.writer.write_all(target.as_bytes())?;
-        self.writer.write_all(b" ")?;
-        self.writer.write_all(data.as_bytes())?;
-        self.writer.write_all(b">")
+        if !data.is_empty() {
+            self.writer.write_all(b" ")?;
+            self.writer.write_all(data.as_bytes())?;
+        }
+        self.writer.write_all(b"?>")
     }
 }

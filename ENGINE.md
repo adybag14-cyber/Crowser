@@ -459,3 +459,7 @@ The style engine parses a document’s color-scheme metadata with the CSS proper
 ## 0.3.0-dev.78 development
 
 Top-level document policies receive the original repeated HTTP fields. The command path also processes declarative refresh on pages without scripts when scripting is enabled. Removing an iframe leaves its loaded popups alive, and a popup can observe its opener closing. Pending initial fetches still depend on the initiating frame.
+
+## 0.3.0-dev.79 development
+
+The HTML tokenizer distinguishes processing instructions from ordinary comments. The tree builder can apply [named template updates](https://html.spec.whatwg.org/multipage/scripting.html#find-markers) to a matching marker or nested range as content arrives. Unmatched templates retain inert content. Streaming setters, cross-document mutations during replacement and some namespace transitions remain incomplete. The [popup target algorithm](https://html.spec.whatwg.org/multipage/document-sequences.html#the-rules-for-choosing-a-navigable) limits forced noopener for cross-origin frames to strict same-origin policies.

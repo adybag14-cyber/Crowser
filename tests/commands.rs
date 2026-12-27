@@ -6761,3 +6761,45 @@ fn typed_declarations_round_trip_opaque_lists_and_preserve_math() {
     ]);
     assert_eq!(out, json!([1, true, "step-start", 2, 5, "TypeError"]));
 }
+
+#[test]
+fn parser_patches_named_instruction_ranges_and_keeps_unmatched_templates() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><body>
+        <div id=t>a<?start name="slot">old<?start name="nested">hide<?end><?end>z</div>
+        <template for="slot"><b>new</b><?marker name="tail"?></template>
+        <template for="tail"><i>more</i></template>
+        <template for="absent"><u>pending</u></template>
+        <div id=c><!--?marker name="safe"?--></div><template for="safe">ignored</template>"#,
+        "--script",
+        r#"[t.innerHTML,document.querySelectorAll('template').length,c.firstChild.nodeType,c.textContent]"#,
+    ]);
+    assert_eq!(out, json!(["a<b>new</b><i>more</i>z", 2, 8, ""]));
+}
+
+#[test]
+fn template_updates_respect_fragment_scope_and_validate_pseudo_attributes() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><div id=t><?marker name="one"></div><div id=d></div>"#,
+        "--script",
+        r#"d.innerHTML='<span><?marker name="one"></span><template for="one">new</template><span><?marker name="two" name="three"></span><template for="two">ignored</template>';
+        [d.firstChild.innerHTML,d.lastChild.tagName,d.children[1].firstChild.nodeType,t.firstChild.nodeType,t.firstChild.target]"#,
+    ]);
+    assert_eq!(out, json!(["new", "TEMPLATE", 7, 7, "marker"]));
+}
+
+#[test]
+fn disallowed_html_instruction_targets_stay_comments_at_eof() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<?xml version",
+        "--script",
+        "[document.firstChild.nodeType,document.firstChild.data]",
+    ]);
+    assert_eq!(out, json!([8, "?xml version"]));
+}

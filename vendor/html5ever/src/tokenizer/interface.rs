@@ -127,6 +127,12 @@ pub trait TokenSink {
     /// Process a token.
     fn process_token(&self, token: Token, line_number: u64) -> TokenSinkResult<Self::Handle>;
 
+    /// Processing instruction emitted by HTML tokenization. A token sink
+    /// without PI support can keep treating these as bogus comments.
+    fn processing_instruction(&self, _target: &str, _data: &str, _line: u64) -> bool {
+        false
+    }
+
     /// Signal that tokenization reached the end of the document.
     fn end(&self) {}
 
