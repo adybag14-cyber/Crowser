@@ -1,6 +1,6 @@
 # Independent engine development
 
-The 0.3.0 development builds on main continue the independent Rust port. [0.3.0-dev.8](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.8) packages 2b394c1 for ten destinations. [0.3.0-dev.3](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.3) is the portable preview of aa66453. [0.3.0-dev.2](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.2) is the earlier build at e031853. The [0.2.2 release](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.2.2) remains the stable download. All engine results here exclude Chromium as a runtime dependency.
+The 0.3.0 development builds on main continue the independent Rust port. [Preview dev.26](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.26) packages b4357e7, including the redirect check missing from dev.17. [0.3.0-dev.8](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.8) packages 2b394c1 for ten destinations. [0.3.0-dev.3](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.3) is the portable preview of aa66453. [0.3.0-dev.2](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.2) is the earlier build at e031853. The [0.2.2 release](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.2.2) remains the stable download. All engine results here exclude Chromium as a runtime dependency.
 
 ## Why extraction and WPT diverged
 

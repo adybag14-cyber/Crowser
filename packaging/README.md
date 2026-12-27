@@ -1,6 +1,6 @@
 # Crowser downloads
 
-[Preview 0.3.0-dev.17](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.17) packages commit 00ca656. All ten targets passed their [platform checks](https://github.com/adybag14-cyber/Crowser/actions/runs/52019989387), including native Mac tests and Android API 28 linker tests. Its [WPT report](../bench/wpt/0.3.0-dev.17/README.md) uses a separate CPU-optimized build from that same revision. For the preview, substitute 0.3.0-dev.17 in the example commands below and use the checksum file from the preview.
+[Preview 0.3.0-dev.26](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.26) packages b4357e7 and fixes a cross-origin redirect check in dev.17. Use trusted pages in isolation. The [original build](https://github.com/adybag14-cyber/Crowser/actions/runs/52031508280) produced nine archives. The Apple silicon job was cancelled in the queue, so that workflow failed overall. The [native Apple silicon retry](https://github.com/adybag14-cyber/Crowser/actions/runs/52033219350) and [both Android API 28 runtime checks](https://github.com/adybag14-cyber/Crowser/actions/runs/52033224821) passed separately on the same revision. We verified all ten public archives and SHA256SUMS against the local files and the Git tag. For the preview, substitute 0.3.0-dev.26 in the example commands below and use its checksum file.
 
 ## Stable 0.2.2
 
