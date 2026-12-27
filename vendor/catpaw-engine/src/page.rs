@@ -588,10 +588,8 @@ fn load(
             state.dom.borrow_mut().document_data_mut().content_type = Some(mime.clone());
             document.content_type = mime.clone();
         }
-        if let Some(referrer) = referrer {
-            document.referrer = referrer.to_string();
-        }
     }
+    scripting::response_metadata(&state, &info.headers, referrer);
     let mut boa = BoaPage::new(state).map_err(EngineError::Script)?;
     if let Some(source) = &options.document_start {
         boa.eval(source).map_err(EngineError::Script)?;

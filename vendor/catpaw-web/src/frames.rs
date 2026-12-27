@@ -1346,6 +1346,21 @@ fn frame_of_document(page: &PageState, doc: NodeId) -> Option<FrameId> {
     }
 }
 
+pub(crate) fn peer_page(page: &PageState, doc: NodeId) -> Option<Rc<PageState>> {
+    let id = frame_of_document(page, doc)?;
+    if let Some(owner) = page.frames.document_owner(doc)
+        && child_document(page, owner) != Some(doc)
+    {
+        return None;
+    }
+    let tree = page.frames.tree();
+    let tree = tree.borrow();
+    if !tree.may_read(page, id) {
+        return None;
+    }
+    tree.active_document(id)
+}
+
 pub(crate) fn document_window(cx: &mut Cx<'_>, doc: NodeId) -> Option<WindowRef> {
     let frame = frame_of_document(cx.page, doc)?;
     Some(window_of(cx, frame))

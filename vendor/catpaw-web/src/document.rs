@@ -743,7 +743,9 @@ impl web::DocumentImpl for Web {
 
     fn referrer(cx: &mut Cx<'_>, this: NodeId) -> Fallible<String> {
         if !has_window(cx, this) {
-            return Ok(String::new());
+            return Ok(crate::frames::peer_page(cx.page, this)
+                .map(|p| p.document_state.borrow().referrer.clone())
+                .unwrap_or_default());
         }
         Ok(cx.page.document_state.borrow().referrer.clone())
     }

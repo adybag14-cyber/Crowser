@@ -395,3 +395,7 @@ Keep the independent engine and the pinned 21,686 functional files. A strict fun
 ## Animation event diagnostics
 
 Recheck transition interpolation and composition deadlines under release optimization. Continue with document refresh and referrers. The dev.72 run does not include [scroll state](bench/wpt/diagnostics/0.3.0-dev.73/README.md) or lifecycle events.
+
+## Frame navigation
+
+Declarative refresh now passes all parsing variants. Check sandboxed documents with `allow-same-origin`, opener policy changes, and newly named form targets. Keep each test directory separate from the complete result.

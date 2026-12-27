@@ -29,6 +29,7 @@ use crate::stylesheets;
 /// Script-loading state of a page.
 #[derive(Default)]
 pub struct ScriptState {
+    pub(crate) refresh: crate::refresh::Refresh,
     /// The parser of the document being loaded or rewritten.
     parser: RefCell<Option<Rc<HtmlStream>>>,
     /// The active parser was created by `document.open()`.
@@ -60,6 +61,30 @@ pub struct ScriptState {
     /// The page's import map: specifier (or specifier prefix ending in `/`)
     /// to address.
     import_map: RefCell<Vec<(String, String)>>,
+}
+
+/// Apply HTTP policy before parsing the first token of the document.
+pub fn response_metadata(page: &PageState, headers: &[(String, String)], source: Option<&Url>) {
+    if let Some(source) = source {
+        let target = page.url.borrow();
+        let destination = if target.scheme() == "about" {
+            source
+        } else {
+            &target
+        };
+        page.document_state.borrow_mut().referrer = crate::referrer::determine(
+            crate::generated::ReferrerPolicy::Empty,
+            source,
+            destination,
+        )
+        .map(|u| u.to_string())
+        .unwrap_or_default();
+    }
+    for (name, value) in headers {
+        if name.eq_ignore_ascii_case("refresh") {
+            crate::refresh::process(page, value);
+        }
+    }
 }
 
 impl ScriptState {
@@ -724,6 +749,7 @@ fn parse<R>(page: &PageState, run: impl FnOnce() -> R) -> R {
                     }
                 }
             }
+            crate::refresh::meta(page, node);
             stylesheets::link_changed(page, node, true);
             crate::frames::iframe_changed(page, node);
             crate::canvas::load_image(page, node);
@@ -791,6 +817,7 @@ fn maybe_fire_load(page: &PageState) {
         navigation_timing::reached(cx.page, &cx.page.timing.load_end);
         events::fire(cx, EventTargetRef::Window, "pageshow", false, false);
         cx.page.frames.complete();
+        crate::refresh::start(cx.page);
     });
 }
 
@@ -1190,6 +1217,13 @@ pub(crate) fn nodes_inserted(cx: &mut Cx<'_>, parent: NodeId, inserted: &[NodeId
     let (scripts, links, named): (Vec<NodeId>, Vec<NodeId>, bool) = {
         let dom = cx.dom();
         if !dom.is_connected(parent) {
+            if dom.root_of(parent) == dom.owner_document(parent) {
+                for &node in inserted {
+                    for n in dom.traverse(node) {
+                        crate::refresh::meta(cx.page, n);
+                    }
+                }
+            }
             return;
         }
         let mut scripts = Vec::new();
@@ -1201,6 +1235,7 @@ pub(crate) fn nodes_inserted(cx: &mut Cx<'_>, parent: NodeId, inserted: &[NodeId
         }
         for &node in inserted {
             for n in dom.traverse(node) {
+                crate::refresh::meta(cx.page, n);
                 if dom.is_html_element(n, "img") {
                     images.push(n);
                 }

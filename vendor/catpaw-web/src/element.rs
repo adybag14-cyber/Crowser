@@ -73,6 +73,9 @@ fn attribute_changed(
     {
         crate::overlays::changed(cx, el, local, old.as_deref(), new.as_deref());
     }
+    if namespace.unwrap_or_default().is_empty() && matches!(local, "http-equiv" | "content") {
+        crate::refresh::meta(cx.page, el);
+    }
     if local.starts_with("on") {
         events::content_handler_changed(cx.page, el, local);
     }

@@ -443,3 +443,7 @@ The layout pass exposes [scroll-state container queries](https://drafts.csswg.or
 ## 0.3.0-dev.74 development
 
 CSS animation and transition listeners receive start, end, cancellation, iteration and transition run events. The event loop samples native effects and schedules timeline boundaries when listeners are present. Event objects expose elapsed time in seconds, the pseudo-element and the animation or property name. Ordering of simultaneous effects and changes between samples remain approximate.
+
+## 0.3.0-dev.75 development
+
+The HTTP Refresh header and HTML meta element share [declarative refresh parsing](https://html.spec.whatwg.org/multipage/semantics.html#shared-declarative-refresh-steps). The first accepted directive schedules an HTTP(S) navigation after load using the existing navigation limits. Disallowed scripts in sandboxed documents block automatic refresh. Same-origin readers of frame documents can obtain the previous URL filtered by the default referrer policy. This does not cover all response and element policy overrides.
