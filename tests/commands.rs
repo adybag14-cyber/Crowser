@@ -7669,3 +7669,64 @@ fn child_window_constructors_and_layout_use_the_child_document() {
         ])
     );
 }
+
+#[test]
+fn resolved_insets_use_containing_boxes_and_preserve_static_values() {
+    for (source, expected) in [
+        (
+            r#"<!doctype html><body style="margin:0"><main style="position:relative;height:120px;width:200px;border:5px solid;padding:10px"><div style="anchor-name:--a;width:60px;height:25px"></div><div id=t style="width:40px;height:20px;margin:4px;"></div></main>"#,
+            "auto",
+        ),
+        (
+            r#"<!doctype html><body style="margin:0"><main style="position:relative;height:120px;width:200px;border:5px solid;padding:10px"><div style="anchor-name:--a;width:60px;height:25px"></div><div id=t style="width:40px;height:20px;margin:4px;position:absolute"></div></main>"#,
+            "35px 162px 77px 10px",
+        ),
+        (
+            r#"<!doctype html><body style="margin:0"><main style="position:relative;height:120px;width:200px;border:5px solid;padding:10px"><div style="anchor-name:--a;width:60px;height:25px"></div><div id=t style="width:40px;height:20px;margin:4px;position:absolute;top:20%;left:10px;right:40px"></div></main>"#,
+            "28px 40px 84px 10px",
+        ),
+        (
+            r#"<!doctype html><body style="margin:0"><main style="position:relative;height:120px;width:200px;border:5px solid;padding:10px"><div style="anchor-name:--a;width:60px;height:25px"></div><div id=t style="width:40px;height:20px;margin:4px;position:relative"></div></main>"#,
+            "0px",
+        ),
+        (
+            r#"<!doctype html><body style="margin:0"><main style="position:relative;height:120px;width:200px;border:5px solid;padding:10px"><div style="anchor-name:--a;width:60px;height:25px"></div><div id=t style="width:40px;height:20px;margin:4px;position:relative;top:20%;left:10px;right:40px"></div></main>"#,
+            "24px 40px -24px 10px",
+        ),
+        (
+            r#"<!doctype html><body style="margin:0"><main style="position:relative;height:120px;width:200px;border:5px solid;padding:10px"><div style="anchor-name:--a;width:60px;height:25px"></div><div id=t style="width:40px;height:20px;margin:4px;position:relative;bottom:10px;right:25%"></div></main>"#,
+            "-10px 50px 10px -50px",
+        ),
+        (
+            r#"<!doctype html><body style="margin:0"><main style="position:relative;height:120px;width:200px;border:5px solid;padding:10px"><div style="anchor-name:--a;width:60px;height:25px"></div><div id=t style="width:40px;height:20px;margin:4px;position:absolute;inset:0;margin:auto"></div></main>"#,
+            "0px",
+        ),
+        (
+            r#"<!doctype html><body style="margin:0"><main style="position:relative;height:120px;width:200px;border:5px solid;padding:10px"><div style="anchor-name:--a;width:60px;height:25px"></div><div id=t style="width:40px;height:20px;margin:4px;position:absolute;position-anchor:--a;top:anchor(bottom);left:anchor(right)"></div></main>"#,
+            "35px 102px 77px 70px",
+        ),
+    ] {
+        let out = json(&[
+            "eval",
+            "--html",
+            source,
+            "--script",
+            "getComputedStyle(t).inset",
+        ]);
+        assert_eq!(out, json!(expected), "{source}");
+    }
+}
+#[test]
+fn resolved_logical_insets_stay_relative_to_the_unscrolled_containing_block() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><main id=port style="height:100px;width:200px;position:relative;overflow:auto"><div style="height:400px"></div><div id=t style="position:absolute;top:25%;left:10%;width:40px;height:10px;direction:rtl"></div></main>"#,
+        "--script",
+        "let s=getComputedStyle(t);let before=[s.insetInlineStart,s.top];port.scrollTop=40;[before,s.insetInline,s.insetBlock,s.top]",
+    ]);
+    assert_eq!(
+        out,
+        json!([["140px", "25px"], "140px 20px", "25px 65px", "25px"])
+    );
+}

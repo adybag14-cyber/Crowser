@@ -296,6 +296,126 @@ impl LayoutTree {
         }
     }
 
+    /// CSSOM resolves positioned insets using the containing block.
+    /// Measurements use layout coordinates so scrolling and transforms
+    /// cannot leak back into computed style.
+    pub fn resolved_inset(&self, id: BoxId, property: &str) -> Option<String> {
+        use style::computed_values::position::T as Position;
+        use style::values::computed::{Inset, Length};
+        let b = self.get(id);
+        let style = &b.style;
+        let position = style.get_box().position;
+        if position == Position::Static {
+            return None;
+        }
+        let abs = matches!(position, Position::Absolute | Position::Fixed);
+        let viewport = Rect::new(0., 0., self.viewport.width, self.viewport.height);
+        let mut parent = self.layout_parent(id);
+        if position == Position::Sticky {
+            while let Some(p) = parent {
+                if self.is_scroll_container(p) {
+                    break;
+                }
+                parent = self.layout_parent(p);
+            }
+        }
+        let (basis, dx, dy) = match parent {
+            Some(p) if abs && !self.oof_root.contains(&id) => {
+                let border = self.get(p).layout.border;
+                (self.padding_box(p), border.left, border.top)
+            }
+            Some(p) if position == Position::Relative => (self.content_box(p), 0., 0.),
+            Some(p) if position == Position::Sticky => (self.padding_box(p), 0., 0.),
+            _ => (viewport, 0., 0.),
+        };
+        let distance = |v: &Inset, length: f32| match v {
+            Inset::LengthPercentage(n) => Some(n.resolve(Length::new(length)).px()),
+            _ => None,
+        };
+        let p = style.get_position();
+        let specified = [
+            distance(&p.top, basis.height),
+            distance(&p.right, basis.width),
+            distance(&p.bottom, basis.height),
+            distance(&p.left, basis.width),
+        ];
+        let layout = b.layout;
+        let x = layout.location.x - dx;
+        let y = layout.location.y - dy;
+        let edges = [
+            y - layout.margin.top,
+            basis.width - x - layout.size.width - layout.margin.right,
+            basis.height - y - layout.size.height - layout.margin.bottom,
+            x - layout.margin.left,
+        ];
+        let value = |i: usize| {
+            let v = if let Some(v) = specified[i] {
+                v
+            } else if abs {
+                edges[i]
+            } else if position == Position::Relative {
+                -specified[(i + 2) % 4].unwrap_or(0.)
+            } else {
+                return String::from("auto");
+            };
+            if v.abs() < 0.00001 {
+                return String::from("0px");
+            }
+            let decimals = (5 - v.abs().log10().floor() as i32).clamp(0, 9) as usize;
+            let n = format!("{v:.decimals$}");
+            if decimals == 0 {
+                format!("{n}px")
+            } else {
+                format!("{}px", n.trim_end_matches('0').trim_end_matches('.'))
+            }
+        };
+        let mode = style.writing_mode;
+        let block = if mode.is_vertical_rl() {
+            [1, 3]
+        } else if mode.is_vertical() {
+            [3, 1]
+        } else {
+            [0, 2]
+        };
+        let inline = if mode.is_vertical() {
+            if mode.is_inline_tb() { [0, 2] } else { [2, 0] }
+        } else if mode.is_bidi_ltr() {
+            [3, 1]
+        } else {
+            [1, 3]
+        };
+        let axis = |[a, b]: [usize; 2]| {
+            let (a, b) = (value(a), value(b));
+            if a == b { a } else { format!("{a} {b}") }
+        };
+        Some(match property {
+            "top" => value(0),
+            "right" => value(1),
+            "bottom" => value(2),
+            "left" => value(3),
+            "inset-block-start" => value(block[0]),
+            "inset-block-end" => value(block[1]),
+            "inset-inline-start" => value(inline[0]),
+            "inset-inline-end" => value(inline[1]),
+            "inset-block" => axis(block),
+            "inset-inline" => axis(inline),
+            "inset" => {
+                let sides = [value(0), value(1), value(2), value(3)];
+                let len = if sides[1] != sides[3] {
+                    4
+                } else if sides[0] != sides[2] {
+                    3
+                } else if sides[0] != sides[1] {
+                    2
+                } else {
+                    1
+                };
+                sides[..len].join(" ")
+            }
+            _ => return None,
+        })
+    }
+
     /// CSSOM uses the border box to resolve origin and transform list
     /// percentages. The individual transform properties stay independent.
     pub fn transform_value(&self, id: BoxId, name: &str) -> Option<String> {

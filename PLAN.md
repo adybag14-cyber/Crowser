@@ -509,3 +509,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Verify dev.90 native functional, visual and crash totals together. Recovered all motion-path debug timeouts on the native build. The visual lead requires 249 additional files. Continue the separate dev.98 comparison with the same control IDs.
 
 - [x] Add child frame computed styles and size queries using the frame’s viewport. Next implement resolved CSS inset values in positioned layout.
+
+- [x] Resolve CSSOM inset values and shorthands. Next apply named anchor positioning fallbacks at the CSS fallback cascade level.

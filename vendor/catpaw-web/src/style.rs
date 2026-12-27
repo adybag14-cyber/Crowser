@@ -130,11 +130,17 @@ fn computed_value(cx: &Cx<'_>, element: NodeId, subject: Subject, property: &str
         }
         Subject::Nothing => return String::new(),
     };
+    let inset = pseudo.is_none()
+        && (property.starts_with("inset")
+            || matches!(property, "left" | "right" | "top" | "bottom"));
     if let Some(value) =
         crate::layout::with_frame_layout(cx.page, element, |engine, tree, dom, node| {
             if pseudo.is_none()
                 && let Some(id) = tree.box_of(node)
             {
+                if inset && let Some(value) = tree.resolved_inset(id, property) {
+                    return value;
+                }
                 match property {
                     "width" | "height" => {
                         let (w, h) = tree.used_size(id);
@@ -153,6 +159,13 @@ fn computed_value(cx: &Cx<'_>, element: NodeId, subject: Subject, property: &str
                 .computed_style(dom, node, pseudo)
                 .map(|s| s.get(property))
                 .unwrap_or_default()
+        })
+    {
+        return value;
+    }
+    if inset
+        && let Some(value) = crate::layout::with_layout(cx.page, |tree, _| {
+            tree.resolved_inset(tree.box_of(element)?, property)
         })
     {
         return value;

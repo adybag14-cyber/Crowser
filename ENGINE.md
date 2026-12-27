@@ -551,3 +551,7 @@ Smooth requests honor explicit behavior or the scrollport’s computed scroll-be
 ## 0.3.0-dev.101 development
 
 Same-origin child windows expose document-bound Text and Comment constructors and getComputedStyle. Synchronous queries use an inert copy with the frame's current content dimensions and local styles. This path does not run scripts, fetch linked sheets or mirror all remote realm semantics. Constructor and computed style lookup retain the frame document access checks.
+
+## 0.3.0-dev.102 development
+
+Computed styles return resolved inset lengths for positioned boxes. Percentage bases use container or scrollport dimensions. Automatic values use layout positions and margins before transforms or scrolling. Logical and physical shorthands share that resolution, including in same-origin frame documents.
