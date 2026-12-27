@@ -1,6 +1,6 @@
 // HTML server-sent events. Consume the browser's Fetch body, with one incremental
 // UTF-8 decoder per connection. CR, LF, CRLF and UTF-8 may straddle chunks.
-((emit) => {
+((emit, resolve) => {
   "use strict";
   const states = new WeakMap();
   const request = globalThis.fetch.bind(globalThis);
@@ -21,7 +21,7 @@
       const credentials = Boolean(init?.withCredentials);
       let href;
       try {
-        href = new URL(input, base()).href;
+        href = resolve(input);
       } catch {
         throw new DOMException("Invalid event stream URL", "SyntaxError");
       }

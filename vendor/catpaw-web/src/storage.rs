@@ -150,6 +150,12 @@ impl FrameTree {
         }
         let url = page.url.borrow().clone();
         let owner = self.parent_of(id).or_else(|| self.opener_of(id));
+        if url.scheme() == "about"
+            && matches!(url.path(), "blank" | "srcdoc")
+            && let Some(creator) = owner.and_then(|frame| self.active_document(frame))
+        {
+            page.dom.borrow_mut().document_data_mut().about_base = Some(creator.base_url());
+        }
         let origin = if sandboxed {
             None
         } else if url.scheme() == "about"

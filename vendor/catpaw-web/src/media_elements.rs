@@ -442,7 +442,7 @@ fn select_now(cx: &mut Cx<'_>, id: NodeId, reload: bool, resuming: bool) {
     let url = src
         .as_deref()
         .filter(|v| !v.trim().is_empty())
-        .and_then(|s| cx.page.resolve_url(s));
+        .and_then(|s| cx.page.resolve_document_url(s));
     let selected = url.as_ref().map(url::Url::to_string).unwrap_or_default();
     if !reload
         && (src.is_none()
@@ -581,7 +581,7 @@ fn fetch_selected(cx: &mut Cx<'_>, attempt: Attempt, url: url::Url, source: Opti
                                     if name.is_empty() {
                                         return None;
                                     }
-                                    Some((n, cx.page.resolve_url(name)?))
+                                    Some((n, cx.page.resolve_document_url(name)?))
                                 })
                         };
                         if let Some((node, next)) = next {

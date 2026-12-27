@@ -307,7 +307,7 @@ fn push_or_replace(
     let new_url = match url {
         None => current.clone(),
         Some(input) => {
-            let parsed = cx.page.resolve_url(&input).ok_or_else(|| {
+            let parsed = cx.page.resolve_document_url(&input).ok_or_else(|| {
                 Exception::security(format!("'{input}' cannot be parsed as a URL"))
             })?;
             // Calling origin() twice for an opaque URL returns distinct

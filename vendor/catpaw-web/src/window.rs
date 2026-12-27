@@ -260,7 +260,7 @@ impl web::WindowImpl for Web {
         let resolved = if url.is_empty() {
             None
         } else {
-            Some(cx.page.resolve_url(&url).ok_or_else(|| {
+            Some(cx.page.resolve_document_url(&url).ok_or_else(|| {
                 Exception::dom("SyntaxError", format!("'{url}' is not a valid URL"))
             })?)
         };
@@ -700,7 +700,7 @@ fn navigate_location(cx: &mut Cx<'_>, this: ObjectId, url: Url, replace: bool) -
 fn navigate_to(cx: &mut Cx<'_>, this: ObjectId, input: &str, replace: bool) -> Fallible<()> {
     let url = cx
         .page
-        .resolve_url(input)
+        .resolve_document_url(input)
         .ok_or_else(|| Exception::syntax(format!("'{input}' is not a valid URL")))?;
     navigate_location(cx, this, url, replace)
 }

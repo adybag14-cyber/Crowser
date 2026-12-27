@@ -1464,8 +1464,12 @@ impl Page {
         let parent_origin = self.origin_of(parent);
         // `about:blank` (asked for by name) is the empty document a frame
         // starts with, from no network.
-        let url = url.filter(|url| url.scheme() != "about");
         let (info, html, origin) = match (srcdoc, url) {
+            (None, Some(url))
+                if url.scheme() == "about" && matches!(url.path(), "blank" | "srcdoc") =>
+            {
+                (DocumentInfo::local(&url, ""), String::new(), parent_origin)
+            }
             (Some(html), _) => {
                 let url = Url::parse("about:srcdoc").expect("about:srcdoc parses");
                 (DocumentInfo::local(&url, &html), html, parent_origin)
@@ -2660,7 +2664,7 @@ impl Page {
             let view = self.frame(child).and_then(|frame| {
                 let state = frame.boa.page();
                 let url = state.url.borrow().clone();
-                let same = matches!(url.as_str(), "about:blank" | "about:srcdoc")
+                let same = (url.scheme() == "about" && matches!(url.path(), "blank" | "srcdoc"))
                     || (matches!(url.scheme(), "https" | "http" | "blob")
                         && self.origin_of(parent) == frame.origin
                         && frame.origin != "null");

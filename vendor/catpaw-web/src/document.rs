@@ -250,12 +250,12 @@ fn charset(cx: &Cx<'_>, document: NodeId) -> String {
 }
 
 impl web::DocumentImpl for Web {
-    /// `new Document()`: an XML document, with the page's URL.
+    /// Synthetic documents have no creator base.
     fn constructor(cx: &mut Cx<'_>) -> Fallible<NodeId> {
-        let url = cx.page.url.borrow().clone();
         Ok(cx.dom_mut().create_document(DocumentData {
             quirks_mode: QuirksMode::NoQuirks,
-            url: Some(url),
+            url: url::Url::parse("about:blank").ok(),
+            about_base: None,
             is_xml: true,
             content_type: Some("application/xml".to_string()),
         }))

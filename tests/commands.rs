@@ -6918,3 +6918,33 @@ fn differently_sized_last_lines_share_a_grid_or_flex_baseline() {
     ]);
     assert_eq!(out, json!([[40, 20], [40, 20]]));
 }
+
+#[test]
+fn synthetic_and_embedded_documents_keep_their_own_fallback_urls() {
+    let out = json(&[
+        "eval",
+        "https://example.test/source",
+        "--html",
+        r#"<!doctype html><base href="/assets/"><iframe id=f src="about:blank?q#f"></iframe><iframe id=g srcdoc="&lt;img src='p.png'>"></iframe>"#,
+        "--script",
+        r#"(()=>{
+          const d=f.contentDocument, child=g.contentDocument, parsed=document.implementation.createHTMLDocument();
+          const base=parsed.createElement('base'); base.href="https://other.test/z/";parsed.head.append(base);
+          document.querySelector('base').remove();
+          const output=[d.URL,d.baseURI,child.baseURI,child.querySelector('img').src,(new Document()).baseURI,parsed.baseURI];
+          g.remove();output.push(child.baseURI);return output;
+        })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            "about:blank?q#f",
+            "https://example.test/assets/",
+            "https://example.test/assets/",
+            "https://example.test/assets/p.png",
+            "about:blank",
+            "https://other.test/z/",
+            "https://example.test/assets/"
+        ])
+    );
+}

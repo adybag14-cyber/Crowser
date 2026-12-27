@@ -256,7 +256,7 @@ fn select_image(page: &PageState, node: NodeId, resuming: bool) {
         }
         return;
     };
-    let Some(url) = page.resolve_url(src.trim()) else {
+    let Some(url) = page.resolve_document_url(src.trim()) else {
         cache.requests.borrow_mut().remove(&node);
         event_loop::queue_task(page, "invalid image URL", move |cx| {
             if cx.dom().contains(node) && !cx.page.canvases.requests.borrow().contains_key(&node) {

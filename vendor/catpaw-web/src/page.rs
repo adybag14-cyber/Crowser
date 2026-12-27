@@ -824,9 +824,20 @@ impl PageState {
             found.version = version;
             return found.url.clone();
         }
+        let fallback = if document_url.scheme() == "about"
+            && matches!(document_url.path(), "blank" | "srcdoc")
+        {
+            dom.document_data()
+                .about_base
+                .as_ref()
+                .unwrap_or(&document_url)
+        } else {
+            &document_url
+        };
         let url = href
-            .and_then(|href| document_url.join(href).ok())
-            .unwrap_or_else(|| document_url.clone());
+            .and_then(|href| crate::hyperlink::resolve(fallback, href, self.document_encoding()))
+            .filter(|u| !matches!(u.scheme(), "javascript" | "data"))
+            .unwrap_or_else(|| fallback.clone());
         *cache = Some(BaseUrl {
             version,
             element,
@@ -835,6 +846,20 @@ impl PageState {
             url: url.clone(),
         });
         url
+    }
+
+    pub(crate) fn document_encoding(&self) -> &'static encoding_rs::Encoding {
+        self.document_state
+            .try_borrow()
+            .ok()
+            .and_then(|doc| encoding_rs::Encoding::for_label(doc.charset.as_bytes()))
+            .unwrap_or(encoding_rs::UTF_8)
+            .output_encoding()
+    }
+
+    /// HTML's encoding-parse operation for legacy interfaces.
+    pub fn resolve_document_url(&self, input: &str) -> Option<Url> {
+        crate::hyperlink::resolve(&self.base_url(), input, self.document_encoding())
     }
 
     /// Resolves `input` against the document base URL.

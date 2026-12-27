@@ -1048,7 +1048,7 @@ pub(crate) fn iframe_changed(page: &PageState, el: NodeId) {
             .attr(el, "src")
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .and_then(|src| page.base_url().join(src).ok());
+            .and_then(|src| page.resolve_document_url(src));
         (url, srcdoc)
     };
     let Some(me) = page.frames.id() else {
@@ -1235,11 +1235,13 @@ fn child_document(page: &PageState, element: NodeId) -> Option<NodeId> {
         frames.register_view(element, imported);
         return Some(imported);
     }
+    let about_base = Some(page.base_url());
     let doc = page
         .dom
         .borrow_mut()
         .create_document(catpaw_dom::DocumentData {
             url: Url::parse("about:blank").ok(),
+            about_base,
             ..Default::default()
         });
     catpaw_dom::parse_document_into(&page.dom, doc, "", &Default::default());
@@ -1326,8 +1328,10 @@ pub fn window_document(cx: &Cx<'_>, window: ObjectId) -> Fallible<Option<NodeId>
         };
         import_document(cx.page, &dom, peer.url.borrow().clone())
     } else {
+        let about_base = Some(cx.page.base_url());
         let doc = cx.dom_mut().create_document(catpaw_dom::DocumentData {
             url: Url::parse("about:blank").ok(),
+            about_base,
             ..Default::default()
         });
         catpaw_dom::parse_document_into(&cx.page.dom, doc, "", &Default::default());

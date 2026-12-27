@@ -431,3 +431,7 @@ Recheck simultaneous quota allocation and inherited origins on the next native b
 ## Baseline alignment
 
 Dev.82 gained 16 alignment files over dev.72. Continue with inherited document base URLs, script-created documents and HTML query encoding. Preserve UTF-8 component setters.
+
+## Document URLs
+
+Run HTML URL and URL API diagnostics, then check the changes against the full native inventory. Next resolve the initial foreground through the used color scheme and broaden style parsing.

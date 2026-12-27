@@ -221,15 +221,18 @@ pub fn get_url(cx: &mut Cx<'_>, this: NodeId, attr: &str) -> Fallible<String> {
     let Some(value) = element::get_attr(cx, this, attr) else {
         return Ok(String::new());
     };
-    let url = if attr == "href" {
-        crate::hyperlink::resolve(
-            &cx.page.base_url(),
-            &value,
-            crate::hyperlink::document_encoding(cx),
-        )
+    let base = if attr == "href" && cx.dom().is_html_element(this, "base") {
+        let dom = cx.dom();
+        let doc = dom.owner_document(this);
+        let data = dom.document_data_of(doc);
+        data.and_then(|d| d.about_base.clone().or_else(|| d.url.clone()))
+            .or_else(|| url::Url::parse("about:blank").ok())
     } else {
-        cx.page.resolve_url(&value)
+        crate::node::base_url(cx, this)
     };
+    let url = base.and_then(|base| {
+        crate::hyperlink::resolve(&base, &value, crate::hyperlink::document_encoding(cx))
+    });
     Ok(match url {
         Some(url) => url.to_string(),
         None => value,

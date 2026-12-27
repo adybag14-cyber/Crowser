@@ -475,3 +475,7 @@ The HTML tokenizer distinguishes processing instructions from ordinary comments.
 ## 0.3.0-dev.82 development
 
 The layout pass refines [baseline-sharing groups](https://drafts.csswg.org/css-align-3/#baseline-sharing-group) using line metrics, resolved track edges, logical margins and writing modes. It can align last baselines, synthesize missing baselines and grow single-line auto-sized containers. Multiple flex lines, intrinsic sizing, percentage-dependent tracks and baselines exported by complex tables and columns remain partial.
+
+## 0.3.0-dev.83 development
+
+Blank and srcdoc documents retain their creator’s [fallback base URL](https://html.spec.whatwg.org/multipage/urls-and-fetching.html#fallback-base-url). A synthetic document starts at about:blank. Relative resource attributes and legacy navigation methods use the document’s encoding when parsing queries. Assigning [hyperlink search](https://html.spec.whatwg.org/multipage/links.html#dom-hyperlink-search) uses UTF-8. Nested navigation initiators, base mutation timing and imported cross-realm document state are incomplete.

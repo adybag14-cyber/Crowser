@@ -5191,10 +5191,19 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
                     Ok(JsValue::undefined())
                 });
                 let emit = function(ctx, emit, "deliverServerEvent", 5, false);
+                let resolve = NativeFunction::from_copy_closure(|_, args, ctx| {
+                    let input = string_from_js(arg(args, 0), ctx)?;
+                    let url = runtime(ctx)
+                        .page
+                        .resolve_document_url(&input)
+                        .ok_or_else(|| type_error("Invalid URL"))?;
+                    Ok(JsString::from(url.as_str()).into())
+                });
+                let resolve = function(ctx, resolve, "resolveEventSourceURL", 1, false);
                 extension_call(
                     ctx,
                     include_str!("extensions/event-source.js"),
-                    &[emit.into()],
+                    &[emit.into(), resolve.into()],
                 )?
             }
             "SharedWorker" => {

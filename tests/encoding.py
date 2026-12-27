@@ -71,7 +71,7 @@ with http.server.ThreadingHTTPServer(("127.0.0.1",0),Page) as httpd:
         })()""")
         print(link,flush=True)
         assert link["data"]==["Shift_JIS","?%82%A0&k=%26%23128512%3B",
-            origin+"/q?%82%A0&k=%26%23128512%3B#end","?%82%A0%23end","?%E3%81%82"]
+            origin+"/q?%82%A0&k=%26%23128512%3B#end","?%E3%81%82%23end","?%E3%81%82"]
         forms=evaluate(origin+"/frames","[location.pathname,window.results]",
                        "--wait-function","window.results?.length===2","--timeout","5000")
         print(forms,httpd.requests,flush=True)

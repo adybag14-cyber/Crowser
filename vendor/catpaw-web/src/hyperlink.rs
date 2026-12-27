@@ -13,9 +13,7 @@ use crate::page::Cx;
 use crate::{Web, element, node};
 
 pub(crate) fn document_encoding(cx: &Cx<'_>) -> &'static encoding_rs::Encoding {
-    encoding_rs::Encoding::for_label(cx.page.document_state.borrow().charset.as_bytes())
-        .unwrap_or(encoding_rs::UTF_8)
-        .output_encoding()
+    cx.page.document_encoding()
 }
 
 // The URL standard encodes numeric references only when the encoder cannot
@@ -161,27 +159,8 @@ impl web::HyperlinkElementUtilsImpl for Web {
     }
 
     fn set_search(cx: &mut Cx<'_>, this: NodeId, value: String) -> Fallible<()> {
-        let encoding = document_encoding(cx);
-        edit(cx, this, |url| {
-            if encoding == encoding_rs::UTF_8
-                || value.is_empty()
-                || !matches!(url.scheme(), "http" | "https" | "ftp" | "file")
-            {
-                url::quirks::set_search(url, &value);
-                return;
-            }
-            let text = value.strip_prefix('?').unwrap_or(&value);
-            let bytes = query_bytes(&text.replace(['\t', '\n', '\r'], ""), encoding);
-            let mut escaped = String::new();
-            for b in bytes {
-                if b.is_ascii() && b != b'#' {
-                    escaped.push(char::from(b))
-                } else {
-                    escaped.push_str(&format!("%{b:02X}"))
-                }
-            }
-            url.set_query(Some(&escaped));
-        })
+        // A URL component setter uses the UTF-8 query state override.
+        edit(cx, this, |url| url::quirks::set_search(url, &value))
     }
 
     fn hash(cx: &mut Cx<'_>, this: NodeId) -> Fallible<String> {

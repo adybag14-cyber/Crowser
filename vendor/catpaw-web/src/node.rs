@@ -41,7 +41,32 @@ pub(crate) fn base_url(cx: &Cx<'_>, node: NodeId) -> Option<url::Url> {
     if document == dom.document() {
         return Some(cx.page.base_url());
     }
-    dom.document_data_of(document).and_then(|d| d.url.clone())
+    let data = dom.document_data_of(document)?;
+    let address = data
+        .url
+        .clone()
+        .or_else(|| url::Url::parse("about:blank").ok())?;
+    let base = if address.scheme() == "about" && matches!(address.path(), "blank" | "srcdoc") {
+        data.about_base.as_ref().unwrap_or(&address)
+    } else {
+        &address
+    };
+    let href = dom.descendants(document).find_map(|id| {
+        if dom.is_html_element(id, "base") {
+            dom.attr(id, "href")
+        } else {
+            None
+        }
+    });
+    let encoding = crate::frames::peer_page(cx.page, document).map_or_else(
+        || cx.page.document_encoding(),
+        |peer| peer.document_encoding(),
+    );
+    Some(
+        href.and_then(|value| crate::hyperlink::resolve(base, value, encoding))
+            .filter(|u| !matches!(u.scheme(), "data" | "javascript"))
+            .unwrap_or_else(|| base.clone()),
+    )
 }
 
 /// Whether `node`'s document is an HTML document (rather than an XML one).

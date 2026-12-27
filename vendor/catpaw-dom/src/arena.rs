@@ -184,6 +184,8 @@ impl ElementData {
 pub struct DocumentData {
     pub quirks_mode: QuirksMode,
     pub url: Option<Url>,
+    /// Creator base snapshot for an about:blank or about:srcdoc document.
+    pub about_base: Option<Url>,
     /// An XML document rather than an HTML document: names keep their case.
     pub is_xml: bool,
     /// The content type, where it is not `text/html`.
@@ -195,6 +197,7 @@ impl Default for DocumentData {
         Self {
             quirks_mode: QuirksMode::NoQuirks,
             url: None,
+            about_base: None,
             is_xml: false,
             content_type: None,
         }

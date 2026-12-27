@@ -160,7 +160,7 @@ fn link_target(page: &PageState, dom: &Dom, el: NodeId) -> Option<(Url, Option<S
     if href.is_empty() {
         return None;
     }
-    let url = page.resolve_url(href)?;
+    let url = page.resolve_document_url(href)?;
     Some((url, data.attr("media").map(str::to_string)))
 }
 
@@ -179,7 +179,7 @@ fn preload_module(page: &PageState, dom: &Dom, el: NodeId) {
         .attr("href")
         .map(str::trim)
         .filter(|href| !href.is_empty())
-        .and_then(|href| page.resolve_url(href))
+        .and_then(|href| page.resolve_document_url(href))
     else {
         return;
     };

@@ -534,7 +534,7 @@ fn prepare(cx: &mut Cx<'_>, el: NodeId, parser_inserted: bool) {
     };
 
     let url = (!src.is_empty())
-        .then(|| cx.page.resolve_url(&src))
+        .then(|| cx.page.resolve_document_url(&src))
         .flatten();
     let Some(url) = url else {
         queue_task(cx.page, "script error", move |cx| {
@@ -674,7 +674,7 @@ fn expected_target(page: &PageState, dom: &catpaw_dom::Dom, el: NodeId) -> Optio
     {
         return None;
     }
-    let url = page.resolve_url(dom.attr(el, "href")?)?;
+    let url = page.resolve_document_url(dom.attr(el, "href")?)?;
     // A URL slice before the fragment still includes its delimiter.
     if url.as_str().split('#').next() != page.url.borrow().as_str().split('#').next() {
         return None;
@@ -921,7 +921,7 @@ fn preload_scripts(page: &PageState, html: &str) {
         let Some(src) = tag_attribute(tag, "src") else {
             continue;
         };
-        let Some(url) = page.resolve_url(src.trim()) else {
+        let Some(url) = page.resolve_document_url(src.trim()) else {
             continue;
         };
         if !matches!(url.scheme(), "http" | "https") {
