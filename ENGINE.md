@@ -427,3 +427,7 @@ Local linked sheets are visible to the next parser script and dispatch their eve
 ## 0.3.0-dev.70 development
 
 Script can inspect and edit [keyframe rules](https://drafts.csswg.org/css-animations-1/#interface-csskeyframesrule) and their declaration blocks. Indexed access and findRule share the same objects until deletion. CSS.registerProperty uses [the per-document registry](https://drafts.css-houdini.org/css-properties-values-api-1/#the-registerproperty-function) in Stylo. The separate screenshot renderer receives the same registrations. CSSPropertyRule exposes the declarative descriptors. Additive effects and accumulated iterations still need work.
+
+## 0.3.0-dev.71 development
+
+Keyframe effects support additive and accumulating composition at creation. The [Web Animations Level 2 iteration composite option](https://drafts.csswg.org/web-animations-2/#iteration-composite-operation) accumulates the last frame for completed iterations before interpolating the next segment. Properties without suitable arithmetic retain their replacement values. Changing these options after creation is still unsupported.

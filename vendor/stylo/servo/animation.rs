@@ -561,6 +561,8 @@ impl ComputedKeyframe {
 pub struct Animation {
     /// Identity of an Element.animate effect, independent of CSS names.
     pub script_id: Option<u32>,
+    /// Add the final keyframe once for each completed iteration.
+    pub accumulate_iterations: bool,
     /// The name of this animation as defined by the style.
     pub name: Atom,
 
@@ -653,6 +655,7 @@ impl Animation {
         };
         let mut value = Self {
             script_id: Some(id),
+            accumulate_iterations: false,
             name: Atom::from(""),
             properties_changed: frames.properties_changed.clone(),
             computed_steps,
@@ -934,6 +937,26 @@ impl Animation {
         }
     }
 
+    /// Apply iteration composition to both ends of the segment before
+    /// interpolation, including exact keyframes at an iteration boundary.
+    fn iteration_value(&self, index: usize, value: &AnimationValue) -> AnimationValue {
+        if !self.accumulate_iterations {
+            return value.clone();
+        }
+        let count = match self.iteration_state {
+            KeyframesIterationState::Finite(i, _) | KeyframesIterationState::Infinite(i) => i as u64,
+        };
+        if count != 0 {
+            if let Some(AnimationValueOrReference::AnimationValue(end)) =
+                self.computed_steps.last().and_then(|step| step.values.get(index))
+            {
+                return end.animate(value, Procedure::Accumulate { count })
+                    .unwrap_or_else(|()| value.clone());
+            }
+        }
+        value.clone()
+    }
+
     /// Fill in an `AnimationValueMap` with values calculated from this animation at
     /// the given time value.
     fn get_property_declaration_at_time(&self, now: f64, map: &mut AnimationValueMap) {
@@ -968,11 +991,11 @@ impl Animation {
         // If we only need to take into account one keyframe, then exit early
         // in order to avoid doing more work.
         let mut add_declarations_to_map = |keyframe: &ComputedKeyframe| {
-            for value_or_reference in keyframe.values.iter() {
+            for (index, value_or_reference) in keyframe.values.iter().enumerate() {
                 let AnimationValueOrReference::AnimationValue(value) = value_or_reference else {
                     unreachable!("First or last keyframes define all properties");
                 };
-                map.insert(value.id().to_owned(), value.clone());
+                map.insert(value.id().to_owned(), self.iteration_value(index, value));
             }
         };
 
@@ -1080,7 +1103,7 @@ impl Animation {
                 // This property has finished animating, just use the previous data
                 map.insert(
                     previous_keyframe.value.id().to_owned(),
-                    previous_keyframe.value.clone(),
+                    self.iteration_value(property_index, previous_keyframe.value),
                 );
                 continue;
             };
@@ -1097,8 +1120,8 @@ impl Animation {
                 - direction_aware_prev_keyframe_start_percentage)
                 / percentage_between_keyframes;
             let animation = PropertyAnimation {
-                from: previous_keyframe.value.clone(),
-                to: next_keyframe.value.clone(),
+                from: self.iteration_value(property_index, previous_keyframe.value),
+                to: self.iteration_value(property_index, next_keyframe.value),
                 timing_function: previous_keyframe.timing_function.clone(),
                 duration: duration_between_keyframes,
             };
@@ -1992,6 +2015,7 @@ pub fn maybe_start_animations<E>(
 
         let mut new_animation = Animation {
             script_id: None,
+            accumulate_iterations: false,
             name: name.clone(),
             properties_changed: keyframe_animation.properties_changed.clone(),
             computed_steps,

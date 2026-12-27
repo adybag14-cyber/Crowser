@@ -25,6 +25,8 @@
     constructor(owner){this.owner=owner;}
     get target(){return state(this.owner).target;}
     get pseudoElement(){return null;}
+    get composite(){return state(this.owner).composite??"replace";}
+    get iterationComposite(){return state(this.owner).iterationComposite??"replace";}
     getKeyframes(){
       const s=state(this.owner);
       if (s.frames) return s.frames.map(f=>({...f}));
@@ -234,6 +236,11 @@
     if(!Number.isFinite(duration)||duration<0||!Number.isFinite(delay)||!(iterations>=0))
       throw new TypeError("Invalid animation timing");
     const direction=String(opts.direction??"normal");
+    const composite=String(opts.composite??"replace");
+    const iterationComposite=String(opts.iterationComposite??"replace");
+    if(!["replace","add","accumulate"].includes(composite)||
+       !["replace","accumulate"].includes(iterationComposite))
+      throw new TypeError("Invalid animation composition");
     const fill=String(opts.fill??"auto"),easing=String(opts.easing??"linear");
     if(!["none","auto","forwards","backwards","both"].includes(fill) ||
         !["normal","reverse","alternate","alternate-reverse"].includes(direction) ||
@@ -253,14 +260,14 @@
     });
     style.cssText="";
     for(const [name,value] of [["duration",duration+"ms"],["delay",delay+"ms"],["direction",direction],
-        ["iteration-count",iterations===Infinity?"infinite":String(iterations)],
+        ["composition",composite],["iteration-count",iterations===Infinity?"infinite":String(iterations)],
         ["fill-mode",fill==="auto"?"none":fill],["timing-function",easing]]) {
       style.setProperty("animation-"+name,value);
     }
     const serial=++sequence;
-    if(!create(this,serial,blocks,style.cssText))throw new DOMException("An animation requires a styled target","InvalidStateError");
+    if(!create(this,serial,blocks,style.cssText,iterationComposite==="accumulate"))throw new DOMException("An animation requires a styled target","InvalidStateError");
     if(!keyframes.has(this))keyframes.set(this,new Map());
-    const record={frames:items,serial,easing,duration,iterations,fill,delay,direction};
+    const record={frames:items,serial,easing,duration,iterations,fill,delay,direction,composite,iterationComposite};
     keyframes.get(this).set(serial,record);
     list(this,false);
     const animation=targets.get(this)?.get("script/"+serial);

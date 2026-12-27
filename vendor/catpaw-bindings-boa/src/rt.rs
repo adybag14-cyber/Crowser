@@ -4464,13 +4464,21 @@ fn motion_api(ctx: &mut Context) -> JsResult<JsObject> {
             Ok((offset as f32, text))
         })?;
         let timing = string_from_js(arg(args, 3), ctx)?;
-        Ok(catpaw_web::add_effect(&runtime(ctx).page, node, id, frames, &timing).into())
+        Ok(catpaw_web::add_effect(
+            &runtime(ctx).page,
+            node,
+            id,
+            frames,
+            &timing,
+            arg(args, 4).to_boolean(),
+        )
+        .into())
     });
     let args = [
         function(ctx, read, "effects", 0, false).into(),
         function(ctx, update, "seek", 5, false).into(),
         function(ctx, clock, "clock", 0, false).into(),
-        function(ctx, create, "create", 4, false).into(),
+        function(ctx, create, "create", 5, false).into(),
     ];
     let api = extension_call(ctx, include_str!("extensions/motion.js"), &args)?
         .as_object()

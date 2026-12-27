@@ -797,6 +797,7 @@ impl StyleEngine {
         id: u32,
         frames: Vec<(f32, String)>,
         timing: &str,
+        accumulate_iterations: bool,
     ) -> bool {
         use style::animation::{Animation, AnimationSetKey};
         use style::properties::parse_style_attribute;
@@ -861,8 +862,9 @@ impl StyleEngine {
                 RuleInclusion::All,
                 PseudoElementResolution::IfApplicable,
             );
-            let result =
+            let mut result =
                 Animation::for_script(node, &shared, &base, &mut resolver, id, &frames, timing);
+            result.accumulate_iterations = accumulate_iterations;
             drop(local);
             thread_state::exit(ThreadState::LAYOUT);
             result

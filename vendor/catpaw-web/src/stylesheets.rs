@@ -692,9 +692,10 @@ pub fn add_effect(
     id: u32,
     frames: Vec<(f32, String)>,
     timing: &str,
+    accumulate_iterations: bool,
 ) -> bool {
     with_engine(page, |engine, dom| {
-        let created = engine.add_effect(dom, node, id, frames, timing);
+        let created = engine.add_effect(dom, node, id, frames, timing, accumulate_iterations);
         if created {
             crate::layout::animation_tick(page);
         }

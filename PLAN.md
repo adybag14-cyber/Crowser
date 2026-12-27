@@ -365,7 +365,8 @@ Keep the independent engine and the pinned 21,686 functional files. A strict fun
 - [x] Apply explicitly enabled alternate sheets and dispatch style and link load events at the right stage.
 - [x] Expose keyframe rules, indexed reads and editing through the live CSSOM.
 - [x] Register typed custom properties in script and at-rules, including screenshot capture.
-- [ ] Propagate Web Animations effect and iteration composition through interpolation.
+- [x] Propagate Web Animations effect and iteration composition through interpolation.
+- [ ] Apply lazy loading to audio and video and propagate decoded dimensions to layout.
 - [ ] Implement scroll-state query matching from the live layout and scroll offsets.
 - [ ] Consolidate the parser, image, media, module and document changes into a native comparison.
 - [x] Apply sandbox restrictions to each committed document and preserve explicit allocator settings.

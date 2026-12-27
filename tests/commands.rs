@@ -6570,3 +6570,38 @@ fn registered_properties_update_live_css_and_validate_descriptors() {
         ])
     );
 }
+
+#[test]
+fn web_animation_effect_and_iteration_composition_change_sampled_values() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><body><div id=t></div>",
+        "--script",
+        r#"(()=>{
+   const result=[];
+   for(const [name,values,opts] of [["--one",[4,8],{composite:"add"}],
+      ["--two",8,{composite:"add"}],["--three",[0,10],{iterationComposite:"accumulate"}]]){
+     CSS.registerProperty({name,syntax:"<number>",inherits:false,initialValue:2});
+     const effect=t.animate({[name]:values},{duration:1000,iterations:3,...opts});
+     effect.pause();effect.currentTime=2500;
+     result.push(getComputedStyle(t).getPropertyValue(name),effect.effect.composite,effect.effect.iterationComposite);
+   }
+   return result
+ })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            "8",
+            "add",
+            "replace",
+            "6",
+            "add",
+            "replace",
+            "25",
+            "replace",
+            "accumulate"
+        ])
+    );
+}
