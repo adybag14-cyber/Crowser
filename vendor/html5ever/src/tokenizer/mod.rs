@@ -441,12 +441,95 @@ impl<Sink: TokenSink> Tokenizer<Sink> {
         self.process_token_and_continue(CharacterTokens(b));
     }
 
+    // Consume a complete ordinary start/end tag from a single UTF-8 chunk.
+    // Names can be interned directly. A split tag, entity, duplicate,
+    // non-ASCII name, control character or unusual syntax falls back before
+    // changing the queue or tokenizer. The same tree builder handles both.
+    fn contiguous_tag(&self, input: &BufferQueue) -> Option<ProcessResult<Sink::Handle>> {
+        if self.opts.exact_errors
+            || self.reconsume.get()
+            || self.ignore_lf.get()
+            || !self.current_attr_name.borrow().is_empty()
+            || cfg!(feature = "trace_tokenizer")
+        {
+            return None;
+        }
+        let mut chunk = input.peek_front_chunk_mut()?;
+        let bytes = chunk.as_bytes();
+        let end = *bytes.first()? == b'/';
+        let start = usize::from(end);
+        if !bytes.get(start)?.is_ascii_lowercase() {
+            return None;
+        }
+        let name_byte = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
+        let mut pos = start + 1;
+        while name_byte(*bytes.get(pos)?) {
+            pos += 1;
+        }
+        let tag_end = pos;
+        let mut attrs: Vec<Attribute> = Vec::new();
+        while *bytes.get(pos)? != b'>' {
+            if end || attrs.len() == 8 || *bytes.get(pos)? != b' ' {
+                return None;
+            }
+            pos += 1;
+            let attr = pos;
+            while name_byte(*bytes.get(pos)?) {
+                pos += 1;
+            }
+            if pos == attr || *bytes.get(pos)? != b'=' {
+                return None;
+            }
+            let name = LocalName::from(&chunk[attr..pos]);
+            if attrs.iter().any(|a| a.name.local == name) {
+                return None;
+            }
+            pos += 1;
+            let quote = *bytes.get(pos)?;
+            if !matches!(quote, b'\'' | b'"') {
+                return None;
+            }
+            pos += 1;
+            let value = pos;
+            while *bytes.get(pos)? != quote {
+                let byte = bytes[pos];
+                if byte < 0x20 || byte == b'&' || byte == b'<' {
+                    return None;
+                }
+                pos += 1;
+            }
+            attrs.push(Attribute {
+                name: QualName::new(None, ns!(), name),
+                value: StrTendril::from(&chunk[value..pos]),
+            });
+            pos += 1;
+        }
+
+        let name = LocalName::from(&chunk[start..tag_end]);
+        chunk.pop_front((pos + 1) as u32);
+        let empty = chunk.is_empty();
+        drop(chunk);
+        if empty {
+            input.pop_front();
+        }
+        self.current_char.set('>');
+        self.current_tag_kind.set(if end { EndTag } else { StartTag });
+        self.current_tag_self_closing.set(false);
+        self.current_tag_had_duplicate_attributes.set(false);
+        *self.current_tag_attrs.borrow_mut() = attrs;
+        self.state.set(states::Data);
+        Some(self.emit_named_tag(name))
+    }
+
     fn emit_current_tag(&self) -> ProcessResult<Sink::Handle> {
         self.finish_attribute();
 
         let name = LocalName::from(&**self.current_tag_name.borrow());
         self.current_tag_name.borrow_mut().clear();
+        self.emit_named_tag(name)
+    }
 
+    fn emit_named_tag(&self, name: LocalName) -> ProcessResult<Sink::Handle> {
         match self.current_tag_kind.get() {
             StartTag => {
                 *self.last_start_tag_name.borrow_mut() = Some(name.clone());
@@ -784,6 +867,9 @@ impl<Sink: TokenSink> Tokenizer<Sink> {
                     },
                     // ↪ U+003C LESS-THAN SIGN (<)
                     FromSet('<') => {
+                        if let Some(result) = self.contiguous_tag(input) {
+                            return result;
+                        }
                         // Switch to the tag open state.
                         go!(self: to State::TagOpen)
                     },

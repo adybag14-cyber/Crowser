@@ -5241,3 +5241,54 @@ fn form_associated_custom_element_participates_in_submission_and_validation() {
         ])
     );
 }
+
+#[test]
+fn contiguous_and_streaming_html_have_identical_trees_errors_and_script_stops() {
+    use catpaw_dom::{Dom, HtmlParseOptions, HtmlStream, to_html};
+    use std::{cell::RefCell, rc::Rc};
+    fn parse(chunks: &[&str]) -> (String, Vec<String>, Vec<(u64, String)>) {
+        let dom = Rc::new(RefCell::new(Dom::new()));
+        let parser = HtmlStream::new(dom.clone(), &HtmlParseOptions::default());
+        let mut stops = Vec::new();
+        for chunk in chunks {
+            parser.push(chunk);
+            while let Some(script) = parser.pump() {
+                stops.push((parser.current_line(), dom.borrow().text_content(script)));
+            }
+        }
+        parser.finish();
+        let d = dom.borrow();
+        (
+            to_html(&d, d.document(), true),
+            parser
+                .take_errors()
+                .into_iter()
+                .map(|s| s.into_owned())
+                .collect(),
+            stops,
+        )
+    }
+    for input in [
+        "<!doctype html><title>A &amp; B</title><p>Hi <b class='small'>there</b></p>",
+        "<p id='a' id='b'>X</p><input type=text><P A='&apos;' title=\"q>r\">&lt;</P>",
+        "<svg viewBox='0 0 12 12'><path d='a'/><foreignObject><div>Hi</div></foreignObject></svg>",
+        "<x-foo a='a' b=\"\" c='c' d='e' e='f' f='g' g='i' h='i' i='j'>x</x-foo>",
+        "<table><tr><td><p>0</p><td>1</table><textarea><b>Text</b></textarea>",
+        "<main data-label='色😀'>a\r\n<!--<div>--><script>if(1<2) x='</p>'</script>\n<script type='module'>go()</script></main>",
+        "<p hidden></p><div\tclass='foo'>a\nb</div><template><section></section></template><unfinished",
+    ] {
+        let chars: Vec<_> = input
+            .char_indices()
+            .map(|(i, c)| &input[i..i + c.len_utf8()])
+            .collect();
+        let slow = parse(&chars);
+        assert_eq!(parse(&[input]), slow, "whole input {input}");
+        for (index, _) in input.char_indices() {
+            assert_eq!(
+                parse(&[&input[..index], &input[index..]]),
+                slow,
+                "input {input} at {index}"
+            );
+        }
+    }
+}
