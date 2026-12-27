@@ -597,3 +597,7 @@ Document and ShadowRoot hit queries share the clipped reverse paint traversal. Q
 ## 0.3.0-dev.112 development
 
 Inline SVG elements retain local bounds and a transform into the outer viewport. The layout queries use these for getBBox, client rectangles, text ranges and pointer targets. Text ranges map UTF-16 boundaries to shaped clusters, including surrogate pairs. The hit stack tests path fills and strokes, line segments and ellipse outlines. It also resolves mapped areas on images and skips clipped corners on rounded boxes. Curved text paths, nested transforms with complex clips, mixed text and tspan positioning and some SVG pointer-event modes remain approximate.
+
+## 0.3.0-dev.113 development
+
+Orthogonal block roots now [fit their content](https://www.w3.org/TR/css-writing-modes-3/#orthogonal-auto) in the perpendicular space. A fixed maximum on an otherwise indefinite containing block can reduce the viewport fallback. Inline directional spans supply paired controls to the Unicode bidi resolver, while an empty isolate creates no line. The line breaker measures trailing space before reordering. Plaintext paragraphs choose their direction again at a forced break. Complex mixed typography, alignment in vertical grids, percentage edges combined with percentage sizes and some nested scrollports remain partial.

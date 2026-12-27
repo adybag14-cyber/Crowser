@@ -99,11 +99,19 @@ fn align_impl<B: Brush, const UNDO_JUSTIFICATION: bool>(
     last: Option<Alignment>,
     options: AlignmentOptions,
 ) {
-    // Whether the text base direction is right-to-left.
-    let is_rtl = layout.base_level & 1 == 1;
-
-    // Apply alignment to line items
+    // Wrapped lines share a paragraph direction until an explicit break.
+    let mut paragraph = 0;
     for line in &mut layout.lines {
+        let is_rtl = layout
+            .paragraph_levels
+            .get(paragraph)
+            .copied()
+            .unwrap_or(layout.base_level)
+            & 1
+            == 1;
+        if matches!(line.break_reason, BreakReason::Explicit) {
+            paragraph += 1;
+        }
         let final_line = matches!(line.break_reason, BreakReason::None | BreakReason::Explicit);
         let alignment = if final_line {
             last.unwrap_or(alignment)

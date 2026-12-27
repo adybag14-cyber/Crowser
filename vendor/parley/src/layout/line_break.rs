@@ -9,9 +9,8 @@ use alloc::vec::Vec;
 #[allow(unused_imports)]
 use core_maths::CoreFloat;
 
-use crate::analysis::cluster::Whitespace;
 use crate::analysis::Boundary;
-use crate::data::ClusterData;
+use crate::analysis::cluster::Whitespace;
 use crate::layout::{
     BreakReason, Layout, LayoutData, LayoutItem, LayoutItemKind, LineData, LineItemData,
     LineMetrics, Run,
@@ -1010,38 +1009,27 @@ impl<'a, B: Brush> BreakLines<'a, B> {
             }
         }
 
+        // Use the logical suffix before reordering. An embedded run
+        // on the visual edge can end in a space between two words.
+        line.metrics.trailing_whitespace = self.lines.line_items[line.item_range.clone()]
+            .iter()
+            .rev()
+            .take_while(|run| run.is_text_run() && run.has_trailing_whitespace)
+            .flat_map(|run| {
+                self.layout.data.clusters[run.cluster_range.clone()]
+                    .iter()
+                    .rev()
+            })
+            .take_while(|cluster| cluster.info.whitespace() != Whitespace::None)
+            .map(|cluster| cluster.advance)
+            .sum();
+
         // Reorder the items within the line (if required). Reordering is required if the line contains
         // a mix of bidi levels (a mix of LTR and RTL text)
         let item_count = line.item_range.end - line.item_range.start;
         if needs_reorder && item_count > 1 {
             reorder_line_items(&mut self.lines.line_items[line.item_range.clone()]);
         }
-
-        // Compute size of line's trailing whitespace. "Trailing" is considered the right edge
-        // for LTR text and the left edge for RTL text.
-        let run = if self.layout.is_rtl() {
-            self.lines.line_items[line.item_range.clone()].first()
-        } else {
-            self.lines.line_items[line.item_range.clone()].last()
-        };
-        line.metrics.trailing_whitespace = run
-            .filter(|item| item.is_text_run() && item.has_trailing_whitespace)
-            .map(|run| {
-                fn whitespace_advance<'c, I: Iterator<Item = &'c ClusterData>>(clusters: I) -> f32 {
-                    clusters
-                        .take_while(|cluster| cluster.info.whitespace() != Whitespace::None)
-                        .map(|cluster| cluster.advance)
-                        .sum()
-                }
-
-                let clusters = &self.layout.data.clusters[run.cluster_range.clone()];
-                if run.is_rtl() {
-                    whitespace_advance(clusters.iter())
-                } else {
-                    whitespace_advance(clusters.iter().rev())
-                }
-            })
-            .unwrap_or(0.0);
 
         if !have_metrics {
             // Line consisting entirely of whitespace?

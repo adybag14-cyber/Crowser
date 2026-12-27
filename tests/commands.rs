@@ -8139,3 +8139,90 @@ fn svg_text_ranges_follow_clusters_and_transforms() {
     ]);
     assert_eq!(out, json!([28, true, true, true, true, true, true, 0]));
 }
+
+#[test]
+fn orthogonal_block_fits_inline_contents_and_respects_min_and_max() {
+    let source = r#"<!doctype html><style>body{margin:0}section{height:200px;width:200px}div{writing-mode:vertical-lr; border:2px solid}b{display:inline-block;height:42px;width:20px}#d{writing-mode:horizontal-tb}#d b{width:35px;height:22px}</style><section><div id=a><b></b></div><div id=b style="min-height:65px"><b></b></div><div id=c style="max-height:33px"><b></b></div></section><section style="writing-mode:vertical-rl"><div id=d><b></b></div></section><section style="height: auto"><div id=e><b></b></div></section>"#;
+    let out = json(&[
+        "eval",
+        "--html",
+        source,
+        "--script",
+        "[a.offsetHeight,b.offsetHeight,c.offsetHeight,d.offsetWidth,e.offsetHeight]",
+    ]);
+    assert_eq!(out, json!([46, 69, 37, 39, 46]));
+}
+
+#[test]
+fn directional_override_reorders_glyphs_without_inserting_dom_characters() {
+    let source = r#"<!doctype html><style>main{font:24px monospace}</style><main><bdo id=b dir=rtl>abcd</bdo> <span id=s style="direction:rtl;unicode-bidi:embed">abcd</span></main>"#;
+    let out = json(&[
+        "eval",
+        "--html",
+        source,
+        "--script",
+        r#"
+        const x=(e,i)=>{let r=document.createRange();r.setStart(e.firstChild,i);r.setEnd(e.firstChild,i+1);return r.getBoundingClientRect().x};
+        [b.textContent,b.firstChild.length,x(b,0)>x(b,3),x(s,0)<x(s,3),x(b,0)<x(s,0)]
+    "#,
+    ]);
+    assert_eq!(out, json!(["abcd", 4, true, true, true]));
+}
+
+#[test]
+fn orthogonal_percentages_have_a_basis_even_below_an_auto_block() {
+    let source = r#"<!doctype html><style>body{margin:0}div{writing-mode:vertical-rl;height:50%}section{height:auto}#b{max-height:120px}#c{height:120px;overflow:auto}#d{height:120px}</style><section><div id=a>Hi</div></section><section id=b><div id=e>Hi</div></section><section id=c><section><div id=f>Hi</div></section></section><section id=d><section><div id=g>Hi</div></section></section>"#;
+    let out = json(&[
+        "eval",
+        "--html",
+        source,
+        "--script",
+        "[a.offsetHeight===innerHeight/2,e.offsetHeight,f.offsetHeight===innerHeight/2,g.offsetHeight===innerHeight/2]",
+    ]);
+    assert_eq!(out, json!([true, 60, true, true]));
+}
+
+#[test]
+fn rtl_paragraph_does_not_hang_a_space_inside_an_embedded_run() {
+    let source = r#"<!doctype html><style>div{width:260px;font:24px serif}span{direction:ltr;unicode-bidi:bidi-override}</style><div id=a dir=rtl>&gt; <span>abcd &gt; &#x5d0;&#x5d1;&#x5d2;&#x5d3;</span> &gt;</div><div id=b dir=rtl>&#x202d;&lt; abcd &gt; &#x5d0;&#x5d1;&#x5d2;&#x5d3; &lt;&#x202c;</div>"#;
+    let out = json(&[
+        "eval",
+        "--html",
+        source,
+        "--script",
+        r#"
+        const right=e=>{let r=document.createRange();r.selectNodeContents(e);return Math.round(r.getBoundingClientRect().right)};
+        [right(a),right(b),Math.round(b.getBoundingClientRect().right)]"#,
+    ]);
+    assert_eq!(out, json!([268, 268, 268]));
+}
+
+#[test]
+fn empty_directional_spans_and_plaintext_paragraphs() {
+    let source = r#"<!doctype html><style>div{font:18px/24px monospace;width:250px;unicode-bidi:plaintext}</style>
+    <div id=a><span dir=rtl></span></div><div id=b><bdo dir=ltr> </bdo></div>
+    <div id=c><span>abc<br>&#x5d0;</span></div><div id=d>&#x5d0;<br>abc</div>"#;
+    let out = json(&[
+        "eval",
+        "--html",
+        source,
+        "--script",
+        r#"
+     const left=n=>{let r=document.createRange();r.selectNodeContents(n);return r.getBoundingClientRect().left};
+     [a.offsetHeight,b.offsetHeight,left(c.firstChild.firstChild)<20,left(c.firstChild.lastChild)>200,left(d.firstChild)>200,left(d.lastChild)<20]"#,
+    ]);
+    assert_eq!(out, json!([0, 0, true, true, true, true]));
+}
+
+#[test]
+fn orthogonal_padding_uses_the_outer_inline_basis() {
+    let source = r#"<!doctype html><style>section{width:240px;height:150px}main{writing-mode:vertical-rl;padding:10%}aside{float:left}aside div{writing-mode:vertical-lr;display:flex;padding:25%}</style><section><main id=m></main></section><aside><div id=d></div></aside>"#;
+    let out = json(&[
+        "eval",
+        "--html",
+        source,
+        "--script",
+        "[m.offsetWidth,m.offsetHeight,d.offsetWidth,d.offsetHeight]",
+    ]);
+    assert_eq!(out, json!([48, 48, 0, 0]));
+}

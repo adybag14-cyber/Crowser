@@ -316,6 +316,10 @@ fn build_into_layout<B: Brush>(
     layout.data.scale = scale;
     layout.data.quantize = quantize;
     layout.data.base_level = lcx.bidi.base_level();
+    layout
+        .data
+        .paragraph_levels
+        .clone_from(&lcx.bidi.paragraph_levels);
     layout.data.text_len = text.len();
 
     let mut char_index = 0;

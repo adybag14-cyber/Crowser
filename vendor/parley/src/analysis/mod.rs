@@ -539,12 +539,21 @@ pub(crate) fn analyze_text<B: Brush>(
         if !lcx.inline_boxes.is_empty() {
             // UAX #9 treats atomic inline boxes as object replacement
             // characters, including adjacent boxes in a text-free line.
-            let mut input = Vec::with_capacity(lcx.info.len()+lcx.inline_boxes.len());
+            let mut input = Vec::with_capacity(lcx.info.len() + lcx.inline_boxes.len());
             let mut positions = Vec::with_capacity(lcx.inline_boxes.len());
-            let atom = ('\u{fffc}', (icu_properties::props::BidiClass::OtherNeutral,
-                lcx.analysis_data_sources.brackets().get('\u{fffc}')));
+            let atom = (
+                '\u{fffc}',
+                (
+                    icu_properties::props::BidiClass::OtherNeutral,
+                    lcx.analysis_data_sources.brackets().get('\u{fffc}'),
+                ),
+            );
             for ((byte, ch), (info, _)) in text.char_indices().zip(&lcx.info) {
-                while lcx.inline_boxes.get(positions.len()).is_some_and(|b| b.index<=byte) {
+                while lcx
+                    .inline_boxes
+                    .get(positions.len())
+                    .is_some_and(|b| b.index <= byte)
+                {
                     positions.push(input.len());
                     input.push(atom);
                 }
@@ -554,16 +563,18 @@ pub(crate) fn analyze_text<B: Brush>(
                 positions.push(input.len());
                 input.push(atom);
             }
-            lcx.bidi.resolve(input.into_iter(), lcx.paragraph_level);
+            lcx.bidi
+                .resolve_text(input.into_iter(), lcx.paragraph_level, text.contains('\n'));
             return lcx.bidi.separate_objects(&positions);
         }
-        lcx.bidi.resolve(
+        lcx.bidi.resolve_text(
             text.chars().zip(
                 lcx.info
                     .iter()
                     .map(|info| (info.0.bidi_class, info.0.bracket)),
             ),
             lcx.paragraph_level,
+            text.contains('\n'),
         );
     }
     Vec::new()

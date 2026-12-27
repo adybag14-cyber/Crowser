@@ -13,6 +13,7 @@ pub(crate) type BidiLevel = u8;
 #[derive(Clone, Default)]
 pub(crate) struct BidiResolver {
     base_level: BidiLevel,
+    pub(crate) paragraph_levels: Vec<BidiLevel>,
     levels: Vec<BidiLevel>,
     initial_types: Vec<BidiClass>,
     types: Vec<BidiClass>,
@@ -28,6 +29,7 @@ impl BidiResolver {
     pub(crate) fn new() -> Self {
         Self {
             base_level: 0,
+            paragraph_levels: Vec::new(),
             levels: Vec::new(),
             initial_types: Vec::new(),
             types: Vec::new(),
@@ -69,6 +71,7 @@ impl BidiResolver {
 
     /// Clears the resolver state.
     pub(crate) fn clear(&mut self) {
+        self.paragraph_levels.clear();
         self.initial_types.clear();
         self.levels.clear();
         self.types.clear();
@@ -76,6 +79,38 @@ impl BidiResolver {
         self.bracket_pairs.clear();
         self.flags = 0;
         self.base_level = 0;
+    }
+
+    /// Plaintext paragraphs pick a new base direction after a forced
+    /// break. Preserve the character indices used for inline objects.
+    pub(crate) fn resolve_text(
+        &mut self,
+        chars: impl Iterator<Item = (char, (BidiClass, BidiMirroringGlyph))>,
+        base_level: Option<u8>,
+        multiline: bool,
+    ) {
+        if base_level.is_some() || !multiline {
+            self.resolve(chars, base_level);
+            return;
+        }
+        self.clear();
+        let mut resolver = Self::new();
+        let mut paragraph = Vec::new();
+        for item in chars {
+            let end = item.0 == '\n';
+            paragraph.push(item);
+            if end {
+                resolver.resolve(paragraph.drain(..), None);
+                self.paragraph_levels.push(resolver.base_level);
+                self.levels.extend_from_slice(&resolver.levels);
+            }
+        }
+        if !paragraph.is_empty() {
+            resolver.resolve(paragraph.drain(..), None);
+            self.paragraph_levels.push(resolver.base_level);
+            self.levels.extend_from_slice(&resolver.levels);
+        }
+        self.base_level = self.paragraph_levels.first().copied().unwrap_or(0);
     }
 
     /// Resolves a paragraph with the specified base direction and

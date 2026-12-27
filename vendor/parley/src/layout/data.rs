@@ -269,27 +269,17 @@ impl LineItemData {
         }
 
         self.is_whitespace = true;
-        if self.is_rtl() {
-            // RTL runs check for "trailing" whitespace at the front.
-            for cluster in layout_data.clusters[self.cluster_range.clone()].iter() {
-                if cluster.info.is_whitespace() {
-                    self.has_trailing_whitespace = true;
-                } else {
-                    self.is_whitespace = false;
-                    break;
-                }
-            }
-        } else {
-            for cluster in layout_data.clusters[self.cluster_range.clone()]
-                .iter()
-                .rev()
-            {
-                if cluster.info.is_whitespace() {
-                    self.has_trailing_whitespace = true;
-                } else {
-                    self.is_whitespace = false;
-                    break;
-                }
+        // The cluster array remains in logical order in both directions.
+        self.has_trailing_whitespace = false;
+        for cluster in layout_data.clusters[self.cluster_range.clone()]
+            .iter()
+            .rev()
+        {
+            if cluster.info.is_whitespace() {
+                self.has_trailing_whitespace = true;
+            } else {
+                self.is_whitespace = false;
+                break;
             }
         }
     }
@@ -320,6 +310,7 @@ pub(crate) struct LayoutData<B: Brush> {
     pub(crate) quantize: bool,
     /// The `BiDi` base level
     pub(crate) base_level: u8,
+    pub(crate) paragraph_levels: Vec<u8>,
     /// The length of the text in the layout
     pub(crate) text_len: usize,
     /// Inherited wrap mode for leading inline boxes before any text run.
@@ -371,6 +362,7 @@ impl<B: Brush> Default for LayoutData<B> {
             scale: 1.,
             quantize: true,
             base_level: 0,
+            paragraph_levels: Vec::new(),
             text_len: 0,
             initial_wrap: TextWrapMode::Wrap,
             width: 0.,
@@ -402,6 +394,7 @@ impl<B: Brush> LayoutData<B> {
         self.scale = 1.;
         self.quantize = true;
         self.base_level = 0;
+        self.paragraph_levels.clear();
         self.text_len = 0;
         self.initial_wrap = TextWrapMode::Wrap;
         self.width = 0.;
@@ -615,8 +608,8 @@ impl<B: Brush> LayoutData<B> {
 
     pub(crate) fn apply_space_policy(&mut self, policy: impl Fn(&B) -> SpacePolicy) {
         use skrifa::{
-            instance::{LocationRef, Size},
             MetadataProvider,
+            instance::{LocationRef, Size},
         };
         let options: Vec<_> = self.styles.iter().map(|s| policy(&s.brush)).collect();
         let mut opportunity = false;

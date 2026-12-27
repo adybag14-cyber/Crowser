@@ -517,6 +517,29 @@ impl InlineContext {
     }
 }
 
+/// CSS Writing Modes §2.2 maps inline boundaries to paired UAX #9
+/// controls. Keep these under the element brush so they never become
+/// characters in the child text node's DOM range.
+fn bidi_controls(style: &ComputedValues) -> (&'static str, &'static str) {
+    use style::computed_values::unicode_bidi::T::*;
+    let ltr = style.writing_mode.is_bidi_ltr();
+    match style.clone_unicode_bidi() {
+        Normal => ("", ""),
+        Embed => (if ltr { "\u{202A}" } else { "\u{202B}" }, "\u{202C}"),
+        BidiOverride => (if ltr { "\u{202D}" } else { "\u{202E}" }, "\u{202C}"),
+        Isolate => (if ltr { "\u{2066}" } else { "\u{2067}" }, "\u{2069}"),
+        IsolateOverride => (
+            if ltr {
+                "\u{2068}\u{202D}"
+            } else {
+                "\u{2068}\u{202E}"
+            },
+            "\u{202C}\u{2069}",
+        ),
+        Plaintext => ("\u{2068}", "\u{2069}"),
+    }
+}
+
 impl Pusher<'_> {
     fn push_item(&mut self, item: InlineItem) {
         match item {
@@ -557,7 +580,20 @@ impl Pusher<'_> {
                 let outer_ws = self.ws;
                 self.transform = style.clone_text_transform();
                 self.ws = ws_mode(&style);
+                let (open, close) = bidi_controls(&style);
+                let boundary = (!open.is_empty()).then(|| {
+                    let start = (
+                        self.ops.items.len(),
+                        self.ops.text.len(),
+                        self.pending_space,
+                    );
+                    self.flush_space();
+                    start
+                });
                 self.ops.push_span(&style, brush_for(node));
+                if !open.is_empty() {
+                    self.ops.push_text(open);
+                }
                 let start = inline_edges(&style, Some(0.));
                 let probe = inline_edges(&style, Some(100.));
                 if first && (start.0 != 0. || probe.0 != 0.) {
@@ -586,7 +622,24 @@ impl Pusher<'_> {
                     self.flush_space();
                     self.ops.items.push(Op::Edge(style.clone(), false));
                 }
-                self.ops.pop();
+                if let Some((ops, bytes, space)) = boundary {
+                    // An empty directional span cannot create a line box.
+                    // Restore any pending collapsible space outside it.
+                    if self.ops.text.len() == bytes + usize::from(space) + open.len()
+                        && !self.ops.items[ops..]
+                            .iter()
+                            .any(|op| matches!(op, Op::InlineBox(_) | Op::Edge(..)))
+                    {
+                        self.ops.items.truncate(ops);
+                        self.ops.text.truncate(bytes);
+                        self.pending_space |= space;
+                    } else {
+                        self.ops.push_text(close);
+                        self.ops.pop();
+                    }
+                } else {
+                    self.ops.pop();
+                }
                 self.transform = outer_transform;
                 self.ws = outer_ws;
             }

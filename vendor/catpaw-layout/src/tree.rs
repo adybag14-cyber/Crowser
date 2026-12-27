@@ -142,10 +142,11 @@ impl LayoutTree {
         }
         let orthogonal = next.vertical() != parent.vertical();
         if orthogonal {
-            // Block layout usually stretches the physical width. Orthogonal
-            // blocks instead fill the available inline axis and size their
-            // block axis from content. An indefinite containing block uses
-            // the initial containing block as its inline-size fallback.
+            // The containing block stretches children along its own inline
+            // axis. For an orthogonal block this becomes the content axis.
+            // Pass the perpendicular extent as an available inline size,
+            // so that layout fits the content between its intrinsic limits
+            // and accounts for the box's own padding, borders and min/max.
             if b.parent
                 .is_some_and(|p| self.boxes[p].kind == BoxKind::Block)
                 && matches!(
@@ -162,30 +163,57 @@ impl LayoutTree {
                     inputs.known_dimensions.width = None;
                     inputs.known_dimensions_are_definite.width = false;
                 }
-                if size.height.is_auto() && inputs.known_dimensions.height.is_none() {
-                    let extent = inputs.parent_size.height.unwrap_or(if next.vertical() {
+                // An indefinite perpendicular axis still supplies a
+                // percentage basis for an orthogonal formatting context.
+                // Clamp the viewport fallback to a fixed inner max size.
+                let extent = inputs.parent_size.height.unwrap_or_else(|| {
+                    let viewport = if next.vertical() {
                         self.viewport.height
                     } else {
                         self.viewport.width
-                    });
+                    };
+                    let Some(parent) = b.parent else {
+                        return viewport;
+                    };
+                    let style = self.style_of(parent.to_taffy());
+                    let Some(max) = style
+                        .max_size()
+                        .height
+                        .maybe_resolve(None, resolve_calc_value)
+                    else {
+                        return viewport;
+                    };
+                    let min = style
+                        .min_size()
+                        .height
+                        .maybe_resolve(None, resolve_calc_value)
+                        .unwrap_or(0.);
+                    let edges = if style.box_sizing() == BoxSizing::BorderBox {
+                        (style.padding().resolve_or_zero(None, resolve_calc_value)
+                            + style.border().resolve_or_zero(None, resolve_calc_value))
+                        .vertical_axis_sum()
+                    } else {
+                        0.
+                    };
+                    viewport.min((max.max(min) - edges).max(0.))
+                });
+                // Percentage padding always uses the containing block's
+                // inline axis. Do not substitute the viewport during a
+                // shrink-to-fit measurement of an auto-sized child.
+                let percentage_limit = [outer.min_size().height, outer.max_size().height]
+                    .into_iter()
+                    .any(|v| !v.is_auto() && v.maybe_resolve(None, resolve_calc_value).is_none());
+                inputs.parent_size.height = if size.height.is_auto() && !percentage_limit {
+                    inputs.parent_size.width
+                } else {
+                    Some(extent)
+                };
+                if size.height.is_auto() && inputs.known_dimensions.height.is_none() {
                     let margins = outer
                         .margin()
                         .resolve_or_zero(inputs.parent_size.width, resolve_calc_value);
-                    let basis = inputs.parent_size.height;
-                    let min = outer
-                        .min_size()
-                        .height
-                        .maybe_resolve(basis, resolve_calc_value);
-                    let max = outer
-                        .max_size()
-                        .height
-                        .maybe_resolve(basis, resolve_calc_value);
-                    inputs.known_dimensions.height = Some(
-                        (extent - margins.top - margins.bottom)
-                            .max(0.)
-                            .maybe_clamp(min, max),
-                    );
-                    inputs.known_dimensions_are_definite.height = true;
+                    inputs.available_space.height =
+                        AvailableSpace::Definite((extent - margins.top - margins.bottom).max(0.));
                 }
             }
             let swap = Axes::VerticalLr;
