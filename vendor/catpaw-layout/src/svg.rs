@@ -6,7 +6,9 @@ use catpaw_dom::{Dom, ElementData, NodeId, ns};
 use catpaw_style::StyleEngine;
 use kurbo::{BezPath, Shape};
 use std::fmt::Write;
+use style::values::computed::basic_shape::{BasicShape, ClipPath, ShapeRadius};
 use style::values::computed::{Length, SVGPaintKind, SVGWidth, Size, TransformBox};
+use style::values::generics::basic_shape::{FillRule, ShapeBox, ShapeGeometryBox};
 use svgtypes::{LengthUnit, ViewBox};
 
 fn length(v: &str, base: f32, em: f32) -> Option<f32> {
@@ -208,6 +210,16 @@ pub fn image(dom: &Dom, styles: &StyleEngine, root: NodeId, width: f32, height: 
                 let _ = write!(css, "stroke-width:{stroke_width};");
             }
         }
+        if let Some(fragment) = clip_fragment(dom, &style) {
+            let _ = write!(css, "clip-path:url(#{fragment});");
+        } else if element.attr("clip-path").is_some()
+            && matches!(
+                style.get_svg().clip_path,
+                style::values::computed::basic_shape::ClipPath::None
+            )
+        {
+            css.push_str("clip-path:none;");
+        }
         if !query::transformed(&style) && element.attr("transform").is_none() {
             return (!css.is_empty()).then_some(css);
         }
@@ -249,12 +261,390 @@ pub(crate) struct Graphic {
     pointer: bool,
     group: bool,
     text: Vec<TextCluster>,
+    clip: Option<NodeId>,
+    clip_style: Option<Box<ClipPath>>,
+    stroke_box: Rect,
+}
+
+/// Convert the selected face's outline to local SVG user coordinates.
+struct ClipPen {
+    path: BezPath,
+    x: f32,
+    y: f32,
+}
+impl ClipPen {
+    fn point(&self, x: f32, y: f32) -> kurbo::Point {
+        kurbo::Point::new(f64::from(self.x + x), f64::from(self.y - y))
+    }
+}
+impl catpaw_text::skrifa::outline::OutlinePen for ClipPen {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.path.move_to(self.point(x, y));
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.path.line_to(self.point(x, y));
+    }
+    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+        self.path.quad_to(self.point(x1, y1), self.point(x, y));
+    }
+    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        self.path
+            .curve_to(self.point(x1, y1), self.point(x2, y2), self.point(x, y));
+    }
+    fn close(&mut self) {
+        self.path.close_path();
+    }
 }
 
 struct TextCluster {
     span: std::ops::Range<usize>,
     rect: Rect,
     rtl: bool,
+}
+
+/// Only same-document fragments participate in the inline SVG scene.
+fn clip_fragment(dom: &Dom, style: &style::properties::ComputedValues) -> Option<String> {
+    let style::values::computed::basic_shape::ClipPath::Url(url) = &style.get_svg().clip_path
+    else {
+        return None;
+    };
+    let url = url.url()?;
+    let doc = dom.url()?;
+    if url.as_str().split('#').next() != doc.as_str().split('#').next() {
+        return None;
+    }
+    let fragment = url.fragment()?;
+    (!fragment.is_empty()
+        && fragment
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':')))
+    .then(|| fragment.to_owned())
+}
+
+fn find_clip(dom: &Dom, root: NodeId, name: &str) -> Option<NodeId> {
+    dom.descendants(root).find(|&node| {
+        dom.attr(node, "id") == Some(name)
+            && dom.local_name(node).is_some_and(|n| &**n == "clipPath")
+    })
+}
+
+/// Resolve CSS clip coordinates in the selected box's local coordinate space.
+fn shape_contains(shape: &BasicShape, r: Rect, x: f32, y: f32) -> bool {
+    use style::values::computed::{LengthPercentage, Position};
+    use style::values::generics::basic_shape::GenericPathOrShapeFunction;
+    use style::values::generics::position::PositionOrAuto;
+    let (x, y, w, h) = (x - r.x, y - r.y, r.width, r.height);
+    let px = |v: &LengthPercentage| v.resolve(Length::new(w)).px();
+    let py = |v: &LengthPercentage| v.resolve(Length::new(h)).px();
+    let center = |p: &PositionOrAuto<Position>| match p {
+        PositionOrAuto::Auto => (w * 0.5, h * 0.5),
+        PositionOrAuto::Position(p) => (px(&p.horizontal), py(&p.vertical)),
+    };
+    let radius = |r: &ShapeRadius, at: f32, extent: f32, basis: f32| match r {
+        ShapeRadius::Length(v) => v.0.resolve(Length::new(basis)).px(),
+        ShapeRadius::ClosestSide | ShapeRadius::ClosestCorner => at.abs().min((extent - at).abs()),
+        ShapeRadius::FarthestSide | ShapeRadius::FarthestCorner => {
+            at.abs().max((extent - at).abs())
+        }
+    };
+    let contains = |path: &BezPath, rule| {
+        let n = path.winding(kurbo::Point::new(x as f64, y as f64));
+        if rule == FillRule::Evenodd {
+            n % 2 != 0
+        } else {
+            n != 0
+        }
+    };
+    match shape {
+        BasicShape::Rect(inset) => {
+            let (l, t, right, bottom) = (
+                px(&inset.rect.3),
+                py(&inset.rect.0),
+                w - px(&inset.rect.1),
+                h - py(&inset.rect.2),
+            );
+            if x < l || y < t || x >= right || y >= bottom {
+                return false;
+            }
+            let corners = &inset.round;
+            let width = Length::new(right - l);
+            let height = Length::new(bottom - t);
+            for (corner, dx, dy) in [
+                (&corners.top_left, x - l, y - t),
+                (&corners.top_right, right - x, y - t),
+                (&corners.bottom_left, x - l, bottom - y),
+                (&corners.bottom_right, right - x, bottom - y),
+            ] {
+                let rx = corner
+                    .0
+                    .width()
+                    .0
+                    .resolve(width)
+                    .px()
+                    .min((right - l) * 0.5);
+                let ry = corner
+                    .0
+                    .height()
+                    .0
+                    .resolve(height)
+                    .px()
+                    .min((bottom - t) * 0.5);
+                if dx < rx && dy < ry && (1. - dx / rx).hypot(1. - dy / ry) > 1. {
+                    return false;
+                }
+            }
+            true
+        }
+        BasicShape::Circle(circle) => {
+            let (cx, cy) = center(&circle.position);
+            let basis = w.hypot(h) * std::f32::consts::FRAC_1_SQRT_2;
+            let a = radius(&circle.radius, cx, w, basis);
+            let b = radius(&circle.radius, cy, h, basis);
+            let r = match circle.radius {
+                ShapeRadius::ClosestCorner | ShapeRadius::FarthestCorner => a.hypot(b),
+                ShapeRadius::FarthestSide => a.max(b),
+                _ => a.min(b),
+            };
+            r > 0. && (cx - x).hypot(cy - y) <= r
+        }
+        BasicShape::Ellipse(ellipse) => {
+            let (cx, cy) = center(&ellipse.position);
+            let rx = radius(&ellipse.semiaxis_x, cx, w, w);
+            let ry = radius(&ellipse.semiaxis_y, cy, h, h);
+            rx > 0. && ry > 0. && ((x - cx) / rx).hypot((y - cy) / ry) <= 1.
+        }
+        BasicShape::Polygon(poly) => {
+            if poly.coordinates.len() < 3 {
+                return false;
+            }
+            let mut path = BezPath::new();
+            for (i, p) in poly.coordinates.iter().enumerate() {
+                let point = (px(&p.0) as f64, py(&p.1) as f64);
+                if i == 0 {
+                    path.move_to(point)
+                } else {
+                    path.line_to(point)
+                }
+            }
+            path.close_path();
+            contains(&path, poly.fill)
+        }
+        BasicShape::PathOrShape(GenericPathOrShapeFunction::Path(p)) => {
+            let mut data = String::new();
+            p.path
+                .to_css(&mut style_traits::CssWriter::new(&mut data), false)
+                .is_ok()
+                && BezPath::from_svg(&data)
+                    .ok()
+                    .is_some_and(|path| contains(&path, p.fill))
+        }
+        BasicShape::PathOrShape(_) => true,
+    }
+}
+
+fn css_clip_contains(
+    clip: &ClipPath,
+    reference: impl FnOnce(&ShapeGeometryBox) -> Rect,
+    x: f32,
+    y: f32,
+) -> bool {
+    match clip {
+        ClipPath::Box(b) => reference(b).contains(x, y),
+        ClipPath::Shape(shape, b) => shape_contains(shape, reference(b), x, y),
+        _ => true,
+    }
+}
+
+impl LayoutTree {
+    pub(crate) fn point_in_css_clip(
+        &self,
+        dom: &Dom,
+        id: super::BoxId,
+        rect: Rect,
+        x: f32,
+        y: f32,
+    ) -> bool {
+        let style = &self.get(id).style;
+        let clip = &style.get_svg().clip_path;
+        if matches!(clip, ClipPath::None) {
+            return true;
+        }
+        if let ClipPath::Url(_) = clip {
+            let Some(target) =
+                clip_fragment(dom, style).and_then(|name| find_clip(dom, dom.document(), &name))
+            else {
+                return true;
+            };
+            let bounds = Rect::new(0., 0., rect.width, rect.height);
+            return clip_contains(
+                dom,
+                dom.document(),
+                target,
+                (bounds, bounds),
+                &self.clip_text,
+                (x - rect.x, y - rect.y),
+                0,
+            );
+        }
+        css_clip_contains(
+            clip,
+            |b| match b {
+                ShapeGeometryBox::ShapeBox(ShapeBox::ContentBox) | ShapeGeometryBox::FillBox => {
+                    self.content_box(id)
+                }
+                ShapeGeometryBox::ShapeBox(ShapeBox::PaddingBox) => self.padding_box(id),
+                ShapeGeometryBox::ShapeBox(ShapeBox::MarginBox) => self.margin_box(id),
+                _ => rect,
+            },
+            x,
+            y,
+        )
+    }
+}
+
+fn local_clip_point(el: &ElementData, x: f32, y: f32) -> Option<(f32, f32)> {
+    let Some(raw) = el.attr("transform") else {
+        return Some((x, y));
+    };
+    let Ok(t) = raw.parse::<svgtypes::Transform>() else {
+        return Some((x, y));
+    };
+    let m = Matrix::new(
+        t.a as f32, t.b as f32, t.c as f32, t.d as f32, t.e as f32, t.f as f32,
+    );
+    let p = m.inverse()?.transform_point(euclid::point2(x, y));
+    Some((p.x, p.y))
+}
+
+/// A clip is the union of the filled silhouettes of its children. Stroke
+/// and pointer-events on the clipping geometry do not affect this test.
+fn clip_contains(
+    dom: &Dom,
+    root: NodeId,
+    clip: NodeId,
+    boxes: (Rect, Rect),
+    glyphs: &std::collections::HashMap<NodeId, Vec<BezPath>>,
+    point: (f32, f32),
+    depth: u8,
+) -> bool {
+    if depth >= 16 {
+        return false;
+    }
+    let (mut x, mut y) = point;
+    let (bounds, mut viewport) = boxes;
+    let Some(element) = dom.element(clip) else {
+        return true;
+    };
+    // Nested clip paths are intersected in the referencing coordinate
+    // system. Cyclic references cannot grow the native call stack.
+    if let Some(name) = element
+        .attr("clip-path")
+        .map(str::trim)
+        .and_then(|v| v.strip_prefix("url(#"))
+        .and_then(|v| v.strip_suffix(')'))
+        && let Some(next) = find_clip(dom, root, name)
+        && !clip_contains(dom, root, next, boxes, glyphs, point, depth + 1)
+    {
+        return false;
+    }
+    if element.attr("clipPathUnits") == Some("objectBoundingBox") {
+        let b = bounds;
+        if b.width <= 0. || b.height <= 0. {
+            return false;
+        }
+        x = (x - b.x) / b.width;
+        y = (y - b.y) / b.height;
+        viewport = Rect::new(0., 0., 1., 1.);
+    }
+    let Some((x, y)) = local_clip_point(element, x, y) else {
+        return false;
+    };
+    dom.child_elements(clip).any(|id| {
+        let Some(mut el) = dom.element(id) else {
+            return false;
+        };
+        let Some((mut x, mut y)) = local_clip_point(el, x, y) else {
+            return false;
+        };
+        if &*el.name.local == "use" {
+            let Some(name) = el
+                .attr("href")
+                .or_else(|| el.attr_ns(&ns!(xlink), "href"))
+                .and_then(|s| s.strip_prefix('#'))
+            else {
+                return false;
+            };
+            let Some(target) = dom
+                .descendants(root)
+                .find(|&node| dom.attr(node, "id") == Some(name))
+                .and_then(|n| dom.element(n))
+            else {
+                return false;
+            };
+            x -= el
+                .attr("x")
+                .and_then(|v| length(v, viewport.width, 16.))
+                .unwrap_or(0.);
+            y -= el
+                .attr("y")
+                .and_then(|v| length(v, viewport.height, 16.))
+                .unwrap_or(0.);
+            let Some(p) = local_clip_point(target, x, y) else {
+                return false;
+            };
+            (x, y) = p;
+            el = target;
+        }
+        if el.attr("display") == Some("none") || el.attr("visibility") == Some("hidden") {
+            return false;
+        }
+        if &*el.name.local == "text" {
+            let p = kurbo::Point::new(f64::from(x), f64::from(y));
+            return glyphs
+                .get(&id)
+                .is_some_and(|paths| paths.iter().any(|g| g.winding(p) != 0));
+        }
+        let Some(bounds) = geometry(el, viewport, 16.) else {
+            return false;
+        };
+        if !bounds.contains(x, y) {
+            return false;
+        }
+        let contains = |path: &BezPath| {
+            let winding = path.winding(kurbo::Point::new(x as f64, y as f64));
+            if el.attr("clip-rule") == Some("evenodd") {
+                winding % 2 != 0
+            } else {
+                winding != 0
+            }
+        };
+        match &*el.name.local {
+            "rect" => true,
+            "ellipse" | "circle" => {
+                ((x - bounds.x) / bounds.width - 0.5).hypot((y - bounds.y) / bounds.height - 0.5)
+                    <= 0.5
+            }
+            "path" => el
+                .attr("d")
+                .and_then(|v| BezPath::from_svg(v).ok())
+                .is_some_and(|path| contains(&path)),
+            "polygon" | "polyline" => {
+                let mut p = BezPath::new();
+                for (i, point) in
+                    svgtypes::PointsParser::from(el.attr("points").unwrap_or_default()).enumerate()
+                {
+                    if i == 0 {
+                        p.move_to(point)
+                    } else {
+                        p.line_to(point)
+                    }
+                }
+                p.close_path();
+                contains(&p)
+            }
+            _ => false,
+        }
+    })
 }
 
 fn map_rect(m: Matrix, r: Rect) -> Rect {
@@ -403,7 +793,8 @@ impl LayoutTree {
             let Some(inverse) = g.transform.inverse() else {
                 continue;
             };
-            let p = inverse.transform_point(euclid::point2(x - rect.x, y - rect.y));
+            let point = euclid::point2(x - rect.x, y - rect.y);
+            let p = inverse.transform_point(point);
             let (x, y) = (p.x, p.y);
             let Some(e) = dom.element(id) else { continue };
             let Some(r) = self.svg_bounds(id, true) else {
@@ -461,12 +852,156 @@ impl LayoutTree {
                 }
                 _ => true,
             };
-            if hit {
+            if hit
+                && std::iter::once(id)
+                    .chain(dom.ancestors(id).take_while(|&n| n != root))
+                    .all(|n| {
+                        self.graphics.get(&n).is_none_or(|shape| {
+                            if shape.clip.is_none() && shape.clip_style.is_none() {
+                                return true;
+                            }
+                            let Some(inv) = shape.transform.inverse() else {
+                                return false;
+                            };
+                            let local = inv.transform_point(point);
+                            if let Some(clip) = shape.clip {
+                                return clip_contains(
+                                    dom,
+                                    root,
+                                    clip,
+                                    (shape.bounds, shape.viewport),
+                                    &self.clip_text,
+                                    (local.x, local.y),
+                                    0,
+                                );
+                            }
+                            shape.clip_style.as_ref().is_none_or(|clip| {
+                                css_clip_contains(
+                                    clip,
+                                    |b| match b {
+                                        ShapeGeometryBox::FillBox
+                                        | ShapeGeometryBox::ShapeBox(ShapeBox::ContentBox) => {
+                                            shape.bounds
+                                        }
+                                        ShapeGeometryBox::ViewBox => shape.viewport,
+                                        _ => shape.stroke_box,
+                                    },
+                                    local.x,
+                                    local.y,
+                                )
+                            })
+                        })
+                    })
+            {
                 hits.push(id);
             }
         }
         hits.reverse();
         hits
+    }
+
+    fn text_clip_outlines(
+        &self,
+        dom: &Dom,
+        styles: &StyleEngine,
+        text: NodeId,
+        view: Rect,
+    ) -> Vec<BezPath> {
+        use catpaw_text::{
+            parley::PositionedLayoutItem,
+            skrifa::{self, MetadataProvider},
+        };
+        let mut paths = Vec::new();
+        let mut pen_x = 0.;
+        let mut pen_y = 0.;
+        let mut indices = std::collections::HashMap::<NodeId, usize>::new();
+        for child in dom.descendants(text) {
+            let Some(raw) = dom.node(child).as_text().filter(|v| !v.trim().is_empty()) else {
+                continue;
+            };
+            let Some(owner) = dom.parent_element(child) else {
+                continue;
+            };
+            let Some(style) = styles.primary_style(owner) else {
+                continue;
+            };
+            if style.clone_display().is_none()
+                || style.get_inherited_box().visibility
+                    != style::computed_values::visibility::T::Visible
+            {
+                continue;
+            }
+            let size = style.clone_font_size().used_size().px();
+            let values = |e: NodeId, axis: &str, basis: f32| {
+                dom.attr(e, axis)
+                    .unwrap_or_default()
+                    .split(|c: char| c.is_ascii_whitespace() || c == ',')
+                    .filter_map(|v| length(v, basis, size))
+                    .collect::<Vec<_>>()
+            };
+            let mut owners = Vec::new();
+            for e in dom.ancestors(child) {
+                owners.push((e, values(e, "x", view.width), values(e, "y", view.height)));
+                if e == text {
+                    break;
+                }
+            }
+            let layout = self.control_text(&style, raw, None);
+            for line in layout.lines() {
+                for item in line.items() {
+                    let PositionedLayoutItem::GlyphRun(run) = item else {
+                        continue;
+                    };
+                    let font = run.run().font();
+                    let Ok(face) = skrifa::FontRef::from_index(font.data.as_ref(), font.index)
+                    else {
+                        continue;
+                    };
+                    let coords = run
+                        .run()
+                        .normalized_coords()
+                        .iter()
+                        .map(|c| skrifa::instance::NormalizedCoord::from_bits(*c))
+                        .collect::<Vec<_>>();
+                    for cluster in run.run().visual_clusters() {
+                        // Nested tspans override only the coordinates they supply.
+                        for (e, xs, ys) in owners.iter().rev() {
+                            let i = indices.entry(*e).or_default();
+                            if let Some(&x) = xs.get(*i) {
+                                pen_x = x;
+                            }
+                            if let Some(&y) = ys.get(*i) {
+                                pen_y = y;
+                            }
+                            *i += 1;
+                        }
+                        let mut advance = 0.;
+                        for glyph in cluster.glyphs() {
+                            let mut pen = ClipPen {
+                                path: BezPath::new(),
+                                x: pen_x + advance + glyph.x,
+                                y: pen_y + glyph.y,
+                            };
+                            advance += glyph.advance;
+                            let Some(outline) =
+                                face.outline_glyphs().get(skrifa::GlyphId::new(glyph.id))
+                            else {
+                                continue;
+                            };
+                            let settings = skrifa::outline::DrawSettings::unhinted(
+                                skrifa::instance::Size::new(run.run().font_size()),
+                                skrifa::instance::LocationRef::new(&coords),
+                            );
+                            if outline.draw(settings, &mut pen).is_ok() && !pen.path.is_empty() {
+                                paths.push(pen.path);
+                            }
+                        }
+                        pen_x += cluster.advance();
+                    }
+                }
+            }
+        }
+        paths
     }
 
     pub(crate) fn collect_graphics(&mut self, dom: &Dom, styles: &StyleEngine) {
@@ -498,12 +1033,31 @@ impl LayoutTree {
                     pointer: false,
                     group: true,
                     text: Vec::new(),
+                    clip: None,
+                    clip_style: None,
+                    stroke_box: Rect::default(),
                 },
             );
             let mut nodes = Vec::new();
+            let mut ids = std::collections::HashMap::new();
+            for id in dom.descendants(root) {
+                if let Some(name) = dom.attr(id, "id") {
+                    ids.entry(name).or_insert(id);
+                }
+            }
             for id in dom.descendants(root) {
                 let Some(el) = dom.element(id) else { continue };
                 let name = &*el.name.local;
+                if name == "text"
+                    && dom
+                        .parent_element(id)
+                        .and_then(|p| dom.local_name(p))
+                        .is_some_and(|n| &**n == "clipPath")
+                {
+                    let paths = self.text_clip_outlines(dom, styles, id, view);
+                    self.clip_text.insert(id, paths);
+                    continue;
+                }
                 if matches!(
                     name,
                     "defs"
@@ -537,6 +1091,16 @@ impl LayoutTree {
                 let local = local_transform(dom, id, view, &style).unwrap_or_else(Matrix::identity);
                 transform = local.then(&transform);
                 let mut box_bounds = geometry(el, view, em);
+                if matches!(name, "rect" | "image" | "foreignObject")
+                    && let Some(bounds) = &mut box_bounds
+                {
+                    if let Size::LengthPercentage(v) = style.clone_width() {
+                        bounds.width = v.0.resolve(Length::new(view.width)).px();
+                    }
+                    if let Size::LengthPercentage(v) = style.clone_height() {
+                        bounds.height = v.0.resolve(Length::new(view.height)).px();
+                    }
+                }
                 let mut group_box = false;
                 let mut text = Vec::new();
                 let pointer = style.get_inherited_ui().pointer_events;
@@ -662,12 +1226,29 @@ impl LayoutTree {
                 } else {
                     stroke_width(&style, view)
                 };
+                let clip = clip_fragment(dom, &style)
+                    .and_then(|name| ids.get(name.as_str()).copied())
+                    .filter(|&target| {
+                        dom.local_name(target)
+                            .is_some_and(|tag| &**tag == "clipPath")
+                    });
+                let clip_style = match &style.get_svg().clip_path {
+                    ClipPath::None | ClipPath::Url(_) => None,
+                    other => Some(Box::new(other.clone())),
+                };
+                let bounds = box_bounds.unwrap_or_default();
+                let stroke_box = Rect::new(
+                    bounds.x - stroke * 0.5,
+                    bounds.y - stroke * 0.5,
+                    bounds.width + stroke,
+                    bounds.height + stroke,
+                );
                 nodes.push((id, parent));
                 self.graphics.insert(
                     id,
                     Graphic {
                         owner,
-                        bounds: box_bounds.unwrap_or_default(),
+                        bounds,
                         transform,
                         viewport: view,
                         stroke,
@@ -683,6 +1264,9 @@ impl LayoutTree {
                         pointer: enabled,
                         group: group_box,
                         text,
+                        clip,
+                        clip_style,
+                        stroke_box,
                     },
                 );
             }
@@ -700,7 +1284,13 @@ impl LayoutTree {
                     continue;
                 };
                 let bounds = map_rect(node.transform.then(&inverse), node.bounds);
+                let stroke_box = map_rect(node.transform.then(&inverse), node.stroke_box);
                 if let Some(parent_box) = self.graphics.get_mut(&parent) {
+                    parent_box.stroke_box = if populated.contains(&parent) {
+                        parent_box.stroke_box.union(&stroke_box)
+                    } else {
+                        stroke_box
+                    };
                     parent_box.bounds = if populated.insert(parent) {
                         bounds
                     } else {

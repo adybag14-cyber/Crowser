@@ -2355,6 +2355,9 @@ impl LayoutTree {
         {
             return None;
         }
+        if !self.point_in_css_clip(dom, id, rect, px, py) {
+            return None;
+        }
         let inside = rect.contains(px, py) && self.inside_corners(id, rect, px, py);
         if !inside && rect.contains(px, py) && self.clips_overflow(id) {
             return None;

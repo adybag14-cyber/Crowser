@@ -52,6 +52,49 @@ fn color(value: &str) -> Option<String> {
 fn svg_hints(el: &catpaw_dom::ElementData) -> String {
     use svgtypes::{LengthUnit, Transform, TransformOrigin};
     let mut css = String::new();
+    // A bare SVG font size is a user-unit length. Do not splice an
+    // unchecked family list or a length expression into the hint block.
+    if let Some(size) = el
+        .attr("font-size")
+        .and_then(|v| v.trim().parse::<svgtypes::Length>().ok())
+        && size.number.is_finite()
+        && size.number >= 0.
+    {
+        let unit = match size.unit {
+            LengthUnit::None | LengthUnit::Px => Some("px"),
+            LengthUnit::Em => Some("em"),
+            LengthUnit::Ex => Some("ex"),
+            LengthUnit::Percent => Some("%"),
+            _ => None,
+        };
+        if let Some(unit) = unit {
+            let _ = write!(css, "font-size:{}{unit};", size.number);
+        }
+    }
+    if let Some(family) = el.attr("font-family").map(str::trim).filter(|v| {
+        !v.is_empty()
+            && v.chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | ','))
+    }) {
+        let _ = write!(css, "font-family:{family};");
+    }
+    // Only a parsed local fragment is allowed to enter the declaration.
+    if let Some(name) = el
+        .attr("clip-path")
+        .map(str::trim)
+        .and_then(|s| s.strip_prefix("url("))
+        .and_then(|s| s.strip_suffix(')'))
+        .map(str::trim)
+        .map(|v| v.trim_matches(['\'', '"']))
+        .and_then(|s| s.strip_prefix('#'))
+        .filter(|s| {
+            !s.is_empty()
+                && s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
+        })
+    {
+        let _ = write!(css, "clip-path:url(#{name});");
+    }
     for key in ["fill", "stroke", "color"] {
         let Some(v) = el.attr(key).map(str::trim) else {
             continue;

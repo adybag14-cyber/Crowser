@@ -8357,3 +8357,62 @@ fn ruby_reserves_space_and_accumulates_relative_offsets() {
     ]);
     assert_eq!(out, json!([true, true, true, true, 34, -4]));
 }
+
+#[test]
+fn svg_hit_testing_intersects_clipped_group_and_child_silhouettes() {
+    let source = r##"<!doctype html><style>body{margin:0}#blocked{clip-path:url(#triangle)}</style>
+    <svg id=s width="250" height="100">
+    <defs><circle id=c cx="40" cy="40" r="36" pointer-events="bounding-box"/>
+    <clipPath id=limit><use href="#c" x="10"/></clipPath>
+    <clipPath id=triangle clipPathUnits="objectBoundingBox"><polygon points="0,0 1,0 0,1"/></clipPath></defs>
+    <g transform="translate(10 0)" clip-path="url(#limit)"><rect id=a width="100" height="100" fill="red"/></g>
+    <rect id=blocked x="130" width="100" height="100" fill="blue"/></svg>"##;
+    let out = json(&[
+        "eval",
+        "--html",
+        source,
+        "--script",
+        r#"
+        let hit=(x,y)=>document.elementFromPoint(x,y).id;
+        let v=[hit(60,40),hit(30,10),hit(145,15),hit(210,80)];
+        blocked.style.clipPath='none';v.concat(hit(210,80))
+    "#,
+    ]);
+    assert_eq!(out, json!(["a", "s", "blocked", "s", "blocked"]));
+}
+
+#[test]
+fn css_clip_paths_apply_to_descendants_in_local_coordinates() {
+    let source = r##"<!doctype html><style>body{margin:0}main{transform:translateX(10px);width:100px;height:100px;clip-path:circle(45%)}section{width:100px;height:100px;clip-path:polygon(0 0,100% 0,0 100%)}div{width:100%;height:100%}</style><main><div id=a></div></main><section><div id=b></div></section>"##;
+    let out = json(&[
+        "eval",
+        "--html",
+        source,
+        "--script",
+        r#"
+        [[12,4],[60,50],[10,110],[90,190]].map(([x,y])=>document.elementFromPoint(x,y).id)
+    "#,
+    ]);
+    assert_eq!(out, json!(["", "a", "b", ""]));
+}
+
+#[test]
+fn text_clip_hit_testing_uses_glyph_outlines_and_tspan_positions() {
+    let source = r##"<!doctype html><style>body{margin:0}</style>
+      <svg width=120 height=60 font-family="monospace" font-size="40">
+        <clipPath id=letters><text id=t y=48><tspan x="5 75">OO</tspan></text></clipPath>
+        <rect id=r width=120 height=60 clip-path="url(#letters)"/>
+      </svg>"##;
+    let out = json(&[
+        "eval",
+        "--html",
+        source,
+        "--script",
+        r#"
+        let hit=x=>document.elementFromPoint(x,34)===r;
+        let count=x=>Array.from({length:25},(_,i)=>hit(x+i)).filter(Boolean).length;
+        [getComputedStyle(t).fontSize,count(5)>0,count(75)>0,hit(17),hit(55)]
+    "#,
+    ]);
+    assert_eq!(out, json!(["40px", true, true, false, false]));
+}

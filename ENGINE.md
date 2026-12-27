@@ -609,3 +609,7 @@ Request and Response textStream methods consume the live byte stream through a s
 ## 0.3.0-dev.115 development
 
 [Emphasis marks](https://www.w3.org/TR/css-text-decor-3/#text-emphasis-style-property) use shaped clusters and the document's fonts. Ruby annotations share the base geometry, reserve room above or below a line, and move with relative positioning. Simple ruby pairs and rtc positioning work. Nested groups, multi-base spans, overhang, selection and vertical annotation shaping remain partial. [Decoration insets](https://drafts.csswg.org/css-text-decor-4/#text-decoration-inset-property) are shared across runs, including sliced fragments. Underlines, overlines and strike-throughs take their color, thickness and style from the decorating element. Ink skipping uses approximate outline bounds on horizontal runs. Some cases involving vertical alignment, percentage insets, font metrics and wave phase still fail.
+
+## 0.3.0-dev.116 development
+
+CSS and SVG hits now respect ancestor clip paths. The hit test resolves basic shapes against the relevant CSS or SVG geometry box. Same-document SVG clips can use shape silhouettes, local references, nested clipping and text glyphs shaped with the page fonts. The new regressions cover holes in letterforms, per-character coordinates and transformed groups. Full CSS shape functions, complex SVG text positioning, external clip paths, some paint effects and deeply nested clipping remain incomplete.

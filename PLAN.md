@@ -546,3 +546,6 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 
 - [x] Dev.115. Implement text emphasis, ruby geometry and text decorations. Retain the full gains and losses for both test directories.
 - [ ] Improve overlapping ruby bases, annotation margins and multi-level ruby, including visual cases that regressed as annotations began occupying line space.
+
+- [x] Dev.116. Recover SVG hit-test coverage and pass all eight masking hit tests in the debug directory check.
+- [ ] Rebuild dev.116 natively and for the ten portable targets. Check all 50,743 WPT IDs, extracted data and controller cases. Compare both timing sample sizes on the same native executable.
