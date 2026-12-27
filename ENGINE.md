@@ -613,3 +613,7 @@ Request and Response textStream methods consume the live byte stream through a s
 ## 0.3.0-dev.116 development
 
 CSS and SVG hits now respect ancestor clip paths. The hit test resolves basic shapes against the relevant CSS or SVG geometry box. Same-document SVG clips can use shape silhouettes, local references, nested clipping and text glyphs shaped with the page fonts. The new regressions cover holes in letterforms, per-character coordinates and transformed groups. Full CSS shape functions, complex SVG text positioning, external clip paths, some paint effects and deeply nested clipping remain incomplete.
+
+## 0.3.0-dev.116 preview
+
+The [published preview](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.116) includes the engine work from dev.99 through dev.116. Its ten archives target x64 and ARM64. The [full WPT results](bench/wpt/0.3.0-dev.116/README.md), [client checks](bench/dev/CONTROLLER.md) and [speed measurements](bench/dev/0.3.0-dev.116-repeat.md) use one native Linux x64 build of the same source. The WPT leads over Blood are specific to the selected tests. Chromium still passes thousands of files missing here.

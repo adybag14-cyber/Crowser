@@ -2,6 +2,28 @@
 
 Source snapshot [7930f96](https://github.com/context-dot-dev/blood-browser/tree/7930f96fe879378198cea02b83ea434246986418), reference executable v0.1.1 on Linux x86-64. Target a standalone Cargo build with no runtime dependency on Blood, Node or Chromium.
 
+## Current checkpoints
+
+| Scope | Source | Evidence |
+| --- | --- | --- |
+| First simultaneous lead | [dev.98](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.98) at 271616b | [Verified result](bench/wpt/0.3.0-dev.98/README.md) over Blood on both WPT totals. |
+| Latest full native run | [dev.116](https://github.com/adybag14-cyber/Crowser/commit/a4e483af2fa46c23bf52056adf5a6089447031e4) at a4e483a | [15,350 functional, 18,443 visual and 1,680 crash passes](bench/wpt/0.3.0-dev.116/README.md) on the same 50,743 IDs. |
+| Latest portable preview | [dev.116](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.116) | Ten [verified packages](packaging/README.md) from the same source. [Client tests](bench/dev/CONTROLLER.md) and [native timings](bench/dev/0.3.0-dev.116-repeat.md) are independent of WPT. |
+
+- [x] Beat Blood on functional and visual totals with an independent Rust executable. Recheck with `python tests/wpt/progress.py --require-blood-lead --check-only`.
+- [ ] Cover every file Chromium passes. Still missing 4,214 functional files, 5,943 visual references and 2 crash checks. Use the [largest remaining groups](bench/wpt/PROGRESS.md#largest-remaining-groups) to choose the next work.
+- [ ] Improve client automation and deep recursion handling. The [coverage notes](COVERAGE.md) separate extraction, smoke tests and library compatibility.
+
+## Next work
+
+- [ ] Reproduce missing Chromium passes in navigation and history (157), embedded content (154) and script elements (152). Track support separately for main frames, nested frames and workers.
+- [ ] Work through writing modes (276 missing Chromium visual passes), fragmentation (219) and view transitions (203). Preserve the 398 new visual passes from dev.116. Check all 62 lost visual references, especially ruby positioning and decoration endpoints.
+- [ ] Diagnose the two missed crash-check deadlines and the five extreme recursion smoke timeouts. Keep the original limits and verify navigation to a new page after a script is stopped.
+- [ ] Cover the remaining 94 automation cases. Recheck Puppeteer's selector timeout exception on its own and in the matrix.
+- [ ] Improve fresh CLI startup. Repeat all 26 speed jobs and retain unranked PDF results until the outputs are comparable.
+
+## Original port checklist
+
 - [x] Inventory source packages, user interfaces and reference runtime. Verify upstream SHA-256.
 - [x] Build a Rust page pipeline with a shared DOM, network policy, JavaScript, actions and waits.
 - [x] Port extraction from pkg/extract including structured records, tables, metadata and Markdown.
@@ -548,4 +570,4 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [ ] Improve overlapping ruby bases, annotation margins and multi-level ruby, including visual cases that regressed as annotations began occupying line space.
 
 - [x] Dev.116. Recover SVG hit-test coverage and pass all eight masking hit tests in the debug directory check.
-- [ ] Rebuild dev.116 natively and for the ten portable targets. Check all 50,743 WPT IDs, extracted data and controller cases. Compare both timing sample sizes on the same native executable.
+- [x] Rebuild dev.116 natively and for the ten portable targets. Check all 50,743 WPT IDs, extracted data and controller cases. Compare both timing sample sizes on the same native executable.
