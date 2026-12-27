@@ -216,16 +216,21 @@ pub fn image(dom: &Dom, styles: &StyleEngine, root: NodeId, width: f32, height: 
 
 /// Hit test basic SVG graphics in the inline viewport's user space.
 pub fn shape_at(dom: &Dom, root: NodeId, rect: Rect, x: f32, y: f32) -> Option<NodeId> {
+    shapes_at(dom, root, rect, x, y).into_iter().next()
+}
+
+pub fn shapes_at(dom: &Dom, root: NodeId, rect: Rect, x: f32, y: f32) -> Vec<NodeId> {
     if rect.width <= 0. || rect.height <= 0. {
-        return None;
+        return Vec::new();
     }
-    let view = viewport(
-        dom.element(root)?,
-        Rect::new(0., 0., rect.width, rect.height),
-    );
+    let Some(el) = dom.element(root) else {
+        return Vec::new();
+    };
+    let view = viewport(el, Rect::new(0., 0., rect.width, rect.height));
     let x = view.x + (x - rect.x) * view.width / rect.width;
     let y = view.y + (y - rect.y) * view.height / rect.height;
-    dom.descendants(root)
+    let mut hits: Vec<_> = dom
+        .descendants(root)
         .filter(|&id| {
             let Some(element) = dom.element(id) else {
                 return false;
@@ -253,7 +258,9 @@ pub fn shape_at(dom: &Dom, root: NodeId, rect: Rect, x: f32, y: f32) -> Option<N
                 _ => false,
             }
         })
-        .last()
+        .collect();
+    hits.reverse();
+    hits
 }
 
 /// SVG text positions are user coordinates. Resolve per-character

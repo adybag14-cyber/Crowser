@@ -3387,6 +3387,29 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
             },
         );
     }
+    if def.id == I::ShadowRoot {
+        for name in ["elementFromPoint", "elementsFromPoint"] {
+            let get = NativeFunction::from_copy_closure(move |this, args, ctx| {
+                require_args(args, 2, name)?;
+                let root = this_node(this, I::ShadowRoot, ctx)?;
+                let x = arg(args, 0).to_number(ctx)?;
+                let y = arg(args, 1).to_number(ctx)?;
+                if !x.is_finite() || !y.is_finite() {
+                    return Err(type_error("Expected finite coordinates"));
+                }
+                let hits = catpaw_web::scope_hits(&runtime(ctx).page, root, x as f32, y as f32);
+                if name == "elementFromPoint" {
+                    ret(Ok(hits.into_iter().next()), ctx)
+                } else {
+                    ret(Ok(hits), ctx)
+                }
+            });
+            member_holder.insert_property(
+                JsString::from(name),
+                hidden_descriptor(function(ctx, get, name, 2, false)),
+            );
+        }
+    }
     if matches!(def.id, I::Document | I::Element | I::ShadowRoot) {
         define_attr(
             ctx,

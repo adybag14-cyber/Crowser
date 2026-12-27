@@ -386,21 +386,13 @@ impl web::DocumentImpl for Web {
         x: f64,
         y: f64,
     ) -> Fallible<Option<NodeId>> {
-        if this != cx.document() || !x.is_finite() || !y.is_finite() {
-            return Ok(None);
-        }
-        Ok(crate::layout::element_from_point(
-            cx.page, x as f32, y as f32,
-        ))
+        Ok(crate::layout::scope_hits(cx.page, this, x as f32, y as f32)
+            .into_iter()
+            .next())
     }
 
     fn elements_from_point(cx: &mut Cx<'_>, this: NodeId, x: f64, y: f64) -> Fallible<Vec<NodeId>> {
-        if this != cx.document() || !x.is_finite() || !y.is_finite() {
-            return Ok(Vec::new());
-        }
-        Ok(crate::layout::elements_from_point(
-            cx.page, x as f32, y as f32,
-        ))
+        Ok(crate::layout::scope_hits(cx.page, this, x as f32, y as f32))
     }
 
     /// <https://drafts.csswg.org/cssom-view/#dom-document-scrollingelement>

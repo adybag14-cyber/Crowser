@@ -589,3 +589,7 @@ Document exposes caretPositionFromPoint and the legacy caretRangeFromPoint. Text
 ## 0.3.0-dev.110 development
 
 Selection changes compare logical endpoints and direction even when scripts replace the range object. Visual movement uses the shaped runs and primary caret at bidi boundaries. Selected text skips content excluded by user-select or content visibility. Scripted ranges still expose underlying DOM text. Line boundaries and rich editing behavior remain partial.
+
+## 0.3.0-dev.111 development
+
+Document and ShadowRoot hit queries share the clipped reverse paint traversal. Queries can continue through covered siblings, skip disabled pointer targets and retarget shadow-internal nodes for the caller. Same-origin child document queries map hits back to their source nodes. SVG group transforms, text and strokes still need fuller geometry.

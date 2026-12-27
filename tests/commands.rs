@@ -8051,3 +8051,31 @@ fn shadow_field_change_targets_the_document() {
     ]);
     assert_eq!(out, json!([[true, false]]));
 }
+
+#[test]
+fn hit_stack_follows_paint_order_and_respects_tree_boundaries() {
+    for (html, script, expected) in [
+        (
+            r#"<!doctype html><style>body{margin:0;min-height:400px}div{position:absolute;left:10px;top:10px;width:100px;height:100px}#skip{pointer-events:none;z-index:4}#front{z-index:3;transform:translateX(10px)}</style><div id=back></div><div id=front></div><div id=skip></div>"#,
+            r#"let hit=x=>document.elementsFromPoint(x,20).map(n=>n.id||n.tagName);[hit(40),hit(15),hit(-1)]"#,
+            json!([
+                ["front", "back", "BODY", "HTML"],
+                ["back", "BODY", "HTML"],
+                []
+            ]),
+        ),
+        (
+            r#"<!doctype html><style>body{margin:0}</style><div id=host></div>"#,
+            r#"let root=host.attachShadow({mode:"closed"});root.innerHTML='<article style="height:50px"></article>';[document.elementFromPoint(10,15)===host,document.elementsFromPoint(10,15).map(n=>n.id||n.tagName),root.elementFromPoint(10,15)===root.firstChild,root.elementsFromPoint(10,15).includes(root.firstChild)]"#,
+            json!([true, ["host", "BODY", "HTML"], true, true]),
+        ),
+        (
+            r#"<!doctype html><body style="margin:0"><svg width="100" height="100"><rect id=b width="90" height="90"/><circle id=f cx="50" cy="50" r="20"/></svg>"#,
+            r#"document.elementsFromPoint(50,50).map(n=>n.id||n.tagName)"#,
+            json!(["f", "b", "svg", "BODY", "HTML"]),
+        ),
+    ] {
+        let out = json(&["eval", "--html", html, "--script", script]);
+        assert_eq!(out, expected, "{html}");
+    }
+}

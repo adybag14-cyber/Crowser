@@ -2106,7 +2106,7 @@ impl LayoutTree {
         window_scroll: (f32, f32),
     ) -> Option<HitTarget> {
         let root = self.root?;
-        self.hit_box(dom, root, x, y, window_scroll)
+        self.hit_box(dom, root, x, y, window_scroll, &mut |_| true)
             .or_else(|| {
                 // The root element's background covers the viewport, so a
                 // point on bare canvas still hits it.
@@ -2135,6 +2135,33 @@ impl LayoutTree {
             })
     }
 
+    /// Walk the same clipped, projected paint order as pointer input,
+    /// continuing past the frontmost box to collect obscured elements.
+    pub fn hit_stack(&self, dom: &Dom, x: f32, y: f32, window_scroll: (f32, f32)) -> Vec<NodeId> {
+        let Some(root) = self.root else {
+            return Vec::new();
+        };
+        let modal = dom.modal();
+        let mut hits = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        self.hit_box(dom, root, x, y, window_scroll, &mut |el| {
+            if dom.is_element(el)
+                && !dom.inert(el)
+                && modal.is_none_or(|m| dom.shadow_contains(m, el))
+                && seen.insert(el)
+            {
+                hits.push(el);
+            }
+            false
+        });
+        if let Some(node) = self.boxes[root].node
+            && seen.insert(node)
+        {
+            hits.push(node);
+        }
+        hits
+    }
+
     fn hit_box(
         &self,
         dom: &Dom,
@@ -2142,6 +2169,7 @@ impl LayoutTree {
         x: f32,
         y: f32,
         window_scroll: (f32, f32),
+        emit: &mut impl FnMut(NodeId) -> bool,
     ) -> Option<NodeId> {
         if self.anchor_hidden(id) {
             return None;
@@ -2182,7 +2210,7 @@ impl LayoutTree {
         if !self.columns(id).is_empty() {
             for &child in order.iter().rev() {
                 if self.positioned_in_columns(id, child)
-                    && let Some(hit) = self.hit_box(dom, child, px, py, (0., 0.))
+                    && let Some(hit) = self.hit_box(dom, child, px, py, (0., 0.), emit)
                 {
                     return Some(hit);
                 }
@@ -2202,7 +2230,7 @@ impl LayoutTree {
             let point = (px - column.dx, py - column.dy);
             for &child in order.iter().rev() {
                 if !self.positioned_in_columns(id, child)
-                    && let Some(hit) = self.hit_box(dom, child, point.0, point.1, (0., 0.))
+                    && let Some(hit) = self.hit_box(dom, child, point.0, point.1, (0., 0.), emit)
                 {
                     return Some(hit);
                 }
@@ -2213,7 +2241,7 @@ impl LayoutTree {
         }
         if self.columns(id).is_empty() {
             for child in order.into_iter().rev() {
-                if let Some(hit) = self.hit_box(dom, child, px, py, (0.0, 0.0)) {
+                if let Some(hit) = self.hit_box(dom, child, px, py, (0.0, 0.0), emit) {
                     return Some(hit);
                 }
             }
@@ -2233,18 +2261,39 @@ impl LayoutTree {
                         let rect = self.run_rect(dom, id, line.metrics(), &run);
                         if rect.contains(px, py) {
                             let node = node_of_brush(run.style().brush);
-                            if dom.is_element(node) {
-                                return Some(node);
-                            }
-                            if let Some(parent) = dom.parent_element(node) {
-                                return Some(parent);
+                            let mut current = if dom.is_element(node) {
+                                Some(node)
+                            } else {
+                                dom.parent_element(node)
+                            };
+                            while let Some(el) = current {
+                                if self.box_of(el).is_some() {
+                                    break;
+                                }
+                                if self.inline_style(el).is_none_or(|s| {
+                                    s.get_inherited_ui().pointer_events != PointerEvents::None
+                                        && s.get_inherited_box().visibility
+                                            == style::computed_values::visibility::T::Visible
+                                }) && emit(el)
+                                {
+                                    return Some(el);
+                                }
+                                current = dom.parent_element(el);
                             }
                         }
                     }
                 }
             }
         }
-        self.element_of(id)
+        let element = self.element_of(id)?;
+        if b.kind == BoxKind::Replaced && dom.local_name(element).is_some_and(|n| &**n == "svg") {
+            for shape in crate::svg::shapes_at(dom, element, content, px, py) {
+                if emit(shape) {
+                    return Some(shape);
+                }
+            }
+        }
+        emit(element).then_some(element)
     }
 
     /// Whether a pointer can land on the box: not `pointer-events: none`,

@@ -1634,31 +1634,53 @@ pub(crate) fn element_from_point(page: &PageState, x: f32, y: f32) -> Option<Nod
     })
 }
 
-/// `elementsFromPoint`: the element under the point and the ancestors
-/// whose boxes contain it, nearest first.
-pub(crate) fn elements_from_point(page: &PageState, x: f32, y: f32) -> Vec<NodeId> {
-    let Some(first) = element_from_point(page, x, y) else {
+/// Public hit testing retargets shadow-internal hits for the requested
+/// tree scope. Native input and the caret implementation keep raw targets.
+pub fn scope_hits(page: &PageState, scope: NodeId, x: f32, y: f32) -> Vec<NodeId> {
+    if !x.is_finite() || !y.is_finite() || x < 0. || y < 0. {
         return Vec::new();
-    };
-    with_layout(page, |tree, dom| {
-        let (sx, sy) = window_scroll(page);
-        let mut out = vec![first];
-        for ancestor in dom.ancestors(first) {
-            if !dom.is_element(ancestor) {
-                continue;
+    }
+    let hits = |tree: &LayoutTree, dom: &Dom, scroll: (f32, f32), scope: NodeId| {
+        let view = tree.viewport();
+        if x >= view.width || y >= view.height {
+            return Vec::new();
+        }
+        let mut seen = HashSet::new();
+        let mut list = Vec::new();
+        for mut node in tree.hit_stack(dom, x + scroll.0, y + scroll.1, scroll) {
+            loop {
+                let root = dom.root_of(node);
+                if root == scope || dom.shadow_contains(root, scope) {
+                    break;
+                }
+                let Some(host) = dom.shadow_host(root) else {
+                    break;
+                };
+                node = host;
             }
-            let contains = tree.bounding_rect(dom, ancestor).is_some_and(|r| {
-                let fixed = in_fixed(tree, ancestor);
-                let r = if fixed { r.translate(sx, sy) } else { r };
-                r.contains(x + sx, y + sy)
-            });
-            let is_root = Some(ancestor) == tree.root().and_then(|r| tree.get(r).node);
-            if contains || is_root {
-                out.push(ancestor);
+            if seen.insert(node) {
+                list.push(node);
             }
         }
-        out
+        list
+    };
+    if scope == page.document() || page.dom.borrow().shadow_host(scope).is_some() {
+        return with_layout(page, |tree, dom| {
+            hits(tree, dom, window_scroll(page), scope)
+        });
+    }
+    with_frame_layout(page, scope, |_, tree, dom, root| {
+        let source = page.dom.borrow();
+        let mapping = dom
+            .descendants(root)
+            .zip(source.descendants(scope))
+            .collect::<HashMap<_, _>>();
+        hits(tree, dom, (0., 0.), root)
+            .into_iter()
+            .filter_map(|n| mapping.get(&n).copied())
+            .collect()
     })
+    .unwrap_or_default()
 }
 
 /// A PNG of the page as laid out now: the viewport at its scroll position,
