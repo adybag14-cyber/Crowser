@@ -6320,3 +6320,51 @@ fn broadcast_clones_for_each_same_origin_document() {
     ]);
     assert_eq!(out, json!([1]));
 }
+
+#[test]
+fn synchronous_parent_callback_reenters_the_active_child_realm() {
+    let out = json(&[
+        "eval",
+        "https://demo.test/",
+        "--html",
+        r#"<!doctype html><body>
+      <script>
+        function combine(arg,fn){return fn(arg.n)+1}
+        const api={increment(arg){arg.n++;return arg}};
+        window.tools=api;
+      </script>
+      <iframe id=f srcdoc="&lt;script>
+          const obj={n:10};
+          window.roundtrip=parent.tools.increment(obj)===obj;
+          window.answer=parent.combine(obj, value=>value+2);
+      &lt;/script>"></iframe>"#,
+        "--script",
+        "[f.contentWindow.roundtrip,f.contentWindow.answer]",
+    ]);
+    assert_eq!(out, json!([true, 14]));
+}
+
+#[test]
+fn same_origin_dom_handles_retain_identity_and_expire_on_detachment() {
+    let out = json(&[
+        "eval",
+        "https://demo.test/",
+        "--html",
+        r#"<!doctype html><body>
+    <iframe id=f srcdoc="&lt;div id=x>&lt;b>hello&lt;/b>&lt;i>world&lt;/i>&lt;/div>
+       &lt;script>window.node=x; window.lookup=()=>x;window.read=()=>x.textContent&lt;/script>"></iframe>"#,
+        "--script",
+        r#"(()=>{
+       const w=f.contentWindow, el=w.node;
+       const result=[w.lookup()===el,el.localName,[...el.childNodes].map(n=>n.localName)];
+       el.firstChild.textContent='new';result.push(w.read());
+       f.remove();
+       try{result.push(el.textContent)}catch(e){result.push(e.name)}
+       return result
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([true, "div", ["b", "i"], "newworld", "TypeError"])
+    );
+}

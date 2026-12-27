@@ -428,6 +428,7 @@ dependencies = [
  "catpaw-js",
  "catpaw-js-boa",
  "catpaw-web",
+ "scoped-tls-hkt",
  "url",
  "wasmi",
 ]
@@ -1000,7 +1001,7 @@ checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
 name = "crowser"
-version = "0.3.0-dev.66"
+version = "0.3.0-dev.67"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3762,6 +3763,12 @@ checksum = "93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502"
 dependencies = [
  "winapi-util",
 ]
+
+[[package]]
+name = "scoped-tls-hkt"
+version = "0.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e9603871ffe5df3ac39cb624790c296dbd47a400d202f56bf3e414045099524d"
 
 [[package]]
 name = "scopeguard"

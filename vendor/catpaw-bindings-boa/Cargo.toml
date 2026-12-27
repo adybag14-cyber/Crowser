@@ -27,6 +27,9 @@ repository = "https://github.com/KernelErr/CatPaw"
 name = "catpaw_bindings_boa"
 path = "src/lib.rs"
 
+[dependencies.scoped-tls-hkt]
+version = "=0.1.5"
+
 [dependencies.boa_engine]
 version = "0.22.0"
 features = [

@@ -411,3 +411,7 @@ The module loader does not yet implement all import map scope and conflict rules
 [BroadcastChannel](https://html.spec.whatwg.org/multipage/web-messaging.html#broadcasting-to-other-browsing-contexts) shares messages across eligible frames and workers with the same origin and top-level origin in one frame tree. Each destination decodes a separate graph. Closed listeners are skipped. Separate browser sessions are isolated. A Blob worker captures its script at construction. Worker shutdown allows final messages from the running task and drops later tasks. Module workers reject importScripts, and classic imports apply MIME restrictions and hide cross-origin exceptions.
 
 Workers still share the page thread. This does not provide parallel JavaScript execution or a persistent worker service across unrelated tabs.
+
+## 0.3.0-dev.67 development
+
+Same-origin scripts can pass callback functions, arrays and live DOM references between two active frames. A [scoped mutable borrow](https://docs.rs/scoped-tls-hkt/0.1.5/scoped_tls_hkt/) allows a synchronous callback into the exact suspended context. A reference is invalidated after its document generation changes. Cross-frame callback depth is capped at 32. The browser still has separate contexts and partial cross-realm APIs. Longer cycles involving a third busy frame can be rejected.

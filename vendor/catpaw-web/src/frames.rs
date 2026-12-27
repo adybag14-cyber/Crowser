@@ -628,7 +628,7 @@ pub(crate) fn remote_window(cx: &mut Cx<'_>, frame: FrameId) -> ObjectId {
 }
 
 /// The window of `frame` as this page sees it.
-fn window_of(cx: &mut Cx<'_>, frame: FrameId) -> WindowRef {
+pub fn window_of(cx: &mut Cx<'_>, frame: FrameId) -> WindowRef {
     if cx.page.frames.id() == Some(frame) {
         WindowRef::Local
     } else {

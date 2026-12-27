@@ -360,7 +360,8 @@ Keep the independent engine and the pinned 21,686 functional files. A strict fun
 - [x] Check sandboxed session history across every affected frame and re-run navigation cases.
 - [x] Parse HTML writes incrementally in child and detached documents.
 - [x] Route broadcasts to same-origin peers and check worker script lifecycle and errors.
-- [ ] Support synchronous callbacks and live DOM references between active same-origin frames.
+- [x] Support synchronous callbacks and live DOM references between active same-origin frames.
+- [ ] Parse JSON as UTF-16 data, preserve lone surrogate code units and retain the original primitive text for revivers.
 - [ ] Consolidate the parser, image, media, module and document changes into a native comparison.
 - [x] Apply sandbox restrictions to each committed document and preserve explicit allocator settings.
 - [x] Recheck the large SVG table allocation and range mutations on a native build.

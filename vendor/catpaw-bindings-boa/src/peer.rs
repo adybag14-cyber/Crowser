@@ -35,47 +35,45 @@ fn failed(_: JsError) -> JsError {
     type_error("The operation failed in the other window")
 }
 
-fn call(
-    ctx: &mut Context,
-    id: ObjectId,
-    epoch: u64,
-    key: &JsString,
-    args: &[JsValue],
-) -> JsResult<JsValue> {
-    let arguments = JsArray::from_iter(args.iter().cloned(), ctx);
-    let data = encode(ctx, &arguments.into())?;
-    let (current, cell) = endpoint(ctx, id).ok_or_else(gone)?;
-    if epoch != current {
-        return Err(gone());
+// A synchronous call A -> B can invoke a callback B -> A before the
+// outer realm has returned its RefCell borrow. Reborrow only the exact
+// suspended context, after checking its active document and generation.
+// This scoped borrow cannot be retained by either JS realm.
+scoped_tls_hkt::scoped_thread_local!(static mut SUSPENDED: Context);
+thread_local! {static DEPTH: std::cell::Cell<usize>=const{std::cell::Cell::new(0)};}
+
+fn borrow_context<T>(
+    cell: &RefCell<Context>,
+    f: impl FnOnce(&mut Context) -> JsResult<T>,
+) -> JsResult<T> {
+    if let Ok(mut context) = cell.try_borrow_mut() {
+        return f(&mut context);
     }
-    let result = {
-        let mut peer = cell.try_borrow_mut().map_err(|_| busy())?;
-        let global = peer.global_object();
-        if !global
-            .has_own_property(key.clone(), &mut peer)
-            .map_err(failed)?
-        {
-            return Err(gone());
+    if !SUSPENDED.is_set() {
+        return Err(busy());
+    }
+    SUSPENDED.with(|ctx| {
+        if std::ptr::eq(ctx, cell.as_ptr()) {
+            f(ctx)
+        } else {
+            Err(busy())
         }
-        let function = global
-            .get(key.clone(), &mut peer)
-            .map_err(failed)?
-            .as_callable()
-            .ok_or_else(gone)?;
-        let array = decode(&mut peer, data)
-            .map_err(failed)?
-            .as_object()
-            .ok_or_else(gone)?;
-        let mut remote = Vec::with_capacity(args.len());
-        for i in 0..args.len() {
-            remote.push(array.get(i, &mut peer).map_err(failed)?);
+    })
+}
+
+fn suspend<T>(ctx: &mut Context, call: impl FnOnce() -> JsResult<T>) -> JsResult<T> {
+    struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            DEPTH.with(|v| v.set(v.get() - 1));
         }
-        let value = function
-            .call(&global.into(), &remote, &mut peer)
-            .map_err(failed)?;
-        encode(&mut peer, &value).map_err(failed)?
-    };
-    decode(ctx, result)
+    }
+    if DEPTH.with(|v| v.get()) >= 32 {
+        return Err(type_error("Too many nested window calls"));
+    }
+    DEPTH.with(|v| v.set(v.get() + 1));
+    let _guard = Guard;
+    SUSPENDED.set(ctx, call)
 }
 
 pub(super) fn read(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -109,34 +107,19 @@ pub(super) fn read(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult
     let Some(key) = key.as_string() else {
         return Ok(JsValue::undefined());
     };
-    let packet = {
-        let Ok(mut peer) = cell.try_borrow_mut() else {
-            return Ok(JsValue::undefined());
-        };
+    borrow_context(&cell, |peer| {
         let global = peer.global_object();
-        if !global
-            .has_own_property(key.clone(), &mut peer)
-            .map_err(failed)?
-        {
-            return Ok(JsValue::undefined());
+        let result = suspend(ctx, || {
+            if !global.has_own_property(key.clone(), peer).map_err(failed)? {
+                return Ok(JsValue::undefined());
+            }
+            global.get(key.clone(), peer).map_err(failed)
+        })?;
+        if endpoint(ctx, id).is_none_or(|(now, _)| now != epoch) {
+            return Err(gone());
         }
-        let result = global.get(key.clone(), &mut peer).map_err(failed)?;
-        if let Some(object) = result.as_object()
-            && let Some(binding) = imported(&mut peer, &object)
-            && let Some(original) = runtime(ctx).peers.original(&binding)
-        {
-            return Ok(original.into());
-        }
-        if result.is_callable() {
-            let invoke = NativeFunction::from_copy_closure_with_captures(
-                move |_, args, key, ctx| call(ctx, id, epoch, key, args),
-                key,
-            );
-            return Ok(function(ctx, invoke, "windowFunction", 0, false).into());
-        }
-        encode(&mut peer, &result).map_err(failed)?
-    };
-    decode(ctx, packet)
+        transfer_property(peer, ctx, &result)
+    })
 }
 
 pub(super) fn write(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -153,19 +136,19 @@ pub(super) fn write(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResul
     let Some((epoch, cell)) = endpoint(ctx, id) else {
         return Ok(false.into());
     };
-    let mut peer = cell.try_borrow_mut().map_err(|_| busy())?;
-    let copy = transfer_property(ctx, &mut peer, value)?;
-    // Serializing a value can run arbitrary getters, including ones
-    // that remove or navigate the frame.
-    let (current, _) = endpoint(ctx, id).ok_or_else(gone)?;
-    if current != epoch {
-        return Err(gone());
-    }
-    let global = peer.global_object();
-    Ok(global
-        .set(key, copy, false, &mut peer)
-        .map_err(failed)?
-        .into())
+    borrow_context(&cell, |peer| {
+        let copy = transfer_property(ctx, peer, value)?;
+        if endpoint(ctx, id).is_none_or(|(now, _)| now != epoch) {
+            return Err(gone());
+        }
+        let global = peer.global_object();
+        suspend(ctx, || {
+            global
+                .set(key, copy, false, peer)
+                .map(JsValue::from)
+                .map_err(failed)
+        })
+    })
 }
 
 // Each source realm owns its JS handles. Receivers keep only a lease
@@ -237,6 +220,11 @@ fn bound_context(ctx: &Context, key: &Lease) -> JsResult<Rc<RefCell<Context>>> {
 
 fn bound_target(args: &[JsValue]) -> JsResult<Bound> {
     let object = arg(args, 0).as_object().ok_or_else(illegal_invocation)?;
+    let object = if object.is_array() {
+        object.prototype().ok_or_else(illegal_invocation)?
+    } else {
+        object
+    };
     let binding = object
         .downcast_ref::<Bound>()
         .ok_or_else(illegal_invocation)?;
@@ -246,18 +234,90 @@ fn bound_target(args: &[JsValue]) -> JsResult<Bound> {
 fn read_property(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let binding = bound_target(args)?;
     let key = arg(args, 1);
-    if key.as_symbol().is_some() {
-        return Ok(JsValue::undefined());
+    let cell = bound_context(ctx, &binding.key)?;
+    if let Some(symbol) = key.as_symbol() {
+        if symbol != JsSymbol::iterator() {
+            return Ok(JsValue::undefined());
+        }
+        // Collections use the receiver's indexed accessors. The local
+        // iterator rechecks the active document on every indexed read.
+        let iterable = borrow_context(&cell, |peer| {
+            let object = runtime(peer)
+                .peers
+                .original(&binding.key)
+                .ok_or_else(gone)?;
+            Ok(object.is_array()
+                || matches!(
+                    runtime(peer).native_of(&object, peer),
+                    Some(Native::Object(_, I::NodeList | I::HTMLCollection))
+                ))
+        })?;
+        return if iterable {
+            ctx.intrinsics()
+                .constructors()
+                .array()
+                .prototype()
+                .get(js_string!("values"), ctx)
+        } else {
+            Ok(JsValue::undefined())
+        };
     }
     let name = property_key(key, ctx)?;
+    borrow_context(&cell, |peer| {
+        let object = runtime(peer)
+            .peers
+            .original(&binding.key)
+            .ok_or_else(gone)?;
+        let result = suspend(ctx, || object.get(name, peer).map_err(failed))?;
+        bound_context(ctx, &binding.key)?;
+        transfer_property(peer, ctx, &result)
+    })
+}
+
+fn peer_keys(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let binding = bound_target(args)?;
     let cell = bound_context(ctx, &binding.key)?;
-    let mut peer = cell.try_borrow_mut().map_err(|_| busy())?;
-    let object = runtime(&peer)
-        .peers
-        .original(&binding.key)
-        .ok_or_else(gone)?;
-    let result = object.get(name, &mut peer).map_err(failed)?;
-    transfer_property(&mut peer, ctx, &result)
+    borrow_context(&cell, |peer| {
+        let object = runtime(peer)
+            .peers
+            .original(&binding.key)
+            .ok_or_else(gone)?;
+        let keys = suspend(ctx, || object.own_property_keys(peer).map_err(failed))?;
+        let keys = keys.into_iter().filter_map(|k| match k {
+            PropertyKey::String(s) => Some(JsValue::from(s)),
+            PropertyKey::Index(i) => Some(JsValue::from(JsString::from(i.get().to_string()))),
+            PropertyKey::Symbol(_) => None,
+        });
+        Ok(JsArray::from_iter(keys, ctx).into())
+    })
+}
+
+fn peer_descriptor(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let binding = bound_target(args)?;
+    let cell = bound_context(ctx, &binding.key)?;
+    let name = property_key(arg(args, 1), ctx)?;
+    borrow_context(&cell, |peer| {
+        let object = runtime(peer)
+            .peers
+            .original(&binding.key)
+            .ok_or_else(gone)?;
+        let Some(desc) = suspend(ctx, || own_descriptor(&object, &name, peer).map_err(failed))?
+        else {
+            return Ok(JsValue::undefined());
+        };
+        let array_length = object.is_array() && name == PropertyKey::from(js_string!("length"));
+        let result = new_plain_object(ctx);
+        for field in ["enumerable", "writable", "value", "get", "set"] {
+            let key = JsString::from(field);
+            if desc.has_own_property(key.clone(), peer).map_err(failed)? {
+                let v = desc.get(key.clone(), peer).map_err(failed)?;
+                let local = transfer_property(peer, ctx, &v)?;
+                result.create_data_property_or_throw(key, local, ctx)?;
+            }
+        }
+        result.create_data_property_or_throw(js_string!("configurable"), !array_length, ctx)?;
+        Ok(result.into())
+    })
 }
 
 fn write_property(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -268,17 +328,20 @@ fn write_property(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<
     }
     let name = property_key(key, ctx)?;
     let cell = bound_context(ctx, &binding.key)?;
-    let mut peer = cell.try_borrow_mut().map_err(|_| busy())?;
-    let object = runtime(&peer)
-        .peers
-        .original(&binding.key)
-        .ok_or_else(gone)?;
-    let value = transfer_property(ctx, &mut peer, arg(args, 2))?;
-    bound_context(ctx, &binding.key)?;
-    Ok(object
-        .set(name, value, false, &mut peer)
-        .map_err(failed)?
-        .into())
+    borrow_context(&cell, |peer| {
+        let object = runtime(peer)
+            .peers
+            .original(&binding.key)
+            .ok_or_else(gone)?;
+        let value = transfer_property(ctx, peer, arg(args, 2))?;
+        bound_context(ctx, &binding.key)?;
+        suspend(ctx, || {
+            object
+                .set(name, value, false, peer)
+                .map(JsValue::from)
+                .map_err(failed)
+        })
+    })
 }
 
 fn invoke_property(
@@ -288,27 +351,24 @@ fn invoke_property(
     ctx: &mut Context,
 ) -> JsResult<JsValue> {
     let receiver = this.as_object().and_then(|obj| imported(ctx, &obj));
-    let array = JsArray::from_iter(args.iter().cloned(), ctx);
-    let data = encode(ctx, &array.into())?;
     let cell = bound_context(ctx, &binding.key)?;
-    let mut peer = cell.try_borrow_mut().map_err(|_| busy())?;
-    let runtime = runtime(&peer);
-    let callable = runtime.peers.original(&binding.key).ok_or_else(gone)?;
-    let owner = receiver
-        .and_then(|key| runtime.peers.original(&key))
-        .unwrap_or_else(|| peer.global_object());
-    let array = decode(&mut peer, data)
-        .map_err(failed)?
-        .as_object()
-        .ok_or_else(gone)?;
-    let mut values = Vec::with_capacity(args.len());
-    for i in 0..args.len() {
-        values.push(array.get(i, &mut peer).map_err(failed)?);
-    }
-    let value = callable
-        .call(&owner.into(), &values, &mut peer)
-        .map_err(failed)?;
-    transfer_property(&mut peer, ctx, &value)
+    borrow_context(&cell, |peer| {
+        let rt = runtime(peer);
+        let callable = rt.peers.original(&binding.key).ok_or_else(gone)?;
+        let owner = receiver
+            .and_then(|key| rt.peers.original(&key))
+            .unwrap_or_else(|| peer.global_object());
+        let values = args
+            .iter()
+            .map(|v| transfer_property(ctx, peer, v))
+            .collect::<JsResult<Vec<_>>>()?;
+        bound_context(ctx, &binding.key)?;
+        let result = suspend(ctx, || {
+            callable.call(&owner.into(), &values, peer).map_err(failed)
+        })?;
+        bound_context(ctx, &binding.key)?;
+        transfer_property(peer, ctx, &result)
+    })
 }
 
 /// Plain object properties and callbacks use a live checked proxy. Native
@@ -325,9 +385,27 @@ fn transfer_property(from: &mut Context, to: &mut Context, value: &JsValue) -> J
     {
         return Ok(original.into());
     }
-    if !(object.is_ordinary() || object.is_callable())
-        || JsObject::equals(&object, &from.global_object())
-    {
+    let native = source.native_of(&object, from);
+    if matches!(native, Some(Native::Window)) {
+        let frame = source.page.frames.id().ok_or_else(gone)?;
+        return with_cx(to, |cx| catpaw_web::frames::window_of(cx, frame)).into_js(to);
+    }
+    let live = matches!(
+        native,
+        Some(
+            Native::Node(..)
+                | Native::Object(
+                    _,
+                    I::NodeList
+                        | I::HTMLCollection
+                        | I::History
+                        | I::Event
+                        | I::DOMTokenList
+                        | I::CSSStyleProperties
+                )
+        )
+    );
+    if !(object.is_ordinary() || object.is_callable() || object.is_array() || live) {
         let data = encode(from, value)?;
         return decode(to, data);
     }
@@ -377,13 +455,27 @@ fn transfer_property(from: &mut Context, to: &mut Context, value: &JsValue) -> J
         let invoke = NativeFunction::from_copy_closure_with_captures(invoke_property, binding);
         function(to, invoke, "windowCallback", 0, false)
     } else {
-        let target = JsObject::from_proto_and_data(
-            Some(to.intrinsics().constructors().object().prototype()),
-            binding,
-        );
+        let target = if object.is_array() {
+            // Array.isArray and JSON serialization inspect the proxy target.
+            // The private holder carries the lease, never any peer JS value.
+            let holder = JsObject::from_proto_and_data(
+                Some(to.intrinsics().constructors().array().prototype()),
+                binding,
+            );
+            let target: JsObject = JsArray::new(to)?.into();
+            target.set_prototype(Some(holder));
+            target
+        } else {
+            JsObject::from_proto_and_data(
+                Some(to.intrinsics().constructors().object().prototype()),
+                binding,
+            )
+        };
         JsProxy::builder(target)
             .get(read_property)
             .set(write_property)
+            .own_keys(peer_keys)
+            .get_own_property_descriptor(peer_descriptor)
             .build(to)?
             .into()
     };
