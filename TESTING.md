@@ -200,4 +200,6 @@ For timings with the native executable from 1454fd5, use a fresh output path in 
 ```sh
 python bench/compare.py "$BLOOD" "$CROWSER" --runs 100 --warmup 4 --output bench/dev/0.3.0-dev.85.json
 python bench/dev/report.py 0.3.0-dev.85
+python bench/compare.py "$BLOOD" "$CROWSER" --runs 1000 --warmup 4 --output bench/dev/0.3.0-dev.85-repeat.json
+python bench/dev/report.py 0.3.0-dev.85 --repeat
 ```

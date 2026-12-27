@@ -30,11 +30,14 @@ The [controller at db9b616](bench/dev/CONTROLLER.md) passed **244 of 360** upstr
 
 ### Native Linux performance
 
-In the [1,000-pair repeat](bench/dev/0.3.0-dev.40-repeat.md) Crowser won **23 of 24 comparable jobs**. The remaining job, CLI HTML with 100 paragraphs, took a median 5.422 ms in Crowser and 5.563 ms in Blood. Its 95% ratio interval of 0.997 to 1.057 includes a tie. The [100-pair run](bench/dev/0.3.0-dev.40.md) gave Crowser 21 wins and three inconclusive results. Blood won zero comparable jobs in either trial.
+The [1,000-pair dev.85 repeat](bench/dev/0.3.0-dev.85-repeat.md) gave **22 Crowser wins, zero Blood wins and two inconclusive results** in 24 comparable jobs. Crowser won all 12 comparable resident HTTP jobs and ten fresh-process CLI jobs. The earlier [100-pair trial](bench/dev/0.3.0-dev.85.md) gave 19 wins and five inconclusive results. The native executable is the same one used for WPT.
 
-The two PDF jobs produced different documents and remain unranked. Both trials used the same native dev.40 executable on one Linux x64 host. The portable downloads use different CPU settings.
+| Fresh-process CLI job | Blood median | Crowser median | 95% interval for Blood / Crowser |
+| --- | ---: | ---: | ---: |
+| HTML, 100 paragraphs | 5.423 ms | 5.365 ms | 0.980 to 1.036 |
+| Loopback HTML fetch | 6.489 ms | 6.616 ms | 0.954 to 1.010 |
 
-The [dev.46 run](bench/dev/0.3.0-dev.46.md) measured 21 wins, zero losses and three inconclusive results. In the [1,000-pair CLI HTML confirmation](bench/dev/0.3.0-dev.46-html.md), Crowser took 5.558 ms and Blood took 5.756 ms. The 95% interval for the ratio was 1.012 to 1.061. The [three follow-ups](bench/dev/0.3.0-dev.46-followup.md) favored Crowser on fresh HTML and HTTP JavaScript. Loopback HTML remained inconclusive. These selected repeats do not constitute a full 1,000-pair run of dev.46.
+Both intervals include 1. The two PDF jobs produced different documents and remain unranked. Results are specific to the test host and release flags. The [dev.40 repeat](bench/dev/0.3.0-dev.40-repeat.md) and [dev.46 measurements](bench/dev/0.3.0-dev.46.md) remain available for comparison.
 
 ## Downloads
 

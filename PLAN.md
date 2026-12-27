@@ -460,3 +460,8 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [ ] Retain the functional lead while recovering the ten lost passes, including flex baseline layout, frame content and cue scheduling.
 - [ ] Close the visual deficit. The 17,088 visual passes trail Blood by 680. A strict lead requires 681 more. Start with CSS2, writing modes and text layout.
 - [ ] Address the 4,508 functional and 7,271 visual Chromium passes still missing. Crash checks remain separate.
+
+## Dev.85 speed comparison
+
+- [x] Check the WPT binary digest and comparable output signatures, and run all 26 jobs with 100 and 1,000 pairs. The repeat gave 22 wins and two inconclusive outcomes in 24 comparable jobs.
+- [ ] Improve fresh CLI startup for short HTML jobs. Check document equivalence before ranking the two PDF jobs.
