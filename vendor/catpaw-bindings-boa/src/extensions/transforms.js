@@ -231,6 +231,18 @@
           if (typeof key === "string" && /^(0|[1-9]\d*)$/.test(key)) return items[+key];
           return Reflect.get(obj, key, receiver);
         },
+        has(obj, index) {
+          if (typeof index === "string" && /^(0|[1-9]\d*)$/.test(index)) return +index < items.length;
+          return Reflect.has(obj, index);
+        },
+        ownKeys(obj) {
+          return items.map((_, i)=>String(i)).concat(Reflect.ownKeys(obj));
+        },
+        getOwnPropertyDescriptor(obj, index) {
+          if (typeof index === "string" && /^(0|[1-9]\d*)$/.test(index) && +index < items.length)
+            return {value:items[+index], enumerable:true, writable:true, configurable:true};
+          return Reflect.getOwnPropertyDescriptor(obj, index);
+        },
         set(obj, key, value, receiver) {
           if (typeof key === "string" && /^(0|[1-9]\d*)$/.test(key)) {
             if (!(value instanceof CSSTransformComponent))
@@ -248,9 +260,6 @@
     }
     get length() {
       return this._items.length;
-    }
-    [Symbol.iterator]() {
-      return this._items[Symbol.iterator]();
     }
     toMatrix() {
       return this._items.reduce((a, b) => a.multiplySelf(b.toMatrix()), new DOMMatrix());
@@ -339,6 +348,13 @@
       if (text.slice(end).trim()) throw new TypeError("Invalid transform");
       return new CSSTransformValue(values);
     }
+  }
+
+  for (const key of ["entries", "keys", "values", "forEach", Symbol.iterator]) {
+    Object.defineProperty(CSSTransformValue.prototype, key, {
+      value:Array.prototype[key], writable:true, configurable:true,
+      enumerable:key!==Symbol.iterator
+    });
   }
   class CSSPositionValue extends CSSStyleValue {
     constructor(x, y) {

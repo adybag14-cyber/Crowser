@@ -79,6 +79,10 @@ pub(super) fn globals(ctx: &mut Context, realm: Realm) {
     for name in [
         "CSSStyleValue",
         "CSSImageValue",
+        "CSSColorValue",
+        "CSSRGB",
+        "CSSHSL",
+        "CSSHWB",
         "CSSKeywordValue",
         "CSSNumericValue",
         "CSSUnitValue",

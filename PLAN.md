@@ -225,7 +225,7 @@ The [dev.13 native comparison](bench/wpt/0.3.0-dev.13/README.md) needs another 2
 ### Performance and coverage
 
 - [x] Reuse the document reader where several outputs describe one page. Avoid stylesheet and URL scans for HTML-only serialization.
-- [ ] Compare the latest independent build with dev.17 under the same full WPT and speed controls.
+- [x] Compare the latest independent build with dev.17 under the same full WPT and speed controls.
 - [ ] Extend frame navigation, script timing and cross-document property handling beyond the current supported subset.
 
 ### Verified at 00ca656
@@ -250,3 +250,16 @@ The [dev.13 native comparison](bench/wpt/0.3.0-dev.13/README.md) needs another 2
 - [x] Check intermediate cross-origin redirects before following them. Verify allowed and denied requests independently from the track tests.
 - [ ] Verify and publish preview downloads with the updated redirect checks.
 - [ ] Add decoding, playback-driven media events and caption composition. Preserve the separate text track checks.
+
+### Typed styles and canvas
+
+- [x] Add CSSStyleRule.styleMap and indexed iteration for typed value lists.
+- [x] Add mutable typed RGB, HSL and HWB values and normalized RGBA canvas input.
+- [ ] Extend typed colors, unsupported CSS properties and style invalidation. Compare missing files even when totals tie.
+
+### Verified at 1a75c61
+
+[Dev.23](bench/wpt/0.3.0-dev.23/README.md) needs an additional 2,092 functional and 1,675 visual file passes to beat Blood. Chromium passes 6,495 functional, 8,212 visual and four crash files this build misses.
+
+- [ ] Verify dev.26 across the same complete suites, including all service worker, browser and media cases.
+- [ ] Include nested scrolling and overflow clips when computing intersection entries and root margins.

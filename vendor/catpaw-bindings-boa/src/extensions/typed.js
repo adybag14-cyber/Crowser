@@ -165,6 +165,18 @@
           if (typeof name === "string" && /^(0|[1-9]\d*)$/.test(name)) return data[+name];
           return Reflect.get(obj, name, receiver);
         },
+        has(obj, index) {
+          if (typeof index === "string" && /^(0|[1-9]\d*)$/.test(index)) return +index < data.length;
+          return Reflect.has(obj, index);
+        },
+        ownKeys(obj) {
+          return data.map((_, i)=>String(i)).concat(Reflect.ownKeys(obj));
+        },
+        getOwnPropertyDescriptor(obj, index) {
+          if (typeof index === "string" && /^(0|[1-9]\d*)$/.test(index) && +index < data.length)
+            return {value:data[+index], enumerable:true, writable:true, configurable:true};
+          return Reflect.getOwnPropertyDescriptor(obj, index);
+        },
         set(obj, name, value, receiver) {
           if (typeof name === "string" && /^(0|[1-9]\d*)$/.test(name)) {
             if (+name > data.length) throw new RangeError("CSSUnparsedValue index out of bounds");
@@ -177,9 +189,6 @@
     }
     get length() {
       return this._data.length;
-    }
-    [Symbol.iterator]() {
-      return this._data[Symbol.iterator]();
     }
     toString() {
       if (stringifying.has(this)) throw new TypeError("Circular CSS variable");
@@ -486,8 +495,14 @@
       Object.defineProperty(this, "length", { value: values.length });
       values.forEach((x, i) => Object.defineProperty(this, i, { value: x, enumerable: true }));
     }
-    [Symbol.iterator]() {
-      return Array.prototype[Symbol.iterator].call(this);
+  }
+  // Web IDL value iterables expose the standard Array iteration methods.
+  for (const ctor of [CSSNumericArray, CSSUnparsedValue]) {
+    for (const key of ["entries", "keys", "values", "forEach", Symbol.iterator]) {
+      Object.defineProperty(ctor.prototype, key, {
+        value:Array.prototype[key], writable:true, configurable:true,
+        enumerable: key !== Symbol.iterator
+      });
     }
   }
   class CSSMathValue extends CSSNumericValue {
@@ -726,11 +741,68 @@
       this._style.cssText = "";
     }
   }
+  const colorChannels = new WeakMap();
+  function channel(value, kind) {
+    if (typeof value === "number")
+      return kind === "angle" ? new CSSUnitValue(value, "deg") : new CSSUnitValue(value * 100, "percent");
+    if (typeof value === "string") value = new CSSKeywordValue(value);
+    if (value instanceof CSSKeywordValue && value.value.toLowerCase() === "none") return value;
+    if (value instanceof CSSNumericValue) {
+      const dimensions = value.type(), names = Object.keys(dimensions);
+      const unit = kind === "angle" ? "angle" : "percent";
+      if (names.length === 1 && dimensions[unit] === 1) return value;
+      if (kind === "rgb" && !names.length) return value;
+    }
+    throw new TypeError("Invalid channel dimension");
+  }
+  class CSSColorValue extends CSSStyleValue {
+    constructor() {
+      super();
+      if (new.target === CSSColorValue) throw new TypeError("Illegal constructor");
+      colorChannels.set(this, Object.create(null));
+    }
+  }
+  class CSSRGB extends CSSColorValue {
+    constructor(r, g, b, alpha=1) {
+      super();
+      this.r=r;this.g=g;this.b=b;this.alpha=alpha;
+    }
+    toString(){return "rgb("+this.r+" "+this.g+" "+this.b+" / "+this.alpha+")";}
+  }
+  class CSSHSL extends CSSColorValue {
+    constructor(h, s, l, alpha=1) {
+      super();
+      this.h=h;this.s=s;this.l=l;this.alpha=alpha;
+    }
+    toString(){return "hsl("+this.h+" "+this.s+" "+this.l+" / "+this.alpha+")";}
+  }
+  class CSSHWB extends CSSColorValue {
+    constructor(h, w, b, alpha=1) {
+      super();
+      this.h=h;this.w=w;this.b=b;this.alpha=alpha;
+    }
+    toString(){return "hwb("+this.h+" "+this.w+" "+this.b+" / "+this.alpha+")";}
+  }
+  for (const [ctor, fields] of [[CSSRGB,"rgb"],[CSSHSL,"hsl"],[CSSHWB,"hwb"]]) {
+    for(const name of [...fields,"alpha"]) {
+      const kind=name==="alpha"?"percent":ctor===CSSRGB?"rgb":name==="h"?"angle":"percent";
+      Object.defineProperty(ctor.prototype,name,{
+        configurable:true,enumerable:true,
+        get(){return colorChannels.get(this)[name];},
+        set(v){colorChannels.get(this)[name]=channel(v,kind);}
+      });
+    }
+  }
+
   const inlineMaps = new WeakMap(),
     computedMaps = new WeakMap();
   const api = {
     CSSStyleValue,
     CSSImageValue,
+    CSSColorValue,
+    CSSRGB,
+    CSSHSL,
+    CSSHWB,
     CSSVariableReferenceValue,
     CSSUnparsedValue,
     CSSKeywordValue,

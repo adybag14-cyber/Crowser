@@ -3787,3 +3787,116 @@ fn live_webvtt_cues_sort_on_edit_and_move_between_tracks() {
         ])
     );
 }
+
+#[test]
+fn declared_typed_styles_are_live_and_numeric_values_iterate() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<style>p { width: 10px; }</style><p></p>",
+        "--script",
+        r#"
+      const sheet=document.styleSheets[0],rule=sheet.cssRules[0],map=rule.styleMap;
+      const result=[map instanceof StylePropertyMap,rule.styleMap===map,map.get("width").value];
+      map.set("width", CSS.px(26));
+      result.push(rule.style.width,document.querySelector("p").offsetWidth);
+      rule.style.width="7px";result.push(map.get("width").value);
+      const nums=new CSSMathSum(CSS.px(2),CSS.px(3)).values,receiver={};
+      nums.forEach(function(value,index,owner){
+         result.push(index,value.value,this===receiver,owner===nums);
+      },receiver);
+      result.push([...nums.keys()],nums[Symbol.iterator]===nums.values);
+      map.clear();result.push(map.size,rule.style.width);result
+      "#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true,
+            true,
+            10,
+            "26px",
+            26,
+            7,
+            0,
+            2,
+            true,
+            true,
+            1,
+            3,
+            true,
+            true,
+            [0, 1],
+            true,
+            0,
+            ""
+        ])
+    );
+}
+
+#[test]
+fn indexed_typed_css_lists_keep_live_array_iteration() {
+    let value = json(&[
+        "eval",
+        "--html",
+        "<body>",
+        "--script",
+        r#"
+        const data=new CSSUnparsedValue(["one","two"]), names=[];
+        data.forEach((item,index,self)=>names.push([item,index,self===data]));
+        const transform=new CSSTransformValue([new CSSRotate(CSS.deg(15))]);
+        transform.forEach(c=>names.push(c.angle.value));
+        data[1]="updated";
+        [names,[...data.entries()],Object.keys(transform),0 in transform,1 in transform]
+        "#,
+    ]);
+    assert_eq!(
+        value,
+        json!([
+            [["one", 0, true], ["two", 1, true], 15],
+            [[0, "one"], [1, "updated"]],
+            ["0"],
+            true,
+            false
+        ])
+    );
+}
+
+#[test]
+fn typed_colors_follow_mutable_channels_and_canvas_snapshot_rules() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<canvas width=4 height=4></canvas>",
+        "--script",
+        r#"
+      const ctx=document.querySelector("canvas").getContext("2d");
+      const rgb=new CSSRGB(1,CSS.percent(0),1);
+      ctx.fillStyle=rgb;rgb.r=0;
+      const result=[rgb instanceof CSSColorValue,ctx.fillStyle];
+      ctx.fillStyle=rgb;result.push(ctx.fillStyle);
+      const hsl=new CSSHSL(CSS.deg(180),1,0.5);
+      ctx.fillStyle=hsl;result.push(ctx.fillStyle);
+      ctx.fillStyle={r:0,g:1,b:0,a:.5};
+      ctx.fillRect(0,0,1,1);
+      result.push(...ctx.getImageData(0,0,1,1).data);
+      try {hsl.l=CSS.px(5)} catch (e) {result.push(e.name)}
+      result.push(hsl.l.value);result
+      "#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true,
+            "#ff00ff",
+            "#0000ff",
+            "#00ffff",
+            0,
+            255,
+            0,
+            128,
+            "TypeError",
+            50
+        ])
+    );
+}

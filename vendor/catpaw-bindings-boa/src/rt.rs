@@ -2306,6 +2306,38 @@ fn image_data_getter(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResu
     Ok(value)
 }
 
+/// Accept an ordinary normalized RGBA record while retaining string
+/// conversion for typed color values and unrelated objects.
+pub fn canvas_style_text(v: &JsValue, ctx: &mut Context) -> JsResult<String> {
+    if let Some(obj) = v.as_object()
+        && obj.is_ordinary()
+        && obj.has_own_property(js_string!("r"), ctx)?
+        && obj.has_own_property(js_string!("g"), ctx)?
+        && obj.has_own_property(js_string!("b"), ctx)?
+    {
+        let mut channels = [1.0_f64; 4];
+        for (i, name) in ["r", "g", "b", "a"].into_iter().enumerate() {
+            let component = obj.get(JsString::from(name), ctx)?;
+            if i == 3 && component.is_undefined() {
+                continue;
+            }
+            let value = component.to_number(ctx)?;
+            if !value.is_finite() {
+                return Err(type_error("A finite canvas color channel is required"));
+            }
+            channels[i] = value.clamp(0., 1.);
+        }
+        let [r, g, b, a] = channels;
+        return Ok(format!(
+            "rgba({}%, {}%, {}%, {a})",
+            100. * r,
+            100. * g,
+            100. * b,
+        ));
+    }
+    string_from_js(v, ctx)
+}
+
 fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef) -> JsResult<()> {
     let global = ctx.global_object();
     let proto = JsObject::with_object_proto(ctx.intrinsics());
@@ -2911,6 +2943,21 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
         );
     }
     if def.id == I::CSSStyleRule {
+        let style_map = NativeFunction::from_copy_closure(|this, _, ctx| {
+            this_object(this, I::CSSStyleRule, ctx)?;
+            typed::member(ctx, "inline")?
+                .as_callable()
+                .ok_or_else(illegal_invocation)?
+                .call(this, &[], ctx)
+        });
+        proto.insert_property(
+            js_string!("styleMap"),
+            PropertyDescriptor::builder()
+                .get(function(ctx, style_map, "get styleMap", 0, false))
+                .enumerable(true)
+                .configurable(true)
+                .build(),
+        );
         let get = NativeFunction::from_copy_closure(|this, _, ctx| {
             let rule = this_object(this, I::CSSStyleRule, ctx)?;
             if let Some(existing) = cached(this, "style", ctx) {

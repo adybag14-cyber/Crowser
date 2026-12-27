@@ -85,6 +85,32 @@ pub enum Style {
     },
 }
 
+impl Style {
+    fn transparent(&self) -> bool {
+        match self {
+            Self::Color(color) => color.alpha() == 0.,
+            Self::Linear {
+                x0,
+                y0,
+                x1,
+                y1,
+                stops,
+            } => stops.is_empty() || (x0 == x1 && y0 == y1),
+            Self::Radial {
+                x0,
+                y0,
+                x1,
+                y1,
+                r0,
+                r1,
+                stops,
+            } => stops.is_empty() || (x0 == x1 && y0 == y1 && r0 == r1),
+            Self::Conic { stops, .. } => stops.is_empty(),
+            Self::Pattern { .. } => false,
+        }
+    }
+}
+
 /// The font a context draws text with, from the `font` shorthand.
 #[derive(Clone, Debug)]
 pub struct Font {
@@ -1457,6 +1483,19 @@ impl Canvas2d {
     pub fn draw_text(&mut self, text: &str, x: f32, y: f32, max_width: Option<f32>, stroke: bool) {
         if text.is_empty() || !(x.is_finite() && y.is_finite()) {
             return;
+        }
+        // Shaping and rasterizing a transparent source cannot affect
+        // ordinary source-over pixels. Other compositing operations (such
+        // as copy) can still clear the destination and must proceed.
+        if self.state.blend == BlendMode::SourceOver && self.state.filter == "none" {
+            let style = if stroke {
+                &self.state.stroke
+            } else {
+                &self.state.fill
+            };
+            if self.state.global_alpha == 0. || style.transparent() {
+                return;
+            }
         }
         let shaped = self.shape(text);
         let (dx, dy) = self.text_offsets(&shaped.metrics);

@@ -4116,7 +4116,7 @@ impl FromJs for web::StringOrCanvasGradientOrCanvasPattern {
             ));
         }
         Ok(web::StringOrCanvasGradientOrCanvasPattern::String(
-            rt::string_from_js(v, ctx)?,
+            rt::canvas_style_text(v, ctx)?,
         ))
     }
 }
