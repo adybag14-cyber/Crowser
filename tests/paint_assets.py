@@ -398,3 +398,23 @@ with tempfile.TemporaryDirectory() as root:
     for point,expected in {(55,10):white,(55,51):blue,(55,82):blue,(55,83):white}.items():
         assert image.getpixel(point)==expected,(point,image.getpixel(point),expected)
     print("Grid and flex decorations, overlap, spans and cap insets passed")
+
+    page.write_text("""<!doctype html><style>
+        body{margin:0}
+        main{display:grid;width:110px;grid-template-columns:repeat(6,10px);height:40px;
+             grid-template-rows:40px;gap:10px;
+             column-rule:4px solid red,repeat(auto,4px solid blue,4px solid lime),4px solid black}
+        section{display:grid;width:140px;grid-template-columns:repeat(auto-fit,20px);height:40px;
+                gap:10px;column-rule:4px solid blue}
+        footer{display:grid;width:110px;grid-template-columns:repeat(6,10px);height:40px;
+               grid-template-rows:40px;gap:10px;column-rule-style:solid;column-rule-width:4px;
+               column-rule-color:repeat(100000000, blue, lime)}
+        </style><main></main><section><i></i><i></i></section><footer></footer>""")
+    image=capture(page.as_uri())
+    for point,expected in {
+        (15,15):(255,0,0),(35,15):blue,(55,15):lime,(75,15):blue,(95,15):(0,0,0),
+        (25,50):blue,(50,50):white,(55,50):white,(85,50):white,
+        (15,100):blue,(35,100):lime,(55,100):blue,(75,100):lime,
+    }.items():
+        assert image.getpixel(point)==expected,(point,image.getpixel(point),expected)
+    print("Finite and automatic rule patterns and collapsed grid tracks passed")

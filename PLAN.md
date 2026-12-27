@@ -279,4 +279,5 @@ The [dev.13 native comparison](bench/wpt/0.3.0-dev.13/README.md) needs another 2
 
 - [x] Avoid repeated range index scans on append. Verify fragment mutation records and shadow-tree callbacks.
 - [x] Paint grid and flex gap decorations from layout measurements and test rule declarations.
-- [ ] Resolve rule lists and repetitions, and skip collapsed tracks when assigning decorations.
+- [x] Resolve rule lists and repetitions, and skip collapsed tracks when assigning decorations.
+- [ ] Track scoped custom-element registries during creation, parsing, cloning and upgrades.

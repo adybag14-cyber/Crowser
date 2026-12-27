@@ -245,3 +245,7 @@ A single-node DOM insertion borrows its input until insertion finishes. Fragment
 ## 0.3.0-dev.35 development
 
 The style engine parses row and column rules, shared rule shorthands, break modes, overlap order, visibility and endpoint insets. Grid decorations use the placed track and span data. Flex rules group the physical items by line. The painter clips rules, supports solid, dashed, dotted and double strokes, and applies the configured crossing order. Lists, collapsed tracks, fragmented grids, grid lanes, complex flex alignment and the full [gap decorations model](https://drafts.csswg.org/css-gaps-1/) still need work.
+
+## 0.3.0-dev.36 development
+
+Grid, flex and column gaps accept comma-separated rule lists, positive integer repeats and one automatic repeat per list. The engine resolves colors, widths and styles per gap without expanding large repeat counts in memory. Collapsed grid tracks still contribute CSSOM line numbers and are skipped for decorations. It supports interpolation between matching list structures. More complex animation combinations, flex fragmentation, grid lanes and some junction insets remain incomplete.

@@ -67,7 +67,7 @@ pub use self::box_::{
 pub use self::color::{
     Color, ColorOrAuto, ColorPropertyValue, ColorScheme, ForcedColorAdjust, PrintColorAdjust,
 };
-pub use self::column::{ColumnCount, RuleBreak, RuleVisibilityItems, RuleOverlap, RuleInset};
+pub use self::column::{ColumnCount, RuleBreak, RuleVisibilityItems, RuleOverlap, RuleInset, RuleWidth, RuleStyle, RuleColor};
 pub use self::corner_shape::{CornerShape, CornerShapeRect};
 pub use self::counters::{Content, ContentItem, CounterIncrement, CounterReset, CounterSet};
 pub use self::easing::TimingFunction;

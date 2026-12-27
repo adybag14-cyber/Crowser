@@ -89,3 +89,10 @@ pub enum RuleOverlap {
     RowOverColumn,
     ColumnOverRow,
 }
+
+/// Widths of successive decorations.
+pub type RuleWidth = crate::values::generics::column::RuleList<super::BorderSideWidth>;
+/// Styles of successive decorations.
+pub type RuleStyle = crate::values::generics::column::RuleList<super::BorderStyle>;
+/// Colors of successive decorations.
+pub type RuleColor = crate::values::generics::column::RuleList<super::Color>;

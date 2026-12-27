@@ -923,17 +923,27 @@ impl Painter<'_> {
         let offset = self.fragment_offset;
         let clip = self.clip;
         let rule = &style.get_column();
-        if visible && !rule.column_rule_style.none_or_hidden() {
-            let width = rule.column_rule_width.0.to_f32_px();
-            let color = Rgba::from_style(
-                &rule
-                    .column_rule_color
-                    .resolve_to_absolute(&style.clone_color()),
-            );
-            for pair in columns.windows(2) {
-                if pair[0].row != pair[1].row {
+        if visible && !rule.column_rule_style.all(|s| s.none_or_hidden()) {
+            let count = columns
+                .windows(2)
+                .filter(|pair| pair[0].row == pair[1].row)
+                .count();
+            for (index, pair) in columns
+                .windows(2)
+                .filter(|pair| pair[0].row == pair[1].row)
+                .enumerate()
+            {
+                let stroke = *rule.column_rule_style.at(index, count);
+                if stroke.none_or_hidden() {
                     continue;
                 }
+                let width = rule.column_rule_width.at(index, count).0.to_f32_px();
+                let color = Rgba::from_style(
+                    &rule
+                        .column_rule_color
+                        .at(index, count)
+                        .resolve_to_absolute(&style.clone_color()),
+                );
                 let start = pair[0].rule_start;
                 let len = pair[0].rule_length;
                 let a = pair[0].destination;
@@ -948,7 +958,7 @@ impl Painter<'_> {
                 self.draw_rule(
                     self.to_output(rect, fixed),
                     !pair[0].vertical,
-                    rule.column_rule_style,
+                    stroke,
                     color,
                 );
             }

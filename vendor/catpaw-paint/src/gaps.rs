@@ -37,51 +37,63 @@ impl Painter<'_> {
             return;
         }
         let r = b.style.get_column();
-        let column = if r.column_rule_style.none_or_hidden() {
-            0.
-        } else {
-            r.column_rule_width.0.to_f32_px()
-        };
-        let row = if r.row_rule_style.none_or_hidden() {
-            0.
-        } else {
-            r.row_rule_width.0.to_f32_px()
-        };
-        if column <= 0. && row <= 0. {
-            return;
-        }
         let current = b.style.clone_color();
         let columns_first = r.rule_overlap == RuleOverlap::RowOverColumn;
         for columns in [columns_first, !columns_first] {
-            let deco = if columns {
-                Rule {
-                    width: column,
-                    crossing: row,
-                    style: r.column_rule_style,
-                    color: Rgba::from_style(&r.column_rule_color.resolve_to_absolute(&current)),
-                    cap: [&r.column_rule_inset_cap_start, &r.column_rule_inset_cap_end],
-                    junction: [
+            let (styles, widths, colors, cross_styles, cross_widths, cap, junction) = if columns {
+                (
+                    &r.column_rule_style,
+                    &r.column_rule_width,
+                    &r.column_rule_color,
+                    &r.row_rule_style,
+                    &r.row_rule_width,
+                    [&r.column_rule_inset_cap_start, &r.column_rule_inset_cap_end],
+                    [
                         &r.column_rule_inset_junction_start,
                         &r.column_rule_inset_junction_end,
                     ],
-                }
+                )
             } else {
-                Rule {
-                    width: row,
-                    crossing: column,
-                    style: r.row_rule_style,
-                    color: Rgba::from_style(&r.row_rule_color.resolve_to_absolute(&current)),
-                    cap: [&r.row_rule_inset_cap_start, &r.row_rule_inset_cap_end],
-                    junction: [
+                (
+                    &r.row_rule_style,
+                    &r.row_rule_width,
+                    &r.row_rule_color,
+                    &r.column_rule_style,
+                    &r.column_rule_width,
+                    [&r.row_rule_inset_cap_start, &r.row_rule_inset_cap_end],
+                    [
                         &r.row_rule_inset_junction_start,
                         &r.row_rule_inset_junction_end,
                     ],
-                }
+                )
             };
-            if deco.width <= 0. || deco.color.is_transparent() {
+            if styles.all(|style| style.none_or_hidden()) {
                 continue;
             }
             let draw = |s: Segment| {
+                let style = *styles.at(s.index, s.count);
+                if style.none_or_hidden() {
+                    return;
+                }
+                let width = widths.at(s.index, s.count).0.to_f32_px();
+                let crossing = if cross_styles.at(0, 1).none_or_hidden() {
+                    0.
+                } else {
+                    cross_widths.at(0, 1).0.to_f32_px()
+                };
+                let color =
+                    Rgba::from_style(&colors.at(s.index, s.count).resolve_to_absolute(&current));
+                if width <= 0. || color.is_transparent() {
+                    return;
+                }
+                let deco = Rule {
+                    width,
+                    crossing,
+                    color,
+                    style,
+                    cap,
+                    junction,
+                };
                 let a = s.from + deco.inset(s.reversed, s.start_gap);
                 let b = s.to - deco.inset(!s.reversed, s.end_gap);
                 if b <= a {

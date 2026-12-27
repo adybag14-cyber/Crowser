@@ -7,6 +7,8 @@ use style::values::computed::{RuleBreak, RuleVisibilityItems as Visibility};
 /// content edge. The paint stage applies insets and device scaling.
 #[derive(Clone, Copy)]
 pub struct Segment {
+    pub index: usize,
+    pub count: usize,
     pub vertical: bool,
     pub center: f32,
     pub from: f32,
@@ -82,11 +84,28 @@ impl LayoutTree {
                 bounds.x - sx,
             )
         };
-        let cross_tracks: Vec<Track> = cross.positions.iter().map(|p| (p.start, p.end)).collect();
+        // Retain original placement indices when a run of empty
+        // auto-fit tracks collapses to a single visible gap.
+        let live = |collapsed: &[bool]| {
+            collapsed
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &hidden)| (!hidden).then_some(i))
+                .collect::<Vec<_>>()
+        };
+        let slots = live(&main.collapsed);
+        let others = live(&cross.collapsed);
+        let cross_tracks: Vec<Track> = others
+            .iter()
+            .map(|&i| {
+                let p = cross.positions[i];
+                (p.start, p.end)
+            })
+            .collect();
         let n = cross_tracks.len();
         let mut occupancy = vec![0u8; n];
-        for (line, pair) in main.positions.windows(2).enumerate() {
-            let mut pos = (pair[0].end + pair[1].start) * 0.5;
+        for (index, pair) in slots.windows(2).enumerate() {
+            let mut pos = (main.positions[pair[0]].end + main.positions[pair[1]].start) * 0.5;
             if vertical && mode.is_vertical_rl() && !columns {
                 pos = bounds.width - pos;
             }
@@ -115,6 +134,8 @@ impl LayoutTree {
                 }
                 draw(Segment {
                     vertical,
+                    index,
+                    count: slots.len() - 1,
                     center: mid,
                     from,
                     to,
@@ -147,19 +168,16 @@ impl LayoutTree {
                         item.column_end,
                     )
                 };
-                let boundary = line + 2;
-                if usize::from(a) > boundary || usize::from(b) < boundary {
-                    continue;
-                }
-                let bits = if usize::from(a) == boundary {
-                    2
-                } else if usize::from(b) == boundary {
-                    1
-                } else {
-                    7
+                let occupied =
+                    |slot: usize| usize::from(a) <= slot + 1 && slot + 1 < usize::from(b);
+                let bits = match (occupied(pair[0]), occupied(pair[1])) {
+                    (false, false) => continue,
+                    (true, false) => 1,
+                    (false, true) => 2,
+                    (true, true) => 7,
                 };
-                let start = usize::from(c.saturating_sub(1)).min(n);
-                let end = usize::from(d.saturating_sub(1)).min(n);
+                let start = others.partition_point(|&slot| slot + 1 < usize::from(c));
+                let end = others.partition_point(|&slot| slot + 1 < usize::from(d));
                 for cell in occupancy[start..end].iter_mut() {
                     *cell |= bits;
                 }
@@ -256,8 +274,10 @@ impl LayoutTree {
             for (i, (line, items)) in lines.iter().enumerate() {
                 let prev = i.checked_sub(1).map(|j| lines[j].0);
                 let next = lines.get(i + 1).map(|l| l.0);
-                for pair in items.windows(2) {
+                for (index, pair) in items.windows(2).enumerate() {
                     draw(Segment {
+                        index,
+                        count: items.len() - 1,
                         vertical,
                         center: center(pair[0], pair[1]),
                         reversed,
@@ -281,7 +301,7 @@ impl LayoutTree {
                 }
             }
         } else {
-            for pair in lines.windows(2) {
+            for (index, pair) in lines.windows(2).enumerate() {
                 let mid = center(pair[0].0, pair[1].0);
                 let mut from = main.0;
                 let mut start_gap = None;
@@ -296,6 +316,8 @@ impl LayoutTree {
                         if a > from {
                             draw(Segment {
                                 vertical,
+                                index,
+                                count: lines.len() - 1,
                                 center: mid,
                                 from,
                                 to: a,
@@ -310,6 +332,8 @@ impl LayoutTree {
                 }
                 draw(Segment {
                     vertical,
+                    index,
+                    count: lines.len() - 1,
                     center: mid,
                     from,
                     to: main.1,

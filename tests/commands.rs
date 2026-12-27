@@ -4468,3 +4468,34 @@ fn gap_rule_shorthands_expand_into_independent_axes_and_edges() {
         ])
     );
 }
+
+#[test]
+fn repeating_gap_declarations_keep_their_patterns_and_ignore_invalid_edits() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><main id='grid'></main>",
+        "--script",
+        r#"const s=grid.style;
+        s.rule='3px solid red, repeat(auto, 7px double blue, 1px solid green), 5px dotted pink';
+        const a=[s.columnRuleColor,s.rowRuleStyle,s.rowRuleWidth];
+        s.columnRuleColor='repeat(auto, red), repeat(auto, green)';
+        s.rowRuleWidth='repeat(0, 2px)';
+        a.push(s.columnRuleColor,s.rowRuleWidth);
+        s.ruleInsetStart='8px';s.rowRuleInsetEnd='4px';
+        a.concat(s.columnRuleInsetJunctionStart,s.rowRuleInsetCapStart,s.rowRuleInsetJunctionEnd)"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            "red, repeat(auto, blue, green), pink",
+            "solid, repeat(auto, double, solid), dotted",
+            "3px, repeat(auto, 7px, 1px), 5px",
+            "red, repeat(auto, blue, green), pink",
+            "3px, repeat(auto, 7px, 1px), 5px",
+            "8px",
+            "8px",
+            "4px"
+        ])
+    );
+}

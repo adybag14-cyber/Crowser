@@ -589,8 +589,8 @@ servo_restyle_damage = "rebuild_box"
 affects = "layout"
 
 [column-rule-color]
-type = "Color"
-initial = "computed_value::T::currentcolor()"
+type = "RuleColor"
+initial = "computed::RuleColor::one(computed::Color::currentcolor())"
 struct = "column"
 servo_pref = "layout.columns.enabled"
 ignored_when_colors_disabled = true
@@ -598,8 +598,8 @@ spec = "https://drafts.csswg.org/css-multicol/#propdef-column-rule-color"
 affects = "paint"
 
 [column-rule-style]
-type = "BorderStyle"
-initial = "computed::BorderStyle::None"
+type = "RuleStyle"
+initial = "computed::RuleStyle::one(computed::BorderStyle::None)"
 struct = "column"
 servo_pref = "layout.columns.enabled"
 animation_type = "discrete"
@@ -607,17 +607,17 @@ spec = "https://drafts.csswg.org/css-multicol/#propdef-column-rule-style"
 affects = "paint"
 
 [column-rule-width]
-type = "BorderSideWidth"
-initial = "computed::BorderSideWidth::medium()"
+type = "RuleWidth"
+initial = "computed::RuleWidth::one(computed::BorderSideWidth::medium())"
 struct = "column"
 servo_pref = "layout.columns.enabled"
-initial_specified_value = "specified::BorderSideWidth::medium()"
+initial_specified_value = "specified::RuleWidth::one(specified::BorderSideWidth::medium())"
 spec = "https://drafts.csswg.org/css-multicol/#propdef-column-rule-width"
 affects = "layout"
 
 [row-rule-color]
-type = "Color"
-initial = "computed_value::T::currentcolor()"
+type = "RuleColor"
+initial = "computed::RuleColor::one(computed::Color::currentcolor())"
 struct = "column"
 servo_pref = "layout.columns.enabled"
 ignored_when_colors_disabled = true
@@ -625,8 +625,8 @@ spec = "https://drafts.csswg.org/css-gaps-1/#propdef-row-rule-color"
 affects = "paint"
 
 [row-rule-style]
-type = "BorderStyle"
-initial = "computed::BorderStyle::None"
+type = "RuleStyle"
+initial = "computed::RuleStyle::one(computed::BorderStyle::None)"
 struct = "column"
 servo_pref = "layout.columns.enabled"
 animation_type = "discrete"
@@ -634,11 +634,11 @@ spec = "https://drafts.csswg.org/css-gaps-1/#propdef-row-rule-style"
 affects = "paint"
 
 [row-rule-width]
-type = "BorderSideWidth"
-initial = "computed::BorderSideWidth::medium()"
+type = "RuleWidth"
+initial = "computed::RuleWidth::one(computed::BorderSideWidth::medium())"
 struct = "column"
 servo_pref = "layout.columns.enabled"
-initial_specified_value = "specified::BorderSideWidth::medium()"
+initial_specified_value = "specified::RuleWidth::one(specified::BorderSideWidth::medium())"
 spec = "https://drafts.csswg.org/css-gaps-1/#propdef-row-rule-width"
 affects = "layout"
 

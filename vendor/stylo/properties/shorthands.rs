@@ -812,28 +812,60 @@ pub mod columns {
     }
 }
 
-// Gap decorations share the border grammar used by column-rule.
+// Gap decorations use the border grammar for each list element.
+#[derive(Clone)]
+struct Stroke(specified::BorderSideWidth,specified::BorderStyle,specified::Color);
+impl Parse for Stroke{
+    fn parse(context:&ParserContext,input:&mut Parser)->Result<Self,ParseError>{
+        let mut width=None;
+        let mut style=None;
+        let mut color=None;
+        loop{
+            try_parse_one!(context,input,width,specified::BorderSideWidth::parse);
+            try_parse_one!(input,style,specified::BorderStyle::parse);
+            try_parse_one!(context,input,color,specified::Color::parse);
+            break;
+        }
+        if width.is_none() && style.is_none() && color.is_none(){
+            return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
+        }
+        Ok(Self(width.unwrap_or_else(specified::BorderSideWidth::medium),
+            style.unwrap_or(specified::BorderStyle::None),color.unwrap_or(specified::Color::CurrentColor)))
+    }
+}
+impl ToCss for Stroke {
+    fn to_css<W:fmt::Write>(&self,dest:&mut CssWriter<W>)->fmt::Result{
+        serialize_directional_border(dest,&self.0,&self.1,&self.2)
+    }
+}
 macro_rules! decoration {
     ($module:ident, $width:ident, $style:ident, $color:ident $(, $w:ident,$s:ident,$c:ident)?) => {
         pub mod $module {
             pub use crate::properties::generated::shorthands::$module::*;
             use super::*;
+            use crate::values::generics::column::RuleList;
             pub fn parse_value(context:&ParserContext,input:&mut Parser)->Result<Longhands,ParseError>{
-                let rule=column_rule::parse_value(context,input)?;
+                let list=RuleList::<Stroke>::parse(context,input)?;
+                let widths=list.map(|s|s.0.clone());
+                let styles=list.map(|s|s.1);
+                let colors=list.map(|s|s.2.clone());
                 Ok(Longhands{
-                    $($w:rule.column_rule_width.clone(),$s:rule.column_rule_style.clone(),$c:rule.column_rule_color.clone(),)?
-                    $width:rule.column_rule_width,$style:rule.column_rule_style,$color:rule.column_rule_color,
+                    $($w:widths.clone(),$s:styles.clone(),$c:colors.clone(),)?
+                    $width:widths,$style:styles,$color:colors,
                 })
             }
             impl<'a> ToCss for LonghandsToSerialize<'a> {
                 fn to_css<W:fmt::Write>(&self,dest:&mut CssWriter<W>)->fmt::Result{
                     $(if self.$w!=self.$width || self.$s!=self.$style || self.$c!=self.$color {return Ok(());})?
-                    serialize_directional_border(dest,self.$width,self.$style,self.$color)
+                    let Ok(ws)=self.$width.paired(self.$style,|w,s|Ok((w.clone(),*s))) else {return Ok(())};
+                    let Ok(list)=ws.paired(self.$color,|(w,s),c|Ok(Stroke(w.clone(),*s,c.clone()))) else {return Ok(())};
+                    list.to_css(dest)
                 }
             }
         }
     }
 }
+decoration!(column_rule,column_rule_width,column_rule_style,column_rule_color);
 decoration!(row_rule,row_rule_width,row_rule_style,row_rule_color);
 decoration!(rule,column_rule_width,column_rule_style,column_rule_color,row_rule_width,row_rule_style,row_rule_color);
 
@@ -866,6 +898,31 @@ fn inset_pair(context:&ParserContext,input:&mut Parser)->Result<[specified::Rule
     let end=input.try_parse(|i|specified::RuleInset::parse(context,i)).unwrap_or_else(|_|start.clone());
     Ok([start,end])
 }
+
+macro_rules! rule_edge {
+    ($module:ident,$a:ident,$($other:ident),+) => {
+        pub mod $module {
+            pub use crate::properties::generated::shorthands::$module::*;
+            use super::*;
+            pub fn parse_value(context:&ParserContext,input:&mut Parser)->Result<Longhands,ParseError>{
+                let value=specified::RuleInset::parse(context,input)?;
+                Ok(expanded!{$($other:value.clone(),)+$a:value})
+            }
+            impl<'a> ToCss for LonghandsToSerialize<'a>{
+                fn to_css<W:fmt::Write>(&self,dest:&mut CssWriter<W>)->fmt::Result{
+                    $(if self.$a!=self.$other{return Ok(());})+
+                    self.$a.to_css(dest)
+                }
+            }
+        }
+    }
+}
+rule_edge!(column_rule_inset_start,column_rule_inset_cap_start,column_rule_inset_junction_start);
+rule_edge!(row_rule_inset_start,row_rule_inset_cap_start,row_rule_inset_junction_start);
+rule_edge!(rule_inset_start,column_rule_inset_cap_start,column_rule_inset_junction_start,row_rule_inset_cap_start,row_rule_inset_junction_start);
+rule_edge!(column_rule_inset_end,column_rule_inset_cap_end,column_rule_inset_junction_end);
+rule_edge!(row_rule_inset_end,row_rule_inset_cap_end,row_rule_inset_junction_end);
+rule_edge!(rule_inset_end,column_rule_inset_cap_end,column_rule_inset_junction_end,row_rule_inset_cap_end,row_rule_inset_junction_end);
 
 macro_rules! edge_insets {
     ($module:ident,$a:ident,$b:ident $(,$a2:ident,$b2:ident)?) => {
@@ -932,40 +989,6 @@ macro_rules! rule_insets {
 rule_insets!(column_rule_inset,column_rule_inset_cap_start,column_rule_inset_cap_end,column_rule_inset_junction_start,column_rule_inset_junction_end);
 rule_insets!(row_rule_inset,row_rule_inset_cap_start,row_rule_inset_cap_end,row_rule_inset_junction_start,row_rule_inset_junction_end);
 rule_insets!(rule_inset,column_rule_inset_cap_start,column_rule_inset_cap_end,column_rule_inset_junction_start,column_rule_inset_junction_end,row_rule_inset_cap_start,row_rule_inset_cap_end,row_rule_inset_junction_start,row_rule_inset_junction_end);
-
-pub mod column_rule {
-    pub use crate::properties::generated::shorthands::column_rule::*;
-
-    use super::*;
-    use crate::properties::longhands::column_rule_color;
-    use crate::properties::longhands::{column_rule_style, column_rule_width};
-
-    pub fn parse_value(
-        context: &ParserContext,
-        input: &mut Parser,
-    ) -> Result<Longhands, ParseError> {
-        let mut column_rule_width = None;
-        let mut column_rule_style = None;
-        let mut column_rule_color = None;
-        let mut parsed = 0;
-        loop {
-            parsed += 1;
-            try_parse_one!(context, input, column_rule_width, column_rule_width::parse);
-            try_parse_one!(context, input, column_rule_style, column_rule_style::parse);
-            try_parse_one!(context, input, column_rule_color, column_rule_color::parse);
-            parsed -= 1;
-            break;
-        }
-        if parsed == 0 {
-            return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
-        }
-        Ok(expanded! {
-            column_rule_width: unwrap_or_initial!(column_rule_width),
-            column_rule_style: unwrap_or_initial!(column_rule_style),
-            column_rule_color: unwrap_or_initial!(column_rule_color),
-        })
-    }
-}
 
 #[cfg(feature = "gecko")]
 pub mod text_wrap {

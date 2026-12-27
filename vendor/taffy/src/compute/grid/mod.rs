@@ -1022,6 +1022,10 @@ pub struct DetailedGridTracksInfo<S: CheapCloneStr = DefaultCheapStr> {
     /// content alignment (`align-content`/`justify-content`), and collapsed tracks.
     pub positions: Vec<Line<f32>>,
 
+    /// Collapsed auto-fit tracks retain their CSSOM line numbers but
+    /// do not produce gutters. A zero-sized explicit track is distinct.
+    pub collapsed: Vec<bool>,
+
     /// The names of each *explicit* grid line. Stored line `i` (0-indexed) bounds the start of
     /// explicit track `i`; use [`DetailedGridTracksInfo::names_for_line`] or
     /// [`DetailedGridTracksInfo::iter_line_names`] for indices relative to the full grid
@@ -1051,6 +1055,8 @@ impl<S: CheapCloneStr> DetailedGridTracksInfo<S> {
             explicit_tracks: track_count.explicit,
             positive_implicit_tracks: track_count.positive_implicit,
             positions: DetailedGridTracksInfo::<S>::positions_from_grid_track_layout(&grid_tracks),
+            collapsed: grid_tracks.iter().filter(|track| track.kind == GridTrackKind::Track)
+                .map(|track|track.is_collapsed).collect(),
             line_names,
         }
     }
