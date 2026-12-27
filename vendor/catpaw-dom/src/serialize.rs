@@ -7,7 +7,7 @@ use std::io;
 use html5ever::serialize::{Serialize, SerializeOpts, Serializer, TraversalScope, serialize};
 use markup5ever::{Namespace, ns};
 
-use crate::arena::{Dom, NodeId, NodeKind};
+use crate::arena::{Dom, FragmentKind, NodeId, NodeKind};
 
 /// A node of a [`Dom`] viewed through html5ever's [`Serialize`] trait.
 pub struct SerializableNode<'a> {
@@ -21,13 +21,18 @@ impl Serialize for SerializableNode<'_> {
         serializer: &mut S,
         traversal_scope: TraversalScope,
     ) -> io::Result<()> {
-        serialize_node(self.dom, self.id, serializer, traversal_scope)
+        serialize_node(self.dom, self.id, serializer, traversal_scope, None)
     }
 }
 
-fn serialize_children<S: Serializer>(dom: &Dom, parent: NodeId, s: &mut S) -> io::Result<()> {
+fn serialize_children<S: Serializer>(
+    dom: &Dom,
+    parent: NodeId,
+    s: &mut S,
+    policy: Option<&ShadowMarkup<'_>>,
+) -> io::Result<()> {
     for c in dom.children(parent) {
-        serialize_node(dom, c, s, TraversalScope::IncludeNode)?;
+        serialize_node(dom, c, s, TraversalScope::IncludeNode, policy)?;
     }
     Ok(())
 }
@@ -37,6 +42,7 @@ fn serialize_node<S: Serializer>(
     id: NodeId,
     s: &mut S,
     scope: TraversalScope,
+    policy: Option<&ShadowMarkup<'_>>,
 ) -> io::Result<()> {
     let include_node = matches!(scope, TraversalScope::IncludeNode);
     match &dom.node(id).kind {
@@ -48,13 +54,58 @@ fn serialize_node<S: Serializer>(
                 )?;
             }
             // A template's children are its contents fragment.
-            serialize_children(dom, el.template_contents.unwrap_or(id), s)?;
+            if let Some(options) = policy
+                && let Some(root) = el.shadow_root
+                && let NodeKind::DocumentFragment(FragmentKind::ShadowRoot {
+                    open,
+                    delegates_focus,
+                    serializable,
+                    clonable,
+                    defer_registry,
+                    manual,
+                    ..
+                }) = dom.kind(root)
+                && ((*serializable && options.serializable) || options.roots.contains(&root))
+            {
+                let template = markup5ever::QualName::new(None, ns!(html), "template".into());
+                let mut attrs = vec![crate::Attr::html(
+                    "shadowrootmode",
+                    if *open { "open" } else { "closed" },
+                )];
+                for (key, present) in [
+                    ("shadowrootdelegatesfocus", *delegates_focus),
+                    ("shadowrootserializable", *serializable),
+                    ("shadowrootslotassignment", *manual),
+                    ("shadowrootclonable", *clonable),
+                    ("shadowrootcustomelementregistry", *defer_registry),
+                ] {
+                    if present {
+                        attrs.push(crate::Attr::html(
+                            key,
+                            if key == "shadowrootslotassignment" {
+                                "manual"
+                            } else {
+                                ""
+                            },
+                        ));
+                    }
+                }
+                s.start_elem(
+                    template.clone(),
+                    attrs.iter().map(|a| (&a.name, a.value.as_str())),
+                )?;
+                serialize_children(dom, root, s, policy)?;
+                s.end_elem(template)?;
+            }
+            serialize_children(dom, el.template_contents.unwrap_or(id), s, policy)?;
             if include_node {
                 s.end_elem(el.name.clone())?;
             }
             Ok(())
         }
-        NodeKind::Document(_) | NodeKind::DocumentFragment(_) => serialize_children(dom, id, s),
+        NodeKind::Document(_) | NodeKind::DocumentFragment(_) => {
+            serialize_children(dom, id, s, policy)
+        }
         NodeKind::Doctype(d) if include_node => s.write_doctype(&d.name),
         NodeKind::Text(t) if include_node => s.write_text(t),
         NodeKind::Comment(t) if include_node => s.write_comment(t),
@@ -64,6 +115,47 @@ fn serialize_node<S: Serializer>(
         // ChildrenOnly on a childless node kind: nothing to emit.
         _ => Ok(()),
     }
+}
+
+struct ShadowMarkup<'a> {
+    dom: &'a Dom,
+    id: NodeId,
+    serializable: bool,
+    roots: &'a [NodeId],
+}
+impl Serialize for ShadowMarkup<'_> {
+    fn serialize<S: Serializer>(
+        &self,
+        serializer: &mut S,
+        scope: TraversalScope,
+    ) -> io::Result<()> {
+        serialize_node(self.dom, self.id, serializer, scope, Some(self))
+    }
+}
+
+/// HTML serialization with explicitly selected or serializable shadow trees.
+pub fn with_shadow(dom: &Dom, id: NodeId, serializable: bool, roots: &[NodeId]) -> String {
+    if !serializable && roots.is_empty() {
+        return to_html(dom, id, true);
+    }
+    let mut buf = Vec::new();
+    let scope = TraversalScope::ChildrenOnly(dom.element(id).map(|e| e.name.clone()));
+    serialize(
+        &mut buf,
+        &ShadowMarkup {
+            dom,
+            id,
+            serializable,
+            roots,
+        },
+        SerializeOpts {
+            scripting_enabled: true,
+            traversal_scope: scope,
+            create_missing_parent: false,
+        },
+    )
+    .expect("serializing into memory cannot fail");
+    String::from_utf8(buf).expect("the HTML serializer emits UTF-8")
 }
 
 /// Serializes `id` to HTML. With `children_only`, the node's own start and

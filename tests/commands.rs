@@ -4584,3 +4584,134 @@ fn scoped_and_global_registration_can_share_a_constructor() {
         json!(["x-inner", "x-outer", true, "x-inner", "NotSupportedError"])
     );
 }
+
+#[test]
+fn declarative_roots_use_real_slots_and_allow_one_matching_attach() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html>
+      <div id="host"><template shadowrootmode="open" shadowrootdelegatesfocus shadowrootclonable shadowrootserializable><slot></slot></template><b>label</b></div>"#,
+        "--script",
+        r#"
+        const h=document.getElementById('host'),s=h.shadowRoot;
+        const c=h.cloneNode(true),r=c.shadowRoot;
+        const out=[s.mode,s.delegatesFocus,h.children.length,h.firstChild.assignedSlot===s.firstChild,
+                   r!==s,r.host===c,r.firstChild.localName,h.innerHTML,h.getHTML({serializableShadowRoots:true})];
+        try {h.attachShadow({mode:'closed'})}catch(e){out.push(e.name)}
+        out.push(h.attachShadow({mode:'open'})===s,s.childNodes.length);
+        try {h.attachShadow({mode:'open'})}catch(e){out.push(e.name)}
+        out"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            "open",
+            true,
+            1,
+            true,
+            true,
+            true,
+            "slot",
+            "<b>label</b>",
+            "<template shadowrootmode=\"open\" shadowrootdelegatesfocus=\"\" shadowrootserializable=\"\" shadowrootclonable=\"\"><slot></slot></template><b>label</b>",
+            "NotSupportedError",
+            true,
+            0,
+            "NotSupportedError"
+        ])
+    );
+}
+
+#[test]
+fn explicit_markup_parsing_enables_declarative_roots_and_deferred_registries() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<body>",
+        "--script",
+        r#"
+        const div=document.createElement('div');
+        const html='<main><template shadowrootmode="open" shadowrootcustomelementregistry><x-msg></x-msg></template></main>';
+        div.innerHTML=html;
+        const a=[div.firstChild.shadowRoot,div.firstChild.firstChild.localName];
+        div.setHTMLUnsafe(html);
+        const s=div.firstChild.shadowRoot,x=s.firstChild;
+        a.push(s.customElementRegistry,x.customElementRegistry);
+        const reg=new CustomElementRegistry();class Msg extends HTMLElement{}
+        reg.define('x-msg',Msg);reg.initialize(s);
+        a.push(x instanceof Msg,x.customElementRegistry===reg);
+        const doc=Document.parseHTMLUnsafe(html);
+        a.push(doc.querySelector('main').shadowRoot.firstChild.localName);
+        a.push(new DOMParser().parseFromString(html,'text/html').querySelector('main').shadowRoot);
+        a"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([null, "template", null, null, true, true, "x-msg", null])
+    );
+}
+
+#[test]
+fn disabled_shadow_features_are_enforced_in_scoped_definitions() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<body>",
+        "--script",
+        r#"
+      const registry=new CustomElementRegistry();
+      registry.define('x-plain',class extends HTMLElement{static disabledFeatures=['shadow']});
+      const x=document.createElement('x-plain',{customElementRegistry:registry});
+      try{x.attachShadow({mode:'open'});'unexpected'}catch(e){e.name}"#,
+    ]);
+    assert_eq!(out, json!("NotSupportedError"));
+}
+
+#[test]
+fn manual_slot_assignment_moves_and_deduplicates_light_children() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html>
+      <div id="host"><template shadowrootmode="open" shadowrootslotassignment="manual" shadowrootserializable><slot></slot><slot></slot></template><i>A</i><i>B</i></div>"#,
+        "--script",
+        r#"
+        const h=document.getElementById('host'),s=h.shadowRoot,[first,second]=s.querySelectorAll('slot'),[a,b]=h.children;
+        const result=[s.slotAssignment,first.assignedNodes().length];
+        first.assign(b,a,b);result.push(first.assignedNodes().map(n=>n.textContent).join(''));
+        second.assign(a);result.push(first.assignedNodes().length,a.assignedSlot===second);
+        a.remove();result.push(second.assignedNodes().length);
+        result.concat(h.getHTML({serializableShadowRoots:true}).includes('shadowrootslotassignment="manual"'))"#,
+    ]);
+    assert_eq!(out, json!(["manual", 0, "BA", 1, true, 0, true]));
+}
+
+#[test]
+fn shadow_content_serialization_requires_opt_in_and_parsed_scripts_stay_inert() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><section id='e'></section>",
+        "--script",
+        r#"
+        const root=e.attachShadow({mode:"closed"});root.innerHTML='<p>private</p>';
+        const h=document.createElement("main");window.probe=0;
+        h.setHTMLUnsafe('<script>probe=17<\/script><p>b</p>');document.body.append(h);
+        let refused=false;try{h.setHTMLUnsafe('bad',{sanitizer:{}})}catch(err){refused=err instanceof TypeError}
+        [probe,e.innerHTML,e.getHTML(),e.getHTML({serializableShadowRoots:true}),
+           e.getHTML({shadowRoots:[root]}),e.shadowRoot,refused]"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            0,
+            "",
+            "",
+            "",
+            "<template shadowrootmode=\"closed\"><p>private</p></template>",
+            null,
+            true
+        ])
+    );
+}

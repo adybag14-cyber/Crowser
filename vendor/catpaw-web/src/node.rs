@@ -659,6 +659,7 @@ pub(crate) fn clone_with_registry(
     let cdata = dom.node(node).cdata;
     let new = dom.create(kind);
     dom.node_mut(new).cdata = cdata;
+    dom.clone_shadow_tree(node, new, false);
     if is_template {
         let contents = dom.create_fragment(FragmentKind::TemplateContents { host: new });
         if let Some(el) = dom.element_mut(new) {

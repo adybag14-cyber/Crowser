@@ -76,6 +76,77 @@ impl ElemName for OwnedElemName {
     }
 }
 
+/// The elements that may have a shadow tree, besides custom elements.
+const HOSTS: &[&str] = &[
+    "article",
+    "aside",
+    "blockquote",
+    "body",
+    "div",
+    "footer",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "header",
+    "main",
+    "nav",
+    "p",
+    "section",
+    "span",
+];
+
+pub fn is_valid_custom_element_name(name: &str) -> bool {
+    const RESERVED: &[&str] = &[
+        "annotation-xml",
+        "color-profile",
+        "font-face",
+        "font-face-src",
+        "font-face-uri",
+        "font-face-format",
+        "font-face-name",
+        "missing-glyph",
+    ];
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !first.is_ascii_lowercase() || !name.contains('-') || RESERVED.contains(&name) {
+        return false;
+    }
+    chars.all(|c| {
+        matches!(c, '-' | '.' | '_' | '0'..='9' | 'a'..='z' | '\u{B7}')
+            || matches!(c as u32,
+                0xC0..=0xD6 | 0xD8..=0xF6 | 0xF8..=0x37D | 0x37F..=0x1FFF | 0x200C..=0x200D
+                | 0x203F..=0x2040 | 0x2070..=0x218F | 0x2C00..=0x2FEF | 0x3001..=0xD7FF
+                | 0xF900..=0xFDCF | 0xFDF0..=0xFFFD | 0x10000..=0xEFFFF)
+    })
+}
+
+/// Native shadow hosts and valid autonomous custom elements.
+pub fn accepts_shadow_root(data: &ElementData) -> bool {
+    let name = &*data.name.local;
+    data.is_html() && (HOSTS.contains(&name) || is_valid_custom_element_name(name))
+}
+
+fn note_parser_registry(dom: &mut Dom, parent: NodeId, node: NodeId) {
+    let deferred = dom.element(parent).is_some_and(|e| e.defer_registry)
+        || matches!(
+            dom.kind(parent),
+            NodeKind::DocumentFragment(
+                FragmentKind::ShadowRoot {
+                    defer_registry: true,
+                    ..
+                } | FragmentKind::TemplateContents { .. }
+            )
+        );
+    if deferred && let Some(data) = dom.element_mut(node) {
+        data.defer_registry = true;
+    }
+}
+
 /// The html5ever tree sink.
 pub struct Sink {
     dom: Rc<RefCell<Dom>>,
@@ -83,6 +154,7 @@ pub struct Sink {
     /// or a scratch fragment when parsing a fragment into a shared arena.
     document: NodeId,
     scratch: bool,
+    declarative: bool,
     errors: RefCell<Vec<Cow<'static, str>>>,
     current_line: Cell<u64>,
     xml_cdata: Cell<bool>,
@@ -107,6 +179,7 @@ impl Sink {
             dom,
             document,
             scratch: false,
+            declarative: true,
             errors: RefCell::new(Vec::new()),
             current_line: Cell::new(1),
             xml_cdata: Cell::new(false),
@@ -120,6 +193,7 @@ impl Sink {
             dom,
             document: root,
             scratch: true,
+            declarative: false,
             errors: RefCell::new(Vec::new()),
             current_line: Cell::new(1),
             xml_cdata: Cell::new(false),
@@ -229,7 +303,10 @@ impl TreeSink for Sink {
 
     fn append(&self, parent: &NodeId, child: NodeOrText<NodeId>) {
         self.with(|dom| match child {
-            NodeOrText::AppendNode(n) => dom.append_child(*parent, n),
+            NodeOrText::AppendNode(n) => {
+                note_parser_registry(dom, *parent, n);
+                dom.append_child(*parent, n)
+            }
             NodeOrText::AppendText(t) if self.xml_cdata.get() => {
                 let node = dom.create_cdata(&*t);
                 dom.append_child(*parent, node);
@@ -301,7 +378,10 @@ impl TreeSink for Sink {
                 .parent(*sibling)
                 .expect("append_before_sibling: sibling has no parent");
             match new_node {
-                NodeOrText::AppendNode(n) => dom.insert_before(parent, n, Some(*sibling)),
+                NodeOrText::AppendNode(n) => {
+                    note_parser_registry(dom, parent, n);
+                    dom.insert_before(parent, n, Some(*sibling))
+                }
                 NodeOrText::AppendText(t) => {
                     if let Some(prev) = dom.prev_sibling(*sibling)
                         && let NodeKind::Text(s) = &mut dom.node_mut(prev).kind
@@ -365,9 +445,55 @@ impl TreeSink for Sink {
         self.with(|dom| clone_option_into_selectedcontent(dom, *option));
     }
 
-    // `attach_declarative_shadow` keeps the default (`false`) until shadow
-    // trees land with the DOM APIs in M1; the `<template>` then stays in the
-    // tree as an ordinary template element.
+    fn allow_declarative_shadow_roots(&self, _parent: &NodeId) -> bool {
+        self.declarative
+    }
+
+    fn attach_declarative_shadow(
+        &self,
+        host: &NodeId,
+        template: &NodeId,
+        attrs: &[Attribute],
+    ) -> bool {
+        self.with(|dom| {
+            let Some(data) = dom.element(*host) else {
+                return false;
+            };
+            if data.shadow_root.is_some()
+                || !accepts_shadow_root(data)
+                || dom.disabled_shadow.contains(&data.name.local.to_string())
+            {
+                return false;
+            }
+            let Some(root) = dom.element(*template).and_then(|t| t.template_contents) else {
+                return false;
+            };
+            let attr = |name: &str| attrs.iter().find(|a| &*a.name.local == name);
+            let Some(mode) = attr("shadowrootmode") else {
+                return false;
+            };
+            let open = mode.value.eq_ignore_ascii_case("open");
+            if !open && !mode.value.eq_ignore_ascii_case("closed") {
+                return false;
+            }
+            // The tree builder continues inserting into the template's
+            // content fragment. Give that same fragment its new host now.
+            dom.node_mut(root).kind = NodeKind::DocumentFragment(FragmentKind::ShadowRoot {
+                host: *host,
+                open,
+                declarative: true,
+                manual: attr("shadowrootslotassignment")
+                    .is_some_and(|a| a.value.eq_ignore_ascii_case("manual")),
+                clonable: attr("shadowrootclonable").is_some(),
+                serializable: attr("shadowrootserializable").is_some(),
+                delegates_focus: attr("shadowrootdelegatesfocus").is_some(),
+                defer_registry: attr("shadowrootcustomelementregistry").is_some(),
+            });
+            dom.adopt_subtree(root, dom.owner_document(*host));
+            dom.element_mut(*host).unwrap().shadow_root = Some(root);
+            true
+        })
+    }
 }
 
 /// <https://html.spec.whatwg.org/multipage/#maybe-clone-an-option-into-selectedcontent>
@@ -448,7 +574,8 @@ pub fn parse_html_fragment(input: &str, context: &str, options: &HtmlParseOption
         None => (ns!(html), context),
     };
     let context_name = QualName::new(None, ns, LocalName::from(local));
-    let sink = Sink::new(Dom::with_url(options.url.clone()));
+    let mut sink = Sink::new(Dom::with_url(options.url.clone()));
+    sink.declarative = false;
     parse_fragment(
         sink,
         parse_opts(options),
@@ -468,6 +595,17 @@ pub fn parse_fragment_into(
     context: NodeId,
     scripting_enabled: bool,
 ) -> NodeId {
+    parse_fragment_with_shadow(dom, input, context, scripting_enabled, false)
+}
+
+/// The explicit markup APIs can opt in to declarative roots.
+pub fn parse_fragment_with_shadow(
+    dom: &Rc<RefCell<Dom>>,
+    input: &str,
+    context: NodeId,
+    scripting_enabled: bool,
+    declarative: bool,
+) -> NodeId {
     let (root, form) = {
         let mut d = dom.borrow_mut();
         let form = std::iter::once(context)
@@ -479,7 +617,8 @@ pub fn parse_fragment_into(
         scripting_enabled,
         ..HtmlParseOptions::default()
     };
-    let sink = Sink::scratch(dom.clone(), root);
+    let mut sink = Sink::scratch(dom.clone(), root);
+    sink.declarative = declarative;
     let _ =
         parse_fragment_for_element(sink, parse_opts(&options), context, scripting_enabled, form)
             .one(StrTendril::from(input));
@@ -502,7 +641,19 @@ pub fn parse_document_into(
     input: &str,
     options: &HtmlParseOptions,
 ) {
-    let sink = Sink::for_document(dom.clone(), document);
+    parse_document_with_shadow(dom, document, input, options, options.scripting_enabled);
+}
+
+/// Parse a document with an explicit declarative root policy.
+pub fn parse_document_with_shadow(
+    dom: &Rc<RefCell<Dom>>,
+    document: NodeId,
+    input: &str,
+    options: &HtmlParseOptions,
+    declarative: bool,
+) {
+    let mut sink = Sink::for_document(dom.clone(), document);
+    sink.declarative = declarative;
     let _ = parse_document(sink, parse_opts(options)).one(StrTendril::from(input));
     dom.borrow_mut().adopt_subtree(document, document);
 }
@@ -960,6 +1111,9 @@ mod rendered_children_tests {
             delegates_focus: false,
             clonable: false,
             serializable: false,
+            declarative: false,
+            manual: false,
+            defer_registry: false,
         });
         dom.element_mut(card).unwrap().shadow_root = Some(shadow);
         let heading = dom.create_html_element("h1", Vec::new());

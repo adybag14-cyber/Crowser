@@ -2735,6 +2735,125 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
             },
         );
     }
+    if def.id == I::HTMLSlotElement {
+        define_op(
+            ctx,
+            member_holder,
+            &OpDef {
+                name: "assign",
+                length: 0,
+                func: |this, args, ctx| {
+                    let slot = this_node(this, I::HTMLSlotElement, ctx)?;
+                    let nodes = args
+                        .iter()
+                        .map(|v| node_from_js(v, I::Node, ctx))
+                        .collect::<JsResult<Vec<_>>>()?;
+                    let result =
+                        with_cx(ctx, |cx| catpaw_web::element::assign_slot(cx, slot, &nodes));
+                    ret(result, ctx)
+                },
+            },
+        );
+    }
+    if def.id == I::HTMLTemplateElement {
+        for (property, attr) in [
+            ("shadowRootMode", "shadowrootmode"),
+            ("shadowRootSlotAssignment", "shadowrootslotassignment"),
+        ] {
+            let get = NativeFunction::from_copy_closure(move |this, _, ctx| {
+                let node = this_node(this, I::HTMLTemplateElement, ctx)?;
+                let raw = runtime(ctx)
+                    .page
+                    .dom
+                    .borrow()
+                    .attr(node, attr)
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                let value = if attr == "shadowrootmode" {
+                    match raw.as_str() {
+                        "open" => "open",
+                        "closed" => "closed",
+                        _ => "",
+                    }
+                } else if raw == "manual" {
+                    "manual"
+                } else {
+                    "named"
+                };
+                Ok(JsString::from(value).into())
+            });
+            let set = NativeFunction::from_copy_closure(move |this, args, ctx| {
+                let node = this_node(this, I::HTMLTemplateElement, ctx)?;
+                let value = string_from_js(arg(args, 0), ctx)?;
+                with_ce_reactions(ctx, |ctx| {
+                    let result = with_cx(ctx, |cx| {
+                        catpaw_web::element::set_template_keyword(cx, node, attr, value)
+                    });
+                    ret(result, ctx)
+                })
+            });
+            member_holder.insert_property(
+                JsString::from(property),
+                PropertyDescriptor::builder()
+                    .get(function(ctx, get, property, 0, false))
+                    .set(function(ctx, set, property, 1, false))
+                    .enumerable(true)
+                    .configurable(true)
+                    .build(),
+            );
+        }
+    }
+    if matches!(def.id, I::Element | I::ShadowRoot) {
+        define_op(
+            ctx,
+            member_holder,
+            &OpDef {
+                name: "getHTML",
+                length: 0,
+                func: |this, args, ctx| {
+                    let node = this_node(this, I::Node, ctx)?;
+                    let opts = dictionary_object(arg(args, 0), "GetHTMLOptions")?;
+                    let serializable = dictionary_member(&opts, "serializableShadowRoots", ctx)?
+                        .is_some_and(|v| v.to_boolean());
+                    let roots = match dictionary_member(&opts, "shadowRoots", ctx)? {
+                        Some(values) => sequence_from_js(&values, ctx, |item, ctx| {
+                            node_from_js(item, I::ShadowRoot, ctx)
+                        })?,
+                        None => vec![],
+                    };
+                    let r = with_cx(ctx, |cx| {
+                        catpaw_web::element::get_html(cx, node, serializable, &roots)
+                    });
+                    ret(r, ctx)
+                },
+            },
+        );
+        define_op(
+            ctx,
+            member_holder,
+            &OpDef {
+                name: "setHTMLUnsafe",
+                length: 1,
+                func: |this, args, ctx| {
+                    require_args(args, 1, "setHTMLUnsafe")?;
+                    let options = dictionary_object(arg(args, 1), "HTML parsing options")?;
+                    if dictionary_member(&options, "sanitizer", ctx)?.is_some() {
+                        return Err(type_error(
+                            "A sanitizer is not implemented for this parsing API",
+                        ));
+                    }
+                    let node = this_node(this, I::Node, ctx)?;
+                    let markup = string_from_js(arg(args, 0), ctx)?;
+                    with_ce_reactions(ctx, |ctx| {
+                        let r = with_cx(ctx, |cx| {
+                            catpaw_web::element::set_html_unsafe(cx, node, &markup)
+                        });
+                        ret(r, ctx)
+                    })
+                },
+            },
+        );
+    }
     if matches!(def.id, I::Document | I::Element | I::ShadowRoot) {
         define_attr(
             ctx,
@@ -2904,6 +3023,30 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
         && let Some(parent_constructor) = rt.constructors.borrow()[parent as usize].clone()
     {
         constructor.set_prototype(Some(parent_constructor));
+    }
+    if def.id == I::Document {
+        define_op(
+            ctx,
+            &constructor,
+            &OpDef {
+                name: "parseHTMLUnsafe",
+                length: 1,
+                func: |_, args, ctx| {
+                    require_args(args, 1, "parseHTMLUnsafe")?;
+                    let options = dictionary_object(arg(args, 1), "HTML parsing options")?;
+                    if dictionary_member(&options, "sanitizer", ctx)?.is_some() {
+                        return Err(type_error(
+                            "A sanitizer is not implemented for this parsing API",
+                        ));
+                    }
+                    let markup = string_from_js(arg(args, 0), ctx)?;
+                    let doc = with_cx(ctx, |cx| {
+                        catpaw_web::element::parse_html_unsafe(cx, &markup)
+                    });
+                    Ok(runtime(ctx).wrap_node(doc, ctx))
+                },
+            },
+        );
     }
     constructor.insert_property(
         js_string!("prototype"),

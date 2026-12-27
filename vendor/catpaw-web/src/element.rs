@@ -322,6 +322,104 @@ pub(crate) fn parse_with_registry(
     fragment
 }
 
+pub fn assign_slot(cx: &mut Cx<'_>, slot: NodeId, nodes: &[NodeId]) -> Fallible<()> {
+    node::check(cx, slot)?;
+    {
+        let dom = cx.dom();
+        if nodes.iter().any(|&n| {
+            !dom.contains(n) || !matches!(dom.kind(n), NodeKind::Text(_) | NodeKind::Element(_))
+        }) {
+            return Err(Exception::type_error(
+                "Only text and elements can be assigned",
+            ));
+        }
+    }
+    let changed = cx.dom_mut().assign_slot(slot, nodes);
+    if !changed.is_empty() {
+        crate::layout::invalidate_resources(cx.page);
+        cx.page.queue_microtask(move |cx| {
+            for id in changed {
+                if cx.dom().contains(id) {
+                    crate::events::fire(
+                        cx,
+                        catpaw_js::EventTargetRef::Node(id),
+                        "slotchange",
+                        true,
+                        false,
+                    );
+                }
+            }
+        });
+    }
+    Ok(())
+}
+
+pub fn set_template_keyword(
+    cx: &mut Cx<'_>,
+    element: NodeId,
+    name: &str,
+    value: String,
+) -> Fallible<()> {
+    set_attr(cx, element, name, value)
+}
+
+/// The explicit HTML parsing APIs enable declarative roots. Fragment
+/// parsing still leaves script elements inert.
+pub fn set_html_unsafe(cx: &mut Cx<'_>, node: NodeId, markup: &str) -> Fallible<()> {
+    node::check(cx, node)?;
+    let (context, target) = {
+        let dom = cx.dom();
+        if let Some(host) = dom.shadow_host(node) {
+            (host, node)
+        } else if dom.is_element(node) {
+            (node, inner_target(&dom, node))
+        } else {
+            return Err(Exception::type_error("Expected an Element or ShadowRoot"));
+        }
+    };
+    let fragment =
+        catpaw_dom::html::parse_fragment_with_shadow(&cx.page.dom, markup, context, true, true);
+    crate::custom_elements::associate_fragment(cx.page, fragment, node);
+    crate::custom_elements::subtree_created(cx.page, fragment);
+    node::replace_all(cx, Some(fragment), target);
+    Ok(())
+}
+
+pub fn parse_html_unsafe(cx: &mut Cx<'_>, markup: &str) -> NodeId {
+    let doc = cx.dom_mut().create_document(catpaw_dom::DocumentData {
+        url: Some(cx.page.url.borrow().clone()),
+        ..Default::default()
+    });
+    catpaw_dom::html::parse_document_with_shadow(
+        &cx.page.dom,
+        doc,
+        markup,
+        &catpaw_dom::HtmlParseOptions {
+            scripting_enabled: false,
+            ..Default::default()
+        },
+        true,
+    );
+    doc
+}
+
+pub fn get_html(
+    cx: &Cx<'_>,
+    node: NodeId,
+    serializable: bool,
+    roots: &[NodeId],
+) -> Fallible<String> {
+    node::check(cx, node)?;
+    let dom = cx.dom();
+    let target = inner_target(&dom, node);
+    Ok(catpaw_dom::serialize::with_shadow(
+        &dom,
+        target,
+        serializable,
+        roots,
+    ))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Position {
     BeforeBegin,

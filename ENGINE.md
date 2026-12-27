@@ -253,3 +253,7 @@ Grid, flex and column gaps accept comma-separated rule lists, positive integer r
 ## 0.3.0-dev.37 development
 
 [Scoped custom-element registries](https://html.spec.whatwg.org/multipage/custom-elements.html#custom-elements-api) now own separate names, callbacks, pending definitions and constructor lookups. Elements and shadow roots can retain an explicit registry or defer upgrades with a null registry. Fragment parsing, creation, initialization and cloning carry that association. The page keeps in-use registries alive for its lifetime. Declarative shadow trees, cross-window registries, import and adoption semantics and some constructor reentry cases still need work.
+
+## 0.3.0-dev.38 development
+
+[Declarative shadow roots](https://html.spec.whatwg.org/multipage/parsing.html#parsing-main-inhead) attach during document parsing, and the explicit HTML parsing APIs can opt in. Ordinary innerHTML stays inert. Shadow roots support a same-mode initialization call, template attributes, opt-in cloning and explicit serialization. Manual slot assignment updates the ordered node list and queues slotchange. A registry can defer upgrades in declarative markup. Partial cases include slot event timing, adoption between windows, element internals, and script interaction during parser reentry. The HTML parsing APIs reject an explicit sanitizer option because sanitization is unavailable.

@@ -62,6 +62,8 @@ pub struct ElementData {
     pub is_value: Option<String>,
     /// The shadow root attached to the element, if any.
     pub shadow_root: Option<NodeId>,
+    /// A parser-created descendant of a deferred shadow tree.
+    pub defer_registry: bool,
     /// Selector state is distinct from the content attributes. Writes
     /// participate in the style journal without synthesizing mutations.
     pub focused: bool,
@@ -100,6 +102,7 @@ impl ElementData {
             custom_element_state: CustomElementState::Undefined,
             is_value: None,
             shadow_root: None,
+            defer_registry: false,
             focused: false,
             focus_within: false,
             checked: None,
@@ -216,6 +219,9 @@ pub enum FragmentKind {
         delegates_focus: bool,
         clonable: bool,
         serializable: bool,
+        declarative: bool,
+        manual: bool,
+        defer_registry: bool,
     },
 }
 
@@ -351,6 +357,8 @@ const JOURNAL_LIMIT: usize = 4096;
 #[derive(Debug)]
 pub struct Dom {
     nodes: SlotMap<NodeId, Node>,
+    manual_slots: std::collections::HashMap<NodeId, Vec<NodeId>>,
+    pub(crate) disabled_shadow: std::collections::HashSet<String>,
     document: NodeId,
     /// The number of changes ever logged: always `journal_base` plus the
     /// length of `journal`.
@@ -381,6 +389,8 @@ impl Dom {
             version: 0,
             journal: Vec::new(),
             journal_base: 0,
+            manual_slots: Default::default(),
+            disabled_shadow: Default::default(),
             changes: None,
         }
     }
@@ -863,6 +873,44 @@ impl Dom {
         RenderedChildren::Children(self.children(id))
     }
 
+    /// The streaming parser consults definitions already registered by
+    /// scripts earlier in the document.
+    pub fn disable_shadow_for(&mut self, name: String) {
+        self.disabled_shadow.insert(name);
+    }
+
+    /// Manual assignments have ordered-set semantics. A slottable moves
+    /// away from any prior slot, even before the host is connected.
+    pub fn assign_slot(&mut self, slot: NodeId, assigned: &[NodeId]) -> Vec<NodeId> {
+        let mut seen = std::collections::HashSet::new();
+        let assigned = assigned
+            .iter()
+            .copied()
+            .filter(|n| seen.insert(*n))
+            .collect::<Vec<_>>();
+        let mut changed = Vec::new();
+        for (&key, list) in &mut self.manual_slots {
+            if key == slot {
+                continue;
+            }
+            let before = list.len();
+            list.retain(|id| !seen.contains(id));
+            if list.len() != before {
+                changed.push(key);
+            }
+        }
+        let prev = self.manual_slots.entry(slot).or_default();
+        if *prev != assigned {
+            *prev = assigned;
+            changed.push(slot);
+        }
+        changed.retain(|&n| self.contains(n));
+        for &n in &changed {
+            self.log(Change::Data(n));
+        }
+        changed
+    }
+
     /// The host's children assigned to a `slot` element in a shadow tree:
     /// elements whose `slot` attribute names it, and for the default slot
     /// the elements without one and the text nodes. Empty for a slot
@@ -880,6 +928,19 @@ impl Dom {
         else {
             return Vec::new();
         };
+        if matches!(
+            self.kind(root),
+            NodeKind::DocumentFragment(FragmentKind::ShadowRoot { manual: true, .. })
+        ) {
+            return self
+                .manual_slots
+                .get(&slot)
+                .into_iter()
+                .flatten()
+                .copied()
+                .filter(|&n| self.contains(n) && self.parent(n) == Some(*host))
+                .collect();
+        }
         let name = el.attr("name").unwrap_or_default();
         // Of slots with the same name, the first in tree order takes the
         // nodes.
@@ -937,6 +998,15 @@ impl Dom {
     pub fn assigned_slot(&self, node: NodeId) -> Option<NodeId> {
         let parent = self.parent(node)?;
         let shadow = self.element(parent)?.shadow_root?;
+        if matches!(
+            self.kind(shadow),
+            NodeKind::DocumentFragment(FragmentKind::ShadowRoot { manual: true, .. })
+        ) {
+            return self.manual_slots.iter().find_map(|(&slot, nodes)| {
+                (self.contains(slot) && self.root_of(slot) == shadow && nodes.contains(&node))
+                    .then_some(slot)
+            });
+        }
         let name = match &self.nodes[node].kind {
             NodeKind::Element(el) => el.attr("slot").unwrap_or_default(),
             NodeKind::Text(_) => "",
@@ -1133,6 +1203,45 @@ impl Dom {
         }
     }
 
+    /// Copy the opt-in shadow tree independently of ordinary children.
+    pub fn clone_shadow_tree(&mut self, source: NodeId, target: NodeId, deep: bool) {
+        let Some(root) = self.element(source).and_then(|e| e.shadow_root) else {
+            return;
+        };
+        let NodeKind::DocumentFragment(FragmentKind::ShadowRoot {
+            open,
+            delegates_focus,
+            clonable: true,
+            serializable,
+            declarative,
+            manual,
+            defer_registry,
+            ..
+        }) = self.kind(root).clone()
+        else {
+            return;
+        };
+        let copy = self.create_fragment(FragmentKind::ShadowRoot {
+            host: target,
+            open,
+            delegates_focus,
+            clonable: true,
+            serializable,
+            declarative,
+            manual,
+            defer_registry,
+        });
+        self.nodes[copy].owner = self.nodes[target].owner;
+        self.element_mut(target).unwrap().shadow_root = Some(copy);
+        if deep {
+            let children: Vec<_> = self.children(root).collect();
+            for child in children {
+                let cloned = self.clone_subtree(child);
+                self.append_child(copy, cloned);
+            }
+        }
+    }
+
     /// Deep-clones `id` (including template contents) into a new detached
     /// subtree and returns its root. Parser flags such as "already started"
     /// and the form owner are not copied, per the DOM cloning steps.
@@ -1144,6 +1253,7 @@ impl Dom {
                 cloned.mathml_annotation_xml_integration_point =
                     el.mathml_annotation_xml_integration_point;
                 cloned.is_value = el.is_value.clone();
+                cloned.defer_registry = el.defer_registry;
                 (NodeKind::Element(cloned), el.template_contents)
             }
             other => (other.clone(), None),
@@ -1155,6 +1265,7 @@ impl Dom {
         let new = self.create(kind);
         self.nodes[new].owner = if is_document { new } else { owner };
         self.nodes[new].cdata = self.nodes[id].cdata;
+        self.clone_shadow_tree(id, new, true);
         if let Some(contents) = template_contents {
             let new_contents = self.create_fragment(FragmentKind::TemplateContents { host: new });
             self.nodes[new_contents].owner = owner;

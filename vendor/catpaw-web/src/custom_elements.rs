@@ -23,6 +23,7 @@ pub struct Definition {
     local_name: String,
     pub(crate) constructor: Callback,
     observed_attributes: Vec<String>,
+    disable_shadow: bool,
     connected: Option<Callback>,
     disconnected: Option<Callback>,
     connected_move: Option<Callback>,
@@ -98,6 +99,17 @@ fn receiver(page: &PageState, id: ObjectId) -> Scope {
 pub(crate) fn association(page: &PageState, dom: &Dom, node: NodeId) -> Scope {
     if let Some(&scope) = page.custom_elements.associations.borrow().get(&node) {
         return scope;
+    }
+    if dom.element(node).is_some_and(|e| e.defer_registry)
+        || matches!(
+            dom.kind(node),
+            catpaw_dom::NodeKind::DocumentFragment(catpaw_dom::FragmentKind::ShadowRoot {
+                defer_registry: true,
+                ..
+            })
+        )
+    {
+        return Scope::Null;
     }
     let doc = dom.owner_document(node);
     if node != doc
@@ -175,6 +187,9 @@ pub(crate) fn associate_fragment(page: &PageState, root: NodeId, context: NodeId
                 continue;
             };
             remember(page, node, scope);
+            if let Some(shadow) = element.shadow_root {
+                pending.push((shadow, association(page, &dom, shadow)));
+            }
             if let Some(fragment) = element.template_contents {
                 pending.push((fragment, Scope::Null));
             }
@@ -189,8 +204,18 @@ pub(crate) fn copy_associations(
     override_scope: Option<Scope>,
 ) {
     let dom = page.dom.borrow();
-    for (from, to) in dom.traverse(original).zip(dom.traverse(copy)) {
-        if !dom.is_element(to) {
+    let mut pairs = vec![(original, copy)];
+    while let Some((from, to)) = pairs.pop() {
+        pairs.extend(dom.children(from).zip(dom.children(to)));
+        if let (Some(a), Some(b)) = (dom.element(from), dom.element(to)) {
+            if let (Some(old), Some(new)) = (a.shadow_root, b.shadow_root) {
+                pairs.push((old, new));
+            }
+            if let (Some(old), Some(new)) = (a.template_contents, b.template_contents) {
+                pairs.push((old, new));
+            }
+        }
+        if !dom.is_element(to) && dom.shadow_host(to).is_none() {
             continue;
         }
         let scope = association(page, &dom, from);
@@ -257,32 +282,7 @@ pub fn get_name(cx: &mut Cx<'_>, this: ObjectId, ctor: &Callback) -> Option<Stri
 }
 
 /// <https://html.spec.whatwg.org/multipage/custom-elements.html#valid-custom-element-name>
-pub(crate) fn is_valid_custom_element_name(name: &str) -> bool {
-    const RESERVED: &[&str] = &[
-        "annotation-xml",
-        "color-profile",
-        "font-face",
-        "font-face-src",
-        "font-face-uri",
-        "font-face-format",
-        "font-face-name",
-        "missing-glyph",
-    ];
-    let mut chars = name.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    if !first.is_ascii_lowercase() || !name.contains('-') || RESERVED.contains(&name) {
-        return false;
-    }
-    chars.all(|c| {
-        matches!(c, '-' | '.' | '_' | '0'..='9' | 'a'..='z' | '\u{B7}')
-            || matches!(c as u32,
-                0xC0..=0xD6 | 0xD8..=0xF6 | 0xF8..=0x37D | 0x37F..=0x1FFF | 0x200C..=0x200D
-                | 0x203F..=0x2040 | 0x2070..=0x218F | 0x2C00..=0x2FEF | 0x3001..=0xD7FF
-                | 0xF900..=0xFDCF | 0xFDF0..=0xFFFD | 0x10000..=0xEFFFF)
-    })
-}
+pub(crate) use catpaw_dom::html::is_valid_custom_element_name;
 
 /// The definition for an element with `local_name` and `is` value, by index.
 fn lookup(page: &PageState, scope: Scope, local_name: &str, is: Option<&str>) -> Option<u32> {
@@ -304,6 +304,24 @@ fn definition_for(page: &PageState, dom: &Dom, element: NodeId) -> Option<u32> {
     let is_attribute = data.attr("is").map(str::to_string);
     let is = data.is_value.as_deref().or(is_attribute.as_deref());
     lookup(page, association(page, dom, element), &data.name.local, is)
+}
+
+pub(crate) fn shadow_disabled(page: &PageState, dom: &Dom, node: NodeId) -> bool {
+    let Some(element) = dom.element(node) else {
+        return false;
+    };
+    let index = match element.custom_element_state {
+        CustomElementState::Custom(index) => Some(index),
+        _ => lookup(
+            page,
+            association(page, dom, node),
+            &element.name.local,
+            element.is_value.as_deref(),
+        ),
+    };
+    index
+        .and_then(|index| with_definition(page, index, |def| def.disable_shadow))
+        .unwrap_or(false)
 }
 
 pub fn with_definition<R>(
@@ -910,8 +928,16 @@ impl web::CustomElementRegistryImpl for Web {
                     observed_attributes = cx.script.to_string_sequence(&observed)?;
                 }
             }
+            let disabled = cx.script.get_property(&class, "disabledFeatures")?;
+            let disable_shadow = !matches!(disabled, Value::Undefined)
+                && cx
+                    .script
+                    .to_string_sequence(&disabled)?
+                    .iter()
+                    .any(|name| name == "shadow");
             Ok(Definition {
                 scope,
+                disable_shadow,
                 name: name.clone(),
                 local_name: local_name.clone(),
                 constructor: constructor.clone(),
@@ -926,6 +952,9 @@ impl web::CustomElementRegistryImpl for Web {
         })();
         page.custom_elements.defining.borrow_mut().remove(&scope);
         let definition = read?;
+        if scope == Scope::Global && definition.disable_shadow {
+            cx.dom_mut().disable_shadow_for(name.clone());
+        }
         retain_scope(cx, scope);
 
         page.custom_elements

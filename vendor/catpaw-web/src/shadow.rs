@@ -12,28 +12,6 @@ use crate::generated::{self as web, ShadowRootMode, SlotAssignmentMode};
 use crate::page::Cx;
 use crate::{Web, custom_elements, node};
 
-/// The elements that may have a shadow tree, besides custom elements.
-const HOSTS: &[&str] = &[
-    "article",
-    "aside",
-    "blockquote",
-    "body",
-    "div",
-    "footer",
-    "h1",
-    "h2",
-    "h3",
-    "h4",
-    "h5",
-    "h6",
-    "header",
-    "main",
-    "nav",
-    "p",
-    "section",
-    "span",
-];
-
 /// <https://dom.spec.whatwg.org/#dom-element-attachshadow>
 pub(crate) fn attach(cx: &mut Cx<'_>, host: NodeId, init: web::ShadowRootInit) -> Fallible<NodeId> {
     node::check(cx, host)?;
@@ -44,20 +22,31 @@ pub(crate) fn attach(cx: &mut Cx<'_>, host: NodeId, init: web::ShadowRootInit) -
                 "Only elements can host a shadow tree",
             ));
         };
-        let local = &*data.name.local;
-        let allowed = data.is_html()
-            && (HOSTS.contains(&local)
-                || custom_elements::is_valid_custom_element_name(local)
-                || data
-                    .is_value
-                    .as_deref()
-                    .is_some_and(custom_elements::is_valid_custom_element_name));
-        if !allowed {
-            return Err(Exception::not_supported(format!(
-                "A <{local}> element cannot host a shadow tree"
-            )));
+        if !catpaw_dom::html::accepts_shadow_root(data)
+            || custom_elements::shadow_disabled(cx.page, &dom, host)
+        {
+            return Err(Exception::not_supported(
+                "Element cannot host a shadow tree",
+            ));
         }
-        if data.shadow_root.is_some() {
+        if let Some(root) = data.shadow_root {
+            if let NodeKind::DocumentFragment(FragmentKind::ShadowRoot {
+                declarative: true,
+                open,
+                ..
+            }) = dom.kind(root)
+                && *open == (init.mode == ShadowRootMode::Open)
+            {
+                drop(dom);
+                if let NodeKind::DocumentFragment(FragmentKind::ShadowRoot {
+                    declarative, ..
+                }) = &mut cx.dom_mut().node_mut(root).kind
+                {
+                    *declarative = false;
+                }
+                node::replace_all(cx, None, root);
+                return Ok(root);
+            }
             return Err(Exception::not_supported(
                 "The element already hosts a shadow tree",
             ));
@@ -71,6 +60,9 @@ pub(crate) fn attach(cx: &mut Cx<'_>, host: NodeId, init: web::ShadowRootInit) -
         delegates_focus: init.delegates_focus,
         clonable: init.clonable,
         serializable: init.serializable,
+        declarative: false,
+        manual: init.slot_assignment == SlotAssignmentMode::Manual,
+        defer_registry: init.custom_element_registry == Some(None),
     };
     let mut dom = cx.dom_mut();
     let shadow = dom.create_fragment(kind);
@@ -89,6 +81,7 @@ struct Facts {
     delegates_focus: bool,
     clonable: bool,
     serializable: bool,
+    manual: bool,
 }
 
 fn facts(cx: &Cx<'_>, this: NodeId) -> Fallible<Facts> {
@@ -100,12 +93,15 @@ fn facts(cx: &Cx<'_>, this: NodeId) -> Fallible<Facts> {
             delegates_focus,
             clonable,
             serializable,
+            manual,
+            ..
         }) => Ok(Facts {
             host: *host,
             open: *open,
             delegates_focus: *delegates_focus,
             clonable: *clonable,
             serializable: *serializable,
+            manual: *manual,
         }),
         _ => Err(Exception::type_error("The node is not a shadow root")),
     }
@@ -129,8 +125,11 @@ impl web::ShadowRootImpl for Web {
     }
 
     fn slot_assignment(cx: &mut Cx<'_>, this: NodeId) -> Fallible<SlotAssignmentMode> {
-        facts(cx, this)?;
-        Ok(SlotAssignmentMode::Named)
+        Ok(if facts(cx, this)?.manual {
+            SlotAssignmentMode::Manual
+        } else {
+            SlotAssignmentMode::Named
+        })
     }
 
     fn clonable(cx: &mut Cx<'_>, this: NodeId) -> Fallible<bool> {
