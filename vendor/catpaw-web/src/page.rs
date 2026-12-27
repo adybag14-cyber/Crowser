@@ -132,6 +132,8 @@ pub struct PageConfig {
     pub script_budget: Option<std::time::Duration>,
     /// The embedder can opt out when it supplies image bytes itself.
     pub load_images: bool,
+    /// Load HTML resources inside object and embed using the nested page policy.
+    pub load_document_embeds: bool,
     pub load_media: bool,
     pub load_fonts: bool,
     /// Session history entries before and after this document, for
@@ -174,6 +176,7 @@ impl Default for PageConfig {
             tab: 0,
             timezone_offset_minutes: 0,
             script_budget: Some(std::time::Duration::from_secs(10)),
+            load_document_embeds: true,
             load_images: false,
             load_media: false,
             load_fonts: false,

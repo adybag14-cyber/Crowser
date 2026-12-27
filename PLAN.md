@@ -479,3 +479,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 
 - [x] Separate canvas buffer dimensions from layout and recheck the generated sideways text regression.
 - [ ] Paint embedded documents, then extend motion path geometry and fragmentation.
+
+- [x] Paint embedded documents and recheck the initial empty document regression. Next implement CSS motion paths.

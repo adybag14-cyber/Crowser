@@ -2683,6 +2683,38 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
             )),
         );
     }
+    if def.id == I::HTMLObjectElement {
+        define_attr(
+            ctx,
+            member_holder,
+            &AttrDef {
+                name: "contentDocument",
+                setter: None,
+                getter: |this, _, ctx| {
+                    let node = this_node(this, I::HTMLObjectElement, ctx)?;
+                    let result = with_cx(ctx, |cx| {
+                        <catpaw_web::Web as catpaw_web::generated::HTMLIFrameElementImpl>::content_document(cx,node)
+                    });
+                    ret(result, ctx)
+                },
+            },
+        );
+        define_attr(
+            ctx,
+            member_holder,
+            &AttrDef {
+                name: "contentWindow",
+                setter: None,
+                getter: |this, _, ctx| {
+                    let node = this_node(this, I::HTMLObjectElement, ctx)?;
+                    let result = with_cx(ctx, |cx| {
+                        <catpaw_web::Web as catpaw_web::generated::HTMLIFrameElementImpl>::content_window(cx,node)
+                    });
+                    ret(result, ctx)
+                },
+            },
+        );
+    }
     if def.id == I::HTMLIFrameElement {
         define_attr(
             ctx,
@@ -2753,6 +2785,11 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
                 }),
             },
         );
+    }
+    if matches!(
+        def.id,
+        I::HTMLIFrameElement | I::HTMLObjectElement | I::HTMLEmbedElement
+    ) {
         define_op(
             ctx,
             member_holder,
@@ -2760,7 +2797,7 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
                 name: "getSVGDocument",
                 length: 0,
                 func: |this, _, ctx| {
-                    let element = this_node(this, I::HTMLIFrameElement, ctx)?;
+                    let element = this_node(this, I::Element, ctx)?;
                     let result = with_cx(ctx, |cx| {
                         let doc=<catpaw_web::Web as catpaw_web::generated::HTMLIFrameElementImpl>::content_document(cx,element)?;
                         Ok(doc.filter(|&id| {

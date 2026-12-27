@@ -155,8 +155,23 @@ fn attribute_changed(
     if matches!(local, "href" | "rel" | "disabled") {
         crate::stylesheets::link_changed(cx.page, el, false);
     }
-    if matches!(local, "src" | "srcdoc") && crate::frames::is_frame_element(&cx.dom(), el) {
-        crate::frames::iframe_changed(cx.page, el);
+    let frame_change = match local {
+        "src" => {
+            cx.dom().is_html_element(el, "iframe")
+                || cx.dom().is_html_element(el, "frame")
+                || cx.dom().is_html_element(el, "embed")
+        }
+        "srcdoc" => cx.dom().is_html_element(el, "iframe"),
+        "data" => cx.dom().is_html_element(el, "object"),
+        "type" => cx.dom().is_html_element(el, "object") || cx.dom().is_html_element(el, "embed"),
+        _ => false,
+    };
+    if frame_change {
+        if crate::frames::is_frame_element(&cx.dom(), el) {
+            crate::frames::iframe_changed(cx.page, el);
+        } else if cx.page.frames.child_of(el).is_some() {
+            crate::frames::subtree_removed(cx.page, el);
+        }
     }
     if matches!(local, "width" | "height") && cx.dom().is_html_element(el, "canvas") {
         crate::canvas::size_changed(cx.page, el);

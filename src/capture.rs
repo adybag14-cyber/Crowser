@@ -216,6 +216,12 @@ pub fn paint(
             .into_iter()
             .take(128)
             {
+                if matches!(tag(d, n), "object" | "embed")
+                    && let Content::Live(page) = &tab.content
+                    && page.state().frames.child_of(n).is_some()
+                {
+                    continue;
+                }
                 let source = match tag(d, n) {
                     "img" => catpaw_web::image_source(d, n, &style_options),
                     "video" => d.attr(n, "poster").map(|s| (s, 1.)),
@@ -455,6 +461,7 @@ pub fn paint(
                     vectors.insert(node, pix);
                 }
             }
+            let frame_budget = std::cell::Cell::new(16 * 1024 * 1024);
             let content = catpaw_paint::Content {
                 background: &background,
                 vector: &|id| vector_sources.get(&id).cloned(),
@@ -463,6 +470,7 @@ pub fn paint(
                         .get(&id)
                         .or_else(|| images.get(&id))
                         .cloned()
+                        .or_else(|| catpaw_web::embedded_viewport(active?, id, &frame_budget))
                         .or_else(|| active?.canvases.pixmap(id))
                         .or_else(|| {
                             catpaw_web::media_elements::video_frame(active?, id).map(|v| v.0)

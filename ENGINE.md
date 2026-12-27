@@ -499,3 +499,7 @@ The first rendered HTML body supplies the [principal writing mode](https://draft
 ## 0.3.0-dev.88 development
 
 [HTML dimension hints](https://html.spec.whatwg.org/multipage/rendering.html#attributes-for-embedded-content-and-images) supply a preferred aspect ratio while the canvas buffer retains its own dimensions. Intrinsic sizes honor transferred minimum and maximum constraints. Percentage resolution through indefinite containers remains incomplete.
+
+## 0.3.0-dev.89 development
+
+The screenshot path composites committed frame surfaces with alpha and a shared pixel budget. Recognized HTML object and embed resources use frame navigation, response type and embedding policy checks. Parent script access remains subject to origin checks. This does not yet cover arbitrary plugin formats, all fallback-representation transitions or live mirroring of every parent-side change.

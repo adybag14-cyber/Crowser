@@ -346,6 +346,7 @@ pub struct FrameState {
     pending: RefCell<HashSet<NodeId>>,
     /// URLs are resolved at attribute assignment, before a later base change.
     lazy: RefCell<HashMap<NodeId, (Option<Url>, Option<String>)>>,
+    hidden_embeds: RefCell<HashSet<NodeId>>,
     generations: RefCell<HashMap<NodeId, u64>>,
     /// The page asked to close itself (`window.close()` in a popup).
     closing: Cell<bool>,
@@ -1068,12 +1069,49 @@ pub(crate) fn post_to_frame(
 pub(crate) fn iframe_changed(page: &PageState, el: NodeId) {
     let (url, srcdoc) = {
         let dom = page.dom.borrow();
-        if !is_frame_element(&dom, el) || !dom.is_connected(el) {
+        if !dom.contains(el)
+            || !is_frame_element(&dom, el)
+            || !dom.is_connected(el)
+            || (!page.config.load_document_embeds && document_embed(&dom, el))
+        {
             return;
         }
-        let srcdoc = dom.attr(el, "srcdoc").map(str::to_string);
+        if document_embed(&dom, el) {
+            if dom.ancestors(el).any(|p| {
+                dom.is_html_element(p, "video")
+                    || dom.is_html_element(p, "audio")
+                    || page.frames.child_of(p).is_some()
+            }) {
+                return;
+            }
+            if !crate::stylesheets::with_styles(page, |engine, dom| {
+                std::iter::once(el)
+                    .chain(dom.ancestors(el))
+                    .filter(|&n| dom.is_element(n))
+                    .all(|n| {
+                        engine
+                            .primary_style(n)
+                            .is_some_and(|style| !style.get_box().display.is_none())
+                    })
+            }) {
+                page.frames.hidden_embeds.borrow_mut().insert(el);
+                return;
+            }
+            page.frames.hidden_embeds.borrow_mut().remove(&el);
+        }
+        let srcdoc = dom
+            .attr(el, "srcdoc")
+            .filter(|_| dom.is_html_element(el, "iframe"))
+            .map(str::to_string);
         let url = dom
-            .attr(el, "src")
+            .attr(
+                el,
+                if dom.is_html_element(el, "object") {
+                    "data"
+                } else {
+                    "src"
+                },
+            )
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .and_then(|src| page.resolve_document_url(src));
@@ -1150,6 +1188,14 @@ fn open_child(page: &PageState, me: FrameId, el: NodeId, url: Option<Url>, srcdo
 /// Check after runnable document tasks, so style, visibility and scroll
 /// changes are observed together without keeping the load event pending.
 pub(crate) fn resume_lazy(page: &PageState) {
+    // Hidden resources neither delay load nor start a fetch. When they
+    // become rendered, re-evaluate the current URL and all ancestor checks.
+    if !page.frames.hidden_embeds.borrow().is_empty() {
+        let hidden = page.frames.hidden_embeds.take();
+        for el in hidden {
+            iframe_changed(page, el);
+        }
+    }
     if page.frames.lazy.borrow().is_empty() {
         return;
     }
@@ -1190,7 +1236,6 @@ pub(crate) fn resume_lazy(page: &PageState) {
 /// nodes containing markup into additional elements. No arena handles,
 /// custom element registrations or executable scripts cross realms.
 pub fn import_document(page: &PageState, source: &catpaw_dom::Dom, url: Url) -> NodeId {
-    use catpaw_dom::{ElementData, FragmentKind, NodeKind};
     let root = source.document();
     let data = source.document_data_of(root).cloned().unwrap_or_default();
     let mut target = page.dom.borrow_mut();
@@ -1198,6 +1243,28 @@ pub fn import_document(page: &PageState, source: &catpaw_dom::Dom, url: Url) -> 
         url: Some(url),
         ..data
     });
+    copy_contents(&mut target, doc, source, root);
+    doc
+}
+
+/// When the initial blank document is activated, the embedding realm can
+/// already have changed it synchronously. Adopt an inert structural copy
+/// without reparsing or executing embedded source.
+pub fn sync_initial_document(target: &mut catpaw_dom::Dom, source: &catpaw_dom::Dom, root: NodeId) {
+    let doc = target.document();
+    while let Some(child) = target.first_child(doc) {
+        target.detach(child);
+    }
+    copy_contents(target, doc, source, root);
+}
+
+fn copy_contents(
+    target: &mut catpaw_dom::Dom,
+    doc: NodeId,
+    source: &catpaw_dom::Dom,
+    root: NodeId,
+) {
+    use catpaw_dom::{ElementData, FragmentKind, NodeKind};
     let mut stack = vec![(root, doc)];
     while let Some((from, to)) = stack.pop() {
         for child in source.children(from) {
@@ -1228,7 +1295,6 @@ pub fn import_document(page: &PageState, source: &catpaw_dom::Dom, url: Url) -> 
         }
     }
     target.adopt_subtree(doc, doc);
-    doc
 }
 
 /// Resolve the same-origin child document. The initial empty document is
@@ -1356,7 +1422,7 @@ pub fn window_document(cx: &Cx<'_>, window: ObjectId) -> Fallible<Option<NodeId>
             || (old == 0
                 && peer
                     .as_ref()
-                    .is_some_and(|p| p.url.borrow().as_str() == "about:blank")))
+                    .is_some_and(|p| is_initial_blank(&p.url.borrow()))))
     {
         return Ok(Some(doc));
     }
@@ -1382,6 +1448,10 @@ pub fn window_document(cx: &Cx<'_>, window: ObjectId) -> Fallible<Option<NodeId>
     Ok(Some(doc))
 }
 
+pub fn is_initial_blank(url: &Url) -> bool {
+    url.scheme() == "about" && url.path() == "blank"
+}
+
 fn frame_of_document(page: &PageState, doc: NodeId) -> Option<FrameId> {
     if let Some(owner) = page.frames.document_owner(doc) {
         return page.frames.child_of(owner);
@@ -1399,8 +1469,7 @@ fn frame_of_document(page: &PageState, doc: NodeId) -> Option<FrameId> {
     }
     match tree.active_document(frame) {
         Some(active)
-            if active.epoch == epoch
-                || (epoch == 0 && active.url.borrow().as_str() == "about:blank") =>
+            if active.epoch == epoch || (epoch == 0 && is_initial_blank(&active.url.borrow())) =>
         {
             Some(frame)
         }
@@ -1644,10 +1713,47 @@ pub(crate) fn end_write(cx: &mut Cx<'_>, doc: NodeId) {
     page.frames.written.borrow_mut().insert(owner);
 }
 
-/// An element that holds a frame: an `iframe`, or a `frame` of a
-/// `frameset`.
+/// Only HTML object/embed resources become navigables. Image resources
+/// remain on the bitmap/vector path, and response types are checked at commit.
+pub fn document_embed(dom: &catpaw_dom::Dom, el: NodeId) -> bool {
+    let attr = if dom.is_html_element(el, "object") {
+        "data"
+    } else if dom.is_html_element(el, "embed") {
+        "src"
+    } else {
+        return false;
+    };
+    let Some(url) = dom.attr(el, attr).map(str::trim).filter(|v| !v.is_empty()) else {
+        return false;
+    };
+    let mime = dom
+        .attr(el, "type")
+        .unwrap_or_default()
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim();
+    if !mime.is_empty() {
+        return mime.eq_ignore_ascii_case("text/html")
+            || mime.eq_ignore_ascii_case("application/xhtml+xml");
+    }
+    let path = url.split(['?', '#']).next().unwrap_or_default();
+    if path
+        .get(..5)
+        .is_some_and(|s| s.eq_ignore_ascii_case("data:"))
+    {
+        let ty = path[5..].split([';', ',']).next().unwrap_or_default();
+        return ty.eq_ignore_ascii_case("text/html")
+            || ty.eq_ignore_ascii_case("application/xhtml+xml");
+    }
+    path.rsplit_once('.').is_some_and(|(_, suffix)| {
+        ["htm", "html", "xht", "xhtml"]
+            .iter()
+            .any(|s| s.eq_ignore_ascii_case(suffix))
+    })
+}
 pub(crate) fn is_frame_element(dom: &catpaw_dom::Dom, el: NodeId) -> bool {
-    dom.is_html_element(el, "iframe") || dom.is_html_element(el, "frame")
+    dom.is_html_element(el, "iframe") || dom.is_html_element(el, "frame") || document_embed(dom, el)
 }
 
 /// The element is no longer waiting for its frame.
@@ -1657,10 +1763,13 @@ fn settle_pending(page: &PageState, el: NodeId) {
     }
 }
 
-/// The size an `iframe` element's frame gets: its border box, or the
-/// default of 300 by 150 when it has no box yet.
+/// The child viewport uses the untransformed content box, excluding borders.
 pub fn frame_viewport(page: &PageState, element: NodeId) -> (u32, u32) {
-    let rect = crate::layout::bounding_client_rect(page, element);
+    let Some(rect) = crate::layout::with_layout(page, |tree, _| {
+        tree.box_of(element).map(|id| tree.content_box(id))
+    }) else {
+        return (300, 150);
+    };
     if rect.width > 0.0 && rect.height > 0.0 {
         (rect.width.round() as u32, rect.height.round() as u32)
     } else {

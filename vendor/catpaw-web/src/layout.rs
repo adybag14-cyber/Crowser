@@ -1168,6 +1168,40 @@ pub fn screenshot(page: &PageState, full_page: bool) -> Vec<u8> {
 }
 
 pub(crate) fn render_surface(page: &PageState, full_page: bool) -> catpaw_paint::Pixmap {
+    render_tree(
+        page,
+        full_page,
+        false,
+        &std::cell::Cell::new(16 * 1024 * 1024),
+    )
+}
+
+/// Composite a committed child surface without exposing the child DOM
+/// to its parent realm. Share the pixel budget across all nested frames.
+pub fn embedded_viewport(
+    page: &PageState,
+    element: NodeId,
+    remaining: &std::cell::Cell<u64>,
+) -> Option<catpaw_paint::Pixmap> {
+    let frame = page.frames.child_of(element)?;
+    let child = page.frames.tree().borrow().active_document(frame)?;
+    let rect = viewport(&child);
+    let scale = child.config.device_pixel_ratio;
+    let w = (rect.width as f64 * scale as f64).round() as u64;
+    let h = (rect.height as f64 * scale as f64).round() as u64;
+    if !(1..=8192).contains(&w) || !(1..=8192).contains(&h) {
+        return None;
+    }
+    remaining.set(remaining.get().checked_sub(w * h)?);
+    Some(render_tree(&child, false, true, remaining))
+}
+
+fn render_tree(
+    page: &PageState,
+    full_page: bool,
+    embedded: bool,
+    remaining: &std::cell::Cell<u64>,
+) -> catpaw_paint::Pixmap {
     with_layout(page, |tree, dom| {
         let viewport = viewport(page);
         let (width, height, scroll) = if full_page {
@@ -1186,7 +1220,12 @@ pub(crate) fn render_surface(page: &PageState, full_page: bool) -> catpaw_paint:
             )
         };
         let focused = page.document_state.borrow().focused;
-        catpaw_paint::render_content(
+        let render = if embedded {
+            catpaw_paint::render_embedded
+        } else {
+            catpaw_paint::render_content
+        };
+        render(
             tree,
             dom,
             &catpaw_paint::Options {
@@ -1197,8 +1236,8 @@ pub(crate) fn render_surface(page: &PageState, full_page: bool) -> catpaw_paint:
             },
             &catpaw_paint::Content {
                 replaced: &|node| {
-                    page.canvases
-                        .pixmap(node)
+                    embedded_viewport(page, node, remaining)
+                        .or_else(|| page.canvases.pixmap(node))
                         .or_else(|| crate::media_elements::video_frame(page, node).map(|v| v.0))
                         .or_else(|| {
                             page.canvases

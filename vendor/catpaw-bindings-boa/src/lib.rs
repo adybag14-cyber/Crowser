@@ -298,16 +298,28 @@ impl BoaPage {
         let rt = &self.runtime;
         let initial_blank = document
             .as_ref()
-            .is_some_and(|(url, _)| url.as_str() == "about:blank");
+            .is_some_and(|(url, _)| catpaw_web::frames::is_initial_blank(url));
         let existing = rt
             .page
             .frames
             .prepare_view(owner, document.is_some(), initial_blank);
-        if let Some((url, source)) = document
-            && existing.is_none()
-        {
-            let doc = catpaw_web::frames::import_document(&rt.page, &source.borrow(), url);
-            rt.page.frames.register_view(owner, doc);
+        if let Some((url, source)) = document {
+            if let Some(doc) = existing {
+                if initial_blank {
+                    let mut parent = rt.page.dom.borrow_mut();
+                    if let Some(data) = parent.document_data_of_mut(doc) {
+                        data.url = Some(url);
+                    }
+                    catpaw_web::frames::sync_initial_document(
+                        &mut source.borrow_mut(),
+                        &parent,
+                        doc,
+                    );
+                }
+            } else {
+                let doc = catpaw_web::frames::import_document(&rt.page, &source.borrow(), url);
+                rt.page.frames.register_view(owner, doc);
+            }
         }
     }
 

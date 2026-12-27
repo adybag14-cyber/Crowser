@@ -176,10 +176,31 @@ fn render_counting(
     options: &Options,
     content: &Content<'_>,
 ) -> (Pixmap, Stats) {
+    paint_surface(tree, dom, options, content, false)
+}
+
+/// An embedded document contributes pixels to its parent. Transparent
+/// areas keep their alpha until the top-level page is composited.
+pub fn render_embedded(
+    tree: &LayoutTree,
+    dom: &Dom,
+    options: &Options,
+    content: &Content<'_>,
+) -> Pixmap {
+    paint_surface(tree, dom, options, content, true).0
+}
+
+fn paint_surface(
+    tree: &LayoutTree,
+    dom: &Dom,
+    options: &Options,
+    content: &Content<'_>,
+    embedded: bool,
+) -> (Pixmap, Stats) {
     let width = ((options.width as f32) * options.scale).round().max(1.0) as u32;
     let height = ((options.height as f32) * options.scale).round().max(1.0) as u32;
     let mut pixmap = Pixmap::new(width, height).expect("a non-empty pixmap");
-    let transparent = tree.needs_transparent_backdrop();
+    let transparent = embedded || tree.needs_transparent_backdrop();
     if !transparent {
         pixmap.fill(tiny_skia::Color::WHITE);
     }
@@ -211,7 +232,7 @@ fn render_counting(
     let mut stats = painter.stats;
     stats.masks_made = painter.clip_mask.made;
     stats.mask_cuts = painter.clip_mask.cuts;
-    if transparent {
+    if transparent && !embedded {
         // Blend against the page's own backdrop first. Only the final
         // root group is composited onto the white screenshot surface.
         for pixel in pixmap.data_mut().chunks_exact_mut(4) {

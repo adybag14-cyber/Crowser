@@ -113,7 +113,7 @@ impl Session {
                             || mime == "text/jscript"
                             || mime == "text/livescript"
                     }
-                    "iframe" | "frame" | "object" => true,
+                    "iframe" | "frame" | "object" | "embed" => true,
                     _ => el.attrs.iter().any(|a| a.local().starts_with("on")),
                 }
             });
@@ -150,7 +150,9 @@ impl Session {
                     let kind = match read::tag(&d, id) {
                         "script" => "script",
                         "link" | "style" => "style",
-                        "img" | "picture" => "image",
+                        "object" | "embed" if catpaw_web::frames::document_embed(&d, id) => "frame",
+                        "object" | "embed" | "img" | "picture" => "image",
+                        "frame" | "iframe" => "frame",
                         "video" | "audio" | "source" => "media",
                         _ => "",
                     };
@@ -158,6 +160,10 @@ impl Session {
                         || j.blocked(kind)
                         || d.attr(id, "src")
                             .or(d.attr(id, "href"))
+                            .or_else(|| {
+                                d.attr(id, "data")
+                                    .filter(|_| d.is_html_element(id, "object"))
+                            })
                             .and_then(|src| url.join(src).ok())
                             .is_some_and(|u| net::host_blocked(j, &u));
                     if deny {
@@ -425,9 +431,15 @@ fn has_active_markup(html: &str) -> bool {
             .split(|c| c.is_ascii_whitespace() || matches!(c, b'>' | b'/'))
             .next()
             .unwrap_or_default();
-        if [b"script".as_slice(), b"iframe", b"frame", b"object"]
-            .iter()
-            .any(|s| s.eq_ignore_ascii_case(name))
+        if [
+            b"script".as_slice(),
+            b"iframe",
+            b"frame",
+            b"object",
+            b"embed",
+        ]
+        .iter()
+        .any(|s| s.eq_ignore_ascii_case(name))
         {
             return true;
         }

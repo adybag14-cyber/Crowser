@@ -200,6 +200,9 @@ impl Session {
         // virtual windows. No OS tabs or external programs are launched.
         opt.page.script_popups = self.private && j.javascript && !j.blocked("script");
         opt.page.block_popups = j.blocked("popup") || !j.block_hosts.is_empty();
+        opt.page.sandbox_scripts = !j.javascript || j.blocked("script");
+        opt.page.load_document_embeds =
+            !j.blocked("frame") && !j.blocked("object") && j.block_hosts.is_empty();
         opt.page.viewport_width = j.width;
         opt.page.viewport_height = j.height;
         opt.page.device_pixel_ratio = j.scale as f64;

@@ -1861,6 +1861,16 @@ impl Page {
         let Some(parent_page) = self.page_of(parent).cloned() else {
             return;
         };
+        if let Some(node) = element
+            && frames::document_embed(&parent_page.dom.borrow(), node)
+            && !matches!(
+                info.mime.as_deref(),
+                Some("text/html" | "application/xhtml+xml")
+            )
+        {
+            frame.fail(&parent_page);
+            return;
+        }
         // Pointed elsewhere, removed or closed while the document was on
         // its way: a later command covered it.
         match element {

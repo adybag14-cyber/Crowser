@@ -7135,3 +7135,71 @@ fn bitmap_dimensions_supply_canvas_ratio_without_fixed_css_lengths() {
         ])
     );
 }
+
+#[test]
+fn nested_documents_paint_their_own_viewports_with_alpha() {
+    let bytes = run(&[
+        "screenshot",
+        "--viewport",
+        "180x100",
+        "--html",
+        r#"<!doctype html><style>body{margin:0;background:blue}
+      iframe,object,embed{display:block;position:absolute;top:10px;border:0;width:40px;height:60px;}
+      iframe{left:10px}object{left:65px}embed{left:120px}</style>
+      <iframe srcdoc="<style>body{margin:0}div{height:50vh;background:red}</style><div></div>"></iframe>
+      <object data="data:text/html,%3Cstyle%3Ehtml%7Bbackground:lime%7D%3C/style%3E" type="text/html"></object>
+      <embed src="data:text/html,%3Cstyle%3Ehtml%7Bbackground:yellow%7D%3C/style%3E">"#,
+    ]);
+    let image = image::load_from_memory(&bytes).unwrap().to_rgb8();
+    assert_eq!(image.get_pixel(24, 20).0, [255, 0, 0]);
+    assert_eq!(image.get_pixel(24, 55).0, [0, 0, 255]);
+    assert_eq!(image.get_pixel(70, 25).0, [0, 255, 0]);
+    assert_eq!(image.get_pixel(139, 50).0, [255, 255, 0]);
+    assert_eq!(image.get_pixel(165, 30).0, [0, 0, 255]);
+}
+
+#[test]
+fn object_documents_stay_opaque_and_observe_frame_policy() {
+    let doc =
+        r#"<!doctype html><object id=o type=text/html data="data:text/html,%3Cp%3Etest"></object>"#;
+    let out = json(&[
+        "eval",
+        "https://sample.test/",
+        "--html",
+        doc,
+        "--script",
+        "[o.contentDocument,!!o.contentWindow]",
+    ]);
+    assert_eq!(out, json!([null, true]));
+}
+
+#[test]
+fn initial_empty_document_keeps_synchronous_mutations_and_ignores_media_fallback() {
+    let value = json(&[
+        "eval",
+        "https://sample.test/",
+        "--html",
+        r#"<!doctype html><body>
+        <video><object type=text/html data="data:text/html,ignored"></object></video>
+        <div style="display:none"><object type=text/html data="data:text/html,hidden"></object></div>
+        <script>
+          const f=document.createElement("iframe");
+          f.src="about:blank?query#frag";
+          document.body.appendChild(f);
+          const d=f.contentDocument;
+          d.body.textContent="<b>literal</b>";
+        </script>"#,
+        "--script",
+        r#"[d===f.contentDocument,d.body.innerHTML,d.URL,...Array.from(document.querySelectorAll("object"),o=>!!o.contentWindow)]"#,
+    ]);
+    assert_eq!(
+        value,
+        json!([
+            true,
+            "&lt;b&gt;literal&lt;/b&gt;",
+            "about:blank?query#frag",
+            false,
+            false
+        ])
+    );
+}

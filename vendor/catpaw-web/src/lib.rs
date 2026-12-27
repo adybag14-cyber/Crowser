@@ -55,7 +55,7 @@ pub mod intersection_observer;
 mod layout;
 pub mod view_transitions;
 mod visibility;
-pub use layout::screenshot;
+pub use layout::{embedded_viewport, screenshot};
 mod media;
 mod media_decode;
 pub mod media_elements;
