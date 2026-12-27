@@ -130,6 +130,33 @@ fn computed_value(cx: &Cx<'_>, element: NodeId, subject: Subject, property: &str
         }
         Subject::Nothing => return String::new(),
     };
+    if let Some(value) =
+        crate::layout::with_frame_layout(cx.page, element, |engine, tree, dom, node| {
+            if pseudo.is_none()
+                && let Some(id) = tree.box_of(node)
+            {
+                match property {
+                    "width" | "height" => {
+                        let (w, h) = tree.used_size(id);
+                        let value = if property == "width" { w } else { h };
+                        return format!("{value}px");
+                    }
+                    "transform" | "transform-origin" | "perspective-origin" => {
+                        if let Some(value) = tree.transform_value(id, property) {
+                            return value;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            engine
+                .computed_style(dom, node, pseudo)
+                .map(|s| s.get(property))
+                .unwrap_or_default()
+        })
+    {
+        return value;
+    }
     if pseudo.is_none()
         && matches!(
             property,

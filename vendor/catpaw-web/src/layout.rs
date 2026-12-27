@@ -320,7 +320,82 @@ pub(crate) fn text_range_rects(page: &PageState, node: NodeId, start: u32, end: 
     })
 }
 
+/// A same-origin frame mirror lives in the parent arena but uses its
+/// own document root and viewport. Build an inert copy for geometry and
+/// CSS queries without running scripts or mutating either document.
+pub(crate) fn with_frame_layout<R>(
+    page: &PageState,
+    node: NodeId,
+    query: impl FnOnce(&mut StyleEngine, &LayoutTree, &Dom, NodeId) -> R,
+) -> Option<R> {
+    let document = page.dom.borrow().owner_document(node);
+    let owner = page.frames.document_owner(document)?;
+    if crate::frames::child_document(page, owner) != Some(document) {
+        return None;
+    }
+    let viewport = with_layout(page, |tree, _| {
+        let content = tree.content_box(tree.box_of(owner)?);
+        Some(Viewport {
+            width: content.width,
+            height: content.height,
+        })
+    })?;
+    let mut child = Dom::new();
+    let root = child.document();
+    let mut device = crate::media::device(page);
+    device.viewport_width = viewport.width;
+    device.viewport_height = viewport.height;
+    let source = page.dom.borrow();
+    let data = source.document_data_of(document)?.clone();
+    if let Some(url) = data.url.as_ref() {
+        device.base_url = url.clone();
+    }
+    *child.document_data_mut() = data;
+    let mapped = crate::frames::copy_contents(&mut child, root, &source, document, Some(node))?;
+    let mut engine = StyleEngine::new(&device);
+    engine.set_quirks_mode(child.quirks_mode());
+    for id in source.descendants(document) {
+        if source.is_html_element(id, "style") && source.attr(id, "disabled").is_none() {
+            let text = crate::element::child_text_content(&source, id);
+            engine.add_author_stylesheet(&text);
+        }
+    }
+    drop(source);
+    let fonts = crate::fonts::collection(page);
+    if page.fonts.generation.get() != 0 {
+        engine.set_fonts(&fonts, page.fonts.generation.get());
+    }
+    let mut pass = 0;
+    let tree = loop {
+        engine.restyle(&child);
+        let tree = LayoutTree::build(BuildInput {
+            dom: &child,
+            styles: &engine,
+            fonts: &fonts,
+            image_size: &|_| None,
+            viewport,
+            window_scroll: (0., 0.),
+            scroll_offsets: &HashMap::new(),
+        });
+        pass += 1;
+        if pass >= 12
+            || !engine.has_size_containers()
+            || !engine.update_containers(|id| {
+                let rect = tree.content_box(tree.box_of(id)?);
+                Some((rect.width, rect.height))
+            })
+        {
+            break tree;
+        }
+    };
+    Some(query(&mut engine, &tree, &child, mapped))
+}
+
 pub(crate) fn client_rects(page: &PageState, node: NodeId) -> Vec<Rect> {
+    if let Some(rects) = with_frame_layout(page, node, |_, tree, dom, id| tree.node_rects(dom, id))
+    {
+        return rects;
+    }
     with_layout(page, |tree, dom| {
         let fixed = in_fixed(tree, node);
         tree.node_rects(dom, node)
@@ -1050,10 +1125,6 @@ fn start_scroll(
 
 pub(crate) fn scroll_element_to(cx: &mut Cx<'_>, node: NodeId, x: f32, y: f32) {
     move_scroll(cx, Some(node), (x, y), SnapIntent::To)
-}
-
-pub(crate) fn scroll_window_to(cx: &mut Cx<'_>, x: f32, y: f32) {
-    move_scroll(cx, None, (x, y), SnapIntent::To)
 }
 
 pub(crate) fn scroll_relative(cx: &mut Cx<'_>, element: Option<NodeId>, dx: f32, dy: f32) {

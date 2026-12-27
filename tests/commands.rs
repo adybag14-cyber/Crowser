@@ -7639,3 +7639,33 @@ fn scroll_into_view_waits_for_the_last_animated_container() {
     ]);
     assert_eq!(out, json!([0, 0, false, 300, 300]));
 }
+
+#[test]
+fn child_window_constructors_and_layout_use_the_child_document() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><iframe id=f style="width:200px;height:100px;border:0"></iframe>"#,
+        "--script",
+        r#"let w=f.contentWindow,d=f.contentDocument;
+ d.body.innerHTML='<style>body{margin:0}div{width:75vw;height:50vh;color:green}</style><div></div>';
+ let node=d.querySelector('div'),c=new w.Comment('x'),txt=new w.Text('y'),s=w.getComputedStyle(node);
+ let before=[s.width,s.height,s.color,node.getBoundingClientRect().width];
+ f.style.width='320px';f.style.height='180px';
+ [c.ownerDocument===d,txt.ownerDocument===d,txt.data,c.nodeType,w.Text===w.Text,before,s.width,s.height,node.getBoundingClientRect().height]"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true,
+            true,
+            "y",
+            8,
+            true,
+            ["150px", "50px", "rgb(0, 128, 0)", 150],
+            "240px",
+            "90px",
+            90
+        ])
+    );
+}

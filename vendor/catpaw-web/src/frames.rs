@@ -1243,7 +1243,7 @@ pub fn import_document(page: &PageState, source: &catpaw_dom::Dom, url: Url) -> 
         url: Some(url),
         ..data
     });
-    copy_contents(&mut target, doc, source, root);
+    copy_contents(&mut target, doc, source, root, None);
     doc
 }
 
@@ -1255,15 +1255,17 @@ pub fn sync_initial_document(target: &mut catpaw_dom::Dom, source: &catpaw_dom::
     while let Some(child) = target.first_child(doc) {
         target.detach(child);
     }
-    copy_contents(target, doc, source, root);
+    copy_contents(target, doc, source, root, None);
 }
 
-fn copy_contents(
+pub(crate) fn copy_contents(
     target: &mut catpaw_dom::Dom,
     doc: NodeId,
     source: &catpaw_dom::Dom,
     root: NodeId,
-) {
+    selected: Option<NodeId>,
+) -> Option<NodeId> {
+    let mut matched = None;
     use catpaw_dom::{ElementData, FragmentKind, NodeKind};
     let mut stack = vec![(root, doc)];
     while let Some((from, to)) = stack.pop() {
@@ -1291,15 +1293,19 @@ fn copy_contents(
                 NodeKind::Document(_) | NodeKind::DocumentFragment(_) => continue,
                 other => target.create(other.clone()),
             };
+            if Some(child) == selected {
+                matched = Some(node);
+            }
             target.append_child(to, node);
         }
     }
     target.adopt_subtree(doc, doc);
+    matched
 }
 
 /// Resolve the same-origin child document. The initial empty document is
 /// available synchronously, before the embedder has run its first task.
-fn child_document(page: &PageState, element: NodeId) -> Option<NodeId> {
+pub(crate) fn child_document(page: &PageState, element: NodeId) -> Option<NodeId> {
     let frames = &page.frames;
     let frame = frames.child_of(element)?;
     {

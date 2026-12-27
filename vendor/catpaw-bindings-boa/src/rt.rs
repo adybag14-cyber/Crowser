@@ -293,7 +293,7 @@ pub struct Runtime {
     highlight_api: RefCell<Option<JsObject>>,
     tracks_api: RefCell<Option<JsObject>>,
     frame_intrinsics: RefCell<HashMap<NodeId, JsObject>>,
-    parsers: RefCell<HashMap<NodeId, JsObject>>,
+    frame_methods: RefCell<HashMap<(NodeId, &'static str), JsObject>>,
     string_lists: RefCell<Option<JsObject>>,
     peers: peer::Registry,
     validation: RefCell<Option<JsObject>>,
@@ -420,7 +420,7 @@ impl Runtime {
             highlight_api: RefCell::new(None),
             tracks_api: RefCell::new(None),
             frame_intrinsics: RefCell::new(HashMap::new()),
-            parsers: Default::default(),
+            frame_methods: Default::default(),
             string_lists: Default::default(),
             peers: peer::Registry::default(),
             validation: RefCell::new(None),
@@ -4500,6 +4500,16 @@ fn install_frame_properties(ctx: &mut Context, proto: &JsObject) {
     const WEB: &[&str] = &[
         "Selection",
         "Range",
+        "Text",
+        "Comment",
+        "getComputedStyle",
+        "CustomEvent",
+        "EventTarget",
+        "DOMException",
+        "MutationObserver",
+        "StaticRange",
+        "Response",
+        "Headers",
         "DOMParser",
         "Element",
         "HTMLElement",
@@ -4524,10 +4534,86 @@ fn install_frame_properties(ctx: &mut Context, proto: &JsObject) {
                 return Ok(JsValue::undefined());
             };
             let rt = runtime(ctx);
-            if name == "DOMParser" {
-                if let Some(ctor) = rt.parsers.borrow().get(&doc).cloned() {
-                    return Ok(ctor.into());
+            if matches!(name, "DOMParser" | "Text" | "Comment" | "getComputedStyle") {
+                if let Some(method) = rt.frame_methods.borrow().get(&(doc, name)).cloned() {
+                    return Ok(method.into());
                 }
+            }
+            if name == "getComputedStyle" {
+                let func = function(
+                    ctx,
+                    NativeFunction::from_copy_closure(move |_, args, ctx| {
+                        require_args(args, 1, "getComputedStyle")?;
+                        let node = node_from_js(arg(args, 0), I::Element, ctx)?;
+                        let pseudo = if arg(args, 1).is_null_or_undefined() {
+                            None
+                        } else {
+                            Some(string_from_js(arg(args, 1), ctx)?)
+                        };
+                        let result = with_cx(ctx, |cx| {
+                            if catpaw_web::frames::window_document(cx, id)? != Some(doc) {
+                                return Err(catpaw_js::Exception::security("Inactive frame"));
+                            }
+                            <catpaw_web::Web as catpaw_web::generated::WindowImpl>::get_computed_style(cx,node,pseudo)
+                        });
+                        ret(result, ctx)
+                    }),
+                    name,
+                    1,
+                    false,
+                );
+                let mut methods = rt.frame_methods.borrow_mut();
+                methods.retain(|(d, _), _| rt.page.frames.document_owner(*d).is_some());
+                methods.insert((doc, name), func.clone());
+                return Ok(func.into());
+            }
+            if matches!(name, "Text" | "Comment") {
+                let interface = if name == "Text" { I::Text } else { I::Comment };
+                rt.ensure(interface, ctx)?;
+                let ctor = function(
+                    ctx,
+                    NativeFunction::from_copy_closure(move |new_target, args, ctx| {
+                        if new_target.is_undefined() {
+                            return Err(type_error("Constructor requires new"));
+                        }
+                        let data = if arg(args, 0).is_undefined() {
+                            String::new()
+                        } else {
+                            string_from_js(arg(args, 0), ctx)?
+                        };
+                        let node = with_cx(ctx, |cx| {
+                            use catpaw_web::{Web, generated::DocumentImpl};
+                            if catpaw_web::frames::window_document(cx, id)? != Some(doc) {
+                                return Err(catpaw_js::Exception::security("Inactive frame"));
+                            }
+                            if name == "Text" {
+                                Web::create_text_node(cx, doc, data)
+                            } else {
+                                Web::create_comment(cx, doc, data)
+                            }
+                        })
+                        .map_err(|e| exception_to_js(e, ctx))?;
+                        Ok(runtime(ctx).wrap_node(node, ctx))
+                    }),
+                    name,
+                    0,
+                    true,
+                );
+                ctor.insert_property(
+                    js_string!("prototype"),
+                    PropertyDescriptor::builder()
+                        .value(rt.proto(interface).ok_or_else(illegal_invocation)?)
+                        .writable(false)
+                        .configurable(false)
+                        .enumerable(false)
+                        .build(),
+                );
+                let mut methods = rt.frame_methods.borrow_mut();
+                methods.retain(|(d, _), _| rt.page.frames.document_owner(*d).is_some());
+                methods.insert((doc, name), ctor.clone());
+                return Ok(ctor.into());
+            }
+            if name == "DOMParser" {
                 rt.ensure(I::DOMParser, ctx)?;
                 let ctor = function(
                     ctx,
@@ -4553,9 +4639,9 @@ fn install_frame_properties(ctx: &mut Context, proto: &JsObject) {
                         .enumerable(false)
                         .build(),
                 );
-                let mut parsers = rt.parsers.borrow_mut();
-                parsers.retain(|&id, _| rt.page.frames.document_owner(id).is_some());
-                parsers.insert(doc, ctor.clone());
+                let mut methods = rt.frame_methods.borrow_mut();
+                methods.retain(|(d, _), _| rt.page.frames.document_owner(*d).is_some());
+                methods.insert((doc, name), ctor.clone());
                 return Ok(ctor.into());
             }
             if WEB.contains(&name) {

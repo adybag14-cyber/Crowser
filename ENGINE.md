@@ -547,3 +547,7 @@ Transformed border boxes and visible overflow contribute to scrollable extents. 
 ## 0.3.0-dev.100 development
 
 Smooth requests honor explicit behavior or the scrollport’s computed scroll-behavior. Animation frames interpolate toward the snapped destination, and a new request on the same port interrupts its predecessor. Each promise returns the interruption bit and waits for every affected port. Motion duration is a bounded function of distance. Layout changes during an animation and event delivery timing need more coverage.
+
+## 0.3.0-dev.101 development
+
+Same-origin child windows expose document-bound Text and Comment constructors and getComputedStyle. Synchronous queries use an inert copy with the frame's current content dimensions and local styles. This path does not run scripts, fetch linked sheets or mirror all remote realm semantics. Constructor and computed style lookup retain the frame document access checks.
