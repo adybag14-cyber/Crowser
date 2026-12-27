@@ -637,6 +637,9 @@ impl Painter<'_> {
 
     fn paint_box(&mut self, id: BoxId) {
         let tree = self.tree;
+        if tree.anchor_hidden(id) {
+            return;
+        }
         let b = tree.get(id);
         let alpha = if b.node.is_some() || tree.is_backdrop(id) {
             b.style.clone_opacity().clamp(0., 1.)

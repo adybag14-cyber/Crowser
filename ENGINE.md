@@ -559,3 +559,7 @@ Computed styles return resolved inset lengths for positioned boxes. Percentage b
 ## 0.3.0-dev.103 development
 
 Positioned boxes evaluate named @position-try rules, area alternatives and flip tactics in the scoped CSS cascade. Each candidate can specify a new anchor, dimensions, margins or offsets before its fit is checked. If none fit, restore the original style. Remembering a successful fallback across later resize events is still pending.
+
+## 0.3.0-dev.104 development
+
+Position-area establishes a smaller containing rectangle for percentage sizing and inset resolution. Alignment places a popup against its anchor or an explicit edge. Position visibility can suppress drawing and pointer hits while preserving geometry. Nested transforms, clip paths and scrolling still have gaps.

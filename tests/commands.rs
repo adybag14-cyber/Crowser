@@ -7742,3 +7742,75 @@ fn named_anchor_fallback_remeasures_and_preserves_inline_style() {
     ]);
     assert_eq!(out, json!([[35, 50, 75], [150, 20, 55], ""]));
 }
+
+#[test]
+fn position_area_resolves_offsets_inside_tracks() {
+    for (source, expected) in [
+        (
+            r#"<!doctype html><body style="margin:0"><main style="height:300px;width:400px;position:relative"><header style="anchor-name:--a;width:40px;height:30px;position:absolute;top:120px;left:100px"></header><section id=t style="position:absolute;position-anchor:--a;position-area:bottom;width:80px;height:50px;"></section></main>"#,
+            json!([80, 150, "0px"]),
+        ),
+        (
+            r#"<!doctype html><body style="margin:0"><main style="height:300px;width:400px;position:relative"><header style="anchor-name:--a;width:40px;height:30px;position:absolute;top:120px;left:100px"></header><section id=t style="position:absolute;position-anchor:--a;position-area:bottom;width:80px;height:50px;top:0;left:0"></section></main>"#,
+            json!([0, 150, "0px"]),
+        ),
+        (
+            r#"<!doctype html><body style="margin:0"><main style="height:300px;width:400px;position:relative"><header style="anchor-name:--a;width:40px;height:30px;position:absolute;top:120px;left:100px"></header><section id=t style="position:absolute;position-anchor:--a;position-area:bottom;width:80px;height:50px;inset:0"></section></main>"#,
+            json!([80, 150, "0px"]),
+        ),
+        (
+            r#"<!doctype html><body style="margin:0"><main style="height:300px;width:400px;position:relative"><header style="anchor-name:--a;width:40px;height:30px;position:absolute;top:120px;left:100px"></header><section id=t style="position:absolute;position-anchor:--a;position-area:bottom left;width:80px;height:50px;"></section></main>"#,
+            json!([20, 150, "0px"]),
+        ),
+        (
+            r#"<!doctype html><body style="margin:0"><main style="height:300px;width:400px;position:relative"><header style="anchor-name:--a;width:40px;height:30px;position:absolute;top:120px;left:100px"></header><section id=t style="position:absolute;position-anchor:--a;position-area:bottom left;width:80px;height:50px;top:0;left:0"></section></main>"#,
+            json!([0, 150, "0px"]),
+        ),
+        (
+            r#"<!doctype html><body style="margin:0"><main style="height:300px;width:400px;position:relative"><header style="anchor-name:--a;width:40px;height:30px;position:absolute;top:120px;left:100px"></header><section id=t style="position:absolute;position-anchor:--a;position-area:bottom center;width:80px;height:50px;"></section></main>"#,
+            json!([80, 150, "0px"]),
+        ),
+        (
+            r#"<!doctype html><body style="margin:0"><main style="height:300px;width:400px;position:relative"><header style="anchor-name:--a;width:40px;height:30px;position:absolute;top:120px;left:100px"></header><section id=t style="position:absolute;position-anchor:--a;position-area:bottom center;width:80px;height:50px;top:0;left:0"></section></main>"#,
+            json!([100, 150, "0px"]),
+        ),
+        (
+            r#"<!doctype html><body style="margin:0"><main style="height:300px;width:400px;position:relative"><header style="anchor-name:--a;width:40px;height:30px;position:absolute;top:120px;left:100px"></header><section id=t style="position:absolute;position-anchor:--a;position-area:top span-right;width:80px;height:50px;"></section></main>"#,
+            json!([100, 70, "0px"]),
+        ),
+        (
+            r#"<!doctype html><body style="margin:0"><main style="height:300px;width:400px;position:relative"><header style="anchor-name:--a;width:40px;height:30px;position:absolute;top:120px;left:100px"></header><section id=t style="position:absolute;position-anchor:--a;position-area:top span-right;width:80px;height:50px;top:0;left:0"></section></main>"#,
+            json!([100, 0, "0px"]),
+        ),
+    ] {
+        let out = json(&[
+            "eval",
+            "--html",
+            source,
+            "--script",
+            r#"[t.offsetLeft,t.offsetTop,getComputedStyle(t).inset]"#,
+        ]);
+        assert_eq!(out, expected, "{source}");
+    }
+}
+#[test]
+fn overflowing_anchor_visibility_suppresses_ink_and_hit_testing_but_keeps_layout() {
+    let source = r#"<!doctype html><style>body{margin:0}main{position:relative;width:150px;height:100px}header{anchor-name:--a;width:100px;height:80px}section{position:absolute;position-anchor:--a;position-area:bottom;position-visibility:no-overflow;width:100px;height:60px;background:red}</style><main><header></header><section id=t></section></main>"#;
+    let out = json(&[
+        "eval",
+        "--html",
+        source,
+        "--script",
+        "let y=t.offsetTop,hidden=document.elementFromPoint(45,90)===t;t.style.positionVisibility='always';[y,hidden,document.elementFromPoint(45,90)===t]",
+    ]);
+    assert_eq!(out, json!([80, false, true]));
+    let bytes = run(&["screenshot", "--html", source, "--viewport", "180x150"]);
+    assert_eq!(
+        image::load_from_memory(&bytes)
+            .unwrap()
+            .to_rgb8()
+            .get_pixel(45, 90)
+            .0,
+        [255, 255, 255]
+    );
+}

@@ -18,6 +18,109 @@ use style::values::specified::position::{
 
 type Names = HashMap<Atom, Vec<(usize, BoxId)>>;
 
+/// A physical track of the position-area grid. The auto inset on one
+/// side makes the opposite edge definite. With both or neither automatic,
+/// self-alignment decides how to use the remaining space.
+#[derive(Clone, Copy)]
+struct Track {
+    start: f32,
+    end: f32,
+    center: f32,
+    kind: PositionAreaTrack,
+}
+impl Track {
+    fn new(kind: Option<PositionAreaTrack>, start: f32, end: f32, extent: f32) -> Self {
+        use PositionAreaTrack::*;
+        let kind = kind.unwrap_or(Center);
+        let (a, b) = match kind {
+            Start => (0., start),
+            End => (end, extent),
+            Center => (start, end),
+            SpanStart => (0., end),
+            SpanEnd => (start, extent),
+            SpanAll => (0., extent),
+        };
+        Self {
+            start: a,
+            end: b.max(a),
+            center: (start + end) / 2.,
+            kind,
+        }
+    }
+    fn size(self) -> f32 {
+        self.end - self.start
+    }
+    fn offset(
+        self,
+        before: &Inset,
+        after: &Inset,
+        align: style::values::specified::align::AlignFlags,
+        size: f32,
+        reverse: bool,
+    ) -> (f32, [f32; 2]) {
+        use PositionAreaTrack::*;
+        use style::values::specified::align::AlignFlags as A;
+        let resolve = |value: &Inset| match value {
+            Inset::LengthPercentage(lp) => lp.resolve(Length::new(self.size())).px(),
+            _ => 0.,
+        };
+        let a = resolve(before);
+        let b = resolve(after);
+        let low = self.start + a;
+        let high = self.end - b - size;
+        let coord = match (before.is_auto(), after.is_auto()) {
+            (true, false) => high,
+            (false, true) => low,
+            _ => {
+                let start = if reverse { high } else { low };
+                let end = if reverse { low } else { high };
+                match align.value() {
+                    A::START | A::FLEX_START | A::SELF_START => start,
+                    A::END | A::FLEX_END | A::SELF_END => end,
+                    A::LEFT => low,
+                    A::RIGHT => high,
+                    A::CENTER => (low + high) / 2.,
+                    A::ANCHOR_CENTER => self.center - size / 2.,
+                    _ => match self.kind {
+                        Start | SpanStart => high,
+                        End | SpanEnd => low,
+                        Center | SpanAll => self.center - size / 2.,
+                    },
+                }
+            }
+        };
+        (coord, [a, b])
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Area {
+    horizontal: Track,
+    vertical: Track,
+}
+impl Area {
+    fn new(
+        area: style::values::specified::position::PositionArea,
+        anchor: Rect,
+        cb: Rect,
+        mode: WritingMode,
+        own: WritingMode,
+    ) -> Self {
+        let area = area.to_physical(mode, own);
+        let (h, v) = if area.first.axis() == PositionAreaAxis::Vertical
+            || area.second.axis() == PositionAreaAxis::Horizontal
+        {
+            (area.second, area.first)
+        } else {
+            (area.first, area.second)
+        };
+        Self {
+            horizontal: Track::new(h.track(), anchor.x, anchor.right(), cb.width),
+            vertical: Track::new(v.track(), anchor.y, anchor.bottom(), cb.height),
+        }
+    }
+}
+
 struct Resolver<'a> {
     tree: &'a LayoutTree,
     dom: &'a Dom,
@@ -75,6 +178,10 @@ impl Resolver<'_> {
     }
 
     fn target(&self, explicit: Option<&DashedIdent>) -> Option<Rect> {
+        self.target_box(explicit).map(|(_, r)| r)
+    }
+
+    fn target_box(&self, explicit: Option<&DashedIdent>) -> Option<(BoxId, Rect)> {
         let name = explicit
             .filter(|n| !n.is_empty())
             .or_else(|| self.default_name())?;
@@ -121,7 +228,7 @@ impl Resolver<'_> {
                     r.translate(sx, sy)
                 };
             }
-            return Some(r.translate(-self.containing.x, -self.containing.y));
+            return Some((id, r.translate(-self.containing.x, -self.containing.y)));
         }
         None
     }
@@ -301,56 +408,61 @@ impl Resolver<'_> {
             set_margin_bottom,
             self.margin(&m.margin_bottom, false)
         );
-        if !p.position_area.is_none()
-            && let Some(r) = self.target(None)
-        {
-            use style::values::specified::position::PositionArea;
-            let place =
-                |track: Option<PositionAreaTrack>, start: f32, end: f32, extent: f32, size: f32| {
-                    use PositionAreaTrack::*;
-                    match track.unwrap_or(Center) {
-                        Start => (start - size, start),
-                        End => (end, extent - end),
-                        Center => ((start + end - size) / 2., end - start),
-                        SpanStart => (end - size, end),
-                        SpanEnd => (start, extent - start),
-                        SpanAll => ((extent - size) / 2., extent),
-                    }
-                };
-            let locations = |area: PositionArea| {
-                let area = area.to_physical(self.mode, self.own);
-                let (h, v) = if area.first.axis() == PositionAreaAxis::Vertical
-                    || area.second.axis() == PositionAreaAxis::Horizontal
-                {
-                    (area.second, area.first)
-                } else {
-                    (area.first, area.second)
-                };
-                let width = b.layout.size.width + b.layout.margin.left + b.layout.margin.right;
-                let height = b.layout.size.height + b.layout.margin.top + b.layout.margin.bottom;
-                let (x, _) = place(h.track(), r.x, r.right(), self.containing.width, width);
-                let (y, _) = place(v.track(), r.y, r.bottom(), self.containing.height, height);
-                (x, y)
-            };
-            let best = locations(p.position_area);
-            if p.left.is_auto() && p.right.is_auto() {
-                Arc::make_mut(&mut resolved)
-                    .mutate_position()
-                    .set_left(Inset::LengthPercentage(px(best.0)));
-                changed = true;
-            }
-            if p.top.is_auto() && p.bottom.is_auto() {
-                Arc::make_mut(&mut resolved)
-                    .mutate_position()
-                    .set_top(Inset::LengthPercentage(px(best.1)));
-                changed = true;
-            }
-        }
         changed.then_some(resolved)
     }
 }
 
 impl LayoutTree {
+    /// An anchor clipped between the anchor's box and the positioned
+    /// element's containing block cannot make its dependent box visible.
+    fn visible_anchor(&self, anchor: BoxId, containing: Option<BoxId>, fixed: bool) -> bool {
+        use style::computed_values::visibility::T as Visibility;
+        if self.boxes[anchor].style.get_inherited_box().visibility != Visibility::Visible
+            || self.anchor_hidden(anchor)
+        {
+            return false;
+        }
+        let r = self.visual_rect(anchor, self.border_box(anchor));
+        let mut left = r.x;
+        let mut right = r.right();
+        let mut top = r.y;
+        let mut bottom = r.bottom();
+        let mut next = self.layout_parent(anchor);
+        while let Some(parent) = next {
+            if Some(parent) == containing {
+                break;
+            }
+            if self.anchor_hidden(parent) {
+                return false;
+            }
+            let (x, y) = self.clip_axes(parent);
+            if x || y {
+                let port = self.visual_rect(parent, self.padding_box(parent));
+                if x {
+                    left = left.max(port.x);
+                    right = right.min(port.right());
+                }
+                if y {
+                    top = top.max(port.y);
+                    bottom = bottom.min(port.bottom());
+                }
+            }
+            next = self.layout_parent(parent);
+        }
+        if fixed && self.fixed_ancestor(anchor).is_none() {
+            let (x, y) = self.window_scroll;
+            left = left.max(x);
+            right = right.min(x + self.viewport.width);
+            top = top.max(y);
+            bottom = bottom.min(y + self.viewport.height);
+        }
+        right >= left && bottom >= top
+    }
+
+    pub fn anchor_hidden(&self, id: BoxId) -> bool {
+        self.hidden_anchors.contains(&id)
+    }
+
     /// Resolve against physical coordinates once in-flow layout has settled.
     /// Never modify Stylo's shared declaration or a different element's style.
     pub(crate) fn resolve_position_anchors(
@@ -375,7 +487,9 @@ impl LayoutTree {
         }
         let mut changed = false;
         for (index, id, node) in positioned {
-            let parent = self.layout_parent(id);
+            let parent = self
+                .layout_parent(id)
+                .filter(|_| !self.oof_root.contains(&id));
             let (containing, size, border, pb) = if let Some(parent) = parent {
                 let layout = &self.get(parent).layout;
                 let mut r = self.padding_box(parent);
@@ -419,27 +533,68 @@ impl LayoutTree {
             // the box's size, margins and even its default anchor.
             let layout = |tree: &mut LayoutTree, candidate: &Arc<crate::ComputedValues>| {
                 tree.boxes[id].layout = previous;
-                for pass in 0..2 {
-                    tree.boxes[id].style = candidate.clone();
-                    let resolver = Resolver {
-                        tree,
-                        dom,
-                        id,
-                        node,
-                        index,
-                        names: &names,
-                        containing,
-                        mode,
-                        own: candidate.writing_mode,
+                tree.area_insets.remove(&id);
+                tree.boxes[id].style = candidate.clone();
+                let resolver = Resolver {
+                    tree,
+                    dom,
+                    id,
+                    node,
+                    index,
+                    names: &names,
+                    containing,
+                    mode,
+                    own: candidate.writing_mode,
+                };
+                let reference = resolver.target_box(None);
+                let resolved = resolver.resolve().unwrap_or_else(|| candidate.clone());
+                let pos = resolved.get_position();
+                let static_x = pos.left.is_auto() && pos.right.is_auto();
+                let static_y = pos.top.is_auto() && pos.bottom.is_auto();
+                let area = reference
+                    .filter(|_| !pos.position_area.is_none())
+                    .map(|(_, r)| {
+                        Area::new(
+                            pos.position_area,
+                            r,
+                            containing,
+                            mode,
+                            candidate.writing_mode,
+                        )
+                    });
+                tree.boxes[id].style = resolved.clone();
+                tree.boxes[id].cache.clear();
+                if let Some(area) = area {
+                    let track = taffy::Size {
+                        width: area.horizontal.size(),
+                        height: area.vertical.size(),
                     };
-                    let resolved = resolver.resolve().unwrap_or_else(|| candidate.clone());
-                    let pos = resolved.get_position();
-                    let static_x = pos.left.is_auto() && pos.right.is_auto();
-                    let static_y = pos.top.is_auto() && pos.bottom.is_auto();
-                    let area = !pos.position_area.is_none();
-                    let old = tree.boxes[id].layout.size;
-                    tree.boxes[id].style = resolved;
-                    tree.boxes[id].cache.clear();
+                    tree.layout_absolute_child(id, track, taffy::Rect::zero(), taffy::Rect::zero());
+                    let l = &mut tree.boxes[id].layout;
+                    let margin = l.margin;
+                    let (jx, jy) = if mode.is_vertical() {
+                        (pos.align_self.0, pos.justify_self.0)
+                    } else {
+                        (pos.justify_self.0, pos.align_self.0)
+                    };
+                    let (x, [left, right]) = area.horizontal.offset(
+                        &pos.left,
+                        &pos.right,
+                        jx,
+                        l.size.width + margin.left + margin.right,
+                        reverse(mode, true),
+                    );
+                    let (y, [top, bottom]) = area.vertical.offset(
+                        &pos.top,
+                        &pos.bottom,
+                        jy,
+                        l.size.height + margin.top + margin.bottom,
+                        reverse(mode, false),
+                    );
+                    l.location.x = border.left + x + margin.left;
+                    l.location.y = border.top + y + margin.top;
+                    tree.area_insets.insert(id, [top, right, bottom, left]);
+                } else {
                     tree.layout_absolute_child(id, size, border, pb);
                     if static_x {
                         tree.boxes[id].layout.location.x = previous.location.x;
@@ -447,23 +602,39 @@ impl LayoutTree {
                     if static_y {
                         tree.boxes[id].layout.location.y = previous.location.y;
                     }
-                    if pass > 0 || !area || tree.boxes[id].layout.size == old {
-                        break;
+                    if let Some((_, a)) = reference {
+                        use style::values::specified::align::AlignFlags as A;
+                        let l = &mut tree.boxes[id].layout;
+                        let (x, y) = if mode.is_vertical() {
+                            (pos.align_self.0, pos.justify_self.0)
+                        } else {
+                            (pos.justify_self.0, pos.align_self.0)
+                        };
+                        if x.value() == A::ANCHOR_CENTER {
+                            l.location.x = border.left
+                                + a.x
+                                + (a.width - l.size.width + l.margin.left - l.margin.right) * 0.5;
+                        }
+                        if y.value() == A::ANCHOR_CENTER {
+                            l.location.y = border.top
+                                + a.y
+                                + (a.height - l.size.height + l.margin.top - l.margin.bottom) * 0.5;
+                        }
                     }
                 }
+                (reference, area)
             };
             let mut winner = original.clone();
             let mut best = None;
             let mut last = original.clone();
+            let mut anchor = None;
             for candidate in std::iter::once(original.clone()).chain(
                 alternatives
                     .iter()
                     .filter_map(|item| styles.position_try_style(dom, node, &original, item)),
             ) {
-                layout(self, &candidate);
-                if alternatives.is_empty() {
-                    break;
-                }
+                let (reference, area) = layout(self, &candidate);
+                anchor = reference;
                 last = candidate.clone();
                 let b = &self.boxes[id];
                 let rect = b.layout;
@@ -477,12 +648,14 @@ impl LayoutTree {
                     Inset::LengthPercentage(n) => n.resolve(Length::new(base)).px(),
                     _ => 0.,
                 };
-                let width = containing.width
-                    - inset(&p.left, containing.width)
-                    - inset(&p.right, containing.width);
-                let height = containing.height
-                    - inset(&p.top, containing.height)
-                    - inset(&p.bottom, containing.height);
+                let (available_x, available_y) = area
+                    .map_or((containing.width, containing.height), |a| {
+                        (a.horizontal.size(), a.vertical.size())
+                    });
+                let width =
+                    available_x - inset(&p.left, available_x) - inset(&p.right, available_x);
+                let height =
+                    available_y - inset(&p.top, available_y) - inset(&p.bottom, available_y);
                 if x < -0.001
                     || y < -0.001
                     || x + w > containing.width + 0.001
@@ -520,7 +693,18 @@ impl LayoutTree {
                 }
             }
             if !Arc::ptr_eq(&winner, &last) {
-                layout(self, &winner);
+                anchor = layout(self, &winner).0;
+            }
+            use style::values::computed::PositionVisibility as Visibility;
+            let visibility = self.boxes[id].style.get_position().position_visibility;
+            let fixed = self.fixed_ancestor(id).is_some();
+            if (visibility.contains(Visibility::NO_OVERFLOW) && best.is_none())
+                || (visibility.contains(Visibility::ANCHORS_VALID) && anchor.is_none())
+                || (visibility.contains(Visibility::ANCHORS_VISIBLE)
+                    && anchor
+                        .is_some_and(|(target, _)| !self.visible_anchor(target, parent, fixed)))
+            {
+                self.hidden_anchors.insert(id);
             }
             let named = !self.boxes[id]
                 .style
@@ -547,6 +731,9 @@ pub(super) fn has_references(b: &crate::LayoutBox) -> bool {
     let p = b.style.get_position();
     let m = b.style.get_margin();
     !p.position_area.is_none()
+        || matches!(&p.position_anchor.value, PositionAnchorKeyword::Ident(_))
+        || p.position_visibility
+            .contains(style::values::computed::PositionVisibility::NO_OVERFLOW)
         || !p.position_try_fallbacks.value.0.is_empty()
         || [&p.left, &p.right, &p.top, &p.bottom]
             .iter()

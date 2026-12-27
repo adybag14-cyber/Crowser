@@ -349,7 +349,9 @@ impl LayoutTree {
             x - layout.margin.left,
         ];
         let value = |i: usize| {
-            let v = if let Some(v) = specified[i] {
+            let v = if let Some(values) = self.area_insets.get(&id) {
+                values[i]
+            } else if let Some(v) = specified[i] {
                 v
             } else if abs {
                 edges[i]
@@ -2017,6 +2019,9 @@ impl LayoutTree {
         y: f32,
         window_scroll: (f32, f32),
     ) -> Option<NodeId> {
+        if self.anchor_hidden(id) {
+            return None;
+        }
         let b = &self.boxes[id];
         let (px, py) = if b.positioning == Positioning::Fixed {
             (x - window_scroll.0, y - window_scroll.1)
