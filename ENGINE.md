@@ -555,3 +555,7 @@ Same-origin child windows expose document-bound Text and Comment constructors an
 ## 0.3.0-dev.102 development
 
 Computed styles return resolved inset lengths for positioned boxes. Percentage bases use container or scrollport dimensions. Automatic values use layout positions and margins before transforms or scrolling. Logical and physical shorthands share that resolution, including in same-origin frame documents.
+
+## 0.3.0-dev.103 development
+
+Positioned boxes evaluate named @position-try rules, area alternatives and flip tactics in the scoped CSS cascade. Each candidate can specify a new anchor, dimensions, margins or offsets before its fit is checked. If none fit, restore the original style. Remembering a successful fallback across later resize events is still pending.

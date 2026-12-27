@@ -7730,3 +7730,15 @@ fn resolved_logical_insets_stay_relative_to_the_unscrolled_containing_block() {
         json!([["140px", "25px"], "140px 20px", "25px 65px", "25px"])
     );
 }
+
+#[test]
+fn named_anchor_fallback_remeasures_and_preserves_inline_style() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>body{margin:0}main{width:180px;height:110px;position:relative}header{position:absolute;anchor-name:--ref;left:110px;top:20px;width:40px;height:30px}section{position:absolute;position-anchor:--ref;left:anchor(right);top:anchor(top);width:55px;height:25px;position-try-fallbacks:--stillwide,--before}@position-try --stillwide{width:45px}@position-try --before{inset:auto;right:anchor(left);top:anchor(bottom);width:75px}</style><main id=box><header></header><section id=t></section></main>"#,
+        "--script",
+        r#"let read=()=>[t.offsetLeft,t.offsetTop,t.offsetWidth];let v=read();box.style.width='240px';t.style.positionTryFallbacks='none';[v,read(),t.style.width]"#,
+    ]);
+    assert_eq!(out, json!([[35, 50, 75], [150, 20, 55], ""]));
+}

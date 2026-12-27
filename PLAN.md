@@ -511,3 +511,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Add child frame computed styles and size queries using the frame’s viewport. Next implement resolved CSS inset values in positioned layout.
 
 - [x] Resolve CSSOM inset values and shorthands. Next apply named anchor positioning fallbacks at the CSS fallback cascade level.
+
+- [x] Add scoped fallback rules and remeasure sizes. Next correct alignment within position-area tracks and apply position-visibility to rendering and pointer hits.

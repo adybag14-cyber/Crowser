@@ -304,9 +304,7 @@ impl Resolver<'_> {
         if !p.position_area.is_none()
             && let Some(r) = self.target(None)
         {
-            use style::values::specified::position::{
-                PositionArea, PositionTryFallbacksItem as Item, PositionTryOrder as Order,
-            };
+            use style::values::specified::position::PositionArea;
             let place =
                 |track: Option<PositionAreaTrack>, start: f32, end: f32, extent: f32, size: f32| {
                     use PositionAreaTrack::*;
@@ -330,52 +328,11 @@ impl Resolver<'_> {
                 };
                 let width = b.layout.size.width + b.layout.margin.left + b.layout.margin.right;
                 let height = b.layout.size.height + b.layout.margin.top + b.layout.margin.bottom;
-                let (x, w) = place(h.track(), r.x, r.right(), self.containing.width, width);
-                let (y, h) = place(v.track(), r.y, r.bottom(), self.containing.height, height);
-                let fits = x >= 0.
-                    && y >= 0.
-                    && x + width <= self.containing.width
-                    && y + height <= self.containing.height;
-                let space = match p.position_try_order {
-                    Order::Normal => 0.,
-                    Order::MostWidth => w,
-                    Order::MostHeight => h,
-                    Order::MostBlockSize => {
-                        if self.mode.is_vertical() {
-                            w
-                        } else {
-                            h
-                        }
-                    }
-                    Order::MostInlineSize => {
-                        if self.mode.is_vertical() {
-                            h
-                        } else {
-                            w
-                        }
-                    }
-                };
-                (x, y, fits, space)
+                let (x, _) = place(h.track(), r.x, r.right(), self.containing.width, width);
+                let (y, _) = place(v.track(), r.y, r.bottom(), self.containing.height, height);
+                (x, y)
             };
-            let mut best = locations(p.position_area);
-            for item in p.position_try_fallbacks.value.0.iter() {
-                if best.2 && p.position_try_order == Order::Normal {
-                    break;
-                }
-                let area = match item {
-                    Item::PositionArea(area) => *area,
-                    Item::IdentAndOrTactic(t) if t.ident.is_empty() => {
-                        t.try_tactic.0.iter().fold(p.position_area, |a, keyword| {
-                            a.with_tactic(self.mode, *keyword)
-                        })
-                    }
-                    _ => continue,
-                };
-                let next = locations(area);
-                if next.2 && (!best.2 || next.3 > best.3) {
-                    best = next;
-                }
-            }
+            let best = locations(p.position_area);
             if p.left.is_auto() && p.right.is_auto() {
                 Arc::make_mut(&mut resolved)
                     .mutate_position()
@@ -396,7 +353,11 @@ impl Resolver<'_> {
 impl LayoutTree {
     /// Resolve against physical coordinates once in-flow layout has settled.
     /// Never modify Stylo's shared declaration or a different element's style.
-    pub(crate) fn resolve_position_anchors(&mut self, dom: &Dom) {
+    pub(crate) fn resolve_position_anchors(
+        &mut self,
+        dom: &Dom,
+        styles: &catpaw_style::StyleEngine,
+    ) {
         let Some(root) = self.root() else { return };
         let mut names = Names::new();
         let mut positioned = Vec::new();
@@ -443,34 +404,131 @@ impl LayoutTree {
                     taffy::Rect::zero(),
                 )
             };
-            let resolver = Resolver {
-                tree: self,
-                dom,
-                id,
-                node,
-                index,
-                names: &names,
-                containing,
-                mode: self.get(parent.unwrap_or(root)).style.writing_mode,
-                own: self.get(id).style.writing_mode,
-            };
-            let Some(resolved) = resolver.resolve() else {
+            if !has_references(&self.boxes[id]) {
                 continue;
-            };
+            }
+            use style::values::specified::position::PositionTryOrder as Order;
+            let mode = self.get(parent.unwrap_or(root)).style.writing_mode;
             let previous = self.boxes[id].layout;
-            let pos = resolved.get_position();
-            let static_x = pos.left.is_auto() && pos.right.is_auto();
-            let static_y = pos.top.is_auto() && pos.bottom.is_auto();
-            let named = !resolved.get_box().anchor_name.value.0.is_empty();
-            self.boxes[id].style = resolved;
-            self.boxes[id].cache.clear();
-            self.layout_absolute_child(id, size, border, pb);
-            if static_x {
-                self.boxes[id].layout.location.x = previous.location.x;
+            let original = self.boxes[id].style.clone();
+            let pos = original.get_position();
+            let order = pos.position_try_order;
+            let alternatives = &pos.position_try_fallbacks.value.0;
+            // Resolve every candidate against the same snapshot of anchor
+            // boxes. Reflow before testing fit since a fallback can change
+            // the box's size, margins and even its default anchor.
+            let layout = |tree: &mut LayoutTree, candidate: &Arc<crate::ComputedValues>| {
+                tree.boxes[id].layout = previous;
+                for pass in 0..2 {
+                    tree.boxes[id].style = candidate.clone();
+                    let resolver = Resolver {
+                        tree,
+                        dom,
+                        id,
+                        node,
+                        index,
+                        names: &names,
+                        containing,
+                        mode,
+                        own: candidate.writing_mode,
+                    };
+                    let resolved = resolver.resolve().unwrap_or_else(|| candidate.clone());
+                    let pos = resolved.get_position();
+                    let static_x = pos.left.is_auto() && pos.right.is_auto();
+                    let static_y = pos.top.is_auto() && pos.bottom.is_auto();
+                    let area = !pos.position_area.is_none();
+                    let old = tree.boxes[id].layout.size;
+                    tree.boxes[id].style = resolved;
+                    tree.boxes[id].cache.clear();
+                    tree.layout_absolute_child(id, size, border, pb);
+                    if static_x {
+                        tree.boxes[id].layout.location.x = previous.location.x;
+                    }
+                    if static_y {
+                        tree.boxes[id].layout.location.y = previous.location.y;
+                    }
+                    if pass > 0 || !area || tree.boxes[id].layout.size == old {
+                        break;
+                    }
+                }
+            };
+            let mut winner = original.clone();
+            let mut best = None;
+            let mut last = original.clone();
+            for candidate in std::iter::once(original.clone()).chain(
+                alternatives
+                    .iter()
+                    .filter_map(|item| styles.position_try_style(dom, node, &original, item)),
+            ) {
+                layout(self, &candidate);
+                if alternatives.is_empty() {
+                    break;
+                }
+                last = candidate.clone();
+                let b = &self.boxes[id];
+                let rect = b.layout;
+                let margin = rect.margin;
+                let x = rect.location.x - border.left - margin.left;
+                let y = rect.location.y - border.top - margin.top;
+                let w = rect.size.width + margin.left + margin.right;
+                let h = rect.size.height + margin.top + margin.bottom;
+                let p = b.style.get_position();
+                let inset = |v: &Inset, base: f32| match v {
+                    Inset::LengthPercentage(n) => n.resolve(Length::new(base)).px(),
+                    _ => 0.,
+                };
+                let width = containing.width
+                    - inset(&p.left, containing.width)
+                    - inset(&p.right, containing.width);
+                let height = containing.height
+                    - inset(&p.top, containing.height)
+                    - inset(&p.bottom, containing.height);
+                if x < -0.001
+                    || y < -0.001
+                    || x + w > containing.width + 0.001
+                    || y + h > containing.height + 0.001
+                    || w > width + 0.001
+                    || h > height + 0.001
+                {
+                    continue;
+                }
+                let score = match order {
+                    Order::Normal => 0.,
+                    Order::MostWidth => width,
+                    Order::MostHeight => height,
+                    Order::MostInlineSize => {
+                        if mode.is_vertical() {
+                            height
+                        } else {
+                            width
+                        }
+                    }
+                    Order::MostBlockSize => {
+                        if mode.is_vertical() {
+                            width
+                        } else {
+                            height
+                        }
+                    }
+                };
+                if best.is_none_or(|prior| score > prior) {
+                    best = Some(score);
+                    winner = candidate;
+                }
+                if order == Order::Normal {
+                    break;
+                }
             }
-            if static_y {
-                self.boxes[id].layout.location.y = previous.location.y;
+            if !Arc::ptr_eq(&winner, &last) {
+                layout(self, &winner);
             }
+            let named = !self.boxes[id]
+                .style
+                .get_box()
+                .anchor_name
+                .value
+                .0
+                .is_empty();
             changed = true;
             if named {
                 crate::query::place(self);
@@ -489,6 +547,7 @@ pub(super) fn has_references(b: &crate::LayoutBox) -> bool {
     let p = b.style.get_position();
     let m = b.style.get_margin();
     !p.position_area.is_none()
+        || !p.position_try_fallbacks.value.0.is_empty()
         || [&p.left, &p.right, &p.top, &p.bottom]
             .iter()
             .any(|v| matches!(v, Inset::AnchorFunction(_) | Inset::AnchorSizeFunction(_)))

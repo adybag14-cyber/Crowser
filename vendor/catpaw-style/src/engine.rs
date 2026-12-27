@@ -646,6 +646,35 @@ impl StyleEngine {
         })
     }
 
+    /// Re-cascade a position fallback in the originating element's
+    /// scope. The primary style stays untouched for other candidates.
+    pub fn position_try_style(
+        &self,
+        dom: &Dom,
+        id: NodeId,
+        style: &ComputedValues,
+        item: &style::values::specified::position::PositionTryFallbacksItem,
+    ) -> Option<Arc<ComputedValues>> {
+        with_style_context(dom, &self.table, || {
+            thread_state::enter(ThreadState::LAYOUT);
+            let lock = self.table.lock().clone();
+            let guard = lock.read();
+            let guards = StylesheetGuards {
+                author: &guard,
+                ua_or_user: &guard,
+            };
+            let result = self.stylist.resolve_position_try(
+                style,
+                &guards,
+                style.get_position().position_try_fallbacks.scope,
+                CatNode::new(id),
+                item,
+            );
+            thread_state::exit(ThreadState::LAYOUT);
+            result
+        })
+    }
+
     pub fn backdrop_style(&self, dom: &Dom, id: NodeId) -> Option<Arc<ComputedValues>> {
         let style = self.primary_style(id)?;
         self.lazy_style(dom, id, PseudoElement::Backdrop, &style)

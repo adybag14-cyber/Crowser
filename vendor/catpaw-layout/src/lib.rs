@@ -396,7 +396,7 @@ impl LayoutTree {
             query::place(&mut tree);
         }
         if anchor_positions {
-            tree.resolve_position_anchors(input.dom);
+            tree.resolve_position_anchors(input.dom, input.styles);
         }
         // Skip ordinary subtrees during transformed scroll extent queries.
         // Mark at most one path through each layout box.
