@@ -18,7 +18,7 @@ use crate::convert::script_to_harfrust;
 use crate::inline_box::InlineBox;
 use crate::lru_cache::LruCache;
 use crate::util::nearly_eq;
-use crate::{FontData, convert};
+use crate::{convert, FontData};
 use fontique::Language;
 use icu_properties::props::Script;
 
@@ -451,7 +451,9 @@ fn shape_item<'a, B: Brush>(
             // with `char_indices`, push each char individually via `.chars` with a cluster index
             // that matches its `infos` counterpart. This allows us to lookup `infos` via cluster
             // index in `data.rs`.
-            buffer.add(ch, i as u32);
+            // Shape a preserved horizontal tab as a blank glyph. Keep
+            // its original source character and byte index for layout.
+            buffer.add(if ch == '\t' { ' ' } else { ch }, i as u32);
         }
 
         buffer.set_direction(direction);

@@ -745,6 +745,23 @@ spec = "https://drafts.csswg.org/css-multicol/#propdef-column-width"
 servo_restyle_damage = "rebuild_box"
 affects = "layout"
 
+[column-height]
+type = "length::NonNegativeLengthOrAuto"
+initial = "computed::length::NonNegativeLengthOrAuto::auto()"
+struct = "column"
+servo_pref = "layout.columns.enabled"
+spec = "https://drafts.csswg.org/css-multicol-2/#propdef-column-height"
+servo_restyle_damage = "rebuild_box"
+affects = "layout"
+
+[column-wrap]
+struct = "column"
+servo_pref = "layout.columns.enabled"
+spec = "https://drafts.csswg.org/css-multicol-2/#propdef-column-wrap"
+animation_type = "discrete"
+affects = "layout"
+keyword = { values = ["auto", "wrap", "nowrap"] }
+
 [contain]
 type = "Contain"
 initial = "specified::Contain::empty()"

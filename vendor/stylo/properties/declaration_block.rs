@@ -1297,6 +1297,25 @@ impl PropertyDeclarationBlock {
                     &mut is_first_serialization,
                 )?;
 
+                // 'columns' resets column-wrap but cannot express its
+                // non-initial values. Preserve an explicit override when
+                // serializing the entire declaration block.
+                if shorthand == ShorthandId::Columns {
+                    for &prop in &current_longhands {
+                        if let PropertyDeclaration::ColumnWrap(wrap) = prop {
+                            if *wrap != crate::properties::longhands::column_wrap::SpecifiedValue::Auto {
+                                append_serialization(
+                                    dest,
+                                    &prop.id(),
+                                    AppendableValue::Declaration(prop),
+                                    importance,
+                                    &mut is_first_serialization,
+                                )?;
+                            }
+                        }
+                    }
+                }
+
                 // 3.4.11:
                 //     Append the property names of all items of current
                 //     longhands to already serialized.

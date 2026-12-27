@@ -13,6 +13,48 @@ use alloc::vec::Vec;
 use crate::analysis::cluster::Whitespace;
 use crate::analysis::{Boundary, CharInfo};
 
+/// The computed tab-size for a text style.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum TabSize {
+    /// A multiple of the space advance.
+    Spaces(f32),
+    /// A distance in layout units.
+    Length(f32),
+}
+
+/// White-space behavior applied to shaped text before line breaking.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct SpacePolicy {
+    /// None collapses, false hangs, true preserves and breaks after spaces.
+    pub preserve: Option<bool>,
+    /// Permit breaks on either side of typographic units.
+    pub anywhere: bool,
+    /// Spacing between tab stops.
+    pub tab_size: TabSize,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) struct TabStop {
+    cluster: usize,
+    step: f32,
+    minimum: f32,
+}
+
+impl TabStop {
+    pub(crate) fn advance(self, x: f32) -> f32 {
+        if self.step <= 0.0 || !self.step.is_finite() {
+            return 0.0;
+        }
+        let rem = x % self.step;
+        let delta = if rem < 0.0 { -rem } else { self.step - rem };
+        if delta < self.minimum {
+            delta + self.step
+        } else {
+            delta
+        }
+    }
+}
+
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub(crate) struct ClusterData {
     pub(crate) info: ClusterInfo,
@@ -294,6 +336,7 @@ pub(crate) struct LayoutData<B: Brush> {
     pub(crate) items: Vec<LayoutItem>,
     pub(crate) clusters: Vec<ClusterData>,
     pub(crate) glyphs: Vec<Glyph>,
+    pub(crate) tabs: Vec<TabStop>,
 
     // Output of line breaking
     /// The lines in the
@@ -341,6 +384,7 @@ impl<B: Brush> Default for LayoutData<B> {
             items: Vec::new(),
             clusters: Vec::new(),
             glyphs: Vec::new(),
+            tabs: Vec::new(),
             lines: Vec::new(),
             line_items: Vec::new(),
             #[cfg(feature = "accesskit")]
@@ -371,6 +415,7 @@ impl<B: Brush> LayoutData<B> {
         self.items.clear();
         self.clusters.clear();
         self.glyphs.clear();
+        self.tabs.clear();
         self.lines.clear();
         self.line_items.clear();
     }
@@ -560,19 +605,66 @@ impl<B: Brush> LayoutData<B> {
         }
     }
 
-    // TODO: this method does not handle mixed direction text at all.
-    pub(crate) fn preserve_spaces(&mut self, policy: impl Fn(&B) -> Option<bool>) {
+    pub(crate) fn tab(&self, cluster: usize) -> Option<TabStop> {
+        let i = self
+            .tabs
+            .binary_search_by_key(&cluster, |t| t.cluster)
+            .ok()?;
+        Some(self.tabs[i])
+    }
+
+    pub(crate) fn apply_space_policy(&mut self, policy: impl Fn(&B) -> SpacePolicy) {
+        use skrifa::{
+            instance::{LocationRef, Size},
+            MetadataProvider,
+        };
         let options: Vec<_> = self.styles.iter().map(|s| policy(&s.brush)).collect();
         let mut opportunity = false;
-        for cluster in &mut self.clusters {
-            let info = &mut cluster.info;
-            if opportunity && info.boundary != Boundary::Mandatory && info.source_char != '\n' {
-                info.boundary = Boundary::Line;
+        self.tabs.clear();
+        for run in &self.runs {
+            let mut half_ch = None;
+            for index in run.cluster_range.clone() {
+                let cluster = &mut self.clusters[index];
+                let info = &mut cluster.info;
+                let opts = options[cluster.style_index as usize];
+                if (opportunity || opts.anywhere)
+                    && info.boundary != Boundary::Mandatory
+                    && !matches!(info.source_char, '\n' | '\r' | '\u{2028}' | '\u{2029}')
+                {
+                    info.boundary = Boundary::Line;
+                }
+                if matches!(info.source_char, ' ' | '\t') {
+                    info.preserved = opts.preserve;
+                }
+                opportunity = opts.anywhere || info.preserved == Some(true);
+                if info.source_char != '\t' {
+                    continue;
+                }
+                let minimum = *half_ch.get_or_insert_with(|| {
+                    let font = &self.fonts[run.font_index];
+                    let zero = skrifa::FontRef::from_index(font.data.as_ref(), font.index)
+                        .ok()
+                        .and_then(|f| {
+                            let id = f.charmap().map('0')?;
+                            let glyphs = skrifa::metrics::GlyphMetrics::new(
+                                &f,
+                                Size::new(run.font_size),
+                                LocationRef::default(),
+                            );
+                            glyphs.advance_width(id)
+                        });
+                    zero.unwrap_or(run.font_size * 0.5) * 0.5
+                });
+                let step = match opts.tab_size {
+                    TabSize::Spaces(n) => n * (cluster.advance + run.word_spacing),
+                    TabSize::Length(v) => v,
+                };
+                self.tabs.push(TabStop {
+                    cluster: index,
+                    step,
+                    minimum,
+                });
             }
-            if matches!(info.source_char, ' ' | '\t') {
-                info.preserved = options[cluster.style_index as usize];
-            }
-            opportunity = info.preserved == Some(true);
         }
     }
 
@@ -608,7 +700,7 @@ impl<B: Brush> LayoutData<B> {
                     if is_rtl {
                         prev_cluster = clusters.first();
                     }
-                    for cluster in clusters {
+                    for (idx, cluster) in clusters.iter().enumerate() {
                         let boundary = cluster.info.boundary();
                         let style = &self.styles[cluster.style_index as usize];
                         let prev_text_wrap_mode = text_wrap_mode;
@@ -626,8 +718,16 @@ impl<B: Brush> LayoutData<B> {
                                 running_max_width = 0.0;
                             }
                         }
-                        running_min_width += cluster.advance;
-                        running_max_width += cluster.advance;
+                        if let Some(tab) = (!self.tabs.is_empty())
+                            .then(|| self.tab(run.cluster_range.start + idx))
+                            .flatten()
+                        {
+                            running_min_width += tab.advance(running_min_width);
+                            running_max_width += tab.advance(running_max_width);
+                        } else {
+                            running_min_width += cluster.advance;
+                            running_max_width += cluster.advance;
+                        }
                         if !is_rtl {
                             prev_cluster = Some(cluster);
                         }

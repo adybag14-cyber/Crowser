@@ -1,19 +1,19 @@
 // Copyright 2025 the Parley Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-use crate::InlineBox;
 use crate::layout::alignment::align;
 use crate::layout::alignment::unjustify;
 use crate::layout::data::LayoutData;
 use crate::style::Brush;
+use crate::InlineBox;
 use core::cmp::Ordering;
 use core::fmt;
 
-use crate::IndentOptions;
 use crate::layout::{
-    ContentWidths, Style, alignment::Alignment, alignment::AlignmentOptions, line::Line,
-    line_break::BreakLines,
+    alignment::Alignment, alignment::AlignmentOptions, line::Line, line_break::BreakLines,
+    ContentWidths, Style,
 };
+use crate::IndentOptions;
 
 /// Text layout.
 ///
@@ -144,12 +144,9 @@ impl<B: Brush> Layout<B> {
         self.data.initial_wrap = mode;
     }
 
-    /// Mark spaces after shaping and before breaking lines. For each text
-    /// style, None is normal wrapping, Some(false) hangs a preserved run
-    /// and Some(true) makes each space count and introduces a break after it.
-    /// The source string, advances, byte offsets and glyph IDs stay intact.
-    pub fn set_preserved_spaces(&mut self, policy: impl Fn(&B) -> Option<bool>) {
-        self.data.preserve_spaces(policy);
+    /// Configure preserved spaces, tab stops and opportunities inside words.
+    pub fn set_space_policy(&mut self, policy: impl Fn(&B) -> super::SpacePolicy) {
+        self.data.apply_space_policy(policy);
     }
 
     /// Sets the text-indent for the layout.
@@ -206,15 +203,15 @@ impl<B: Brush> Layout<B> {
 
     /// Move whole lines past column breaks without reshaping their glyphs.
     pub fn translate_lines(&mut self, mut shift: impl FnMut(f32) -> f32) {
-        let mut extra=0.0_f32;
+        let mut extra = 0.0_f32;
         for line in &mut self.data.lines {
-            let dy=shift(line.metrics.block_min_coord);
-            line.metrics.baseline+=dy;
-            line.metrics.block_min_coord+=dy;
-            line.metrics.block_max_coord+=dy;
-            extra=extra.max(dy);
+            let dy = shift(line.metrics.block_min_coord);
+            line.metrics.baseline += dy;
+            line.metrics.block_min_coord += dy;
+            line.metrics.block_max_coord += dy;
+            extra = extra.max(dy);
         }
-        self.data.height+=extra;
+        self.data.height += extra;
     }
 
     /// Translate all baselines and line bounds after trimming line edges.

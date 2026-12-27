@@ -9,8 +9,8 @@ use alloc::vec::Vec;
 #[allow(unused_imports)]
 use core_maths::CoreFloat;
 
-use crate::analysis::Boundary;
 use crate::analysis::cluster::Whitespace;
+use crate::analysis::Boundary;
 use crate::data::ClusterData;
 use crate::layout::{
     BreakReason, Layout, LayoutData, LayoutItem, LayoutItemKind, LineData, LineItemData,
@@ -562,7 +562,6 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                     let run_idx = item.index;
                     let run_data = &self.layout.data.runs[run_idx];
 
-                    let run = Run::new(self.layout, 0, 0, run_data, None);
                     let cluster_start = run_data.cluster_range.start;
                     let cluster_end = run_data.cluster_range.end;
 
@@ -570,6 +569,23 @@ impl<'a, B: Brush> BreakLines<'a, B> {
 
                     // Iterate over remaining clusters in the Run
                     while self.state.cluster_idx < cluster_end {
+                        // Resolve on every visit. A soft break can rewind
+                        // the cursor and place this tab on a new line.
+                        let index = self.state.cluster_idx;
+                        if let Some(tab) = (self.layout.data.clusters[index].info.source_char()
+                            == '\t')
+                            .then(|| self.layout.data.tab(index))
+                            .flatten()
+                        {
+                            let cluster = &mut self.layout.data.clusters[index];
+                            cluster.advance = tab.advance(self.state.line.x + line_indent);
+                            if cluster.glyph_len == 1 {
+                                self.layout.data.glyphs
+                                    [run_data.glyph_start + cluster.glyph_offset as usize]
+                                    .advance = cluster.advance;
+                            }
+                        }
+                        let run = Run::new(self.layout, 0, 0, run_data, None);
                         let cluster = run.get(self.state.cluster_idx - cluster_start).unwrap();
 
                         // Retrieve metadata about the cluster

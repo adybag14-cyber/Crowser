@@ -515,3 +515,7 @@ Column layout accounts for visible overflow below the normal flow, including des
 ## 0.3.0-dev.92 development
 
 Early column breaks expand intervening horizontal auto-sized containers. Their lines and child positions follow the same break offsets as paint and geometry. Fragmented layouts skip reuse of previously translated coordinates. Vertical flow, multiple rows and spanners still need independent handling.
+
+## 0.3.0-dev.93 development
+
+The columns shorthand accepts a height after a slash and resets column-wrap. Layout allocates rows with row gaps, balances a final partial row, limits expansion at CSS maxima and measures replaced spanners intrinsically. Early break expansion still covers only single horizontal rows. The line breaker now tracks line-break anywhere, keeps preserved tabs blank, and resolves numeric or length tab stops during intrinsic measurement and when wrapping. The 0.5ch threshold uses the shaped run’s font.

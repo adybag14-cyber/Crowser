@@ -468,7 +468,7 @@ sub_properties = ["outline-color", "outline-style", "outline-width"]
 spec = "https://drafts.csswg.org/css-ui/#propdef-outline"
 
 [columns]
-sub_properties = ["column-width", "column-count"]
+sub_properties = ["column-width", "column-count", "column-height", "column-wrap"]
 spec = "https://drafts.csswg.org/css-multicol/#propdef-columns"
 servo_pref = "layout.columns.enabled"
 

@@ -488,3 +488,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Include positioned overflow when assigning fragments. Check fragment expansion, spanners and wrapping next. Keep both Blood thresholds and the matched Chromium pass set in view.
 
 - [x] Expand fragmented containers around early breaks. Next cap expansion at CSS maximums and add column rows.
+
+- [x] Add wrapped rows, shorthand resets, maximum height handling, intrinsic spanners, tab stops and line-break anywhere. Next connect SVG presentation attributes and CSS transforms to rasterization.

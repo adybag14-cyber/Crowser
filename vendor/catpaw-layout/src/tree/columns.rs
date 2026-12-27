@@ -3,7 +3,7 @@
 //! translations. All rectangles are relative to the content box.
 use super::*;
 use crate::{Positioning, Rect};
-use style::computed_values::column_fill;
+use style::computed_values::{column_fill, column_wrap};
 use style::values::computed::{
     BreakBetween, BreakWithin, ColumnCount,
     length::{NonNegativeLengthOrAuto, NonNegativeLengthPercentageOrNormal},
@@ -222,7 +222,22 @@ impl LayoutTree {
                     }
                     let growth = before(hi - 2. * EPS) - at;
                     if growth > EPS && c.style.clone_height().is_auto() {
-                        c.layout.size.height += growth;
+                        // A definite maximum still caps an auto-sized
+                        // fragment. A larger minimum already applied by
+                        // layout remains the lower bound.
+                        let style = TaffyStyloStyle(&*c.style, self.axes, false, None, None);
+                        let extra = if style.box_sizing() == BoxSizing::ContentBox {
+                            (c.layout.padding + c.layout.border).sum_axes().height
+                        } else {
+                            0.
+                        };
+                        let available = style
+                            .max_size()
+                            .height
+                            .maybe_resolve(None, resolve_calc_value)
+                            .map(|limit| (limit + extra - c.layout.size.height).max(0.))
+                            .unwrap_or(growth);
+                        c.layout.size.height += growth.min(available);
                         c.layout.scrollable_overflow_rect.bottom += growth;
                     }
                     if growth > EPS || !c.children.is_empty() {
@@ -510,7 +525,11 @@ impl LayoutTree {
                 child.to_taffy(),
                 LayoutInput {
                     known_dimensions: Size {
-                        width: if explicit.is_some() { None } else { Some(full) },
+                        width: if explicit.is_some() || item.kind == BoxKind::Replaced {
+                            None
+                        } else {
+                            Some(full)
+                        },
                         height: None,
                     },
                     known_dimensions_are_definite: Size {
@@ -609,6 +628,7 @@ impl LayoutTree {
             ColumnCount::Integer(n) => n.0.max(1) as usize,
         };
         let count = match style.clone_column_width() {
+            NonNegativeLengthOrAuto::Auto if style.clone_column_count().is_auto() => 1,
             NonNegativeLengthOrAuto::Auto => requested,
             NonNegativeLengthOrAuto::LengthPercentage(length) => {
                 let fit = ((available + gap) / (length.0.px().max(1.) + gap)).floor() as usize;
@@ -625,6 +645,25 @@ impl LayoutTree {
             .height
             .or(max.height)
             .map(|h| (h - edges.height).max(0.));
+        let row_size = match style.clone_column_height() {
+            NonNegativeLengthOrAuto::Auto => None,
+            NonNegativeLengthOrAuto::LengthPercentage(length) => Some(length.0.px()),
+        };
+        let wrap = match style.clone_column_wrap() {
+            column_wrap::T::Auto => row_size.is_some(),
+            column_wrap::T::Wrap => true,
+            column_wrap::T::Nowrap => false,
+        };
+        let row_gap = if wrap {
+            match style.clone_row_gap() {
+                NonNegativeLengthPercentageOrNormal::Normal => {
+                    style.clone_font_size().used_size().px()
+                }
+                gap => stylo_taffy::convert::gap(&gap).resolve_or_zero(limit, resolve_calc_value),
+            }
+        } else {
+            0.
+        };
         if inputs.run_mode == RunMode::ComputeSize
             && let Some(h) = specified.height
         {
@@ -672,7 +711,7 @@ impl LayoutTree {
             let delta = self.collect_spanners(id, origin, available, input, &mut groups, 0);
             extent = (extent + delta).max(0.);
         }
-        if limit.is_some() {
+        if limit.is_some() || row_size.is_some() {
             extent = extent.max(self.flow_extent(id, pb.top));
         }
         let breaks = self.column_breaks(id, pb.top);
@@ -680,6 +719,8 @@ impl LayoutTree {
         let mut row_top = 0.;
         let mut placements = Vec::new();
         let mut advance = available;
+        let mut set = 0;
+        let mut band_top = 0.0;
         groups.push((extent, extent));
         for (row, &(end, after)) in groups.iter().enumerate() {
             if placements.len() >= MAX_COLUMNS {
@@ -688,43 +729,100 @@ impl LayoutTree {
             let last = row + 1 == groups.len();
             let amount = (end - cursor).max(0.);
             let section = breaks.interval(cursor, end);
-            let room = limit.map(|h| (h - row_top).max(1.));
-            let h = match (room, auto_fill && last) {
-                (Some(h), true) => h.min(amount),
-                _ => section.balance(amount, count).min(room.unwrap_or(f32::MAX)),
+            // A definite column height reserves a row even when the
+            // last columns balance to less. The available height can
+            // shorten the columns without changing the row stride.
+            let track = row_size.or(limit);
+            let capacity = match (row_size, limit) {
+                (Some(r), Some(l)) => Some(r.min(l)),
+                _ => track,
             };
-            let rule_height = if last {
-                specified
-                    .height
-                    .map(|v| (v - edges.height - row_top).max(0.))
-                    .unwrap_or(h)
-            } else {
-                h
-            };
-            let parts = section.split(amount, h, MAX_COLUMNS - placements.len());
-            for (i, (s, e)) in parts.into_iter().enumerate() {
-                let offset = i as f32 * (width + gap);
-                let inline = if reverse {
-                    available - width - offset
+            let mut consumed = 0.;
+            while consumed + EPS < amount && placements.len() < MAX_COLUMNS {
+                if wrap
+                    && let Some(size) = track
+                    && row_top > band_top + EPS
+                    && row_top + EPS >= band_top + size
+                {
+                    band_top = (band_top + size + row_gap).max(row_top);
+                    row_top = band_top;
+                }
+                let room = capacity.map(|h| (h - (row_top - band_top)).max(1.));
+                let remaining = amount - consumed;
+                let tail;
+                let flow = if consumed > 0. {
+                    tail = section.interval(consumed, amount);
+                    &tail
                 } else {
-                    offset
+                    &section
                 };
-                advance = advance.max(offset + width);
-                placements.push((
-                    row * 2,
-                    inline,
-                    row_top,
-                    width,
-                    cursor + s,
-                    e - s,
-                    rule_height,
-                    h,
-                ));
+                let slots = if wrap && room.is_some() {
+                    count
+                } else {
+                    MAX_COLUMNS
+                };
+                let max_parts = slots.min(MAX_COLUMNS - placements.len());
+                let mut h = room.unwrap_or(remaining).min(remaining);
+                let mut parts = flow.split(remaining, h, max_parts);
+                let done = parts.last().is_some_and(|&(_, end)| end + EPS >= remaining);
+                // Fill all complete rows. Only the final set before
+                // the end of the flow or a spanner needs balancing.
+                if (!wrap || done || room.is_none()) && !(auto_fill && last && room.is_some()) {
+                    h = flow.balance(remaining, count).min(room.unwrap_or(f32::MAX));
+                    parts = flow.split(remaining, h, max_parts);
+                }
+                let Some(&(_, progress)) = parts.last() else {
+                    break;
+                };
+                let rule_height = if last && row_size.is_some() {
+                    room.unwrap_or(h)
+                } else if last && !wrap {
+                    specified
+                        .height
+                        .map(|v| (v - edges.height - row_top).max(0.))
+                        .unwrap_or(h)
+                } else {
+                    h
+                };
+                for (i, (s, e)) in parts.into_iter().enumerate() {
+                    let offset = i as f32 * (width + gap);
+                    let inline = if reverse {
+                        available - width - offset
+                    } else {
+                        offset
+                    };
+                    advance = advance.max(offset + width);
+                    placements.push((
+                        set * 2,
+                        inline,
+                        row_top,
+                        width,
+                        cursor + consumed + s,
+                        e - s,
+                        rule_height,
+                        h,
+                    ));
+                }
+                consumed += progress;
+                set += 1;
+                if !wrap || consumed + EPS >= amount || track.is_none() {
+                    row_top += h;
+                    break;
+                }
+                band_top += track.unwrap_or(h) + row_gap;
+                row_top = band_top;
             }
-            row_top += h;
             if after > end && placements.len() < MAX_COLUMNS {
+                if wrap
+                    && let Some(size) = track
+                    && row_top > band_top + EPS
+                    && row_top + EPS >= band_top + size
+                {
+                    band_top = (band_top + size + row_gap).max(row_top);
+                    row_top = band_top;
+                }
                 placements.push((
-                    row * 2 + 1,
+                    set * 2 + 1,
                     0.,
                     row_top,
                     available,
@@ -734,6 +832,12 @@ impl LayoutTree {
                     0.,
                 ));
                 row_top += after - end;
+                set += 1;
+            } else if last
+                && let Some(size) = row_size
+                && amount > EPS
+            {
+                row_top = band_top + size;
             }
             cursor = after;
         }
@@ -808,7 +912,7 @@ impl LayoutTree {
             },
             top: 0.,
             right: available.max(advance) + padding.left + padding.right,
-            bottom: actual + padding.top + padding.bottom,
+            bottom: actual.max(row_top) + padding.top + padding.bottom,
         };
         output.margins_can_collapse_through = false;
         Some(output)

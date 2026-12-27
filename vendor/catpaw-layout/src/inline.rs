@@ -234,10 +234,19 @@ impl Ops {
         // White space is collapsed before, by the CSS rules; Parley gets
         // the text as it should be shown.
         builder.set_white_space_mode(WhiteSpaceCollapse::Preserve);
-        let policy = |s: &ComputedValues| match s.clone_white_space_collapse() {
-            StyloWhiteSpaceCollapse::BreakSpaces => Some(true),
-            StyloWhiteSpaceCollapse::Preserve => Some(false),
-            _ => None,
+        use parley::layout::{SpacePolicy, TabSize};
+        use style::values::computed::length::NonNegativeLengthOrNumber;
+        let policy = |s: &ComputedValues| SpacePolicy {
+            preserve: match s.clone_white_space_collapse() {
+                StyloWhiteSpaceCollapse::BreakSpaces => Some(true),
+                StyloWhiteSpaceCollapse::Preserve => Some(false),
+                _ => None,
+            },
+            anywhere: s.clone_line_break() == LineBreak::Anywhere,
+            tab_size: match s.clone_tab_size() {
+                NonNegativeLengthOrNumber::Length(l) => TabSize::Length(l.0.px()),
+                NonNegativeLengthOrNumber::Number(n) => TabSize::Spaces(n.0),
+            },
         };
         let base = policy(&self.root.0);
         let mut modes = HashMap::new();
@@ -283,8 +292,8 @@ impl Ops {
         }
         let (mut layout, text) = builder.build();
         layout.set_initial_wrap_mode(root.text_wrap_mode);
-        if base.is_some() || !modes.is_empty() {
-            layout.set_preserved_spaces(|brush| modes.get(&brush.node).copied().unwrap_or(base));
+        if base.preserve.is_some() || base.anywhere || !modes.is_empty() {
+            layout.set_space_policy(|brush| modes.get(&brush.node).copied().unwrap_or(base));
         }
         (layout, text)
     }
@@ -844,7 +853,6 @@ pub(crate) fn text_style(
         StyloOverflowWrap::BreakWord => OverflowWrap::BreakWord,
         StyloOverflowWrap::Anywhere => OverflowWrap::Anywhere,
     };
-    let _ = LineBreak::Normal;
     let text_wrap_mode = match text.text_wrap_mode {
         StyloTextWrapMode::Wrap => TextWrapMode::Wrap,
         StyloTextWrapMode::Nowrap => TextWrapMode::NoWrap,

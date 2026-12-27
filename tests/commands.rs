@@ -7280,3 +7280,73 @@ fn early_break_expands_intervening_fragments_and_moves_later_children() {
         }
     }
 }
+
+#[test]
+fn wrapping_columns_reserve_row_height_and_balance_the_final_row() {
+    let source = r#"<!doctype html><body style="margin:0"><main id=a style="width:100px;gap:10px 0;columns:2 / 50px"><div id=b style="height:128px"></div></main></body>"#;
+    let out = json(&[
+        "eval",
+        "--html",
+        source,
+        "--script",
+        r#"[a.style.columns,getComputedStyle(a).columns,getComputedStyle(a).columnWrap,a.offsetHeight,...[...b.getClientRects()].map(r=>[r.x,r.y,r.width,r.height])]"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            "2 / 50px",
+            "2 / 50px",
+            "auto",
+            110,
+            [0, 0, 50, 50],
+            [50, 0, 50, 50],
+            [0, 60, 50, 14],
+            [50, 60, 50, 14]
+        ])
+    );
+    let out = json(&[
+        "eval",
+        "--html",
+        source,
+        "--script",
+        r#"a.style.columnWrap='nowrap'; const x=b.getClientRects()[2].x;a.style.columns='2 10px / auto';[x,a.style.columnWrap,a.style.columns,CSS.supports('column-height','-2px'),CSS.supports('columns','3 / 5px')]"#,
+    ]);
+    assert_eq!(out, json!([100, "auto", "10px 2", false, true]));
+}
+
+#[test]
+fn replaced_column_spanners_keep_intrinsic_width() {
+    let source = r#"<!doctype html><style>body{margin:0}main{columns:2;width:50px;column-gap:0}canvas{display:block;column-span:all;background:green}</style><main><canvas id=wide width=100 height=100></canvas></main>"#;
+    let out = json(&[
+        "eval",
+        "--html",
+        source,
+        "--script",
+        "[wide.offsetWidth,wide.offsetHeight]",
+    ]);
+    assert_eq!(out, json!([100, 100]));
+}
+
+#[test]
+fn anywhere_breaks_between_typographic_units() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>div{font:20px/20px monospace;width:2.2ch}</style><div id=a style="line-break:anywhere">X-XXYY</div><div id=b>XXXXXX</div>"#,
+        "--script",
+        r#"[a.offsetHeight,b.offsetHeight]"#,
+    ]);
+    assert_eq!(out, json!([60, 20]));
+}
+
+#[test]
+fn preserved_tabs_align_at_successive_length_stops() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>body{margin:0}pre{margin:0;tab-size:50px;font:16px/20px monospace}</style><pre id=a>X&#9;<span id=b>Y</span>&#9;<span id=c>Z</span></pre>"#,
+        "--script",
+        r#"[b.offsetLeft,c.offsetLeft]"#,
+    ]);
+    assert_eq!(out, json!([50, 100]));
+}
