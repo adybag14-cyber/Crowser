@@ -423,3 +423,7 @@ Include scroll state, CSS events, top-level and frame refresh, opener lifetime, 
 ## Observer visibility
 
 The dev.79 native comparison uses 99d1992, before observer visibility. Retest its four parsing deadlines. The next feature work covers storage usage and quota errors in documents and workers.
+
+## Storage and layout
+
+Recheck simultaneous quota allocation and inherited origins on the next native build. Work on the first and last baseline groups shared by Grid and Flexbox.

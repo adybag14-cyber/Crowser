@@ -467,3 +467,7 @@ The HTML tokenizer distinguishes processing instructions from ordinary comments.
 ## 0.3.0-dev.80 development
 
 [Intersection visibility](https://w3c.github.io/IntersectionObserver/#visibility) accounts for ancestor effects, transforms, opacity, later paint layers and embedding frames. Visibility changes can trigger entries without a change in ratio. The delay applies per target and a timer requests a frame when a change has been throttled. The estimate uses rectangular paint bounds. Complex stacking, masks, fragmented elements, animated transforms and precise SVG ink extents are incomplete.
+
+## 0.3.0-dev.81 development
+
+[StorageManager](https://storage.spec.whatwg.org/#storagemanager) reports the local storage area's actual UTF-16 usage and its 5 MiB limit. Workers can inspect the same origin's usage. The ephemeral profile denies persistent storage requests. Session storage has a separate allowance. Quota failures expose the [Web IDL exception type](https://webidl.spec.whatwg.org/#quotaexceedederror) with optional limits. IndexedDB and persistent storage buckets remain unsupported.

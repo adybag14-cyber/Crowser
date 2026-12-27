@@ -15,6 +15,47 @@ use crate::page::PageState;
 use crate::{Web, event_loop};
 
 const BUDGET: usize = 5 * 1024 * 1024;
+impl PageState {
+    /// Secure documents and their inherited blank, srcdoc and worker realms.
+    pub fn storage_api_available(&self) -> bool {
+        let url = self.url.borrow();
+        let trustworthy = crate::window::is_secure(&url)
+            || (matches!(url.scheme(), "blob" | "about")
+                && self
+                    .channels
+                    .origin
+                    .as_ref()
+                    .and_then(|s| url::Url::parse(s).ok())
+                    .is_some_and(|u| crate::window::is_secure(&u)));
+        let Some(parent) = self.frames.parent() else {
+            return trustworthy;
+        };
+        let parent = self.frames.tree().borrow().active_document(parent);
+        parent.is_some_and(|doc| {
+            doc.storage_api_available()
+                && (trustworthy
+                    || (url.scheme() == "about" && matches!(url.path(), "blank" | "srcdoc")))
+        })
+    }
+
+    /// Estimate the storage shelf for the currently exposed local store.
+    /// Session storage has a separate per-window budget.
+    pub fn storage_estimate(&self) -> Option<(usize, usize)> {
+        if self.storage_denied || self.storage_origin.is_none() {
+            return None;
+        }
+        Some((self.storage[0].bytes.get(), BUDGET))
+    }
+
+    pub fn inherit_worker_storage(&mut self, owner: &Self) {
+        if self.channels.origin.is_some() && self.channels.origin == owner.storage_origin {
+            self.storage_origin = owner.storage_origin.clone();
+            self.storage_denied = owner.storage_denied;
+            self.storage[0] = owner.storage[0].clone();
+        }
+    }
+}
+
 fn size(s: &str) -> usize {
     s.encode_utf16().count() * 2
 }

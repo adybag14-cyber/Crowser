@@ -6831,3 +6831,71 @@ fn intersection_visibility_accounts_for_occlusion_and_effects() {
         json!([100, true, [[false, true], [true, true], [false, true]]])
     );
 }
+
+#[test]
+fn storage_reports_live_local_usage_and_keeps_session_quota_separate() {
+    let out = json(&[
+        "eval",
+        "https://demo.test/",
+        "--html",
+        r#"<!doctype html>
+    <script>
+    const log=[];
+    (async()=>{
+        const manager=navigator.storage;
+        localStorage.setItem("ab","123");
+        sessionStorage.setItem("x","unrelated");
+        const first=await manager.estimate();
+        localStorage.clear();
+        const last=await manager.estimate();
+        const permission=await navigator.permissions.query({name:"persistent-storage"});
+        log.push(manager===navigator.storage,manager instanceof StorageManager,first.usage,last.usage,
+            last.quota,await manager.persisted(),await manager.persist(),permission.state,permission instanceof PermissionStatus);
+        const url=URL.createObjectURL(new Blob(['navigator.storage.estimate().then(s=>postMessage([s.usage,"persist" in navigator.storage]))']));
+        const worker=new Worker(url);
+        worker.onmessage=e=>log.push(e.data);
+    })();
+    </script>"#,
+        "--wait-function",
+        "log.length===10",
+        "--script",
+        "log",
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true,
+            true,
+            10,
+            0,
+            5242880,
+            false,
+            false,
+            "denied",
+            true,
+            [0, false]
+        ])
+    );
+}
+
+#[test]
+fn quota_failure_is_a_dom_exception_with_optional_amounts() {
+    let out = json(&[
+        "eval",
+        "https://demo.test/",
+        "--html",
+        "<p>test",
+        "--script",
+        r#"(()=>{
+        let sample=new QuotaExceededError("limit",{quota:15,requested:30});
+        try{localStorage.setItem("x","X".repeat(2700000));}catch(e){
+            return [e.name,e.code,e instanceof DOMException,e instanceof QuotaExceededError,
+                e.quota,e.requested,sample.quota,sample.requested,localStorage.length];
+        }
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!(["QuotaExceededError", 22, true, true, null, null, 15, 30, 0])
+    );
+}

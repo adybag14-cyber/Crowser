@@ -76,6 +76,30 @@
   const apply = Reflect.apply, then = Promise.prototype.then;
   const encodeResult = value => encode(value, (_,v) => typeof v === "bigint" ? intrinsicString(v) : v) ?? "null";
   const objectToString = Object.prototype.toString;
+  const amounts = new WeakMap();
+  class QuotaExceededError extends DOMException {
+    constructor(message="", options={}) {
+      super(message, "QuotaExceededError");
+      const read = v => {
+        if (v === undefined) return null;
+        const n = +v;
+        if (!Number.isFinite(n)) throw new TypeError("Expected finite amount");
+        return n;
+      };
+      amounts.set(this, {quota: read(options?.quota), requested: read(options?.requested)});
+    }
+    get quota() { return amounts.get(this).quota; }
+    get requested() { return amounts.get(this).requested; }
+  }
+  for (const name of ["quota", "requested"])
+    Object.defineProperty(QuotaExceededError.prototype, name, {enumerable: true});
+  Object.defineProperty(QuotaExceededError.prototype, Symbol.toStringTag, {
+    value: "QuotaExceededError", configurable:true
+  });
+  Object.defineProperty(global, "QuotaExceededError", {
+    value: QuotaExceededError, writable: true, configurable:true
+  });
+
   const errorConstructors = {
     EvalError,
     RangeError,
@@ -87,6 +111,7 @@
 
   return {
     DOMException,
+    QuotaExceededError,
     makeEditor: factory => factory(editingSet, intrinsicString),
     evaluateJson: source => apply(then, resolve(indirect(source)), [encodeResult]),
     makeCloner: (factory, port, pipes, wasm) => factory(DOMException, objectToString, errorConstructors, port, pipes, wasm),

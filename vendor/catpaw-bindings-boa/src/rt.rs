@@ -202,6 +202,7 @@ struct ObjectSlot {
 /// Functions captured from the prelude.
 pub(crate) struct Prelude {
     pub dom_exception: JsObject,
+    pub quota_error: JsObject,
     pub make_cloner: JsObject,
     pub make_editor: JsObject,
     pub evaluate_json: JsObject,
@@ -285,6 +286,7 @@ pub struct Runtime {
     typed: RefCell<[Option<JsObject>; 4]>,
     builtins: RefCell<HashMap<&'static str, JsValue>>,
     service: RefCell<Option<JsObject>>,
+    storage_manager: RefCell<Option<JsObject>>,
     stream_api: RefCell<Option<JsObject>>,
     motion_api: RefCell<Option<JsObject>>,
     view_api: RefCell<Option<JsObject>>,
@@ -408,6 +410,7 @@ impl Runtime {
             typed: RefCell::new([None, None, None, None]),
             builtins: RefCell::new(HashMap::new()),
             service: RefCell::new(None),
+            storage_manager: RefCell::new(None),
             stream_api: RefCell::new(None),
             motion_api: RefCell::new(None),
             view_api: RefCell::new(None),
@@ -841,11 +844,13 @@ fn illegal_invocation() -> JsError {
 pub fn exception_to_js(exception: Exception, ctx: &mut Context) -> JsError {
     match exception {
         Exception::Dom { name, message } => {
-            let constructor = runtime(ctx)
-                .prelude
-                .borrow()
-                .as_ref()
-                .map(|p| p.dom_exception.clone());
+            let constructor = runtime(ctx).prelude.borrow().as_ref().map(|p| {
+                if name == "QuotaExceededError" {
+                    p.quota_error.clone()
+                } else {
+                    p.dom_exception.clone()
+                }
+            });
             let Some(constructor) = constructor else {
                 return JsNativeError::error()
                     .with_message(format!("{name}: {message}"))
@@ -855,7 +860,12 @@ pub fn exception_to_js(exception: Exception, ctx: &mut Context) -> JsError {
                 JsString::from(message.as_str()).into(),
                 JsString::from(name).into(),
             ];
-            match constructor.construct(&args, None, ctx) {
+            let parameters = if name == "QuotaExceededError" {
+                &args[..1]
+            } else {
+                &args[..]
+            };
+            match constructor.construct(parameters, None, ctx) {
                 Ok(object) => JsError::from_opaque(object.into()),
                 Err(e) => e,
             }
@@ -3639,6 +3649,23 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
     rt.constructors.borrow_mut()[def.id as usize] = Some(constructor);
     // Attach additional DOM members to the canonical prototype, including
     // when the first access comes from a native wrapper instead of a global.
+    if matches!(def.id, I::Navigator | I::WorkerNavigator) && rt.page.storage_api_available() {
+        for name in ["storage", "permissions"] {
+            let interface = def.id;
+            let getter = NativeFunction::from_copy_closure(move |this, _, ctx| {
+                this_object(this, interface, ctx)?;
+                storage_manager_api(ctx)?.get(JsString::from(name), ctx)
+            });
+            proto.insert_property(
+                JsString::from(name),
+                PropertyDescriptor::builder()
+                    .get(function(ctx, getter, &format!("get {name}"), 0, false))
+                    .enumerable(true)
+                    .configurable(true)
+                    .build(),
+            );
+        }
+    }
     if def.id == I::Navigator && catpaw_web::workers::allows_service(&rt.page) {
         let getter = NativeFunction::from_copy_closure(|this, _, ctx| {
             this_object(this, I::Navigator, ctx)?;
@@ -4797,6 +4824,33 @@ pub fn consume_body(
     ret(result, ctx)
 }
 
+fn storage_manager_api(ctx: &mut Context) -> JsResult<JsObject> {
+    let rt = runtime(ctx);
+    if let Some(value) = rt.storage_manager.borrow().clone() {
+        return Ok(value);
+    }
+    let native = NativeFunction::from_copy_closure(|_, _, ctx| {
+        let Some((usage, quota)) = runtime(ctx).page.storage_estimate() else {
+            return Ok(JsValue::null());
+        };
+        Ok(boa_engine::object::builtins::JsArray::from_iter(
+            [JsValue::from(usage as f64), JsValue::from(quota as f64)],
+            ctx,
+        )
+        .into())
+    });
+    let measure = function(ctx, native, "measure", 0, false);
+    let api = extension_call(
+        ctx,
+        include_str!("extensions/storage.js"),
+        &[measure.into(), (rt.realm.get() == Realm::Window).into()],
+    )?
+    .as_object()
+    .ok_or_else(|| type_error("Missing storage manager"))?;
+    rt.storage_manager.replace(Some(api.clone()));
+    Ok(api)
+}
+
 fn service_api(ctx: &mut Context) -> JsResult<JsObject> {
     let rt = runtime(ctx);
     if let Some(value) = rt.service.borrow().clone() {
@@ -5158,6 +5212,9 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
                 let connect = function(ctx, connect, "connect", 2, false);
                 extension_call(ctx, include_str!("extensions/shared.js"), &[connect.into()])?
             }
+            "StorageManager" | "Permissions" | "PermissionStatus" => {
+                storage_manager_api(ctx)?.get(JsString::from(key), ctx)?
+            }
             "NodeFilter" => ctx.eval(boa_engine::Source::from_bytes(include_str!(
                 "extensions/filter.js"
             )))?,
@@ -5305,6 +5362,11 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
             "ServiceWorkerContainer",
         ] {
             lazy_builtin(ctx, key);
+        }
+    }
+    if rt.page.storage_api_available() {
+        for name in ["StorageManager", "Permissions", "PermissionStatus"] {
+            lazy_builtin(ctx, name);
         }
     }
     lazy_builtin(ctx, "SharedWorker");

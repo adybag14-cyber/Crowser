@@ -2151,6 +2151,7 @@ impl Page {
         // URLs its owner makes.
         state.blob_urls = owner_page.blob_urls.clone();
         catpaw_web::channels::inherit_worker(&mut state, &owner_page);
+        state.inherit_worker_storage(&owner_page);
         let state = Rc::new(state);
         let net = Rc::new(self.net.child());
         state.set_net(net.clone());
