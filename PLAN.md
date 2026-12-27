@@ -359,12 +359,13 @@ Keep the independent engine and the pinned 21,686 functional files. A strict fun
 - [x] Share module records and parse errors, validate dynamic imports and check module requests and redirects with CORS.
 - [x] Check sandboxed session history across every affected frame and re-run navigation cases.
 - [x] Parse HTML writes incrementally in child and detached documents.
-- [ ] Route broadcasts to same-origin peers and check worker script lifecycle and errors.
+- [x] Route broadcasts to same-origin peers and check worker script lifecycle and errors.
+- [ ] Support synchronous callbacks and live DOM references between active same-origin frames.
 - [ ] Consolidate the parser, image, media, module and document changes into a native comparison.
 - [x] Apply sandbox restrictions to each committed document and preserve explicit allocator settings.
 - [x] Recheck the large SVG table allocation and range mutations on a native build.
 - [x] Recheck the entire dev.56 build after the window, agent cluster, cascade and iframe changes.
-- [ ] Measure the entire dev.60 build using the same controls and resource limits.
+- [x] Measure the entire dev.60 build using the same controls and resource limits.
 
 ## Complete result for dev.49
 
@@ -373,3 +374,7 @@ Keep the independent engine and the pinned 21,686 functional files. A strict fun
 ## Complete result for dev.56
 
 [Dev.56](bench/wpt/0.3.0-dev.56/README.md) passed 14,056 of 21,686 functional files, leaving 828 to lead Blood. There are 5,375 files Chromium passed that this build missed. The 16,973 visual passes include 499 white matches. Another 796 visual passes are needed for a strict lead on that group.
+
+## Complete result for dev.60
+
+[Dev.60](bench/wpt/0.3.0-dev.60/README.md) passed 14,147 functional files and 17,039 visual pairs. To lead Blood it needs at least 737 additional functional passes and 730 additional visual passes. The next native comparison uses ac3fca4. Do not add individual diagnostics to these numbers.

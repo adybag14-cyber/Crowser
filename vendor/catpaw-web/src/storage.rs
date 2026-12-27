@@ -38,6 +38,7 @@ impl Area {
 #[derive(Debug, Default)]
 pub(crate) struct Namespace {
     local: HashMap<String, Rc<Area>>,
+    broadcast: HashMap<(String, String), Rc<crate::channels::BroadcastGroup>>,
     session: HashMap<(FrameId, String), Rc<Area>>,
     documents: HashMap<FrameId, Weak<PageState>>,
 }
@@ -123,6 +124,21 @@ impl FrameTree {
             (value != "null").then_some(value)
         };
         if let Some(key) = origin.as_ref() {
+            let partition = if top == id {
+                Some(key.clone())
+            } else {
+                self.active_document(top)
+                    .and_then(|p| p.storage_origin.clone())
+            };
+            if let Some(partition) = partition {
+                page.channels.group = self
+                    .storage
+                    .broadcast
+                    .entry((partition, key.clone()))
+                    .or_default()
+                    .clone();
+                page.channels.origin = Some(key.clone());
+            }
             if let Some(opener) = self.opener_of(id)
                 && !self.storage.documents.contains_key(&id)
             {

@@ -6257,3 +6257,66 @@ fn sandboxed_child_cannot_traverse_or_consume_ancestor_entries() {
     ]);
     assert_eq!(out, json!([2, 1]));
 }
+
+#[test]
+fn broadcast_across_worker_realms_uses_clones_and_closed_receivers_are_skipped() {
+    let out = json(&[
+        "eval",
+        "https://same.test/app",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"new Promise(resolve=>{
+      const messages=[],channel=new BroadcastChannel("roundtrip");
+      const url=URL.createObjectURL(new Blob([[
+        'const c=new BroadcastChannel("roundtrip");',
+        'c.onmessage=e=>{e.data.a[0]++;c.postMessage([e.origin,e.data.a]);};',
+        'postMessage("ready");'
+      ].join("")],{type:"text/javascript"}));
+      const worker=new Worker(url);URL.revokeObjectURL(url);
+      const data={a:[1,2]};
+      worker.onmessage=e=>{
+        const closed=new BroadcastChannel("roundtrip");closed.onmessage=()=>messages.push("unexpected");
+        channel.postMessage(data);closed.close();data.a[1]=9;
+      };
+      channel.onmessage=e=>{messages.push(e.data,e.origin,data.a);worker.terminate();resolve(messages)};
+   })"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([["https://same.test", [2, 2]], "https://same.test", [1, 9]])
+    );
+}
+
+#[test]
+fn worker_posts_during_its_final_task_before_close() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<p>worker",
+        "--script",
+        r#"new Promise(resolve=>{
+   const u=URL.createObjectURL(new Blob(['onmessage=()=>{close();postMessage(12);setTimeout(()=>postMessage(34),0)}'],{type:"text/javascript"}));
+   const w=new Worker(u);URL.revokeObjectURL(u);
+   const result=[]; w.onmessage=e=>{result.push(e.data);setTimeout(()=>resolve(result),10)};
+   w.postMessage("start");
+ })"#,
+    ]);
+    assert_eq!(out, json!([12]));
+}
+
+#[test]
+fn broadcast_clones_for_each_same_origin_document() {
+    let out = json(&[
+        "eval",
+        "https://same.test/page",
+        "--html",
+        r#"<!doctype html><script>
+     const ch=new BroadcastChannel('demo');const values=[];ch.onmessage=e=>values.push(e.data)
+     </script><iframe srcdoc="&lt;script>new BroadcastChannel('demo').postMessage(1)&lt;/script>"></iframe>
+     <iframe sandbox="allow-scripts" srcdoc="&lt;script>new BroadcastChannel('demo').postMessage(2)&lt;/script>"></iframe>"#,
+        "--script",
+        "values",
+    ]);
+    assert_eq!(out, json!([1]));
+}

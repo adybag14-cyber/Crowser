@@ -44,23 +44,41 @@ pub struct MessageChannelObject {
 }
 platform_object!(MessageChannelObject, MessageChannel);
 
-/// A `BroadcastChannel`: every open channel of the same name in this
-/// realm receives what one of them posts.
+/// Broadcast to open peers with the same name and storage partition.
 pub struct BroadcastChannelObject {
     name: String,
     closed: Cell<bool>,
 }
 platform_object!(BroadcastChannelObject, BroadcastChannel);
 
+/// One route per origin and top-level storage partition. Weak entries
+/// neither retain departed documents nor cross browser sessions.
+#[derive(Default, Debug)]
+pub(crate) struct BroadcastGroup(RefCell<Vec<Weak<PageState>>>);
+
 /// The open broadcast channels of the page.
 #[derive(Default)]
 pub struct Channels {
+    pub(crate) group: Rc<BroadcastGroup>,
+    pub(crate) origin: Option<String>,
     broadcast: RefCell<Vec<ObjectId>>,
     owner: RefCell<Weak<PageState>>,
 }
 
 pub fn attach(page: &Rc<PageState>) {
     *page.channels.owner.borrow_mut() = Rc::downgrade(page);
+    let mut pages = page.channels.group.0.borrow_mut();
+    pages.retain(|p| p.strong_count() > 0);
+    pages.push(Rc::downgrade(page));
+}
+
+pub fn inherit_worker(worker: &mut PageState, owner: &PageState) {
+    let origin = owner.channels.origin.as_ref();
+    let url = worker.url.borrow();
+    if url.scheme() == "blob" || origin.is_some_and(|v| *v == frames::origin_of(&url)) {
+        worker.channels.group = owner.channels.group.clone();
+        worker.channels.origin = origin.cloned();
+    }
 }
 
 fn blank_port(cx: &mut Cx<'_>) -> ObjectId {
@@ -340,38 +358,56 @@ impl web::BroadcastChannelImpl for Web {
                 "the BroadcastChannel is closed",
             ));
         }
-        let data = cx.script.structured_clone(&message)?;
-        let targets: Vec<ObjectId> = cx
+        let data = frames::portable(cx, &message, Vec::new())?;
+        let origin = cx
             .page
             .channels
-            .broadcast
+            .origin
+            .clone()
+            .unwrap_or_else(|| frames::origin_of(&cx.page.url.borrow()));
+        let pages: Vec<_> = cx
+            .page
+            .channels
+            .group
+            .0
             .borrow()
             .iter()
-            .copied()
-            .filter(|&c| {
-                c != this
-                    && cx
-                        .page
-                        .try_with::<BroadcastChannelObject, _>(c, |o| {
-                            o.name == name && !o.closed.get()
-                        })
-                        .unwrap_or(false)
-            })
+            .filter_map(Weak::upgrade)
             .collect();
-        for target in targets {
-            let data = data.clone();
-            event_loop::queue_task(cx.page, "broadcast message", move |cx| {
-                // Not inside the call: listeners may change the URL
-                // (pushState), which must not find it borrowed.
-                let origin = frames::origin_of(&cx.page.url.borrow());
-                frames::dispatch_message(
-                    cx,
-                    EventTargetRef::Object(target),
-                    MessageData::Value(data),
-                    origin,
-                    None,
-                );
-            });
+        for page in pages {
+            if page.workers.is_closed() {
+                continue;
+            }
+            for &target in page.channels.broadcast.borrow().iter() {
+                if target == this && std::ptr::eq(cx.page, page.as_ref()) {
+                    continue;
+                }
+                if !page
+                    .try_with::<BroadcastChannelObject, _>(target, |o| {
+                        o.name == name && !o.closed.get()
+                    })
+                    .unwrap_or(false)
+                {
+                    continue;
+                }
+                let data = data.clone();
+                let origin = origin.clone();
+                event_loop::queue_task(&page, "broadcast message", move |cx| {
+                    if cx
+                        .page
+                        .try_with::<BroadcastChannelObject, _>(target, |o| !o.closed.get())
+                        .unwrap_or(false)
+                    {
+                        frames::dispatch_message(
+                            cx,
+                            EventTargetRef::Object(target),
+                            data,
+                            origin,
+                            None,
+                        );
+                    }
+                });
+            }
         }
         Ok(())
     }

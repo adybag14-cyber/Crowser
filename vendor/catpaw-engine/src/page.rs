@@ -2103,7 +2103,11 @@ impl Page {
         let fetched = if let Some(service) = service.as_mut() {
             Ok((url.clone(), std::mem::take(&mut service.bytes)))
         } else {
-            match catpaw_web::net::local_response(&owner_page, &url) {
+            match owner_page
+                .workers
+                .take_script(local)
+                .or_else(|| catpaw_web::net::local_response(&owner_page, &url))
+            {
                 Some(Ok(response)) => Ok((response.url, response.body)),
                 Some(Err(e)) => Err(e),
                 None => {
@@ -2148,10 +2152,11 @@ impl Page {
         // One object-URL store per origin: the worker resolves the blob
         // URLs its owner makes.
         state.blob_urls = owner_page.blob_urls.clone();
+        catpaw_web::channels::inherit_worker(&mut state, &owner_page);
         let state = Rc::new(state);
         let net = Rc::new(self.net.child());
         state.set_net(net.clone());
-        state.workers.set_role(local, name);
+        state.workers.set_role(local, name, module);
         let mut boa = match BoaPage::new_worker(state) {
             Ok(boa) => boa,
             Err(e) => {
@@ -2211,6 +2216,7 @@ impl Page {
             let Some(page) = self.scope_page(scope).cloned() else {
                 continue;
             };
+            let mut closing = false;
             for command in page.workers.take_commands() {
                 did = true;
                 match command {
@@ -2270,13 +2276,7 @@ impl Page {
                         }
                     }
                     WorkerCommand::Close => {
-                        if let ScopeId::Worker(key) = scope
-                            && let Some(run) = self.workers.iter().find(|w| w.key == key)
-                            && let Some(owner) = self.scope_page(run.owner)
-                        {
-                            workers::worker_ended(owner, run.local);
-                            self.drop_worker(key);
-                        }
+                        closing = true;
                     }
                 }
             }
@@ -2288,15 +2288,27 @@ impl Page {
                     let errors = run.boa.page().errors.borrow();
                     for text in errors.iter().skip(run.errors_seen) {
                         let line = text.lines().next().unwrap_or_default().to_string();
-                        relay.push((run.owner, run.local, line));
+                        relay.push((
+                            run.owner,
+                            run.local,
+                            line,
+                            run.boa.page().url.borrow().to_string(),
+                        ));
                     }
                     run.errors_seen = errors.len();
                 }
-                for (owner, local, text) in relay {
+                for (owner, local, text, filename) in relay {
                     did = true;
                     if let Some(owner) = self.scope_page(owner) {
-                        workers::worker_error(owner, local, text, false);
+                        workers::worker_error_at(owner, local, text, false, filename);
                     }
+                }
+                if closing
+                    && let Some(run) = self.workers.iter().find(|w| w.key == key)
+                    && let Some(owner) = self.scope_page(run.owner)
+                {
+                    workers::worker_ended(owner, run.local);
+                    self.drop_worker(key);
                 }
             }
         }

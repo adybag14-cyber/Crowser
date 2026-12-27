@@ -1076,7 +1076,11 @@ fn error_handler_args(page: &PageState, event: ObjectId) -> Option<Vec<Value>> {
 /// cancelled the event.
 pub fn report_exception(cx: &mut Cx<'_>, exception: &Exception) {
     let text = format!("Uncaught {}", cx.script.describe_exception(exception));
-    cx.page.errors.borrow_mut().push(text.clone());
+    let worker = cx.page.workers.role().is_some();
+    if !worker {
+        cx.page.errors.borrow_mut().push(text.clone());
+    }
+    let site = cx.page.workers.error_site.borrow_mut().take();
 
     // An exception thrown while one is being reported is only logged.
     let handled = if cx.page.reporting_error.replace(true) {
@@ -1087,9 +1091,11 @@ pub fn report_exception(cx: &mut Cx<'_>, exception: &Exception) {
         event.trusted = true;
         event.data = EventData::Error {
             message: text.lines().next().unwrap_or_default().to_string(),
-            filename: cx.page.url.borrow().to_string(),
-            lineno: 0,
-            colno: 0,
+            filename: site
+                .as_ref()
+                .map_or_else(|| cx.page.url.borrow().to_string(), |s| s.url.clone()),
+            lineno: site.as_ref().map_or(0, |s| s.line),
+            colno: site.as_ref().map_or(0, |s| s.column),
             error: match exception {
                 Exception::Thrown(root) => Value::Opaque(root.clone()),
                 Exception::Value(value) => value.clone(),
@@ -1102,6 +1108,9 @@ pub fn report_exception(cx: &mut Cx<'_>, exception: &Exception) {
         !proceed
     };
     if !handled {
+        if worker {
+            cx.page.errors.borrow_mut().push(text.clone());
+        }
         cx.page.log(crate::page::ConsoleLevel::Error, text);
     }
 }

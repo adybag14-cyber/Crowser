@@ -405,3 +405,9 @@ The module loader does not yet implement all import map scope and conflict rules
 ## 0.3.0-dev.65 development
 
 [Session history](https://html.spec.whatwg.org/multipage/browsing-the-web.html) rejects a traversal from a restricted frame if any affected target is disallowed. The shared cursor remains unchanged. HTML [document input streams](https://html.spec.whatwg.org/multipage/dynamic-markup-insertion.html) now parse incremental writes in child and detached documents. A complete character reference appears immediately even when a write ends just after its semicolon. Child script execution still requires the embedder to commit the rewritten document, and access to cross-realm objects is partial.
+
+## 0.3.0-dev.66 development
+
+[BroadcastChannel](https://html.spec.whatwg.org/multipage/web-messaging.html#broadcasting-to-other-browsing-contexts) shares messages across eligible frames and workers with the same origin and top-level origin in one frame tree. Each destination decodes a separate graph. Closed listeners are skipped. Separate browser sessions are isolated. A Blob worker captures its script at construction. Worker shutdown allows final messages from the running task and drops later tasks. Module workers reject importScripts, and classic imports apply MIME restrictions and hide cross-origin exceptions.
+
+Workers still share the page thread. This does not provide parallel JavaScript execution or a persistent worker service across unrelated tabs.

@@ -65,6 +65,9 @@ pub struct WorkerState {
     next: Cell<u32>,
     next_port: Cell<u32>,
     service: RefCell<HashMap<WorkerId, ServiceSource>>,
+    selected: RefCell<HashMap<WorkerId, crate::net::NetResult>>,
+    module: Cell<bool>,
+    pub(crate) error_site: RefCell<Option<catpaw_js::SourceSite>>,
     shared: RefCell<HashMap<(Url, String), WorkerId>>,
     ports: RefCell<HashMap<(Option<WorkerId>, u32), ObjectId>>,
     /// The `Worker` objects by id, pinned while the worker runs.
@@ -78,7 +81,12 @@ pub struct WorkerState {
 
 impl WorkerState {
     /// Makes this page state a worker's global scope.
-    pub fn set_role(&self, id: WorkerId, name: String) {
+    pub fn take_script(&self, id: WorkerId) -> Option<crate::net::NetResult> {
+        self.selected.borrow_mut().remove(&id)
+    }
+
+    pub fn set_role(&self, id: WorkerId, name: String, module: bool) {
+        self.module.set(module);
         *self.role.borrow_mut() = Some(WorkerRole { id, name });
     }
 
@@ -173,6 +181,16 @@ pub fn deliver_to_owner(page: &PageState, worker: WorkerId, data: MessageData) {
 /// The embedder reports an error in a worker (a script that failed to
 /// load or threw uncaught): `error` fires on the `Worker` object.
 pub fn worker_error(page: &PageState, worker: WorkerId, message: String, ended: bool) {
+    worker_error_at(page, worker, message, ended, String::new());
+}
+
+pub fn worker_error_at(
+    page: &PageState,
+    worker: WorkerId,
+    message: String,
+    ended: bool,
+    filename: String,
+) {
     event_loop::queue_task(page, "worker error", move |cx| {
         let object = cx.page.workers.objects.borrow().get(&worker).copied();
         if let Some(object) = object {
@@ -181,7 +199,7 @@ pub fn worker_error(page: &PageState, worker: WorkerId, message: String, ended: 
             event.trusted = true;
             event.data = EventData::Error {
                 message,
-                filename: String::new(),
+                filename,
                 lineno: 0,
                 colno: 0,
                 error: Value::Undefined,
@@ -449,7 +467,7 @@ impl web::WorkerImpl for Web {
         });
         cx.pin(object);
         cx.page.workers.objects.borrow_mut().insert(id, object);
-        if cx.page.frames.id().is_none() {
+        if cx.page.frames.id().is_none() && cx.page.workers.role().is_none() {
             // No embedder runs workers for this page (a bare page state,
             // as in the test harness): the worker fails to start.
             worker_error(
@@ -459,6 +477,12 @@ impl web::WorkerImpl for Web {
                 true,
             );
             return Ok(object);
+        }
+        // Object URLs are revocable between construction and startup.
+        if url.scheme() == "blob"
+            && let Some(result) = net::local_response(cx.page, &url)
+        {
+            cx.page.workers.selected.borrow_mut().insert(id, result);
         }
         cx.page.workers.push(WorkerCommand::Spawn {
             worker: id,
@@ -566,6 +590,11 @@ impl web::WorkerGlobalScopeImpl for Web {
 
     /// Fetches and runs each script in turn, synchronously.
     fn import_scripts(cx: &mut Cx<'_>, urls: Vec<String>) -> Fallible<()> {
+        if cx.page.workers.module.get() {
+            return Err(Exception::type_error(
+                "Module workers cannot call importScripts",
+            ));
+        }
         let mut resolved = Vec::with_capacity(urls.len());
         for input in &urls {
             let url = cx.page.resolve_url(input).ok_or_else(|| {
@@ -574,7 +603,8 @@ impl web::WorkerGlobalScopeImpl for Web {
             resolved.push(url);
         }
         for url in resolved {
-            let request = NetRequest::get(url.clone(), RequestKind::Script);
+            let mut request = NetRequest::get(url.clone(), RequestKind::Script);
+            request.referrer = crate::referrer::for_document(cx.page, &url);
             let response = net::fetch_blocking(cx.page, request).map_err(|e| {
                 Exception::dom(
                     "NetworkError",
@@ -587,8 +617,37 @@ impl web::WorkerGlobalScopeImpl for Web {
                     format!("importScripts failed for {url}: HTTP {}", response.status),
                 ));
             }
+            if crate::scripting::blocked_script_type(&response, false) {
+                return Err(Exception::network("The script MIME type was rejected"));
+            }
             let source = decode_script(&response.body);
-            cx.script.eval_script(&source, response.url.as_str(), 1)?;
+            let site = cx.script.caller_site();
+            if let Err(error) = cx.script.eval_script(
+                source.strip_prefix('\u{feff}').unwrap_or(&source),
+                response.url.as_str(),
+                1,
+            ) {
+                let cross = matches!(response.url.scheme(), "http" | "https")
+                    && frames::origin_of(&response.url) != frames::origin_of(&cx.page.url.borrow());
+                *cx.page.workers.error_site.borrow_mut() = if cross {
+                    site
+                } else {
+                    Some(catpaw_js::SourceSite {
+                        url: response.url.to_string(),
+                        line: 1,
+                        column: 1,
+                        function: String::new(),
+                    })
+                };
+                cx.page.queue_microtask(|cx| {
+                    cx.page.workers.error_site.borrow_mut().take();
+                });
+                return Err(if cross {
+                    Exception::network("Cross-origin imported script failed")
+                } else {
+                    error
+                });
+            }
         }
         Ok(())
     }
@@ -601,9 +660,9 @@ impl web::DedicatedWorkerGlobalScopeImpl for Web {
 
     fn post_message(cx: &mut Cx<'_>, message: Value, transfer: Vec<Value>) -> Fallible<()> {
         let data = frames::portable(cx, &message, transfer)?;
-        if !cx.page.workers.closed.get() {
-            cx.page.workers.push(WorkerCommand::ToOwner { data });
-        }
+        // Closing discards future tasks, but the current task can still
+        // post its last message to the owner.
+        cx.page.workers.push(WorkerCommand::ToOwner { data });
         Ok(())
     }
 

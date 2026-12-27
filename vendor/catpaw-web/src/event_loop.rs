@@ -463,6 +463,9 @@ pub fn run(cx: &mut Cx<'_>, limits: &LoopLimits) -> LoopReport {
     cx.checkpoint();
 
     let stop = loop {
+        if cx.page.workers.is_closed() {
+            break StopReason::Idle;
+        }
         if cx.page.navigation.borrow().is_some() {
             break StopReason::Navigation;
         }

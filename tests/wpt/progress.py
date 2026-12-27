@@ -84,8 +84,8 @@ def goal_report(results):
 
 def main():
     p=argparse.ArgumentParser()
-    p.add_argument("--version",default="0.3.0-dev.56")
-    p.add_argument("--previous",default="0.3.0-dev.49")
+    p.add_argument("--version",default="0.3.0-dev.60")
+    p.add_argument("--previous",default="0.3.0-dev.56")
     p.add_argument("--require-parity",action="store_true",help="Exit unsuccessfully when a Chromium pass is missing")
     p.add_argument("--require-functional-lead", action="store_true",
                    help="Require a strict lead over Blood on all 21,686 functional files")
@@ -98,6 +98,9 @@ def main():
     before,latest,control=previous[0],current[0],blood[0]
     gaps=any(row["need"] for row in results.values())
     extra=[]
+    if args.version=="0.3.0-dev.65":
+        extra.append("- The ac3fca4 run used 12 functional, eight visual and three crash workers on the same selection and deadlines as dev.60. Other activity can affect timings.")
+        extra.append("- This build includes parser scheduling, image and canvas changes, media decoding, module loading, sandboxed history checks and document input streams.")
     if args.version=="0.3.0-dev.60":
         extra.append("- The 48c6d55 run used 12 functional, eight visual and three crash workers, with the same inventory, controls and deadlines as dev.56. Other builds and tests can affect timing.")
         extra.append("- This checkpoint includes joint session history, XHR, byte ranges, scoped view transitions and allocation and sandbox changes. Later parser and canvas changes are outside this comparison.")

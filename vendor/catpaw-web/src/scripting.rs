@@ -322,7 +322,7 @@ fn is_script(dom: &catpaw_dom::Dom, el: NodeId) -> bool {
     })
 }
 
-fn blocked_script_type(response: &crate::net::NetResponse, module: bool) -> bool {
+pub(crate) fn blocked_script_type(response: &crate::net::NetResponse, module: bool) -> bool {
     let mime = response
         .header("content-type")
         .unwrap_or("")
