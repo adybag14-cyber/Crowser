@@ -173,3 +173,11 @@ This local replay is a diagnostic. The original report uses all RGBA bytes from 
 ## Independent engine goal
 
 Run `python tests/wpt/progress.py --require-blood-lead --check-only` to verify the latest published comparison. Set `--version` and `--previous` explicitly for older comparisons. This requires both file totals to exceed the corresponding Blood control. Ties fail. The command checks the same ID inventory, selection and Chromium control and reports each side's unique passes. Crash checks are counted separately. Use `--require-parity` for the stronger criterion of covering every Chromium pass, including crash tests.
+
+### Directory diagnostics
+
+[Dev.41 WebSockets](../../bench/wpt/diagnostics/0.3.0-dev.41/websockets-testharness/README.md) compares all 712 selected WebSocket IDs. To publish a directory check from a matching checkout, use the full-run controls with the original deadlines. This command checks IDs and harness outcomes and writes a separate report. It never updates the full-suite score.
+
+```sh
+python3 tests/wpt/directory.py /var/local/crowser-wpt open41 open41-sockets websockets cc6e123b9adf875744a91614464044d7a4473548 --baseline 0.3.0-dev.33 --profile debug
+```

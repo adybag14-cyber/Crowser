@@ -1,0 +1,80 @@
+"""Publish a directory diagnostic without merging it into full-run scores."""
+import argparse
+import csv
+import gzip
+import hashlib
+import io
+import re
+import subprocess
+from pathlib import Path
+from compare import ROOT, read
+from progress import ok, validate_controls
+from report import load, status
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("lab", type=Path)
+    p.add_argument("binary")
+    p.add_argument("run")
+    p.add_argument("directory")
+    p.add_argument("commit")
+    p.add_argument("--baseline", required=True)
+    p.add_argument("--kind", choices=["testharness", "reftest"], default="testharness")
+    p.add_argument("--profile", choices=["debug", "release"], required=True)
+    args = p.parse_args()
+    if not re.fullmatch(r"[0-9a-f]{40}", args.commit):
+        p.error("Pass the full Git revision")
+    directory = args.directory.strip("/") + "/"
+    if not re.fullmatch(r"[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*/", directory):
+        p.error("Expected a directory in the WPT selection")
+    trial = args.lab / args.binary
+    sha = hashlib.sha256(trial.read_bytes()).hexdigest()
+    version = subprocess.check_output([str(trial), "version"], text=True).strip().split()[-1]
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+-dev\.[0-9]+", version):
+        raise ValueError("Unexpected browser version")
+    old = read(args.baseline)
+    blood = read("blood-0.1.1")
+    validate_controls(blood, old)
+    expected = {key: row for (kind, key), row in old[1].items()
+                if kind == args.kind and key.startswith(directory)}
+    if not expected:
+        raise ValueError("No matching tests")
+    current = load(args.lab / "results" / (args.run + ".jsonl"), expected)
+    table = io.StringIO()
+    writer = csv.writer(table, lineterminator="\n")
+    writer.writerow(["id", args.baseline, version, "blood", "chromium", "passed", "total", "ms"])
+    passes = [set() for _ in range(4)]
+    for key, before in sorted(expected.items()):
+        row = current[key]
+        control = blood[1][args.kind, key]
+        writer.writerow([key, before["crowser"], status(row), control["blood"],
+                         before["chromium"], row.get("passed", ""), row.get("total", ""), row["ms"]])
+        for group, passed in zip(passes, (ok(before), row["pass"], ok(control, "blood"), ok(before, "chromium"))):
+            if passed:
+                group.add(key)
+    prev, now, ref, chrome = passes
+    dest = ROOT / "diagnostics" / version / (directory.rstrip("/").replace("/", "-") + "-" + args.kind)
+    dest.mkdir(parents=True, exist_ok=True)
+    (dest / "per-file.csv.gz").write_bytes(gzip.compress(table.getvalue().encode(), mtime=0))
+    text = f"""# {directory} directory diagnostic
+
+The [independent Rust build](https://github.com/adybag14-cyber/Crowser/commit/{args.commit}) ran every {args.kind} file under `{directory}` from the [pinned selection](../../../../../tests/wpt/README.md). This is a {args.profile} build on Linux x64. The [full {args.baseline} run](../../../{args.baseline}/README.md) supplies the baseline and Chromium control. The browser builds and scheduling differ. Directory results do not count toward the full comparison.
+
+| Browser | Passed | Files |
+| --- | ---: | ---: |
+| Crowser {args.baseline} | {len(prev)} | {len(expected)} |
+| Crowser {version} | {len(now)} | {len(expected)} |
+| Blood 0.1.1 | {len(ref)} | {len(expected)} |
+| Chromium 151 | {len(chrome)} | {len(expected)} |
+
+Crowser gained {len(now-prev)} files and lost {len(prev-now)} against its baseline. Chromium passed {len(chrome-now)} files this build missed. Crowser passed {len(now-chrome)} files Chromium missed. The engines shared {len(chrome & now)} passes.
+
+[Individual outcomes](per-file.csv.gz) include failures and deadlines. Executable SHA-256 is `{sha}`.
+"""
+    (dest / "README.md").write_bytes(text.encode())
+    print(text)
+
+
+if __name__ == "__main__":
+    main()
