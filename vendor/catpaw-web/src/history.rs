@@ -1,9 +1,10 @@
 //! The `History` interface over the document's session history.
 //!
-//! Only same-document entries live here (`pushState`, `replaceState`,
-//! fragment navigations). Loading another document replaces the page, so
-//! going back past the first entry does nothing.
+//! Each traversable has a shared list of steps. Script values stay
+//! with the live document. Frame history stores URLs and local offsets.
 
+use crate::frames::FrameId;
+use crate::page::PageState;
 use catpaw_js::{EventTargetRef, Exception, Fallible, ObjectId, Value};
 use url::Url;
 
@@ -12,6 +13,94 @@ use crate::events::{self, EventData};
 use crate::generated::{self as web, InterfaceId, ScrollRestoration};
 use crate::page::{Cx, NavigationRequest};
 use crate::{Web, platform_object};
+
+#[derive(Clone, Debug)]
+struct Step {
+    frame: FrameId,
+    before: Url,
+    after: Url,
+    /// Same-document entries can be revisited without a network load
+    /// only as long as the owning realm is current.
+    local: Option<(u64, usize)>,
+}
+
+#[derive(Default, Debug)]
+pub(crate) struct JointHistory {
+    steps: Vec<Step>,
+    cursor: usize,
+}
+
+impl JointHistory {
+    pub(crate) fn forget(&mut self, frame: FrameId) {
+        self.cursor -= self.steps[..self.cursor]
+            .iter()
+            .filter(|s| s.frame == frame)
+            .count();
+        self.steps.retain(|s| s.frame != frame);
+    }
+    fn add(&mut self, step: Step, replace: bool) {
+        if replace {
+            if let Some(old) = self.steps[..self.cursor]
+                .iter_mut()
+                .rev()
+                .find(|s| s.frame == step.frame)
+            {
+                old.after = step.after.clone();
+                if step.local.is_none() {
+                    old.local = None;
+                }
+            }
+            if let Some(next) = self.steps[self.cursor..]
+                .iter_mut()
+                .find(|s| s.frame == step.frame)
+            {
+                next.before = step.after;
+            }
+            return;
+        }
+        self.steps.truncate(self.cursor);
+        self.steps.push(step);
+        self.cursor += 1;
+    }
+}
+
+fn record(page: &PageState, next: &Url, replace: bool, local: Option<usize>) {
+    let Some(frame) = page.frames.id() else {
+        return;
+    };
+    let tree = page.frames.tree();
+    let mut tree = tree.borrow_mut();
+    if !tree.contains(frame) {
+        return;
+    }
+    let top = tree.top_of(frame);
+    let before = page.url.borrow().clone();
+    let step = Step {
+        frame,
+        before,
+        after: next.clone(),
+        local: local.map(|index| (page.epoch, index)),
+    };
+    tree.histories.entry(top).or_default().add(step, replace);
+}
+
+pub fn record_navigation(page: &PageState, next: &Url, replace: bool) {
+    let blank = page.url.borrow().as_str() == "about:blank";
+    record(page, next, replace || blank, None);
+}
+
+fn joint_length(page: &PageState) -> u32 {
+    let Some(top) = page.frames.top() else {
+        return page.history.borrow().entries.len() as u32;
+    };
+    let tree = page.frames.tree();
+    let tree = tree.borrow();
+    let offsets = tree
+        .active_document(top)
+        .map_or(0, |p| p.config.history_before + p.config.history_after);
+    let count = tree.histories.get(&top).map_or(0, |h| h.steps.len());
+    (count as u32).saturating_add(1).saturating_add(offsets)
+}
 
 pub struct HistoryObject;
 platform_object!(HistoryObject, History);
@@ -49,6 +138,8 @@ fn set_document_url(cx: &Cx<'_>, url: &Url) {
 /// Adds (or, with `replace`, overwrites) the current entry and makes `url`
 /// the document URL.
 pub(crate) fn commit_entry(cx: &Cx<'_>, url: Url, state: Value, replace: bool) {
+    let index = cx.page.history.borrow().index;
+    record(cx.page, &url, replace, Some(index));
     set_document_url(cx, &url);
     let mut history = cx.page.history.borrow_mut();
     let index = history.index;
@@ -85,6 +176,67 @@ pub(crate) fn fire_hashchange(cx: &mut Cx<'_>, old_url: &Url, new_url: &Url) {
 /// entry is one of its own, else as a navigation request for the
 /// embedder.
 pub fn traverse(cx: &mut Cx<'_>, delta: i32) {
+    if delta == 0 {
+        return;
+    }
+    let Some(top) = cx.page.frames.top() else {
+        return traverse_local(cx, delta);
+    };
+    let tree = cx.page.frames.tree();
+    let path = {
+        let mut tree = tree.borrow_mut();
+        let state = tree.histories.entry(top).or_default();
+        let end = state.cursor as i64 + i64::from(delta);
+        if end < 0 || end > state.steps.len() as i64 {
+            None
+        } else {
+            let end = end as usize;
+            let mut path = state.steps[state.cursor.min(end)..state.cursor.max(end)].to_vec();
+            if delta < 0 {
+                path.reverse();
+            }
+            state.cursor = end;
+            Some(path)
+        }
+    };
+    let Some(path) = path else {
+        return traverse_local(cx, delta);
+    };
+    // Collapse consecutive changes for the same target into one commit.
+    let mut visited = std::collections::HashSet::new();
+    for step in path.into_iter().rev() {
+        if !visited.insert(step.frame) {
+            continue;
+        }
+        let Some(page) = tree.borrow().active_document(step.frame) else {
+            continue;
+        };
+        let backward = delta < 0;
+        if let Some((epoch, index)) = step.local
+            && page.epoch == epoch
+        {
+            let target = if backward { index } else { index + 1 };
+            let movement = target as i64 - page.history.borrow().index as i64;
+            if let Ok(movement) = i32::try_from(movement) {
+                if cx.page.frames.id() == Some(step.frame) {
+                    traverse_local(cx, movement);
+                } else {
+                    queue_task(&page, "frame history traversal", move |cx| {
+                        traverse_local(cx, movement)
+                    });
+                }
+            }
+        } else {
+            let url = if backward { step.before } else { step.after };
+            *page.navigation.borrow_mut() = Some(NavigationRequest {
+                traverse: if backward { -1 } else { 1 },
+                ..NavigationRequest::get(url, true)
+            });
+        }
+    }
+}
+
+fn traverse_local(cx: &mut Cx<'_>, delta: i32) {
     let (old_url, new_url, state) = {
         let mut history = cx.page.history.borrow_mut();
         let target = history.index as i64 + i64::from(delta);
@@ -120,7 +272,10 @@ pub fn traverse(cx: &mut Cx<'_>, delta: i32) {
     let mut event = events::Event::new("popstate", false, false, cx.page.clock.peek());
     event.iface = InterfaceId::PopStateEvent;
     event.trusted = true;
-    event.data = EventData::PopState { state };
+    event.data = EventData::PopState {
+        state,
+        has_ua_visual_transition: false,
+    };
     let event = cx.page.alloc(event);
     events::dispatch(cx, EventTargetRef::Window, event);
 
@@ -168,10 +323,7 @@ fn push_or_replace(
 
 impl web::HistoryImpl for Web {
     fn length(cx: &mut Cx<'_>, _this: ObjectId) -> Fallible<u32> {
-        let config = &cx.page.config;
-        Ok(config.history_before
-            + cx.page.history.borrow().entries.len() as u32
-            + config.history_after)
+        Ok(joint_length(cx.page))
     }
 
     fn scroll_restoration(cx: &mut Cx<'_>, _this: ObjectId) -> Fallible<ScrollRestoration> {
@@ -193,7 +345,12 @@ impl web::HistoryImpl for Web {
     }
 
     fn go(cx: &mut Cx<'_>, _this: ObjectId, delta: i32) -> Fallible<()> {
-        if delta != 0 {
+        if delta == 0 {
+            *cx.page.navigation.borrow_mut() = Some(NavigationRequest {
+                reload: true,
+                ..NavigationRequest::get(cx.page.url.borrow().clone(), true)
+            });
+        } else {
             queue_task(cx.page, "history traversal", move |cx| traverse(cx, delta));
         }
         Ok(())

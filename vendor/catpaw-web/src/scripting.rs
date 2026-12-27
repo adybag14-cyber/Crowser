@@ -651,6 +651,7 @@ fn maybe_fire_load(page: &PageState) {
         events::fire(cx, EventTargetRef::Window, "load", false, false);
         navigation_timing::reached(cx.page, &cx.page.timing.load_end);
         events::fire(cx, EventTargetRef::Window, "pageshow", false, false);
+        cx.page.frames.complete();
     });
 }
 

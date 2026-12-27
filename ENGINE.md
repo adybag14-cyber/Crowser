@@ -353,3 +353,9 @@ Native reentry from custom element reactions stops at depth 64 with a diagnostic
 A loaded iframe retains its WindowProxy across source changes. Only the last queued request starts a load. Lazy iframes use the same projected bounds and scroll clipping as intersection observation with a 1,250px margin. Hidden and distant frames wait without delaying their parent's load event. Eager loading, explicit navigation and visibility changes can resume them. Same-origin SVG documents are exposed according to their MIME type. A one-dimensional canvas stroke is a closed path and respects line joins.
 
 Frame history traversal, cross-frame script scheduling and loading during overlapping navigations are still incomplete. Earlier versions of the code did not model all those differences.
+
+## 0.3.0-dev.57 development
+
+Back and Forward use the shared session history of the top-level context and its frames. A step in a live document restores its state and dispatches popstate. Navigating between child documents reloads their URLs. Dropping a frame removes its steps. Replacing a pending initial load preserves history length. Forms, links and window.open resolve the current context before its named children.
+
+Cross-document replay still lacks a back-forward cache, full serialized state restoration and POST resubmission. Overlapping navigations and pre-load replacement are incomplete.

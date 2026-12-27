@@ -637,6 +637,10 @@ fn current<R>(cx: &Cx<'_>, this: ObjectId, f: impl FnOnce(&Url) -> R) -> Fallibl
 
 fn navigate_location(cx: &mut Cx<'_>, this: ObjectId, url: Url, replace: bool) -> Fallible<()> {
     let Some(frame) = target(cx, this)? else {
+        let replace = replace
+            || (cx.page.frames.parent().is_some()
+                && !cx.page.frames.completely_loaded()
+                && !cx.page.has_transient_activation());
         navigate(cx, url, replace);
         return Ok(());
     };

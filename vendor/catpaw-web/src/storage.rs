@@ -103,6 +103,9 @@ impl FrameTree {
         seed: &HashMap<String, Vec<(String, String)>>,
     ) -> Rc<PageState> {
         let top = self.top_level(id);
+        if top == id && self.storage.documents.contains_key(&id) {
+            self.histories.remove(&top);
+        }
         let url = page.url.borrow().clone();
         let owner = self.parent_of(id).or_else(|| self.opener_of(id));
         let origin = if sandboxed {

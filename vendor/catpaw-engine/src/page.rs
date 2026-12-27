@@ -1758,7 +1758,14 @@ impl Page {
             }
             LoadPurpose::Navigate(request) => {
                 self.unhold(load.frame);
-                self.finish_navigate_frame(load.frame, request.method, info, html, load.referrer);
+                self.finish_navigate_frame(
+                    load.frame,
+                    request.method,
+                    info,
+                    html,
+                    load.referrer,
+                    Some((request.replace || request.reload, request.traverse != 0)),
+                );
             }
         }
     }
@@ -1859,7 +1866,7 @@ impl Page {
         }
         if let Some(active) = self.frame_mut(id) {
             active.navigations = 0;
-            self.finish_navigate_frame(id, "GET".into(), info, html, referrer.clone());
+            self.finish_navigate_frame(id, "GET".into(), info, html, referrer.clone(), None);
             if let Some(active) = self.frame_mut(id)
                 && !active.boa.page().config.sandbox_origin
                 && active.boa.page().url.borrow().scheme() == "about"
@@ -2343,14 +2350,28 @@ impl Page {
         self.drop_loads(|load| load.frame == id);
         if request.url.scheme() == "data" {
             if let Some((info, text)) = data_document(&request.url) {
-                self.finish_navigate_frame(id, request.method, info, text, referrer);
+                self.finish_navigate_frame(
+                    id,
+                    request.method,
+                    info,
+                    text,
+                    referrer,
+                    Some((request.replace || request.reload, request.traverse != 0)),
+                );
             }
             return;
         }
         // `about:blank` is an empty document, from no network.
         if request.url.scheme() == "about" {
             let info = DocumentInfo::local(&request.url, "");
-            self.finish_navigate_frame(id, request.method, info, String::new(), referrer);
+            self.finish_navigate_frame(
+                id,
+                request.method,
+                info,
+                String::new(),
+                referrer,
+                Some((request.replace || request.reload, request.traverse != 0)),
+            );
             return;
         }
         // The document comes off this thread, the frame's page waiting for
@@ -2380,6 +2401,7 @@ impl Page {
         info: DocumentInfo,
         html: String,
         referrer: Url,
+        disposition: Option<(bool, bool)>,
     ) {
         let Some(index) = self.frames.iter().position(|f| f.id == id) else {
             return;
@@ -2388,6 +2410,11 @@ impl Page {
         let Some(parent_page) = self.page_of(parent).cloned() else {
             return;
         };
+        let frame = &self.frames[index];
+        let (replace, traversing) = disposition.unwrap_or((!frame.load_reported, false));
+        if !traversing {
+            catpaw_web::history::record_navigation(frame.boa.page(), &info.url, replace);
+        }
         // The initial empty document may be reused only by the first
         // commit. A later navigation to about:blank discards prior markup.
         if let Some(element) = element {

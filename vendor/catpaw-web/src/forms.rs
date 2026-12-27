@@ -563,21 +563,19 @@ pub(crate) fn submit(cx: &mut Cx<'_>, form: NodeId, submitter: Option<NodeId>, h
     };
     cx.unpin(form_data);
     if let Some(request) = request {
-        if !target.is_empty() && !target.starts_with('_') {
-            let frame = cx
-                .page
-                .frames
-                .children()
-                .into_iter()
-                .find_map(|(el, frame)| {
-                    let dom = cx.dom();
-                    (dom.contains(el) && dom.attr(el, "name") == Some(target.as_str()))
-                        .then_some(frame)
-                });
-            if let Some(frame) = frame {
-                cx.page.frames.navigate(frame, request);
-                return;
-            }
+        if !target.is_empty()
+            && let Some(frame) = crate::frames::resolve_target(cx, &target, false)
+            && Some(frame) != cx.page.frames.id()
+        {
+            cx.page.frames.navigate(frame, request);
+            return;
+        }
+        let mut request = request;
+        if cx.page.frames.parent().is_some()
+            && !cx.page.frames.completely_loaded()
+            && !cx.page.has_transient_activation()
+        {
+            request.replace = true;
         }
         *cx.page.navigation.borrow_mut() = Some(request);
     }

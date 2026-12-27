@@ -57,6 +57,7 @@ pub struct FrameTree {
     no_referrer: HashSet<FrameId>,
     closing: HashSet<FrameId>,
     restricted: HashSet<FrameId>,
+    pub(crate) histories: HashMap<FrameId, crate::history::JointHistory>,
     /// The first decision for a tuple origin persists within a browsing context group.
     cluster_keys: HashMap<String, bool>,
     /// How the dialogs of every frame in the tree are answered.
@@ -76,6 +77,7 @@ impl Default for FrameTree {
             closing: Default::default(),
             restricted: Default::default(),
             cluster_keys: Default::default(),
+            histories: Default::default(),
             dialog_policy: Default::default(),
             storage: Default::default(),
         }
@@ -213,6 +215,10 @@ impl FrameTree {
         for child in self.children_of(frame) {
             self.remove(child);
         }
+        self.histories.remove(&frame);
+        for history in self.histories.values_mut() {
+            history.forget(frame);
+        }
         self.storage.forget(frame);
         self.parents.remove(&frame);
         self.popups.remove(&frame);
@@ -234,7 +240,7 @@ impl FrameTree {
         false
     }
 
-    fn top_of(&self, frame: FrameId) -> FrameId {
+    pub(crate) fn top_of(&self, frame: FrameId) -> FrameId {
         let mut at = frame;
         while let Some(parent) = self.parent_of(at) {
             at = parent;
@@ -309,6 +315,7 @@ pub struct FrameState {
     /// The page asked to close itself (`window.close()` in a popup).
     closing: Cell<bool>,
     origin_keyed: Cell<bool>,
+    loaded: Cell<bool>,
     pub(crate) domain: RefCell<Option<String>>,
     commands: RefCell<Vec<FrameCommand>>,
     /// Something besides a command wants the embedder (a frame's document
@@ -360,6 +367,12 @@ impl FrameState {
             .entry(origin.to_owned())
             .or_insert(request);
         self.origin_keyed.set(keyed || (secure && isolated));
+    }
+    pub fn completely_loaded(&self) -> bool {
+        self.loaded.get()
+    }
+    pub(crate) fn complete(&self) {
+        self.loaded.set(true);
     }
     pub fn origin_keyed(&self) -> bool {
         self.origin_keyed.get()
@@ -683,20 +696,13 @@ fn has_feature(features: &str, wanted: &str) -> bool {
     enabled
 }
 
-/// Resolve special targets and reusable names before allocating a popup.
-/// Name matching is case-sensitive except for the reserved keywords.
-pub(crate) fn open_popup(
-    cx: &mut Cx<'_>,
-    url: Option<Url>,
-    target: &str,
-    features: &str,
-) -> Option<WindowRef> {
+/// Forms, links and window.open resolve a name against the current
+/// context before searching its children and related windows.
+pub(crate) fn resolve_target(cx: &Cx<'_>, target: &str, noopener: bool) -> Option<FrameId> {
     let me = cx.page.frames.id()?;
     let tree = cx.page.frames.tree();
     let blank = target.is_empty() || target.eq_ignore_ascii_case("_blank");
-    let noreferrer = has_feature(features, "noreferrer");
-    let noopener = noreferrer || has_feature(features, "noopener");
-    let selected = if target.eq_ignore_ascii_case("_self") {
+    if target.eq_ignore_ascii_case("_self") {
         Some(me)
     } else if target.eq_ignore_ascii_case("_parent") {
         Some(cx.page.frames.parent().unwrap_or(me))
@@ -726,7 +732,22 @@ pub(crate) fn open_popup(
                     .min()
             })
         }
-    };
+    }
+}
+
+/// Resolve special targets and reusable names before allocating a popup.
+/// Name matching is case-sensitive except for the reserved keywords.
+pub(crate) fn open_popup(
+    cx: &mut Cx<'_>,
+    url: Option<Url>,
+    target: &str,
+    features: &str,
+) -> Option<WindowRef> {
+    let me = cx.page.frames.id()?;
+    let tree = cx.page.frames.tree();
+    let noreferrer = has_feature(features, "noreferrer");
+    let noopener = noreferrer || has_feature(features, "noopener");
+    let selected = resolve_target(cx, target, noopener);
     if let Some(id) = selected {
         if let Some(url) = url {
             if id == me {
@@ -755,7 +776,7 @@ pub(crate) fn open_popup(
     let frame = {
         let mut tree = tree.borrow_mut();
         let frame = tree.allocate_popup(me);
-        if !blank && !noopener {
+        if !target.is_empty() && !target.eq_ignore_ascii_case("_blank") && !noopener {
             tree.names.insert(frame, target.to_owned());
         }
         if noopener {

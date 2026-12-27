@@ -347,7 +347,9 @@ Keep the independent engine and the pinned 21,686 functional files. A strict fun
 - [x] Retain WindowProxy identity across iframe navigations and defer offscreen lazy frame requests.
 - [x] Recover the six canvas stroke regressions discovered by the complete dev.49 comparison.
 
-- [ ] Handle joint frame session history and replacement during initial loads.
+- [x] Track joint frame session history and handle replacement during initial loads.
+- [ ] Restore serialized state across document reloads and complete the remaining traversal cases.
+- [ ] Support Blob byte ranges, cache XHR response objects, and check upload preflights.
 - [ ] Recheck the entire dev.56 build after the window, agent cluster, cascade and iframe changes.
 
 ## Complete result for dev.49

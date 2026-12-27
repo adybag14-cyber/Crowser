@@ -5864,3 +5864,59 @@ fn reloading_initial_blank_does_not_replace_a_lazy_destination() {
     ]);
     assert_eq!(out, json!([true, "loaded", true, ""]));
 }
+
+#[test]
+fn joint_history_routes_back_and_forward_to_the_child_that_changed() {
+    let out = json(&[
+        "eval",
+        "https://demo.test/",
+        "--html",
+        r#"<!doctype html><body>
+      <script>const events=[];onmessage=e=>events.push(e.data)</script>
+      <iframe id="f" srcdoc="&lt;script>history.pushState({x:3},'');onpopstate=e=>parent.postMessage(e.state?.x??null,'*')&lt;/script>"></iframe>"#,
+        "--script",
+        r#"new Promise(ok=>{
+        const a=[history.length,history.state];let step=0;
+        window.onmessage=e=>{
+          a.push(e.data);
+          if(++step===1)history.forward();else {f.remove();a.push(history.length);ok(a)}
+        };
+        history.back();
+      })"#,
+    ]);
+    assert_eq!(out, json!([2, null, null, 3, 1]));
+}
+
+#[test]
+fn joint_history_replays_two_real_child_documents() {
+    let out = json(&[
+        "eval",
+        "https://demo.test/",
+        "--html",
+        r#"<!doctype html><body><iframe id="f" src="data:text/html,first"></iframe>"#,
+        "--script",
+        r#"new Promise(ok=>{
+        const a=[history.length],w=f.contentWindow;
+        f.onload=()=>{a.push(history.length,w===f.contentWindow);
+          if(a.length==3)history.back();else if(a.length==5)history.forward();else ok(a)};
+        f.src="data:text/html,second";
+      })"#,
+    ]);
+    assert_eq!(out, json!([1, 2, true, 2, true, 2, true]));
+}
+
+#[test]
+fn named_form_prefers_current_context_and_popstate_retains_transition() {
+    let out = json(&[
+        "eval",
+        "https://demo.test/",
+        "--html",
+        r#"<!doctype html><body>
+        <script>let result;onmessage=e=>result=e.data</script>
+        <iframe name="current" srcdoc="&lt;iframe name='current'>&lt;/iframe>&lt;form target='current' action='data:text/html,%3Cscript%3Eparent.postMessage(42,%22*%22)%3C/script%3E'>&lt;/form>&lt;script>document.forms[0].submit()&lt;/script>"></iframe>"#,
+        "--script",
+        r#"[result, new PopStateEvent("popstate").hasUAVisualTransition,
+          new PopStateEvent("popstate",{hasUAVisualTransition:true}).hasUAVisualTransition]"#,
+    ]);
+    assert_eq!(out, json!([42, false, true]));
+}

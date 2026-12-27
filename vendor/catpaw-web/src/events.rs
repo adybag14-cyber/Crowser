@@ -38,6 +38,7 @@ pub enum EventData {
     },
     PopState {
         state: Value,
+        has_ua_visual_transition: bool,
     },
     Progress {
         length_computable: bool,
@@ -1356,13 +1357,21 @@ impl web::StorageEventImpl for Web {
 impl web::PopStateEventImpl for Web {
     fn state(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<Value> {
         get(cx, this, |e| match &e.data {
-            EventData::PopState { state } => state.clone(),
+            EventData::PopState { state, .. } => state.clone(),
             _ => Value::Null,
         })
     }
 
-    fn has_ua_visual_transition(_cx: &mut Cx<'_>, _this: ObjectId) -> Fallible<bool> {
-        Ok(false)
+    fn has_ua_visual_transition(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<bool> {
+        get(cx, this, |e| {
+            matches!(
+                e.data,
+                EventData::PopState {
+                    has_ua_visual_transition: true,
+                    ..
+                }
+            )
+        })
     }
 
     fn constructor(
@@ -1375,7 +1384,10 @@ impl web::PopStateEventImpl for Web {
             InterfaceId::PopStateEvent,
             type_,
             (init.bubbles, init.cancelable, init.composed),
-            EventData::PopState { state: init.state },
+            EventData::PopState {
+                state: init.state,
+                has_ua_visual_transition: init.has_ua_visual_transition,
+            },
         ))
     }
 }
