@@ -75,3 +75,6 @@ package = "stylo_traits"
 
 [dependencies.url]
 version = "2.5"
+
+[dependencies.svgtypes]
+version = "0.16.2"

@@ -519,3 +519,7 @@ Early column breaks expand intervening horizontal auto-sized containers. Their l
 ## 0.3.0-dev.93 development
 
 The columns shorthand accepts a height after a slash and resets column-wrap. Layout allocates rows with row gaps, balances a final partial row, limits expansion at CSS maxima and measures replaced spanners intrinsically. Early break expansion still covers only single horizontal rows. The line breaker now tracks line-break anywhere, keeps preserved tabs blank, and resolves numeric or length tab stops during intrinsic measurement and when wrapping. The 0.5ch threshold uses the shaped run’s font.
+
+## 0.3.0-dev.94 development
+
+SVG transform, origin and basic paint attributes enter the cascade as presentation hints. Inline graphics share the CSS transform matrix code and use shape, stroke or viewport bounds. Computed paint and transforms are serialized only for rasterization. Public XML serialization retains author attributes. Deep group bounds, nested coordinate systems, vector hit testing and 3D projection within an SVG remain incomplete.

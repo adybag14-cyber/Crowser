@@ -7350,3 +7350,25 @@ fn preserved_tabs_align_at_successive_length_stops() {
     ]);
     assert_eq!(out, json!([50, 100]));
 }
+
+#[test]
+fn svg_transform_attributes_use_fill_bounds_and_preserve_the_dom() {
+    let source = r##"<!doctype html><style>body{margin:0}rect{transform-box:fill-box}#css{fill:green;transform:translateX(50%)}</style><svg width="160" height="100"><rect id="spin" x="20" y="20" width="60" height="20" transform-origin="center" transform="rotate(90)" fill="blue"/><rect id="css" x="80" y="20" width="40" height="40" fill="red" transform="translate(-80 0)"/></svg>"##;
+    let bytes = run(&["screenshot", "--html", source, "--viewport", "160x110"]);
+    let image = image::load_from_memory(&bytes).unwrap().to_rgb8();
+    assert_eq!(image.get_pixel(50, 5).0, [0, 0, 255]);
+    assert_eq!(image.get_pixel(25, 25).0, [255, 255, 255]);
+    assert_eq!(image.get_pixel(132, 40).0, [0, 128, 0]);
+    assert_eq!(image.get_pixel(87, 40).0, [255, 255, 255]);
+    let out = json(&[
+        "eval",
+        "--html",
+        source,
+        "--script",
+        r#"[spin.getAttribute('transform-origin'),css.getAttribute('transform'),getComputedStyle(css).fill,css.hasAttribute('style')]"#,
+    ]);
+    assert_eq!(
+        out,
+        json!(["center", "translate(-80 0)", "rgb(0, 128, 0)", false])
+    );
+}

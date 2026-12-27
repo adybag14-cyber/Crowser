@@ -311,15 +311,33 @@ fn escape_xml(text: &str, attribute: bool) -> String {
 /// namespace declared where it changes from the parent's.
 pub fn to_xml(dom: &Dom, id: NodeId) -> String {
     let mut out = String::new();
-    write_xml(dom, id, &mut Vec::new(), None, &mut out);
+    write_xml(dom, id, &mut Vec::new(), None, None, &mut out);
     out
 }
 
 /// Serialize an inline SVG with its CSS viewport for the standalone
 /// renderer. The DOM and public XMLSerializer retain the author attributes.
 pub fn svg_image(dom: &Dom, id: NodeId, width: f32, height: f32) -> String {
+    svg_image_with_style(dom, id, width, height, &|_| None)
+}
+
+/// Apply resolved presentation properties only to the private paint copy.
+pub fn svg_image_with_style(
+    dom: &Dom,
+    id: NodeId,
+    width: f32,
+    height: f32,
+    style: &dyn Fn(NodeId) -> Option<String>,
+) -> String {
     let mut out = String::new();
-    write_xml(dom, id, &mut Vec::new(), Some((width, height)), &mut out);
+    write_xml(
+        dom,
+        id,
+        &mut Vec::new(),
+        Some((width, height)),
+        Some(style),
+        &mut out,
+    );
     out
 }
 
@@ -328,12 +346,13 @@ fn write_xml(
     id: NodeId,
     bindings: &mut Vec<(String, Namespace)>,
     viewport: Option<(f32, f32)>,
+    resolved: Option<&dyn Fn(NodeId) -> Option<String>>,
     out: &mut String,
 ) {
     match dom.kind(id) {
         NodeKind::Document(_) | NodeKind::DocumentFragment(_) => {
             for child in dom.children(id) {
-                write_xml(dom, child, bindings, None, out);
+                write_xml(dom, child, bindings, None, resolved, out);
             }
         }
         NodeKind::Doctype(d) => {
@@ -410,7 +429,29 @@ fn write_xml(
             if let Some((w, h)) = viewport {
                 let _ = write!(out, " width=\"{w}\" height=\"{h}\"");
             }
+            let extra = resolved.and_then(|resolve| resolve(id));
+            if let Some(css) = extra.as_deref() {
+                let author = el.attr("style").unwrap_or("").trim().trim_end_matches(';');
+                // Standalone SVG style parsers can terminate the declaration
+                // list at an empty declaration.
+                let sep = if author.is_empty() { "" } else { ";" };
+                let _ = write!(
+                    out,
+                    " style=\"{}{sep}{}\"",
+                    escape_xml(author, true),
+                    escape_xml(css, true)
+                );
+            }
             for attr in &el.attrs {
+                if extra.is_some()
+                    && attr.name.ns == ns!()
+                    && matches!(
+                        &*attr.name.local,
+                        "style" | "transform" | "transform-origin"
+                    )
+                {
+                    continue;
+                }
                 if viewport.is_some()
                     && attr.name.ns == ns!()
                     && matches!(&*attr.name.local, "width" | "height")
@@ -451,10 +492,10 @@ fn write_xml(
             }
             out.push('>');
             match template {
-                Some(contents) => write_xml(dom, contents, bindings, None, out),
+                Some(contents) => write_xml(dom, contents, bindings, None, resolved, out),
                 None => {
                     for child in children {
-                        write_xml(dom, child, bindings, None, out);
+                        write_xml(dom, child, bindings, None, resolved, out);
                     }
                 }
             }

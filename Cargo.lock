@@ -616,6 +616,7 @@ dependencies = [
  "slotmap",
  "stylo",
  "stylo_traits",
+ "svgtypes",
  "taffy",
 ]
 
@@ -686,6 +687,7 @@ dependencies = [
  "stylo_dom",
  "stylo_static_prefs",
  "stylo_traits",
+ "svgtypes",
  "url",
 ]
 
@@ -1003,7 +1005,7 @@ checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
 name = "crowser"
-version = "0.3.0-dev.93"
+version = "0.3.0-dev.94"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

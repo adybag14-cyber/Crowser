@@ -1,7 +1,7 @@
 //! HTML presentational hints enter Stylo's author cascade at specificity zero.
 //! Generate only supported property values. In particular, attribute strings
 //! must never be spliced unparsed into a CSS declaration list.
-use catpaw_dom::{Dom, NodeId};
+use catpaw_dom::{Dom, NodeId, ns};
 use std::fmt::Write;
 
 fn length(s: &str, percent: bool) -> Option<String> {
@@ -46,8 +46,94 @@ fn color(value: &str) -> Option<String> {
     ))
 }
 
+// SVG transform attributes use bare degrees and user units, and allow
+// rotations about an explicit point. Parse their grammar before passing
+// the equivalent matrix through the normal CSS cascade.
+fn svg_hints(el: &catpaw_dom::ElementData) -> String {
+    use svgtypes::{LengthUnit, Transform, TransformOrigin};
+    let mut css = String::new();
+    for key in ["fill", "stroke", "color"] {
+        let Some(v) = el.attr(key).map(str::trim) else {
+            continue;
+        };
+        // Normalize simple colors and local paint servers. Never treat
+        // arbitrary attribute text as a declaration list.
+        if v.eq_ignore_ascii_case("none") || v.eq_ignore_ascii_case("currentcolor") {
+            let _ = write!(css, "{key}:{v};");
+        } else if let Some(local) = v
+            .strip_prefix("url(#")
+            .and_then(|s| s.strip_suffix(')'))
+            .filter(|s| {
+                !s.is_empty()
+                    && s.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            })
+        {
+            let _ = write!(css, "{key}:url(#{local});");
+        } else if let Some(color) = crate::supports::canvas_color(v) {
+            let srgb = color.to_color_space(style::color::ColorSpace::Srgb);
+            let c = srgb.raw_components();
+            let byte = |f: f32| (f.clamp(0., 1.) * 255.).round() as u8;
+            let _ = write!(
+                css,
+                "{key}:rgba({},{},{},{});",
+                byte(c[0]),
+                byte(c[1]),
+                byte(c[2]),
+                c[3]
+            );
+        }
+    }
+    if let Some(w) = el
+        .attr("stroke-width")
+        .and_then(|v| v.trim().parse::<f32>().ok())
+        .filter(|w| w.is_finite() && *w >= 0.)
+    {
+        let _ = write!(css, "stroke-width:{w}px;");
+    }
+    if let Some(t) = el
+        .attr("transform")
+        .and_then(|v| v.trim().parse::<Transform>().ok())
+    {
+        let [a, b, c, d, e, f] = [t.a, t.b, t.c, t.d, t.e, t.f];
+        if [a, b, c, d, e, f].iter().all(|x| x.is_finite()) {
+            let _ = write!(css, "transform:matrix({a},{b},{c},{d},{e},{f});");
+        }
+    }
+    if let Some(o) = el
+        .attr("transform-origin")
+        .and_then(|v| v.trim().parse::<TransformOrigin>().ok())
+    {
+        let css_length = |n: svgtypes::Length| {
+            let unit = match n.unit {
+                LengthUnit::None | LengthUnit::Px => "px",
+                LengthUnit::Percent => "%",
+                LengthUnit::Em => "em",
+                LengthUnit::Ex => "ex",
+                LengthUnit::In => "in",
+                LengthUnit::Cm => "cm",
+                LengthUnit::Mm => "mm",
+                LengthUnit::Pt => "pt",
+                LengthUnit::Pc => "pc",
+            };
+            format!("{}{unit}", n.number)
+        };
+        let _ = write!(
+            css,
+            "transform-origin:{} {} {};",
+            css_length(o.x_offset),
+            css_length(o.y_offset),
+            css_length(o.z_offset)
+        );
+    }
+    css
+}
+
 pub(crate) fn declarations(dom: &Dom, id: NodeId) -> String {
     let mut out = String::new();
+    if let Some(el) = dom.element(id).filter(|el| el.name.ns == ns!(svg)) {
+        return svg_hints(el);
+    }
     let Some(el) = dom.element(id).filter(|el| el.is_html()) else {
         return out;
     };

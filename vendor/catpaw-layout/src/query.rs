@@ -376,15 +376,13 @@ impl LayoutTree {
         }
     }
 
-    fn local_matrix(&self, id: BoxId) -> Option<euclid::default::Transform3D<f32>> {
+    pub(crate) fn transform_about(
+        style: &style::properties::ComputedValues,
+        border: Rect,
+        offset: impl FnOnce((f32, f32)) -> Option<euclid::default::Transform3D<f32>>,
+    ) -> Option<euclid::default::Transform3D<f32>> {
         use euclid::default::Transform3D;
-        use style::values::computed::{Length, Perspective};
-        let b = &self.boxes[id];
-        b.node?;
-        if !transformed(&b.style) {
-            return None;
-        }
-        let border = self.transform_box(id);
+        use style::values::computed::Length;
         let width = Length::new(border.width);
         let height = Length::new(border.height);
         let bounds = euclid::default::Rect::new(
@@ -394,21 +392,21 @@ impl LayoutTree {
         // Individual properties precede the transform list, regardless of
         // their CSS declaration order. Resolve percentages on the original box.
         let mut ops = Vec::new();
-        if let Translate::Translate(x, y, z) = b.style.clone_translate() {
+        if let Translate::Translate(x, y, z) = style.clone_translate() {
             ops.push(TransformOperation::Translate3D(x, y, z));
         }
-        match b.style.clone_rotate() {
+        match style.clone_rotate() {
             Rotate::Rotate(angle) => ops.push(TransformOperation::Rotate(angle)),
             Rotate::Rotate3D(x, y, z, angle) => {
                 ops.push(TransformOperation::Rotate3D(x, y, z, angle))
             }
             Rotate::None => {}
         }
-        if let Scale::Scale(x, y, z) = b.style.clone_scale() {
+        if let Scale::Scale(x, y, z) = style.clone_scale() {
             ops.push(TransformOperation::Scale3D(x, y, z));
         }
-        let transform = &b.style.get_box().transform.0;
-        let origin = b.style.clone_transform_origin();
+        let transform = &style.get_box().transform.0;
+        let origin = style.clone_transform_origin();
         let x = border.x + origin.horizontal.resolve(width).px();
         let y = border.y + origin.vertical.resolve(height).px();
         let z = origin.depth.px();
@@ -419,7 +417,7 @@ impl LayoutTree {
         };
         // Individual transforms precede the offset transform, which in
         // turn precedes the transform list (rightmost matrix acts first).
-        let mut m = if let Some(offset) = self.offset_matrix(id, border, (x, y)) {
+        let m = if let Some(offset) = offset((x, y)) {
             let (list, _) =
                 Transform::components_to_transform_3d_matrix(transform, Some(&bounds)).ok()?;
             let (individual, _) =
@@ -436,6 +434,26 @@ impl LayoutTree {
             };
             let (m, _) = Transform::components_to_transform_3d_matrix(list, Some(&bounds)).ok()?;
             about(m, x, y, z)
+        };
+        Some(m)
+    }
+
+    fn local_matrix(&self, id: BoxId) -> Option<euclid::default::Transform3D<f32>> {
+        use euclid::default::Transform3D;
+        use style::values::computed::{Length, Perspective};
+        let b = &self.boxes[id];
+        b.node?;
+        if !transformed(&b.style) {
+            return None;
+        }
+        let border = self.transform_box(id);
+        let mut m = Self::transform_about(&b.style, border, |origin| {
+            self.offset_matrix(id, border, origin)
+        })?;
+        let about = |matrix: Transform3D<f32>, x: f32, y: f32, z: f32| {
+            Transform3D::translation(-x, -y, -z)
+                .then(&matrix)
+                .then(&Transform3D::translation(x, y, z))
         };
         if let Some(&parent) = self.perspective_parents.get(&id)
             && let Perspective::Length(distance) = self.get(parent).style.clone_perspective()

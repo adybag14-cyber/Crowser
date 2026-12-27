@@ -101,3 +101,6 @@ features = ["compiled_data"]
 version = "2.3"
 default-features = false
 features = ["compiled_data"]
+
+[dependencies.svgtypes]
+version = "0.16.2"

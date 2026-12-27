@@ -26,6 +26,7 @@ pub mod projection;
 mod query;
 mod reuse;
 pub mod snap;
+pub mod svg;
 mod tree;
 
 use std::collections::HashMap;

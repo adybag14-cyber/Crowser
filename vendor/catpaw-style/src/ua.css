@@ -4,6 +4,9 @@
  * priority is correct `display` and visibility semantics (what exists), then
  * the margins and fonts that layout will need; decoration is secondary. */
 
+@namespace svg url(http://www.w3.org/2000/svg);
+svg|*:not(svg|svg), svg|* > svg|svg { transform-origin: 0 0; }
+
 [hidden]:not([hidden=until-found i]):not(embed) { display: none; }
 area, base, basefont, datalist, head, link, meta, noembed, noframes, param, rp,
 script, style, template, title { display: none; }

@@ -490,3 +490,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Expand fragmented containers around early breaks. Next cap expansion at CSS maximums and add column rows.
 
 - [x] Add wrapped rows, shorthand resets, maximum height handling, intrinsic spanners, tab stops and line-break anywhere. Next connect SVG presentation attributes and CSS transforms to rasterization.
+
+- [x] Connect SVG transforms to CSS and verify attribute preservation. Next improve automatic insets for grid, flex and block descendants.

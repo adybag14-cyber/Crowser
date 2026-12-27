@@ -451,7 +451,7 @@ pub fn paint(
                     continue;
                 }
                 if let Some(pix) = catpaw_web::svg_raster::render(
-                    catpaw_dom::serialize::svg_image(d, node, rect.width, rect.height).as_bytes(),
+                    catpaw_layout::svg::image(d, styles, node, rect.width, rect.height).as_bytes(),
                     Some(size),
                 ) {
                     used += pix.data().len();
