@@ -427,7 +427,7 @@ fn collect_sheets(page: &PageState, dom: &Dom) -> Vec<(u64, Rc<str>)> {
 /// adopted. They apply within that tree only.
 fn collect_shadow_sheets(page: &PageState, dom: &Dom) -> Vec<(NodeId, Vec<Rc<str>>)> {
     let mut out = Vec::new();
-    for host in dom.shadow_including_descendants(dom.document()) {
+    for host in dom.shadow_including_tree(dom.document()) {
         let Some(shadow) = dom.element(host).and_then(|e| e.shadow_root) else {
             continue;
         };
@@ -474,10 +474,7 @@ fn sheets_may_have_changed(dom: &Dom, since: u64) -> bool {
             // sheets of its shadow tree.
             in_style(parent)
                 || !dom.contains(node)
-                || dom
-                    .shadow_including_descendants(node)
-                    .iter()
-                    .any(owns_sheet)
+                || dom.shadow_including_tree(node).any(|n| owns_sheet(&n))
         }
         Change::Data(node) => {
             dom.contains(node) && (owns_sheet(&node) || dom.parent(node).is_some_and(in_style))

@@ -4383,3 +4383,52 @@ fn initial_child_location_is_blank_and_stable_before_navigation_commits() {
         ])
     );
 }
+
+#[test]
+fn live_range_endpoints_and_mutation_records_survive_large_appends() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><main id='host'><i></i><i></i></main>",
+        "--script",
+        r#"
+      const r=document.createRange();r.setStart(host,1);r.setEnd(host,2);
+      const observer=new MutationObserver(()=>{});observer.observe(host,{childList:true});
+      for(let i=0;i<1024;i++)host.appendChild(document.createElement("p"));
+      const records=observer.takeRecords();
+      const a=[r.startOffset,r.endOffset,records.length,records[0].previousSibling===host.children[1]];
+      const fragment=document.createDocumentFragment();fragment.append("x",document.createElement("b"));
+      host.insertBefore(fragment,host.children[1]);a.push(r.startOffset,r.endOffset,fragment.childNodes.length);
+      host.firstChild.remove();a.push(r.startOffset,r.endOffset);
+      const b=observer.takeRecords();a.concat(b.length,b[0].addedNodes.length,b[1].removedNodes.length)
+      "#,
+    ]);
+    assert_eq!(out, json!([1, 2, 1024, true, 1, 4, 0, 0, 3, 2, 2, 1]));
+}
+
+#[test]
+fn shadow_tree_custom_elements_upgrade_connect_and_disconnect_in_tree_order() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><main id='host'><x-chip id='light'></x-chip></main>",
+        "--script",
+        r#"
+        const host=document.getElementById("host");
+        const shadow=host.attachShadow({mode:"closed"});
+        shadow.innerHTML='<x-chip id="shadow"></x-chip>';
+        const a=[];
+        customElements.define('x-chip',class extends HTMLElement{
+            connectedCallback(){a.push('+'+this.id)}
+            disconnectedCallback(){a.push('-'+this.id)}
+        });
+        host.remove();document.body.appendChild(host);
+        a"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            "+shadow", "+light", "-shadow", "-light", "+shadow", "+light"
+        ])
+    );
+}

@@ -274,3 +274,8 @@ The [dev.13 native comparison](bench/wpt/0.3.0-dev.13/README.md) needs another 2
 ## Full comparison at b4357e7
 
 [Dev.26](bench/wpt/0.3.0-dev.26/README.md) still needs 1,926 functional and 1,225 visual passes to lead Blood. Chromium passes 6,350 functional, 7,775 visual and three crash files this build misses. The [100-pair comparison](bench/dev/0.3.0-dev.26.md) leaves CLI HTML, CLI loopback and HTTP DOM scripting unresolved. Keep checking outputs, timings and all WPT outcomes with the same inputs.
+
+## DOM and visual layout
+
+- [x] Avoid repeated range index scans on append. Verify fragment mutation records and shadow-tree callbacks.
+- [ ] Paint grid and flex gap decorations from layout measurements and test rule declarations.

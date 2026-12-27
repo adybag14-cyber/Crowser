@@ -400,11 +400,7 @@ impl LayoutTree {
         let Some(root) = self.root() else { return };
         let mut names = Names::new();
         let mut positioned = Vec::new();
-        for (index, node) in dom
-            .shadow_including_descendants(dom.document())
-            .into_iter()
-            .enumerate()
-        {
+        for (index, node) in dom.shadow_including_tree(dom.document()).enumerate() {
             let Some(id) = self.box_of(node) else {
                 continue;
             };

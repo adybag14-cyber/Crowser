@@ -230,7 +230,20 @@ fn for_each_live(page: &PageState, mut f: impl FnMut(&mut Boundary)) {
 // ---------------------------------------------------------- mutation hooks
 
 /// Before `count` nodes are inserted into `parent` at `index`.
-pub(crate) fn nodes_inserting(page: &PageState, parent: NodeId, index: u32, count: u32) {
+pub(crate) fn nodes_inserting(
+    page: &PageState,
+    dom: &Dom,
+    parent: NodeId,
+    child: Option<NodeId>,
+    count: u32,
+) {
+    // Appends cannot affect an existing offset. Even a boundary at the
+    // old end stays there. Only a strictly later offset can move.
+    let Some(child) = child else { return };
+    if page.ranges.live.borrow().is_empty() {
+        return;
+    }
+    let index = dom.children(parent).position(|n| n == child).unwrap_or(0) as u32;
     for_each_live(page, |bp| {
         if bp.node == parent && bp.offset > index {
             bp.offset += count;
@@ -240,7 +253,11 @@ pub(crate) fn nodes_inserting(page: &PageState, parent: NodeId, index: u32, coun
 
 /// Before `node`, the child of `parent` at `index`, is removed:
 /// <https://dom.spec.whatwg.org/#concept-node-remove> steps 5 to 8.
-pub(crate) fn node_removing(page: &PageState, dom: &Dom, node: NodeId, parent: NodeId, index: u32) {
+pub(crate) fn node_removing(page: &PageState, dom: &Dom, node: NodeId, parent: NodeId) {
+    if page.ranges.live.borrow().is_empty() {
+        return;
+    }
+    let index = dom.children(parent).position(|n| n == node).unwrap_or(0) as u32;
     for_each_live(page, |bp| {
         if is_inclusive_ancestor(dom, node, bp.node) {
             *bp = Boundary {

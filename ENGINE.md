@@ -237,3 +237,7 @@ Named [CSS anchors](https://drafts.csswg.org/css-anchor-position-1/) can supply 
 A nested navigation now evaluates the final response's [CSP frame-ancestors policy](https://w3c.github.io/webappsec-csp/#frame-ancestors-navigation-response) and [X-Frame-Options](https://html.spec.whatwg.org/#the-x-frame-options-header) before creating a child realm. Multiple enforcing policies apply together. Report-only policies do not grant or deny embedding. A blocked navigation discards the response and loads an empty, opaque document. The initial child location refers to about:blank until the new view is ready. The [two-origin regression test](tests/frame_policy.py) covers explicit hosts and ports, nested embedding, redirects, duplicate policies, header precedence and allowed scripts.
 
 This is a partial embedding policy implementation. It does not cover CSP as a whole, policy violation reports, all service worker paths, or every source expression. Keep previews isolated and use trusted pages only.
+
+## 0.3.0-dev.34 development
+
+A single-node DOM insertion borrows its input until insertion finishes. Fragments retain the list of nodes being moved. Appending at the end no longer scans earlier siblings, since a valid live range cannot extend past that point. Insertions before a sibling and removals still update live ranges. Frames and custom-element reactions now follow [shadow-including tree order](https://dom.spec.whatwg.org/#concept-shadow-including-tree-order) without allocating a child list at each step. Scoped custom-element registries are still missing.

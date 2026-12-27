@@ -951,22 +951,38 @@ impl Dom {
         })
     }
 
-    /// `id` and its descendants in tree order, with the shadow trees of the
-    /// elements among them visited after their hosts.
-    pub fn shadow_including_descendants(&self, id: NodeId) -> Vec<NodeId> {
-        let mut out = Vec::new();
-        let mut stack = vec![id];
-        while let Some(n) = stack.pop() {
-            out.push(n);
-            if let NodeKind::Element(el) = &self.nodes[n].kind
-                && let Some(shadow) = el.shadow_root
-            {
-                stack.push(shadow);
+    /// Inclusive shadow-including preorder. Visit a host's shadow tree
+    /// before its light children. The parent links form the traversal
+    /// stack, so even deep trees need no temporary vectors.
+    pub fn shadow_including_tree(&self, root: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        std::iter::successors(Some(root), move |&node| {
+            if let Some(shadow) = self.element(node).and_then(|el| el.shadow_root) {
+                return Some(shadow);
             }
-            let children: Vec<NodeId> = self.children(n).collect();
-            stack.extend(children.into_iter().rev());
-        }
-        out
+            if let Some(first) = self.first_child(node) {
+                return Some(first);
+            }
+            let mut at = node;
+            while at != root {
+                if let Some(next) = self.next_sibling(at) {
+                    return Some(next);
+                }
+                if let Some(host) = self.shadow_host(at) {
+                    if let Some(first) = self.first_child(host) {
+                        return Some(first);
+                    }
+                    at = host;
+                } else {
+                    at = self.parent(at)?;
+                }
+            }
+            None
+        })
+    }
+
+    /// Collect an owned snapshot for callers that mutate the tree.
+    pub fn shadow_including_descendants(&self, id: NodeId) -> Vec<NodeId> {
+        self.shadow_including_tree(id).collect()
     }
 
     /// The next node in pre-order after `id` within the subtree rooted at `root`.

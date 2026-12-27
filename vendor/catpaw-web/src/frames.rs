@@ -906,7 +906,7 @@ pub(crate) fn nodes_inserted(page: &PageState, inserted: &[NodeId]) {
         let dom = page.dom.borrow();
         inserted
             .iter()
-            .flat_map(|&n| dom.shadow_including_descendants(n))
+            .flat_map(|&n| dom.shadow_including_tree(n))
             .filter(|&n| is_frame_element(&dom, n))
             .collect()
     };
@@ -924,8 +924,7 @@ pub(crate) fn subtree_removed(page: &PageState, removed: NodeId) {
             return;
         }
         let dom = page.dom.borrow();
-        dom.shadow_including_descendants(removed)
-            .into_iter()
+        dom.shadow_including_tree(removed)
             .filter(|n| children.contains_key(n))
             .collect()
     };

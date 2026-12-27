@@ -364,7 +364,7 @@ pub(crate) fn nodes_inserted(page: &PageState, nodes: &[NodeId]) {
     }
     let dom = page.dom.borrow();
     for &node in nodes {
-        for descendant in dom.traverse(node) {
+        for descendant in dom.shadow_including_tree(node) {
             try_upgrade_or_connect(page, &dom, descendant);
         }
     }
@@ -377,7 +377,7 @@ pub(crate) fn subtree_moved(page: &PageState, node: NodeId) {
         return;
     }
     let dom = page.dom.borrow();
-    for element in dom.traverse(node) {
+    for element in dom.shadow_including_tree(node) {
         let Some(CustomElementState::Custom(index)) =
             dom.element(element).map(|e| e.custom_element_state)
         else {
@@ -406,7 +406,7 @@ pub(crate) fn subtree_removed(page: &PageState, node: NodeId) {
     }
     let custom: Vec<NodeId> = {
         let dom = page.dom.borrow();
-        dom.traverse(node)
+        dom.shadow_including_tree(node)
             .filter(|&n| {
                 dom.element(n).is_some_and(|e| {
                     matches!(e.custom_element_state, CustomElementState::Custom(_))
@@ -426,7 +426,7 @@ pub(crate) fn subtree_adopted(page: &PageState, node: NodeId, old: NodeId, new: 
     }
     let custom: Vec<NodeId> = {
         let dom = page.dom.borrow();
-        dom.traverse(node)
+        dom.shadow_including_tree(node)
             .filter(|&n| {
                 dom.element(n).is_some_and(|e| {
                     matches!(e.custom_element_state, CustomElementState::Custom(_))
@@ -499,7 +499,7 @@ pub(crate) fn subtree_created(page: &PageState, root: NodeId) {
         return;
     }
     let dom = page.dom.borrow();
-    for element in dom.traverse(root) {
+    for element in dom.shadow_including_tree(root) {
         if let Some(index) = definition_for(page, &dom, element) {
             enqueue(page, element, Reaction::Upgrade(index));
         }
@@ -722,7 +722,7 @@ impl web::CustomElementRegistryImpl for Web {
         // Elements already in the document are upgraded, in tree order.
         let candidates: Vec<NodeId> = {
             let dom = page.dom.borrow();
-            dom.descendants(dom.document())
+            dom.shadow_including_tree(dom.document())
                 .filter(|&n| {
                     dom.element(n).is_some_and(|e| {
                         e.is_html()

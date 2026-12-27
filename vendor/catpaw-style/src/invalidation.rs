@@ -115,7 +115,7 @@ impl StyleEngine {
         if self.styled {
             self.invalidate();
         }
-        for id in dom.shadow_including_descendants(dom.document()) {
+        for id in dom.shadow_including_tree(dom.document()) {
             if dom.is_element(id) {
                 self.refresh_slot(dom, id);
                 if let Some(shadow) = dom.element(id).and_then(|e| e.shadow_root) {
@@ -188,7 +188,7 @@ impl StyleEngine {
         if !dom.contains(node) || !dom.is_connected(node) {
             return;
         }
-        for id in dom.shadow_including_descendants(node) {
+        for id in dom.shadow_including_tree(node) {
             if !dom.is_element(id) {
                 continue;
             }
@@ -210,7 +210,7 @@ impl StyleEngine {
     /// the journal says later), and what its going affects is restyled.
     fn removed(&mut self, dom: &Dom, parent: NodeId, node: NodeId) {
         if dom.contains(node) && !dom.is_connected(node) {
-            for id in dom.shadow_including_descendants(node) {
+            for id in dom.shadow_including_tree(node) {
                 if let Some(slot) = self.table.slot_mut(id) {
                     slot.clear_data();
                 }
@@ -475,7 +475,7 @@ impl StyleEngine {
         // host is rendered with it from now on: its own children only
         // through slots, and the style they had goes.
         if let Some(shadow) = dom.element(el).and_then(|e| e.shadow_root) {
-            for id in dom.shadow_including_descendants(shadow) {
+            for id in dom.shadow_including_tree(shadow) {
                 if dom.is_element(id) && !self.table.contains(id) {
                     self.refresh_slot(dom, id);
                 }

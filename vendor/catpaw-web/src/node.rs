@@ -293,11 +293,12 @@ fn ensure_validity(
 
 /// The nodes inserting `node` puts in the tree: a fragment stands for its
 /// children.
-fn nodes_of(dom: &Dom, node: NodeId) -> Vec<NodeId> {
-    if matches!(dom.kind(node), NodeKind::DocumentFragment(_)) {
-        dom.children(node).collect()
+fn nodes_of<'a>(dom: &Dom, node: &'a NodeId) -> std::borrow::Cow<'a, [NodeId]> {
+    use std::borrow::Cow;
+    if matches!(dom.kind(*node), NodeKind::DocumentFragment(_)) {
+        Cow::Owned(dom.children(*node).collect())
     } else {
-        vec![node]
+        Cow::Borrowed(std::slice::from_ref(node))
     }
 }
 
@@ -315,13 +316,13 @@ pub(crate) fn insert(
     let (is_fragment, nodes) = {
         let dom = cx.dom();
         let is_fragment = matches!(dom.kind(node), NodeKind::DocumentFragment(_));
-        (is_fragment, nodes_of(&dom, node))
+        (is_fragment, nodes_of(&dom, &node))
     };
     if nodes.is_empty() {
         return;
     }
     if is_fragment {
-        for &n in &nodes {
+        for &n in nodes.iter() {
             remove(cx, n, true);
         }
         mutation_observer::queue_child_list(cx.page, node, &[], &nodes, None, None);
@@ -331,11 +332,7 @@ pub(crate) fn insert(
     }
     {
         let dom = cx.dom();
-        let index = match child {
-            Some(child) => dom.children(parent).position(|c| c == child).unwrap_or(0),
-            None => dom.children(parent).count(),
-        };
-        crate::range::nodes_inserting(cx.page, parent, index as u32, nodes.len() as u32);
+        crate::range::nodes_inserting(cx.page, &dom, parent, child, nodes.len() as u32);
     }
     let previous = {
         let mut dom = cx.dom_mut();
@@ -345,7 +342,7 @@ pub(crate) fn insert(
         };
         let document = dom.owner_document(parent);
         let mut adopted = Vec::new();
-        for &n in &nodes {
+        for &n in nodes.iter() {
             dom.insert_before(parent, n, child);
             let old = dom.owner_document(n);
             if old != document {
@@ -414,8 +411,7 @@ pub fn move_before(
     crate::traversal::before_removal(cx.page, node);
     {
         let mut dom = cx.dom_mut();
-        let index = dom.children(old).position(|c| c == node).unwrap_or(0);
-        crate::range::node_removing(cx.page, &dom, node, old, index as u32);
+        crate::range::node_removing(cx.page, &dom, node, old);
         dom.detach(node);
     }
     if mutation_observer::active(cx.page) {
@@ -424,14 +420,11 @@ pub fn move_before(
     }
     let left = {
         let mut dom = cx.dom_mut();
-        let (left, index) = match reference {
-            Some(n) => (
-                dom.prev_sibling(n),
-                dom.children(parent).position(|c| c == n).unwrap_or(0),
-            ),
-            None => (dom.last_child(parent), dom.children(parent).count()),
+        let left = match reference {
+            Some(n) => dom.prev_sibling(n),
+            None => dom.last_child(parent),
         };
-        crate::range::nodes_inserting(cx.page, parent, index as u32, 1);
+        crate::range::nodes_inserting(cx.page, &dom, parent, reference, 1);
         dom.insert_before(parent, node, reference);
         left
     };
@@ -478,7 +471,10 @@ pub(crate) fn append(cx: &mut Cx<'_>, node: NodeId, parent: NodeId) -> Fallible<
 /// `suppress_observers` the caller reports the removal to mutation
 /// observers itself.
 pub(crate) fn remove(cx: &mut Cx<'_>, node: NodeId, suppress_observers: bool) {
-    if cx.dom().contains(node) && cx.dom().parent(node).is_some() {
+    if !cx.dom().contains(node) || cx.dom().parent(node).is_none() {
+        return;
+    }
+    {
         crate::traversal::before_removal(cx.page, node);
         crate::forms::options_changed(cx.page, &[node]);
         if cx.dom().is_connected(node) {
@@ -506,8 +502,7 @@ pub(crate) fn remove(cx: &mut Cx<'_>, node: NodeId, suppress_observers: bool) {
             return;
         };
         let siblings = (dom.prev_sibling(node), dom.next_sibling(node));
-        let index = dom.children(parent).position(|c| c == node).unwrap_or(0) as u32;
-        crate::range::node_removing(cx.page, &dom, node, parent, index);
+        crate::range::node_removing(cx.page, &dom, node, parent);
         dom.detach(node);
         (parent, siblings.0, siblings.1)
     };
@@ -549,7 +544,7 @@ pub(crate) fn replace(
         } else {
             previous
         };
-        (reference, previous, nodes_of(&dom, node))
+        (reference, previous, nodes_of(&dom, &node))
     };
     remove(cx, child, true);
     insert(cx, node, parent, reference, true);
@@ -562,7 +557,7 @@ pub(crate) fn replace_all(cx: &mut Cx<'_>, node: Option<NodeId>, parent: NodeId)
     let (removed, added) = {
         let dom = cx.dom();
         let removed: Vec<NodeId> = dom.children(parent).collect();
-        let added = node.map(|n| nodes_of(&dom, n)).unwrap_or_default();
+        let added = node.as_ref().map(|n| nodes_of(&dom, n)).unwrap_or_default();
         (removed, added)
     };
     for &child in &removed {
