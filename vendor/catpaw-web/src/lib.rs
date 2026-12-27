@@ -92,7 +92,7 @@ mod window;
 pub mod workers;
 pub use window::named_window_property;
 mod xhr;
-pub use xhr::response_document;
+pub use xhr::{response_document, response_generation};
 mod xpath;
 
 pub use collections::{options_owner, table_collection};

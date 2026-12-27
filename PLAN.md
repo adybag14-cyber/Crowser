@@ -349,7 +349,9 @@ Keep the independent engine and the pinned 21,686 functional files. A strict fun
 
 - [x] Track joint frame session history and handle replacement during initial loads.
 - [ ] Restore serialized state across document reloads and complete the remaining traversal cases.
-- [ ] Support Blob byte ranges, cache XHR response objects, and check upload preflights.
+- [x] Support Blob byte ranges, cache XHR response objects, and check upload preflights.
+- [ ] Add same-document and element-scoped view transitions, including callback order and actual frame capture.
+- [ ] Recheck the large SVG table allocation and range mutations on a native build.
 - [ ] Recheck the entire dev.56 build after the window, agent cluster, cascade and iframe changes.
 
 ## Complete result for dev.49

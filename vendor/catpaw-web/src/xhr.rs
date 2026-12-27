@@ -49,7 +49,7 @@ pub struct XhrObject {
     pinned: bool,
     /// The size of the body being sent; the upload gets progress events
     /// when there is one.
-    upload_total: usize,
+    upload_total: Option<usize>,
 }
 platform_object!(XhrObject, XMLHttpRequest);
 
@@ -122,7 +122,7 @@ fn fail(cx: &mut Cx<'_>, this: ObjectId, event: &str) {
 fn upload_in_progress(cx: &Cx<'_>, this: ObjectId) -> Option<(ObjectId, usize)> {
     let (upload, total) = xhr(cx, this, |x| (x.upload, x.upload_total)).ok()?;
     let upload = upload.filter(|&id| cx.page.object_exists(id))?;
-    (total > 0).then_some((upload, total))
+    Some((upload, total?))
 }
 
 fn fire_progress_on(cx: &mut Cx<'_>, target: ObjectId, type_: &str, loaded: usize, total: usize) {
@@ -136,18 +136,27 @@ fn fire_progress_on(cx: &mut Cx<'_>, target: ObjectId, type_: &str, loaded: usiz
 }
 
 fn succeed(cx: &mut Cx<'_>, this: ObjectId, response: NetResponse) {
-    // The body went out in full before the response came back.
-    if let Some((upload, total)) = upload_in_progress(cx, this) {
-        fire_progress_on(cx, upload, "progress", total, total);
-        fire_progress_on(cx, upload, "load", total, total);
-        fire_progress_on(cx, upload, "loadend", total, total);
-        let _ = xhr(cx, this, |x| x.upload_total = 0);
-    }
-    let loaded = response.body.len();
     let generation = xhr(cx, this, |x| x.generation).ok();
     let active = |cx: &Cx<'_>| {
         xhr(cx, this, |x| Some(x.generation) == generation && x.sending).unwrap_or(false)
     };
+    // The body went out in full before the response came back.
+    if let Some((upload, total)) = upload_in_progress(cx, this) {
+        fire_progress_on(cx, upload, "progress", total, total);
+        if !active(cx) {
+            return;
+        }
+        fire_progress_on(cx, upload, "load", total, total);
+        if !active(cx) {
+            return;
+        }
+        fire_progress_on(cx, upload, "loadend", total, total);
+        if !active(cx) {
+            return;
+        }
+        let _ = xhr(cx, this, |x| x.upload_total = None);
+    }
+    let loaded = response.body.len();
     let _ = xhr(cx, this, |x| {
         x.response = Some(response);
         x.state = HEADERS_RECEIVED;
@@ -327,6 +336,7 @@ fn open(
         x.url = Some(parsed);
         x.is_async = is_async;
         x.request_headers.clear();
+        x.upload_total = None;
         x.response = None;
         x.parsed_document = None;
         let changed = x.state != OPENED;
@@ -337,6 +347,22 @@ fn open(
         fire(cx, this, "readystatechange");
     }
     Ok(())
+}
+
+/// Cache parsed response objects in the JS realm only for the request that
+/// produced them. Opening another request can synchronously reenter script.
+pub fn response_generation(cx: &Cx<'_>, this: ObjectId) -> Option<u32> {
+    xhr(cx, this, |x| {
+        (x.state == DONE
+            && x.response.is_some()
+            && matches!(
+                x.response_type,
+                ResponseType::Blob | ResponseType::Json | ResponseType::Arraybuffer
+            ))
+        .then_some(x.generation)
+    })
+    .ok()
+    .flatten()
 }
 
 /// Parse an inert document only on demand, keeping its identity for both
@@ -603,7 +629,21 @@ impl web::XMLHttpRequestImpl for Web {
                 Some(bytes)
             }
         };
+        // Snapshot before dispatching loadstart. Subsequent listener changes
+        // cannot grant the current request permission to send upload events.
+        let force_preflight = is_async
+            && body.is_some()
+            && xhr(cx, this, |x| x.upload)?.is_some_and(|id| {
+                cx.page.object_exists(id)
+                    && cx
+                        .page
+                        .listeners
+                        .borrow()
+                        .get(&EventTargetRef::Object(id))
+                        .is_some_and(|list| !list.is_empty())
+            });
         let out = Outgoing {
+            force_preflight,
             blob,
             method,
             url,
@@ -640,30 +680,7 @@ impl web::XMLHttpRequestImpl for Web {
             };
         }
 
-        // Upload events go to listeners registered before send(), as the
-        // specification's upload listener flag has it.
-        let upload_total = match xhr(cx, this, |x| x.upload)? {
-            Some(upload) if cx.page.object_exists(upload) => {
-                let target = EventTargetRef::Object(upload);
-                let listening = [
-                    "loadstart",
-                    "progress",
-                    "load",
-                    "loadend",
-                    "abort",
-                    "error",
-                    "timeout",
-                ]
-                .iter()
-                .any(|t| events::has_listeners(cx.page, target, t));
-                if listening {
-                    out.body.as_ref().map_or(0, Vec::len)
-                } else {
-                    0
-                }
-            }
-            _ => 0,
-        };
+        let upload_total = out.body.as_ref().filter(|_| force_preflight).map(Vec::len);
         let generation = xhr(cx, this, |x| {
             x.sending = true;
             x.pinned = true;
@@ -710,11 +727,15 @@ impl web::XMLHttpRequestImpl for Web {
             (x.state == OPENED && x.sending) || x.state == HEADERS_RECEIVED || x.state == LOADING
         })?;
         terminate(cx, this);
+        let generation = xhr(cx, this, |x| x.generation)?;
         if was_sending {
             fail(cx, this, "abort");
         }
         // The object ends up UNSENT without a further readystatechange.
         xhr(cx, this, |x| {
+            if x.generation != generation {
+                return;
+            }
             if x.state == DONE {
                 x.state = UNSENT;
                 x.response = None;
@@ -839,7 +860,15 @@ impl web::XMLHttpRequestImpl for Web {
                 }
                 _ => None,
             };
-            (x.response_type, done, response_text(x), bytes)
+            let text = match (&x.response, x.response_type) {
+                (Some(r), ResponseType::Json) if done => encoding_rs::UTF_8
+                    .decode_with_bom_removal(&r.body)
+                    .0
+                    .into_owned(),
+                (_, ResponseType::Empty | ResponseType::Text) => response_text(x),
+                _ => String::new(),
+            };
+            (x.response_type, done, text, bytes)
         })?;
         Ok(match kind {
             ResponseType::Empty | ResponseType::Text => Value::String(text),
@@ -889,7 +918,7 @@ impl web::XMLHttpRequestImpl for Web {
             parsed_document: None,
             generation: 0,
             pinned: false,
-            upload_total: 0,
+            upload_total: None,
         }))
     }
 }

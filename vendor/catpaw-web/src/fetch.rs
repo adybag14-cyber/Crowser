@@ -533,7 +533,11 @@ impl web::BodyImpl for Web {
     }
 
     fn blob(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<PromiseRef> {
-        let content_type = header_value(cx, this, "content-type").unwrap_or_default();
+        let content_type = header_value(cx, this, "content-type")
+            .and_then(|v| crate::mime::parse(&v))
+            .filter(|mime| mime.essence() != "*/*")
+            .map(|m| m.serialize())
+            .unwrap_or_default();
         body_promise(cx, this, move |cx, bytes| {
             Ok(Value::Object(crate::file_api::new_blob(
                 cx,
@@ -1225,6 +1229,7 @@ impl Web {
             }
         }
         let out = Outgoing {
+            force_preflight: false,
             blob: request.blob,
             method: request.method,
             url: url.clone(),

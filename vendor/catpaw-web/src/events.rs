@@ -1126,7 +1126,7 @@ fn derived_event(
     data: EventData,
 ) -> ObjectId {
     let (bubbles, cancelable, composed) = flags;
-    let mut event = Event::new(type_, bubbles, cancelable, cx.page.clock.peek());
+    let mut event = Event::new(type_, bubbles, cancelable, cx.page.clock.now());
     event.iface = iface;
     event.composed = composed;
     event.data = data;

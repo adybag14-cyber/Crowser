@@ -41,6 +41,8 @@ pub enum Redirect {
 
 /// A request as script described it.
 pub struct Outgoing {
+    /// XHR upload listeners request a preflight even for a simple method.
+    pub(crate) force_preflight: bool,
     pub(crate) blob: Option<crate::file_api::BlobEntry>,
     pub method: String,
     pub url: Url,
@@ -64,7 +66,15 @@ fn local_request(page: &PageState, out: &Outgoing) -> Option<crate::net::NetResu
         if out.method != "GET" {
             return Some(Err("Blob URLs require GET".into()));
         }
-        return Some(crate::net::blob_response(&out.url, out.blob.clone()));
+        let mut ranges = out
+            .headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("range"));
+        let range = ranges.next().map(|(_, v)| v.as_str());
+        if ranges.next().is_some() {
+            return Some(Err("multiple blob ranges".into()));
+        }
+        return Some(crate::net::blob_response(&out.url, out.blob.clone(), range));
     }
     crate::net::local_response(page, &out.url)
 }
@@ -354,7 +364,19 @@ enum Tainting {
 /// hops can be told to belong together (see `NetRequest::chain`).
 static NEXT_CHAIN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
+/// Entries never leave their page. Cache only the exact method and
+/// header names checked, even when the server gave wider permission.
+#[derive(PartialEq, Eq)]
+pub(crate) struct Preflight {
+    origin: String,
+    url: Url,
+    method: String,
+    names: Vec<String>,
+    credentials: bool,
+}
+
 struct Transfer {
+    force_preflight: bool,
     cache: RequestCache,
     chain: u64,
     page_origin: Origin,
@@ -403,7 +425,16 @@ impl Transfer {
         let mut transfer = Self {
             cache: RequestCache::Default,
             chain: NEXT_CHAIN.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-            page_origin: page_url.origin(),
+            force_preflight: out.force_preflight,
+            page_origin: if page.config.sandbox_origin {
+                Origin::new_opaque()
+            } else if page_url.scheme() == "about" {
+                page.storage_origin()
+                    .and_then(|url| Url::parse(url).ok())
+                    .map_or_else(Origin::new_opaque, |url| url.origin())
+            } else {
+                page_url.origin()
+            },
             page_url,
             mode: out.mode,
             credentials: out.credentials,
@@ -536,9 +567,29 @@ impl Transfer {
         names
     }
 
-    fn needs_preflight(&self) -> bool {
-        self.tainting == Tainting::Cors
-            && (!is_safelisted_method(&self.method) || !self.unsafe_headers().is_empty())
+    fn preflight_key(&self) -> Preflight {
+        Preflight {
+            origin: self.serialized_origin(),
+            url: without_fragment(self.current_url()),
+            method: self.method.clone(),
+            names: self.unsafe_headers(),
+            credentials: self.with_credentials(),
+        }
+    }
+
+    fn needs_preflight(&self, page: &PageState) -> bool {
+        if self.tainting != Tainting::Cors {
+            return false;
+        }
+        let key = self.preflight_key();
+        if !self.force_preflight && is_safelisted_method(&self.method) && key.names.is_empty() {
+            return false;
+        }
+        let now = std::time::Instant::now();
+        let mut cache = page.preflights.borrow_mut();
+        let clock = page.clock.peek();
+        cache.retain(|(_, until, deadline)| *until > now && *deadline > clock);
+        !cache.iter().any(|(entry, ..)| entry == &key)
     }
 
     /// Metadata is generated after the author-header and CORS checks.
@@ -584,7 +635,7 @@ impl Transfer {
 
     /// The request for the current URL, and the preflight that must
     /// succeed first, if one is needed.
-    fn requests(&mut self) -> (NetRequest, Option<NetRequest>) {
+    fn requests(&mut self, page: &PageState) -> (NetRequest, Option<NetRequest>) {
         let url = without_fragment(self.current_url());
         // A referrer a policy cut down stays cut down: the policy of a
         // later hop works on what is left.
@@ -608,7 +659,7 @@ impl Transfer {
             chain: self.chain,
             polling: false,
         };
-        let preflight = self.needs_preflight().then(|| {
+        let preflight = self.needs_preflight(page).then(|| {
             let mut headers = vec![
                 ("origin".to_string(), self.serialized_origin()),
                 (
@@ -691,7 +742,7 @@ impl Transfer {
 
     /// The checks on a preflight response
     /// (<https://fetch.spec.whatwg.org/#cors-preflight-fetch-0>).
-    fn check_preflight(&self, response: &NetResponse) -> Result<(), String> {
+    fn check_preflight(&self, page: &PageState, response: &NetResponse) -> Result<(), String> {
         if !response.is_success() {
             return Err(format!(
                 "the preflight response has status {}",
@@ -722,6 +773,21 @@ impl Transfer {
                     "request header {name} is not allowed by Access-Control-Allow-Headers"
                 ));
             }
+        }
+        let seconds = response
+            .header("access-control-max-age")
+            .map_or(5, |v| v.trim().parse::<u64>().unwrap_or(0))
+            .min(7200);
+        if seconds != 0 {
+            let mut cache = page.preflights.borrow_mut();
+            if cache.len() >= 128 {
+                cache.remove(0);
+            }
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+            // The page can advance virtual time between two requests.
+            // A grant never lasts longer than either clock allows.
+            let deadline = page.clock.peek() + seconds as f64 * 1000.0;
+            cache.push((self.preflight_key(), until, deadline));
         }
         Ok(())
     }
@@ -930,14 +996,14 @@ pub(crate) fn send_with_cache(
 /// Requests the transfer's current URL, after a preflight if one is
 /// needed, then goes on to the next hop or delivers the outcome.
 fn start_hop(page: &PageState, mut transfer: Transfer, pending: &Pending, done: Done) {
-    let (request, preflight) = transfer.requests();
+    let (request, preflight) = transfer.requests(page);
     match preflight {
         None => start_actual(page, transfer, request, pending, done),
         Some(preflight) => {
             // The actual request only goes out once the server has agreed.
             let after = pending.clone();
             let token = start_request(page, preflight, move |cx, result| {
-                match result.and_then(|r| transfer.check_preflight(&r)) {
+                match result.and_then(|r| transfer.check_preflight(cx.page, &r)) {
                     Ok(()) => start_actual(cx.page, transfer, request, &after, done),
                     Err(reason) => done(cx, Err(format!("CORS preflight failed: {reason}"))),
                 }
@@ -995,11 +1061,11 @@ pub fn send_blocking(page: &PageState, out: Outgoing) -> Result<Readable, String
     let mut transfer = Transfer::new(page, out)?;
     let net = page.net().ok_or("no network available")?;
     loop {
-        let (request, preflight) = transfer.requests();
+        let (request, preflight) = transfer.requests(page);
         if let Some(preflight) = preflight {
             let response = net.fetch_blocking(preflight)?;
             transfer
-                .check_preflight(&response)
+                .check_preflight(page, &response)
                 .map_err(|reason| format!("CORS preflight failed: {reason}"))?;
         }
         let response = net.fetch_blocking(request)?;

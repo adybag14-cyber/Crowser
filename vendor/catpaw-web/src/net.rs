@@ -274,27 +274,77 @@ fn percent_decode(input: &[u8]) -> Vec<u8> {
 /// the page made.
 pub fn local_response(page: &PageState, url: &Url) -> Option<NetResult> {
     if url.scheme() == "blob" {
-        return Some(blob_response(url, crate::file_api::resolve_blob(page, url)));
+        return Some(blob_response(
+            url,
+            crate::file_api::resolve_blob(page, url),
+            None,
+        ));
     }
     data_url_response(url)
 }
 
-pub(crate) fn blob_response(url: &Url, entry: Option<crate::file_api::BlobEntry>) -> NetResult {
+/// Fetch parses a single range for blob URLs. Use exclusive offsets for
+/// slicing. Only HTTP whitespace may surround the separators.
+fn blob_range(header: &str, len: usize) -> Option<std::ops::Range<usize>> {
+    fn trim(s: &str) -> &str {
+        s.trim_matches([' ', '\t'])
+    }
+    fn number(s: &str) -> Option<usize> {
+        if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        Some(s.parse().unwrap_or(usize::MAX))
+    }
+    let (unit, value) = header.split_once('=')?;
+    if trim(unit) != "bytes" {
+        return None;
+    }
+    let (a, b) = value.split_once('-')?;
+    let (a, b) = (trim(a), trim(b));
+    let (start, end) = if a.is_empty() {
+        (len.saturating_sub(number(b)?), len)
+    } else {
+        (
+            number(a)?,
+            if b.is_empty() {
+                len
+            } else {
+                number(b)?.saturating_add(1).min(len)
+            },
+        )
+    };
+    (start < end).then_some(start..end)
+}
+
+pub(crate) fn blob_response(
+    url: &Url,
+    entry: Option<crate::file_api::BlobEntry>,
+    range: Option<&str>,
+) -> NetResult {
     let Some((bytes, mime)) = entry else {
         return Err("the blob URL is not known".into());
     };
     let mut url = url.clone();
     url.set_fragment(None);
+    let mut headers = vec![("content-type".into(), mime)];
+    let (status, status_text, body) = if let Some(header) = range {
+        let span = blob_range(header, bytes.len()).ok_or("invalid or unsatisfiable blob range")?;
+        headers.push((
+            "content-range".into(),
+            format!("bytes {}-{}/{}", span.start, span.end - 1, bytes.len()),
+        ));
+        (206, "Partial Content", bytes[span].to_vec())
+    } else {
+        (200, "OK", bytes.to_vec())
+    };
+    headers.push(("content-length".into(), body.len().to_string()));
     Ok(NetResponse {
         streaming: None,
         url,
-        status: 200,
-        status_text: "OK".into(),
-        headers: vec![
-            ("content-type".into(), mime),
-            ("content-length".into(), bytes.len().to_string()),
-        ],
-        body: bytes.to_vec(),
+        status,
+        status_text: status_text.into(),
+        headers,
+        body,
         redirected: false,
     })
 }

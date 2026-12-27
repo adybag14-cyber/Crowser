@@ -9798,7 +9798,7 @@ pub mod form_data {
     fn op_append(this_js: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         let _ = (this_js, args);
         let this = rt::this_object(this_js, I::FormData, ctx)?;
-        if args.len() >= 2 && rt::is_instance(rt::arg(args, 1), I::Blob, ctx) {
+        if args.len() >= 3 || (args.len() >= 2 && rt::is_instance(rt::arg(args, 1), I::Blob, ctx)) {
             rt::require_args(args, 2, "FormData.append")?;
             let a0 = rt::string_from_js(rt::arg(args, 0), ctx)?;
             let a1 = rt::object_from_js(rt::arg(args, 1), I::Blob, ctx)?;
@@ -9865,7 +9865,7 @@ pub mod form_data {
     fn op_set(this_js: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         let _ = (this_js, args);
         let this = rt::this_object(this_js, I::FormData, ctx)?;
-        if args.len() >= 2 && rt::is_instance(rt::arg(args, 1), I::Blob, ctx) {
+        if args.len() >= 3 || (args.len() >= 2 && rt::is_instance(rt::arg(args, 1), I::Blob, ctx)) {
             rt::require_args(args, 2, "FormData.set")?;
             let a0 = rt::string_from_js(rt::arg(args, 0), ctx)?;
             let a1 = rt::object_from_js(rt::arg(args, 1), I::Blob, ctx)?;
@@ -54946,10 +54946,19 @@ pub mod xml_http_request {
 
     fn get_response(this_js: &JsValue, _args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         let this = rt::this_object(this_js, I::XMLHttpRequest, ctx)?;
+        let generation = rt::with_cx(ctx, |cx| catpaw_web::response_generation(cx, this));
+        if let Some(value) = rt::xhr_result(this_js, generation, ctx) {
+            return Ok(value);
+        }
         let r = rt::with_cx(ctx, |cx| {
             <Web as web::XMLHttpRequestImpl>::response(cx, this)
         });
-        rt::ret(r, ctx)
+        let value = rt::ret(r, ctx)?;
+        if let Some(id) = generation {
+            rt::cache(this_js, "xhrGeneration", &JsValue::from(id), ctx);
+            rt::cache(this_js, "xhrResponse", &value, ctx);
+        }
+        Ok(value)
     }
 
     fn get_response_text(

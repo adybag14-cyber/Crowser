@@ -12,6 +12,26 @@ class Endpoint(BaseHTTPRequestHandler):
     def log_message(self,*args):
         pass
 
+    def do_OPTIONS(self):
+        self.server.seen.append("OPTIONS "+self.path)
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Origin",self.server.page)
+        self.send_header("Access-Control-Allow-Methods","POST, PUT")
+        self.send_header("Access-Control-Allow-Headers","x-first")
+        self.send_header("Access-Control-Max-Age","0" if self.path=="/fresh" else "60")
+        self.end_headers()
+
+    def do_POST(self):
+        self.server.seen.append(self.command+" "+self.path)
+        self.rfile.read(int(self.headers.get("Content-Length","0")))
+        self.send_response(200)
+        self.send_header("Access-Control-Allow-Origin",self.server.page)
+        self.send_header("Content-Length","2")
+        self.end_headers()
+        self.wfile.write(b"ok")
+
+    do_PUT=do_POST
+
     def do_GET(self):
         site = self.server
         site.seen.append(self.path)
@@ -87,6 +107,50 @@ def main():
                       "TypeError","opaqueredirect","NetworkError"],data
         destinations=[path for path in other.seen if path.startswith("/complete/")]
         assert destinations==["/complete/ok","/complete/approved"],destinations
+
+        other.seen.clear()
+        script="""(async()=>{
+          const root="""+json.dumps(base)+""", out=[];
+          for(const [path,header] of [["/once","x-first"],["/once","x-first"],
+            ["/once","x-denied"],["/fresh","x-first"],["/fresh","x-first"]]){
+            try{
+              const r=await fetch(root+path,{method:"PUT",headers:{[header]:"one"}});
+              out.push(await r.text());
+            } catch(e){out.push(e.name)}
+          }
+          for (const [path, body, async] of [["/empty","",true],["/none",null,true],["/sync","payload",false]]){
+            const x=new XMLHttpRequest();
+            x.open("POST",root+path,async);
+            x.upload.onprogress=()=>{};
+            await new Promise(resolve=>{
+              x.onloadend=resolve;
+              x.send(body);
+              if(!async)resolve();
+            });
+            out.push(x.responseText);
+          }
+          for(const early of [true,false]){
+            const x=new XMLHttpRequest();
+            x.open("POST",root+(early?"/early":"/late"));
+            if(early)x.upload.onprogress=()=>{};
+            out.push(await new Promise(resolve=>{
+              x.onload=()=>resolve(x.responseText);x.onerror=()=>resolve("error");
+              x.send("payload");
+              if(!early)x.upload.onprogress=()=>{};
+            }));
+          }
+          return out;
+        })()"""
+        result=subprocess.run([str(exe),"eval",page+"/","--json","--timeout","12000",
+                               "--settle-ms","10000","--script",script],
+                              text=True,capture_output=True,timeout=20,check=True)
+        data=json.loads(result.stdout)["data"]
+        assert data==["ok","ok","TypeError"]+["ok"]*7,data
+        assert other.seen==["OPTIONS /once","PUT /once","PUT /once","OPTIONS /once",
+                            "OPTIONS /fresh","PUT /fresh","OPTIONS /fresh","PUT /fresh",
+                            "OPTIONS /empty","POST /empty","POST /none","POST /sync",
+                            "OPTIONS /early","POST /early","POST /late"],other.seen
+        print("Preflight reuse, expiry, header restrictions and upload registration passed")
 
 
 if __name__=="__main__":

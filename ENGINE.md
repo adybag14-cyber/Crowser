@@ -359,3 +359,9 @@ Frame history traversal, cross-frame script scheduling and loading during overla
 Back and Forward use the shared session history of the top-level context and its frames. A step in a live document restores its state and dispatches popstate. Navigating between child documents reloads their URLs. Dropping a frame removes its steps. Replacing a pending initial load preserves history length. Forms, links and window.open resolve the current context before its named children.
 
 Cross-document replay still lacks a back-forward cache, full serialized state restoration and POST resubmission. Overlapping navigations and pre-load replacement are incomplete.
+
+## 0.3.0-dev.58 development
+
+[Fetch](https://fetch.spec.whatwg.org/) and [XHR](https://xhr.spec.whatwg.org/) resolve a single byte range on a Blob URL. Invalid and multiple ranges fail. XHR caches parsed JSON, ArrayBuffer and Blob values for a single request, decodes JSON as UTF-8 and retains a request opened inside an abort handler. An asynchronous upload with a body snapshots listeners at send time. Checked preflight grants are page-local, limited to 128 entries and keyed by origin, target URL, credentials, method and unsafe header names. Expiry observes both virtual and elapsed time. Sandboxed documents use opaque request origins.
+
+The JS engine fills a string builder directly when repeating a string, keeping the loop budget without allocating a descriptor per repetition. Response streaming and cross-page preflight sharing remain incomplete.

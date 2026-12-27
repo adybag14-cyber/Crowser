@@ -5920,3 +5920,120 @@ fn named_form_prefers_current_context_and_popstate_retains_transition() {
     ]);
     assert_eq!(out, json!([42, false, true]));
 }
+
+#[test]
+fn blob_ranges_are_byte_based_and_reject_invalid_or_multiple_intervals() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<p>range",
+        "--script",
+        r#"(async()=>{
+      const url=URL.createObjectURL(new Blob(["éabcd"],{type:"text/plain"}));
+      const get=range=>fetch(url,{headers:{Range:range}});
+      const r=await get("bytes \t= 2 - 4");
+      const a=[r.status,r.statusText,r.headers.get("Content-Range"),r.headers.get("Content-Length"),await r.text()];
+      for(const value of ["bytes=-2","bytes=3-99999999999999999999999999","bytes=6-","bytes=0-1,3-4","bytes=+1-2","bytes=-0","bytes=0\f-1"]){
+        try{a.push(await (await get(value)).text())}catch(e){a.push(e.name)}
+      }
+      const x=new XMLHttpRequest();
+      x.open("GET",url,false);x.setRequestHeader("Range","bytes=4-");x.send();
+      return a.concat([x.status,x.responseText,x.getResponseHeader("Content-Range")])
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            206,
+            "Partial Content",
+            "bytes 2-4/6",
+            "3",
+            "abc",
+            "cd",
+            "bcd",
+            "TypeError",
+            "TypeError",
+            "TypeError",
+            "TypeError",
+            "TypeError",
+            206,
+            "cd",
+            "bytes 4-5/6"
+        ])
+    );
+}
+
+#[test]
+fn xhr_caches_only_the_current_response_and_json_uses_utf8() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<p>xhr",
+        "--script",
+        r#"(async()=>{
+        const x=new XMLHttpRequest(),a=[],url=URL.createObjectURL(new Blob(['{"key":"é"}'],{type:"application/json;charset=utf-16le"}));
+        for(const t of ["json","arraybuffer","blob","json"]){
+          x.open("GET",url);x.responseType=t;a.push(x.response===null);
+          await new Promise(r=>{x.onload=r;x.send()});
+          const v=x.response;a.push(v===x.response,v.key||v.byteLength||v.size);
+          if(t==="json")v.key="changed";
+        }
+        for(const op of ["append","set"])try{new FormData()[op]("x","text","name")}catch(e){a.push(e.name)}
+        return a
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true,
+            true,
+            "é",
+            true,
+            true,
+            12,
+            true,
+            true,
+            12,
+            true,
+            true,
+            "é",
+            "TypeError",
+            "TypeError"
+        ])
+    );
+}
+
+#[test]
+fn xhr_reopened_during_abort_can_finish_its_own_load() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<p>xhr",
+        "--script",
+        r#"new Promise(resolve=>{
+        const x=new XMLHttpRequest(),a=[];
+        x.open("GET","data:,first");x.onabort=()=>{
+          a.push(x.readyState);x.open("GET","data:,next");x.send()
+        };
+        x.onload=()=>resolve(a.concat([x.readyState,x.response]));
+        x.send();x.abort();a.push(x.readyState)
+    })"#,
+    ]);
+    assert_eq!(out, json!([4, 1, 4, "next"]));
+}
+
+#[test]
+fn string_repeat_preserves_code_units_and_rejects_overflow() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<p>repeat",
+        "--script",
+        r#"(()=>{
+      const a=["ø".repeat(3),"ü雪".repeat(2),"\ud800".repeat(4).charCodeAt(2),"x ".repeat(65537).length];
+      try{"ab".repeat(2**31)}catch(e){a.push(e.name)}
+      return a
+    })()"#,
+    ]);
+    assert_eq!(out, json!(["øøø", "ü雪ü雪", 55296, 131074, "RangeError"]));
+}

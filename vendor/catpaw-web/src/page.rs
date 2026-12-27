@@ -359,6 +359,7 @@ pub struct PageState {
     objects: RefCell<SlotMap<ObjectId, ObjectEntry>>,
 
     pub(crate) listeners: RefCell<HashMap<EventTargetRef, Vec<Listener>>>,
+    pub(crate) preflights: RefCell<Vec<(crate::cors::Preflight, std::time::Instant, f64)>>,
     /// The event currently being dispatched (`window.event`).
     pub(crate) current_event: Cell<Option<ObjectId>>,
 
@@ -543,6 +544,7 @@ impl PageState {
             singletons: RefCell::new(Singletons::default()),
             objects: RefCell::new(SlotMap::with_key()),
             listeners: RefCell::new(HashMap::new()),
+            preflights: RefCell::default(),
             current_event: Cell::new(None),
             tasks: RefCell::new(VecDeque::new()),
             timers: RefCell::new(Timers::default()),

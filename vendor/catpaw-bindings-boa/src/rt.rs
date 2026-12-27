@@ -1163,6 +1163,27 @@ pub fn blob_buffer_from_js(v: &JsValue, ctx: &mut Context) -> JsResult<Vec<u8>> 
     buffer_from_js(v, ctx)
 }
 
+/// A cached response belongs to one XMLHttpRequest generation, including
+/// across a reentrant open() from an event handler.
+pub fn xhr_result(this: &JsValue, generation: Option<u32>, ctx: &mut Context) -> Option<JsValue> {
+    runtime(ctx)
+        .cache_of(this, ctx, |cache| {
+            if let Some(id) = generation
+                && cache.iter().any(|(name, v)| {
+                    *name == "xhrGeneration" && v.as_number() == Some(f64::from(id))
+                })
+            {
+                return cache
+                    .iter()
+                    .find(|(name, _)| *name == "xhrResponse")
+                    .map(|(_, v)| v.clone());
+            }
+            cache.retain(|(name, _)| !matches!(*name, "xhrGeneration" | "xhrResponse"));
+            None
+        })
+        .flatten()
+}
+
 pub fn clear_file_result(this: &JsValue, ctx: &mut Context) {
     runtime(ctx).cache_of(this, ctx, |cache| {
         cache.retain(|(name, _)| *name != "fileResult")
