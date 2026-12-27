@@ -8,11 +8,11 @@
 //!
 //! The CSSOM view of sheets lives in `cssom`; once script has a sheet
 //! object for an element, the engine sees that object's rules, so edits
-//! apply. Not there yet: `@import` and alternate style sheets.
+//! apply. Imported sheets still have limited CSSOM support.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -39,6 +39,7 @@ enum LinkState {
 
 /// A `link` element that refers to a style sheet.
 struct Link {
+    serial: u64,
     url: Url,
     state: LinkState,
     /// Still loading, and holding up the scripts the parser comes across.
@@ -53,6 +54,10 @@ pub(crate) struct Styles {
     /// resolved styles belong to.
     version: Cell<Option<(u64, u64)>>,
     links: RefCell<HashMap<NodeId, Link>>,
+    serial: Cell<u64>,
+    /// A removal of the disabled attribute explicitly activates a link.
+    /// The state belongs to the node, so clones start without it.
+    enabled: RefCell<HashSet<NodeId>>,
     /// The number of loading sheets that hold up scripts.
     blocking: Cell<u32>,
     /// The sheet objects script has for `style` and `link` elements.
@@ -98,7 +103,7 @@ fn link_target(page: &PageState, dom: &Dom, el: NodeId) -> Option<(Url, Option<S
         rel.split_ascii_whitespace()
             .any(|token| token.eq_ignore_ascii_case(name))
     };
-    if !has("stylesheet") || has("alternate") || data.has_attr("disabled") {
+    if !has("stylesheet") || data.has_attr("disabled") {
         return None;
     }
     let href = data.attr("href")?.trim();
@@ -133,8 +138,43 @@ fn preload_module(page: &PageState, dom: &Dom, el: NodeId) {
     net::prefetch(page, request);
 }
 
+pub(crate) fn enable(page: &PageState, el: NodeId) {
+    page.styles.enabled.borrow_mut().insert(el);
+    page.styles.version.set(None);
+}
+
+pub(crate) fn inactive_alternate(page: &PageState, dom: &Dom, el: NodeId) -> bool {
+    dom.is_html_element(el, "link")
+        && dom.attr(el, "rel").is_some_and(|rel| {
+            rel.split_ascii_whitespace()
+                .any(|token| token.eq_ignore_ascii_case("alternate"))
+        })
+        && !page.styles.enabled.borrow().contains(&el)
+}
+
+pub(crate) fn style_inserted(page: &PageState, el: NodeId) {
+    if !{
+        let dom = page.dom.borrow();
+        dom.is_connected(el)
+            && dom.is_html_element(el, "style")
+            && dom
+                .attr(el, "type")
+                .is_none_or(|v| v.trim().is_empty() || v.trim().eq_ignore_ascii_case("text/css"))
+    } {
+        return;
+    }
+    scripting::block_load(page);
+    crate::event_loop::queue_task(page, "style loaded", move |cx| {
+        if cx.dom().contains(el) {
+            events::fire(cx, EventTargetRef::Node(el), "load", false, false);
+        }
+        scripting::unblock_load(cx.page);
+    });
+}
+
 /// Drops what is known about a `link` element's sheet, abandoning its fetch.
 fn forget(page: &PageState, el: NodeId) {
+    cssom::detach_sheet(page, el);
     let Some(link) = page.styles.links.borrow_mut().remove(&el) else {
         return;
     };
@@ -176,7 +216,48 @@ pub(crate) fn link_changed(page: &PageState, el: NodeId, parser_inserted: bool) 
         return;
     };
 
-    let blocks_scripts = parser_inserted && media_applies(page, media.as_deref());
+    let blocks_scripts = parser_inserted
+        && media_applies(page, media.as_deref())
+        && !inactive_alternate(page, &page.dom.borrow(), el);
+    let serial = page.styles.serial.get().wrapping_add(1);
+    page.styles.serial.set(serial);
+    if let Some(outcome) = net::local_response(page, &url) {
+        // Local sheets can be exposed before the following parser script.
+        // Their events are still tasks and stay ahead of document load.
+        let text = outcome
+            .ok()
+            .and_then(|response| sheet_text(page, &response));
+        let event = if text.is_some() { "load" } else { "error" };
+        let state = text.map_or(LinkState::Failed, |t| LinkState::Loaded(t.into()));
+        page.styles.links.borrow_mut().insert(
+            el,
+            Link {
+                serial,
+                url,
+                state,
+                blocks_scripts: false,
+            },
+        );
+        page.styles.version.set(None);
+        page.styles
+            .edits
+            .set(page.styles.edits.get().wrapping_add(1));
+        scripting::block_load(page);
+        crate::event_loop::queue_task(page, "local stylesheet", move |cx| {
+            let current = cx
+                .page
+                .styles
+                .links
+                .borrow()
+                .get(&el)
+                .is_some_and(|l| l.serial == serial);
+            if current && cx.dom().contains(el) {
+                events::fire(cx, EventTargetRef::Node(el), event, false, false);
+            }
+            scripting::unblock_load(cx.page);
+        });
+        return;
+    }
     let mut request = NetRequest::get(url.clone(), RequestKind::Style);
     request.referrer = crate::referrer::for_document(page, &url);
     request
@@ -193,6 +274,7 @@ pub(crate) fn link_changed(page: &PageState, el: NodeId, parser_inserted: bool) 
     page.styles.links.borrow_mut().insert(
         el,
         Link {
+            serial,
             url,
             state: LinkState::Loading(token),
             blocks_scripts,
@@ -206,14 +288,15 @@ pub(crate) fn subtree_removed(page: &PageState, node: NodeId) {
     if let Some(engine) = page.styles.engine.borrow_mut().as_mut() {
         engine.detach_css_effects(&page.dom.borrow(), node);
     }
-    if page.styles.links.borrow().is_empty() {
+    if page.styles.links.borrow().is_empty() && page.styles.sheet_objects.borrow().is_empty() {
         return;
     }
     let gone: Vec<NodeId> = {
         let dom = page.dom.borrow();
         let links = page.styles.links.borrow();
+        let sheets = page.styles.sheet_objects.borrow();
         dom.traverse(node)
-            .filter(|n| links.contains_key(n))
+            .filter(|n| links.contains_key(n) || sheets.contains_key(n))
             .collect()
     };
     for el in gone {
@@ -384,7 +467,7 @@ fn element_sheet(page: &PageState, dom: &Dom, node: NodeId) -> Option<(u64, Rc<s
                 .unwrap_or(&raw)
                 .into()
         }
-        "link" => loaded_link_text(page, node)?,
+        "link" if !inactive_alternate(page, dom, node) => loaded_link_text(page, node)?,
         _ => return None,
     };
     // Script's view of the sheet, where it has one, is what applies.

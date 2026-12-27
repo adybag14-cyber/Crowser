@@ -419,3 +419,7 @@ Same-origin scripts can pass callback functions, arrays and live DOM references 
 ## 0.3.0-dev.68 development
 
 [JSON.parse](https://tc39.es/ecma262/multipage/structured-data.html#sec-json.parse) uses a direct UTF-16 reader. It preserves individual surrogate code units, negative zero, duplicate keys, data properties named __proto__ and the text of primitive values for a reviver. Parsing does not invoke the JS compiler. The reader limits nesting to 512 levels. JSON.rawJSON and stringification retain their separate implementations.
+
+## 0.3.0-dev.69 development
+
+Local linked sheets are visible to the next parser script and dispatch their events asynchronously. Removing the disabled attribute [explicitly enables a link](https://html.spec.whatwg.org/multipage/semantics.html#the-link-element). Moving that element retains its state. A clone has its own state. A detached stylesheet can still be inspected but no longer has an owner node. Named stylesheet set selection and imported sheets are incomplete.

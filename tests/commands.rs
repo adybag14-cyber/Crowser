@@ -6436,3 +6436,49 @@ fn json_syntax_is_data_only_and_replaced_values_lose_source() {
         json!([false, ["SyntaxError", false], 4, false, 2, 128512])
     );
 }
+
+#[test]
+fn local_sheet_activation_preserves_links_but_detaches_old_sheets() {
+    let out = json(&[
+        "eval",
+        "https://example.test/",
+        "--html",
+        r#"<!doctype html>
+      <head><script>const events=[]</script>
+      <style onload="events.push('style')">body{color:black}</style>
+      <link id=l disabled title="alt" rel="alternate stylesheet" href="data:text/css,body%7Bcolor%3Agreen%7D" onload="events.push('link')">
+      <script>events.push(document.styleSheets.length);l.disabled=false;events.push(document.styleSheets.length);</script>
+      </head><body>"#,
+        "--script",
+        r#"(()=>{
+        const sheet=l.sheet, link=l;
+        const a=[events,sheet.ownerNode===link,getComputedStyle(document.body).color];
+        link.disabled=true;
+        a.push(sheet.ownerNode===null,link.sheet===null,getComputedStyle(document.body).color);
+        link.disabled=false;
+        a.push(sheet!==link.sheet,getComputedStyle(document.body).color);
+        link.remove();const clone=link.cloneNode();
+        document.head.appendChild(clone);
+        a.push(getComputedStyle(document.body).color,document.styleSheets.length);
+        document.head.appendChild(link);
+        a.push(getComputedStyle(document.body).color);
+        return a;
+      })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            [1, 2, "style", "link"],
+            true,
+            "rgb(0, 128, 0)",
+            true,
+            true,
+            "rgb(0, 0, 0)",
+            true,
+            "rgb(0, 128, 0)",
+            "rgb(0, 0, 0)",
+            2,
+            "rgb(0, 128, 0)"
+        ])
+    );
+}

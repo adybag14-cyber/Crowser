@@ -341,6 +341,9 @@ impl web::CSSStylePropertiesImpl for Web {
 
 impl web::CSSImpl for Web {
     fn supports(_cx: &mut Cx<'_>, property: String, value: String) -> Fallible<bool> {
+        if property.trim() != property {
+            return Ok(false);
+        }
         Ok(catpaw_style::supports::supports_declaration(
             &property, &value,
         ))

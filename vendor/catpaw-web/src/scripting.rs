@@ -714,6 +714,9 @@ fn parse<R>(page: &PageState, run: impl FnOnce() -> R) -> R {
     let mut inserted = Vec::new();
     for change in &changes {
         if let TreeChange::Inserted { node, .. } = *change {
+            if page.dom.borrow().is_html_element(node, "style") {
+                stylesheets::style_inserted(page, node);
+            }
             stylesheets::link_changed(page, node, true);
             crate::frames::iframe_changed(page, node);
             crate::canvas::load_image(page, node);
@@ -1196,7 +1199,7 @@ pub(crate) fn nodes_inserted(cx: &mut Cx<'_>, parent: NodeId, inserted: &[NodeId
                 }
                 if is_script(&dom, n) {
                     scripts.push(n);
-                } else if dom.is_html_element(n, "link") {
+                } else if dom.is_html_element(n, "link") || dom.is_html_element(n, "style") {
                     links.push(n);
                 } else if crate::document::is_nameable(&dom, n) {
                     named = true;
@@ -1215,6 +1218,9 @@ pub(crate) fn nodes_inserted(cx: &mut Cx<'_>, parent: NodeId, inserted: &[NodeId
     }
     crate::forms::options_changed(cx.page, inserted);
     for link in links {
+        if cx.dom().is_html_element(link, "style") {
+            stylesheets::style_inserted(cx.page, link);
+        }
         stylesheets::link_changed(cx.page, link, false);
     }
     for script in scripts {

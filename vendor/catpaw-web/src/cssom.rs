@@ -91,6 +91,7 @@ impl RuleEntry {
 pub struct SheetObject {
     /// The `<style>` or `<link>` the sheet belongs to; none when constructed.
     owner: Option<NodeId>,
+    constructed: bool,
     base_url: Option<Url>,
     rules: Vec<Rc<RuleEntry>>,
     media: Vec<String>,
@@ -122,7 +123,7 @@ impl SheetObject {
     }
 
     fn constructed(&self) -> bool {
-        self.owner.is_none()
+        self.constructed
     }
 }
 
@@ -246,6 +247,7 @@ pub(crate) fn sheet_of_element(cx: &mut Cx<'_>, element: NodeId) -> Option<Objec
     let base_url = cx.page.url.borrow().clone();
     let mut object = SheetObject {
         owner: Some(element),
+        constructed: false,
         base_url: Some(base_url.clone()),
         rules: Vec::new(),
         media,
@@ -264,6 +266,17 @@ pub(crate) fn sheet_of_element(cx: &mut Cx<'_>, element: NodeId) -> Option<Objec
         .borrow_mut()
         .insert(element, id);
     Some(id)
+}
+
+/// A detached sheet can still be referenced by script, but a subsequent
+/// insertion of the element must create a new sheet and a new rule list.
+pub(crate) fn detach_sheet(page: &PageState, node: NodeId) {
+    let Some(id) = page.styles.sheet_objects.borrow_mut().remove(&node) else {
+        return;
+    };
+    let _ = page.with::<SheetObject, _>(id, |s| s.owner = None);
+    crate::event_loop::queue_task(page, "release stylesheet", move |cx| cx.unpin(id));
+    changed(page);
 }
 
 /// Re-parses an element's sheet when the element's text has changed.
@@ -511,7 +524,16 @@ impl web::StyleSheetImpl for Web {
     }
 
     fn set_disabled(cx: &mut Cx<'_>, this: ObjectId, value: bool) -> Fallible<()> {
-        sheet(cx, this, |s| s.disabled = value)?;
+        let owner = sheet(cx, this, |s| {
+            s.disabled = value;
+            s.owner
+        })?;
+        if !value
+            && let Some(el) = owner
+            && cx.dom().is_html_element(el, "link")
+        {
+            stylesheets::enable(cx.page, el);
+        }
         changed(cx.page);
         Ok(())
     }
@@ -535,6 +557,7 @@ impl web::CSSStyleSheetImpl for Web {
         };
         Ok(cx.page.alloc(SheetObject {
             owner: None,
+            constructed: true,
             base_url,
             rules: Vec::new(),
             media,
@@ -925,6 +948,9 @@ pub(crate) fn adopted_for_engine(
 /// Capture only object-backed sheets here. Untouched links keep the
 /// embedder's resource loading, decoding and import handling.
 pub fn capture_sheet(page: &PageState, node: NodeId) -> Option<Option<(Vec<String>, String)>> {
+    if stylesheets::inactive_alternate(page, &page.dom.borrow(), node) {
+        return Some(None);
+    }
     let id = page.styles.sheet_objects.borrow().get(&node).copied()?;
     if let Some(text) = element_sheet_text(page, &page.dom.borrow(), node) {
         sync_element_sheet(page, id, &text);

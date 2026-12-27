@@ -141,6 +141,14 @@ fn attribute_changed(
     {
         crate::scripting::src_attribute_set(cx, el);
     }
+    if local == "disabled"
+        && old.is_some()
+        && new.is_none()
+        && namespace.unwrap_or_default().is_empty()
+        && cx.dom().is_html_element(el, "link")
+    {
+        crate::stylesheets::enable(cx.page, el);
+    }
     if matches!(local, "href" | "rel" | "disabled") {
         crate::stylesheets::link_changed(cx.page, el, false);
     }
