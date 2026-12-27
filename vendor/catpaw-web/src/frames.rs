@@ -303,6 +303,9 @@ pub struct FrameState {
     /// The `iframe` elements whose frames the embedder has been asked to
     /// open and has not reported loaded: each delays the document's `load`.
     pending: RefCell<HashSet<NodeId>>,
+    /// URLs are resolved at attribute assignment, before a later base change.
+    lazy: RefCell<HashMap<NodeId, (Option<Url>, Option<String>)>>,
+    generations: RefCell<HashMap<NodeId, u64>>,
     /// The page asked to close itself (`window.close()` in a popup).
     closing: Cell<bool>,
     origin_keyed: Cell<bool>,
@@ -380,7 +383,7 @@ impl FrameState {
         Some((*epoch, weak.upgrade()?.downcast::<RefCell<T>>().ok()?))
     }
 
-    fn clear_view(&self, element: NodeId) {
+    pub fn clear_view(&self, element: NodeId) {
         if let Some(Some(doc)) = self.views.borrow_mut().remove(&element) {
             self.input.borrow_mut().remove(&doc);
         }
@@ -461,6 +464,8 @@ impl FrameState {
     /// elsewhere).
     pub fn detach_child(&self, element: NodeId) -> Option<FrameId> {
         let frame = self.children.borrow_mut().remove(&element)?;
+        self.lazy.borrow_mut().remove(&element);
+        self.generations.borrow_mut().remove(&element);
         self.clear_view(element);
         self.tree().borrow_mut().remove(frame);
         Some(frame)
@@ -551,6 +556,23 @@ impl FrameState {
             .id()
             .is_some_and(|me| self.tree().borrow().may_target(me, frame))
         {
+            if let Some(element) = self.element_of(frame) {
+                let was_lazy = self.lazy.borrow_mut().remove(&element).is_some();
+                let mut commands = self.commands.borrow_mut();
+                let queued = commands
+                    .iter()
+                    .any(|c| matches!(c,FrameCommand::Open{frame:id,..} if *id==frame));
+                if (was_lazy || queued) && request.method == "GET" {
+                    commands.retain(|c| !matches!(c,FrameCommand::Open{frame:id,..} if *id==frame));
+                    commands.push(FrameCommand::Open {
+                        frame,
+                        element,
+                        url: Some(request.url),
+                        srcdoc: None,
+                    });
+                    return;
+                }
+            }
             self.push(FrameCommand::Navigate { frame, request });
         }
     }
@@ -986,22 +1008,43 @@ pub(crate) fn iframe_changed(page: &PageState, el: NodeId) {
 }
 
 fn open_child(page: &PageState, me: FrameId, el: NodeId, url: Option<Url>, srcdoc: Option<String>) {
-    if let Some(old) = page.frames.detach_child(el) {
-        page.frames.push(FrameCommand::Close { frame: old });
-    }
     let tree = page.frames.tree();
-    let frame = tree.borrow_mut().allocate(me);
-    {
+    let frame = if let Some(frame) = page.frames.child_of(el) {
+        // Navigation keeps the WindowProxy. Only removal destroys it.
+        frame
+    } else {
+        let mut tree = tree.borrow_mut();
+        let id = tree.allocate(me);
+        if let Some(name) = page.dom.borrow().attr(el, "name") {
+            tree.names.insert(id, name.into());
+        }
+        page.frames.children.borrow_mut().insert(el, id);
+        id
+    };
+    let deferred = {
         let dom = page.dom.borrow();
         let mut tree = tree.borrow_mut();
-        if let Some(name) = dom.attr(el, "name") {
-            tree.names.insert(frame, name.into());
-        }
         if tree.restricted.contains(&me) || dom.attr(el, "sandbox").is_some() {
             tree.restricted.insert(frame);
         }
+        !page.config.sandbox_scripts
+            && (url.is_some() || srcdoc.is_some())
+            && dom
+                .attr(el, "loading")
+                .is_some_and(|s| s.eq_ignore_ascii_case("lazy"))
+    };
+    *page.frames.generations.borrow_mut().entry(el).or_default() += 1;
+    // Only the final change made before the next host turn starts a load.
+    page.frames.commands.borrow_mut().retain(|c| {
+        !matches!(c,
+        FrameCommand::Open{frame:id,..}|FrameCommand::Navigate{frame:id,..} if *id==frame)
+    });
+    if deferred {
+        page.frames.lazy.borrow_mut().insert(el, (url, srcdoc));
+        settle_pending(page, el);
+        return;
     }
-    page.frames.children.borrow_mut().insert(el, frame);
+    page.frames.lazy.borrow_mut().remove(&el);
     if page.frames.pending.borrow_mut().insert(el) {
         crate::scripting::block_load(page);
     }
@@ -1011,6 +1054,44 @@ fn open_child(page: &PageState, me: FrameId, el: NodeId, url: Option<Url>, srcdo
         url,
         srcdoc,
     });
+}
+
+/// Check after runnable document tasks, so style, visibility and scroll
+/// changes are observed together without keeping the load event pending.
+pub(crate) fn resume_lazy(page: &PageState) {
+    if page.frames.lazy.borrow().is_empty() {
+        return;
+    }
+    let mut entries: Vec<_> = page
+        .frames
+        .lazy
+        .borrow()
+        .keys()
+        .filter_map(|&el| page.frames.child_of(el).map(|id| (id, el)))
+        .collect();
+    entries.sort_by_key(|&(id, _)| id);
+    for (frame, el) in entries {
+        let eager = {
+            let dom = page.dom.borrow();
+            if !dom.contains(el) || !dom.is_connected(el) {
+                continue;
+            }
+            !dom.attr(el, "loading")
+                .is_some_and(|s| s.eq_ignore_ascii_case("lazy"))
+        };
+        if !eager && !crate::intersection_observer::near_viewport(page, el) {
+            continue;
+        }
+        let Some((url, srcdoc)) = page.frames.lazy.borrow_mut().remove(&el) else {
+            continue;
+        };
+        page.frames.push(FrameCommand::Open {
+            frame,
+            element: el,
+            url,
+            srcdoc,
+        });
+    }
 }
 
 /// Copy a readable child tree without serializing and reparsing HTML. Apart
@@ -1446,14 +1527,19 @@ pub fn frame_failed(page: &PageState, element: NodeId) {
 /// longer waits for it.
 pub fn frame_loaded(page: &PageState, element: NodeId) {
     let frame = page.frames.child_of(element);
+    let generation = page.frames.generations.borrow().get(&element).copied();
     event_loop::queue_task(page, "iframe load", move |cx| {
-        if cx.page.frames.child_of(element) != frame {
+        if cx.page.frames.child_of(element) != frame
+            || cx.page.frames.generations.borrow().get(&element).copied() != generation
+        {
             return;
         }
         if cx.dom().contains(element) {
             events::fire(cx, EventTargetRef::Node(element), "load", false, false);
         }
-        settle_pending(cx.page, element);
+        if cx.page.frames.generations.borrow().get(&element).copied() == generation {
+            settle_pending(cx.page, element);
+        }
     });
 }
 

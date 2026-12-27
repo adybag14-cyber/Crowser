@@ -347,3 +347,9 @@ Stylo matches [scoped rules](https://drafts.csswg.org/css-cascade-6/#scope-atrul
 Frame loads support HTML, XML and text data URLs with opaque origins. The iframe sandbox and enforced CSP sandbox directives propagate script and origin restrictions into child frames. Script elements and inline handlers obey the script restriction. Report-only policies do not impose it. This is partial sandbox support and does not provide a complete security boundary.
 
 Native reentry from custom element reactions stops at depth 64 with a diagnostic. Ordinary connections after the failing chain continue. Stylo ranks each assigned slot by its original depth so its packed cascade level can saturate without reversing the priority of the outer slots.
+
+## 0.3.0-dev.56 development
+
+A loaded iframe retains its WindowProxy across source changes. Only the last queued request starts a load. Lazy iframes use the same projected bounds and scroll clipping as intersection observation with a 1,250px margin. Hidden and distant frames wait without delaying their parent's load event. Eager loading, explicit navigation and visibility changes can resume them. Same-origin SVG documents are exposed according to their MIME type. A one-dimensional canvas stroke is a closed path and respects line joins.
+
+Frame history traversal, cross-frame script scheduling and loading during overlapping navigations are still incomplete. Earlier versions of the code did not model all those differences.

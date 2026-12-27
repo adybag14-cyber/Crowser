@@ -806,6 +806,10 @@ impl web::LocationImpl for Web {
                 ..NavigationRequest::get(url, true)
             });
             Ok(())
+        } else if cx.page.with(this, |loc: &mut LocationObject| loc.1 == 0)? {
+            // Reloading the initial empty document must not replace a
+            // pending navigation, especially a deferred lazy request.
+            Ok(())
         } else {
             navigate_location(cx, this, url, true)
         }

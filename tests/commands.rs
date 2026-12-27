@@ -5806,3 +5806,61 @@ fn deep_slot_chains_preserve_outer_priority_for_visible_content() {
     ]);
     assert_eq!(out, json!(["rgb(0, 128, 0)", true]));
 }
+
+#[test]
+fn lazy_frames_hold_only_the_latest_request_and_keep_their_window() {
+    let out = json(&[
+        "eval",
+        "https://host.test/",
+        "--html",
+        r#"<!doctype html><body>
+      <script>let events=[];onload=()=>events.push('top')</script>
+      <iframe id="f" hidden loading="LAZY" srcdoc="<p>initial</p>"></iframe>"#,
+        "--script",
+        r#"
+      const win=f.contentWindow,values=[f.loading,win.location.href,...events];
+      new Promise(resolve=>{f.onload=()=>{values.push(win===f.contentWindow,f.contentDocument.body.textContent);
+        if(values.length===5){f.srcdoc="<p>third</p>"} else resolve(values)};
+        f.srcdoc="<p>discard</p>";f.srcdoc="<p>second</p>";f.loading="eager";
+      })"#,
+    ]);
+    assert_eq!(
+        out,
+        json!(["lazy", "about:blank", "top", true, "second", true, "third"])
+    );
+}
+
+#[test]
+fn zero_width_stroke_uses_joins_and_ignores_caps() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<canvas width=40 height=20></canvas>",
+        "--script",
+        r#"
+        const c=document.querySelector("canvas").getContext("2d");c.lineWidth=12;
+        c.lineCap="round"; c.strokeRect(20,10,15,0);const a=[c.getImageData(16,10,1,1).data[3]];
+        c.lineCap="butt";c.lineJoin="round";c.strokeRect(20,10,15,0);
+        a.push(c.getImageData(16,10,1,1).data[3]);a"#,
+    ]);
+    assert_eq!(out, json!([0, 255]));
+}
+
+#[test]
+fn reloading_initial_blank_does_not_replace_a_lazy_destination() {
+    let out = json(&[
+        "eval",
+        "https://local.test/",
+        "--html",
+        r#"<!doctype html><body><iframe id="f" loading="lazy" hidden srcdoc="loaded"></iframe>"#,
+        "--script",
+        r#"new Promise(resolve=>{
+          const a=[];const win=f.contentWindow;f.onload=()=>{
+            a.push(win===f.contentWindow,f.contentDocument.body.textContent);
+            if(a.length===2)f.removeAttribute("srcdoc");else resolve(a)
+          };
+          win.location.reload();f.hidden=false;
+        })"#,
+    ]);
+    assert_eq!(out, json!([true, "loaded", true, ""]));
+}

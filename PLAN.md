@@ -344,5 +344,8 @@ Keep the independent engine and the pinned 21,686 functional files. A strict fun
 - [x] Bound deep custom element reactions and retest the recursive slot case.
 - [x] Add validated WebAssembly compilation, numeric exports and module cloning with origin checks.
 
-- [ ] Retain WindowProxy identity across iframe navigations and defer offscreen lazy frame requests.
-- [ ] Recover the six canvas stroke regressions discovered by the complete dev.49 comparison.
+- [x] Retain WindowProxy identity across iframe navigations and defer offscreen lazy frame requests.
+- [x] Recover the six canvas stroke regressions discovered by the complete dev.49 comparison.
+
+- [ ] Handle joint frame session history and replacement during initial loads.
+- [ ] Recheck the entire dev.56 build after the window, agent cluster, cascade and iframe changes.

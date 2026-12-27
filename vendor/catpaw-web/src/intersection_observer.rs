@@ -346,6 +346,13 @@ fn observe(
     })
 }
 
+/// Use the same nested-scroll clipping and projected bounds for lazy loads.
+pub(crate) fn near_viewport(page: &PageState, element: NodeId) -> bool {
+    let margin = [Margin::Px(1250.); 4];
+    let bounds = root_bounds_of(page, Root::Implicit, [Margin::Px(0.); 4], margin);
+    observe(page, Root::Implicit, bounds, margin, element).is_intersecting
+}
+
 pub struct IntersectionObserverEntryObject {
     time: f64,
     root_bounds: Rect,

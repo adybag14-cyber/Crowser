@@ -1,6 +1,6 @@
 """The lead criterion is independent of Chromium and crashes."""
 from unittest import TestCase, main
-from progress import blood_lead, goal_report
+from progress import blood_lead, functional_lead, goal_report
 
 
 class GoalTest(TestCase):
@@ -8,6 +8,12 @@ class GoalTest(TestCase):
         def pair(margin):
             return dict(current=100+margin, blood=100, only_rust=20+margin, missed_blood=20)
         return dict(testharness=pair(functional), reftest=pair(visual), crashtest=pair(-1))
+
+    def test_functional_gate_requires_a_strict_lead_and_ignores_other_groups(self):
+        self.assertFalse(functional_lead(self.results(-1, 80)))
+        self.assertFalse(functional_lead(self.results(0, 1)))
+        self.assertTrue(functional_lead(self.results(1, -80)))
+        self.assertFalse(blood_lead(self.results(1, -80)))
 
     def test_both_suites_must_lead(self):
         for gaps in [(0,0), (10,0), (0,10), (-1,8), (6,-1)]:

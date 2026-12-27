@@ -2547,6 +2547,60 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
             )),
         );
     }
+    if def.id == I::HTMLIFrameElement {
+        define_attr(
+            ctx,
+            member_holder,
+            &AttrDef {
+                name: "loading",
+                getter: |this, _, ctx| {
+                    let element = this_node(this, I::HTMLIFrameElement, ctx)?;
+                    let lazy = runtime(ctx)
+                        .page
+                        .dom
+                        .borrow()
+                        .attr(element, "loading")
+                        .is_some_and(|v| v.eq_ignore_ascii_case("lazy"));
+                    if lazy {
+                        Ok(js_string!("lazy").into())
+                    } else {
+                        Ok(js_string!("eager").into())
+                    }
+                },
+                setter: Some(|this, args, ctx| {
+                    let element = this_node(this, I::HTMLIFrameElement, ctx)?;
+                    let value = string_from_js(arg(args, 0), ctx)?;
+                    with_ce_reactions(ctx, |ctx| {
+                        let result = with_cx(ctx, |cx| {
+                            catpaw_web::reflect::set_string(cx, element, "loading", value)
+                        });
+                        ret(result, ctx)
+                    })
+                }),
+            },
+        );
+        define_op(
+            ctx,
+            member_holder,
+            &OpDef {
+                name: "getSVGDocument",
+                length: 0,
+                func: |this, _, ctx| {
+                    let element = this_node(this, I::HTMLIFrameElement, ctx)?;
+                    let result = with_cx(ctx, |cx| {
+                        let doc=<catpaw_web::Web as catpaw_web::generated::HTMLIFrameElementImpl>::content_document(cx,element)?;
+                        Ok(doc.filter(|&id| {
+                            cx.dom()
+                                .document_data_of(id)
+                                .and_then(|d| d.content_type.as_deref())
+                                == Some("image/svg+xml")
+                        }))
+                    });
+                    ret(result, ctx)
+                },
+            },
+        );
+    }
     if def.id == I::HTMLTrackElement {
         define_attr(
             ctx,

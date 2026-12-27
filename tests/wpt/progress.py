@@ -57,6 +57,11 @@ def rate(passed,n):
     return f"{passed:,} ({passed/n:.1%})"
 
 
+def functional_lead(results):
+    row = results["testharness"]
+    return row["current"] > row["blood"]
+
+
 def blood_lead(results):
     return all(results[k]["current"] > results[k]["blood"] for k in ("testharness", "reftest"))
 
@@ -82,6 +87,8 @@ def main():
     p.add_argument("--version",default="0.3.0-dev.40")
     p.add_argument("--previous",default="0.3.0-dev.33")
     p.add_argument("--require-parity",action="store_true",help="Exit unsuccessfully when a Chromium pass is missing")
+    p.add_argument("--require-functional-lead", action="store_true",
+                   help="Require a strict lead over Blood on all 21,686 functional files")
     p.add_argument("--require-blood-lead",action="store_true",
                    help="Require more functional and visual file passes than Blood on this inventory")
     p.add_argument("--check-only",action="store_true",help="Verify results without rewriting the report")
@@ -91,6 +98,9 @@ def main():
     before,latest,control=previous[0],current[0],blood[0]
     gaps=any(row["need"] for row in results.values())
     extra=[]
+    if args.version=="0.3.0-dev.49":
+        extra.append("- The b965581 run used 12 functional, eight visual and three crash workers. Dev.40 used two crash workers. Deadlines and the complete selection were unchanged. Other development work ran concurrently and may affect timing.")
+        extra.append("- Dev.49 includes HTTP/2 WebSockets, CSS projection, top layer elements, custom element internals, HTML tokenization, File API and canvas changes. Later navigation and cascade work is outside this comparison.")
     if args.version=="0.3.0-dev.40":
         extra.append("- The 384899b comparison uses 12 functional, eight visual and two crash workers. The inventory, controls and per-file limits match the previous run. Scheduling and concurrent activity can affect timeouts.")
         extra.append("- This run adds DOM traversal and append changes, CSS gap decorations, scoped registries, shadow parsing and slot assignment, aspect ratios and lazy document editing. Native and portable executables have different CPU flags.")
@@ -187,7 +197,9 @@ def main():
     if not args.check_only:
         (ROOT/args.version/"README.md").write_text("\n".join(lines),encoding="utf8")
     print("\n".join(lines[:lines.index("## File-by-file comparison")]))
-    if (args.require_parity and gaps) or (args.require_blood_lead and not blood_lead(results)):
+    if ((args.require_parity and gaps)
+            or (args.require_blood_lead and not blood_lead(results))
+            or (args.require_functional_lead and not functional_lead(results))):
         raise SystemExit(1)
 
 

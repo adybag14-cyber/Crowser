@@ -1435,6 +1435,7 @@ impl Page {
             None if !self.tree.borrow().contains(id) => return,
             _ => {}
         }
+        self.drop_loads(|load| load.frame == id);
         let fail = |page: &PageState| {
             if let Some(element) = element {
                 frames::frame_failed(page, element);
@@ -1447,7 +1448,9 @@ impl Page {
         } else {
             0
         };
-        if depth > MAX_FRAME_DEPTH || self.frames.len() + self.opening() >= MAX_FRAMES {
+        if depth > MAX_FRAME_DEPTH
+            || (self.frame(id).is_none() && self.frames.len() + self.opening() >= MAX_FRAMES)
+        {
             parent_page.log(
                 ConsoleLevel::Warn,
                 format!(
@@ -1488,14 +1491,21 @@ impl Page {
                     fail(&parent_page);
                     return;
                 };
-                let mut html = String::from_utf8_lossy(&bytes).into_owned();
-                if !mime
+                let mime = mime
                     .split(';')
                     .next()
-                    .unwrap_or("")
+                    .unwrap_or_default()
                     .trim()
-                    .eq_ignore_ascii_case("text/html")
-                {
+                    .to_ascii_lowercase();
+                let mut html = String::from_utf8_lossy(&bytes).into_owned();
+                if !matches!(
+                    mime.as_str(),
+                    "text/html"
+                        | "application/xml"
+                        | "text/xml"
+                        | "image/svg+xml"
+                        | "application/xhtml+xml"
+                ) {
                     html = format!(
                         "<pre>{}</pre>",
                         html.replace('&', "&amp;")
@@ -1503,7 +1513,9 @@ impl Page {
                             .replace('>', "&gt;")
                     );
                 }
-                (DocumentInfo::local(&url, &html), html, parent_origin)
+                let mut info = DocumentInfo::local(&url, &html);
+                info.mime = Some(mime);
+                (info, html, parent_origin)
             }
             (None, Some(url)) => {
                 // A popup's or a frame's first document (and each redirect
@@ -1844,6 +1856,17 @@ impl Page {
             Some(element) if parent_page.frames.child_of(element) != Some(id) => return,
             None if !self.tree.borrow().contains(id) => return,
             _ => {}
+        }
+        if let Some(active) = self.frame_mut(id) {
+            active.navigations = 0;
+            self.finish_navigate_frame(id, "GET".into(), info, html, referrer.clone());
+            if let Some(active) = self.frame_mut(id)
+                && !active.boa.page().config.sandbox_origin
+                && active.boa.page().url.borrow().scheme() == "about"
+            {
+                active.origin = origin;
+            }
+            return;
         }
         let placement = Placement {
             frame: id,
@@ -2365,6 +2388,11 @@ impl Page {
         let Some(parent_page) = self.page_of(parent).cloned() else {
             return;
         };
+        // The initial empty document may be reused only by the first
+        // commit. A later navigation to about:blank discards prior markup.
+        if let Some(element) = element {
+            parent_page.frames.clear_view(element);
+        }
         // The frames inside go, with the documents on their way for them.
         let inner: Vec<FrameId> = self
             .frames
@@ -2498,6 +2526,10 @@ impl Page {
                                 child.navigations = 0;
                             }
                             self.navigate_frame(frame, request);
+                        } else if let Some(element) = page.frames.element_of(frame)
+                            && request.method == "GET"
+                        {
+                            self.open_frame(id, frame, Some(element), Some(request.url), None);
                         }
                     }
                     FrameCommand::Close { frame } => self.close_frame(frame),

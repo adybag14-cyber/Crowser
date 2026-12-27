@@ -1306,12 +1306,9 @@ impl Canvas2d {
             return;
         }
         let mut path = Path2d::default();
-        if w == 0. || h == 0. {
-            path.move_to(x, y);
-            path.line_to(x + w, y + h);
-        } else {
-            path.rect(x, y, w, h);
-        }
+        // A single zero dimension still produces a closed subpath:
+        // lineJoin determines its endpoints.
+        path.rect(x, y, w, h);
         self.stroke_path(&path);
     }
 
