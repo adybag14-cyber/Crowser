@@ -312,9 +312,8 @@ The [dev.33 report](bench/wpt/0.3.0-dev.33/README.md) needs another 1,671 functi
 
 The [dev.40 results](bench/wpt/0.3.0-dev.40/README.md) leave 1,552 more functional passes and 908 more visual passes to lead Blood. Chromium passes another 6,023 functional, 7,483 visual and three crash files that dev.40 misses. Check both goals with the same pinned controls on the next native run. The [1,000-pair repeat](bench/dev/0.3.0-dev.40-repeat.md) leaves fresh-process HTML timing unresolved and two PDFs unranked.
 
-- [ ] Improve fresh CLI HTML handling while retaining scripting, tree and serialization semantics.
+- [x] Improve fresh CLI HTML handling while retaining scripting, tree and serialization semantics.
 - [ ] Consolidate the changes after dev.40 into another complete native comparison.
-
 - [ ] Finish custom element form assignment callbacks for moves and dynamic form and fieldset changes.
 - [x] Extend tokenization of ordinary HTML tags with stream-boundary equivalence tests.
 
@@ -323,7 +322,5 @@ The [dev.40 results](bench/wpt/0.3.0-dev.40/README.md) leave 1,552 more function
 - [x] Recheck all HTML syntax files with the native dev.46 executable and retain timed out cases.
 - [x] Repeat the fixed browser jobs and the one remaining inconclusive CLI job with the same input and warmup.
 - [x] Extend FileReader, Blob and worker APIs, then check the entire selected FileAPI directory.
-
 - [x] Check canvas pixel bounds and partial writes, including offscreen canvases.
-
 - [x] Extend canvas typography state, relative font sizes and glyph shaping.

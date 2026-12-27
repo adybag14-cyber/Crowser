@@ -167,3 +167,16 @@ The secure loopback check uses Node 24, the ws package from the client setup and
 ```sh
 (cd "$LAB" && node "$ROOT/tests/websocket_h2.mjs" "$CROWSER")
 ```
+
+## Native dev.40 and dev.46 follow-ups
+
+Use the same Linux host, absolute executable paths and benchmark dependencies for both binaries. Run in a scratch checkout with no previous timing files for the trial being generated. Keep the published dev.40 repeat available for the follow-up digest check. The binary under test for dev.40 came from 384899b. For dev.46 it came from a989143. Use the current measurement scripts on main.
+
+```sh
+python bench/compare.py "$BLOOD" "$CROWSER46" --runs 100 --warmup 4 --output bench/dev/0.3.0-dev.46.json
+python bench/dev/report.py 0.3.0-dev.46
+python bench/dev/confirm_html.py "$BLOOD" "$CROWSER46" 0.3.0-dev.46
+python bench/dev/confirm_jobs.py "$BLOOD" "$CROWSER46" 0.3.0-dev.46
+```
+
+The first confirmation tests the only inconclusive comparable job from the dev.40 repeat. The second checks every job left inconclusive by the new 100-pair trial and reuses the first confirmation if present in that set. These follow-ups deliberately select jobs, so report their intervals individually. Different hosts may select different jobs. Both PDF jobs remain unranked until the documents agree.

@@ -18,7 +18,7 @@ The port implements eleven page commands and the surrounding automation protocol
 | Visual | 27,375 | 16,634 | 16,861 | 17,768 | 23,543 |
 | Crash checks | 1,682 | 1,679 | 1,679 | 1,682 | 1,641 |
 
-The visual count includes 501 fully white matches. This checkpoint includes DOM traversal, repeated CSS gap rules, scoped custom element registries, shadow roots, intrinsic sizing and scripting changes. HTTP/2 WebSockets, CSS perspective and dialogs are later work on main.
+The visual count includes 501 fully white matches. The next native build includes HTTP/2 WebSockets, CSS perspective, dialogs, popovers and custom element internals. Later debug runs cover [FileReader and Blob](bench/wpt/diagnostics/0.3.0-dev.47/FileAPI-testharness/README.md), [canvas pixels and paths](bench/wpt/diagnostics/0.3.0-dev.48/) and [canvas text](bench/wpt/diagnostics/0.3.0-dev.49/README.md). These focused results stay separate from the dev.40 totals.
 
 [Results by version and feature](bench/wpt/PROGRESS.md) include gained and lost passes, fully white images and per-file outcomes. A crash check asks only whether capture finished within budget. The [earlier releases](bench/wpt/README.md) use the same controls.
 
@@ -31,6 +31,8 @@ The [controller at db9b616](bench/dev/CONTROLLER.md) passed **244 of 360** upstr
 In the [1,000-pair repeat](bench/dev/0.3.0-dev.40-repeat.md) Crowser won **23 of 24 comparable jobs**. The remaining job, CLI HTML with 100 paragraphs, took a median 5.422 ms in Crowser and 5.563 ms in Blood. Its 95% ratio interval of 0.997 to 1.057 includes a tie. The [100-pair run](bench/dev/0.3.0-dev.40.md) gave Crowser 21 wins and three inconclusive results. Blood won zero comparable jobs in either trial.
 
 The two PDF jobs produced different documents and remain unranked. Both trials used the same native dev.40 executable on one Linux x64 host. The portable downloads use different CPU settings.
+
+The [dev.46 run](bench/dev/0.3.0-dev.46.md) measured 21 wins, zero losses and three inconclusive results. In the [1,000-pair CLI HTML confirmation](bench/dev/0.3.0-dev.46-html.md), Crowser took 5.558 ms and Blood took 5.756 ms. The 95% interval for the ratio was 1.012 to 1.061. The browsers and host load differ across trials, so this result cannot establish which change caused the difference.
 
 ## Downloads
 

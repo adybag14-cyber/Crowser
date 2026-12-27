@@ -181,3 +181,9 @@ Run `python tests/wpt/progress.py --require-blood-lead --check-only` to verify t
 ```sh
 python3 tests/wpt/directory.py /var/local/crowser-wpt open41 open41-sockets websockets cc6e123b9adf875744a91614464044d7a4473548 --baseline 0.3.0-dev.33 --profile debug
 ```
+
+To report several complete directories for the same build, add one or more `--also RUN DIRECTORY KIND` arguments. Each kind is `testharness` or `reftest`. The reporter checks for overlapping directories within each kind and writes a linked index. Each directory retains its own denominator and per-file data.
+
+```sh
+python3 tests/wpt/directory.py /var/local/crowser-wpt independent46 native46-syntax html/syntax a98914356b3bbbf1376f8435b7b85a28a322d013 --baseline 0.3.0-dev.40 --profile release --also native46-websockets websockets testharness
+```
