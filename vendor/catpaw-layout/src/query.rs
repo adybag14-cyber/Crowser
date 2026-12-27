@@ -959,8 +959,10 @@ impl LayoutTree {
         let mut right = client.width;
         let mut bottom = client.height;
         if let Some(context) = &b.inline {
-            right = right.max(context.layout.full_width() + inset.right);
-            bottom = bottom.max(context.height + inset.bottom);
+            // Scroll extents are measured inside the border.
+            right = right
+                .max(context.layout.full_width() + b.layout.padding.left + b.layout.padding.right);
+            bottom = bottom.max(context.height + b.layout.padding.top + b.layout.padding.bottom);
         }
         // The children's margin boxes, and what each shows past its own
         // box without clipping it (a child of fixed height whose content

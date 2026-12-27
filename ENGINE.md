@@ -213,3 +213,9 @@ Stylesheet rules expose the same live typed property map operations as inline st
 ## 0.3.0-dev.28 development
 
 Intersection observers walk the target's layout ancestors and intersect nested overflow clips. Scroll margins apply to scrollports, including a scrolling root, independently of root margins. Painting, hit testing and observer geometry allow overflow on an unclipped axis. Unrendered boxes have no intersection. For compatibility with the pinned Chromium tests, vertical margin percentages use height and horizontal percentages use width. This differs from the width basis for both axes in the [Intersection Observer draft](https://w3c.github.io/IntersectionObserver/). Occlusion, nonrectangular clips, delivery timing and cross-document observations remain incomplete.
+
+## 0.3.0-dev.29 development
+
+The layout tree computes [scroll snap positions](https://drafts.csswg.org/css-scroll-snap-1/) for the window and nested scrollports. Candidates use transformed geometry, scroll margins, scroll padding and writing direction. Relative moves respect direction and compulsory stops. Layout changes can preserve the same target by node identity. Large targets can be scrolled internally. Scroll and scrollend events share a pending queue. Script focus honors preventScroll and distinguishes partial visibility from fully offscreen elements.
+
+The document scroll range now includes absolute boxes positioned against the initial containing block and excludes fixed boxes. Leading atomic inline boxes use their containing block's wrap mode for both intrinsic sizing and line breaking. Remaining gaps include smooth animation, negative scroll ranges, multi-column and single-axis capture, newer snap events and overlapping oversized areas.

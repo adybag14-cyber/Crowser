@@ -280,6 +280,8 @@ pub(crate) struct LayoutData<B: Brush> {
     pub(crate) base_level: u8,
     /// The length of the text in the layout
     pub(crate) text_len: usize,
+    /// Inherited wrap mode for leading inline boxes before any text run.
+    pub(crate) initial_wrap: TextWrapMode,
 
     // Output of style resolution (input to line breaking)
     pub(crate) styles: Vec<Style<B>>,
@@ -327,6 +329,7 @@ impl<B: Brush> Default for LayoutData<B> {
             quantize: true,
             base_level: 0,
             text_len: 0,
+            initial_wrap: TextWrapMode::Wrap,
             width: 0.,
             full_width: 0.,
             height: 0.,
@@ -356,6 +359,7 @@ impl<B: Brush> LayoutData<B> {
         self.quantize = true;
         self.base_level = 0;
         self.text_len = 0;
+        self.initial_wrap = TextWrapMode::Wrap;
         self.width = 0.;
         self.full_width = 0.;
         self.height = 0.;
@@ -593,7 +597,7 @@ impl<B: Brush> LayoutData<B> {
 
         let mut running_min_width = 0.0;
         let mut running_max_width = 0.0;
-        let mut text_wrap_mode = TextWrapMode::Wrap;
+        let mut text_wrap_mode = self.initial_wrap;
         let mut prev_cluster: Option<&ClusterData> = None;
         let is_rtl = self.base_level & 1 == 1;
         for item in &self.items {

@@ -756,21 +756,14 @@ impl web::ElementImpl for Web {
         this: NodeId,
         options: web::ScrollToOptions,
     ) -> Fallible<PromiseRef> {
-        let (x, y) = layout::scroll_position(cx.page, this);
         let dx = options.left.map_or(0.0, finite_or_zero);
         let dy = options.top.map_or(0.0, finite_or_zero);
-        layout::scroll_element_to(cx, this, x + dx, y + dy);
+        layout::scroll_relative(cx, Some(this), dx, dy);
         Ok(resolved_promise(cx))
     }
 
     fn scroll_by_overload2(cx: &mut Cx<'_>, this: NodeId, x: f64, y: f64) -> Fallible<PromiseRef> {
-        let (cur_x, cur_y) = layout::scroll_position(cx.page, this);
-        layout::scroll_element_to(
-            cx,
-            this,
-            cur_x + finite_or_zero(x),
-            cur_y + finite_or_zero(y),
-        );
+        layout::scroll_relative(cx, Some(this), finite_or_zero(x), finite_or_zero(y));
         Ok(resolved_promise(cx))
     }
 
@@ -1388,10 +1381,17 @@ impl web::HTMLOrSVGOrMathMLElementImpl for Web {
         Ok(cx.page.alloc(StringMapObject { element: this }))
     }
 
-    fn focus(cx: &mut Cx<'_>, this: NodeId, _options: web::FocusOptions) -> Fallible<()> {
+    fn focus(cx: &mut Cx<'_>, this: NodeId, options: web::FocusOptions) -> Fallible<()> {
         node::check(cx, this)?;
-        if is_focusable(&cx.dom(), this) {
+        if is_focusable(&cx.dom(), this) && cx.page.document_state.borrow().focused != Some(this) {
             move_focus(cx, Some(this));
+            if !options.prevent_scroll
+                && cx.page.document_state.borrow().focused == Some(this)
+                && cx.dom().contains(this)
+                && cx.dom().is_connected(this)
+            {
+                layout::scroll_for_focus(cx, this);
+            }
         }
         Ok(())
     }

@@ -3983,3 +3983,143 @@ fn visible_overflow_on_one_axis_allows_intersections_and_hits() {
     ]);
     assert_eq!(out, json!([true, 60, 30, true, false]));
 }
+
+#[test]
+fn snap_respects_scroll_intent_stops_and_reflow() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+      #port{width:140px;height:100px;overflow:auto;scroll-snap-type:block mandatory}
+      #port>div{height:100px;scroll-snap-align:start}
+      #second{scroll-snap-stop:always}
+      </style><main id="port"><div></div><div id="second"></div><div></div><div></div></main>"#,
+        "--script",
+        r#"
+      const result=[port.scrollTop];
+      port.scrollBy(0,270);result.push(port.scrollTop);
+      port.scrollBy({top:4});result.push(port.scrollTop);
+      second.style.height='300px';result.push(port.scrollTop);
+      port.scrollTo(0,10);result.push(port.scrollTop);
+      port.scrollTop=293;result.push(port.scrollTop);
+      port.scrollTo(0,481);result.push(port.scrollTop);
+      result"#,
+    ]);
+    assert_eq!(out, json!([0, 100, 200, 400, 0, 293, 500]));
+}
+
+#[test]
+fn snap_ports_follow_padding_margin_and_nested_ownership() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+      main{width:200px;height:120px;overflow:auto;scroll-snap-type:y mandatory;scroll-padding-top:10px}
+      article{height:120px;scroll-snap-type:y mandatory}
+      section{height:60px;scroll-snap-align:start;scroll-margin:5px}
+      aside{height:300px}
+      </style><main id="port"><article><section></section></article><section id="target"></section><aside></aside></main>"#,
+        "--script",
+        r#"
+      const result=[port.scrollTop,target.getBoundingClientRect().top-port.getBoundingClientRect().top];
+      target.style.scrollSnapAlign='end';
+      result.push(port.scrollTop);
+      port.style.scrollSnapType='y proximity';port.scrollTo(0,220);result.push(port.scrollTop);
+      result"#,
+    ]);
+    assert_eq!(out, json!([105, 15, 65, 220]));
+}
+
+#[test]
+fn viewport_snaps_the_root_and_retains_target_on_resize() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+      html{scroll-snap-type:y mandatory}body{margin:0}
+      header{height:160px}section{scroll-snap-align:start;height:2000px}
+      </style><header id="topper"></header><section></section>"#,
+        "--script",
+        r#"
+      const a=scrollY;topper.style.height='250px';
+      [a,pageYOffset,document.documentElement.scrollTop,document.querySelector('section').getBoundingClientRect().top]"#,
+    ]);
+    assert_eq!(out, json!([160, 250, 250, 0]));
+}
+
+#[test]
+fn viewport_extent_includes_absolute_boxes_and_ignores_fixed_boxes() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+        html{scroll-snap-type:y mandatory}body{margin:0}
+        article{position:absolute;left:0;top:650px;width:60px;height:80px;scroll-snap-align:start}
+        aside{position:absolute;left:0;top:0;width:80px;height:2800px}
+        footer{position:fixed;left:0;top:3400px;width:90px;height:40px}
+        </style><article></article><aside></aside><footer></footer>"#,
+        "--script",
+        r#"[scrollY,document.scrollingElement.scrollHeight,document.querySelector("article").getBoundingClientRect().top]"#,
+    ]);
+    assert_eq!(out, json!([650, 2800, 0]));
+}
+
+#[test]
+fn focusing_outside_the_scrollport_obeys_prevent_scroll_and_scroll_end() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+        main{height:90px;width:150px;overflow:auto}
+        button{display:block;height:30px;margin:0;padding:0;scroll-margin:10px}
+        aside{height:200px}
+        </style><main id="port"><aside></aside><button id="target">focus</button><aside></aside></main>"#,
+        "--script",
+        r#"
+        new Promise(ok=>{
+          const a=[];
+          port.addEventListener('scroll',()=>a.push(port.scrollTop));
+          port.addEventListener('scrollend',()=>ok(a));
+          target.focus({preventScroll:true});a.push(port.scrollTop);target.blur();
+          port.scrollTop=10;target.focus();a.push(port.scrollTop);
+        })"#,
+    ]);
+    assert_eq!(out, json!([0, 170, 170]));
+}
+
+#[test]
+fn nowrap_applies_to_leading_atomic_inline_boxes_and_the_last_snap_is_clamped() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+        #port{width:300px;overflow:auto;border:4px solid;white-space:nowrap;scroll-snap-type:x mandatory}
+        i{display:inline-block;width:156px;height:20px;scroll-snap-align:start}
+        </style><main id="port"><i></i><i></i></main>"#,
+        "--script",
+        r#"const a=[port.clientWidth,port.scrollWidth];
+        port.scrollLeft=7;a.push(port.scrollLeft);
+        port.style.whiteSpace="normal";a.push(port.scrollWidth,port.scrollLeft);
+        a"#,
+    ]);
+    assert_eq!(out, json!([300, 312, 12, 300, 0]));
+}
+
+#[test]
+fn focus_distinguishes_partial_visibility_and_offscreen_content() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+        main{width:100px;height:100px;overflow:auto}
+        article{position:relative;width:400px;height:400px}
+        i{position:absolute;left:80px;top:80px;width:32px;height:32px}
+        </style><main id="port"><article><i id="target" tabindex="-1"></i></article></main>"#,
+        "--script",
+        r#"target.focus();
+        const a=[port.scrollLeft,port.scrollTop];
+        target.blur();target.style.left='180px';target.style.top='180px';target.focus();
+        a.concat(port.scrollLeft,port.scrollTop)"#,
+    ]);
+    assert_eq!(out, json!([0, 12, 146, 146]));
+}

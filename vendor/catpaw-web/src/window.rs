@@ -101,19 +101,19 @@ impl web::WindowImpl for Web {
     }
 
     fn scroll_x(cx: &mut Cx<'_>) -> Fallible<f64> {
-        Ok(cx.page.document_state.borrow().scroll_x)
+        Ok(f64::from(crate::layout::viewport_position(cx.page).0))
     }
 
     fn page_x_offset(cx: &mut Cx<'_>) -> Fallible<f64> {
-        Ok(cx.page.document_state.borrow().scroll_x)
+        Ok(f64::from(crate::layout::viewport_position(cx.page).0))
     }
 
     fn scroll_y(cx: &mut Cx<'_>) -> Fallible<f64> {
-        Ok(cx.page.document_state.borrow().scroll_y)
+        Ok(f64::from(crate::layout::viewport_position(cx.page).1))
     }
 
     fn page_y_offset(cx: &mut Cx<'_>) -> Fallible<f64> {
-        Ok(cx.page.document_state.borrow().scroll_y)
+        Ok(f64::from(crate::layout::viewport_position(cx.page).1))
     }
 
     fn scroll(cx: &mut Cx<'_>, options: web::ScrollToOptions) -> Fallible<PromiseRef> {
@@ -125,7 +125,7 @@ impl web::WindowImpl for Web {
     }
 
     fn scroll_to(cx: &mut Cx<'_>, options: web::ScrollToOptions) -> Fallible<PromiseRef> {
-        let (x, y) = crate::layout::window_scroll(cx.page);
+        let (x, y) = crate::layout::viewport_position(cx.page);
         let x = options.left.map_or(x, finite_scroll);
         let y = options.top.map_or(y, finite_scroll);
         crate::layout::scroll_window_to(cx, x, y);
@@ -138,16 +138,14 @@ impl web::WindowImpl for Web {
     }
 
     fn scroll_by(cx: &mut Cx<'_>, options: web::ScrollToOptions) -> Fallible<PromiseRef> {
-        let (x, y) = crate::layout::window_scroll(cx.page);
         let dx = options.left.map_or(0.0, finite_scroll);
         let dy = options.top.map_or(0.0, finite_scroll);
-        crate::layout::scroll_window_to(cx, x + dx, y + dy);
+        crate::layout::scroll_relative(cx, None, dx, dy);
         Ok(resolved_promise(cx))
     }
 
     fn scroll_by_overload2(cx: &mut Cx<'_>, x: f64, y: f64) -> Fallible<PromiseRef> {
-        let (cur_x, cur_y) = crate::layout::window_scroll(cx.page);
-        crate::layout::scroll_window_to(cx, cur_x + finite_scroll(x), cur_y + finite_scroll(y));
+        crate::layout::scroll_relative(cx, None, finite_scroll(x), finite_scroll(y));
         Ok(resolved_promise(cx))
     }
 

@@ -138,6 +138,12 @@ impl<B: Brush> Layout<B> {
             })
     }
 
+    /// Supply the containing block's mode for inline boxes preceding
+    /// the first text cluster. This also controls intrinsic measurement.
+    pub fn set_initial_wrap_mode(&mut self, mode: crate::TextWrapMode) {
+        self.data.initial_wrap = mode;
+    }
+
     /// Mark spaces after shaping and before breaking lines. For each text
     /// style, None is normal wrapping, Some(false) hangs a preserved run
     /// and Some(true) makes each space count and introduces a break after it.

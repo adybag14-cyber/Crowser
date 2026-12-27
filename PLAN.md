@@ -264,4 +264,5 @@ The [dev.13 native comparison](bench/wpt/0.3.0-dev.13/README.md) needs another 2
 - [x] Publish the dev.26 preview with the redirect fix. Verify ten downloads, both Android runtimes and the tag at b4357e7.
 - [ ] Verify dev.26 across the same complete suites, including all service worker, browser and media cases.
 - [x] Include nested scrolling and overflow clips when computing intersection entries and root margins. A dev.28 diagnostic passed 65/167 observer files, up from 47 on dev.23.
-- [ ] Implement scroll snap positions, relative scroll stops and re-selection when geometry changes.
+- [x] Implement scroll snap positions, relative scroll stops and re-selection when geometry changes.
+- [ ] Anchor visible content across style changes and fitting new document content, including overflow-anchor exclusions.

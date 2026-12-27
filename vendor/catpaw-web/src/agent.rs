@@ -252,8 +252,7 @@ pub fn scroll_into_view(cx: &mut Cx<'_>, el: NodeId) {
 
 /// Scrolls the window by a distance in CSS pixels (clamped to the page).
 pub fn scroll_by(cx: &mut Cx<'_>, dx: f32, dy: f32) {
-    let (x, y) = crate::layout::window_scroll(cx.page);
-    crate::layout::scroll_window_to(cx, x + dx, y + dy);
+    crate::layout::scroll_relative(cx, None, dx, dy);
 }
 
 /// Scrolls the content of `el`, or of the nearest element around it that
@@ -262,8 +261,8 @@ pub fn scroll_within(cx: &mut Cx<'_>, el: NodeId, dy: f32) -> f32 {
     let mut at = Some(el);
     while let Some(node) = at {
         if crate::layout::scrolls_vertically(cx.page, node) {
-            let (x, y) = crate::layout::scroll_position(cx.page, node);
-            crate::layout::scroll_element_to(cx, node, x, y + dy);
+            let (_, y) = crate::layout::scroll_position(cx.page, node);
+            crate::layout::scroll_relative(cx, Some(node), 0., dy);
             return crate::layout::scroll_position(cx.page, node).1 - y;
         }
         at = cx.dom().parent_element(node);

@@ -20,6 +20,7 @@ mod generated;
 mod inline;
 mod query;
 mod reuse;
+pub mod snap;
 mod tree;
 
 use std::collections::HashMap;
@@ -226,6 +227,7 @@ pub struct LayoutTree {
     pub(crate) viewport: Viewport,
     pub(crate) fonts: StdArc<Mutex<Fonts>>,
     pub(crate) window_scroll: (f32, f32),
+    snap_containers: Vec<BoxId>,
     pub(crate) scroll_offsets: HashMap<NodeId, (f32, f32)>,
     /// What was taken from the last tree (see [`LayoutTree::reused`]).
     pub(crate) reused: Reused,
@@ -292,6 +294,7 @@ impl LayoutTree {
             fonts: input.fonts.clone(),
             window_scroll: input.window_scroll,
             scroll_offsets: input.scroll_offsets.clone(),
+            snap_containers: Vec::new(),
             reused: Reused::default(),
         };
         construct::build(
@@ -300,7 +303,13 @@ impl LayoutTree {
             input.styles,
             reuse.as_mut().map(|r| &mut r.shaped),
         );
-        for b in tree.boxes.values_mut() {
+        for (id, b) in &mut tree.boxes {
+            if b.style.get_box().scroll_snap_type.strictness
+                != style::values::computed::ScrollSnapStrictness::None
+                && b.node.is_some()
+            {
+                tree.snap_containers.push(id);
+            }
             tree.has_text_trim |= !b.style.clone_text_box_trim().is_empty();
             tree.needs_backdrop |=
                 b.style.clone_mix_blend_mode() != style::computed_values::mix_blend_mode::T::Normal;

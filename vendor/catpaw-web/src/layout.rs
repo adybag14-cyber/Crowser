@@ -8,14 +8,15 @@
 //! fixed boxes, which the layout already keeps viewport-relative).
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 use std::time::Instant;
 
 use catpaw_dom::QuirksMode;
 use catpaw_dom::{Change, Dom, NodeId, NodeKind};
 use catpaw_js::{EventTargetRef, ObjectId};
-use catpaw_layout::{BuildInput, LayoutTree, Rect, Viewport};
+use catpaw_layout::snap::{SnapIntent, SnapTargets};
+use catpaw_layout::{BoxId, BuildInput, LayoutTree, Rect, Viewport};
 use catpaw_style::StyleEngine;
 
 use crate::generated::{self as web, InterfaceId};
@@ -32,6 +33,9 @@ pub(crate) struct Layouts {
     current: Cell<Option<(u64, u64, u64)>>,
     /// Scroll positions of scroll containers other than the viewport.
     scroll_offsets: RefCell<HashMap<NodeId, (f32, f32)>>,
+    /// Scroll snap targets by physical axis, keyed by scroll container.
+    snapped: RefCell<HashMap<NodeId, SnapTargets>>,
+    pending_scroll: RefCell<HashSet<NodeId>>,
     /// Bumped whenever an element's scroll position changes.
     scroll_version: Cell<u64>,
     /// How many times a tree was built.
@@ -46,6 +50,8 @@ pub(crate) fn animation_tick(page: &PageState) {
 /// that it does not stay alive while the next one loads.
 pub(crate) fn release(page: &PageState) {
     *page.layouts.tree.borrow_mut() = None;
+    page.layouts.snapped.borrow_mut().clear();
+    page.layouts.pending_scroll.borrow_mut().clear();
     page.layouts.current.set(None);
 }
 
@@ -115,7 +121,7 @@ pub(crate) fn update_layout(page: &PageState, engine: &mut StyleEngine, dom: &Do
         if !still_valid {
             let started = Instant::now();
             let fonts = crate::fonts::collection(page);
-            let scroll_offsets = page.layouts.scroll_offsets.borrow();
+            let mut scroll_offsets = page.layouts.scroll_offsets.borrow_mut();
             // Outer containers can change nested ones. Iterate only while
             // the measured app-unit content sizes change, with a bound
             // for cyclic or pathologically deep layouts.
@@ -134,7 +140,7 @@ pub(crate) fn update_layout(page: &PageState, engine: &mut StyleEngine, dom: &Do
                 };
                 // What did not change is taken from the last tree.
                 let previous = page.layouts.tree.borrow_mut().take();
-                let tree = match previous {
+                let mut tree = match previous {
                     Some(previous) => LayoutTree::rebuild(previous, input),
                     None => LayoutTree::build(input),
                 };
@@ -144,6 +150,9 @@ pub(crate) fn update_layout(page: &PageState, engine: &mut StyleEngine, dom: &Do
                         let rect = tree.content_box(tree.box_of(node)?);
                         Some((rect.width, rect.height))
                     });
+                if !changed {
+                    resnap(page, dom, &mut tree, &mut scroll_offsets);
+                }
                 let reused = tree.reused();
                 *page.layouts.tree.borrow_mut() = Some(tree);
                 page.layouts.builds.set(page.layouts.builds.get() + 1);
@@ -336,6 +345,28 @@ fn document_scroll_size(page: &PageState, tree: &LayoutTree, dom: &Dom) -> (f32,
         let rect = tree.border_box(root);
         width = width.max(metrics.scroll_width.max(rect.right()));
         height = height.max(metrics.scroll_height.max(rect.bottom()));
+        // Absolute descendants positioned against the initial containing
+        // block are placed separately from the root's layout children.
+        // Fixed descendants do not increase the document scroll range.
+        for &id in tree.viewport_positioned() {
+            if tree.fixed_ancestor(id).is_some() {
+                continue;
+            }
+            let rect = tree.border_box(id);
+            let visual = tree.visual_rect(id, rect);
+            let (clip_x, clip_y) = tree.clip_axes(id);
+            width = width.max(rect.right()).max(visual.right());
+            height = height.max(rect.bottom()).max(visual.bottom());
+            if !clip_x || !clip_y {
+                let m = tree.scroll_metrics(id);
+                if !clip_x {
+                    width = width.max(m.client.x + m.scroll_width);
+                }
+                if !clip_y {
+                    height = height.max(m.client.y + m.scroll_height);
+                }
+            }
+        }
         // The body's margins count towards the document's extent.
         let (_, body, _) = document_parts(
             dom,
@@ -426,80 +457,174 @@ pub(crate) fn scroll_position(page: &PageState, node: NodeId) -> (f32, f32) {
         .unwrap_or((0.0, 0.0))
 }
 
-/// Scrolls an element (or, for the viewport element, the window) to a
-/// position, clamped to what its content allows, and queues the `scroll`
-/// event if anything moved.
-pub(crate) fn scroll_element_to(cx: &mut Cx<'_>, node: NodeId, x: f32, y: f32) {
-    let page = cx.page;
-    let is_viewport = with_layout(page, |_, dom| is_viewport_element(dom, node));
-    if is_viewport {
-        scroll_window_to(cx, x, y);
+/// Viewport and element scrollports share snapping but have different
+/// coordinate systems. Root boxes are laid out in document coordinates.
+fn port_and_limits(
+    page: &PageState,
+    dom: &Dom,
+    tree: &LayoutTree,
+    id: BoxId,
+) -> (Rect, (f32, f32)) {
+    let (port, (width, height)) = if tree.root() == Some(id) {
+        let current = window_scroll(page);
+        let view = viewport(page);
+        (
+            Rect::new(current.0, current.1, view.width, view.height),
+            document_scroll_size(page, tree, dom),
+        )
+    } else {
+        let m = tree.scroll_metrics(id);
+        (m.client, (m.scroll_width, m.scroll_height))
+    };
+    (
+        port,
+        (
+            (width - port.width).round().max(0.),
+            (height - port.height).round().max(0.),
+        ),
+    )
+}
+
+fn scroll_event(page: &PageState, node: NodeId, document: bool) {
+    // Combine immediate setters on the same scroller. A handler that
+    // scrolls again schedules its own delivery before the final scrollend.
+    if !page.layouts.pending_scroll.borrow_mut().insert(node) {
         return;
     }
-    let (max_x, max_y, is_scroll_container) =
-        with_layout(page, |tree, _| match tree.box_of(node) {
-            Some(id) => {
-                let m = tree.scroll_metrics(id);
-                (
-                    (m.scroll_width - m.client.width).max(0.0),
-                    (m.scroll_height - m.client.height).max(0.0),
-                    tree.is_scroll_container(id),
-                )
-            }
-            None => (0.0, 0.0, false),
-        });
-    if !is_scroll_container {
-        return;
-    }
-    let target = (x.clamp(0.0, max_x), y.clamp(0.0, max_y));
-    let previous = page
-        .layouts
-        .scroll_offsets
-        .borrow()
-        .get(&node)
-        .copied()
-        .unwrap_or((0.0, 0.0));
-    if target == previous {
-        return;
-    }
-    page.layouts
-        .scroll_offsets
-        .borrow_mut()
-        .insert(node, target);
-    page.layouts
-        .scroll_version
-        .set(page.layouts.scroll_version.get() + 1);
     crate::event_loop::queue_task(page, "scroll event", move |cx| {
-        events::fire(cx, EventTargetRef::Node(node), "scroll", false, false);
+        if !cx.page.layouts.pending_scroll.borrow_mut().remove(&node) || !cx.dom().contains(node) {
+            return;
+        }
+        events::fire(cx, EventTargetRef::Node(node), "scroll", document, false);
+        if !cx.page.layouts.pending_scroll.borrow().contains(&node) && cx.dom().contains(node) {
+            events::fire(cx, EventTargetRef::Node(node), "scrollend", document, false);
+        }
     });
 }
 
-/// Scrolls the window, clamped to the document's extent, and queues the
-/// `scroll` event on the document if anything moved.
-pub(crate) fn scroll_window_to(cx: &mut Cx<'_>, x: f32, y: f32) {
-    let page = cx.page;
-    let (width, height) = with_layout(page, |tree, dom| document_scroll_size(page, tree, dom));
-    let viewport = viewport(page);
-    let target = (
-        x.clamp(0.0, (width - viewport.width).max(0.0)),
-        y.clamp(0.0, (height - viewport.height).max(0.0)),
-    );
-    let previous = window_scroll(page);
-    if target == previous {
+/// Re-select on initial layout, style changes and content shifts, preserving
+/// the selected elements across changes to the layout tree's box IDs.
+fn resnap(
+    page: &PageState,
+    dom: &Dom,
+    tree: &mut LayoutTree,
+    offsets: &mut HashMap<NodeId, (f32, f32)>,
+) {
+    let mut snapped = page.layouts.snapped.borrow_mut();
+    if tree.snap_containers().is_empty() {
+        snapped.clear();
         return;
     }
-    {
-        let mut state = page.document_state.borrow_mut();
-        state.scroll_x = f64::from(target.0);
-        state.scroll_y = f64::from(target.1);
+    let old = std::mem::take(&mut *snapped);
+    let mut changed = false;
+    for &id in tree.snap_containers() {
+        let Some(node) = tree.get(id).node else {
+            continue;
+        };
+        let root = Some(id) == tree.root();
+        if !root && !tree.is_scroll_container(id) {
+            continue;
+        }
+        let current = if root {
+            window_scroll(page)
+        } else {
+            offsets.get(&node).copied().unwrap_or_default()
+        };
+        let (port, max) = port_and_limits(page, dom, tree, id);
+        let intent = SnapIntent::Layout(old.get(&node).copied().unwrap_or_default());
+        let (target, targets) = tree.snap_position(id, port, current, current, max, intent);
+        snapped.insert(node, targets);
+        if target == current {
+            continue;
+        }
+        changed = true;
+        if root {
+            let mut state = page.document_state.borrow_mut();
+            state.scroll_x = f64::from(target.0);
+            state.scroll_y = f64::from(target.1);
+        } else {
+            offsets.insert(node, target);
+        }
+        scroll_event(page, if root { dom.document() } else { node }, root);
+    }
+    if changed {
+        tree.replace_scrolls(window_scroll(page), offsets);
+    }
+}
+
+fn move_scroll(cx: &mut Cx<'_>, element: Option<NodeId>, goal: (f32, f32), intent: SnapIntent) {
+    let page = cx.page;
+    let moved = with_layout(page, |tree, dom| {
+        let id = match element {
+            Some(el) if !is_viewport_element(dom, el) => {
+                let id = tree.box_of(el)?;
+                if !tree.is_scroll_container(id) {
+                    return None;
+                }
+                id
+            }
+            _ => tree.root()?,
+        };
+        let node = tree.get(id).node?;
+        let root = tree.root() == Some(id);
+        let previous = if root {
+            window_scroll(page)
+        } else {
+            page.layouts
+                .scroll_offsets
+                .borrow()
+                .get(&node)
+                .copied()
+                .unwrap_or_default()
+        };
+        let (port, max) = port_and_limits(page, dom, tree, id);
+        let (target, targets) = tree.snap_position(id, port, previous, goal, max, intent);
+        if targets != [None, None] {
+            page.layouts.snapped.borrow_mut().insert(node, targets);
+        } else {
+            page.layouts.snapped.borrow_mut().remove(&node);
+        }
+        if target == previous {
+            return None;
+        }
+        if root {
+            let mut state = page.document_state.borrow_mut();
+            state.scroll_x = f64::from(target.0);
+            state.scroll_y = f64::from(target.1);
+        } else {
+            page.layouts
+                .scroll_offsets
+                .borrow_mut()
+                .insert(node, target);
+        }
+        Some((if root { dom.document() } else { node }, root))
+    });
+    if let Some((node, root)) = moved {
         page.layouts
             .scroll_version
             .set(page.layouts.scroll_version.get() + 1);
+        scroll_event(page, node, root);
     }
-    let document = page.document();
-    crate::event_loop::queue_task(page, "scroll event", move |cx| {
-        events::fire(cx, EventTargetRef::Node(document), "scroll", true, false);
-    });
+}
+
+pub(crate) fn scroll_element_to(cx: &mut Cx<'_>, node: NodeId, x: f32, y: f32) {
+    move_scroll(cx, Some(node), (x, y), SnapIntent::To)
+}
+
+pub(crate) fn scroll_window_to(cx: &mut Cx<'_>, x: f32, y: f32) {
+    move_scroll(cx, None, (x, y), SnapIntent::To)
+}
+
+pub(crate) fn scroll_relative(cx: &mut Cx<'_>, element: Option<NodeId>, dx: f32, dy: f32) {
+    let (x, y) = match element {
+        Some(node) => scroll_position(cx.page, node),
+        None => viewport_position(cx.page),
+    };
+    move_scroll(cx, element, (x + dx, y + dy), SnapIntent::By)
+}
+
+pub(crate) fn viewport_position(page: &PageState) -> (f32, f32) {
+    with_layout(page, |_, _| window_scroll(page))
 }
 
 /// Scroll each enclosing scrollport from innermost to outermost.
@@ -518,6 +643,22 @@ pub(crate) fn scroll_to_target(
     block: web::ScrollLogicalPosition,
     inline: web::ScrollLogicalPosition,
     nearest_only: bool,
+) {
+    reveal(cx, node, block, inline, nearest_only, false);
+}
+
+pub(crate) fn scroll_for_focus(cx: &mut Cx<'_>, node: NodeId) {
+    use web::ScrollLogicalPosition::Nearest;
+    reveal(cx, node, Nearest, Nearest, false, true);
+}
+
+fn reveal(
+    cx: &mut Cx<'_>,
+    node: NodeId,
+    block: web::ScrollLogicalPosition,
+    inline: web::ScrollLogicalPosition,
+    nearest_only: bool,
+    focus: bool,
 ) {
     use web::ScrollLogicalPosition as Align;
     let page = cx.page;
@@ -561,7 +702,8 @@ pub(crate) fn scroll_to_target(
         // Remeasure after clamping each inner scroll. An outer container
         // must use the actual displacement, including any sticky offset.
         let movement = with_layout(page, |tree, dom| {
-            let target = tree.scroll_target(node, tree.bounding_rect(dom, node)?);
+            let bounds = tree.bounding_rect(dom, node)?;
+            let target = tree.scroll_target(node, bounds);
             let (id, port, current) = match container {
                 Some(el) => {
                     let id = tree.box_of(el)?;
@@ -592,6 +734,44 @@ pub(crate) fn scroll_to_target(
                 }
             };
             let (view, vertical, rl, rtl) = tree.scroll_region(id, port);
+            if focus {
+                // A partly visible inline target can remain where it is.
+                // Reveal its block extent and center fully hidden targets.
+                let focus_delta = |offset: f32,
+                                   size: f32,
+                                   start: f32,
+                                   end: f32,
+                                   view: f32,
+                                   extent: f32,
+                                   inline: bool| {
+                    if end <= view || start >= view + extent {
+                        aligned(Align::Center, offset, size, view, extent, false)
+                    } else if inline {
+                        0.
+                    } else {
+                        aligned(Align::Nearest, offset, size, view, extent, false)
+                    }
+                };
+                let dx = focus_delta(
+                    target.x,
+                    target.width,
+                    bounds.x,
+                    bounds.right(),
+                    view.x,
+                    view.width,
+                    !vertical,
+                );
+                let dy = focus_delta(
+                    target.y,
+                    target.height,
+                    bounds.y,
+                    bounds.bottom(),
+                    view.y,
+                    view.height,
+                    vertical,
+                );
+                return Some(((current.0 + dx).round(), (current.1 + dy).round()));
+            }
             let (x, y, reverse_x, reverse_y) = if vertical {
                 (block, inline, rl, rtl)
             } else {
@@ -603,11 +783,12 @@ pub(crate) fn scroll_to_target(
             ))
         });
         let Some((x, y)) = movement else { break };
-        if let Some(el) = container {
-            scroll_element_to(cx, el, x, y);
+        let intent = if focus {
+            SnapIntent::Focus(node)
         } else {
-            scroll_window_to(cx, x, y);
-        }
+            SnapIntent::Into(node)
+        };
+        move_scroll(cx, container, (x, y), intent);
         if nearest_only {
             break;
         }

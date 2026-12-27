@@ -276,6 +276,7 @@ impl Ops {
             }
         }
         let (mut layout, text) = builder.build();
+        layout.set_initial_wrap_mode(root.text_wrap_mode);
         if base.is_some() || !modes.is_empty() {
             layout.set_preserved_spaces(|brush| modes.get(&brush.node).copied().unwrap_or(base));
         }
