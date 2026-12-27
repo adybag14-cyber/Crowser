@@ -15,7 +15,11 @@ use crate::page::{
 };
 use crate::{Web, performance, platform_object};
 
-pub struct LocationObject;
+pub struct LocationObject(
+    pub(crate) Option<crate::frames::FrameId>,
+    pub(crate) u64,
+    pub(crate) Option<Url>,
+);
 platform_object!(LocationObject, Location);
 
 pub struct NavigatorObject;
@@ -47,7 +51,11 @@ pub(crate) fn singleton(
 }
 
 pub(crate) fn location(cx: &mut Cx<'_>) -> ObjectId {
-    singleton(cx, |s| &mut s.location, |page| page.alloc(LocationObject))
+    singleton(
+        cx,
+        |s| &mut s.location,
+        |page| page.alloc(LocationObject(None, 0, None)),
+    )
 }
 
 fn resolved_promise(cx: &mut Cx<'_>) -> PromiseRef {
@@ -581,102 +589,194 @@ pub(crate) fn navigate(cx: &mut Cx<'_>, url: Url, replace: bool) {
     });
 }
 
-fn navigate_to(cx: &mut Cx<'_>, input: &str, replace: bool) -> Fallible<()> {
+fn target(cx: &Cx<'_>, this: ObjectId) -> Fallible<Option<crate::frames::FrameId>> {
+    cx.page.with(this, |loc: &mut LocationObject| loc.0)
+}
+
+fn current<R>(cx: &Cx<'_>, this: ObjectId, f: impl FnOnce(&Url) -> R) -> Fallible<R> {
+    let Some(frame) = target(cx, this)? else {
+        return Ok(f(&cx.page.url.borrow()));
+    };
+    let tree = cx.page.frames.tree();
+    let tree = tree.borrow();
+    let epoch = tree.active_document(frame).map_or(0, |p| p.epoch);
+    if cx
+        .page
+        .with(this, |loc: &mut LocationObject| loc.1 != epoch)?
+    {
+        let snapshot = cx
+            .page
+            .with(this, |loc: &mut LocationObject| loc.2.clone())?;
+        return snapshot
+            .as_ref()
+            .map(f)
+            .ok_or_else(|| Exception::security("The document is no longer active"));
+    }
+    if !tree.may_read(cx.page, frame) {
+        return Err(Exception::security(
+            "Reading the target window's location is not allowed",
+        ));
+    }
+    if let Some(peer) = tree.active_document(frame) {
+        let url = peer.url.borrow();
+        cx.page
+            .with(this, |loc: &mut LocationObject| loc.2 = Some(url.clone()))?;
+        return Ok(f(&url));
+    }
+    let initial = cx
+        .page
+        .with(this, |l: &mut LocationObject| l.2.clone())?
+        .unwrap_or_else(|| Url::parse("about:blank").expect("constant URL"));
+    Ok(f(&initial))
+}
+
+fn navigate_location(cx: &mut Cx<'_>, this: ObjectId, url: Url, replace: bool) -> Fallible<()> {
+    let Some(frame) = target(cx, this)? else {
+        navigate(cx, url, replace);
+        return Ok(());
+    };
+    let tree = cx.page.frames.tree();
+    let epoch = tree.borrow().active_document(frame).map_or(0, |p| p.epoch);
+    if cx
+        .page
+        .with(this, |loc: &mut LocationObject| loc.1 != epoch)?
+    {
+        return Ok(());
+    }
+    if !cx
+        .page
+        .frames
+        .id()
+        .is_some_and(|me| tree.borrow().may_target(me, frame))
+        || !matches!(url.scheme(), "http" | "https" | "about" | "data" | "blob")
+    {
+        return Err(Exception::security(
+            "Navigation of this window is not allowed",
+        ));
+    }
+    if epoch == 0
+        && url.scheme() == "about"
+        && url.path() == "blank"
+        && url.fragment().is_some()
+        && tree.borrow().may_read(cx.page, frame)
+    {
+        cx.page
+            .with(this, |loc: &mut LocationObject| loc.2 = Some(url.clone()))?;
+    }
+    // Keep fragment navigations in the active document. Script runs only
+    // on the target's event-loop turn, never under a borrow of the caller.
+    if let Some(peer) = tree.borrow().active_document(frame) {
+        let old = peer.url.borrow().clone();
+        let mut a = old.clone();
+        let mut b = url.clone();
+        a.set_fragment(None);
+        b.set_fragment(None);
+        if a == b && url.fragment().is_some() && tree.borrow().may_read(cx.page, frame) {
+            if old != url {
+                *peer.url.borrow_mut() = url.clone();
+                event_loop::queue_task(&peer, "hashchange", move |cx| {
+                    crate::history::commit_entry(cx, url.clone(), Value::Null, replace);
+                    crate::history::fire_hashchange(cx, &old, &url);
+                });
+            }
+            return Ok(());
+        }
+    }
+    cx.page
+        .frames
+        .navigate(frame, NavigationRequest::get(url, replace));
+    Ok(())
+}
+
+fn navigate_to(cx: &mut Cx<'_>, this: ObjectId, input: &str, replace: bool) -> Fallible<()> {
     let url = cx
         .page
         .resolve_url(input)
         .ok_or_else(|| Exception::syntax(format!("'{input}' is not a valid URL")))?;
-    navigate(cx, url, replace);
-    Ok(())
+    navigate_location(cx, this, url, replace)
 }
 
-/// Applies `edit` to a copy of the document URL and navigates to the result.
-fn navigate_edited(cx: &mut Cx<'_>, edit: impl FnOnce(&mut Url)) -> Fallible<()> {
-    let mut url = cx.page.url.borrow().clone();
+fn navigate_edited(cx: &mut Cx<'_>, this: ObjectId, edit: impl FnOnce(&mut Url)) -> Fallible<()> {
+    let mut url = current(cx, this, Clone::clone)?;
     edit(&mut url);
-    navigate(cx, url, false);
-    Ok(())
-}
-
-fn current<R>(cx: &Cx<'_>, f: impl FnOnce(&Url) -> R) -> Fallible<R> {
-    Ok(f(&cx.page.url.borrow()))
+    navigate_location(cx, this, url, false)
 }
 
 impl web::LocationImpl for Web {
-    fn href(cx: &mut Cx<'_>, _this: ObjectId) -> Fallible<String> {
-        current(cx, |u| u.to_string())
+    fn href(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<String> {
+        current(cx, this, |u| u.to_string())
     }
 
-    fn set_href(cx: &mut Cx<'_>, _this: ObjectId, value: String) -> Fallible<()> {
-        navigate_to(cx, &value, false)
+    fn set_href(cx: &mut Cx<'_>, this: ObjectId, value: String) -> Fallible<()> {
+        navigate_to(cx, this, &value, false)
     }
 
-    fn origin(cx: &mut Cx<'_>, _this: ObjectId) -> Fallible<String> {
-        current(cx, url::quirks::origin)
+    fn origin(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<String> {
+        current(cx, this, url::quirks::origin)
     }
 
-    fn protocol(cx: &mut Cx<'_>, _this: ObjectId) -> Fallible<String> {
-        current(cx, |u| url::quirks::protocol(u).to_string())
+    fn protocol(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<String> {
+        current(cx, this, |u| url::quirks::protocol(u).to_string())
     }
 
-    fn set_protocol(cx: &mut Cx<'_>, _this: ObjectId, value: String) -> Fallible<()> {
-        navigate_edited(cx, |u| {
+    fn set_protocol(cx: &mut Cx<'_>, this: ObjectId, value: String) -> Fallible<()> {
+        navigate_edited(cx, this, |u| {
             let _ = url::quirks::set_protocol(u, &value);
         })
     }
 
-    fn host(cx: &mut Cx<'_>, _this: ObjectId) -> Fallible<String> {
-        current(cx, |u| url::quirks::host(u).to_string())
+    fn host(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<String> {
+        current(cx, this, |u| url::quirks::host(u).to_string())
     }
 
-    fn set_host(cx: &mut Cx<'_>, _this: ObjectId, value: String) -> Fallible<()> {
-        navigate_edited(cx, |u| {
+    fn set_host(cx: &mut Cx<'_>, this: ObjectId, value: String) -> Fallible<()> {
+        navigate_edited(cx, this, |u| {
             let _ = url::quirks::set_host(u, &value);
         })
     }
 
-    fn hostname(cx: &mut Cx<'_>, _this: ObjectId) -> Fallible<String> {
-        current(cx, |u| url::quirks::hostname(u).to_string())
+    fn hostname(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<String> {
+        current(cx, this, |u| url::quirks::hostname(u).to_string())
     }
 
-    fn set_hostname(cx: &mut Cx<'_>, _this: ObjectId, value: String) -> Fallible<()> {
-        navigate_edited(cx, |u| {
+    fn set_hostname(cx: &mut Cx<'_>, this: ObjectId, value: String) -> Fallible<()> {
+        navigate_edited(cx, this, |u| {
             let _ = url::quirks::set_hostname(u, &value);
         })
     }
 
-    fn port(cx: &mut Cx<'_>, _this: ObjectId) -> Fallible<String> {
-        current(cx, |u| url::quirks::port(u).to_string())
+    fn port(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<String> {
+        current(cx, this, |u| url::quirks::port(u).to_string())
     }
 
-    fn set_port(cx: &mut Cx<'_>, _this: ObjectId, value: String) -> Fallible<()> {
-        navigate_edited(cx, |u| {
+    fn set_port(cx: &mut Cx<'_>, this: ObjectId, value: String) -> Fallible<()> {
+        navigate_edited(cx, this, |u| {
             let _ = url::quirks::set_port(u, &value);
         })
     }
 
-    fn pathname(cx: &mut Cx<'_>, _this: ObjectId) -> Fallible<String> {
-        current(cx, |u| url::quirks::pathname(u).to_string())
+    fn pathname(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<String> {
+        current(cx, this, |u| url::quirks::pathname(u).to_string())
     }
 
-    fn set_pathname(cx: &mut Cx<'_>, _this: ObjectId, value: String) -> Fallible<()> {
-        navigate_edited(cx, |u| url::quirks::set_pathname(u, &value))
+    fn set_pathname(cx: &mut Cx<'_>, this: ObjectId, value: String) -> Fallible<()> {
+        navigate_edited(cx, this, |u| url::quirks::set_pathname(u, &value))
     }
 
-    fn search(cx: &mut Cx<'_>, _this: ObjectId) -> Fallible<String> {
-        current(cx, |u| url::quirks::search(u).to_string())
+    fn search(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<String> {
+        current(cx, this, |u| url::quirks::search(u).to_string())
     }
 
-    fn set_search(cx: &mut Cx<'_>, _this: ObjectId, value: String) -> Fallible<()> {
-        navigate_edited(cx, |u| url::quirks::set_search(u, &value))
+    fn set_search(cx: &mut Cx<'_>, this: ObjectId, value: String) -> Fallible<()> {
+        navigate_edited(cx, this, |u| url::quirks::set_search(u, &value))
     }
 
-    fn hash(cx: &mut Cx<'_>, _this: ObjectId) -> Fallible<String> {
-        current(cx, |u| url::quirks::hash(u).to_string())
+    fn hash(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<String> {
+        current(cx, this, |u| url::quirks::hash(u).to_string())
     }
 
-    fn set_hash(cx: &mut Cx<'_>, _this: ObjectId, value: String) -> Fallible<()> {
-        navigate_edited(cx, |u| {
+    fn set_hash(cx: &mut Cx<'_>, this: ObjectId, value: String) -> Fallible<()> {
+        navigate_edited(cx, this, |u| {
             // Setting the hash always leaves a fragment, even an empty one,
             // so that the navigation stays within the document.
             let fragment = value.strip_prefix('#').unwrap_or(&value);
@@ -684,21 +784,26 @@ impl web::LocationImpl for Web {
         })
     }
 
-    fn assign(cx: &mut Cx<'_>, _this: ObjectId, url: String) -> Fallible<()> {
-        navigate_to(cx, &url, false)
+    fn assign(cx: &mut Cx<'_>, this: ObjectId, url: String) -> Fallible<()> {
+        current(cx, this, |_| ())?;
+        navigate_to(cx, this, &url, false)
     }
 
-    fn replace(cx: &mut Cx<'_>, _this: ObjectId, url: String) -> Fallible<()> {
-        navigate_to(cx, &url, true)
+    fn replace(cx: &mut Cx<'_>, this: ObjectId, url: String) -> Fallible<()> {
+        navigate_to(cx, this, &url, true)
     }
 
-    fn reload(cx: &mut Cx<'_>, _this: ObjectId) -> Fallible<()> {
-        let url = cx.page.url.borrow().clone();
-        *cx.page.navigation.borrow_mut() = Some(NavigationRequest {
-            reload: true,
-            ..NavigationRequest::get(url, true)
-        });
-        Ok(())
+    fn reload(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<()> {
+        let url = current(cx, this, Clone::clone)?;
+        if target(cx, this)?.is_none() {
+            *cx.page.navigation.borrow_mut() = Some(NavigationRequest {
+                reload: true,
+                ..NavigationRequest::get(url, true)
+            });
+            Ok(())
+        } else {
+            navigate_location(cx, this, url, true)
+        }
     }
 }
 

@@ -687,7 +687,11 @@ impl web::DocumentImpl for Web {
     }
 
     fn location(cx: &mut Cx<'_>, this: NodeId) -> Fallible<Option<ObjectId>> {
-        Ok(has_window(cx, this).then(|| window::location(cx)))
+        Ok(if has_window(cx, this) {
+            Some(window::location(cx))
+        } else {
+            crate::frames::document_location(cx, this)
+        })
     }
 
     fn domain(cx: &mut Cx<'_>, this: NodeId) -> Fallible<String> {

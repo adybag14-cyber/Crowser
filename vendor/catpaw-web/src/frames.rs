@@ -133,7 +133,7 @@ impl FrameTree {
         false
     }
 
-    fn may_read(&self, caller: &PageState, to: FrameId) -> bool {
+    pub(crate) fn may_read(&self, caller: &PageState, to: FrameId) -> bool {
         let Some(me) = caller.frames.id() else {
             return false;
         };
@@ -146,7 +146,8 @@ impl FrameTree {
         if let Some(doc) = self.active_document(to) {
             if !self.restricted.contains(&to)
                 && (self.parent_of(to) == Some(me) || self.opener_of(to) == Some(me))
-                && matches!(doc.url.borrow().as_str(), "about:blank" | "about:srcdoc")
+                && doc.url.borrow().scheme() == "about"
+                && matches!(doc.url.borrow().path(), "blank" | "srcdoc")
             {
                 return true;
             }
@@ -270,6 +271,9 @@ pub struct FrameState {
     /// The remote window object made for each frame, so that
     /// `iframe.contentWindow === iframe.contentWindow`.
     proxies: RefCell<HashMap<FrameId, ObjectId>>,
+    locations: RefCell<HashMap<FrameId, (u64, ObjectId)>>,
+    /// A document view is valid only for its owning document generation.
+    peer_documents: RefCell<HashMap<FrameId, (u64, NodeId)>>,
     /// The `iframe` elements whose frames the embedder has been asked to
     /// open and has not reported loaded: each delays the document's `load`.
     pending: RefCell<HashSet<NodeId>>,
@@ -1006,16 +1010,162 @@ fn child_document(page: &PageState, element: NodeId) -> Option<NodeId> {
 
 pub fn window_document(cx: &Cx<'_>, window: ObjectId) -> Fallible<Option<NodeId>> {
     let frame = frame_of(cx, window)?;
-    let Some(element) = cx.page.frames.element_of(frame) else {
-        return Ok(None);
+    if let Some(owner) = cx.page.frames.element_of(frame) {
+        return Ok(child_document(cx.page, owner));
+    }
+    // An opener, parent or related browsing context may not have an
+    // embedding element in this arena. Import only after checking access.
+    let frames = &cx.page.frames;
+    let tree = frames.tree();
+    let peer = {
+        let tree = tree.borrow();
+        if !tree.may_read(cx.page, frame) {
+            return Ok(None);
+        }
+        tree.active_document(frame)
     };
-    Ok(child_document(cx.page, element))
+    let epoch = peer.as_ref().map_or(0, |p| p.epoch);
+    if let Some(&(old, doc)) = frames.peer_documents.borrow().get(&frame)
+        && (old == epoch
+            || (old == 0
+                && peer
+                    .as_ref()
+                    .is_some_and(|p| p.url.borrow().as_str() == "about:blank")))
+    {
+        return Ok(Some(doc));
+    }
+    let doc = if let Some(peer) = peer {
+        let Ok(dom) = peer.dom.try_borrow() else {
+            return Ok(None);
+        };
+        import_document(cx.page, &dom, peer.url.borrow().clone())
+    } else {
+        let doc = cx.dom_mut().create_document(catpaw_dom::DocumentData {
+            url: Url::parse("about:blank").ok(),
+            ..Default::default()
+        });
+        catpaw_dom::parse_document_into(&cx.page.dom, doc, "", &Default::default());
+        doc
+    };
+    frames
+        .peer_documents
+        .borrow_mut()
+        .insert(frame, (epoch, doc));
+    Ok(Some(doc))
+}
+
+fn frame_of_document(page: &PageState, doc: NodeId) -> Option<FrameId> {
+    if let Some(owner) = page.frames.document_owner(doc) {
+        return page.frames.child_of(owner);
+    }
+    let (frame, epoch) = page
+        .frames
+        .peer_documents
+        .borrow()
+        .iter()
+        .find_map(|(&frame, &(epoch, node))| (doc == node).then_some((frame, epoch)))?;
+    let tree = page.frames.tree();
+    let tree = tree.borrow();
+    if !tree.may_read(page, frame) {
+        return None;
+    }
+    match tree.active_document(frame) {
+        Some(active)
+            if active.epoch == epoch
+                || (epoch == 0 && active.url.borrow().as_str() == "about:blank") =>
+        {
+            Some(frame)
+        }
+        None if epoch == 0 => Some(frame),
+        _ => None,
+    }
 }
 
 pub(crate) fn document_window(cx: &mut Cx<'_>, doc: NodeId) -> Option<WindowRef> {
-    let owner = cx.page.frames.document_owner(doc)?;
-    let frame = cx.page.frames.child_of(owner)?;
-    Some(WindowRef::Remote(remote_window(cx, frame)))
+    let frame = frame_of_document(cx.page, doc)?;
+    Some(window_of(cx, frame))
+}
+
+pub(crate) fn document_location(cx: &mut Cx<'_>, doc: NodeId) -> Option<ObjectId> {
+    let frame = frame_of_document(cx.page, doc)?;
+    Some(location_for(cx, frame))
+}
+
+fn location_for(cx: &mut Cx<'_>, frame: FrameId) -> ObjectId {
+    let tree = cx.page.frames.tree();
+    let tree = tree.borrow();
+    let peer = tree.active_document(frame);
+    let epoch = peer.as_ref().map_or(0, |doc| doc.epoch);
+    if let Some(&(previous, loc)) = cx.page.frames.locations.borrow().get(&frame)
+        && epoch == previous
+    {
+        return loc;
+    }
+    let snapshot = if tree.may_read(cx.page, frame) {
+        peer.map(|p| p.url.borrow().clone())
+            .or_else(|| Url::parse("about:blank").ok())
+    } else {
+        None
+    };
+    drop(tree);
+    let loc = cx
+        .page
+        .alloc(crate::window::LocationObject(Some(frame), epoch, snapshot));
+    cx.pin(loc);
+    let old = cx
+        .page
+        .frames
+        .locations
+        .borrow_mut()
+        .insert(frame, (epoch, loc));
+    if let Some((_, old)) = old {
+        cx.unpin(old);
+    }
+    loc
+}
+
+pub fn location_is_remote(page: &PageState, id: ObjectId) -> bool {
+    page.try_with(id, |loc: &mut crate::window::LocationObject| {
+        loc.0.is_some()
+    })
+    .unwrap_or(false)
+}
+
+pub fn location_readable(page: &PageState, id: ObjectId) -> bool {
+    let Some((Some(frame), epoch, valid)) = page
+        .try_with(id, |loc: &mut crate::window::LocationObject| {
+            (loc.0, loc.1, loc.2.is_some())
+        })
+    else {
+        return false;
+    };
+    let tree = page.frames.tree();
+    let tree = tree.borrow();
+    if epoch != tree.active_document(frame).map_or(0, |p| p.epoch) {
+        return valid;
+    }
+    tree.may_read(page, frame)
+}
+
+pub fn window_location(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<ObjectId> {
+    let frame = frame_of(cx, this)?;
+    Ok(location_for(cx, frame))
+}
+
+pub fn indexed_window(cx: &mut Cx<'_>, this: ObjectId, key: &str) -> Option<WindowRef> {
+    let frame = frame_of(cx, this).ok()?;
+    let tree = cx.page.frames.tree();
+    let tree = tree.borrow();
+    if !tree.contains(frame) {
+        return None;
+    }
+    if !key.parse::<usize>().is_ok_and(|n| n.to_string() == key) && !tree.may_read(cx.page, frame) {
+        return None;
+    }
+    let peer = tree.active_document(frame)?;
+    let dom = peer.dom.try_borrow().ok()?;
+    let child = peer.frames.named_child(&dom, key)?;
+    Some(window_of(cx, child))
 }
 
 fn writable_owner(page: &PageState, doc: NodeId) -> Option<NodeId> {

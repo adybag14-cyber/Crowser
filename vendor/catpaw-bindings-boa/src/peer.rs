@@ -97,6 +97,12 @@ pub(super) fn read(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult
         .downcast_ref::<ObjectWrapper>()
         .ok_or_else(illegal_invocation)?
         .id;
+    if let Some(key) = key.as_string() {
+        let name = key.to_std_string_lossy();
+        if let Some(child) = with_cx(ctx, |cx| catpaw_web::frames::indexed_window(cx, id, &name)) {
+            return child.into_js(ctx);
+        }
+    }
     let Some((epoch, cell)) = endpoint(ctx, id) else {
         return Ok(JsValue::undefined());
     };
@@ -392,4 +398,69 @@ fn transfer_property(from: &mut Context, to: &mut Context, value: &JsValue) -> J
     imports.retain(|(k, _)| k.strong_count() != 0 && !k.ptr_eq(&weak));
     imports.push((weak, reference));
     Ok(wrapper.into())
+}
+
+// Cross-origin Location exposes only replacement navigation and an href
+// setter. Check the current document before exposing a property descriptor
+// as well as before invoking an accessor. Keep the permission check in Rust.
+pub(super) fn location_proxy(target: JsObject, ctx: &mut Context) -> JsResult<JsObject> {
+    fn check(
+        args: &[JsValue],
+        ctx: &mut Context,
+        permit: &[&str],
+    ) -> JsResult<(JsObject, PropertyKey)> {
+        let object = arg(args, 0).as_object().ok_or_else(illegal_invocation)?;
+        let key = arg(args, 1);
+        let id = object
+            .downcast_ref::<ObjectWrapper>()
+            .ok_or_else(illegal_invocation)?
+            .id;
+        let rt = runtime(ctx);
+        let allowed = key.as_symbol().is_some_and(|s| s == rt.target_symbol)
+            || trap_key(key).is_some_and(|name| permit.contains(&name.as_str()))
+            || catpaw_web::frames::location_readable(&rt.page, id);
+        if !allowed {
+            return Err(exception_to_js(
+                Exception::security("Cross-origin location access is restricted"),
+                ctx,
+            ));
+        }
+        Ok((object, property_key(key, ctx)?))
+    }
+    Ok(JsProxy::builder(target)
+        .get(|_, args, ctx| {
+            let (obj, key) = check(args, ctx, &["replace", "then"])?;
+            if arg(args, 1)
+                .as_symbol()
+                .is_some_and(|s| s == runtime(ctx).target_symbol)
+            {
+                return Ok(obj.into());
+            }
+            obj.get(key, ctx)
+        })
+        .set(|_, args, ctx| {
+            let (obj, key) = check(args, ctx, &["href"])?;
+            Ok(obj.set(key, arg(args, 2).clone(), false, ctx)?.into())
+        })
+        .has(|_, args, ctx| {
+            let (obj, key) = check(args, ctx, &["replace", "href", "then"])?;
+            Ok(obj.has_property(key, ctx)?.into())
+        })
+        .get_own_property_descriptor(|_, args, ctx| {
+            let (obj, key) = check(args, ctx, &["replace", "href", "then"])?;
+            Ok(own_descriptor(&obj, &key, ctx)?
+                .map(JsValue::from)
+                .unwrap_or_default())
+        })
+        .define_property(|_, args, ctx| {
+            let (obj, key) = check(args, ctx, &[])?;
+            let desc = arg(args, 2).to_property_descriptor(ctx)?;
+            Ok(obj.define_property_or_throw(key, desc, ctx).is_ok().into())
+        })
+        .delete_property(|_, args, ctx| {
+            let (obj, key) = check(args, ctx, &[])?;
+            Ok(obj.delete_property_or_throw(key, ctx).is_ok().into())
+        })
+        .build(ctx)?
+        .into())
 }

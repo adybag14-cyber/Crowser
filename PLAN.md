@@ -340,3 +340,6 @@ Keep the independent engine and the pinned 21,686 functional files. A strict fun
 - [x] Support headless auxiliary browsing contexts, target keywords, name reuse and opener isolation.
 - [ ] Improve same-origin frame navigation and event delivery. Keep sandbox and origin protections in place.
 - [ ] Check functional losses and prioritize shared causes across directories, then measure the combined changes.
+
+- [ ] Bound deep custom element reactions and retest the recursive slot case.
+- [ ] Add validated WebAssembly compilation, numeric exports and module cloning with origin checks.

@@ -106,35 +106,6 @@ pub struct BoaPage {
     runtime: Rc<Runtime>,
 }
 
-/// A location snapshot in the reading realm. The embedder replaces
-/// the initial about:blank view when the first navigation commits.
-pub(crate) fn frame_location(ctx: &mut Context, url: &url::Url) -> JsValue {
-    let view = JsObject::with_object_proto(ctx.intrinsics());
-    for (key, part) in [
-        ("href", url.as_str().to_string()),
-        ("origin", url.origin().ascii_serialization()),
-        ("protocol", url::quirks::protocol(url).to_string()),
-        ("hostname", url::quirks::hostname(url).to_string()),
-        ("port", url::quirks::port(url).to_string()),
-        ("host", url::quirks::host(url).to_string()),
-        ("pathname", url::quirks::pathname(url).to_string()),
-        ("search", url::quirks::search(url).to_string()),
-        ("hash", url::quirks::hash(url).to_string()),
-    ] {
-        let _ = view.create_data_property(
-            boa_engine::JsString::from(key),
-            boa_engine::JsString::from(part.as_str()),
-            ctx,
-        );
-    }
-    if let Ok(to_string) = ctx.eval(Source::from_bytes(
-        "(function toString(){return this.href})",
-    )) {
-        let _ = view.create_data_property(js_string!("toString"), to_string, ctx);
-    }
-    view.into()
-}
-
 impl BoaPage {
     /// Creates the realm for `page`: the global object becomes its
     /// `Window`, and every window interface in the binding manifest is
@@ -320,22 +291,7 @@ impl BoaPage {
         owner: catpaw_dom::NodeId,
         document: Option<(url::Url, Rc<std::cell::RefCell<catpaw_dom::Dom>>)>,
     ) {
-        use boa_engine::property::PropertyDescriptor;
-        let ctx = &mut *self.context.borrow_mut();
         let rt = &self.runtime;
-        let Some(element) = rt.wrap_node(owner, ctx).as_object() else {
-            return;
-        };
-        let window = element
-            .get(js_string!("contentWindow"), ctx)
-            .ok()
-            .and_then(|v| v.as_object());
-        // Only the embedder can grant a readable location. Keep the
-        // snapshot in the parent's realm, just like the document view.
-        let location = document
-            .as_ref()
-            .map(|(url, _)| frame_location(ctx, url))
-            .unwrap_or_default();
         let initial_blank = document
             .as_ref()
             .is_some_and(|(url, _)| url.as_str() == "about:blank");
@@ -348,17 +304,6 @@ impl BoaPage {
         {
             let doc = catpaw_web::frames::import_document(&rt.page, &source.borrow(), url);
             rt.page.frames.register_view(owner, doc);
-        }
-        if let Some(window) = window {
-            let _ = window.define_property_or_throw(
-                js_string!("location"),
-                PropertyDescriptor::builder()
-                    .value(location)
-                    .configurable(true)
-                    .enumerable(true)
-                    .build(),
-                ctx,
-            );
         }
     }
 

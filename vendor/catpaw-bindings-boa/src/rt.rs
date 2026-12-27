@@ -595,6 +595,25 @@ impl Runtime {
             }
         }
         let target = JsObject::from_proto_and_data(proto, ObjectWrapper { id, iface });
+        if iface == I::Location {
+            // The Location conversion methods are unforgeable own properties.
+            for name in ["valueOf", "toString"] {
+                let key = JsString::from(name);
+                let value = target.get(key.clone(), ctx)?;
+                target.insert_property(
+                    key,
+                    PropertyDescriptor::builder()
+                        .value(value)
+                        .writable(false)
+                        .configurable(false)
+                        .enumerable(name == "toString")
+                        .build(),
+                );
+            }
+            if catpaw_web::frames::location_is_remote(&self.page, id) {
+                return peer::location_proxy(target, ctx);
+            }
+        }
         if iface == I::CatPawRemoteWindow {
             return Ok(JsProxy::builder(target)
                 .get(peer::read)
@@ -3154,31 +3173,16 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
             member_holder,
             &AttrDef {
                 name: "location",
-                setter: None,
+                setter: Some(|this, args, ctx| {
+                    put_forwards(this, "location", "href", arg(args, 0), ctx)?;
+                    Ok(JsValue::undefined())
+                }),
                 getter: |this, _, ctx| {
                     let id = this_object(this, I::CatPawRemoteWindow, ctx)?;
-                    // The initial empty child document exists synchronously.
-                    // Never expose the pending URL. Once a navigation commits,
-                    // present_frame installs the checked view as an own property.
-                    let initial = with_cx(ctx, |cx| catpaw_web::frames::window_document(cx, id))
-                        .map_err(|e| exception_to_js(e, ctx))?;
-                    if initial.is_none() {
-                        return Ok(JsValue::undefined());
-                    }
-                    let blank = url::Url::parse("about:blank").expect("constant URL");
-                    let value = crate::frame_location(ctx, &blank);
-                    if let Some(target) = this.as_object() {
-                        target.define_property_or_throw(
-                            js_string!("location"),
-                            PropertyDescriptor::builder()
-                                .value(value.clone())
-                                .configurable(true)
-                                .enumerable(true)
-                                .build(),
-                            ctx,
-                        )?;
-                    }
-                    Ok(value)
+                    ret(
+                        with_cx(ctx, |cx| catpaw_web::frames::window_location(cx, id)),
+                        ctx,
+                    )
                 },
             },
         );

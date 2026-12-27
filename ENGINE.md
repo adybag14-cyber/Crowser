@@ -319,3 +319,9 @@ Canvas contexts now preserve kerning, stretch, capitalization and text-rendering
 [Window targeting](https://html.spec.whatwg.org/multipage/nav-history-apis.html#window-open-steps) resolves _self, _parent, _top, _blank and named windows within the frame tree. The [target selection rules](https://html.spec.whatwg.org/multipage/document-sequences.html#the-rules-for-choosing-a-navigable) also apply to links. Window names persist across documents in a context. Closing a popup retires its name. The opener link can be omitted or disowned. The noreferrer feature suppresses the initial popup referrer.
 
 Private, script-enabled headless sessions can create virtual windows without a gesture, matching the automation control's popup configuration. They count against the frame budget and do not open OS windows. Use `--block popup` to prevent new auxiliary contexts. Hosted sessions without private network access still require activation. Sandboxed descendants and jobs using host-blocking rules cannot create popups. Full cross-document scripting, feature tokenization, opener policy and popup isolation remain incomplete. Use only trusted inputs in an isolated environment.
+
+## 0.3.0-dev.51 development
+
+Related windows now expose Location objects backed by the frame tree. The document and its window share a location per document generation. Same-document hash changes keep the object, while a saved reference from a retired document cannot navigate its replacement. Foreign property reads, writes and descriptor inspection check the active principal. The parent or opener can navigate an allowed target without reading its URL.
+
+Document views are still snapshots, and full browser history traversal, initial blank navigation races and the complete cross-origin property model need further work.

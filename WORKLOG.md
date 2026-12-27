@@ -327,3 +327,6 @@
 - 12:13–12:16 UTC. Found that window.open ignored the target and features. Implemented virtual popup selection, closure and isolation. Checked special targets and window naming directly against Chromium. The new control option can block creation without preventing self-targeting.
 
 - 12:18 UTC. The dev.50 debug trial passed 30/53 windows, 25/95 window-object and 18/66 location files. Dev.40 passed 3, 19 and 16 respectively. The new run gained 35 with zero losses. All 207 Rust tests, Clippy, client integrations, rendering and network checks passed.
+
+- 12:19–12:30 UTC. Replaced copied location records with document-bound handles. The first run changed a saved blank location after navigation. Tracked the owning document generation, repeated the tests and added cross-origin guards for descriptors. The final five-directory debug run passed 125 of 307 functional files, up 56 with no losses compared with dev.40. Cross-origin objects rose from zero to 12 of 19. All 211 Rust tests, Clippy and client, network and rendering checks passed.
+- 12:27 UTC. Started the complete dev.49 comparison after checking all five release settings on the archived source. Binary SHA-256 988c9d07de0720b4d4f6ed2aca842e41360ac4093b88f0d1480766f08f183ab1. The initial crash group passed 1,678 with an additional deadline in the recursive custom-element case.

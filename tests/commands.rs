@@ -5537,3 +5537,77 @@ fn popup_resource_policy_prevents_new_windows_but_allows_self() {
         json!([true, true])
     );
 }
+
+#[test]
+fn frame_location_retains_its_identity_and_follows_fragment_navigation() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><iframe id="f"></iframe>"#,
+        "--script",
+        r#"const w=f.contentWindow,l=w.location;let a=[l===w.location,l===f.contentDocument.location,l.href,l!==location];
+       l.hash='route';a.push(l.href,l.hash,location.hash);a"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true,
+            true,
+            "about:blank",
+            true,
+            "about:blank#route",
+            "#route",
+            ""
+        ])
+    );
+}
+
+#[test]
+fn cross_origin_frame_location_does_not_disclose_url_and_rejects_assign() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><iframe sandbox srcdoc="no"></iframe>"#,
+        "--script",
+        r#"const w=document.querySelector('iframe').contentWindow;
+       const a=[];for(const f of [()=>w.location.href,()=>w.location.pathname,()=>w.location.assign("/hidden")]){try{a.push(f())}catch(e){a.push(e.name)}}a"#,
+    ]);
+    assert_eq!(
+        out,
+        json!(["SecurityError", "SecurityError", "SecurityError"])
+    );
+}
+
+#[test]
+fn popup_initial_document_and_opener_are_related() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html>"#,
+        "--script",
+        r#"const popup=open("","fresh");const d=popup.document;
+        const a=[d.defaultView===popup,d===popup.document,d.location===popup.location,d.URL,popup.opener===window,popup.parent===popup,popup.top===popup];popup.close();a"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([true, true, true, "about:blank", true, true, true])
+    );
+}
+
+#[test]
+fn cross_origin_frame_does_not_expose_location_properties_or_descriptors() {
+    let data = json(&[
+        "eval",
+        "https://host.test/",
+        "--html",
+        r#"<iframe sandbox srcdoc="hidden"></iframe>"#,
+        "--script",
+        r#"
+      const loc=frames[0].location;
+      [()=>loc.assign,()=>loc.reload,()=>loc.anything,()=>Object.getOwnPropertyDescriptor(loc,'hash'),
+      ()=>{loc.custom='no'},()=>Object.defineProperty(loc,'example',{value:42})].map(fn=>{
+        try{fn();return 'read'}catch(e){return e.name}
+      })"#,
+    ]);
+    assert_eq!(data, json!(vec!["SecurityError"; 6]));
+}
