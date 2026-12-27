@@ -98,6 +98,9 @@ def main():
     before,latest,control=previous[0],current[0],blood[0]
     gaps=any(row["need"] for row in results.values())
     extra=[]
+    if args.version=="0.3.0-dev.79":
+        extra.append("- The 99d1992 run used the same pinned files, controls, deadlines and worker counts as dev.72. Concurrent activity can affect timing.")
+        extra.append("- This run includes scroll-state queries, animation events, refresh and opener navigation, system colors, typed CSS and HTML template updates.")
     if args.version=="0.3.0-dev.72":
         extra.append("- The b016285 run used the same inventory, deadlines, controls and worker counts as dev.65. Concurrent development activity may affect timing.")
         extra.append("- Changes include worker and broadcast messaging, same-origin callbacks, UTF-16 JSON, stylesheets, keyframe editing, registered custom properties, additive animation and lazy media.")

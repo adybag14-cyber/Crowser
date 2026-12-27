@@ -3297,6 +3297,58 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
             },
         );
     }
+
+    if def.id == I::IntersectionObserver {
+        define_attr(
+            ctx,
+            member_holder,
+            &AttrDef {
+                name: "delay",
+                setter: None,
+                getter: |this, _, ctx| {
+                    let id = this_object(this, I::IntersectionObserver, ctx)?;
+                    let r = with_cx(ctx, |cx| catpaw_web::intersection_observer::delay(cx, id));
+                    ret(r, ctx)
+                },
+            },
+        );
+    }
+
+    if def.id == I::IntersectionObserver {
+        define_attr(
+            ctx,
+            member_holder,
+            &AttrDef {
+                name: "trackVisibility",
+                setter: None,
+                getter: |this, _, ctx| {
+                    let id = this_object(this, I::IntersectionObserver, ctx)?;
+                    let r = with_cx(ctx, |cx| {
+                        catpaw_web::intersection_observer::track_visibility(cx, id)
+                    });
+                    ret(r, ctx)
+                },
+            },
+        );
+    }
+
+    if def.id == I::IntersectionObserverEntry {
+        define_attr(
+            ctx,
+            member_holder,
+            &AttrDef {
+                name: "isVisible",
+                setter: None,
+                getter: |this, _, ctx| {
+                    let id = this_object(this, I::IntersectionObserverEntry, ctx)?;
+                    let r = with_cx(ctx, |cx| {
+                        catpaw_web::intersection_observer::is_visible(cx, id)
+                    });
+                    ret(r, ctx)
+                },
+            },
+        );
+    }
     if def.id == I::Window {
         define_attr(
             ctx,

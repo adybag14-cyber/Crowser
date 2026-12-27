@@ -140,6 +140,8 @@ struct Target {
     /// -1 until the target has been looked at.
     previous_threshold_index: i32,
     previous_is_intersecting: bool,
+    previous_visible: bool,
+    last_observed: f64,
 }
 
 pub struct IntersectionObserverObject {
@@ -148,6 +150,8 @@ pub struct IntersectionObserverObject {
     root_margin: Margins,
     scroll_margin: Margins,
     thresholds: Vec<f64>,
+    delay: i32,
+    track_visibility: bool,
     targets: Vec<Target>,
     /// Entries waiting to be delivered.
     queued: Vec<ObjectId>,
@@ -258,6 +262,7 @@ struct Observation {
     intersection: Rect,
     ratio: f64,
     is_intersecting: bool,
+    visible: bool,
 }
 
 fn hidden() -> Observation {
@@ -266,6 +271,7 @@ fn hidden() -> Observation {
         intersection: EMPTY,
         ratio: 0.,
         is_intersecting: false,
+        visible: false,
     }
 }
 
@@ -342,6 +348,7 @@ fn observe(
             intersection: intersection.unwrap_or(EMPTY),
             ratio,
             is_intersecting: intersection.is_some(),
+            visible: false,
         }
     })
 }
@@ -372,6 +379,7 @@ pub(crate) struct Observers {
     task_queued: Cell<bool>,
     /// The DOM version the last update looked at.
     seen: Cell<Option<u64>>,
+    wakeup: Cell<Option<(i32, f64)>>,
 }
 
 /// Asks for a frame if targets may have moved since the last update: the
@@ -415,7 +423,7 @@ pub(crate) fn update(cx: &mut Cx<'_>) {
         // Geometry is computed with the object arena free: a layout can
         // touch other objects (adopted style sheets).
         let snapshot = page.try_with::<IntersectionObserverObject, _>(observer, |o| {
-            let targets: Vec<(NodeId, i32, bool)> = o
+            let targets: Vec<_> = o
                 .targets
                 .iter()
                 .map(|t| {
@@ -423,6 +431,8 @@ pub(crate) fn update(cx: &mut Cx<'_>) {
                         t.node,
                         t.previous_threshold_index,
                         t.previous_is_intersecting,
+                        t.previous_visible,
+                        t.last_observed,
                     )
                 })
                 .collect();
@@ -431,10 +441,13 @@ pub(crate) fn update(cx: &mut Cx<'_>) {
                 o.root_margin,
                 o.scroll_margin,
                 o.thresholds.clone(),
+                o.delay,
+                o.track_visibility,
                 targets,
             )
         });
-        let Some((root, root_margin, scroll_margin, thresholds, targets)) = snapshot else {
+        let Some((root, root_margin, scroll_margin, thresholds, delay, track, targets)) = snapshot
+        else {
             continue;
         };
         let root_in_document = {
@@ -451,35 +464,60 @@ pub(crate) fn update(cx: &mut Cx<'_>) {
         let root_bounds = root_bounds_of(page, root, root_margin, scroll_margin);
         let mut changed = Vec::new();
         let mut states = Vec::with_capacity(targets.len());
-        for (node, previous_index, previous_intersecting) in targets {
+        for (node, previous_index, previous_intersecting, previous_visible, last) in targets {
             let intersecting = {
                 let dom = page.dom.borrow();
                 intersects(&dom, root, node)
             };
-            let observation = if intersecting {
+            let mut observation = if intersecting {
                 observe(page, root, root_bounds, scroll_margin, node)
             } else {
-                Observation {
-                    bounding: EMPTY,
-                    intersection: EMPTY,
-                    ratio: 0.0,
-                    is_intersecting: false,
-                }
+                hidden()
             };
+            if track && observation.is_intersecting {
+                let r = observation.intersection;
+                observation.visible = crate::visibility::visible(
+                    page,
+                    node,
+                    catpaw_layout::Rect::new(
+                        r.x as f32,
+                        r.y as f32,
+                        r.width as f32,
+                        r.height as f32,
+                    ),
+                );
+            }
             let index = thresholds
                 .iter()
                 .position(|&threshold| threshold > observation.ratio)
                 .unwrap_or(thresholds.len()) as i32;
-            if index != previous_index || observation.is_intersecting != previous_intersecting {
+            let due = last + f64::from(delay);
+            let notify = index != previous_index
+                || observation.is_intersecting != previous_intersecting
+                || observation.visible != previous_visible;
+            if time < due {
+                if notify {
+                    request_update_at(page, due, time);
+                }
+                continue;
+            }
+            if notify {
                 changed.push((node, observation));
             }
-            states.push((node, index, observation.is_intersecting));
+            states.push((
+                node,
+                index,
+                observation.is_intersecting,
+                observation.visible,
+            ));
         }
         let _ = page.try_with::<IntersectionObserverObject, _>(observer, |o| {
-            for (node, index, intersecting) in &states {
+            for (node, index, intersecting, visible) in &states {
                 if let Some(target) = o.targets.iter_mut().find(|t| t.node == *node) {
                     target.previous_threshold_index = *index;
                     target.previous_is_intersecting = *intersecting;
+                    target.previous_visible = *visible;
+                    target.last_observed = time;
                 }
             }
         });
@@ -537,6 +575,34 @@ fn notify(cx: &mut Cx<'_>) {
         }
         cx.unpin(observer);
     }
+}
+
+fn request_update_at(page: &PageState, due: f64, now: f64) {
+    let timer = &page.intersection.wakeup;
+    if let Some((id, scheduled)) = timer.get() {
+        if scheduled <= due {
+            return;
+        }
+        event_loop::clear_timer(page, id);
+    }
+    let action = event_loop::TimerAction::Native(std::rc::Rc::new(|cx| {
+        cx.page.intersection.wakeup.set(None);
+        if !cx.page.intersection.observing.borrow().is_empty() {
+            event_loop::request_frame(cx.page);
+        }
+    }));
+    let id = event_loop::set_timer(page, action, (due - now).ceil().max(1.) as i32, false);
+    timer.set(Some((id, due)));
+}
+
+pub fn delay(cx: &Cx<'_>, id: ObjectId) -> Fallible<i32> {
+    observer(cx, id, |o| o.delay)
+}
+pub fn track_visibility(cx: &Cx<'_>, id: ObjectId) -> Fallible<bool> {
+    observer(cx, id, |o| o.track_visibility)
+}
+pub fn is_visible(cx: &Cx<'_>, id: ObjectId) -> Fallible<bool> {
+    entry(cx, id, |e| e.observation.visible)
 }
 
 fn observer<R>(
@@ -597,6 +663,10 @@ impl web::IntersectionObserverImpl for Web {
             root_margin,
             scroll_margin,
             thresholds,
+            track_visibility: options.track_visibility,
+            delay: options
+                .delay
+                .max(if options.track_visibility { 100 } else { 0 }),
             targets: Vec::new(),
             queued: Vec::new(),
         }))
@@ -634,6 +704,8 @@ impl web::IntersectionObserverImpl for Web {
                 node: target,
                 previous_threshold_index: -1,
                 previous_is_intersecting: false,
+                previous_visible: false,
+                last_observed: f64::NEG_INFINITY,
             });
             Some(o.targets.len() == 1)
         })?;

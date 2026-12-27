@@ -491,6 +491,62 @@ impl LayoutTree {
         self.local_projection(id)?.affine()
     }
 
+    /// Estimate the painted area of this box in document space, including
+    /// exterior shadows and the finite Gaussian support of filter effects.
+    pub fn painted_bounds(&self, id: BoxId) -> Option<Rect> {
+        fn inflated(r: Rect, amount: f32) -> Rect {
+            Rect::new(
+                r.x - amount,
+                r.y - amount,
+                r.width + 2. * amount,
+                r.height + 2. * amount,
+            )
+        }
+
+        let b = self.get(id);
+        let bounds = self.border_box(id);
+        let style = &b.style;
+        let mut ink = bounds;
+        let effects = style.get_effects();
+        for s in effects.box_shadow.0.iter().filter(|s| !s.inset) {
+            let shadow = inflated(
+                bounds.translate(s.base.horizontal.px(), s.base.vertical.px()),
+                s.spread.px() + 1.5 * s.base.blur.0.px(),
+            );
+            ink = ink.union(&shadow);
+        }
+        for filter in &*effects.filter.0 {
+            use style::values::computed::Filter;
+            match filter {
+                Filter::Blur(blur) => ink = inflated(ink, 3. * blur.0.px()),
+                Filter::DropShadow(s) => {
+                    ink = ink.union(&inflated(
+                        ink.translate(s.horizontal.px(), s.vertical.px()),
+                        3. * s.blur.0.px(),
+                    ))
+                }
+                _ => {}
+            }
+        }
+        let background = style.get_background();
+        let paint = b.kind == BoxKind::Replaced
+            || b.kind == BoxKind::InlineRoot
+            || !effects.box_shadow.0.is_empty()
+            || !effects.filter.0.is_empty()
+            || background
+                .background_color
+                .resolve_to_absolute(&style.clone_color())
+                .alpha
+                > 0.
+            || background
+                .background_image
+                .0
+                .iter()
+                .any(|i| !matches!(i, style::values::computed::image::Image::None))
+            || self.padding_box(id) != bounds;
+        paint.then_some(ink)
+    }
+
     pub fn visual_rect(&self, id: BoxId, rect: Rect) -> Rect {
         let mut transform: Option<crate::projection::Projection> = None;
         let mut current = Some(id);

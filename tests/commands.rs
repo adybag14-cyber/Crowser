@@ -6803,3 +6803,31 @@ fn disallowed_html_instruction_targets_stay_comments_at_eof() {
     ]);
     assert_eq!(out, json!([8, "?xml version"]));
 }
+
+#[test]
+fn intersection_visibility_accounts_for_occlusion_and_effects() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>div{position:absolute;left:0;top:0;width:80px;height:80px;background:red}</style>
+        <div id=observed></div><div id=overlay></div>
+        <script>
+          const log=[];
+          const io=new IntersectionObserver(([e])=>{
+            log.push([e.isVisible,e.isIntersecting]);
+            if(log.length===1)overlay.style.opacity='0';
+            if(log.length===2)observed.style.filter='blur(2px)';
+            if(log.length===3)io.disconnect();
+          },{trackVisibility:true,delay:100});
+          io.observe(observed);
+        </script>"#,
+        "--wait-function",
+        "log.length === 3",
+        "--script",
+        "[io.delay,io.trackVisibility,log]",
+    ]);
+    assert_eq!(
+        out,
+        json!([100, true, [[false, true], [true, true], [false, true]]])
+    );
+}

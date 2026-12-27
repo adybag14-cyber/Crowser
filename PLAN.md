@@ -419,3 +419,7 @@ The dev.72 native functional run completed with 14,585 passes. A strict Blood le
 ## Next native build
 
 Include scroll state, CSS events, top-level and frame refresh, opener lifetime, color schemes, typed CSS and parser updates. Continue with observer visibility and storage. Recheck HTML parsing timeouts in the native run.
+
+## Observer visibility
+
+The dev.79 native comparison uses 99d1992, before observer visibility. Retest its four parsing deadlines. The next feature work covers storage usage and quota errors in documents and workers.

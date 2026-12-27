@@ -463,3 +463,7 @@ Top-level document policies receive the original repeated HTTP fields. The comma
 ## 0.3.0-dev.79 development
 
 The HTML tokenizer distinguishes processing instructions from ordinary comments. The tree builder can apply [named template updates](https://html.spec.whatwg.org/multipage/scripting.html#find-markers) to a matching marker or nested range as content arrives. Unmatched templates retain inert content. Streaming setters, cross-document mutations during replacement and some namespace transitions remain incomplete. The [popup target algorithm](https://html.spec.whatwg.org/multipage/document-sequences.html#the-rules-for-choosing-a-navigable) limits forced noopener for cross-origin frames to strict same-origin policies.
+
+## 0.3.0-dev.80 development
+
+[Intersection visibility](https://w3c.github.io/IntersectionObserver/#visibility) accounts for ancestor effects, transforms, opacity, later paint layers and embedding frames. Visibility changes can trigger entries without a change in ratio. The delay applies per target and a timer requests a frame when a change has been throttled. The estimate uses rectangular paint bounds. Complex stacking, masks, fragmented elements, animated transforms and precise SVG ink extents are incomplete.
