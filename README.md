@@ -2,7 +2,7 @@
 
 Crowser is an independent Rust port of [Blood Browser](https://github.com/context-dot-dev/blood-browser) for extracting, automating and capturing web pages. The CLI, HTTP service and automation endpoints run in one native program. Chromium and Blood are separate test controls. Neither is required at runtime.
 
-[Portable preview 0.3.0-dev.33](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.33) · [Stable 0.2.2](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.2.2) · [Build](#build) · [Read a page](#read-a-page) · [Capture](#capture) · [Automate](#automate)
+[Portable preview 0.3.0-dev.40](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.40) · [Stable 0.2.2](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.2.2) · [Build](#build) · [Read a page](#read-a-page) · [Capture](#capture) · [Automate](#automate)
 
 ## Progress on the independent engine
 
@@ -34,7 +34,7 @@ The [100-pair run at cb76b14](bench/dev/0.3.0-dev.33.md) gave **21 Crowser wins*
 
 Use the browser with trusted input in an isolated environment. The dev.17 preview has an incomplete cross-origin redirect check. Dev.26 fixes that redirect check but lacks enforcement for frame-ancestors and X-Frame-Options. Use dev.33 or later for these embedding checks.
 
-[Preview 0.3.0-dev.33](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.33) and [stable 0.2.2](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.2.2) provide Windows, macOS, Linux glibc, Linux musl and Android CLI packages for x64 and ARM64. Verify SHA256SUMS before unpacking. The [packaging notes](packaging/README.md) link the verification jobs and detail platform limits. The preview packages cb76b14. The Apple silicon executable was cross-built on Intel macOS and has not been run on an Apple silicon host. Later changes to DOM performance, CSS gap rules and scoped custom elements are available on main.
+[Preview 0.3.0-dev.40](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.40) and [stable 0.2.2](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.2.2) provide Windows, macOS, Linux glibc, Linux musl and Android CLI packages for x64 and ARM64. Verify SHA256SUMS before unpacking. The [packaging notes](packaging/README.md) link the verification jobs and detail platform limits. The preview packages 384899b. Windows, Linux and macOS passed native checks on both architectures. Android binaries passed the API 28 Bionic checks. For HTTP/2 WebSockets, build the current source on main.
 
 Run `crowser version` or `.\crowser.exe version` from the unpacked directory.
 

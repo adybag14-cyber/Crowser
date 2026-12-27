@@ -1,6 +1,8 @@
 # Crowser downloads
 
-[Preview 0.3.0-dev.33](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.33) packages cb76b14. It adds network iframe embedding checks missing from dev.26. Use trusted pages in isolation. Nine packages passed the [original build](https://github.com/adybag14-cyber/Crowser/actions/runs/52039253018). The Apple silicon job and the [native retry](https://github.com/adybag14-cyber/Crowser/actions/runs/52040850392) were cancelled while queued. The [Intel Mac cross-build](https://github.com/adybag14-cyber/Crowser/actions/runs/52041754819) verified ARM64 Mach-O and the linker signature. Native Apple silicon execution is unverified. Both [Android API 28 runtime checks](https://github.com/adybag14-cyber/Crowser/actions/runs/52040886706) passed with the original artifacts. We verified all ten public archives and SHA256SUMS against the local files and the Git tag. For the preview, substitute 0.3.0-dev.33 in the example commands below and use its checksum file.
+[Preview 0.3.0-dev.40](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.40) packages 384899b. The [portable workflow](https://github.com/adybag14-cyber/Crowser/actions/runs/52045935901) passed all ten archive jobs, including native Apple silicon, and both Android Bionic checks. The public tag, SHA256SUMS manifest and all archive hashes were verified against the local files. For the preview, substitute 0.3.0-dev.40 in the example commands below and use the preview's checksum file. Use trusted content in isolation.
+
+The older dev.33 Mac ARM64 build was cross-compiled and lacked a native Apple silicon run. Dev.26 lacks enforcement for frame-ancestors and X-Frame-Options. Dev.17 also lacks a required Fetch redirect check.
 
 ## Stable 0.2.2
 
