@@ -148,6 +148,8 @@ Use the test files from the same commit as the executable. Later checks cover fu
 python3 tests/http_cache.py "$CROWSER"
 python3 tests/frame_order.py "$CROWSER"
 python3 tests/service_workers.py "$CROWSER"
+python3 tests/cors_redirects.py "$CROWSER"
+python3 tests/text_tracks.py "$CROWSER"
 python3 tests/paint_assets.py "$CROWSER"
 python3 tests/wpt/test_goal.py
 ```
@@ -155,3 +157,5 @@ python3 tests/wpt/test_goal.py
 The cache test uses a loopback HTTP origin, counts actual requests and verifies response bytes after reuse, bypass, invalidation and a conditional 304. The paint checks require Pillow and sample output pixels for backgrounds, transforms, SVG, masks and clips.
 
 The service worker test checks a port transferred to the worker and back with an already queued message. It also checks that a modified typed array is returned with the same port in both the graph and event list. Rust integration tests cover transfers into frames and dedicated workers, failed graph serialization, stream locking, and error data cloning.
+
+The redirect test uses two loopback servers to verify access checks on every redirect, including manual redirects, synchronous XHR and requests with credentials. It checks the paths the destination actually received. The text track test serves two caption resources and an invalid response. It verifies the cue contents, the live list, the events after source replacement and the original request count.

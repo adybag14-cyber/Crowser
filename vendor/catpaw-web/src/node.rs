@@ -512,6 +512,9 @@ pub(crate) fn remove(cx: &mut Cx<'_>, node: NodeId, suppress_observers: bool) {
         (parent, siblings.0, siblings.1)
     };
     crate::stylesheets::subtree_removed(cx.page, node);
+    if cx.dom().is_html_element(node, "track") {
+        crate::media_elements::tracks_changed(cx, parent);
+    }
     if cx.dom().is_html_element(node, "source") {
         crate::canvas::update_picture(cx.page, parent);
     }

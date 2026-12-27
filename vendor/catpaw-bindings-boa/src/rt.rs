@@ -278,6 +278,7 @@ pub struct Runtime {
     service: RefCell<Option<JsObject>>,
     stream_api: RefCell<Option<JsObject>>,
     motion_api: RefCell<Option<JsObject>>,
+    tracks_api: RefCell<Option<JsObject>>,
     frame_intrinsics: RefCell<HashMap<NodeId, JsObject>>,
     peers: peer::Registry,
     validation: RefCell<Option<JsObject>>,
@@ -399,6 +400,7 @@ impl Runtime {
             service: RefCell::new(None),
             stream_api: RefCell::new(None),
             motion_api: RefCell::new(None),
+            tracks_api: RefCell::new(None),
             frame_intrinsics: RefCell::new(HashMap::new()),
             peers: peer::Registry::default(),
             validation: RefCell::new(None),
@@ -2338,6 +2340,82 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
     for op in def.ops {
         define_op(ctx, member_holder, op);
     }
+    if def.id == I::HTMLTrackElement {
+        define_attr(
+            ctx,
+            member_holder,
+            &AttrDef {
+                name: "track",
+                setter: None,
+                getter: |this, _, ctx| {
+                    let id = this_node(this, I::HTMLTrackElement, ctx)?;
+                    let track =
+                        with_cx(ctx, |cx| catpaw_web::media_elements::element_track(cx, id));
+                    track.into_js(ctx)
+                },
+            },
+        );
+        define_attr(
+            ctx,
+            member_holder,
+            &AttrDef {
+                name: "kind",
+                getter: |this, _, ctx| {
+                    let id = this_node(this, I::HTMLTrackElement, ctx)?;
+                    let kind = with_cx(ctx, |cx| catpaw_web::media_elements::track_kind(cx, id));
+                    kind.into_js(ctx)
+                },
+                setter: Some(|this, args, ctx| {
+                    let id = this_node(this, I::HTMLTrackElement, ctx)?;
+                    let v = string_from_js(arg(args, 0), ctx)?;
+                    with_ce_reactions(ctx, |ctx| {
+                        let result =
+                            with_cx(ctx, |cx| catpaw_web::reflect::set_string(cx, id, "kind", v));
+                        ret(result, ctx)
+                    })
+                }),
+            },
+        );
+        define_attr(
+            ctx,
+            member_holder,
+            &AttrDef {
+                name: "readyState",
+                setter: None,
+                getter: |this, _, ctx| {
+                    this_node(this, I::HTMLTrackElement, ctx)?;
+                    track_call(ctx, "ready", std::slice::from_ref(this))
+                },
+            },
+        );
+    }
+    if def.id == I::TextTrack {
+        for key in ["cues", "activeCues"] {
+            let getter = NativeFunction::from_copy_closure(move |this, _, ctx| {
+                this_object(this, I::TextTrack, ctx)?;
+                track_call(ctx, key, std::slice::from_ref(this))
+            });
+            member_holder.insert_property(
+                JsString::from(key),
+                PropertyDescriptor::builder()
+                    .get(function(ctx, getter, key, 0, false))
+                    .enumerable(true)
+                    .configurable(true)
+                    .build(),
+            );
+        }
+        for key in ["addCue", "removeCue"] {
+            let method = NativeFunction::from_copy_closure(move |this, args, ctx| {
+                this_object(this, I::TextTrack, ctx)?;
+                require_args(args, 1, key)?;
+                track_call(ctx, key, &[this.clone(), arg(args, 0).clone()])
+            });
+            member_holder.insert_property(
+                JsString::from(key),
+                method_descriptor(function(ctx, method, key, 1, false)),
+            );
+        }
+    }
     if def.id == I::CanvasRenderingContext2D {
         define_op(
             ctx,
@@ -3473,6 +3551,34 @@ fn install_frame_properties(ctx: &mut Context, proto: &JsObject) {
     }
 }
 
+const TRACK_TYPES: &[&str] = &[
+    "VTTCue",
+    "VTTRegion",
+    "TextTrackCue",
+    "TextTrackCueList",
+    "TrackEvent",
+];
+
+fn tracks_api(ctx: &mut Context) -> JsResult<JsObject> {
+    let rt = runtime(ctx);
+    if let Some(api) = rt.tracks_api.borrow().clone() {
+        return Ok(api);
+    }
+    let api = extension_call(ctx, include_str!("extensions/tracks.js"), &[])?
+        .as_object()
+        .ok_or_else(illegal_invocation)?;
+    *rt.tracks_api.borrow_mut() = Some(api.clone());
+    Ok(api)
+}
+
+pub(crate) fn track_call(ctx: &mut Context, key: &str, args: &[JsValue]) -> JsResult<JsValue> {
+    tracks_api(ctx)?
+        .get(JsString::from(key), ctx)?
+        .as_callable()
+        .ok_or_else(illegal_invocation)?
+        .call(&JsValue::undefined(), args, ctx)
+}
+
 fn motion_api(ctx: &mut Context) -> JsResult<JsObject> {
     let rt = runtime(ctx);
     if let Some(api) = rt.motion_api.borrow().clone() {
@@ -4061,6 +4167,7 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
             "Animation" | "CSSAnimation" | "CSSTransition" => {
                 motion_api(ctx)?.get(JsString::from(key), ctx)?
             }
+            key if TRACK_TYPES.contains(&key) => tracks_api(ctx)?.get(JsString::from(key), ctx)?,
             key if STREAM_NAMES.contains(&key) => stream_api(ctx)?.get(JsString::from(key), ctx)?,
             _ => legacy_constructor(ctx, key)?,
         };
@@ -4168,7 +4275,7 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
         }
     }
     if rt.realm.get() == Realm::Window {
-        for &name in CSS_GROUPS {
+        for &name in CSS_GROUPS.iter().chain(TRACK_TYPES) {
             lazy_builtin(ctx, name);
         }
     }

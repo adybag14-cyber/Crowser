@@ -71,6 +71,24 @@ def test(exe, version):
     })()"""
     assert json.loads(run(str(exe),"eval","https://example.test/","--html",live,"--script",probe)) == [
         "ready",21,True,4]
+    if version.startswith("0.3.0-dev.") and int(version.rsplit(".",1)[-1])>=26:
+        columns = """<!doctype html><style>
+          main{width:110px;height:50px;columns:2;column-gap:10px;column-fill:auto}
+          section{height:125px}
+          </style><main><section></section></main><video></video>"""
+        validate = """(() => {
+          const media=document.querySelector("video");
+          const track=media.addTextTrack("captions"),cue=new VTTCue(0,5,"<i>Check</i>");
+          track.addCue(cue);
+          const section=document.querySelector("section");
+          const rects=Array.from(section.getClientRects(),r=>[r.width,r.height]);
+          let text="x".repeat(512);
+          const original=text;
+          for(let i=0;i<2400;i++)text+="ab";
+          return [track.cues[0]===cue,cue.getCueAsHTML().textContent,rects,text.length,original.length];
+        })()"""
+        assert json.loads(run(str(exe),"eval","--html",columns,"--script",validate)) == [
+            True,"Check",[[50,50],[50,50],[50,25]],5312,512]
     png = subprocess.check_output([str(exe),"screenshot","--html",doc,
                                    "--viewport","320x200"],timeout=60)
     assert png[:8] == b"\x89PNG\r\n\x1a\n"

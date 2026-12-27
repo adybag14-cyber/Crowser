@@ -69,6 +69,9 @@ pub trait ScriptHost {
     /// that is not a promise, with the value as the fulfillment.
     fn react(&mut self, value: &Value, token: u64);
 
+    /// Update the realm's WebVTT cue state for a media lifecycle change.
+    fn track_update(&mut self, action: &str, args: &[Value]) -> Fallible<()>;
+
     /// Evaluates a classic script. `url` and `line` label the source in
     /// stack traces.
     fn eval_script(&mut self, source: &str, url: &str, line: u32) -> Fallible<Value>;

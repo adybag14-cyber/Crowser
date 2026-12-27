@@ -244,5 +244,9 @@ The [dev.13 native comparison](bench/wpt/0.3.0-dev.13/README.md) needs another 2
 
 ### Media and automation
 
-- [ ] Connect markup and script-created text tracks, load WebVTT and expose cue lists and events.
+- [x] Connect markup and script-created text tracks, load WebVTT and expose cue lists and events.
 - [ ] Recheck the remaining page deadlines in a complete optimized build. One isolated improvement still needs confirmation.
+
+- [x] Check intermediate cross-origin redirects before following them. Verify allowed and denied requests independently from the track tests.
+- [ ] Verify and publish preview downloads with the updated redirect checks.
+- [ ] Add decoding, playback-driven media events and caption composition. Preserve the separate text track checks.

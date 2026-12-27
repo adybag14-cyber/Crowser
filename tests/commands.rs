@@ -3700,3 +3700,90 @@ fn growing_strings_preserve_old_snapshots_and_utf16_boundaries() {
     ]);
     assert_eq!(out, json!([true, true, true, 1, true, true]));
 }
+
+#[test]
+fn markup_tracks_and_script_tracks_share_a_live_ordered_list() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<video><track label="English" id="a" srclang="en"></video>"#,
+        "--script",
+        r#"
+        const v=document.querySelector('video'),t=v.firstChild, list=v.textTracks;
+        const manual=v.addTextTrack("metadata","Notes","en");
+        const later=document.createElement("track");later.kind="CAPTIONS";
+        v.appendChild(later);
+        const seen=[list.length,list[0]===t.track,list[1]===later.track,list[2]===manual,
+            t.kind,t.track.label,t.track.language,list.getTrackById("a")===t.track,
+            later.track.kind,manual.mode,t.track.mode,t.track.cues===null];
+        later.kind="invalid";t.label="Updated";
+        seen.push(t.track.label,later.track.kind,later.track===list[1]);
+        t.remove();seen.push(list.length,list[0]===later.track);seen
+        "#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            3,
+            true,
+            true,
+            true,
+            "subtitles",
+            "English",
+            "en",
+            true,
+            "captions",
+            "hidden",
+            "disabled",
+            true,
+            "Updated",
+            "metadata",
+            true,
+            2,
+            true
+        ])
+    );
+}
+
+#[test]
+fn live_webvtt_cues_sort_on_edit_and_move_between_tracks() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<video></video>",
+        "--script",
+        r#"
+        const v=document.querySelector("video"),first=v.addTextTrack("subtitles"),second=v.addTextTrack("metadata");
+        const a=new VTTCue(2,4,"one"), b=new VTTCue(2,7,"<b>two</b>"), c=new VTTCue(1,5,"three");
+        b.id="id2";
+        const cues=first.cues;
+        for(const cue of [a,b,c])first.addCue(cue);
+        const result=[cues instanceof TextTrackCueList,cues===first.cues,cues.length,
+          cues[0]===c,cues[1]===b,cues.getCueById("id2")===b,b.getCueAsHTML().firstChild.localName];
+        b.startTime=0;result.push(cues[0]===b);
+        second.addCue(b);result.push(cues.length,b.track===second,second.cues.length);
+        try{first.removeCue(b)}catch(e){result.push(e.name)}
+        v.currentTime=3;result.push(first.activeCues.length);
+        first.mode="disabled";result.push(first.cues===null);result
+        "#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true,
+            true,
+            3,
+            true,
+            true,
+            true,
+            "b",
+            true,
+            2,
+            true,
+            1,
+            "NotFoundError",
+            2,
+            true
+        ])
+    );
+}

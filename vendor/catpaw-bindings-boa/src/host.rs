@@ -253,6 +253,16 @@ impl<'a> BoaHost<'a> {
 }
 
 impl ScriptHost for BoaHost<'_> {
+    fn track_update(&mut self, action: &str, args: &[Value]) -> Fallible<()> {
+        let mut values = vec![JsString::from(action).into()];
+        for value in args {
+            values.push(self.js_value(value));
+        }
+        rt::track_call(self.ctx, "update", &values)
+            .map(|_| ())
+            .map_err(|e| rt::exception_from_js(e, self.ctx))
+    }
+
     fn call(&mut self, callback: &Callback, this: &Value, args: &[Value]) -> Fallible<Value> {
         let target = rt::rooted(&callback.root);
         let mut this_js = self.js_value(this);

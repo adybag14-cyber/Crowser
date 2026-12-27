@@ -653,6 +653,7 @@ fn maybe_fire_load(page: &PageState) {
 
 /// <https://html.spec.whatwg.org/multipage/#the-end>
 fn finish_parsing(cx: &mut Cx<'_>) {
+    crate::media_elements::finish_tracks(cx);
     set_ready_state(cx, DocumentReadyState::Interactive);
 
     stylesheets::wait_for_blocking_sheets(cx);
@@ -1002,6 +1003,12 @@ pub fn set_script_async(cx: &mut Cx<'_>, el: NodeId, value: bool) -> catpaw_js::
 
 /// Called after script inserted `inserted` under `parent`.
 pub(crate) fn nodes_inserted(cx: &mut Cx<'_>, parent: NodeId, inserted: &[NodeId]) {
+    if inserted
+        .iter()
+        .any(|&node| cx.dom().is_html_element(node, "track"))
+    {
+        crate::media_elements::tracks_changed(cx, parent);
+    }
     if cx.dom().is_html_element(parent, "picture") {
         crate::canvas::update_picture(cx.page, parent);
     }

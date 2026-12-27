@@ -639,10 +639,19 @@ impl Transfer {
 
     /// <https://fetch.spec.whatwg.org/#concept-cors-check>
     fn cors_check(&self, response: &NetResponse) -> Result<(), String> {
-        let allowed = response
-            .header("access-control-allow-origin")
-            .map(str::trim)
-            .ok_or("the response has no Access-Control-Allow-Origin header")?;
+        // A repeated allow-origin or allow-credentials field combines to
+        // a list, which cannot match the single value required by Fetch.
+        let single = |key: &str| {
+            let mut values = response
+                .headers
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case(key))
+                .map(|(_, value)| value.trim_matches([' ', '\t']));
+            let value = values.next()?;
+            values.next().is_none().then_some(value)
+        };
+        let allowed = single("access-control-allow-origin")
+            .ok_or("expected one Access-Control-Allow-Origin header")?;
         let with_credentials = self.with_credentials();
         if allowed == "*" {
             return if with_credentials {
@@ -660,12 +669,7 @@ impl Transfer {
                 "Access-Control-Allow-Origin is \"{allowed}\", which does not match the origin {origin}"
             ));
         }
-        if with_credentials
-            && response
-                .header("access-control-allow-credentials")
-                .map(str::trim)
-                != Some("true")
-        {
+        if with_credentials && single("access-control-allow-credentials") != Some("true") {
             return Err(
                 "Access-Control-Allow-Credentials must be \"true\" for a request with credentials"
                     .to_string(),
@@ -716,6 +720,14 @@ impl Transfer {
     fn on_response(&mut self, response: NetResponse) -> Step {
         if !is_redirect_status(response.status) {
             return Step::Deliver(self.finish(response));
+        }
+        // Check the response against the origin for *this* request
+        // before returning an opaque redirect or contacting another URL.
+        // This path also handles cached responses and synchronous XHR.
+        if self.tainting == Tainting::Cors
+            && let Err(reason) = self.cors_check(&response)
+        {
+            return Step::Deliver(Err(reason));
         }
         match self.redirect {
             Redirect::Error => {

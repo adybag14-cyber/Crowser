@@ -199,3 +199,9 @@ Crowser limits the number of columns and fragments per flow to 1,024 and limits 
 ## 0.3.0-dev.25 development
 
 Long JavaScript strings can now append short pieces without repeatedly copying the entire prefix. The [string view](vendor/boa_string/src/vtable/slice.rs) stores an immutable boundary into a shared append-only list. Reading the content materializes a contiguous buffer once per view. Pieces never point back into a prefix list. Branches and groups exceeding 2,048 pieces or 256 Ki UTF-16 code units of tail start a fresh list. Small additions retain the direct path.
+
+## 0.3.0-dev.26 development
+
+Crowser's [media element state](vendor/catpaw-web/src/media_elements.rs) now keeps markup and script-created tracks on one list. Source replacement cancels a pending load and clears the existing cue list. The [cue implementation](vendor/catpaw-bindings-boa/src/extensions/tracks.js) supports WebVTT timestamps, cue settings, basic regions and inert markup, with add, remove, seek and change notifications. The media element can be positioned by script. It has no audio or video decoder, no playback clock and no complete caption compositor. Active cues reflect supported script-driven seeks. Malformed input recovery, track selection and event timing are partial. See the [HTML text track model](https://html.spec.whatwg.org/multipage/media.html#text-tracks) and [WebVTT](https://www.w3.org/TR/webvtt1/).
+
+The shared Fetch and XHR [cross-origin checks](vendor/catpaw-web/src/cors.rs) validate redirect responses before using their location or exposing a manual redirect. An allow-origin response must supply exactly one matching field. Credentials require explicit permission. See [Fetch HTTP processing](https://fetch.spec.whatwg.org/#http-fetch) and [the CORS check](https://fetch.spec.whatwg.org/#cors-check). This is a partial browser implementation. Keep untrusted content separate from sensitive files, cookies and private services.

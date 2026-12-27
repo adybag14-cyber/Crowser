@@ -73,6 +73,9 @@ def validate(file, platform, version, commit):
             for crate in (b"html5ever",b"xmlparser",b"taffy",b"catpaw-js"):
                 assert any(line.startswith(crate+b"-") and line[len(crate)+1:][:1].isdigit()
                            for line in notices), crate
+        if version.startswith("0.3.0-dev.") and int(version.rsplit(".",1)[-1])>=26:
+            assert b"World Wide Web Consortium" in read(stem+"/licenses/w3c-counter-styles.txt")
+            assert b"boa_string-0.22.0" in read(stem+"/THIRD-PARTY.txt")
         info=json.loads(read(stem+"/BUILD.json"))
         assert (info["platform"],info["version"],info["target"])==(platform,version,PLATFORMS[platform])
         assert info["source"]==commit, (info["source"],commit)

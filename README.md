@@ -32,6 +32,8 @@ The [100-pair run at 00ca656](bench/dev/0.3.0-dev.17.md) gave **21 Crowser wins*
 
 ## Downloads
 
+Use the browser with trusted input in an isolated environment. The dev.17 preview has an incomplete cross-origin redirect check. Build from the current source for the corrected Fetch and XHR behavior.
+
 [Preview 0.3.0-dev.17](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.17) and [stable 0.2.2](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.2.2) provide Windows, macOS, Linux glibc, Linux musl and Android CLI packages for x64 and ARM64. Verify SHA256SUMS before unpacking. The [preview build](https://github.com/adybag14-cyber/Crowser/actions/runs/52019989387) tested both Mac architectures natively and both Android ABIs with the Android linker and Bionic. [Packaging notes](packaging/README.md) cover requirements and limitations. The preview contains 00ca656. For cross-frame port transfers, collapsed table borders, counter styles and block alignment, build the current source on main.
 
 Run `crowser version` or `.\crowser.exe version` from the unpacked directory.

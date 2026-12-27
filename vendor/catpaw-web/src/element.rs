@@ -99,6 +99,12 @@ fn attribute_changed(
             }
         }
     }
+    if local == "src"
+        && namespace.unwrap_or_default().is_empty()
+        && cx.dom().is_html_element(el, "track")
+    {
+        crate::media_elements::source_changed(cx, el);
+    }
     if local == "async"
         && namespace.unwrap_or_default().is_empty()
         && new.is_some()
