@@ -12,7 +12,7 @@ The [dev.106 native WPT comparison](bench/wpt/0.3.0-dev.106/README.md) leads Blo
 
 The [dev.98 native WPT comparison](bench/wpt/0.3.0-dev.98/README.md) first cleared both Blood totals with the same executable. Some visual references match when both images are white. The report shows the impact of two filters and the exact files Chromium passed that Crowser missed.
 
-The [dev.98 client comparison](bench/dev/CONTROLLER.md) passed 258 of 360 cases, including all 40 direct CDP cases. Blood passed 345. The remaining failures include 62 Playwright and 40 Puppeteer cases. Changes to the input and pointer implementation on main postdate this run.
+The [dev.112 client comparison](bench/dev/CONTROLLER.md) passed 267 of 360 cases including all 40 direct CDP cases. Blood passed 345. The native binary matched Blood on all 364 extraction inputs, and each matched 359 original expectations. The [full native comparison](bench/wpt/0.3.0-dev.112/README.md) passed 15,289 functional files and 18,107 visual references. The [portable workflow for this revision](https://github.com/adybag14-cyber/Crowser/actions/runs/52176355727) passed all twelve jobs. The Linux musl x64 archive matched the native extraction results and passed 44/49 smoke checks. The same five deep recursion checks timed out.
 
 ## 0.2.2 changes
 

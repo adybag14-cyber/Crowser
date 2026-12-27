@@ -538,7 +538,7 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Dev.112. Use local SVG bounds and transformed glyph clusters for element and Range geometry and handle image maps in hit testing. Validate transformed text, stroke-only paths and rounded boxes.
 
 - [x] Dev.106. Retain a lead on both main WPT totals and the two comparisons excluding white reference matches. Keep the full set of per-file failures and deadlines visible.
-- [ ] Dev.112. Compare the exact 466a5c8 native build on the pinned WPT set, upstream client cases, extraction and timing. Check all portable archives against the same source before publishing.
+- [x] Dev.112. Compare the exact 466a5c8 native build on WPT, upstream clients and extraction. Verify all ten portable archive digests, source and architecture. The next preview and timing comparison will include the additional changes through dev.116.
 
 - [x] Dev.113. Correct orthogonal block sizing, inline bidi isolates and overrides, RTL whitespace and plaintext paragraph direction. Validate all selected writing-mode tests and white-space visual comparisons independently from the full release run.
 

@@ -128,8 +128,9 @@ For the next two checkpoints keep the same three commands and concurrency counts
 | 271616b | 0.3.0-dev.98 | independent98 | ind98 |
 | 2020986 | 0.3.0-dev.106 | independent106 | ind106 |
 | 466a5c8 | 0.3.0-dev.112 | independent112 | ind112 |
+| a4e483a | 0.3.0-dev.116 | independent116 | ind116 |
 
-The final controller and streaming run uses additional workers to shorten the overall run. This changes scheduling pressure and can affect timeouts. The case list, per-file limits, flags, references and controls are unchanged. The 0.3.0-dev.4 build is used for the separate 360-case protocol matrix.
+The dev.5 controller and streaming run uses additional workers to shorten the overall run. This changes scheduling pressure and can affect timeouts. The case list, per-file limits, flags, references and controls are unchanged. The 0.3.0-dev.4 build is used for the separate 360-case protocol matrix.
 
 ```sh
 (cd "$TESTROOT" && sudo ./isolate.sh independent05 testharness ind05-harness 12)
@@ -144,6 +145,28 @@ python3 tests/wpt/history.py --through 0.3.0-dev.5
 The subsequent e876c6f change to same-document traversal and modal dialogs was checked separately in the debug profile with `./isolate.sh dialog06 testharness dialog-history 2 0 html/browsers/history/` after copying that debug executable into the lab as `dialog06`. Its 144 file outcomes are kept out of the native runs.
 
 The progress report compares the previous Rust result, current Rust result, Blood and Chromium by exact file ID. It verifies the control selection, Chromium binary, per-file outcome and subtest counts before counting gains and losses. Pass `--require-parity` to return a failing status if even one Chromium file pass is missing. A clean result on this selection would still require checking subtest identity and the rest of WPT before making a browser-wide claim.
+
+## Reproducing the native comparisons from dev.98 through dev.116
+
+Use the source commit, binary name and output prefix from the table. Copy the corresponding native binary into the prepared private lab. These runs use 12 functional workers, eight visual workers and three crash workers. The following example compares dev.116 with dev.112, assuming the older reports and pinned controls are already present. Use fresh result paths. The shell waits for all three processes.
+
+~~~sh
+(
+  cd "$TESTROOT" || exit 1
+  sudo ./isolate.sh independent116 testharness ind116-harness 12 & a=$!
+  sudo ./isolate.sh independent116 reftest ind116-ref 8 & b=$!
+  sudo ./isolate.sh independent116 crashtest ind116-crash 3 & c=$!
+  status=0
+  for worker in "$a" "$b" "$c"; do wait "$worker" || status=1; done
+  exit "$status"
+) || exit 1
+python3 tests/wpt/report.py "$TESTROOT" --secure-controls --version 0.3.0-dev.116 \
+  --binary independent116 --prefix ind116 --out bench/wpt/0.3.0-dev.116
+python3 tests/wpt/progress.py --version 0.3.0-dev.116 --previous 0.3.0-dev.112
+python3 tests/wpt/history.py --through 0.3.0-dev.116
+~~~
+
+The [browser client matrix](../../bench/dev/CONTROLLER.md) uses the upstream automation clients and a separate set of 360 named cases. Directory diagnostics never replace cases in a full run.
 
 ## Checking a changed visual result
 

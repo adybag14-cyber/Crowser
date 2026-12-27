@@ -1,5 +1,20 @@
 # Browser client compatibility
 
+## Dev.112
+
+The [native build at 466a5c8](https://github.com/adybag14-cyber/Crowser/commit/466a5c87b7b92b27f5c90d317d6f76623166106c) passed **267 of 360** upstream automation cases. Blood 0.1.1 passed **345**. Every case name and Blood result matches the previous report. The upstream scripts matched the pinned checkout byte for byte.
+
+| Client | Cases | Dev.98 | Dev.112 | Blood | Both dev.112 and Blood |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Playwright | 163 | 101 | 105 | 156 | 101 |
+| Puppeteer | 157 | 117 | 122 | 157 | 122 |
+| Direct CDP | 40 | 40 | 40 | 32 | 32 |
+| Total | 360 | 258 | 267 | 345 | 255 |
+
+Relative to dev.98, 9 cases started passing and 0 stopped passing. The new passes cover iframe computed styles, hover in both clients, filling a field, keyboard editing, replacing selected text, Unicode input and a selector deadline. Other development and compatibility jobs ran concurrently, which can affect timing. The [per-case inventory](0.3.0-dev.112-protocol.json) includes failures and client deadlines.
+
+The executable SHA-256 is `0c77c6f2c72044317910a6b1366af7a545ca90372630a1104196e062a1fe2f3a`. This matches the [complete dev.112 WPT run](../wpt/0.3.0-dev.112/README.md).
+
 ## Dev.98
 
 The [native preview source](https://github.com/adybag14-cyber/Crowser/commit/271616b3567493be330ff696061f1d0dfd363d48) passed **258 of 360** cases. Blood 0.1.1 passed **345**. The comparison uses the same 360 test names, including repeated names in occurrence order, and the same Blood results. The upstream case files and runner matched the [pinned checkout](https://github.com/context-dot-dev/blood-browser/tree/7930f96fe879378198cea02b83ea434246986418/tests/cdp) byte for byte.
@@ -32,7 +47,7 @@ The full run still missed 73 Playwright and 43 Puppeteer cases. One Playwright h
 
 ## Method
 
-The [driver](../../tests/cdp_matrix.py) runs the original [upstream tests](https://github.com/context-dot-dev/blood-browser/tree/7930f96fe879378198cea02b83ea434246986418/tests/cdp) with four requested jobs and an eight-second case timeout. Groups that exceed client limits are retried in smaller parts. The [comparison](../protocols.py) pairs each library and test name in occurrence order. All Blood outcomes use the existing control on this host. The two Crowser runs use separate native release builds. Portable archives are different binaries.
+The [driver](../../tests/cdp_matrix.py) runs the original [upstream tests](https://github.com/context-dot-dev/blood-browser/tree/7930f96fe879378198cea02b83ea434246986418/tests/cdp) with four requested jobs and an eight-second case timeout. Groups that exceed client limits are retried in smaller parts. The [comparison](../protocols.py) pairs each library and test name in occurrence order. All Blood outcomes use the existing control on this host. The Crowser runs use separate native release builds. Portable archives are different binaries.
 
 - [Earlier results](0.3.0-dev.2-protocol.json) use SHA-256 `00d575eb6bcb759d090c9725bea3fa215e67baad3f5decb8b3905e0099edce2f`.
 - [Controller results](0.3.0-dev.4-protocol.json) use SHA-256 `b1616a18a65edc73ddc38482fec4c1083258db41733ed6faf8f7b9b211863309`.
