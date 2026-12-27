@@ -7072,3 +7072,42 @@ fn trailing_collapsible_space_inside_inline_border_does_not_widen_it() {
     ]);
     assert_eq!(r, json!(true));
 }
+
+#[test]
+fn body_establishes_principal_flow_without_changing_computed_root_style() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>html{writing-mode:horizontal-tb}body{writing-mode:vertical-rl;margin:0}#box{width:30px;height:70px}</style><div id=box></div>"#,
+        "--viewport",
+        "300x200",
+        "--script",
+        r#"(()=>{
+          let root=document.documentElement;
+          const positions=()=>[getComputedStyle(root).writingMode,box.getBoundingClientRect().left];
+          let a=positions();document.body.style.writingMode='vertical-lr';let b=positions();
+          document.body.style.writingMode='sideways-lr';return [a,b,getComputedStyle(box).writingMode,box.getBoundingClientRect().top];
+       })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            ["horizontal-tb", 270],
+            ["horizontal-tb", 0],
+            "sideways-lr",
+            130
+        ])
+    );
+}
+
+#[test]
+fn sideways_lr_starts_at_the_lower_edge_and_preserves_atom_sizes() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>body{margin:0}div{writing-mode:sideways-lr;height:100px;width:80px;position:relative}</style><div><img id=a width=30 height=20><img id=b width=30 height=15></div>"#,
+        "--script",
+        "[a.offsetTop,b.offsetTop,a.offsetWidth,a.offsetHeight]",
+    ]);
+    assert_eq!(out, json!([80, 65, 30, 20]));
+}

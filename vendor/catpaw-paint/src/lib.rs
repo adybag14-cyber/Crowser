@@ -1336,7 +1336,12 @@ impl Painter<'_> {
                             let ascent = metrics.ascent * scale;
                             let x = (origin_x + block * scale + ascent).round() - ascent;
                             let y = origin_y + glyph.x * scale;
-                            if style.writing_mode.is_upright() {
+                            if mode.is_sideways_lr() {
+                                let y = origin_y + (tree.content_box(id).height - glyph.x) * scale;
+                                let x = (origin_x + (glyph.y - metrics.ascent) * scale).round()
+                                    + ascent;
+                                Transform::from_row(0., -scale, scale, 0., x, y)
+                            } else if style.writing_mode.is_upright() {
                                 let bounds = path.bounds();
                                 let center = if mode.is_vertical_rl() {
                                     track - (line.block_max_coord + line.block_min_coord) * 0.5

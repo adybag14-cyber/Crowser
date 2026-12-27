@@ -148,7 +148,13 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> 
 
     #[inline]
     fn direction(&self) -> taffy::Direction {
-        convert::direction(self.0.get_inherited_box().direction)
+        let mode = self.0.writing_mode;
+        if mode.is_vertical() && !mode.is_inline_tb() || mode.is_horizontal() && !mode.is_bidi_ltr()
+        {
+            taffy::Direction::Rtl
+        } else {
+            taffy::Direction::Ltr
+        }
     }
 
     #[inline]
@@ -350,7 +356,7 @@ impl<T: Deref<Target = ComputedValues>> taffy::BlockItemStyle for TaffyStyloStyl
                 !child.is_bidi_ltr()
             }
         } else {
-            child.is_vertical() && !child.is_bidi_ltr()
+            child.is_vertical() && !child.is_inline_tb()
         } ^ (!inline && self.1 == Axes::VerticalRl);
         let fraction = match value {
             A::CENTER => 0.5,

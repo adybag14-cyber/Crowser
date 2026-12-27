@@ -427,3 +427,5 @@
 - 18:30–18:34 UTC. Confirmed local main and GitHub match at 2e32e2c. Compared the dev.85 inventory and inspected native render pairs and Chromium geometry. CSS2 and writing modes account for 974 Blood-only visual passes. Many normal-flow mismatches put block descendants on a single inline line. Other pairs expose incorrect ordering of replaced content in RTL lines and missing support for sideways writing modes. Keep the measurement script and fixtures unchanged.
 
 - 18:34–18:42 UTC. Dev.86. Normal flow passed 723/795 visual files, up 74 with no losses against dev.85. Blood passed 712 and Chromium 790. Fixed the first attempt’s indentation regression and removed trailing spaces at closing borders. Verified all 268 Rust tests, Clippy and integration checks.
+
+- 18:42–18:46 UTC. Dev.87. Writing modes passed 615/1,174 visual files, gaining 105 and losing wm-propagation-body-042.html versus dev.85. The lost case involves the orientation of generated text in sideways flow. Verified 270 Rust tests, Clippy and integrations. Published [dev.86 normal flow](bench/wpt/diagnostics/0.3.0-dev.86/README.md).

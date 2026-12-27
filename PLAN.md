@@ -474,3 +474,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [ ] Recheck the same complete 50,743 IDs against Blood and Chromium. Maintain the functional lead and keep visual matches, blank matches and crash outcomes separate.
 
 - [x] Dev.86 splits nested inline boxes and resolves bidirectional inline objects. The normal-flow diagnostic reached 723/795. Verify again in the combined native run.
+
+- [x] Added principal flow propagation and sideways layout. Retest the remaining upright text case and inspect how intrinsic dimensions affect replaced elements.

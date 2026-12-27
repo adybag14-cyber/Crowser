@@ -815,6 +815,11 @@ impl LayoutTree {
                     }
                     _ => y,
                 };
+                let x = if self.boxes[id].style.writing_mode.is_sideways_lr() {
+                    width - x - output.size.width - margin.left - margin.right
+                } else {
+                    x
+                };
                 let mut location = Point {
                     x: pb.left + x + margin.left,
                     y: pb.top + y + margin.top,

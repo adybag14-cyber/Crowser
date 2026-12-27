@@ -50,9 +50,7 @@ pub enum WritingModeProperty {
     #[parse(aliases = "tb,tb-rl")]
     VerticalRl,
     VerticalLr,
-    #[cfg(feature = "gecko")]
     SidewaysRl,
-    #[cfg(feature = "gecko")]
     SidewaysLr,
 }
 
@@ -163,14 +161,12 @@ impl WritingMode {
                     flags.insert(WritingMode::INLINE_REVERSED);
                 }
             },
-            #[cfg(feature = "gecko")]
             WritingModeProperty::SidewaysRl => {
                 flags.insert(WritingMode::WRITING_MODE_SIDEWAYS_RL);
                 if direction == Direction::Rtl {
                     flags.insert(WritingMode::INLINE_REVERSED);
                 }
             },
-            #[cfg(feature = "gecko")]
             WritingModeProperty::SidewaysLr => {
                 flags.insert(WritingMode::WRITING_MODE_SIDEWAYS_LR);
                 if direction == Direction::Ltr {
@@ -179,7 +175,6 @@ impl WritingMode {
             },
         }
 
-        #[cfg(feature = "gecko")]
         {
             use crate::properties::longhands::text_orientation::computed_value::T as TextOrientation;
 
@@ -254,6 +249,12 @@ impl WritingMode {
     #[inline]
     pub fn is_sideways(&self) -> bool {
         self.intersects(WritingMode::VERTICAL_SIDEWAYS | WritingMode::TEXT_SIDEWAYS)
+    }
+
+    /// Sideways-lr projects the line from bottom to top before bidi ordering.
+    #[inline]
+    pub fn is_sideways_lr(&self) -> bool {
+        self.is_vertical_lr() && self.contains(WritingMode::VERTICAL_SIDEWAYS)
     }
 
     #[inline]

@@ -53,9 +53,34 @@ pub(crate) fn build(
     let Some(root) = dom.child_elements(dom.document()).next() else {
         return;
     };
-    let Some(style) = styles.primary_style(root) else {
+    let Some(mut style) = styles.primary_style(root) else {
         return;
     };
+    // The principal flow follows the first rendered body. Clone only
+    // the layout root so computed styles, logical sides and inheritance
+    // are left untouched. Containment prevents propagation.
+    let allows = |s: &ComputedValues| {
+        s.clone_contain().is_empty()
+            && s.clone_container_type().is_empty()
+            && s.clone_content_visibility() == style::values::computed::ContentVisibility::Visible
+    };
+    if dom.is_html_element(root, "html")
+        && allows(&style)
+        && let Some(body) = dom
+            .child_elements(root)
+            .filter(|&el| dom.is_html_element(el, "body"))
+            .filter_map(|el| styles.primary_style(el))
+            .find(|s| !s.get_box().display.is_none())
+        && body.writing_mode != style.writing_mode
+        && allows(&body)
+    {
+        let used = Arc::make_mut(&mut style);
+        used.writing_mode = body.writing_mode;
+        let inherited = used.mutate_inherited_box();
+        inherited.set_direction(body.clone_direction());
+        inherited.set_writing_mode(body.clone_writing_mode());
+        inherited.set_text_orientation(body.clone_text_orientation());
+    }
     tree.generated = crate::generated::Generated::collect(dom, styles, root);
     let mut builder = Builder {
         tree,

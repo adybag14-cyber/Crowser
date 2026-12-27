@@ -491,3 +491,7 @@ A DOM parser created in a same-origin child window tracks the constructor docume
 ## 0.3.0-dev.86 development
 
 In-flow blocks split enclosing inline boxes into separate lines without changing DOM parentage. The layout tree tracks all resulting fragments for client rects and outer border placement. Atomic inline boxes participate in bidirectional ordering as object replacement characters. Float interaction and decorations across complex splits remain partial.
+
+## 0.3.0-dev.87 development
+
+The first rendered HTML body supplies the [principal writing mode](https://drafts.csswg.org/css-writing-modes-4/#principal-flow) for layout when containment permits. Computed root styles retain the author’s values. Sideways writing modes project text, inline objects and text rectangles into the page. Vertical glyph selection, complex bidi ordering and some mixed-flow tables are incomplete.

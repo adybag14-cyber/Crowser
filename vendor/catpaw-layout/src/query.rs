@@ -1070,7 +1070,16 @@ impl LayoutTree {
             } else {
                 line.block_min_coord + line.block_max_coord - run.baseline() - metrics.descent
             };
-            Rect::new(x, left, extent, run.advance())
+            if mode.is_sideways_lr() {
+                Rect::new(
+                    top,
+                    origin.height - left - run.advance(),
+                    extent,
+                    run.advance(),
+                )
+            } else {
+                Rect::new(x, left, extent, run.advance())
+            }
         } else {
             Rect::new(left, top, run.advance(), extent)
         };
@@ -1220,9 +1229,13 @@ impl LayoutTree {
         let mut bottom = client.height;
         if let Some(context) = &b.inline {
             // Scroll extents are measured inside the border.
-            right = right
-                .max(context.layout.full_width() + b.layout.padding.left + b.layout.padding.right);
-            bottom = bottom.max(context.height + b.layout.padding.top + b.layout.padding.bottom);
+            let (w, h) = if b.style.writing_mode.is_vertical() {
+                (context.height, context.layout.full_width())
+            } else {
+                (context.layout.full_width(), context.height)
+            };
+            right = right.max(w + b.layout.padding.left + b.layout.padding.right);
+            bottom = bottom.max(h + b.layout.padding.top + b.layout.padding.bottom);
         }
         // The children's margin boxes, and what each shows past its own
         // box without clipping it (a child of fixed height whose content
