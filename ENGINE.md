@@ -431,3 +431,7 @@ Script can inspect and edit [keyframe rules](https://drafts.csswg.org/css-animat
 ## 0.3.0-dev.71 development
 
 Keyframe effects support additive and accumulating composition at creation. The [Web Animations Level 2 iteration composite option](https://drafts.csswg.org/web-animations-2/#iteration-composite-operation) accumulates the last frame for completed iterations before interpolating the next segment. Properties without suitable arithmetic retain their replacement values. Changing these options after creation is still unsupported.
+
+## 0.3.0-dev.72 development
+
+Lazy audio and video elements wait until document load and a nearby visible box before requesting media. Explicit playback and eager loading can resume a request. Decoded video dimensions take part in layout and viewport captures. Video poster rescheduling, WebM and mid-stream changes of size remain incomplete.

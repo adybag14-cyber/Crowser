@@ -346,7 +346,7 @@ impl LayoutTree {
                 b.style.clone_mix_blend_mode() != style::computed_values::mix_blend_mode::T::Normal;
             if b.kind == BoxKind::Replaced
                 && let Some(el) = b.node
-                && input.dom.is_html_element(el, "img")
+                && (input.dom.is_html_element(el, "img") || input.dom.is_html_element(el, "video"))
                 && let Some((w, h)) = (input.image_size)(el)
                 && w > 0
                 && h > 0

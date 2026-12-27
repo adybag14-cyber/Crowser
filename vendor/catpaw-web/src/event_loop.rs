@@ -516,6 +516,7 @@ pub fn run(cx: &mut Cx<'_>, limits: &LoopLimits) -> LoopReport {
 
         crate::frames::resume_lazy(cx.page);
         crate::canvas::resume_lazy(cx.page);
+        crate::media_elements::resume_lazy(cx);
         crate::intersection_observer::request_frame_if_stale(cx.page);
         crate::resize_observer::request_frame_if_stale(cx.page);
         let frame = if crate::view_transitions::holding(cx.page) {

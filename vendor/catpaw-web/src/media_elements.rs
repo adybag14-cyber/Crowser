@@ -89,6 +89,7 @@ struct Playback {
     promises: Vec<PromiseRef>,
     error: Option<ObjectId>,
     autoplay: bool,
+    deferred: bool,
 }
 
 impl Default for Playback {
@@ -109,6 +110,7 @@ impl Default for Playback {
             promises: vec![],
             error: None,
             autoplay: true,
+            deferred: false,
         }
     }
 }
@@ -356,6 +358,58 @@ fn loaded(cx: &mut Cx<'_>, id: NodeId, generation: u64, clip: Clip) {
 }
 
 pub(crate) fn select_resource(cx: &mut Cx<'_>, id: NodeId, reload: bool) {
+    select_now(cx, id, reload, false)
+}
+
+/// Lazy media waits for a connected, rendered box. Re-evaluate after
+/// tasks so scrolling, visibility and source changes take effect together.
+pub(crate) fn resume_lazy(cx: &mut Cx<'_>) {
+    let page = cx.page;
+    if page.media.borrow().is_empty() {
+        return;
+    }
+    let pending: Vec<_> = page
+        .media
+        .borrow()
+        .iter()
+        .filter_map(|(&id, s)| s.playback.deferred.then_some(id))
+        .collect();
+    let mut changed = false;
+    for id in pending {
+        let lazy = {
+            let dom = page.dom.borrow();
+            if !dom.contains(id) {
+                continue;
+            }
+            let lazy = dom
+                .attr(id, "loading")
+                .is_some_and(|v| v.eq_ignore_ascii_case("lazy"));
+            if lazy
+                && (!dom.is_connected(id)
+                    || dom.is_html_element(id, "audio") && dom.attr(id, "controls").is_none()
+                    || page.document_state.borrow().ready_state
+                        != web::DocumentReadyState::Complete)
+            {
+                continue;
+            }
+            lazy
+        };
+        if lazy && !crate::intersection_observer::near_viewport(page, id) {
+            continue;
+        }
+        with_state(cx, id, |s| {
+            s.playback.deferred = false;
+            s.playback.network = 0;
+        });
+        select_now(cx, id, true, true);
+        changed = true;
+    }
+    if changed {
+        cx.checkpoint();
+    }
+}
+
+fn select_now(cx: &mut Cx<'_>, id: NodeId, reload: bool, resuming: bool) {
     if !cx.page.config.load_media || !cx.dom().contains(id) || !is_media(&cx.dom(), id) {
         return;
     }
@@ -434,6 +488,19 @@ pub(crate) fn select_resource(cx: &mut Cx<'_>, id: NodeId, reload: bool) {
         }
     }
     if src.is_none() {
+        return;
+    }
+    if !resuming
+        && !cx.page.config.sandbox_scripts
+        && cx
+            .dom()
+            .attr(id, "loading")
+            .is_some_and(|v| v.eq_ignore_ascii_case("lazy"))
+    {
+        with_state(cx, id, |s| {
+            s.playback.network = 1;
+            s.playback.deferred = true;
+        });
         return;
     }
     if preload && !reload {
@@ -542,6 +609,12 @@ pub(crate) fn muted_attribute(cx: &mut Cx<'_>, id: NodeId, value: bool) {
     if let Some(s) = cx.page.media.borrow_mut().get_mut(&id) {
         s.muted = value;
     }
+}
+
+pub fn video_size(page: &crate::PageState, id: NodeId) -> Option<(u32, u32)> {
+    let media = page.media.borrow();
+    let size = media.get(&id)?.playback.clip.as_ref()?.size;
+    (size.0 > 0 && size.1 > 0).then_some(size)
 }
 
 pub fn video_frame(page: &crate::PageState, id: NodeId) -> Option<(catpaw_paint::Pixmap, bool)> {
@@ -739,7 +812,10 @@ impl web::HTMLMediaElementImpl for Web {
             return Ok(promise);
         }
         if network == 0 || (network == 1 && empty) {
-            select_resource(cx, this, true);
+            if with_state(cx, this, |s| s.playback.deferred) {
+                with_state(cx, this, |s| s.playback.network = 0);
+            }
+            select_now(cx, this, true, true);
         }
         let (was_paused, generation, ready) = with_state(cx, this, |s| {
             let p = &mut s.playback;

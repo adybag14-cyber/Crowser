@@ -131,6 +131,9 @@ pub(crate) fn update_layout(page: &PageState, engine: &mut StyleEngine, dom: &Do
                     dom,
                     styles: engine,
                     image_size: &|node| {
+                        if dom.is_html_element(node, "video") {
+                            return crate::media_elements::video_size(page, node);
+                        }
                         let (w, h, ready, _) = page.canvases.image_info(node);
                         ready.then_some((w, h))
                     },

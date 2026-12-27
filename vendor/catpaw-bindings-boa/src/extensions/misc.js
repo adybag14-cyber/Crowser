@@ -64,6 +64,9 @@
     for (const key of ["srcset", "sizes", "media", "type"]) reflect(proto, key);
   }
   if (name === "HTMLMediaElement") {
+    define(proto, "loading", function () {
+      return this.getAttribute("loading")?.toLowerCase() === "lazy" ? "lazy" : "eager";
+    }, function (v) { this.setAttribute("loading", String(v)); });
     define(proto,"preload",function(){
       const v=this.getAttribute("preload")?.toLowerCase();
       return v === "" || v === "auto" ? "auto" : v === "none" ? "none" : "metadata";

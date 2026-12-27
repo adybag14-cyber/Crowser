@@ -20,6 +20,7 @@ def silence():
 
 class Media(Handler):
     def do_GET(self):
+        self.server.seen.append(self.path)
         kind, body = self.server.files[self.path]
         self.send_response(200)
         self.send_header("Content-Type",kind)
@@ -79,12 +80,41 @@ def probe(binary,base,path):
         assert w>0 and h>0 and duration>0 and pixel[1]>100 and pixel[0]<60 and pixel[3]==255,data
 
 
+def deferred(binary,base,site):
+    site.files["/lazy"]=("text/html",b"""<!doctype html><body>
+      <div style="height:10000px"></div>
+      <audio controls id="pending" loading="lazy" src="/visible.wav"></audio>
+      <audio controls hidden loading="lazy" src="/hidden.wav"></audio>
+      <script>
+        const order=[];
+        const detached=document.createElement("audio");
+        detached.loading="lazy";
+        detached.src="/detached.wav";
+        pending.onloadstart=()=>order.push("start");
+        pending.onloadeddata=()=>{order.push("loaded");window.done=true};
+        onload=()=>{order.push("window",pending.readyState);pending.scrollIntoView()};
+      </script>""")
+    for path in ["/visible.wav","/hidden.wav","/detached.wav"]:
+        site.files[path]=("audio/wav",silence())
+    site.seen.clear()
+    result=subprocess.run([binary,"eval",base+"/lazy","--json","--timeout","9000",
+                           "--wait-function","!!window.done","--script","order"],
+                          capture_output=True,text=True,timeout=12)
+    assert result.returncode==0,(result.stdout[:500],result.stderr[:500],site.seen)
+    values=json.loads(result.stdout)["data"]
+    assert values==["window",0,"start","loaded"],values
+    assert site.seen==["/lazy","/visible.wav"],site.seen
+    print("Only the deferred audio scrolled into view was fetched")
+
+
 if __name__=="__main__":
     binary=str(Path(sys.argv[1]).resolve())
     with origin(Media) as (site,base):
         site.files={"/":("text/html",PAGE),"/video":("text/html",PAGE),
                     "/broken":("audio/mpeg",b"bad stream"),"/silence.wav":("audio/wav",silence())}
+        site.seen=[]
         probe(binary,base,"/")
+        deferred(binary,base,site)
         if len(sys.argv)>2:
             site.files["/green"]=("video/mp4",(Path(sys.argv[2])/"media/2x2-green.mp4").read_bytes())
             probe(binary,base,"/video")

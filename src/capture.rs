@@ -336,6 +336,13 @@ pub fn paint(
                     styles,
                     fonts: &fonts,
                     image_size: &|node| {
+                        if d.is_html_element(node, "video")
+                            && let Content::Live(page) = &tab.content
+                            && let Some(size) =
+                                catpaw_web::media_elements::video_size(page.state(), node)
+                        {
+                            return Some(size);
+                        }
                         images.get(&node).map(|image| {
                             let density = densities.get(&node).copied().unwrap_or(1.);
                             (
