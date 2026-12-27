@@ -484,3 +484,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 
 - [x] Add offset paths and exercise visual and functional cases.
 - [ ] Verify the five revisions together under the native profile, including the motion interpolation deadlines. Check multicolumn continuation and overflow geometry next.
+
+- [x] Include positioned overflow when assigning fragments. Check fragment expansion, spanners and wrapping next. Keep both Blood thresholds and the matched Chromium pass set in view.

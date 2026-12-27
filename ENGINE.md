@@ -507,3 +507,7 @@ The screenshot path composites committed frame surfaces with alpha and a shared 
 ## 0.3.0-dev.90 development
 
 [Motion path geometry](https://www.w3.org/TR/motion-1/#offset-transform) now drives the same matrix for layout queries, hit testing and rendering. Rays use the reference box and anchor. Circles, ellipses, polygons, rectangular paths and SVG path strings use arc length, tangents and closed-path wrapping. Referenced SVG elements, rounded corners on inset paths and CSS shape() commands remain incomplete.
+
+## 0.3.0-dev.91 development
+
+Column layout accounts for visible overflow below the normal flow, including descendants of positioned boxes. Absolute and fixed children positioned directly against the container use its full dimensions. Nested column, replaced and overflow clipping boundaries limit traversal.

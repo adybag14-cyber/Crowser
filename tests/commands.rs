@@ -7235,3 +7235,28 @@ fn offset_path_string_starts_at_positioned_box_and_wraps_closed_paths() {
     ]);
     assert_eq!(out, json!([187, 45]));
 }
+
+#[test]
+fn column_flow_includes_overflow_but_positions_direct_absolute_children_in_full_box() {
+    let source = r#"<!doctype html><style>
+    body{margin:0}main{width:100px;height:100px;columns:2;column-gap:0;column-fill:auto;position:relative}
+    section{position:relative}#child{position:absolute;top:100px;width:50px;height:200px;background:green}
+    #bottom{position:absolute;bottom:0;right:0;width:50px;height:40px;background:red}
+    </style><main><section><div id=child></div></section><div id=bottom></div></main>"#;
+    let out = json(&[
+        "eval",
+        "--html",
+        source,
+        "--script",
+        r#"[...child.getClientRects(),...bottom.getClientRects()].map(r=>[r.x,r.y,r.width,r.height])"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([[50, 0, 50, 100], [100, 0, 50, 100], [50, 60, 50, 40]])
+    );
+    let bytes = run(&["screenshot", "--html", source, "--viewport", "170x120"]);
+    let image = image::load_from_memory(&bytes).unwrap().to_rgb8();
+    assert_eq!(image.get_pixel(60, 30).0, [0, 128, 0]);
+    assert_eq!(image.get_pixel(60, 75).0, [255, 0, 0]);
+    assert_eq!(image.get_pixel(120, 80).0, [0, 128, 0]);
+}

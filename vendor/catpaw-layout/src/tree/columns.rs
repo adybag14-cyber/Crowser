@@ -240,6 +240,31 @@ impl LayoutTree {
         rects
     }
 
+    /// A normal-flow container may have zero height while descendants
+    /// of a positioned containing block still extend into later columns.
+    /// Descend only through overflow that participates in this flow.
+    fn flow_extent(&self, root: BoxId, inset: f32) -> f32 {
+        let mut bottom = 0.0_f32;
+        let mut todo = vec![(root, -inset)];
+        while let Some((parent, top)) = todo.pop() {
+            for &id in &self.boxes[parent].children {
+                let b = &self.boxes[id];
+                if parent == root && self.positioned_in_columns(root, id) {
+                    continue;
+                }
+                let y = top + b.layout.location.y;
+                bottom = bottom.max(y + b.layout.size.height);
+                if !self.clips_overflow(id)
+                    && self.columns(id).is_empty()
+                    && b.kind != BoxKind::Replaced
+                {
+                    todo.push((id, y));
+                }
+            }
+        }
+        bottom
+    }
+
     fn column_breaks(&self, id: BoxId, offset: f32) -> Breaks {
         let mut result = Breaks::default();
         let mut nodes = vec![(id, -offset)];
@@ -576,6 +601,9 @@ impl LayoutTree {
             let delta = self.collect_spanners(id, origin, available, input, &mut groups, 0);
             extent = (extent + delta).max(0.);
         }
+        if limit.is_some() {
+            extent = extent.max(self.flow_extent(id, pb.top));
+        }
         let breaks = self.column_breaks(id, pb.top);
         let mut cursor = 0.;
         let mut row_top = 0.;
@@ -672,6 +700,24 @@ impl LayoutTree {
             width: outer_width,
             height,
         };
+        // The multicol box establishes an unfragmented containing block
+        // for its own positioned children. Re-resolve definite insets and
+        // percentages against the full box, not a single column.
+        if inputs.run_mode == RunMode::PerformLayout {
+            for child in self.boxes[id].children.clone() {
+                if self.positioned_in_columns(id, child) {
+                    let offsets = self.style_of(child.to_taffy()).inset();
+                    let old = self.boxes[child].layout.location;
+                    self.layout_absolute_child(child, output.size, border, pb);
+                    if offsets.left.is_auto() && offsets.right.is_auto() {
+                        self.boxes[child].layout.location.x = old.x;
+                    }
+                    if offsets.top.is_auto() && offsets.bottom.is_auto() {
+                        self.boxes[child].layout.location.y = old.y;
+                    }
+                }
+            }
+        }
         output.scrollable_overflow_rect = taffy::Rect {
             left: if reverse {
                 (available - advance).min(0.)

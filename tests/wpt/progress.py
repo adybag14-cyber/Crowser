@@ -106,6 +106,9 @@ def main():
     before,latest,control=previous[0],current[0],blood[0]
     gaps=any(row["need"] for row in results.values())
     extra=[]
+    if args.version=="0.3.0-dev.90":
+        extra.append("- The bf03ed4 run used the same pinned files, controls, deadlines and worker counts as dev.85. Concurrent activity can affect timing.")
+        extra.append("- Changes include anonymous blocks, bidi ordering, principal writing modes, replaced element sizing, embedded surfaces and motion paths.")
     if args.version=="0.3.0-dev.85":
         extra.append("- The 1454fd5 run used the same pinned files, controls, deadlines and worker counts as dev.79. Concurrent activity can affect timing.")
         extra.append("- This build adds visibility and delay for observers, live storage estimates, baseline alignment, document URL and CSS fixes, and frame parser and referrer handling.")
