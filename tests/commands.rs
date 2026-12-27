@@ -5459,3 +5459,28 @@ fn pixel_apis_enforce_ranges_and_path_edges_are_inclusive() {
         ])
     );
 }
+
+#[test]
+fn canvas_typography_state_is_saved_and_invalid_values_are_ignored() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><canvas id="paper" style="font-size:40px"></canvas>"#,
+        "--script",
+        r#"const c=paper.getContext("2d"); const state=()=>[c.fontKerning,c.fontStretch,c.fontVariantCaps,c.textRendering];
+        let a=[state()];c.font="50% serif";a.push(c.font);c.save();
+        c.fontKerning="none";c.fontStretch="expanded";c.textRendering="optimizeSpeed";c.fontVariantCaps="small-caps";
+        c.fontKerning="AUTO";c.fontStretch="wide";a.push(state());c.restore();a.push(state());
+        c.font="10px {bogus}";a.push(c.font);a"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            ["auto", "normal", "normal", "auto"],
+            "20px serif",
+            ["none", "expanded", "small-caps", "optimizeSpeed"],
+            ["auto", "normal", "normal", "auto"],
+            "20px serif"
+        ])
+    );
+}

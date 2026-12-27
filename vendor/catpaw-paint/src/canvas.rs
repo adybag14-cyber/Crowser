@@ -118,6 +118,7 @@ pub struct Font {
     pub size: f32,
     pub weight: f32,
     pub italic: bool,
+    pub small_caps: bool,
     /// The shorthand as `font` reports it.
     pub css: String,
 }
@@ -129,6 +130,7 @@ impl Default for Font {
             size: 10.0,
             weight: 400.0,
             italic: false,
+            small_caps: false,
             css: "10px sans-serif".to_string(),
         }
     }
@@ -138,8 +140,9 @@ impl Font {
     /// Reads `[style] [variant] [weight] size[/line-height] family, ...`;
     /// `None` when the shorthand is not understood (the context keeps its
     /// font then).
-    pub fn parse(css: &str) -> Option<Self> {
+    pub fn parse(css: &str, base: f32) -> Option<Self> {
         let mut italic = false;
+        let mut small_caps = false;
         let mut weight = 400.0f32;
         let mut size = None;
         let mut rest = String::new();
@@ -147,7 +150,8 @@ impl Font {
         for token in tokens.by_ref() {
             let lower = token.to_ascii_lowercase();
             match lower.as_str() {
-                "normal" | "small-caps" => {}
+                "normal" => {}
+                "small-caps" => small_caps = true,
                 "italic" | "oblique" => italic = true,
                 "bold" | "bolder" => weight = 700.0,
                 "lighter" => weight = 300.0,
@@ -156,7 +160,7 @@ impl Font {
                 }
                 _ => {
                     let size_part = lower.split('/').next().unwrap_or(&lower);
-                    size = Some(parse_length(size_part)?);
+                    size = Some(parse_length(size_part, base)?);
                     break;
                 }
             }
@@ -194,6 +198,9 @@ impl Font {
         if italic {
             canonical.push_str("italic ");
         }
+        if small_caps {
+            canonical.push_str("small-caps ");
+        }
         if weight != 400.0 {
             if weight == 700.0 {
                 canonical.push_str("bold ");
@@ -229,6 +236,7 @@ impl Font {
             size,
             weight,
             italic,
+            small_caps,
             css: canonical,
         })
     }
@@ -243,15 +251,16 @@ fn trim_float(v: f32) -> String {
     }
 }
 
-fn parse_length(s: &str) -> Option<f32> {
+fn parse_length(s: &str, base: f32) -> Option<f32> {
     let (number, unit) = s.split_at(s.find(|c: char| c.is_ascii_alphabetic() || c == '%')?);
     let value: f32 = number.parse().ok()?;
     let px = match unit {
         "px" => value,
         "pt" => value * 4.0 / 3.0,
         "pc" => value * 16.0,
-        "em" | "rem" => value * 16.0,
-        "%" => value / 100.0 * 16.0,
+        "em" => value * base,
+        "rem" => value * 16.,
+        "%" => value / 100.0 * base,
         "in" => value * 96.0,
         "cm" => value * 96.0 / 2.54,
         "mm" => value * 96.0 / 25.4,
@@ -348,6 +357,10 @@ pub struct State {
     pub composite: String,
     pub clip: Option<Arc<Mask>>,
     pub font: Font,
+    pub font_kerning: &'static str,
+    pub font_stretch: &'static str,
+    pub font_caps: &'static str,
+    pub text_rendering: &'static str,
     pub text_align: TextAlign,
     pub text_baseline: TextBaseline,
     pub direction_rtl: bool,
@@ -376,6 +389,10 @@ impl Default for State {
             composite: "source-over".to_string(),
             clip: None,
             font: Font::default(),
+            font_kerning: "auto",
+            font_stretch: "normal",
+            font_caps: "normal",
+            text_rendering: "auto",
             text_align: TextAlign::Start,
             text_baseline: TextBaseline::Alphabetic,
             direction_rtl: false,
@@ -1353,6 +1370,42 @@ impl Canvas2d {
             std::borrow::Cow::Owned(font.families.clone()),
         )));
         builder.push_default(StyleProperty::FontSize(font.size));
+        use catpaw_text::parley::style::{FontFeatures, FontWidth};
+        let ratio = match self.state.font_stretch {
+            "ultra-condensed" => 0.5,
+            "extra-condensed" => 0.625,
+            "condensed" => 0.75,
+            "semi-condensed" => 0.875,
+            "semi-expanded" => 1.125,
+            "expanded" => 1.25,
+            "extra-expanded" => 1.5,
+            "ultra-expanded" => 2.0,
+            _ => 1.0,
+        };
+        builder.push_default(StyleProperty::FontWidth(FontWidth::from_ratio(ratio)));
+        let mut features = Vec::new();
+        match (self.state.font_kerning, self.state.text_rendering) {
+            ("none", _) | ("auto", "optimizeSpeed") => features.push(r#""kern" 0"#),
+            ("normal", _) | ("auto", "optimizeLegibility") => features.push(r#""kern" 1"#),
+            _ => {}
+        }
+        if self.state.text_rendering == "optimizeSpeed" {
+            features.push(r#""liga" 0"#);
+        }
+        match self.state.font_caps {
+            "small-caps" => features.push(r#""smcp""#),
+            "all-small-caps" => features.push(r#""smcp", "c2sc""#),
+            "petite-caps" => features.push(r#""pcap""#),
+            "all-petite-caps" => features.push(r#""pcap", "c2pc""#),
+            "unicase" => features.push(r#""unic""#),
+            "titling-caps" => features.push(r#""titl""#),
+            _ => {}
+        }
+        if !features.is_empty() {
+            builder.push_default(StyleProperty::FontFeatures(FontFeatures::Source(
+                std::borrow::Cow::Owned(features.join(", ")),
+            )));
+        }
         builder.push_default(StyleProperty::LetterSpacing(
             self.state.letter_spacing.resolve(font.size),
         ));

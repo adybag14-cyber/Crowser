@@ -1637,6 +1637,62 @@ impl web::CanvasPathDrawingStylesImpl for Web {
     }
 }
 
+pub fn typography(
+    cx: &Cx<'_>,
+    this: ObjectId,
+    property: &str,
+    value: Option<&str>,
+) -> Fallible<String> {
+    with_canvas(cx, this, |canvas| {
+        let state = canvas.state_mut();
+        let (slot, values): (&mut &'static str, &[&'static str]) = match property {
+            "fontKerning" => (&mut state.font_kerning, &["auto", "normal", "none"]),
+            "fontStretch" => (
+                &mut state.font_stretch,
+                &[
+                    "ultra-condensed",
+                    "extra-condensed",
+                    "condensed",
+                    "semi-condensed",
+                    "normal",
+                    "semi-expanded",
+                    "expanded",
+                    "extra-expanded",
+                    "ultra-expanded",
+                ],
+            ),
+            "fontVariantCaps" => (
+                &mut state.font_caps,
+                &[
+                    "normal",
+                    "small-caps",
+                    "all-small-caps",
+                    "petite-caps",
+                    "all-petite-caps",
+                    "unicase",
+                    "titling-caps",
+                ],
+            ),
+            "textRendering" => (
+                &mut state.text_rendering,
+                &[
+                    "auto",
+                    "optimizeSpeed",
+                    "optimizeLegibility",
+                    "geometricPrecision",
+                ],
+            ),
+            _ => unreachable!(),
+        };
+        if let Some(word) = value
+            && let Some(&valid) = values.iter().find(|&&v| v == word)
+        {
+            *slot = valid;
+        }
+        (*slot).to_owned()
+    })
+}
+
 impl web::CanvasTextDrawingStylesImpl for Web {
     fn font(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<String> {
         with_canvas(cx, this, |c| c.state().font.css.clone())
@@ -1645,11 +1701,31 @@ impl web::CanvasTextDrawingStylesImpl for Web {
         if cx.page.config.load_fonts {
             crate::stylesheets::with_engine(cx.page, |_, _| ());
         }
+        let mut declaration = catpaw_style::InlineStyle::parse("");
+        if !declaration.set("font", &value, false) {
+            return Ok(());
+        }
+        let base = if value.contains('%') || value.to_ascii_lowercase().contains("em") {
+            let element = ctx(cx, this, |c| c.canvas)?;
+            crate::stylesheets::computed_value(cx.page, element, None, "font-size")
+                .strip_suffix("px")
+                .and_then(|s| s.parse::<f32>().ok())
+                .unwrap_or(10.)
+        } else {
+            10.
+        };
         let fonts = crate::fonts::collection(cx.page);
         with_canvas(cx, this, |c| {
             c.set_fonts(fonts);
-            if let Some(font) = canvas::Font::parse(&value) {
-                c.state_mut().font = font;
+            if let Some(font) = canvas::Font::parse(&value, base) {
+                let state = c.state_mut();
+                state.font_caps = if font.small_caps {
+                    "small-caps"
+                } else {
+                    "normal"
+                };
+                state.font_stretch = "normal";
+                state.font = font;
             }
         })
     }

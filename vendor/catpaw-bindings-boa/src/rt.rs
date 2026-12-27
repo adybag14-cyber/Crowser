@@ -2603,6 +2603,37 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
         }
     }
     if def.id == I::CanvasRenderingContext2D {
+        for key in [
+            "fontKerning",
+            "fontStretch",
+            "fontVariantCaps",
+            "textRendering",
+        ] {
+            let get = NativeFunction::from_copy_closure(move |this, _, ctx| {
+                let id = this_object(this, I::CanvasRenderingContext2D, ctx)?;
+                ret(
+                    with_cx(ctx, |cx| catpaw_web::canvas::typography(cx, id, key, None)),
+                    ctx,
+                )
+            });
+            let set = NativeFunction::from_copy_closure(move |this, args, ctx| {
+                let id = this_object(this, I::CanvasRenderingContext2D, ctx)?;
+                let value = string_from_js(arg(args, 0), ctx)?;
+                let r = with_cx(ctx, |cx| {
+                    catpaw_web::canvas::typography(cx, id, key, Some(&value))
+                });
+                ret(r.map(drop), ctx)
+            });
+            member_holder.insert_property(
+                JsString::from(key),
+                PropertyDescriptor::builder()
+                    .get(function(ctx, get, &format!("get {key}"), 0, false))
+                    .set(function(ctx, set, &format!("set {key}"), 1, false))
+                    .enumerable(true)
+                    .configurable(true)
+                    .build(),
+            );
+        }
         define_op(
             ctx,
             member_holder,

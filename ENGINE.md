@@ -309,3 +309,7 @@ Cross-document revocation, worker partitions, MIME parameter parsing, byte range
 ## 0.3.0-dev.48 development
 
 [Canvas pixel operations](https://html.spec.whatwg.org/multipage/canvas.html#pixel-manipulation) enforce signed coordinate ranges, leave out-of-bounds samples transparent, normalize negative dirty rectangles and clip before copying. The drawing code treats an empty stroke rectangle as a no-op, includes points on path edges and ignores nonfinite corner radii. Path curves are still approximated by segments for hit tests. High dynamic range and floating-point image data are incomplete.
+
+## 0.3.0-dev.49 development
+
+Canvas contexts now preserve kerning, stretch, capitalization and text-rendering preferences across save and restore. The shaper receives the width and OpenType feature settings. CSS parsing rejects invalid shorthands before changing state. Percentages and em sizes use the canvas element's computed font size or a 10px fallback. Results depend on installed fonts. Full CSS font grammar, synthetic caps and geometric precision are incomplete.
