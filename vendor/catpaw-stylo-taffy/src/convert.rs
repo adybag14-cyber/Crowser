@@ -325,7 +325,10 @@ pub fn direction(input: stylo::Direction) -> taffy::Direction {
 pub fn aspect_ratio(input: stylo::AspectRatio) -> Option<f32> {
     match input.ratio {
         stylo::PreferredRatio::None => None,
-        stylo::PreferredRatio::Ratio(val) => Some(val.0.0 / val.1.0),
+        stylo::PreferredRatio::Ratio(val) => {
+            let ratio = val.0.0 / val.1.0;
+            (ratio > 0. && ratio.is_finite() && ratio.recip().is_finite()).then_some(ratio)
+        }
     }
 }
 

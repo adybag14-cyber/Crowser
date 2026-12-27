@@ -596,6 +596,21 @@ impl Size<Option<f32>> {
         new
     }
 
+    /// The input size is a border box. A natural ratio always applies
+    /// to the content, independently of the CSS box-sizing property.
+    pub fn ratio_with_insets(self, ratio: Option<f32>, insets: Size<f32>) -> Self {
+        let Some(ratio) = ratio.filter(|r| r.is_finite() && *r > 0.) else { return self };
+        match (self.width, self.height) {
+            (Some(w), None) => {
+                Self { width: self.width, height: Some((w - insets.width).max(0.) / ratio + insets.height) }
+            }
+            (None, Some(h)) => {
+                Self { height: self.height, width: Some((h - insets.height).max(0.) * ratio + insets.width) }
+            }
+            _ => self,
+        }
+    }
+
     /// Applies aspect_ratio (if one is supplied) to the Size:
     ///   - If width is `Some` but height is `None`, then height is computed from width and aspect_ratio
     ///   - If height is `Some` but width is `None`, then width is computed from height and aspect_ratio

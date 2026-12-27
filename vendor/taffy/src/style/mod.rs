@@ -166,6 +166,11 @@ pub trait CoreStyle {
         Style::<Self::CustomIdent>::DEFAULT.aspect_ratio
     }
 
+    /// True for intrinsic aspect ratios and content-box sizing.
+    fn ratio_uses_content_box(&self) -> bool {
+        self.box_sizing() == BoxSizing::ContentBox
+    }
+
     // Spacing Properties
     /// How large should the margin be on each side?
     #[inline(always)]
@@ -976,6 +981,9 @@ impl<T: CoreStyle> CoreStyle for &'_ T {
     #[inline(always)]
     fn aspect_ratio(&self) -> Option<f32> {
         (*self).aspect_ratio()
+    }
+    fn ratio_uses_content_box(&self) -> bool {
+        (*self).ratio_uses_content_box()
     }
     #[inline(always)]
     fn margin(&self) -> Rect<LengthPercentageAuto> {

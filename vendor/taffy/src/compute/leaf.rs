@@ -7,7 +7,6 @@ use crate::style::{AvailableSpace, Overflow, Position};
 use crate::tree::{Baselines, CollapsibleMarginSet, RunMode};
 use crate::tree::{LayoutInput, LayoutOutput, SizingMode};
 use crate::util::debug::debug_log;
-use crate::util::sys::f32_max;
 use crate::util::MaybeMath;
 use crate::util::{MaybeResolve, ResolveOrZero};
 use crate::{BoxSizing, CoreStyle};
@@ -36,30 +35,28 @@ where
 
     // Resolve node's preferred/min/max sizes (width/heights) against the available space (percentages resolve to pixel values)
     // For ContentSize mode, we pretend that the node has no size styles as these should be ignored.
-    let (node_size, node_min_size, node_max_size, aspect_ratio) = match sizing_mode {
+    let (node_size, node_min_size, node_max_size) = match sizing_mode {
         SizingMode::ContentSize => {
             let node_size = known_dimensions;
             let node_min_size = Size::NONE;
             let node_max_size = Size::NONE;
-            (node_size, node_min_size, node_max_size, None)
+            (node_size, node_min_size, node_max_size)
         }
         SizingMode::InherentSize => {
             let aspect_ratio = style.aspect_ratio();
-            let style_size = style
-                .size()
-                .maybe_resolve(parent_size, &resolve_calc_value)
-                .maybe_apply_aspect_ratio(aspect_ratio)
-                .maybe_add(box_sizing_adjustment);
-            let style_min_size = style
-                .min_size()
-                .maybe_resolve(parent_size, &resolve_calc_value)
-                .maybe_apply_aspect_ratio(aspect_ratio)
-                .maybe_add(box_sizing_adjustment);
+            let style_size =
+                style.size().maybe_resolve(parent_size, &resolve_calc_value).maybe_add(box_sizing_adjustment);
+            let style_min_size =
+                style.min_size().maybe_resolve(parent_size, &resolve_calc_value).maybe_add(box_sizing_adjustment);
             let style_max_size =
                 style.max_size().maybe_resolve(parent_size, &resolve_calc_value).maybe_add(box_sizing_adjustment);
 
-            let node_size = known_dimensions.or(style_size);
-            (node_size, style_min_size, style_max_size, aspect_ratio)
+            let insets = if style.ratio_uses_content_box() { pb_sum } else { Size::ZERO };
+            let node_size = known_dimensions
+                .or(style_size)
+                .maybe_clamp(style_min_size, style_max_size)
+                .ratio_with_insets(aspect_ratio, insets);
+            (node_size, style_min_size, style_max_size)
         }
     };
 
@@ -147,11 +144,18 @@ where
         .or(node_size)
         .unwrap_or(measured_size + content_box_inset.sum_axes())
         .maybe_clamp(node_min_size, node_max_size);
-    let size = Size {
-        width: clamped_size.width,
-        height: f32_max(clamped_size.height, aspect_ratio.map(|ratio| clamped_size.width / ratio).unwrap_or(0.0)),
-    };
-    let size = size.maybe_max(padding_border.sum_axes().map(Some));
+    // A ratio transfers a missing size. It never overrides an explicit
+    // height or grows a size beyond a maximum that was just applied.
+    let mut size = clamped_size.maybe_max(padding_border.sum_axes().map(Some));
+    // An intrinsic width can also be the transfer source. A definite
+    // block size, including a parent-supplied flex or grid size, wins.
+    if let Some(ratio) = style.aspect_ratio().filter(|_| {
+        sizing_mode == SizingMode::InherentSize && node_size.height.is_none() && style.size().height.is_auto()
+    }) {
+        let insets = if style.ratio_uses_content_box() { pb_sum } else { Size::ZERO };
+        let derived = (size.width - insets.width).max(0.0) / ratio + insets.height;
+        size.height = derived.maybe_clamp(node_min_size.height, node_max_size.height).max(pb_sum.height);
+    }
 
     // A scroll container's own padding at the end of the content is part of its scrollable
     // overflow region, so it is included in the overflow rect. Boxes that are not scroll

@@ -104,12 +104,14 @@ pub struct TaffyStyloStyle<T: Deref<Target = ComputedValues>>(
     pub bool,
     /// Used half-border widths from collapsed table grid resolution.
     pub Option<taffy::Rect<f32>>,
+    /// Physical intrinsic ratio for replaced content, if the resource supplied one.
+    pub Option<f32>,
 );
 
 // Deref<stylo::ComputedValues> impl
 impl<T: Deref<Target = ComputedValues>> From<T> for TaffyStyloStyle<T> {
     fn from(value: T) -> Self {
-        Self(value, Axes::Horizontal, false, None)
+        Self(value, Axes::Horizontal, false, None, None)
     }
 }
 
@@ -230,13 +232,27 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> 
 
     #[inline]
     fn aspect_ratio(&self) -> Option<f32> {
-        convert::aspect_ratio(self.0.get_position().aspect_ratio).map(|ratio| {
-            if self.1.vertical() {
-                ratio.recip()
-            } else {
-                ratio
-            }
-        })
+        let preferred = self.0.get_position().aspect_ratio;
+        let fallback = convert::aspect_ratio(preferred);
+        let ratio = if preferred.auto {
+            self.4.or(fallback)
+        } else {
+            fallback
+        };
+        ratio
+            .filter(|v| *v > 0. && v.is_finite() && v.recip().is_finite())
+            .map(|ratio| {
+                if self.1.vertical() {
+                    ratio.recip()
+                } else {
+                    ratio
+                }
+            })
+    }
+
+    #[inline]
+    fn ratio_uses_content_box(&self) -> bool {
+        self.0.get_position().aspect_ratio.auto || self.box_sizing() == taffy::BoxSizing::ContentBox
     }
 
     #[inline]

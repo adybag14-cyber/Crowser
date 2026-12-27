@@ -257,3 +257,7 @@ Grid, flex and column gaps accept comma-separated rule lists, positive integer r
 ## 0.3.0-dev.38 development
 
 [Declarative shadow roots](https://html.spec.whatwg.org/multipage/parsing.html#parsing-main-inhead) attach during document parsing, and the explicit HTML parsing APIs can opt in. Ordinary innerHTML stays inert. Shadow roots support a same-mode initialization call, template attributes, opt-in cloning and explicit serialization. Manual slot assignment updates the ordered node list and queues slotchange. A registry can defer upgrades in declarative markup. Partial cases include slot event timing, adoption between windows, element internals, and script interaction during parser reentry. The HTML parsing APIs reject an explicit sanitizer option because sanitization is unavailable.
+
+## 0.3.0-dev.39 development
+
+The layout adapter treats a degenerate ratio as absent. Replaced elements can use a resource's natural ratio or an authored value. Borders, padding, size containment and definite dimensions participate in [ratio transfer and sizing constraints](https://drafts.csswg.org/css-sizing-4/). Blocks with an automatic minimum can grow to hold content. Orthogonal sizing, floats, intrinsic contributions in grids and flex items, and some containment combinations remain incomplete.

@@ -282,7 +282,8 @@ The [dev.13 native comparison](bench/wpt/0.3.0-dev.13/README.md) needs another 2
 - [x] Resolve rule lists and repetitions, and skip collapsed tracks when assigning decorations.
 - [x] Track scoped custom-element registries during creation, parsing, cloning and upgrades.
 - [x] Parse declarative shadow roots, support deferred registries and clone opt-in shadow trees.
-- [ ] Resolve more aspect-ratio and intrinsic sizing cases, including replaced elements and min/max constraints.
+- [x] Resolve more aspect-ratio and intrinsic sizing cases, including replaced elements and min/max constraints.
+- [ ] Defer document editing initialization until it is used. Recheck editing semantics and time the optimized build.
 
 ## Full comparison at cb76b14
 

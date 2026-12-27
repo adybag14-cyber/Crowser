@@ -4715,3 +4715,84 @@ fn shadow_content_serialization_requires_opt_in_and_parsed_scripts_stay_inert() 
         ])
     );
 }
+
+#[test]
+fn aspect_ratios_use_the_correct_box_constraints_and_intrinsic_dimensions() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html>
+<style>body{margin:0}main{width:400px}div{background:green;aspect-ratio:2/1;box-sizing:border-box}</style>
+<main>
+<div style="width:100px;padding-left:50px">
+</div>
+<div style="width:100px;padding-left:50px;aspect-ratio:auto 1/1">
+</div>
+<div style="width:100px">
+<section style="height:100px">
+</section>
+</div>
+<div style="width:100px;min-height:0">
+<section style="height:100px">
+</section>
+</div>
+<div style="width:100px;overflow:hidden">
+<section style="height:100px">
+</section>
+</div>
+<div style="height:100px;aspect-ratio:1/2">
+<section style="width:100px">
+</section>
+</div>
+<div style="width:100px;aspect-ratio:0/1">
+</div>
+<div style="width:100px;aspect-ratio:1/0">
+</div>
+<div style="width:100px;aspect-ratio:1/1;max-height:40px">
+</div>
+<canvas width="200" height="100" style="width:100px;height:auto">
+</canvas>
+<canvas width="200" height="100" style="width:100px;height:auto;aspect-ratio:1">
+</canvas>
+<canvas width="200" height="100" style="width:100px;height:auto;aspect-ratio:auto 1">
+</canvas>
+</main>"#,
+        "--script",
+        r#"Array.from(document.querySelector('main').children,e=>[e.offsetWidth,e.offsetHeight])"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            [100, 50],
+            [100, 50],
+            [100, 100],
+            [100, 50],
+            [100, 50],
+            [100, 100],
+            [100, 0],
+            [100, 0],
+            [100, 40],
+            [100, 50],
+            [100, 100],
+            [100, 50]
+        ])
+    );
+}
+
+#[test]
+fn contained_and_intrinsically_sized_canvases_use_the_author_ratio() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+       canvas{aspect-ratio:1;height:auto}
+       div{width:100px;aspect-ratio:2}
+       </style><canvas width=50 height=25 style="width:auto"></canvas>
+       <canvas width=50 height=25 style="width:min-content"></canvas>
+       <canvas width=50 height=25 style="width:100px;contain:size"></canvas>
+       <div><section style="height:25px;margin-bottom:100px"></section></div>"#,
+        "--script",
+        r#"Array.from(document.querySelectorAll("canvas,div"),e=>[e.offsetWidth,e.offsetHeight])"#,
+    ]);
+    assert_eq!(out, json!([[50, 50], [50, 50], [100, 100], [100, 50]]));
+}

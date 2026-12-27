@@ -115,6 +115,15 @@ impl LayoutTree {
             self.axes,
             b.kind == BoxKind::Replaced,
             self.collapsed.get(&id).copied(),
+            if b.kind == BoxKind::Replaced
+                && b.style
+                    .clone_contain()
+                    .contains(style::values::computed::Contain::SIZE)
+            {
+                None
+            } else {
+                b.intrinsic.ratio
+            },
         )
     }
 
@@ -265,7 +274,28 @@ impl LayoutTree {
             .max_size()
             .maybe_resolve(inputs.parent_size, resolve_calc_value)
             .maybe_add(extra);
-        let target = (overrides + edges).maybe_clamp(min, max);
+        // Size containment removes the natural contribution, but a
+        // supplied CSS ratio can still determine an automatic dimension.
+        let author_ratio = stylo_taffy::convert::aspect_ratio(style.clone_aspect_ratio());
+        let ratio = if self.axes.vertical() {
+            author_ratio.map(f32::recip)
+        } else {
+            author_ratio
+        };
+        let proposal = inputs
+            .known_dimensions
+            .or(size
+                .maybe_resolve(inputs.parent_size, resolve_calc_value)
+                .maybe_add(extra))
+            .ratio_with_insets(
+                ratio,
+                if s.ratio_uses_content_box() {
+                    edges
+                } else {
+                    Size::ZERO
+                },
+            );
+        let target = proposal.unwrap_or(overrides + edges).maybe_clamp(min, max);
         if inline && size.width.is_auto() && inputs.known_dimensions.width.is_none() {
             inputs.known_dimensions.width = Some(target.width);
         }
@@ -491,7 +521,14 @@ impl LayoutTree {
                 (node_size, style_min, style_max)
             }
         };
-        let known = node_size.maybe_max(pb_sum.map(Some));
+        let ratio_insets = if self.style_of(id.to_taffy()).ratio_uses_content_box() {
+            pb_sum
+        } else {
+            Size::ZERO
+        };
+        let known = node_size
+            .ratio_with_insets(aspect_ratio, ratio_insets)
+            .maybe_max(pb_sum.map(Some));
 
         let mut context = self.boxes[id]
             .inline
@@ -664,9 +701,33 @@ impl LayoutTree {
             width: width + pb_sum.width,
             height: content_height + pb_sum.height,
         };
+        let automatic_min = aspect_ratio.is_some()
+            && size.height.is_auto()
+            && min_size.height.is_auto()
+            && !self
+                .style_of(id.to_taffy())
+                .overflow()
+                .y
+                .is_scroll_container();
+        let outer_width = known.width.unwrap_or(measured.width);
+        let preferred = known
+            .height
+            .or_else(|| {
+                Size {
+                    width: Some(outer_width),
+                    height: None,
+                }
+                .ratio_with_insets(aspect_ratio, ratio_insets)
+                .height
+            })
+            .unwrap_or(measured.height);
         let outer = Size {
-            width: known.width.unwrap_or(measured.width),
-            height: known.height.unwrap_or(measured.height),
+            width: outer_width,
+            height: if automatic_min {
+                preferred.max(measured.height)
+            } else {
+                preferred
+            },
         }
         .maybe_clamp(node_min_size, node_max_size)
         .maybe_max(pb_sum.map(Some));

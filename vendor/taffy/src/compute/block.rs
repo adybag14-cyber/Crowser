@@ -390,26 +390,30 @@ pub fn compute_block_layout(
     let box_sizing_adjustment =
         if style.box_sizing() == BoxSizing::ContentBox { padding_border_size } else { Size::ZERO };
 
-    let min_size = style
-        .min_size()
-        .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
-        .maybe_apply_aspect_ratio(aspect_ratio)
-        .maybe_add(box_sizing_adjustment);
-    let max_size = style
-        .max_size()
-        .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
-        .maybe_apply_aspect_ratio(aspect_ratio)
-        .maybe_add(box_sizing_adjustment);
-    let clamped_style_size = if inputs.sizing_mode == SizingMode::InherentSize {
-        style
-            .size()
-            .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
-            .maybe_apply_aspect_ratio(aspect_ratio)
-            .maybe_add(box_sizing_adjustment)
-            .maybe_clamp(min_size, max_size)
+    let ratio_insets = if style.ratio_uses_content_box() { padding_border_size } else { Size::ZERO };
+    let preferred = if inputs.sizing_mode == SizingMode::InherentSize {
+        style.size().maybe_resolve(parent_size, |val, basis| tree.calc(val, basis)).maybe_add(box_sizing_adjustment)
     } else {
         Size::NONE
     };
+    let (size, min_size, max_size) = resolve_ratio(
+        preferred,
+        style
+            .min_size()
+            .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
+            .maybe_add(box_sizing_adjustment),
+        style
+            .max_size()
+            .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
+            .maybe_add(box_sizing_adjustment),
+        aspect_ratio,
+        ratio_insets,
+    );
+    let clamped_style_size = size.maybe_clamp(min_size, max_size);
+    let auto_ratio_min = aspect_ratio.is_some()
+        && !is_scroll_container
+        && ((style.size().height.is_auto() && style.min_size().height.is_auto())
+            || (style.size().width.is_auto() && style.min_size().width.is_auto()));
 
     drop(style);
 
@@ -424,7 +428,7 @@ pub fn compute_block_layout(
 
     // Short-circuit layout if the container's size is fully determined by the container's size and the run mode
     // is ComputeSize (and thus the container's size is all that we're interested in)
-    if run_mode == RunMode::ComputeSize {
+    if run_mode == RunMode::ComputeSize && !auto_ratio_min {
         if let Size { width: Some(width), height: Some(height) } = styled_based_known_dimensions {
             return LayoutOutput::from_outer_size(Size { width, height });
         }
@@ -509,21 +513,29 @@ fn compute_inner(
 
     let box_sizing_adjustment =
         if style.box_sizing() == BoxSizing::ContentBox { padding_border_size } else { Size::ZERO };
-    let size = style
-        .size()
-        .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
-        .maybe_apply_aspect_ratio(aspect_ratio)
-        .maybe_add(box_sizing_adjustment);
-    let min_size = style
-        .min_size()
-        .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
-        .maybe_apply_aspect_ratio(aspect_ratio)
-        .maybe_add(box_sizing_adjustment);
-    let max_size = style
-        .max_size()
-        .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
-        .maybe_apply_aspect_ratio(aspect_ratio)
-        .maybe_add(box_sizing_adjustment);
+    let ratio_insets = if style.ratio_uses_content_box() { padding_border_size } else { Size::ZERO };
+    let (size, min_size, max_size) = resolve_ratio(
+        style.size().maybe_resolve(parent_size, |val, basis| tree.calc(val, basis)).maybe_add(box_sizing_adjustment),
+        style
+            .min_size()
+            .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
+            .maybe_add(box_sizing_adjustment),
+        style
+            .max_size()
+            .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
+            .maybe_add(box_sizing_adjustment),
+        aspect_ratio,
+        ratio_insets,
+    );
+    let auto_ratio_height = aspect_ratio.is_some()
+        && style.size().height.is_auto()
+        && style.min_size().height.is_auto()
+        && !style.overflow().y.is_scroll_container();
+    let auto_ratio_width = aspect_ratio.is_some()
+        && style.size().width.is_auto()
+        && !style.size().height.is_auto()
+        && style.min_size().width.is_auto()
+        && !style.overflow().x.is_scroll_container();
 
     // css-sizing-4: a definite size in one axis transfers through `aspect-ratio`
     // to make the other definite. Deriving it from `known_dimensions` self-gates
@@ -533,7 +545,7 @@ fn compute_inner(
     // newly-filled axis is adopted (and clamped); an incoming known size is left
     // as the parent resolved it (re-clamping would undo padding/border overrides).
     let known_dimensions = {
-        let derived = known_dimensions.maybe_apply_aspect_ratio(aspect_ratio).maybe_clamp(min_size, max_size);
+        let derived = known_dimensions.ratio_with_insets(aspect_ratio, ratio_insets).maybe_clamp(min_size, max_size);
         Size { width: known_dimensions.width.or(derived.width), height: known_dimensions.height.or(derived.height) }
     };
     let percentage_basis_dimensions = Size {
@@ -588,8 +600,26 @@ fn compute_inner(
         intrinsic_width.maybe_clamp(min_size.width, max_size.width).maybe_max(Some(padding_border_size.width))
     });
 
+    let container_outer_width = if auto_ratio_width {
+        let min_content = determine_content_based_container_width(tree, &items, AvailableSpace::MinContent)
+            + content_box_inset.horizontal_axis_sum();
+        container_outer_width.max(min_content.maybe_clamp(min_size.width, max_size.width))
+    } else {
+        container_outer_width
+    };
+    let ratio_height = if known_dimensions.height.is_none() && aspect_ratio.is_some() {
+        Size { width: Some(container_outer_width), height: None }
+            .ratio_with_insets(aspect_ratio, ratio_insets)
+            .height
+            .map(|h| h.maybe_clamp(min_size.height, max_size.height))
+    } else {
+        None
+    };
+
     // Short-circuit if computing size and both dimensions known
-    if let (RunMode::ComputeSize, Some(container_outer_height)) = (run_mode, known_dimensions.height) {
+    if let (RunMode::ComputeSize, Some(container_outer_height), false) =
+        (run_mode, known_dimensions.height.or(ratio_height), auto_ratio_height)
+    {
         return LayoutOutput::from_outer_size(Size { width: container_outer_width, height: container_outer_height });
     }
 
@@ -643,10 +673,25 @@ fn compute_inner(
         intrinsic_outer_height = intrinsic_outer_height.max(block_ctx.floated_content_height_contribution());
     }
 
-    let container_outer_height = known_dimensions
+    let intrinsic_height = intrinsic_outer_height.maybe_clamp(min_size.height, max_size.height);
+    let mut container_outer_height = known_dimensions
         .height
-        .unwrap_or(intrinsic_outer_height.maybe_clamp(min_size.height, max_size.height))
+        .or(ratio_height)
+        .unwrap_or(intrinsic_height)
         .maybe_max(Some(padding_border_size.height));
+    if auto_ratio_height {
+        // The final adjoining margin can be outside the min-content
+        // contribution even when the preferred ratio prevents it from
+        // collapsing through the final, taller box.
+        let adjoining = if !own_margins_collapse_with_children.end && padding.bottom == 0.0
+            && border.bottom == 0.0 && !establishes_new_bfc {
+            last_child_bottom_margin_set.resolve().max(0.0)
+        } else {
+            0.0
+        };
+        let minimum = (intrinsic_outer_height - adjoining).maybe_clamp(min_size.height, max_size.height);
+        container_outer_height = container_outer_height.max(minimum);
+    }
     let final_outer_size = Size { width: container_outer_width, height: container_outer_height };
 
     // CSS2 §8.3.1: the bottom margin of a block with `height: auto` collapses with its last
@@ -853,6 +898,23 @@ fn generate_item_list(
                 && !is_scroll_container
                 && !contain.establishes_independent_formatting_context();
 
+            let ratio_insets = if child_style.ratio_uses_content_box() { pb_sum } else { Size::ZERO };
+            let (size, min_size, max_size) = resolve_ratio(
+                child_style
+                    .size()
+                    .maybe_resolve(node_inner_size, |v, b| tree.calc(v, b))
+                    .maybe_add(box_sizing_adjustment),
+                child_style
+                    .min_size()
+                    .maybe_resolve(node_inner_size, |v, b| tree.calc(v, b))
+                    .maybe_add(box_sizing_adjustment),
+                child_style
+                    .max_size()
+                    .maybe_resolve(node_inner_size, |v, b| tree.calc(v, b))
+                    .maybe_add(box_sizing_adjustment),
+                aspect_ratio,
+                ratio_insets,
+            );
             BlockItem {
                 node_id: child_node_id,
                 order: order as u32,
@@ -865,21 +927,9 @@ fn generate_item_list(
                 #[cfg(feature = "float_layout")]
                 clear: child_style.clear(),
                 size_style: child_style.size(),
-                size: child_style
-                    .size()
-                    .maybe_resolve(node_inner_size, |val, basis| tree.calc(val, basis))
-                    .maybe_apply_aspect_ratio(aspect_ratio)
-                    .maybe_add(box_sizing_adjustment),
-                min_size: child_style
-                    .min_size()
-                    .maybe_resolve(node_inner_size, |val, basis| tree.calc(val, basis))
-                    .maybe_apply_aspect_ratio(aspect_ratio)
-                    .maybe_add(box_sizing_adjustment),
-                max_size: child_style
-                    .max_size()
-                    .maybe_resolve(node_inner_size, |val, basis| tree.calc(val, basis))
-                    .maybe_apply_aspect_ratio(aspect_ratio)
-                    .maybe_add(box_sizing_adjustment),
+                size,
+                min_size,
+                max_size,
                 overflow,
                 contain,
                 scrollbar_width: child_style.scrollbar_width(),
@@ -1974,4 +2024,28 @@ fn perform_absolute_layout_on_absolute_children(
     }
 
     absolute_overflow_rect
+}
+
+/// Transfer constraints only where the other axis is indefinite. A
+/// definite preferred width must not be squeezed by a transferred maximum
+/// height (and vice versa). All sizes entering this routine are border boxes.
+fn resolve_ratio(
+    preferred: Size<Option<f32>>,
+    min: Size<Option<f32>>,
+    max: Size<Option<f32>>,
+    ratio: Option<f32>,
+    insets: Size<f32>,
+) -> (Size<Option<f32>>, Size<Option<f32>>, Size<Option<f32>>) {
+    let Some(r) = ratio else { return (preferred, min, max) };
+    let transferred_min = min.ratio_with_insets(Some(r), insets);
+    let transferred_max = max.ratio_with_insets(Some(r), insets);
+    let min = Size {
+        width: if preferred.width.is_none() { transferred_min.width } else { min.width },
+        height: if preferred.height.is_none() { transferred_min.height } else { min.height },
+    };
+    let max = Size {
+        width: if preferred.width.is_none() { transferred_max.width } else { max.width },
+        height: if preferred.height.is_none() { transferred_max.height } else { max.height },
+    };
+    (preferred.maybe_clamp(min, max).ratio_with_insets(Some(r), insets), min, max)
 }

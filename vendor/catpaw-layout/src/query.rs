@@ -535,6 +535,7 @@ impl LayoutTree {
                     stylo_taffy::Axes::of(&self.boxes[parent].style),
                     b.kind == BoxKind::Replaced,
                     None,
+                    b.intrinsic.ratio,
                 )
                 .block_alignment(true, !mode.is_bidi_ltr())
             } else {

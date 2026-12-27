@@ -462,7 +462,7 @@ fn is_collapsible(c: char) -> bool {
 
 fn inline_edges(style: &ComputedValues, basis: Option<f32>) -> (f32, f32) {
     use taffy::{CoreStyle, ResolveOrZero};
-    let s = stylo_taffy::TaffyStyloStyle(style, stylo_taffy::Axes::of(style), false, None);
+    let s = stylo_taffy::TaffyStyloStyle(style, stylo_taffy::Axes::of(style), false, None, None);
     let edges = s.margin().resolve_or_zero(basis, crate::resolve_calc_value)
         + s.padding()
             .resolve_or_zero(basis, crate::resolve_calc_value)
