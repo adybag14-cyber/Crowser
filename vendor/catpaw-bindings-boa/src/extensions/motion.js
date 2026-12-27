@@ -1,5 +1,38 @@
-(read, update, clock, create) => {
+(read, update, clock, create, fields, BaseEvent) => {
   "use strict";
+  const created=new WeakMap();
+  function init(obj, options, transition) {
+    const name=transition?options?.propertyName:options?.animationName;
+    const elapsed=Number(options?.elapsedTime??0);
+    if(!Number.isFinite(elapsed)) throw new TypeError("Non-finite elapsed time");
+    created.set(obj,[transition, name===undefined?"":String(name),
+      options?.pseudoElement===undefined?"":String(options.pseudoElement), elapsed]);
+  }
+  function detail(obj, transition){
+    const values=created.get(obj)??fields(obj);
+    if(values[0]!==transition)throw new TypeError("Illegal invocation");
+    return values;
+  }
+  class AnimationEvent extends BaseEvent {
+    constructor(type,options={}) {
+      if(!arguments.length)throw new TypeError("Missing event type");
+      super(type,options);init(this,options,false);
+    }
+    get animationName(){return detail(this,false)[1];}
+    get pseudoElement(){return detail(this,false)[2];}
+    get elapsedTime(){return detail(this,false)[3];}
+    get [Symbol.toStringTag](){return "AnimationEvent";}
+  }
+  class TransitionEvent extends BaseEvent {
+    constructor(type,options={}) {
+      if(!arguments.length)throw new TypeError("Missing event type");
+      super(type,options);init(this,options,true);
+    }
+    get propertyName(){return detail(this,true)[1];}
+    get pseudoElement(){return detail(this,true)[2];}
+    get elapsedTime(){return detail(this,true)[3];}
+    get [Symbol.toStringTag](){return "TransitionEvent";}
+  }
   const token=Symbol(), targets=new WeakMap(), states=new WeakMap();
   let sequence=0;
   const keyframes=new WeakMap();
@@ -275,5 +308,5 @@
     animation.id=String(opts.id??"");
     return animation;
   }
-  return {Animation,CSSAnimation,CSSTransition,timeline,list,animate};
+  return {Animation,CSSAnimation,CSSTransition,AnimationEvent,TransitionEvent,timeline,list,animate};
 }

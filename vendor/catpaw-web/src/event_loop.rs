@@ -514,6 +514,10 @@ pub fn run(cx: &mut Cx<'_>, limits: &LoopLimits) -> LoopReport {
             continue;
         }
 
+        if crate::css_events::update(cx) {
+            steps += 1;
+            continue;
+        }
         crate::frames::resume_lazy(cx.page);
         crate::canvas::resume_lazy(cx.page);
         crate::media_elements::resume_lazy(cx);

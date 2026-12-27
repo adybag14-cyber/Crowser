@@ -8,6 +8,7 @@ use style::animation::{AnimationSetKey, AnimationState, KeyframesIterationState,
 use style_traits::ToCss;
 
 pub struct AnimationInfo {
+    pub pseudo: String,
     pub node: NodeId,
     pub slot: usize,
     pub keyframes: Vec<(f64, String, String)>,
@@ -122,18 +123,39 @@ impl StyleEngine {
     }
 
     pub fn animation_info(&self) -> Vec<AnimationInfo> {
+        self.timings(false)
+    }
+
+    /// Include final samples and pseudo-elements for event delivery.
+    /// Event timing never needs serialized keyframe declaration blocks.
+    pub fn event_timings(&self) -> Vec<AnimationInfo> {
+        self.timings(true)
+    }
+
+    fn timings(&self, events: bool) -> Vec<AnimationInfo> {
         let mut result = Vec::new();
         let sets = self.animations.sets.read();
         for (key, set) in sets.iter() {
-            if key.pseudo_element.is_some() {
+            if !events && key.pseudo_element.is_some() {
                 continue;
             }
             let node = node(key);
+            let pseudo = key
+                .pseudo_element
+                .as_ref()
+                .map(cssparser::ToCss::to_css_string)
+                .unwrap_or_default();
             for (slot, a) in set.animations.iter().enumerate() {
-                if matches!(a.state, AnimationState::Canceled | AnimationState::Finished)
-                    || (a.script_id.is_none()
-                        && a.has_ended(self.animation_time)
-                        && !matches!(a.fill_mode.to_css_string().as_str(), "both" | "forwards"))
+                if a.state == AnimationState::Canceled
+                    || (events && a.script_id.is_some())
+                    || !events
+                        && (a.state == AnimationState::Finished
+                            || (a.script_id.is_none()
+                                && a.has_ended(self.animation_time)
+                                && !matches!(
+                                    a.fill_mode.to_css_string().as_str(),
+                                    "both" | "forwards"
+                                )))
                 {
                     continue;
                 }
@@ -142,10 +164,11 @@ impl StyleEngine {
                     KeyframesIterationState::Infinite(n) => (n, f64::INFINITY),
                 };
                 result.push(AnimationInfo {
+                    pseudo: pseudo.clone(),
                     node,
                     slot,
                     script_id: a.script_id,
-                    keyframes: if a.script_id.is_none() {
+                    keyframes: if !events && a.script_id.is_none() {
                         serialize_frames(a.resolved_steps())
                     } else {
                         vec![]
@@ -170,14 +193,21 @@ impl StyleEngine {
                 });
             }
             for (slot, t) in set.transitions.iter().enumerate() {
-                if matches!(t.state, AnimationState::Canceled | AnimationState::Finished) {
+                if t.state == AnimationState::Canceled
+                    || !events && t.state == AnimationState::Finished
+                {
                     continue;
                 }
                 result.push(AnimationInfo {
+                    pseudo: pseudo.clone(),
                     node,
                     slot,
                     script_id: None,
-                    keyframes: serialize_frames(t.resolved_steps()),
+                    keyframes: if events {
+                        vec![]
+                    } else {
+                        serialize_frames(t.resolved_steps())
+                    },
                     name: t.property_animation.property_id().to_css_string(),
                     transition: true,
                     direction: "normal".into(),

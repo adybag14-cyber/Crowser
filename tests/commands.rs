@@ -6637,3 +6637,81 @@ fn scroll_state_queries_observe_physical_edges_and_persist_each_direction() {
         ])
     );
 }
+
+#[test]
+fn css_animation_events_use_the_sampled_timeline_and_bubble() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+        @keyframes flash { from{opacity:0} to{opacity:1} }
+        #subject { animation:flash 30ms linear 2 }
+      </style><body><script>
+        const log=[];
+        for(const type of ['animationstart','animationiteration','animationend'])
+          document.addEventListener(type,e=>log.push([e.type,e.animationName,e.target.id,Math.round(e.elapsedTime*1000),e.pseudoElement,e instanceof AnimationEvent,e.bubbles,e.isTrusted]));
+      </script><div id=subject></div>"#,
+        "--script",
+        "log",
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            [
+                "animationstart",
+                "flash",
+                "subject",
+                0,
+                "",
+                true,
+                true,
+                true
+            ],
+            [
+                "animationiteration",
+                "flash",
+                "subject",
+                30,
+                "",
+                true,
+                true,
+                true
+            ],
+            ["animationend", "flash", "subject", 60, "", true, true, true]
+        ])
+    );
+}
+
+#[test]
+fn transition_event_constructors_and_delayed_transitions() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>#t{opacity:1;transition:opacity 30ms linear 10ms}</style>
+    <div id="t"></div><script>
+      const a=[];t.ontransitionrun=t.ontransitionstart=t.ontransitionend=e=>a.push([e.type,e.propertyName,Math.round(e.elapsedTime*1000),e instanceof TransitionEvent]);
+      getComputedStyle(t).opacity;t.style.opacity="0";getComputedStyle(t).opacity;
+    </script>"#,
+        "--script",
+        r#"(()=>{
+      const x=new AnimationEvent("animationstart",{animationName:"x",elapsedTime:0.5,pseudoElement:"::before"});
+      const y=new TransitionEvent("transitionrun",{propertyName:"opacity"});
+      return [a,x.animationName,x.elapsedTime,x.pseudoElement,y.propertyName,y.isTrusted];
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            [
+                ["transitionrun", "opacity", 0, true],
+                ["transitionstart", "opacity", 0, true],
+                ["transitionend", "opacity", 30, true]
+            ],
+            "x",
+            0.5,
+            "::before",
+            "opacity",
+            false
+        ])
+    );
+}

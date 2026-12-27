@@ -361,6 +361,7 @@ pub struct PageState {
     pub singletons: RefCell<Singletons>,
     objects: RefCell<SlotMap<ObjectId, ObjectEntry>>,
 
+    pub(crate) motion: crate::css_events::Timeline,
     pub(crate) listeners: RefCell<HashMap<EventTargetRef, Vec<Listener>>>,
     pub(crate) preflights: RefCell<Vec<(crate::cors::Preflight, std::time::Instant, f64)>>,
     /// The event currently being dispatched (`window.event`).
@@ -546,6 +547,7 @@ impl PageState {
             overlays: RefCell::default(),
             singletons: RefCell::new(Singletons::default()),
             objects: RefCell::new(SlotMap::with_key()),
+            motion: Default::default(),
             listeners: RefCell::new(HashMap::new()),
             preflights: RefCell::default(),
             captures: RefCell::default(),

@@ -19,6 +19,12 @@ pub const PHASE_BUBBLING: u16 = 3;
 /// What the interfaces derived from `Event` add to it.
 #[derive(Clone, Debug, Default)]
 pub enum EventData {
+    Motion {
+        transition: bool,
+        name: String,
+        pseudo: String,
+        elapsed: f64,
+    },
     #[default]
     None,
     Error {
@@ -261,6 +267,7 @@ fn has_handler_slot(page: &PageState, owner: EventTargetRef, type_: &str) -> boo
 }
 
 fn push_listener(page: &PageState, target: EventTargetRef, listener: Listener) {
+    crate::css_events::observe(page, &listener.type_);
     page.listeners
         .borrow_mut()
         .entry(target)
@@ -305,6 +312,7 @@ pub(crate) fn content_handler_changed(page: &PageState, node: catpaw_dom::NodeId
     let Some(type_) = attr.strip_prefix("on") else {
         return;
     };
+    crate::css_events::observe(page, type_);
     let owner = handler_owner(page, EventTargetRef::Node(node), type_);
     if let Some(list) = page.listeners.borrow_mut().get_mut(&owner) {
         list.retain(|l| {
@@ -343,6 +351,9 @@ pub fn set_event_handler(
 ) -> Fallible<()> {
     let owner = handler_owner(cx.page, target, type_);
     crate::channels::handler_set(cx.page, target, type_);
+    if handler.is_some() {
+        crate::css_events::observe(cx.page, type_);
+    }
     let mut listeners = cx.page.listeners.borrow_mut();
     let list = listeners.entry(owner).or_default();
     for l in list.iter_mut() {

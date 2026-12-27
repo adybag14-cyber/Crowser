@@ -585,13 +585,23 @@ impl Runtime {
                 .try_with(id, |e: &mut Event| match e.data {
                     EventData::Toggle { .. } => Some("ToggleEvent"),
                     EventData::Command { .. } => Some("CommandEvent"),
+                    EventData::Motion {
+                        transition: true, ..
+                    } => Some("TransitionEvent"),
+                    EventData::Motion {
+                        transition: false, ..
+                    } => Some("AnimationEvent"),
                     _ => None,
                 })
                 .flatten();
             if let Some(key) = key {
-                let ctor = overlay_api::event_class(ctx, key)?
-                    .as_object()
-                    .ok_or_else(illegal_invocation)?;
+                let ctor = if matches!(key, "TransitionEvent" | "AnimationEvent") {
+                    motion_api(ctx)?.get(JsString::from(key), ctx)?
+                } else {
+                    overlay_api::event_class(ctx, key)?
+                }
+                .as_object()
+                .ok_or_else(illegal_invocation)?;
                 proto = ctor
                     .get(js_string!("prototype"), ctx)?
                     .as_object()
@@ -2538,6 +2548,44 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
 
     // A global interface exposes its members on the global object itself.
     let member_holder = if def.global { &global } else { &proto };
+    if matches!(
+        def.id,
+        I::Window | I::Document | I::HTMLElement | I::SVGElement
+    ) {
+        for name in [
+            "animationstart",
+            "animationend",
+            "animationiteration",
+            "animationcancel",
+            "transitionrun",
+            "transitionstart",
+            "transitionend",
+            "transitioncancel",
+        ] {
+            let get = NativeFunction::from_copy_closure(move |this, _, ctx| {
+                let owner = this_event_target(this, ctx)?;
+                let result = with_cx(ctx, |cx| catpaw_web::events::event_handler(cx, owner, name));
+                ret(result, ctx)
+            });
+            let set = NativeFunction::from_copy_closure(move |this, args, ctx| {
+                let owner = this_event_target(this, ctx)?;
+                let cb = event_handler_from_js(arg(args, 0), ctx)?;
+                let result = with_cx(ctx, |cx| {
+                    catpaw_web::events::set_event_handler(cx, owner, name, cb)
+                });
+                ret(result, ctx)
+            });
+            member_holder.insert_property(
+                JsString::from(format!("on{name}")),
+                PropertyDescriptor::builder()
+                    .get(function(ctx, get, &format!("get on{name}"), 0, false))
+                    .set(function(ctx, set, &format!("set on{name}"), 1, false))
+                    .enumerable(true)
+                    .configurable(true)
+                    .build(),
+            );
+        }
+    }
     for attr in def.attrs {
         if def.id == I::ImageData && attr.name == "data" {
             member_holder.insert_property(
@@ -4474,11 +4522,41 @@ fn motion_api(ctx: &mut Context) -> JsResult<JsObject> {
         )
         .into())
     });
+    let event_fields = NativeFunction::from_copy_closure(|_, args, ctx| {
+        let id = object_from_js(arg(args, 0), I::Event, ctx)?;
+        let data = runtime(ctx)
+            .page
+            .try_with(id, |event: &mut catpaw_web::events::Event| {
+                match &event.data {
+                    catpaw_web::events::EventData::Motion {
+                        transition,
+                        name,
+                        pseudo,
+                        elapsed,
+                    } => Some([
+                        JsValue::from(*transition),
+                        JsString::from(name.as_str()).into(),
+                        JsString::from(pseudo.as_str()).into(),
+                        JsValue::from(*elapsed),
+                    ]),
+                    _ => None,
+                }
+            })
+            .flatten()
+            .ok_or_else(illegal_invocation)?;
+        Ok(JsArray::from_iter(data, ctx).into())
+    });
+    rt.ensure(I::Event, ctx)?;
+    let base = rt.constructors.borrow()[I::Event as usize]
+        .clone()
+        .ok_or_else(illegal_invocation)?;
     let args = [
         function(ctx, read, "effects", 0, false).into(),
         function(ctx, update, "seek", 5, false).into(),
         function(ctx, clock, "clock", 0, false).into(),
         function(ctx, create, "create", 5, false).into(),
+        function(ctx, event_fields, "eventFields", 1, false).into(),
+        base.into(),
     ];
     let api = extension_call(ctx, include_str!("extensions/motion.js"), &args)?
         .as_object()
@@ -5037,9 +5115,8 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
             "ViewTransition" | "ViewTransitionTypeSet" => {
                 view_api(ctx)?.get(JsString::from(key), ctx)?
             }
-            "Animation" | "CSSAnimation" | "CSSTransition" => {
-                motion_api(ctx)?.get(JsString::from(key), ctx)?
-            }
+            "Animation" | "CSSAnimation" | "CSSTransition" | "AnimationEvent"
+            | "TransitionEvent" => motion_api(ctx)?.get(JsString::from(key), ctx)?,
             key if TRACK_TYPES.contains(&key) => tracks_api(ctx)?.get(JsString::from(key), ctx)?,
             key if STREAM_NAMES.contains(&key) => stream_api(ctx)?.get(JsString::from(key), ctx)?,
             _ => legacy_constructor(ctx, key)?,
@@ -5156,6 +5233,8 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
             "Animation",
             "CSSAnimation",
             "CSSTransition",
+            "AnimationEvent",
+            "TransitionEvent",
             "ViewTransition",
             "ViewTransitionTypeSet",
         ] {

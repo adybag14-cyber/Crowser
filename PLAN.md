@@ -391,3 +391,7 @@ Keep the independent engine and the pinned 21,686 functional files. A strict fun
 ## Complete result for dev.65
 
 [Dev.65](bench/wpt/0.3.0-dev.65/README.md) passed 14,394/21,686 functional files. Blood is ahead by 489. A strict lead needs 490 additional passes. Chromium passes 5,072 files Crowser misses. The same build passed 17,052 visual pairs, including 504 white matches, and 1,680 crash checks. The next full build uses b016285.
+
+## Animation event diagnostics
+
+Recheck transition interpolation and composition deadlines under release optimization. Continue with document refresh and referrers. The dev.72 run does not include [scroll state](bench/wpt/diagnostics/0.3.0-dev.73/README.md) or lifecycle events.

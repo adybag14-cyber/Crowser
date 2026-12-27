@@ -439,3 +439,7 @@ Lazy audio and video elements wait until document load and a nearby visible box 
 ## 0.3.0-dev.73 development
 
 The layout pass exposes [scroll-state container queries](https://drafts.csswg.org/css-conditional-5/#scroll-state-container) for scrollability, the last relative scroll direction, sticky offsets and snap targets. Styles are resolved against a snapshot of the prior layout pass with the same convergence limit as size queries. Logical directions use the container's writing mode. The static renderer also measures the scrollport. This is partial support for scroll-state and its timing semantics.
+
+## 0.3.0-dev.74 development
+
+CSS animation and transition listeners receive start, end, cancellation, iteration and transition run events. The event loop samples native effects and schedules timeline boundaries when listeners are present. Event objects expose elapsed time in seconds, the pseudo-element and the animation or property name. Ordering of simultaneous effects and changes between samples remain approximate.

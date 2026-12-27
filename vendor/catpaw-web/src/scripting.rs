@@ -717,6 +717,13 @@ fn parse<R>(page: &PageState, run: impl FnOnce() -> R) -> R {
             if page.dom.borrow().is_html_element(node, "style") {
                 stylesheets::style_inserted(page, node);
             }
+            if let Some(el) = page.dom.borrow().element(node) {
+                for attr in &el.attrs {
+                    if let Some(event) = attr.name.local.strip_prefix("on") {
+                        crate::css_events::observe(page, event);
+                    }
+                }
+            }
             stylesheets::link_changed(page, node, true);
             crate::frames::iframe_changed(page, node);
             crate::canvas::load_image(page, node);
