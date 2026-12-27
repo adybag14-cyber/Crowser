@@ -227,13 +227,13 @@ pub fn paint(
                 };
                 densities.insert(n, density);
                 if let Content::Live(page) = &tab.content
-                    && let Some(image) = page.state().canvases.image(url.as_str())
+                    && let Some(image) = page.state().canvases.image_for(n)
                 {
                     size += image.data().len();
                     if size > 128 * 1024 * 1024 {
                         break;
                     }
-                    if let Some(svg) = page.state().canvases.vector(url.as_str()) {
+                    if let Some((svg, _)) = page.state().canvases.vector_for(n) {
                         vector_sources.insert(n, (svg, density));
                     }
                     images.insert(n, image.as_ref().clone());

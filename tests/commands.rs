@@ -2394,7 +2394,11 @@ fn canvas_dimensions_and_dictionary_conversion_are_shared_with_offscreen() {
             40,
             80,
             40,
-            ["alpha", "space", "sync", "read"],
+            // Option getters run on each call even though getContext returns
+            // the existing bitmap context on the second call.
+            [
+                "alpha", "space", "sync", "read", "alpha", "space", "sync", "read"
+            ],
             false,
             true,
             true,
@@ -6104,6 +6108,38 @@ fn skipped_or_invalid_transitions_still_run_their_update_once() {
             ["AbortError", "InvalidStateError"],
             [17, 17, 17],
             null,
+            null
+        ])
+    );
+}
+
+#[test]
+fn canvas_exports_match_the_bitmap_size_and_requested_codec() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><canvas id=c></canvas>",
+        "--script",
+        r#"(async()=>{
+        const blob=(mime,q)=>new Promise(resolve=>c.toBlob(resolve,mime,q));
+        const a=[c.toDataURL("image/jpeg",0.8).startsWith("data:image/jpeg;base64,/9j/"),(await blob("IMAGE/JPEG",0.8)).type];
+        a.push((await blob("image/x-unknown")).type);
+        c.width=0;
+        a.push(c.toDataURL(),await blob("image/png"));
+        c.width=3;c.height=0;
+        a.push(c.toDataURL("image/jpeg"),await blob());
+        return a
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true,
+            "image/jpeg",
+            "image/png",
+            "data:,",
+            null,
+            "data:,",
             null
         ])
     );

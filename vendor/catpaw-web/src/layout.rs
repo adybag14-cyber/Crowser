@@ -1083,9 +1083,8 @@ pub(crate) fn render_surface(page: &PageState, full_page: bool) -> catpaw_paint:
             &catpaw_paint::Content {
                 replaced: &|node| {
                     page.canvases.pixmap(node).or_else(|| {
-                        let (_, _, _, src) = page.canvases.image_info(node);
                         page.canvases
-                            .image(&src)
+                            .image_for(node)
                             .map(|image| image.as_ref().clone())
                     })
                 },

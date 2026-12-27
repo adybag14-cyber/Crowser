@@ -17,12 +17,24 @@ use crate::{Web, event_loop, node, platform_object};
 const DEFAULT_WIDTH: u32 = 300;
 const DEFAULT_HEIGHT: u32 = 150;
 
+#[derive(Clone)]
+struct AvailableImage {
+    pixels: std::sync::Arc<Pixmap>,
+    clean: bool,
+}
+
 struct ImageRequest {
     url: String,
     density: f32,
     done: bool,
     serial: usize,
     external_size: Option<(u32, u32)>,
+    cross_origin: Option<bool>,
+    /// A network bitmap is attached to the selected image request. A
+    /// separate request for that URL may have different CORS permission.
+    network: bool,
+    pixels: Option<std::sync::Arc<Pixmap>>,
+    origin_clean: bool,
 }
 
 /// The bitmaps and contexts of the page's canvases.
@@ -34,7 +46,10 @@ pub struct Canvases {
     vectors: RefCell<HashMap<String, catpaw_paint::BackgroundImage>>,
     image_bytes: Cell<usize>,
     requests: RefCell<HashMap<NodeId, ImageRequest>>,
+    available: RefCell<HashMap<(String, Option<bool>), AvailableImage>>,
+    lazy: RefCell<std::collections::HashSet<NodeId>>,
     loads: Cell<usize>,
+    sequence: Cell<usize>,
 }
 
 fn decode_image(bytes: &[u8]) -> Option<Pixmap> {
@@ -117,8 +132,9 @@ pub fn external_image(cx: &mut Cx<'_>, url: &str, width: u32, height: u32) {
             density
         };
         let cache = &cx.page.canvases;
-        let serial = cache.loads.get().saturating_add(1);
-        cache.loads.set(serial);
+        let serial = cache.sequence.get().wrapping_add(1);
+        cache.sequence.set(serial);
+        cache.loads.set(cache.loads.get().saturating_add(1));
         cache.requests.borrow_mut().insert(
             node,
             ImageRequest {
@@ -127,6 +143,10 @@ pub fn external_image(cx: &mut Cx<'_>, url: &str, width: u32, height: u32) {
                 serial,
                 done: true,
                 external_size: Some((width, height)),
+                cross_origin: None,
+                network: false,
+                pixels: None,
+                origin_clean: url.starts_with("data:"),
             },
         );
         crate::layout::invalidate_resources(cx.page);
@@ -176,8 +196,28 @@ pub fn image_dimensions(page: &PageState, node: NodeId) -> (u32, u32) {
 }
 
 /// Start an image load during parsing or on a dynamic src assignment.
-/// Cross-origin resources are left to the embedder's non-readable paint path.
+/// Network bitmaps carry the CORS result of their own response chain.
 pub(crate) fn load_image(page: &PageState, node: NodeId) {
+    select_image(page, node, false);
+}
+
+pub(crate) fn resume_lazy(page: &PageState) {
+    if page.canvases.lazy.borrow().is_empty() {
+        return;
+    }
+    let waiting: Vec<_> = page.canvases.lazy.borrow().iter().copied().collect();
+    for node in waiting {
+        let connected = {
+            let dom = page.dom.borrow();
+            dom.contains(node) && dom.is_connected(node)
+        };
+        if connected && crate::intersection_observer::near_viewport(page, node) {
+            select_image(page, node, true);
+        }
+    }
+}
+
+fn select_image(page: &PageState, node: NodeId, resuming: bool) {
     if !page.config.load_images {
         return;
     }
@@ -194,6 +234,7 @@ pub(crate) fn load_image(page: &PageState, node: NodeId) {
         )
     };
     let cache = &page.canvases;
+    let was_deferred = cache.lazy.borrow_mut().remove(&node);
     let Some((src, density)) = selected else {
         if cache.requests.borrow_mut().remove(&node).is_some() {
             crate::layout::invalidate_resources(page);
@@ -230,26 +271,48 @@ pub(crate) fn load_image(page: &PageState, node: NodeId) {
         });
         return;
     };
-    let same =
-        matches!(url.scheme(), "http" | "https") && url.origin() == page.url.borrow().origin();
-    if !same && !matches!(url.scheme(), "data" | "blob") {
+    let network = matches!(url.scheme(), "http" | "https");
+    if !network && !matches!(url.scheme(), "data" | "blob") {
         cache.requests.borrow_mut().remove(&node);
         return;
     }
-    if cache
-        .requests
+    let cross_origin = page
+        .dom
         .borrow()
-        .get(&node)
-        .is_some_and(|r| r.url == url.as_str() && r.density == density)
-    {
+        .attr(node, "crossorigin")
+        .map(|v| v.eq_ignore_ascii_case("use-credentials"));
+    let same_request = cache.requests.borrow().get(&node).is_some_and(|r| {
+        r.url == url.as_str() && r.density == density && r.cross_origin == cross_origin
+    });
+    if !was_deferred && same_request {
         return;
     }
     if cache.loads.get() >= 128 {
         return;
     }
-    let serial = cache.loads.get() + 1;
-    cache.loads.set(serial);
-    let cached = cache.images.borrow().contains_key(url.as_str());
+    let available = cache
+        .available
+        .borrow()
+        .get(&(url.to_string(), cross_origin))
+        .cloned();
+    let cached =
+        available.is_some() || (!network && cache.images.borrow().contains_key(url.as_str()));
+    let lazy = page
+        .dom
+        .borrow()
+        .attr(node, "loading")
+        .is_some_and(|v| v.eq_ignore_ascii_case("lazy"));
+    let defer = lazy && !cached && !resuming && !page.config.sandbox_scripts;
+    if !defer {
+        cache.loads.set(cache.loads.get() + 1);
+    }
+    let serial = if same_request && was_deferred {
+        cache.image_serial(node)
+    } else {
+        let n = cache.sequence.get().wrapping_add(1);
+        cache.sequence.set(n);
+        n
+    };
     cache.requests.borrow_mut().insert(
         node,
         ImageRequest {
@@ -258,10 +321,21 @@ pub(crate) fn load_image(page: &PageState, node: NodeId) {
             done: cached,
             serial,
             external_size: None,
+            cross_origin,
+            network,
+            origin_clean: available.as_ref().is_some_and(|v| v.clean) || !network,
+            pixels: available.map(|v| v.pixels),
         },
     );
     crate::layout::invalidate_resources(page);
-    crate::scripting::block_load(page);
+    if defer {
+        cache.lazy.borrow_mut().insert(node);
+        return;
+    }
+    let blocking = !lazy;
+    if blocking {
+        crate::scripting::block_load(page);
+    }
     let finish = move |cx: &mut Cx<'_>, url: &str| {
         let cache = &cx.page.canvases;
         if cache
@@ -275,7 +349,7 @@ pub(crate) fn load_image(page: &PageState, node: NodeId) {
                 entry.done = true;
             }
             crate::layout::invalidate_resources(cx.page);
-            let event = if cache.images.borrow().contains_key(url) {
+            let event = if cache.image_for(node).is_some() {
                 "load"
             } else {
                 "error"
@@ -288,24 +362,61 @@ pub(crate) fn load_image(page: &PageState, node: NodeId) {
                 false,
             );
         }
-        crate::scripting::unblock_load(cx.page);
+        if blocking {
+            crate::scripting::unblock_load(cx.page);
+        }
     };
     if cached {
         event_loop::queue_task(page, "cached image", move |cx| finish(cx, url.as_str()));
         return;
     }
-    let mut req = crate::net::NetRequest::get(url.clone(), crate::net::RequestKind::Other);
-    req.follow_redirects = false;
-    crate::net::start_request(page, req, move |cx, result| {
-        // HTTP status alone does not determine whether the body is a
-        // decodable image. The response must still match the permitted origin.
-        if let Ok(resp) = result
-            && (resp.url == url || (same && resp.url.origin() == url.origin()))
-        {
-            cx.page.canvases.store_image(url.as_str(), &resp.body);
-        }
-        finish(cx, url.as_str());
-    });
+    if network {
+        let selected = url.to_string();
+        let policy = page
+            .dom
+            .borrow()
+            .attr(node, "referrerpolicy")
+            .and_then(crate::referrer::from_header)
+            .unwrap_or(web::ReferrerPolicy::Empty);
+        crate::cors::fetch_image(page, url, cross_origin, policy, move |cx, result| {
+            let cache = &cx.page.canvases;
+            if let Ok((bytes, clean)) = result
+                && cache.image_serial(node) == serial
+                && cache.image_bytes.get() < 64 * 1024 * 1024
+                && let Some(pix) = decode_image(&bytes)
+            {
+                let total = cache.image_bytes.get() + pix.data().len();
+                if total <= 64 * 1024 * 1024
+                    && let Some(entry) = cache.requests.borrow_mut().get_mut(&node)
+                {
+                    entry.origin_clean = clean;
+                    let pixels = std::sync::Arc::new(pix);
+                    entry.pixels = Some(pixels.clone());
+                    cache.available.borrow_mut().insert(
+                        (selected.clone(), cross_origin),
+                        AvailableImage { pixels, clean },
+                    );
+                    cache.image_bytes.set(total);
+                    if clean
+                        && total + bytes.len() <= 64 * 1024 * 1024
+                        && let Some(vector) = crate::svg_raster::background(&bytes)
+                    {
+                        cache.vectors.borrow_mut().insert(selected.clone(), vector);
+                        cache.image_bytes.set(total + bytes.len());
+                    }
+                }
+            }
+            finish(cx, &selected);
+        });
+    } else {
+        let req = crate::net::NetRequest::get(url.clone(), crate::net::RequestKind::Other);
+        crate::net::start_request(page, req, move |cx, result| {
+            if let Ok(resp) = result {
+                cx.page.canvases.store_image(url.as_str(), &resp.body);
+            }
+            finish(cx, url.as_str());
+        });
+    }
 }
 
 impl Canvases {
@@ -318,7 +429,7 @@ impl Canvases {
         let current = if r.done { r.url.clone() } else { String::new() };
         if let Some((w, h)) = r.external_size {
             (corrected(w), corrected(h), true, current)
-        } else if let Some(p) = self.images.borrow().get(&r.url) {
+        } else if let Some(p) = self.image_for(el) {
             (corrected(p.width()), corrected(p.height()), r.done, current)
         } else {
             (0, 0, r.done, current)
@@ -330,6 +441,15 @@ impl Canvases {
     pub fn requested_image(&self, url: &str) -> bool {
         self.requests.borrow().values().any(|r| r.url == url)
     }
+    pub fn image_for(&self, el: NodeId) -> Option<std::sync::Arc<Pixmap>> {
+        let requests = self.requests.borrow();
+        let entry = requests.get(&el)?;
+        if entry.network {
+            entry.pixels.clone()
+        } else {
+            self.image(&entry.url)
+        }
+    }
     pub fn image(&self, url: &str) -> Option<std::sync::Arc<Pixmap>> {
         self.images.borrow().get(url).cloned()
     }
@@ -339,6 +459,9 @@ impl Canvases {
     pub fn vector_for(&self, node: NodeId) -> Option<(catpaw_paint::BackgroundImage, f32)> {
         let requests = self.requests.borrow();
         let request = requests.get(&node)?;
+        if !request.origin_clean {
+            return None;
+        }
         Some((self.vector(&request.url)?, request.density))
     }
 
@@ -408,6 +531,7 @@ pub struct GradientObject {
 platform_object!(GradientObject, CanvasGradient);
 
 pub struct PatternObject {
+    origin_clean: bool,
     style: Style,
 }
 platform_object!(PatternObject, CanvasPattern);
@@ -604,7 +728,7 @@ fn style_from(cx: &Cx<'_>, value: &web::StringOrCanvasGradientOrCanvasPattern) -
 fn canvas_source(
     cx: &mut Cx<'_>,
     image: &web::HTMLImageElementOrSVGImageElementOrHTMLVideoElementOrHTMLCanvasElement,
-) -> Fallible<Option<Pixmap>> {
+) -> Fallible<Option<(Pixmap, bool)>> {
     use web::HTMLImageElementOrSVGImageElementOrHTMLVideoElementOrHTMLCanvasElement as Source;
     match image {
         Source::HTMLCanvasElement(el) => {
@@ -616,24 +740,18 @@ fn canvas_source(
             }
             let bitmap = bitmap_of(cx.page, *el);
             readable(&bitmap.borrow())?;
-            Ok(Some(bitmap.borrow().pixmap().clone()))
+            let bitmap = bitmap.borrow();
+            Ok(Some((bitmap.pixmap().clone(), bitmap.origin_clean)))
         }
         Source::HTMLImageElement(el) => {
             node::check(cx, *el)?;
-            let Some(url) = cx
-                .dom()
-                .attr(*el, "src")
-                .and_then(|s| cx.page.base_url().join(s).ok())
-            else {
-                return Ok(None);
-            };
-            Ok(cx
-                .page
-                .canvases
-                .images
+            let images = &cx.page.canvases;
+            let clean = images
+                .requests
                 .borrow()
-                .get(url.as_str())
-                .map(|p| p.as_ref().clone()))
+                .get(el)
+                .is_some_and(|r| r.origin_clean);
+            Ok(images.image_for(*el).map(|p| (p.as_ref().clone(), clean)))
         }
         _ => Ok(None),
     }
@@ -702,17 +820,16 @@ impl web::HTMLCanvasElementImpl for Web {
     fn to_data_url(
         cx: &mut Cx<'_>,
         this: NodeId,
-        _type: String,
-        _quality: Value,
+        type_: String,
+        quality: Value,
     ) -> Fallible<String> {
-        node::check(cx, this)?;
         use base64::Engine as _;
-        let bitmap = bitmap_of(cx.page, this);
-        readable(&bitmap.borrow())?;
-        let png = bitmap.borrow().to_png();
+        let Some((bytes, mime)) = serialize_canvas(cx, this, &type_, &quality)? else {
+            return Ok("data:,".into());
+        };
         Ok(format!(
-            "data:image/png;base64,{}",
-            base64::engine::general_purpose::STANDARD.encode(png)
+            "data:{mime};base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(bytes)
         ))
     }
 
@@ -720,21 +837,62 @@ impl web::HTMLCanvasElementImpl for Web {
         cx: &mut Cx<'_>,
         this: NodeId,
         callback: Callback,
-        _type: String,
-        _quality: Value,
+        type_: String,
+        quality: Value,
     ) -> Fallible<()> {
-        node::check(cx, this)?;
-        let bitmap = bitmap_of(cx.page, this);
-        readable(&bitmap.borrow())?;
-        let png = bitmap.borrow().to_png();
+        let data = serialize_canvas(cx, this, &type_, &quality)?;
         event_loop::queue_task(cx.page, "canvas toBlob", move |cx| {
-            let blob = crate::file_api::new_blob(cx, png, "image/png");
-            let _ = cx
-                .script
-                .call(&callback, &Value::Undefined, &[Value::Object(blob)]);
+            let value = data.map_or(Value::Null, |(bytes, mime)| {
+                Value::Object(crate::file_api::new_blob(cx, bytes, mime))
+            });
+            let _ = cx.script.call(&callback, &Value::Undefined, &[value]);
         });
         Ok(())
     }
+}
+
+/// Both export APIs take a snapshot now. An empty bitmap has no encoded image.
+fn serialize_canvas(
+    cx: &Cx<'_>,
+    el: NodeId,
+    type_: &str,
+    quality: &Value,
+) -> Fallible<Option<(Vec<u8>, &'static str)>> {
+    node::check(cx, el)?;
+    let bitmap = bitmap_of(cx.page, el);
+    let bitmap = bitmap.borrow();
+    allow_readback(&bitmap)?;
+    if size_attr(cx.page, el, "width", DEFAULT_WIDTH) == 0
+        || size_attr(cx.page, el, "height", DEFAULT_HEIGHT) == 0
+    {
+        return Ok(None);
+    }
+    if type_.eq_ignore_ascii_case("image/jpeg") {
+        let quality = match quality {
+            Value::Number(q) if (0.0..=1.0).contains(q) => (*q * 100.).round().max(1.) as u8,
+            _ => 92,
+        };
+        // JPEG has no alpha. Premultiplied RGB is already composited on black.
+        let rgb: Vec<u8> = bitmap
+            .pixmap()
+            .data()
+            .chunks_exact(4)
+            .flat_map(|p| [p[0], p[1], p[2]])
+            .collect();
+        let mut bytes = Vec::new();
+        if image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, quality)
+            .encode(
+                &rgb,
+                bitmap.width(),
+                bitmap.height(),
+                image::ExtendedColorType::Rgb8,
+            )
+            .is_ok()
+        {
+            return Ok(Some((bytes, "image/jpeg")));
+        }
+    }
+    Ok(Some((bitmap.to_png(), "image/png")))
 }
 
 // ----------------------------------------------------------------- context
@@ -743,6 +901,13 @@ impl web::CanvasRenderingContext2DImpl for Web {
     fn canvas(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<NodeId> {
         ctx(cx, this, |c| c.canvas)
     }
+}
+
+fn allow_readback(bitmap: &Canvas2d) -> Fallible<()> {
+    if !bitmap.origin_clean {
+        return Err(Exception::security("Canvas contains cross-origin pixels"));
+    }
+    readable(bitmap)
 }
 
 fn readable(bitmap: &Canvas2d) -> Fallible<()> {
@@ -963,6 +1128,11 @@ impl web::CanvasFillStrokeStylesImpl for Web {
         let Some(style) = resolve_style(cx, this, &value) else {
             return Ok(());
         };
+        if let web::StringOrCanvasGradientOrCanvasPattern::CanvasPattern(id) = &value
+            && !cx.page.with::<PatternObject, _>(*id, |p| p.origin_clean)?
+        {
+            ctx(cx, this, |c| c.bitmap.borrow_mut().origin_clean = false)?;
+        }
         let object = match &style {
             Style::Color(_) => None,
             _ => Some(value),
@@ -988,6 +1158,11 @@ impl web::CanvasFillStrokeStylesImpl for Web {
         let Some(style) = resolve_style(cx, this, &value) else {
             return Ok(());
         };
+        if let web::StringOrCanvasGradientOrCanvasPattern::CanvasPattern(id) = &value
+            && !cx.page.with::<PatternObject, _>(*id, |p| p.origin_clean)?
+        {
+            ctx(cx, this, |c| c.bitmap.borrow_mut().origin_clean = false)?;
+        }
         let object = match &style {
             Style::Color(_) => None,
             _ => Some(value),
@@ -1083,7 +1258,7 @@ impl web::CanvasFillStrokeStylesImpl for Web {
         repetition: String,
     ) -> Fallible<Option<ObjectId>> {
         ctx(cx, this, |_| ())?;
-        let Some(pixels) = canvas_source(cx, &image)? else {
+        let Some((pixels, origin_clean)) = canvas_source(cx, &image)? else {
             return Ok(None);
         };
         let (repeat_x, repeat_y) = match repetition.as_str() {
@@ -1099,7 +1274,10 @@ impl web::CanvasFillStrokeStylesImpl for Web {
             repeat_x,
             repeat_y,
         };
-        Ok(Some(cx.page.alloc(PatternObject { style })))
+        Ok(Some(cx.page.alloc(PatternObject {
+            style,
+            origin_clean,
+        })))
     }
 }
 
@@ -1354,11 +1532,12 @@ impl web::CanvasDrawImageImpl for Web {
         dx: f64,
         dy: f64,
     ) -> Fallible<()> {
-        let Some(source) = canvas_source(cx, &image)? else {
+        let Some((source, origin_clean)) = canvas_source(cx, &image)? else {
             return Ok(());
         };
         let (w, h) = (source.width() as f32, source.height() as f32);
         with_canvas(cx, this, |c| {
+            c.origin_clean &= origin_clean;
             c.draw_image(&source, 0.0, 0.0, w, h, f(dx), f(dy), w, h)
         })
     }
@@ -1371,11 +1550,12 @@ impl web::CanvasDrawImageImpl for Web {
         dw: f64,
         dh: f64,
     ) -> Fallible<()> {
-        let Some(source) = canvas_source(cx, &image)? else {
+        let Some((source, origin_clean)) = canvas_source(cx, &image)? else {
             return Ok(());
         };
         let (w, h) = (source.width() as f32, source.height() as f32);
         with_canvas(cx, this, |c| {
+            c.origin_clean &= origin_clean;
             c.draw_image(&source, 0.0, 0.0, w, h, f(dx), f(dy), f(dw), f(dh))
         })
     }
@@ -1393,10 +1573,11 @@ impl web::CanvasDrawImageImpl for Web {
         dw: f64,
         dh: f64,
     ) -> Fallible<()> {
-        let Some(source) = canvas_source(cx, &image)? else {
+        let Some((source, origin_clean)) = canvas_source(cx, &image)? else {
             return Ok(());
         };
         with_canvas(cx, this, |c| {
+            c.origin_clean &= origin_clean;
             c.draw_image(
                 &source,
                 f(sx),
@@ -1500,7 +1681,9 @@ impl web::CanvasImageDataImpl for Web {
             ));
         }
         pixel_count(w, h)?;
-        let data = with_canvas(cx, this, |c| readable(c).map(|_| c.image_data(x, y, w, h)))??;
+        let data = with_canvas(cx, this, |c| {
+            allow_readback(c).map(|_| c.image_data(x, y, w, h))
+        })??;
         new_image_data(cx, w, h, data)
     }
     fn put_image_data(

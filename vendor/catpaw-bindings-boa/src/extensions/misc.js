@@ -19,11 +19,10 @@
   const canvasProto = proto;
   if (name === "HTMLCanvasElement") {
     const get = proto.getContext;
-    const created = new WeakSet();
     proto.getContext = function getContext(type, ...rest) {
       if(!arguments.length) throw new TypeError("A context type is required");
       type = `${type}`;
-      if (type === "2d" && !created.has(this)) {
+      if (type === "2d") {
         // Web IDL converts dictionary members in lexicographic order.
         // Evaluate getters once and propagate conversion exceptions.
         const options = rest[0] ?? {};
@@ -38,9 +37,7 @@
           throw new TypeError("Invalid canvas color type");
         const converted = { alpha: alpha === undefined || !!alpha, colorSpace, colorType,
           desynchronized: !!options.desynchronized, willReadFrequently: !!options.willReadFrequently };
-        const context = get.call(this, type, converted);
-        if (context) created.add(this);
-        return context;
+        return get.call(this, type, converted);
       }
       if(type==="bitmaprenderer"){
         void globalThis.ImageBitmapRenderingContext;
@@ -67,12 +64,32 @@
     for (const key of ["srcset", "sizes", "media", "type"]) reflect(proto, key);
   }
   if (["HTMLImageElement","HTMLScriptElement","HTMLLinkElement"].includes(name)) {
+    define(proto, "crossOrigin", function () {
+      const v = this.getAttribute("crossorigin");
+      if (v === null) return null;
+      return v.toLowerCase() === "use-credentials" ? "use-credentials" : "anonymous";
+    }, function (v) {
+      if (v == null) this.removeAttribute("crossorigin");
+      else this.setAttribute("crossorigin", String(v));
+    });
+    define(proto, "referrerPolicy", function () {
+      const v = (this.getAttribute("referrerpolicy") ?? "").toLowerCase();
+      return ["no-referrer","no-referrer-when-downgrade","same-origin","origin","strict-origin",
+        "origin-when-cross-origin","strict-origin-when-cross-origin","unsafe-url"].includes(v) ? v : "";
+    }, function (v) { this.setAttribute("referrerpolicy", String(v)); });
     define(proto, "fetchPriority", function () {
       const v = (this.getAttribute("fetchpriority") ?? "").toLowerCase();
       return v === "high" || v === "low" ? v : "auto";
     }, function (v) {this.setAttribute("fetchpriority", String(v));});
   }
   if (name === "HTMLImageElement") {
+    define(proto, "loading", function () {
+      return this.getAttribute("loading")?.toLowerCase() === "lazy" ? "lazy" : "eager";
+    }, function (v) { this.setAttribute("loading", String(v)); });
+    define(proto, "decoding", function () {
+      const v = this.getAttribute("decoding")?.toLowerCase();
+      return v === "sync" || v === "async" ? v : "auto";
+    }, function (v) { this.setAttribute("decoding", String(v)); });
     for (const [i, k] of ["width", "height"].entries()) {
       const original = Object.getOwnPropertyDescriptor(proto, k);
       Object.defineProperty(proto, k, {

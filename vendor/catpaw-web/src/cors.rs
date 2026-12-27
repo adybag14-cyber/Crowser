@@ -376,6 +376,8 @@ pub(crate) struct Preflight {
 }
 
 struct Transfer {
+    // Only the internal image decoder may consume opaque bytes.
+    image: bool,
     force_preflight: bool,
     cache: RequestCache,
     chain: u64,
@@ -425,6 +427,7 @@ impl Transfer {
         let mut transfer = Self {
             cache: RequestCache::Default,
             chain: NEXT_CHAIN.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            image: false,
             force_preflight: out.force_preflight,
             page_origin: if page.config.sandbox_origin {
                 Origin::new_opaque()
@@ -898,7 +901,9 @@ impl Transfer {
                 response.status = 0;
                 response.status_text.clear();
                 response.headers.clear();
-                response.body.clear();
+                if !self.image {
+                    response.body.clear();
+                }
                 Exposure::Opaque
             }
             Tainting::Cors => {
@@ -951,6 +956,63 @@ fn local_readable(response: NetResponse) -> Readable {
         response,
         exposure: Exposure::Basic,
         redirected: false,
+    }
+}
+
+/// Decode-only GET for image elements. The normal Fetch API cannot turn
+/// an opaque response into a readable body. Each redirect still passes
+/// through the same request, credential and CORS checks.
+pub(crate) fn fetch_image(
+    page: &PageState,
+    url: Url,
+    cross_origin: Option<bool>,
+    referrer_policy: ReferrerPolicy,
+    done: impl FnOnce(&mut Cx<'_>, Result<(Vec<u8>, bool), String>) + 'static,
+) {
+    let request = Outgoing {
+        mode: if cross_origin.is_some() {
+            Mode::Cors
+        } else {
+            Mode::NoCors
+        },
+        credentials: if cross_origin == Some(false) {
+            Credentials::SameOrigin
+        } else {
+            Credentials::Include
+        },
+        referrer: Some(page.url.borrow().clone()),
+        referrer_policy,
+        force_preflight: false,
+        blob: None,
+        method: "GET".into(),
+        url,
+        headers: vec![],
+        body: None,
+        redirect: Redirect::Follow,
+        kind: RequestKind::Other,
+        site: None,
+    };
+    match Transfer::new(page, request) {
+        Ok(mut transfer) => {
+            transfer.image = true;
+            start_hop(
+                page,
+                transfer,
+                &Pending::default(),
+                Box::new(move |cx, result| {
+                    done(
+                        cx,
+                        result.map(|r| {
+                            (
+                                r.response.body,
+                                matches!(r.exposure, Exposure::Basic | Exposure::Cors),
+                            )
+                        }),
+                    )
+                }),
+            );
+        }
+        Err(e) => crate::event_loop::queue_task(page, "image rejected", move |cx| done(cx, Err(e))),
     }
 }
 

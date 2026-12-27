@@ -811,6 +811,9 @@ struct Layer {
 
 /// A canvas bitmap with its drawing state.
 pub struct Canvas2d {
+    /// Pixel access is a property of the bitmap, independent of the
+    /// drawing state stack. Resizing creates a fresh, clean bitmap.
+    pub origin_clean: bool,
     pixmap: Pixmap,
     state: State,
     stack: Vec<State>,
@@ -833,6 +836,7 @@ impl Canvas2d {
     pub fn new(width: u32, height: u32) -> Self {
         let (width, height) = bounded_size(width, height);
         Self {
+            origin_clean: true,
             pixmap: Pixmap::new(width.max(1), height.max(1)).expect("a non-empty pixmap"),
             state: State::default(),
             stack: Vec::new(),
@@ -944,6 +948,7 @@ impl Canvas2d {
     /// Clears everything: the bitmap, the state stack and the path (a
     /// size change, or `reset()`).
     pub fn reset(&mut self, width: u32, height: u32) {
+        self.origin_clean = true;
         let (width, height) = bounded_size(width, height);
         self.pixmap = Pixmap::new(width, height).expect("a non-empty pixmap");
         let alpha = self.state.alpha;

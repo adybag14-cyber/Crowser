@@ -383,3 +383,9 @@ On GNU/Linux with a small address-space limit, the CLI reduces the number of [gl
 Parser-blocking network scripts can yield to timers and frame callbacks in the body. The engine checks [internal resource links](https://html.spec.whatwg.org/multipage/links.html#link-type-expect) against the current document, media and fragment. A head link can hold rendering until its named target is parsed. A shadow tree can supply the link, while the fragment must resolve in the document tree.
 
 This models waits on external classic scripts. It does not yet handle every stylesheet, async script, module or cross-frame scheduling dependency.
+
+## 0.3.0-dev.62 development
+
+Network images go through the existing Fetch redirect and CORS checks. The image decoder can consume pixels from an opaque response while the script-facing Fetch body stays empty. The image cache keeps the original permission with the pixels and distinguishes credentials modes. [Canvas readback](https://html.spec.whatwg.org/multipage/canvas.html#security-with-canvas-elements) checks the bitmap's origin-clean flag. Drawing another canvas or assigning a pattern propagates that flag. Resizing clears the bitmap. Empty exports and JPEG encoding are supported.
+
+Lazy image selection observes the viewport and checks already available images first. This does not implement all image sources, caching directives or SVG and media readback cases.
