@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import platform
 import shutil
+import sys
 import subprocess
 import tarfile
 import tempfile
@@ -89,6 +90,16 @@ def test(exe, version):
         })()"""
         assert json.loads(run(str(exe),"eval","--html",columns,"--script",validate)) == [
             True,"Check",[[50,50],[50,50],[50,25]],5312,512]
+    if version.startswith("0.3.0-dev.") and int(version.rsplit(".",1)[-1])>=33:
+        run(sys.executable, str(ROOT/"tests"/"frame_policy.py"), str(Path(exe).resolve()))
+        grid = """<!doctype html><style>
+            main{display:grid;width:270px;grid-template-columns:1fr 2fr}
+            section{height:60px;width:100px;overflow:auto;scroll-snap-type:y mandatory}
+            article{height:60px;scroll-snap-align:start}
+            </style><main id="grid"></main>
+            <section id="port"><article></article><article></article></section>"""
+        scroll = "port.scrollBy(0,3);[port.scrollTop,getComputedStyle(grid).gridTemplateColumns]"
+        assert json.loads(run(str(exe),"eval","--html",grid,"--script",scroll)) == [60,"90px 180px"]
     png = subprocess.check_output([str(exe),"screenshot","--html",doc,
                                    "--viewport","320x200"],timeout=60)
     assert png[:8] == b"\x89PNG\r\n\x1a\n"

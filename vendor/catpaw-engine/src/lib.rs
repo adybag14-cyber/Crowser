@@ -5,6 +5,7 @@
 //! drives the event loop until the page settles. A page lives on one thread;
 //! [`with_page`] gives it a dedicated one.
 
+mod frame_policy;
 pub mod group;
 pub mod net;
 pub mod page;

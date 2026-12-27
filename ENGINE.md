@@ -231,3 +231,9 @@ The layout tree now retains resolved grid tracks and line names for [CSS Grid st
 ## 0.3.0-dev.32 development
 
 Named [CSS anchors](https://drafts.csswg.org/css-anchor-position-1/) can supply insets, dimensions or margins to positioned boxes. The layout pass checks named scopes, tree order and shadow-root boundaries, resolves side keywords and percentages, and applies direct fallbacks or auto sizing. Position areas can try another area or a flip when the initial choice overflows. Reflow uses the measured anchor border box. Nested anchor calculations, named try rules, implicit popover relationships, anchor visibility, orthogonal layout and fragmentation remain partial.
+
+## 0.3.0-dev.33 development
+
+A nested navigation now evaluates the final response's [CSP frame-ancestors policy](https://w3c.github.io/webappsec-csp/#frame-ancestors-navigation-response) and [X-Frame-Options](https://html.spec.whatwg.org/#the-x-frame-options-header) before creating a child realm. Multiple enforcing policies apply together. Report-only policies do not grant or deny embedding. A blocked navigation discards the response and loads an empty, opaque document. The initial child location refers to about:blank until the new view is ready. The [two-origin regression test](tests/frame_policy.py) covers explicit hosts and ports, nested embedding, redirects, duplicate policies, header precedence and allowed scripts.
+
+This is a partial embedding policy implementation. It does not cover CSP as a whole, policy violation reports, all service worker paths, or every source expression. Keep previews isolated and use trusted pages only.

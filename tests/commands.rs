@@ -4358,3 +4358,28 @@ fn anchored_boxes_use_fitting_area_or_flip_options() {
     ]);
     assert_eq!(out, json!([100, 90, 150, 90]));
 }
+
+#[test]
+fn initial_child_location_is_blank_and_stable_before_navigation_commits() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><body>",
+        "--script",
+        r#"
+      const f=document.createElement("iframe");f.srcdoc="<p>child</p>";
+      document.body.append(f);const w=f.contentWindow,l=w.location;
+      const a=[l.href,l===w.location,String(l)];
+      new Promise(resolve=>f.onload=()=>resolve(a.concat(w.location.href,l.href)))"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            "about:blank",
+            true,
+            "about:blank",
+            "about:srcdoc",
+            "about:blank"
+        ])
+    );
+}

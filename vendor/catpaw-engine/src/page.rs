@@ -1584,10 +1584,67 @@ impl Page {
         }
     }
 
+    /// Walk embedding parents up to a top-level document. A popup's
+    /// opener isn't an embedding parent. URLs without tuple origins and
+    /// sandboxed documents are never same-origin with the response.
+    fn embedding_origins(&self, load: &DocumentLoad) -> Vec<Option<Url>> {
+        let parent = match &load.purpose {
+            LoadPurpose::Open(frame) => frame.element.map(|_| frame.parent),
+            LoadPurpose::Navigate(_) => self
+                .frame(load.frame)
+                .and_then(|frame| frame.element.map(|_| frame.parent)),
+        };
+        let Some(mut at) = parent else {
+            return Vec::new();
+        };
+        let mut origins = Vec::new();
+        loop {
+            let frame = self.frame(at);
+            let sandboxed = frame.is_some_and(|f| {
+                f.element.is_some_and(|element| {
+                    self.page_of(f.parent).is_none_or(|parent| {
+                        let dom = parent.dom.borrow();
+                        !dom.contains(element)
+                            || dom.attr(element, "sandbox").is_some_and(|tokens| {
+                                !tokens
+                                    .split_ascii_whitespace()
+                                    .any(|t| t.eq_ignore_ascii_case("allow-same-origin"))
+                            })
+                    })
+                })
+            });
+            origins.push(if sandboxed {
+                None
+            } else {
+                Url::parse(&self.origin_of(at)).ok()
+            });
+            let Some(frame) = frame.filter(|f| f.element.is_some()) else {
+                break;
+            };
+            at = frame.parent;
+        }
+        origins
+    }
+
     /// Opens the document a load brought in its frame.
     fn load_done(&mut self, load: DocumentLoad, fetched: FetchedDocument) {
-        let info = DocumentInfo::from_fetch(&fetched);
-        let html = fetched.html().to_string();
+        let mut info = DocumentInfo::from_fetch(&fetched);
+        let html = if crate::frame_policy::allowed(&info, &self.embedding_origins(&load)) {
+            fetched.html().to_string()
+        } else {
+            if let Some(parent) = self.load_parent(&load) {
+                parent.log(
+                    ConsoleLevel::Warn,
+                    "Embedding blocked by the response's frame policy".to_string(),
+                );
+            }
+            // Retain the browsing context and the iframe load notification.
+            // Discard all denied bytes and metadata before creating a realm.
+            let empty = Url::parse("data:text/html,").expect("constant data URL");
+            info = DocumentInfo::local(&empty, "");
+            info.status = 0;
+            String::new()
+        };
         match load.purpose {
             LoadPurpose::Open(frame) => {
                 let origin = frames::origin_of(&info.url);

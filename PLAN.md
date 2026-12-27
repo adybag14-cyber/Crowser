@@ -268,7 +268,7 @@ The [dev.13 native comparison](bench/wpt/0.3.0-dev.13/README.md) needs another 2
 - [x] Anchor visible content across layout changes, including overflow-anchor exclusions.
 - [x] Expose grid track measurements to the CSS object model and preserve them on layout cache hits.
 - [x] Position out-of-flow elements against named CSS anchors and resolve direct fallback values.
-- [ ] Enforce frame embedding permissions on the final navigation response and check nested origins.
+- [x] Enforce frame embedding permissions on the final navigation response and check nested origins.
 - [ ] Repeat the full optimized comparison with the grid, scrolling and positioning changes.
 
 ## Full comparison at b4357e7

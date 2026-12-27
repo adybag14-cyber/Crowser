@@ -2737,6 +2737,39 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
     }
     if def.id == I::CatPawRemoteWindow {
         install_frame_properties(ctx, member_holder);
+        define_attr(
+            ctx,
+            member_holder,
+            &AttrDef {
+                name: "location",
+                setter: None,
+                getter: |this, _, ctx| {
+                    let id = this_object(this, I::CatPawRemoteWindow, ctx)?;
+                    // The initial empty child document exists synchronously.
+                    // Never expose the pending URL. Once a navigation commits,
+                    // present_frame installs the checked view as an own property.
+                    let initial = with_cx(ctx, |cx| catpaw_web::frames::window_document(cx, id))
+                        .map_err(|e| exception_to_js(e, ctx))?;
+                    if initial.is_none() {
+                        return Ok(JsValue::undefined());
+                    }
+                    let blank = url::Url::parse("about:blank").expect("constant URL");
+                    let value = crate::frame_location(ctx, &blank);
+                    if let Some(target) = this.as_object() {
+                        target.define_property_or_throw(
+                            js_string!("location"),
+                            PropertyDescriptor::builder()
+                                .value(value.clone())
+                                .configurable(true)
+                                .enumerable(true)
+                                .build(),
+                            ctx,
+                        )?;
+                    }
+                    Ok(value)
+                },
+            },
+        );
         define_op(
             ctx,
             member_holder,

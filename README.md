@@ -32,9 +32,9 @@ The [100-pair run at b4357e7](bench/dev/0.3.0-dev.26.md) gave **21 Crowser wins*
 
 ## Downloads
 
-Use the browser with trusted input in an isolated environment. The dev.17 preview has an incomplete cross-origin redirect check. Use dev.26 or a newer source build for the corrected Fetch and XHR behavior.
+Use the browser with trusted input in an isolated environment. The dev.17 preview has an incomplete cross-origin redirect check. Dev.26 fixes that redirect check but lacks enforcement for frame-ancestors and X-Frame-Options. Use dev.33 or later for these embedding checks.
 
-[Preview 0.3.0-dev.26](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.26) and [stable 0.2.2](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.2.2) provide Windows, macOS, Linux glibc, Linux musl and Android CLI packages for x64 and ARM64. Verify SHA256SUMS before unpacking. The [packaging notes](packaging/README.md) link the verification jobs and detail platform limits. The preview packages b4357e7. Later work on typed CSS and intersection observers is available on main.
+[Preview 0.3.0-dev.26](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.26) and [stable 0.2.2](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.2.2) provide Windows, macOS, Linux glibc, Linux musl and Android CLI packages for x64 and ARM64. Verify SHA256SUMS before unpacking. The [packaging notes](packaging/README.md) link the verification jobs and detail platform limits. The preview packages b4357e7. Later work on typed CSS, intersection observers, scrolling, grid tracks, CSS anchors and iframe policies is available on main.
 
 Run `crowser version` or `.\crowser.exe version` from the unpacked directory.
 
