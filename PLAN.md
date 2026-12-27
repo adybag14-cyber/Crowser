@@ -357,8 +357,10 @@ Keep the independent engine and the pinned 21,686 functional files. A strict fun
 - [x] Separate image cache entries by CORS mode and defer lazy requests until near the viewport.
 - [x] Decode short audio and video sources and drive media events, time ranges and playback from actual data.
 - [x] Share module records and parse errors, validate dynamic imports and check module requests and redirects with CORS.
-- [ ] Check sandboxed session history across every affected frame and re-run navigation cases.
-- [ ] Parse HTML writes incrementally in child and detached documents.
+- [x] Check sandboxed session history across every affected frame and re-run navigation cases.
+- [x] Parse HTML writes incrementally in child and detached documents.
+- [ ] Route broadcasts to same-origin peers and check worker script lifecycle and errors.
+- [ ] Consolidate the parser, image, media, module and document changes into a native comparison.
 - [x] Apply sandbox restrictions to each committed document and preserve explicit allocator settings.
 - [x] Recheck the large SVG table allocation and range mutations on a native build.
 - [x] Recheck the entire dev.56 build after the window, agent cluster, cascade and iframe changes.

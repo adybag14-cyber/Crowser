@@ -6192,3 +6192,68 @@ fn external_module_reuses_its_record_and_reports_syntax_errors_to_window() {
         json!([1, ["ok", "ok", "parsed", "parsed"], 2, true, true])
     );
 }
+
+#[test]
+fn document_open_keeps_incremental_input_in_the_selected_document() {
+    let out = json(&[
+        "eval",
+        "https://host.test/",
+        "--html",
+        r#"<!doctype html><body><iframe id=f></iframe>"#,
+        "--script",
+        r#"(()=>{
+      const d=f.contentDocument;
+      const el=d.body;
+      let calls=0; el.addEventListener("test",()=>calls++); d.addEventListener("test",()=>calls++);
+      const a=[d.open()===d,d.childNodes.length,d.readyState,d.compatMode];
+      d.write("<!doc");a.push(d.childNodes.length);
+      d.write("type html><p id=p>A&amp;");
+      const p=d.getElementById("p");a.push(d.doctype.name,p.textContent,p.ownerDocument===d);
+      d.write("B</p>");d.close();
+      el.dispatchEvent(new Event("test"));d.dispatchEvent(new Event("test"));
+      a.push(d.getElementById("p")===p,p.textContent,d.readyState,calls,document.body.children.length);
+      const detached=document.implementation.createHTMLDocument("");
+      detached.open();detached.write("<b>x");detached.close();a.push(detached.body.textContent);
+      return a
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true,
+            0,
+            "loading",
+            "CSS1Compat",
+            0,
+            "html",
+            "A&",
+            true,
+            true,
+            "A&B",
+            "complete",
+            0,
+            1,
+            "x"
+        ])
+    );
+}
+
+#[test]
+fn sandboxed_child_cannot_traverse_or_consume_ancestor_entries() {
+    let out = json(&[
+        "eval",
+        "https://host.test/",
+        "--html",
+        r#"<!doctype html><body>
+        <iframe sandbox="allow-scripts" srcdoc="&lt;script>onmessage=()=>{history.back();setTimeout(()=>parent.postMessage('done','*'),0)}&lt;/script>"></iframe>"#,
+        "--script",
+        r#"new Promise(resolve=>{
+            history.pushState(1,'');history.pushState(2,'');
+            let seen=[];
+            onpopstate=e=>{seen.push(e.state);if(seen.length===2)resolve(seen)};
+            onmessage=()=>{seen.push(history.state);history.back()};
+            frames[0].postMessage("go","*");
+        })"#,
+    ]);
+    assert_eq!(out, json!([2, 1]));
+}

@@ -281,6 +281,13 @@ pub enum FrameCommand {
     },
 }
 
+/// The embedding realm can inspect the parser's tree synchronously.
+/// Keep the source so scripts run only in the child's own realm at commit.
+struct DocumentInput {
+    source: String,
+    stream: catpaw_dom::HtmlStream,
+}
+
 /// The page's place in the frame tree, its child frames, and the commands
 /// waiting for the embedder.
 #[derive(Default)]
@@ -298,7 +305,7 @@ pub struct FrameState {
     /// Readable documents are nodes in the parent's arena. A null value
     /// records that the embedding engine denied access on navigation.
     views: RefCell<HashMap<NodeId, Option<NodeId>>>,
-    input: RefCell<HashMap<NodeId, String>>,
+    input: RefCell<HashMap<NodeId, DocumentInput>>,
     written: RefCell<HashSet<NodeId>>,
     /// The remote window object made for each frame, so that
     /// `iframe.contentWindow === iframe.contentWindow`.
@@ -1431,53 +1438,76 @@ fn writable_owner(page: &PageState, doc: NodeId) -> Option<NodeId> {
     (child_document(page, owner) == Some(doc)).then_some(owner)
 }
 
-pub(crate) fn begin_write(page: &PageState, doc: NodeId) -> bool {
-    let Some(_owner) = writable_owner(page, doc) else {
-        return false;
-    };
-    page.frames.input.borrow_mut().insert(doc, String::new());
-    let mut dom = page.dom.borrow_mut();
-    while let Some(child) = dom.first_child(doc) {
-        dom.detach(child);
-    }
-    true
+pub(crate) fn input_open(page: &PageState, doc: NodeId) -> bool {
+    page.frames.input.borrow().contains_key(&doc)
 }
 
-pub(crate) fn write(page: &PageState, doc: NodeId, data: &str) {
-    if !page.frames.input.borrow().contains_key(&doc) && !begin_write(page, doc) {
+pub(crate) fn begin_write(cx: &mut Cx<'_>, doc: NodeId) {
+    let page = cx.page;
+    let owner = writable_owner(page, doc);
+    crate::scripting::clear_document_listeners(page, doc);
+    node::replace_all(cx, None, doc);
+    let mut url = page.url.borrow().clone();
+    url.set_fragment(None);
+    if let Some(data) = page.dom.borrow_mut().document_data_of_mut(doc) {
+        data.quirks_mode = catpaw_dom::QuirksMode::NoQuirks;
+        if owner.is_some() {
+            data.url = Some(url.clone());
+        }
+    }
+    let stream = catpaw_dom::HtmlStream::for_document(
+        page.dom.clone(),
+        doc,
+        &catpaw_dom::HtmlParseOptions {
+            scripting_enabled: owner.is_some() && !page.config.sandbox_scripts,
+            url: Some(url),
+            iframe_srcdoc: false,
+        },
+    );
+    page.frames.input.borrow_mut().insert(
+        doc,
+        DocumentInput {
+            source: String::new(),
+            stream,
+        },
+    );
+}
+
+pub(crate) fn write(cx: &mut Cx<'_>, doc: NodeId, data: &str) {
+    if !input_open(cx.page, doc) {
+        begin_write(cx, doc);
+    }
+    let page = cx.page;
+    let mut streams = page.frames.input.borrow_mut();
+    let Some(input) = streams.get_mut(&doc) else {
         return;
+    };
+    input.source.push_str(data);
+    input.stream.push(data);
+    while let Some(script) = input.stream.pump() {
+        page.dom
+            .borrow_mut()
+            .set_script_already_started(script, true);
     }
-    if let Some(buf) = page.frames.input.borrow_mut().get_mut(&doc) {
-        buf.push_str(data);
-    }
+    page.dom.borrow_mut().adopt_subtree(doc, doc);
 }
 
-/// Parse the full input once at close, preserving arbitrary split character
-/// and token boundaries. Load the same input into the actual child realm so
-/// scripts run there, never against the embedding page.
-pub(crate) fn end_write(page: &PageState, doc: NodeId) {
+pub(crate) fn end_write(cx: &mut Cx<'_>, doc: NodeId) {
+    let page = cx.page;
+    let Some(input) = page.frames.input.borrow_mut().remove(&doc) else {
+        return;
+    };
+    input.stream.finish();
+    page.dom.borrow_mut().adopt_subtree(doc, doc);
+    // A detached document can be reparsed, but it cannot navigate the
+    // frame now occupied by another document.
     let Some(owner) = writable_owner(page, doc) else {
         return;
     };
     let Some(me) = page.frames.id() else {
         return;
     };
-    let Some(input) = page.frames.input.borrow_mut().remove(&doc) else {
-        return;
-    };
-    catpaw_dom::parse_document_into(&page.dom, doc, &input, &Default::default());
-    let scripts: Vec<_> = {
-        let d = page.dom.borrow();
-        d.descendants(doc)
-            .filter(|n| d.is_html_element(*n, "script"))
-            .collect()
-    };
-    for script in scripts {
-        page.dom
-            .borrow_mut()
-            .set_script_already_started(script, true);
-    }
-    open_child(page, me, owner, None, Some(input));
+    open_child(page, me, owner, None, Some(input.source));
     page.frames.register_view(owner, doc);
     page.frames.written.borrow_mut().insert(owner);
 }

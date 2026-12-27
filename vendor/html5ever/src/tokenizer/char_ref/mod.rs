@@ -272,6 +272,11 @@ impl CharRefTokenizer {
                     // We have a full match, but there might be a longer one to come.
                     self.name_match = Some(m);
                     self.name_len = self.name_buf().len();
+                    // No longer name can continue past the terminator.
+                    // Expose a completed reference at a parser input boundary.
+                    if c == ';' {
+                        return self.finish_named(tokenizer, input, None);
+                    }
                 }
                 // Otherwise we just have a prefix match.
                 Status::Progress

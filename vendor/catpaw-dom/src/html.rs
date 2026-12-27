@@ -729,8 +729,18 @@ pub struct HtmlStream {
 
 impl HtmlStream {
     pub fn new(dom: Rc<RefCell<Dom>>, options: &HtmlParseOptions) -> Self {
+        let document = dom.borrow().document();
+        Self::for_document(dom, document, options)
+    }
+
+    /// Start an incremental HTML parser for a document in a shared arena.
+    pub fn for_document(
+        dom: Rc<RefCell<Dom>>,
+        document: NodeId,
+        options: &HtmlParseOptions,
+    ) -> Self {
         let opts = parse_opts(options);
-        let tree_builder = TreeBuilder::new(Sink::shared(dom), opts.tree_builder);
+        let tree_builder = TreeBuilder::new(Sink::for_document(dom, document), opts.tree_builder);
         Self {
             tokenizer: Tokenizer::new(tree_builder, opts.tokenizer),
             input: BufferQueue::default(),

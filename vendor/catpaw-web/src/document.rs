@@ -793,7 +793,11 @@ impl web::DocumentImpl for Web {
 
     fn ready_state(cx: &mut Cx<'_>, this: NodeId) -> Fallible<DocumentReadyState> {
         if !has_window(cx, this) {
-            return Ok(DocumentReadyState::Complete);
+            return Ok(if crate::frames::input_open(cx.page, this) {
+                DocumentReadyState::Loading
+            } else {
+                DocumentReadyState::Complete
+            });
         }
         Ok(cx.page.document_state.borrow().ready_state)
     }
@@ -893,28 +897,32 @@ impl web::DocumentImpl for Web {
         if writable(cx, this)? {
             scripting::document_open(cx);
         } else {
-            crate::frames::begin_write(cx.page, this);
+            crate::frames::begin_write(cx, this);
         }
         Ok(this)
     }
 
     fn open_overload2(
-        _cx: &mut Cx<'_>,
-        _this: NodeId,
-        _url: String,
-        _name: String,
-        _features: String,
+        cx: &mut Cx<'_>,
+        this: NodeId,
+        url: String,
+        name: String,
+        features: String,
     ) -> Fallible<Option<WindowRef>> {
-        // The three-argument form is window.open, which never opens a
-        // window here (as with a popup blocker).
-        Ok(None)
+        if !has_window(cx, this) && crate::frames::document_window(cx, this).is_none() {
+            return Err(Exception::dom(
+                "InvalidAccessError",
+                "Document has no associated window",
+            ));
+        }
+        <Web as web::WindowImpl>::open(cx, url, name, features)
     }
 
     fn close(cx: &mut Cx<'_>, this: NodeId) -> Fallible<()> {
         if writable(cx, this)? {
             scripting::document_close(cx);
         } else {
-            crate::frames::end_write(cx.page, this);
+            crate::frames::end_write(cx, this);
         }
         Ok(())
     }
@@ -923,7 +931,7 @@ impl web::DocumentImpl for Web {
         if writable(cx, this)? {
             scripting::document_write(cx, &text.concat());
         } else {
-            crate::frames::write(cx.page, this, &text.concat());
+            crate::frames::write(cx, this, &text.concat());
         }
         Ok(())
     }
@@ -934,7 +942,7 @@ impl web::DocumentImpl for Web {
             text.push('\n');
             scripting::document_write(cx, &text);
         } else {
-            crate::frames::write(cx.page, this, &(text.concat() + "\n"));
+            crate::frames::write(cx, this, &(text.concat() + "\n"));
         }
         Ok(())
     }

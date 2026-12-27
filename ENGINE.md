@@ -401,3 +401,7 @@ This headless implementation handles finite files up to 16 MiB, with additional 
 [Module maps](https://html.spec.whatwg.org/multipage/webappapis.html#module-map) distinguish the requested module type in scripts, modules and the realm. Dynamic imports validate attributes before queuing evaluation. In-flight Blob imports retain their selected bytes when a URL is revoked. A parsed module and its parse error keep their identity. Network and MIME failures allow a retry. Module fetches use the browser's CORS redirect checks. Unsupported worker imports reject early.
 
 The module loader does not yet implement all import map scope and conflict rules, deferred evaluation and concurrent error ordering.
+
+## 0.3.0-dev.65 development
+
+[Session history](https://html.spec.whatwg.org/multipage/browsing-the-web.html) rejects a traversal from a restricted frame if any affected target is disallowed. The shared cursor remains unchanged. HTML [document input streams](https://html.spec.whatwg.org/multipage/dynamic-markup-insertion.html) now parse incremental writes in child and detached documents. A complete character reference appears immediately even when a write ends just after its semicolon. Child script execution still requires the embedder to commit the rewritten document, and access to cross-realm objects is partial.

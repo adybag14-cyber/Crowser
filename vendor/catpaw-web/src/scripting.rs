@@ -1036,6 +1036,19 @@ fn load_xml(cx: &mut Cx<'_>, source: &str, mime: String) {
     cx.checkpoint();
 }
 
+/// Opening an HTML input stream clears listeners belonging to the old
+/// document tree, including shadow descendants. Keep detached nodes alone.
+pub(crate) fn clear_document_listeners(page: &PageState, document: NodeId) {
+    let dom = page.dom.borrow();
+    let mut listeners = page.listeners.borrow_mut();
+    for node in dom.shadow_including_tree(document) {
+        listeners.remove(&EventTargetRef::Node(node));
+    }
+    if document == dom.document() {
+        listeners.remove(&EventTargetRef::Window);
+    }
+}
+
 /// `document.open()`: once the document has loaded, starts over with an
 /// empty document and a fresh parser.
 pub(crate) fn document_open(cx: &mut Cx<'_>) {
@@ -1052,7 +1065,9 @@ pub(crate) fn document_open(cx: &mut Cx<'_>) {
         return;
     }
     let document = cx.document();
+    clear_document_listeners(cx.page, document);
     crate::node::replace_all(cx, None, document);
+    cx.dom_mut().document_data_mut().quirks_mode = catpaw_dom::QuirksMode::NoQuirks;
     let stream = new_stream(cx);
     *cx.page.scripts.parser.borrow_mut() = Some(stream);
     cx.page.scripts.script_created_parser.set(true);

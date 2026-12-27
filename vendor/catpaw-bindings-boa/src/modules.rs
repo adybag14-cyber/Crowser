@@ -134,6 +134,12 @@ fn static_imports(source: &str) -> Vec<String> {
             let Some(len) = source[i + 1..].find(quote as char) else {
                 continue;
             };
+            // Let the typed loader validate an attribute clause before
+            // starting a request. Other imports in the file can preload.
+            let suffix = source[i + len + 2..].trim_start();
+            if suffix.starts_with("with") || suffix.starts_with("assert") {
+                continue;
+            }
             let specifier = &source[i + 1..i + 1 + len];
             // A bare specifier (`"@scope/lib"`) is kept for the import map to
             // resolve; one it does not know is dropped there.
@@ -252,10 +258,6 @@ impl PageModuleLoader {
     /// statically, so that they are on their way while the engine asks
     /// for them one by one.
     pub fn prefetch_imports(&self, url: &Url, source: &str) {
-        // An import with attributes requires validation before any fetch.
-        if source.contains("with") || source.contains("assert") {
-            return;
-        }
         let mut prefetched = self.prefetched.borrow_mut();
         for specifier in static_imports(source) {
             if prefetched.len() >= MAX_PREFETCHED {

@@ -195,7 +195,16 @@ pub fn traverse(cx: &mut Cx<'_>, delta: i32) {
             if delta < 0 {
                 path.reverse();
             }
-            state.cursor = end;
+            // Check the entire affected set before changing the joint
+            // cursor. A rejected traversal cannot move another frame or
+            // consume a step which the top-level document might use.
+            if cx.page.config.sandbox_domain
+                && let Some(me) = cx.page.frames.id()
+                && path.iter().any(|step| !tree.may_target(me, step.frame))
+            {
+                return;
+            }
+            tree.histories.entry(top).or_default().cursor = end;
             Some(path)
         }
     };

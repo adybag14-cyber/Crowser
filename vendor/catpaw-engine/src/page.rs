@@ -585,6 +585,7 @@ fn load(
         let mut document = state.document_state.borrow_mut();
         document.charset = info.encoding.to_string();
         if let Some(mime) = &info.mime {
+            state.dom.borrow_mut().document_data_mut().content_type = Some(mime.clone());
             document.content_type = mime.clone();
         }
         if let Some(referrer) = referrer {
