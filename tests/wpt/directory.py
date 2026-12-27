@@ -12,6 +12,10 @@ from progress import ok, validate_controls
 from report import load, status
 
 
+def file_count(items):
+    return "1 file" if len(items) == 1 else f"{len(items)} files"
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("lab", type=Path)
@@ -68,7 +72,7 @@ The [independent Rust build](https://github.com/adybag14-cyber/Crowser/commit/{a
 | Blood 0.1.1 | {len(ref)} | {len(expected)} |
 | Chromium 151 | {len(chrome)} | {len(expected)} |
 
-Crowser gained {len(now-prev)} files and lost {len(prev-now)} against its baseline. Chromium passed {len(chrome-now)} files this build missed. Crowser passed {len(now-chrome)} files Chromium missed. The engines shared {len(chrome & now)} passes.
+Crowser gained {file_count(now-prev)} and lost {len(prev-now)} against its baseline. Chromium passed {file_count(chrome-now)} this build missed. Crowser passed {file_count(now-chrome)} Chromium missed. The engines shared {len(chrome & now)} passes.
 
 [Individual outcomes](per-file.csv.gz) include failures and deadlines. Executable SHA-256 is `{sha}`.
 """

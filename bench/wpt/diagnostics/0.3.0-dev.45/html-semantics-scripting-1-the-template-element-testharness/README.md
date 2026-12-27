@@ -9,6 +9,6 @@ The [independent Rust build](https://github.com/adybag14-cyber/Crowser/commit/a0
 | Blood 0.1.1 | 23 | 92 |
 | Chromium 151 | 61 | 92 |
 
-Crowser gained 1 files and lost 0 against its baseline. Chromium passed 41 files this build missed. Crowser passed 1 files Chromium missed. The engines shared 20 passes.
+Crowser gained 1 file and lost 0 against its baseline. Chromium passed 41 files this build missed. Crowser passed 1 file Chromium missed. The engines shared 20 passes.
 
 [Individual outcomes](per-file.csv.gz) include failures and deadlines. Executable SHA-256 is `bb7b0e273e62228b9bc8c666f4c56c051d8fc96458be194847ddafb34b1222a7`.
