@@ -55,6 +55,13 @@ pub mod ${property.ident} {
                     CSSWideKeyword::Initial => {
                         % if not property.style_struct.inherited:
                             declaration.debug_crash("Unexpected initial or unset for non-inherited property");
+                        % elif property.name == "color" and engine == "servo":
+                            // The initial foreground depends on the used color scheme.
+                            let color = context.device().system_color(
+                                crate::values::specified::color::SystemColor::Canvastext,
+                                context.builder.color_scheme,
+                            );
+                            context.builder.set_color(color);
                         % else:
                             context.builder.reset_${property.ident}();
                         % endif

@@ -643,7 +643,6 @@ pub mod vertical_align {
     }
 }
 
-#[cfg(feature = "gecko")]
 pub mod offset {
     use super::*;
     pub use crate::properties::generated::shorthands::offset::*;
@@ -990,7 +989,6 @@ rule_insets!(column_rule_inset,column_rule_inset_cap_start,column_rule_inset_cap
 rule_insets!(row_rule_inset,row_rule_inset_cap_start,row_rule_inset_cap_end,row_rule_inset_junction_start,row_rule_inset_junction_end);
 rule_insets!(rule_inset,column_rule_inset_cap_start,column_rule_inset_cap_end,column_rule_inset_junction_start,column_rule_inset_junction_end,row_rule_inset_cap_start,row_rule_inset_cap_end,row_rule_inset_junction_start,row_rule_inset_junction_end);
 
-#[cfg(feature = "gecko")]
 pub mod text_wrap {
     pub use crate::properties::generated::shorthands::text_wrap::*;
 
@@ -3076,7 +3074,6 @@ pub mod font_variant {
     }
 }
 
-#[cfg(feature = "gecko")]
 pub mod font_synthesis {
     pub use crate::properties::generated::shorthands::font_synthesis::*;
 

@@ -1604,6 +1604,8 @@ pub enum FontSynthesis {
 /// A value for the font-synthesis-style property.
 #[repr(u8)]
 #[derive(
+    Deserialize,
+    Serialize,
     Clone,
     Copy,
     Debug,
@@ -1628,6 +1630,8 @@ pub enum FontSynthesisStyle {
 }
 
 #[derive(
+    Deserialize,
+    Serialize,
     Clone,
     Debug,
     Eq,

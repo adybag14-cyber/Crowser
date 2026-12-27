@@ -71,6 +71,7 @@ pub(crate) fn set_prefs() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         style_config::set_pref!("layout.grid.enabled", true);
+        style_config::set_pref!("layout.css.background-clip.border-area.enabled", true);
         style_config::set_pref!("layout.writing-mode.enabled", true);
         style_config::set_pref!("layout.container-queries.enabled", true);
         style_config::set_pref!("layout.flexbox.balance", true);

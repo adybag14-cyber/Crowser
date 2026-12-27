@@ -6948,3 +6948,20 @@ fn synthetic_and_embedded_documents_keep_their_own_fallback_urls() {
         ])
     );
 }
+
+#[test]
+fn initial_foreground_tracks_system_color_and_live_scheme() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><meta id=s name="color-scheme" content="dark"><div id=a style="color:initial"></div><div id=b style="color:CanvasText"></div>"#,
+        "--script",
+        r#"(()=>{const color=e=>getComputedStyle(e).color;
+        const dark=color(a), matches=dark===color(b); s.content="light";
+        return [matches,color(a)===color(b),color(a)!==dark,
+          CSS.supports("font-synthesis","weight style"),CSS.supports("offset-distance","10%"),
+          CSS.supports("text-indent","12px hanging"),CSS.supports("print-color-adjust","exact")];
+        })()"#,
+    ]);
+    assert_eq!(out, json!([true, true, true, true, true, true, true]));
+}

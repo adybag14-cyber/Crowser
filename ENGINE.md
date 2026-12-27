@@ -479,3 +479,7 @@ The layout pass refines [baseline-sharing groups](https://drafts.csswg.org/css-a
 ## 0.3.0-dev.83 development
 
 Blank and srcdoc documents retain their creator’s [fallback base URL](https://html.spec.whatwg.org/multipage/urls-and-fetching.html#fallback-base-url). A synthetic document starts at about:blank. Relative resource attributes and legacy navigation methods use the document’s encoding when parsing queries. Assigning [hyperlink search](https://html.spec.whatwg.org/multipage/links.html#dom-hyperlink-search) uses UTF-8. Nested navigation initiators, base mutation timing and imported cross-realm document state are incomplete.
+
+## 0.3.0-dev.84 development
+
+The initial text color resolves through the [used color scheme](https://drafts.csswg.org/css-color-adjust/#color-scheme-processing). The CSS cascade now accepts additional print, page, typography, text decoration, motion path, SVG and UI declarations. Several properties have syntax and computed style support only. Motion path painting, font palette selection, automatic field sizing and text clipping remain incomplete.

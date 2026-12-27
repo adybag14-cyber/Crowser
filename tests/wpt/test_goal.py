@@ -15,6 +15,13 @@ class GoalTest(TestCase):
         self.assertTrue(functional_lead(self.results(1, -80)))
         self.assertFalse(blood_lead(self.results(1, -80)))
 
+    def test_report_separates_functional_lead_from_combined_goal(self):
+        lines = goal_report(self.results(1,-2))
+        self.assertIn("**Crowser leads Blood by 1 functional file.**", lines)
+        self.assertTrue(any("combined goal requires" in s for s in lines))
+        self.assertIn("Functional totals are tied", " ".join(goal_report(self.results(0,3))))
+        self.assertIn("needs 5 more passes", " ".join(goal_report(self.results(-4,5))))
+
     def test_both_suites_must_lead(self):
         for gaps in [(0,0), (10,0), (0,10), (-1,8), (6,-1)]:
             with self.subTest(gaps=gaps):

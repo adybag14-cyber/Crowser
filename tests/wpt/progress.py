@@ -67,9 +67,17 @@ def blood_lead(results):
 
 
 def goal_report(results):
-    lines = ["## Blood comparison", "",
+    functional = results["testharness"]
+    delta = functional["current"] - functional["blood"]
+    if delta > 0:
+        status = f"**Crowser leads Blood by {delta:,} functional {'file' if delta == 1 else 'files'}.**"
+    elif delta == 0:
+        status = "**Functional totals are tied. One more pass would give Crowser the lead.**"
+    else:
+        status = f"**Blood leads by {-delta:,} functional {'file' if delta == -1 else 'files'}.** Crowser needs {1-delta:,} more passes for a strict lead."
+    lines = ["## Blood comparison", "", status, "",
              "Both functional and visual totals lead Blood." if blood_lead(results) else
-             "The goal requires a strict lead on both functional and visual totals. A tie is insufficient. Crash checks are separate.",
+             "The combined goal requires a strict lead on both functional and visual totals. Crash checks are separate.",
              "", "| Suite | Crowser only | Blood only | Net | More passes to lead |",
              "| --- | ---: | ---: | ---: | ---: |"]
     for kind, label in LABELS.items():

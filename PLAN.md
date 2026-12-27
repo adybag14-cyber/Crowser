@@ -435,3 +435,7 @@ Dev.82 gained 16 alignment files over dev.72. Continue with inherited document b
 ## Document URLs
 
 Run HTML URL and URL API diagnostics, then check the changes against the full native inventory. Next resolve the initial foreground through the used color scheme and broaden style parsing.
+
+## Foreground and CSS parsing
+
+Use CanvasText for explicit initial foregrounds. Verify the native case together with the isolated URL deadlines. The functional milestone is reported separately from the simultaneous visual and functional goal.
