@@ -1095,6 +1095,12 @@ pub(crate) fn nodes_inserted(cx: &mut Cx<'_>, parent: NodeId, inserted: &[NodeId
     {
         crate::media_elements::tracks_changed(cx, parent);
     }
+    if inserted
+        .iter()
+        .any(|&n| cx.dom().is_html_element(n, "source"))
+    {
+        crate::media_elements::select_resource(cx, parent, false);
+    }
     if cx.dom().is_html_element(parent, "picture") {
         crate::canvas::update_picture(cx.page, parent);
     }

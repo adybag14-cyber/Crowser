@@ -11317,7 +11317,25 @@ pub mod media_error {
         },
         constructor: None,
         constructor_length: 0,
-        attrs: &[],
+        attrs: &[
+            rt::AttrDef {
+                name: "code",
+                getter: |this, _, ctx| {
+                    let id = rt::this_object(this, I::MediaError, ctx)?;
+                    let code = rt::with_cx(ctx, |cx| catpaw_web::media_elements::error_code(cx, id));
+                    rt::ret(code, ctx)
+                },
+                setter: None,
+            },
+            rt::AttrDef {
+                name: "message",
+                getter: |this, _, ctx| {
+                    rt::this_object(this, I::MediaError, ctx)?;
+                    Ok(boa_engine::JsString::from("Unsupported media source").into())
+                },
+                setter: None,
+            },
+        ],
         ops: &[],
         static_attrs: &[],
         static_ops: &[],

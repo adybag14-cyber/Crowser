@@ -355,9 +355,10 @@ Keep the independent engine and the pinned 21,686 functional files. A strict fun
 - [x] Allow rendering at parser pauses once render blockers clear.
 - [x] Carry image read permissions through canvas copies and patterns and support empty and JPEG canvas exports.
 - [x] Separate image cache entries by CORS mode and defer lazy requests until near the viewport.
-- [ ] Decode audio and video sources and drive media events, time ranges and playback from actual data.
+- [x] Decode short audio and video sources and drive media events, time ranges and playback from actual data.
+- [ ] Share module records and errors, validate dynamic imports and apply CORS throughout the module graph.
 - [x] Apply sandbox restrictions to each committed document and preserve explicit allocator settings.
-- [ ] Recheck the large SVG table allocation and range mutations on a native build.
+- [x] Recheck the large SVG table allocation and range mutations on a native build.
 - [x] Recheck the entire dev.56 build after the window, agent cluster, cascade and iframe changes.
 - [ ] Measure the entire dev.60 build using the same controls and resource limits.
 

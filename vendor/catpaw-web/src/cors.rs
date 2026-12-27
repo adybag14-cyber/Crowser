@@ -376,8 +376,8 @@ pub(crate) struct Preflight {
 }
 
 struct Transfer {
-    // Only the internal image decoder may consume opaque bytes.
-    image: bool,
+    // Only the internal resource decoder may consume opaque bytes.
+    decoder: bool,
     force_preflight: bool,
     cache: RequestCache,
     chain: u64,
@@ -427,7 +427,7 @@ impl Transfer {
         let mut transfer = Self {
             cache: RequestCache::Default,
             chain: NEXT_CHAIN.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-            image: false,
+            decoder: false,
             force_preflight: out.force_preflight,
             page_origin: if page.config.sandbox_origin {
                 Origin::new_opaque()
@@ -901,7 +901,7 @@ impl Transfer {
                 response.status = 0;
                 response.status_text.clear();
                 response.headers.clear();
-                if !self.image {
+                if !self.decoder {
                     response.body.clear();
                 }
                 Exposure::Opaque
@@ -959,10 +959,10 @@ fn local_readable(response: NetResponse) -> Readable {
     }
 }
 
-/// Decode-only GET for image elements. The normal Fetch API cannot turn
+/// Decode-only GET for images and media. The normal Fetch API cannot turn
 /// an opaque response into a readable body. Each redirect still passes
 /// through the same request, credential and CORS checks.
-pub(crate) fn fetch_image(
+pub(crate) fn fetch_resource(
     page: &PageState,
     url: Url,
     cross_origin: Option<bool>,
@@ -994,7 +994,7 @@ pub(crate) fn fetch_image(
     };
     match Transfer::new(page, request) {
         Ok(mut transfer) => {
-            transfer.image = true;
+            transfer.decoder = true;
             start_hop(
                 page,
                 transfer,

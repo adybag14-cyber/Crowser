@@ -110,6 +110,19 @@ fn attribute_changed(
     {
         crate::media_elements::source_changed(cx, el);
     }
+    if local == "muted" && namespace.unwrap_or_default().is_empty() {
+        crate::media_elements::muted_attribute(cx, el, new.is_some());
+    }
+    if local == "src" && namespace.unwrap_or_default().is_empty() {
+        if cx.dom().is_html_element(el, "audio") || cx.dom().is_html_element(el, "video") {
+            crate::media_elements::select_resource(cx, el, true);
+        } else if cx.dom().is_html_element(el, "source") {
+            let parent = cx.dom().parent(el);
+            if let Some(parent) = parent {
+                crate::media_elements::select_resource(cx, parent, false);
+            }
+        }
+    }
     if local == "async"
         && namespace.unwrap_or_default().is_empty()
         && new.is_some()

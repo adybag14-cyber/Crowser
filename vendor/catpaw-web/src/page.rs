@@ -132,6 +132,7 @@ pub struct PageConfig {
     pub script_budget: Option<std::time::Duration>,
     /// The embedder can opt out when it supplies image bytes itself.
     pub load_images: bool,
+    pub load_media: bool,
     pub load_fonts: bool,
     /// Session history entries before and after this document, for
     /// `history.length` and traversals that leave the document.
@@ -174,6 +175,7 @@ impl Default for PageConfig {
             timezone_offset_minutes: 0,
             script_budget: Some(std::time::Duration::from_secs(10)),
             load_images: false,
+            load_media: false,
             load_fonts: false,
             history_before: 0,
             history_after: 0,

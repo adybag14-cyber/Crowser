@@ -63,7 +63,14 @@
   if (name === "HTMLSourceElement") {
     for (const key of ["srcset", "sizes", "media", "type"]) reflect(proto, key);
   }
-  if (["HTMLImageElement","HTMLScriptElement","HTMLLinkElement"].includes(name)) {
+  if (name === "HTMLMediaElement") {
+    define(proto,"preload",function(){
+      const v=this.getAttribute("preload")?.toLowerCase();
+      return v === "" || v === "auto" ? "auto" : v === "none" ? "none" : "metadata";
+    },function(v){this.setAttribute("preload",String(v));});
+    proto.fastSeek = function fastSeek(time) {this.currentTime = Number(time);};
+  }
+  if (["HTMLImageElement","HTMLScriptElement","HTMLLinkElement","HTMLMediaElement"].includes(name)) {
     define(proto, "crossOrigin", function () {
       const v = this.getAttribute("crossorigin");
       if (v === null) return null;
@@ -77,7 +84,7 @@
       return ["no-referrer","no-referrer-when-downgrade","same-origin","origin","strict-origin",
         "origin-when-cross-origin","strict-origin-when-cross-origin","unsafe-url"].includes(v) ? v : "";
     }, function (v) { this.setAttribute("referrerpolicy", String(v)); });
-    define(proto, "fetchPriority", function () {
+    if (name !== "HTMLMediaElement") define(proto, "fetchPriority", function () {
       const v = (this.getAttribute("fetchpriority") ?? "").toLowerCase();
       return v === "high" || v === "low" ? v : "auto";
     }, function (v) {this.setAttribute("fetchpriority", String(v));});

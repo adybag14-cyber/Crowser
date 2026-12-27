@@ -3773,7 +3773,7 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
         | "HTMLSelectElement"
         | "HTMLOutputElement" => include_str!("extensions/inputs.js"),
         "HTMLCanvasElement" | "HTMLImageElement" | "HTMLLabelElement" | "HTMLLinkElement"
-        | "HTMLScriptElement" | "HTMLSourceElement" => {
+        | "HTMLMediaElement" | "HTMLScriptElement" | "HTMLSourceElement" => {
             include_str!("extensions/misc.js")
         }
         "ReadableStream" => include_str!("extensions/streams.js"),

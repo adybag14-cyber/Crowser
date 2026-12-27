@@ -1082,11 +1082,14 @@ pub(crate) fn render_surface(page: &PageState, full_page: bool) -> catpaw_paint:
             },
             &catpaw_paint::Content {
                 replaced: &|node| {
-                    page.canvases.pixmap(node).or_else(|| {
-                        page.canvases
-                            .image_for(node)
-                            .map(|image| image.as_ref().clone())
-                    })
+                    page.canvases
+                        .pixmap(node)
+                        .or_else(|| crate::media_elements::video_frame(page, node).map(|v| v.0))
+                        .or_else(|| {
+                            page.canvases
+                                .image_for(node)
+                                .map(|image| image.as_ref().clone())
+                        })
                 },
                 vector: &|node| page.canvases.vector_for(node),
                 background: &|_| None,

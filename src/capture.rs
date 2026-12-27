@@ -443,6 +443,9 @@ pub fn paint(
                         .or_else(|| images.get(&id))
                         .cloned()
                         .or_else(|| active?.canvases.pixmap(id))
+                        .or_else(|| {
+                            catpaw_web::media_elements::video_frame(active?, id).map(|v| v.0)
+                        })
                 },
                 controls: &|id| face(tab, d, id),
                 focused: active.and_then(|p| agent::focused(p)),

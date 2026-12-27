@@ -378,7 +378,7 @@ fn select_image(page: &PageState, node: NodeId, resuming: bool) {
             .attr(node, "referrerpolicy")
             .and_then(crate::referrer::from_header)
             .unwrap_or(web::ReferrerPolicy::Empty);
-        crate::cors::fetch_image(page, url, cross_origin, policy, move |cx, result| {
+        crate::cors::fetch_resource(page, url, cross_origin, policy, move |cx, result| {
             let cache = &cx.page.canvases;
             if let Ok((bytes, clean)) = result
                 && cache.image_serial(node) == serial
@@ -742,6 +742,10 @@ fn canvas_source(
             readable(&bitmap.borrow())?;
             let bitmap = bitmap.borrow();
             Ok(Some((bitmap.pixmap().clone(), bitmap.origin_clean)))
+        }
+        Source::HTMLVideoElement(el) => {
+            node::check(cx, *el)?;
+            Ok(crate::media_elements::video_frame(cx.page, *el))
         }
         Source::HTMLImageElement(el) => {
             node::check(cx, *el)?;

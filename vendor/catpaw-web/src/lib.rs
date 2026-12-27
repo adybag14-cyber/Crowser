@@ -54,6 +54,7 @@ mod layout;
 pub mod view_transitions;
 pub use layout::screenshot;
 mod media;
+mod media_decode;
 pub mod media_elements;
 pub mod mime;
 mod mutation_observer;

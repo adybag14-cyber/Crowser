@@ -189,6 +189,8 @@ impl Session {
             opt.net.cookies_json = self.jar.clone()
         }
         opt.page.load_fonts = !j.blocked("font") && !j.blocked("style") && j.block_hosts.is_empty();
+        opt.page.load_media =
+            !j.blocked("media") && j.block_hosts.is_empty() && self.init.is_empty();
         opt.page.load_images =
             !j.blocked("image") && j.block_hosts.is_empty() && self.init.is_empty();
         // Only private, script-enabled automation can create unprompted
