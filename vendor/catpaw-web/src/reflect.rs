@@ -60,6 +60,12 @@ pub(crate) fn parse_float(input: &str) -> Option<f64> {
 }
 
 pub fn get_string(cx: &mut Cx<'_>, this: NodeId, attr: &str) -> Fallible<String> {
+    if attr == "closedby" && cx.dom().is_html_element(this, "dialog") {
+        return Ok(crate::overlays::closed_by(&cx.dom(), this).to_owned());
+    }
+    if attr == "command" && cx.dom().is_html_element(this, "button") {
+        return Ok(crate::overlays::command(&cx.dom(), this));
+    }
     let value = element::get_attr(cx, this, attr);
     if attr == "label" && value.is_none() && cx.dom().is_html_element(this, "option") {
         return Ok(crate::forms::option_text(&cx.dom(), this));

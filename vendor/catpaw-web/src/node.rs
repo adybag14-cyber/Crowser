@@ -486,6 +486,7 @@ pub(crate) fn remove(cx: &mut Cx<'_>, node: NodeId, suppress_observers: bool) {
                 crate::element::mark_focus(&mut cx.dom_mut(), f, false);
                 cx.page.document_state.borrow_mut().focused = None;
             }
+            crate::overlays::disconnected(cx, node);
             crate::custom_elements::subtree_removed(cx.page, node);
             crate::frames::subtree_removed(cx.page, node);
             if crate::document::has_nameable(&cx.dom(), node) {

@@ -342,6 +342,7 @@ pub struct PageState {
     pub clock: Rc<Clock>,
     pub url: RefCell<Url>,
     pub document_state: RefCell<DocumentState>,
+    pub(crate) overlays: RefCell<crate::overlays::Overlays>,
     pub singletons: RefCell<Singletons>,
     objects: RefCell<SlotMap<ObjectId, ObjectEntry>>,
 
@@ -526,6 +527,7 @@ impl PageState {
             clock: Rc::new(clock),
             url: RefCell::new(url.clone()),
             document_state: RefCell::new(DocumentState::default()),
+            overlays: RefCell::default(),
             singletons: RefCell::new(Singletons::default()),
             objects: RefCell::new(SlotMap::with_key()),
             listeners: RefCell::new(HashMap::new()),

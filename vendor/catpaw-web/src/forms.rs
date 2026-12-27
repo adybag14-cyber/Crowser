@@ -490,6 +490,15 @@ pub(crate) fn submit(cx: &mut Cx<'_>, form: NodeId, submitter: Option<NodeId>, h
         "post" => "POST",
         "dialog" => {
             cx.unpin(form_data);
+            let dialog = cx
+                .dom()
+                .ancestors(form)
+                .find(|&el| cx.dom().is_html_element(el, "dialog"));
+            if let Some(dialog) = dialog {
+                let value =
+                    submitter.map(|el| cx.dom().attr(el, "value").unwrap_or_default().to_string());
+                crate::overlays::close(cx, dialog, value, false, None);
+            }
             return;
         }
         _ => "GET",
@@ -1085,8 +1094,7 @@ impl web::HTMLButtonElementImpl for Web {
         Ok(form_owner(&cx.dom(), this))
     }
 
-    /// `submit`, `reset` or `button`; a missing or unknown value is
-    /// `submit`.
+    /// The auto state reflects as button for a command invoker.
     fn type_(cx: &mut Cx<'_>, this: NodeId) -> Fallible<String> {
         node::check(cx, this)?;
         let ty = cx
@@ -1094,7 +1102,14 @@ impl web::HTMLButtonElementImpl for Web {
             .attr(this, "type")
             .map(|t| t.to_ascii_lowercase())
             .filter(|t| matches!(t.as_str(), "submit" | "reset" | "button"));
-        Ok(ty.unwrap_or_else(|| "submit".to_string()))
+        Ok(ty.unwrap_or_else(|| {
+            let dom = cx.dom();
+            if dom.attr(this, "command").is_some() || dom.attr(this, "commandfor").is_some() {
+                "button".to_owned()
+            } else {
+                "submit".to_owned()
+            }
+        }))
     }
 
     fn set_type(cx: &mut Cx<'_>, this: NodeId, value: String) -> Fallible<()> {

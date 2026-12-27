@@ -1006,6 +1006,10 @@ pub fn dispatch_key(
 
 fn key_default(cx: &mut Cx<'_>, target: NodeId, key: &Key, kind: Option<Editable>, proceed: bool) {
     let mut default_done = false;
+    if proceed && key.key == "Escape" {
+        crate::overlays::escape(cx);
+        return;
+    }
     if proceed {
         if let Some(text) = &key.text {
             let keypress_ok = fire_key(cx, target, "keypress", key);

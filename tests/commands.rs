@@ -4943,3 +4943,133 @@ fn backfaces_use_the_accumulated_orientation_in_an_unflattened_group() {
     ]);
     assert_eq!(out, json!([true, false, true]));
 }
+
+#[test]
+fn dialog_cancel_close_and_focus_follow_the_modal_stack() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><button id="start">Open</button><dialog id="box"><form method="dialog"><input id="edit" autofocus><button id="save" value="saved">ok</button></form></dialog>"#,
+        "--script",
+        r#"const a=[box.closedBy,box.returnValue], active=()=>document.activeElement.id;
+        start.focus();box.showModal();a.push(active(),box.open,box.matches(':modal'),box.matches(':open'),box.closedBy);
+        start.focus();a.push(active());box.oncancel=e=>e.preventDefault();box.requestClose('bad');a.push(box.open,box.returnValue);
+        try{box.show()}catch(e){a.push(e.name)}
+        save.click();a.push(box.open,box.returnValue,active(),box.matches(':modal'));
+        box.show();a.push(box.matches(':modal'));box.close();a.push(box.returnValue);a"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            "none",
+            "",
+            "edit",
+            true,
+            true,
+            true,
+            "closerequest",
+            "edit",
+            true,
+            "",
+            "InvalidStateError",
+            false,
+            "saved",
+            "start",
+            false,
+            false,
+            "saved"
+        ])
+    );
+}
+
+#[test]
+fn popover_invokers_coalesce_events_and_render_in_the_top_layer() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>aside{position:fixed;inset:0;z-index:999}#pop{width:80px;height:80px}</style>
+        <aside></aside><button id="go" popovertarget="pop">toggle</button><section id="pop" popover></section>"#,
+        "--script",
+        r#"const a=[pop.popover,go.popoverTargetElement===pop,go.popoverTargetAction];
+        const log=e=>a.push([e.type,e instanceof ToggleEvent,e.isTrusted,e.oldState,e.newState,e.cancelable,e.source===go]);
+        pop.onbeforetoggle=log;pop.ontoggle=log;
+        go.click();a.push(pop.matches(':popover-open'),document.elementFromPoint(innerWidth/2,innerHeight/2)===pop);
+        go.click();a.push(pop.matches(':popover-open'));
+        new Promise(resolve=>setTimeout(()=>resolve(a),25))"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            "auto",
+            true,
+            "toggle",
+            ["beforetoggle", true, true, "closed", "open", true, true],
+            true,
+            true,
+            ["beforetoggle", true, true, "open", "closed", false, true],
+            false,
+            ["toggle", true, true, "closed", "closed", false, true]
+        ])
+    );
+}
+
+#[test]
+fn popover_modes_disconnection_and_cancelled_open() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><main popover id="one"><section popover id="two"></section></main>
+        <div popover="manual" id="sticky"></div><div popover id="another"></div><button id="b"></button>"#,
+        "--script",
+        r#"const one=document.getElementById('one');const on=e=>e.matches(':popover-open'),state=()=>[one,two,sticky,another].map(on);
+        b.popoverTargetElement=one;b.click();two.showPopover();sticky.showPopover();const a=[state()];
+        another.showPopover();a.push(state());another.popover='manual';a.push(state());
+        another.addEventListener("beforetoggle",e=>e.preventDefault(),{once:true});a.push(another.togglePopover(true));
+        one.showPopover();one.remove();a.push(on(one));try{one.showPopover()}catch(e){a.push(e.name)}
+        another.popover=null;try{another.hidePopover()}catch(e){a.push(e.name)}a"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            [true, true, true, false],
+            [false, false, true, true],
+            [false, false, true, false],
+            false,
+            false,
+            "InvalidStateError",
+            "NotSupportedError"
+        ])
+    );
+}
+
+#[test]
+fn dialog_commands_sources_and_constructor_state() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><button id="launch" commandfor="d" command="SHOW-MODAL"></button>
+        <dialog id="d"><button id="finish" command="close" commandfor="d" value="accepted"></button></dialog>"#,
+        "--script",
+        r#"const a=[launch.command,launch.commandForElement===d], record=e=>a.push([e instanceof CommandEvent,e.command,e.source.id,e.cancelable]);
+        d.addEventListener('command',record);launch.click();a.push(d.open);finish.click();a.push(d.open,d.returnValue);
+        const t=new ToggleEvent('toggle',{oldState:'x',newState:'y',source:d});
+        a.push(t instanceof Event,t.oldState,t.newState,t.source===d,t.isTrusted);a"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            "show-modal",
+            true,
+            [true, "show-modal", "launch", true],
+            true,
+            [true, "close", "finish", true],
+            false,
+            "accepted",
+            true,
+            "x",
+            "y",
+            true,
+            false
+        ])
+    );
+}

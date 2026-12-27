@@ -430,6 +430,8 @@ impl Element for CatNode {
             NonTSPseudoClass::FocusWithin => state.contains(ElementState::FOCUS_WITHIN),
             NonTSPseudoClass::Defined => state.contains(ElementState::DEFINED),
             NonTSPseudoClass::Open => state.contains(ElementState::OPEN),
+            NonTSPseudoClass::Modal => state.contains(ElementState::MODAL),
+            NonTSPseudoClass::PopoverOpen => state.contains(ElementState::POPOVER_OPEN),
             NonTSPseudoClass::Hover => state.contains(ElementState::HOVER),
             NonTSPseudoClass::Link => state.contains(ElementState::UNVISITED),
             NonTSPseudoClass::Visited => state.contains(ElementState::VISITED),

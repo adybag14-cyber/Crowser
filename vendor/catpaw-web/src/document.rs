@@ -965,14 +965,20 @@ impl web::DocumentOrShadowRootImpl for Web {
     }
 
     fn active_element(cx: &mut Cx<'_>, this: NodeId) -> Fallible<Option<NodeId>> {
-        let focused = if has_window(cx, this) {
-            cx.page.document_state.borrow().focused
-        } else {
-            None
-        };
         let dom = cx.dom();
-        Ok(focused
+        let shadow = dom.shadow_host(this).is_some();
+        let focused = cx
+            .page
+            .document_state
+            .borrow()
+            .focused
             .filter(|&n| dom.contains(n) && dom.is_connected(n))
-            .or_else(|| body(&dom, this)))
+            .map(|n| dom.retarget(n, Some(this)))
+            .filter(|&n| dom.root_of(n) == this);
+        Ok(if shadow {
+            focused
+        } else {
+            focused.or_else(|| body(&dom, this))
+        })
     }
 }

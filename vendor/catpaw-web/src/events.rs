@@ -46,6 +46,21 @@ pub enum EventData {
     },
     /// The UI event family; see `ui_events`.
     Ui(Box<crate::ui_events::UiEvent>),
+    ConstructedOverlay {
+        old: String,
+        new: String,
+        command: String,
+        source: Option<NodeId>,
+    },
+    Toggle {
+        old: bool,
+        new: bool,
+        source: Option<NodeId>,
+    },
+    Command {
+        command: String,
+        source: NodeId,
+    },
     /// `submit`: the button that submitted, if any.
     Submit {
         submitter: Option<NodeId>,
@@ -611,7 +626,33 @@ pub fn dispatch(cx: &mut Cx<'_>, target: EventTargetRef, event: ObjectId) -> boo
     }) else {
         return true;
     };
-    let path = event_path(cx.page, target, &type_, composed);
+    let mut path = event_path(cx.page, target, &type_, composed);
+    if composed && let EventTargetRef::Node(node) = target {
+        let source =
+            cx.page
+                .try_with(event, |e: &mut Event| match e.data {
+                    EventData::Toggle { source, .. }
+                    | EventData::ConstructedOverlay { source, .. } => source,
+                    EventData::Command { source, .. } => Some(source),
+                    _ => None,
+                })
+                .flatten();
+        if let Some(source) = source
+            && source != node
+        {
+            let dom = cx.dom();
+            // An invocation entirely inside one shadow tree must not
+            // bubble or capture through the common retargeted host.
+            path.retain(|&(current, seen)| {
+                let observer = if let EventTargetRef::Node(id) = current {
+                    Some(id)
+                } else {
+                    None
+                };
+                seen != EventTargetRef::Node(dom.retarget(source, observer))
+            });
+        }
+    }
     let _ = cx
         .page
         .with::<Event, _>(event, |e| e.path = path.iter().map(|(t, _)| *t).collect());

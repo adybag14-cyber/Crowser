@@ -10,7 +10,25 @@ script, style, template, title { display: none; }
 noscript { display: none; }
 input[type=hidden i] { display: none !important; }
 ::-servo-anonymous-box { display: block; }
-dialog:not([open]) { display: none; }
+dialog:not([open]):not(:popover-open), [popover]:not(:popover-open):not(dialog[open]) { display: none; }
+dialog, [popover] {
+    position: absolute;
+    inset-inline: 0;
+    width: fit-content;
+    height: fit-content;
+    margin: auto;
+    border: medium solid;
+    padding: 1em;
+    background-color: white;
+    color: black;
+}
+dialog:modal, [popover] {
+    position: fixed;
+    inset: 0;
+    overflow: auto;
+}
+dialog:modal { max-width: calc(100% - 6px - 2em); max-height: calc(100% - 6px - 2em); }
+[popover] { padding: 0.25em; }
 details:not([open]) > *:not(summary) { display: none; }
 select > option, select > optgroup { display: none; }
 

@@ -545,7 +545,13 @@ impl LayoutTree {
             // those attachments. Recover that order for equal layers.
             order.sort_by_key(|n| {
                 let (z, layer) = self.stacking_key(*n);
-                (z, layer, if layer { u64::from(n.to_taffy()) } else { 0 })
+                let top = self.top_layer.iter().position(|id| id == n);
+                (
+                    top,
+                    z,
+                    layer,
+                    if layer { u64::from(n.to_taffy()) } else { 0 },
+                )
             });
         }
         order
@@ -706,6 +712,11 @@ impl LayoutTree {
                 layout.location.y = y - base_y;
             }
         }
+        self.top_layer = dom
+            .top_layer()
+            .iter()
+            .filter_map(|&(el, _)| self.box_of(el))
+            .collect();
         let mut order = std::mem::take(&mut self.oof_root);
         order.sort_by_key(|id| self.stacking_key(*id));
         self.oof_root = order;
@@ -713,6 +724,7 @@ impl LayoutTree {
             for &id in &self.oof_root {
                 let owner = self.boxes[id]
                     .node
+                    .filter(|_| !self.top_layer.contains(&id))
                     .and_then(|node| {
                         dom.ancestors(node)
                             .filter_map(|el| self.box_of(el))
@@ -1275,7 +1287,18 @@ impl LayoutTree {
                     .then_some(())
                     .and(self.boxes[root].node)
             })
-            .map(|element| HitTarget { element })
+            .map(|element| {
+                let element = dom
+                    .modal()
+                    .filter(|&modal| !dom.shadow_contains(modal, element))
+                    .unwrap_or(element);
+                let element = if dom.inert(element) {
+                    self.boxes[root].node.unwrap_or(element)
+                } else {
+                    element
+                };
+                HitTarget { element }
+            })
     }
 
     fn hit_box(

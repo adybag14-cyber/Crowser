@@ -68,6 +68,11 @@ fn attribute_changed(
         old.as_deref(),
         new.as_deref(),
     );
+    if namespace.unwrap_or_default().is_empty()
+        && matches!(local, "open" | "popover" | "commandfor" | "popovertarget")
+    {
+        crate::overlays::changed(cx, el, local, old.as_deref(), new.as_deref());
+    }
     if local.starts_with("on") {
         events::content_handler_changed(cx.page, el, local);
     }
@@ -611,8 +616,21 @@ pub(crate) fn is_focusable(dom: &Dom, el: NodeId) -> bool {
     let Some(data) = dom.element(el) else {
         return false;
     };
-    if !dom.is_connected(el) {
+    if !dom.is_connected(el) || dom.inert(el) {
         return false;
+    }
+    for parent in std::iter::once(el).chain(dom.ancestors(el)) {
+        if dom.attr(parent, "hidden").is_some() {
+            return false;
+        }
+        if dom.top_layer().contains(&(parent, false)) {
+            break;
+        }
+        if (dom.is_html_element(parent, "dialog") && dom.attr(parent, "open").is_none())
+            || (dom.attr(parent, "popover").is_some() && !dom.is_html_element(parent, "dialog"))
+        {
+            return false;
+        }
     }
     if data.is_html()
         && matches!(
@@ -635,7 +653,7 @@ pub(crate) fn is_focusable(dom: &Dom, el: NodeId) -> bool {
     match &*data.name.local {
         "a" | "area" => data.has_attr("href"),
         "button" | "input" | "select" | "textarea" => !data.has_attr("disabled"),
-        "iframe" | "summary" => true,
+        "iframe" | "summary" | "dialog" => true,
         _ => data
             .attr("contenteditable")
             .is_some_and(|v| !v.eq_ignore_ascii_case("false")),

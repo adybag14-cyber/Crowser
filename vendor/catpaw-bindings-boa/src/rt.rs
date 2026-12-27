@@ -34,6 +34,8 @@ use catpaw_web::generated::InterfaceId as I;
 use catpaw_web::{Cx, PageState};
 
 use crate::host::BoaHost;
+#[path = "overlays.rs"]
+mod overlay_api;
 
 // ---------------------------------------------------------------- tables
 
@@ -569,6 +571,26 @@ impl Runtime {
                 .get(js_string!("prototype"), ctx)?
                 .as_object()
                 .or(proto);
+        }
+        if iface == I::Event {
+            use catpaw_web::events::{Event, EventData};
+            let key = self
+                .page
+                .try_with(id, |e: &mut Event| match e.data {
+                    EventData::Toggle { .. } => Some("ToggleEvent"),
+                    EventData::Command { .. } => Some("CommandEvent"),
+                    _ => None,
+                })
+                .flatten();
+            if let Some(key) = key {
+                let ctor = overlay_api::event_class(ctx, key)?
+                    .as_object()
+                    .ok_or_else(illegal_invocation)?;
+                proto = ctor
+                    .get(js_string!("prototype"), ctx)?
+                    .as_object()
+                    .or(proto);
+            }
         }
         let target = JsObject::from_proto_and_data(proto, ObjectWrapper { id, iface });
         if iface == I::CatPawRemoteWindow {
@@ -2405,6 +2427,7 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
     for op in def.ops {
         define_op(ctx, member_holder, op);
     }
+    overlay_api::install(ctx, member_holder, def.id);
     if def.id == I::HTMLTrackElement {
         define_attr(
             ctx,
@@ -4448,6 +4471,7 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
                     .cloned()
                     .ok_or_else(|| type_error("Missing canvas interface"));
             }
+            "ToggleEvent" | "CommandEvent" => return overlay_api::event_class(ctx, key),
             key if CSS_GROUPS.contains(&key) => return group_class(ctx, key),
             "Origin" => {
                 let read = function(
@@ -4648,6 +4672,8 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
         }
     }
     lazy_builtin(ctx, "NodeFilter");
+    lazy_builtin(ctx, "ToggleEvent");
+    lazy_builtin(ctx, "CommandEvent");
     for &key in STREAM_NAMES {
         lazy_builtin(ctx, key);
     }

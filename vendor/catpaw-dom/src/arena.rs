@@ -356,6 +356,9 @@ const JOURNAL_LIMIT: usize = 4096;
 /// The arena. See the module documentation.
 #[derive(Debug)]
 pub struct Dom {
+    /// Document top layer in insertion order. The flag distinguishes
+    /// modal dialogs from popovers, including a dialog shown as a popover.
+    top_layer: Vec<(NodeId, bool)>,
     nodes: SlotMap<NodeId, Node>,
     manual_slots: std::collections::HashMap<NodeId, Vec<NodeId>>,
     pub(crate) disabled_shadow: std::collections::HashSet<String>,
@@ -389,6 +392,7 @@ impl Dom {
             version: 0,
             journal: Vec::new(),
             journal_base: 0,
+            top_layer: Vec::new(),
             manual_slots: Default::default(),
             disabled_shadow: Default::default(),
             changes: None,
@@ -841,6 +845,71 @@ impl Dom {
             root = self.root_of(*host);
         }
         root
+    }
+
+    pub fn set_layer(&mut self, id: NodeId, modal: Option<bool>) {
+        self.top_layer.retain(|&(node, _)| node != id);
+        if let Some(modal) = modal {
+            self.top_layer.push((id, modal));
+        }
+        self.log(Change::Data(id));
+    }
+
+    pub fn top_layer(&self) -> &[(NodeId, bool)] {
+        &self.top_layer
+    }
+
+    pub fn modal(&self) -> Option<NodeId> {
+        self.top_layer
+            .iter()
+            .rev()
+            .find(|(_, modal)| *modal)
+            .map(|&(id, _)| id)
+    }
+
+    /// DOM retargeting for an observer in another shadow tree. With no
+    /// observer (outside dispatch) walk all the way to the outer host.
+    pub fn retarget(&self, mut node: NodeId, observer: Option<NodeId>) -> NodeId {
+        while self.contains(node) {
+            let root = self.root_of(node);
+            let Some(host) = self.shadow_host(root) else {
+                break;
+            };
+            if observer.is_some_and(|at| self.shadow_contains(root, at)) {
+                break;
+            }
+            node = host;
+        }
+        node
+    }
+
+    pub fn shadow_contains(&self, root: NodeId, node: NodeId) -> bool {
+        if !self.contains(node) {
+            return false;
+        }
+        let mut current = Some(node);
+        while let Some(id) = current {
+            if id == root {
+                return true;
+            }
+            current = self.parent(id).or_else(|| self.shadow_host(id));
+        }
+        false
+    }
+
+    pub fn inert(&self, node: NodeId) -> bool {
+        let modal = self.modal();
+        let mut current = Some(node);
+        while let Some(id) = current {
+            if self.attr(id, "inert").is_some() {
+                return true;
+            }
+            if Some(id) == modal {
+                return false;
+            }
+            current = self.parent(id).or_else(|| self.shadow_host(id));
+        }
+        modal.is_some()
     }
 
     /// True if `id` is in the Document, shadow trees included.

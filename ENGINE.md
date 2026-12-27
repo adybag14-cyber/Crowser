@@ -277,3 +277,9 @@ The client uses a dedicated HTTP/2 connection per WebSocket. It has a short nego
 [CSS transforms](https://drafts.csswg.org/css-transforms-2/) use [reference boxes](https://www.w3.org/TR/css-transforms-1/#transform-box) and resolved origins. The engine projects a plane through a homogeneous matrix, clips its bounds at the camera and inverts the projection for pointer tests. Painting uses a direct affine path when possible and samples a temporary premultiplied layer for perspective. Backface visibility uses the accumulated orientation through unflattened ancestors.
 
 Depth intersection and sorting, nested perspective, SVG reference boxes and some animated transforms remain incomplete. The rendering path still flattens groups to layers.
+
+## 0.3.0-dev.43 development
+
+The [dialog](https://html.spec.whatwg.org/multipage/interactive-elements.html#the-dialog-element) and [popover](https://html.spec.whatwg.org/multipage/popover.html) APIs maintain a document top layer, focus history and coalesced toggle tasks. Buttons and inputs can invoke popovers. Buttons support command targets, built-in actions and custom commands. Dialog submission returns the submitter value. Cancelable close requests, Escape, click dismissal, shadow retargeting, nested focus delegation and element removal use the same document state. Details elements schedule toggle events through that queue.
+
+Backdrop boxes, interest invokers, animation of the overlay property, some reentrant event sequences, nested hints, focus and inertness across frames, and dismissal on the modal backdrop need more work. There is no native OS window or permission prompt involved.

@@ -29,6 +29,7 @@ enum Behavior {
     Label,
     Summary,
     File,
+    Invoke,
     Toggle(Toggle),
 }
 
@@ -38,16 +39,23 @@ fn behavior_of(dom: &Dom, el: NodeId) -> Option<Behavior> {
     match &*data.name.local {
         "a" | "area" => data.has_attr("href").then_some(Behavior::Link),
         "button" => match type_.as_deref() {
-            Some("reset") => Some(Behavior::Reset),
-            Some("button") => None,
+            Some("reset") if forms::form_owner(dom, el).is_some() => Some(Behavior::Reset),
+            Some("button") => Some(Behavior::Invoke),
+            Some("submit") if forms::form_owner(dom, el).is_some() => Some(Behavior::Submit),
+            _ if forms::form_owner(dom, el).is_none() => Some(Behavior::Invoke),
+            _ if data.has_attr("commandfor") || data.has_attr("command") => None,
             _ => Some(Behavior::Submit),
         },
         "input" => match type_.as_deref() {
+            Some("submit" | "reset" | "image") if forms::form_owner(dom, el).is_none() => {
+                Some(Behavior::Invoke)
+            }
             Some("submit") | Some("image") => Some(Behavior::Submit),
             Some("reset") => Some(Behavior::Reset),
             Some("checkbox") => Some(Behavior::Toggle(Toggle::Checkbox)),
             Some("radio") => Some(Behavior::Toggle(Toggle::Radio)),
             Some("file") => Some(Behavior::File),
+            Some("button") => Some(Behavior::Invoke),
             _ => None,
         },
         "label" => Some(Behavior::Label),
@@ -136,6 +144,9 @@ pub(crate) fn click_with(
     trusted: bool,
     event: Option<catpaw_js::ObjectId>,
 ) {
+    if trusted && event.is_some() {
+        crate::overlays::pointer_click(cx, el);
+    }
     let target = {
         let dom = cx.dom();
         if is_disabled(&dom, el) {
@@ -207,6 +218,7 @@ fn run_behavior(cx: &mut Cx<'_>, el: NodeId, control: NodeId, behavior: Behavior
         return;
     }
     match behavior {
+        Behavior::Invoke => crate::overlays::activate(cx, control, el),
         Behavior::Link => follow_link(cx, control),
         // The owner is looked up first: the borrow of the DOM must not
         // outlive the lookup, since submit and reset run script.
@@ -244,7 +256,6 @@ fn run_behavior(cx: &mut Cx<'_>, el: NodeId, control: NodeId, behavior: Behavior
                 } else {
                     let _ = element::set_attr(cx, details, "open", String::new());
                 }
-                events::fire(cx, EventTargetRef::Node(details), "toggle", false, false);
             }
         }
         Behavior::File => {

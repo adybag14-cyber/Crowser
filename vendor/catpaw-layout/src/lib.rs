@@ -213,6 +213,7 @@ pub struct LayoutTree {
     /// A viewport-positioned box can still be part of a nested paint
     /// group. Its layout parent and coordinates remain unchanged.
     pub(crate) viewport_layers: HashMap<BoxId, Vec<BoxId>>,
+    pub(crate) top_layer: Vec<BoxId>,
     /// Track positions retained only for grid containers. Layout cache
     /// hits can reuse the data without copying every line or name.
     grid_tracks: HashMap<BoxId, StdArc<taffy::DetailedGridInfo<style::Atom>>>,
@@ -287,6 +288,7 @@ impl LayoutTree {
             root: None,
             oof_root: Vec::new(),
             viewport_layers: HashMap::new(),
+            top_layer: Vec::new(),
             grid_tracks: HashMap::new(),
             collapsed: HashMap::new(),
             table_edges: HashMap::new(),

@@ -356,6 +356,9 @@ impl Builder<'_> {
     /// Layout and paint containment, transforms and filters establish
     /// containing blocks for fixed as well as absolutely positioned children.
     fn containing_block(&self, el: NodeId, positioning: Positioning) -> Option<BoxId> {
+        if self.dom.top_layer().iter().any(|&(id, _)| id == el) {
+            return None;
+        }
         self.dom.ancestors(el).find_map(|ancestor| {
             let id = *self.tree.node_box.get(ancestor)?;
             let b = &self.tree.boxes[id];

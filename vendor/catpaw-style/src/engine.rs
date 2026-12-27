@@ -1062,6 +1062,12 @@ pub(crate) fn element_state(dom: &Dom, id: NodeId) -> ElementState {
         return state;
     }
     let local = &*el.name.local;
+    if dom.top_layer().contains(&(id, true)) {
+        state.insert(ElementState::MODAL);
+    }
+    if dom.top_layer().contains(&(id, false)) {
+        state.insert(ElementState::POPOVER_OPEN);
+    }
     if el.focused {
         state.insert(ElementState::FOCUS | ElementState::FOCUSRING);
     }
