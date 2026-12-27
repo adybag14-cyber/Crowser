@@ -316,6 +316,7 @@ fn run_frame_callbacks(cx: &mut Cx<'_>) {
         }
     }
     cx.checkpoint();
+    crate::layout::flush_scrolls(cx.page);
     crate::intersection_observer::update(cx);
     crate::resize_observer::update(cx);
 }

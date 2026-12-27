@@ -14,6 +14,7 @@
 //! Structure follows Blitz's layout (MIT OR Apache-2.0), with the box tree
 //! kept apart from the DOM.
 
+pub mod anchor;
 mod construct;
 pub use tree::ColumnFragment;
 mod generated;

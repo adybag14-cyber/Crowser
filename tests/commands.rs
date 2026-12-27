@@ -4123,3 +4123,122 @@ fn focus_distinguishes_partial_visibility_and_offscreen_content() {
     ]);
     assert_eq!(out, json!([0, 12, 146, 146]));
 }
+
+#[test]
+fn anchoring_preserves_a_visible_block_through_insertions_and_respects_exclusions() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+      body{margin:0}main{overflow:auto;height:120px;width:200px}
+      header{height:60px}aside{height:100px;overflow-anchor:none}
+      section{height:90px}footer{height:500px}
+      </style><main id="port"><header></header><aside></aside><section id="anchor"></section><footer></footer></main>"#,
+        "--script",
+        r#"
+        port.scrollTop=90;
+        const a=[anchor.getBoundingClientRect().top];
+        document.querySelector('aside').style.height='150px';
+        a.push(port.scrollTop,anchor.getBoundingClientRect().top);
+        port.style.overflowAnchor='none';
+        document.querySelector('header').style.height='100px';
+        a.push(port.scrollTop,anchor.getBoundingClientRect().top,getComputedStyle(port).overflowAnchor);
+        a"#,
+    ]);
+    assert_eq!(out, json!([70, 140, 70, 140, 110, "none"]));
+}
+
+#[test]
+fn viewport_anchoring_starts_after_scrolling_and_refreshes_after_explicit_moves() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+        body{margin:0;height:4000px}div{height:150px}
+      </style><div id="one"></div><div></div><div id="three"></div><div></div>"#,
+        "--script",
+        r#"
+        const a=[scrollY];
+        one.style.height='180px';a.push(scrollY);
+        scrollTo(0,230);
+        one.style.height='240px';a.push(scrollY);
+        scrollTo(0,580);
+        three.style.height='340px';a.push(scrollY);
+        document.body.style.height='auto';three.style.height='10px';a.push(scrollY);
+        a"#,
+    ]);
+    assert_eq!(out, json!([0, 0, 290, 770, 0]));
+}
+
+#[test]
+fn anchoring_does_not_counteract_anchor_style_edits_or_zero_scroll() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+      main{overflow:auto;height:125px;width:200px}section{height:135px}aside{height:500px}
+      </style><main id="port"><section id="before"></section><section id="visible"></section><aside></aside></main>"#,
+        "--script",
+        r#"
+      port.scrollTop=150;
+      visible.style.marginTop='20px';before.style.height='160px';
+      const a=[port.scrollTop];port.scrollTop=0;
+      before.style.height='230px';a.push(port.scrollTop);
+      port.scrollTop=300;port.replaceChildren();a.push(port.scrollTop);a"#,
+    ]);
+    assert_eq!(out, json!([150, 0, 0]));
+}
+
+#[test]
+fn focus_priority_and_flow_changes_affect_anchor_selection() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+      #port{overflow:auto;position:relative;width:400px;height:180px}div{height:60px}footer{height:800px}
+      </style><main id="port"><div id="header"></div><div></div><div id="grow"></div><div id="focusme" tabindex="-1"></div><footer></footer></main>"#,
+        "--script",
+        r#"port.scrollTop=80;focusme.focus({preventScroll:true});
+      const a=[focusme.getBoundingClientRect().top];grow.style.height='210px';
+      a.push(focusme.getBoundingClientRect().top,port.scrollTop);
+      header.style.position='absolute';a.push(port.scrollTop);
+      a"#,
+    ]);
+    assert_eq!(out, json!([108, 108, 230, 230]));
+}
+
+#[test]
+fn anchoring_prefers_a_partially_visible_block_then_the_anonymous_line() {
+    for (gap, expected) in [
+        ("", json!([140, 50])),
+        (
+            "aside:first-child{height:100px;margin-bottom:80px}",
+            json!([190, 0]),
+        ),
+    ] {
+        let html=r#"<!doctype html><style>body{margin:0;height:3000px}main{line-height:50px}aside{height:180px}GAP</style><main><aside></aside><span id="word">target</span><aside></aside></main>"#.replace("GAP",gap);
+        let out = json(&[
+            "eval",
+            "--html",
+            &html,
+            "--script",
+            r#"scrollTo(0,140);const old=word.getBoundingClientRect().top;word.before('new',document.createElement('br'));[scrollY,word.getBoundingClientRect().top-old]"#,
+        ]);
+        assert_eq!(out, expected, "{gap}");
+    }
+}
+
+#[test]
+fn inline_exclusion_applies_to_nested_glyph_runs() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+        body{margin:0;height:3000px}header{height:100px}
+        span{overflow-anchor:none}
+        </style><header id="above"></header><span><b>ignored</b></span>"#,
+        "--script",
+        r#"scrollTo(0,70);above.style.height='160px';scrollY"#,
+    ]);
+    assert_eq!(out, json!(70));
+}

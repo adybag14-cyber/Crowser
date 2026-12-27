@@ -122,6 +122,7 @@ pub(crate) fn update_layout(page: &PageState, engine: &mut StyleEngine, dom: &Do
             let started = Instant::now();
             let fonts = crate::fonts::collection(page);
             let mut scroll_offsets = page.layouts.scroll_offsets.borrow_mut();
+            let anchors = capture_anchors(page, dom, &restyled.elements, &scroll_offsets);
             // Outer containers can change nested ones. Iterate only while
             // the measured app-unit content sizes change, with a bound
             // for cyclic or pathologically deep layouts.
@@ -151,6 +152,7 @@ pub(crate) fn update_layout(page: &PageState, engine: &mut StyleEngine, dom: &Do
                         Some((rect.width, rect.height))
                     });
                 if !changed {
+                    restore_anchors(page, dom, &mut tree, &mut scroll_offsets, &anchors);
                     resnap(page, dom, &mut tree, &mut scroll_offsets);
                 }
                 let reused = tree.reused();
@@ -502,6 +504,158 @@ fn scroll_event(page: &PageState, node: NodeId, document: bool) {
     });
 }
 
+/// Reflow starts with the scroll positions displayed immediately before
+/// the mutation. Retain stable node IDs, never layout boxes from an older
+/// generation. Recompute the choice after each explicit scroll.
+struct PreviousScroll {
+    element: Option<NodeId>,
+    anchor: Option<catpaw_layout::anchor::ScrollAnchor>,
+    flow: Vec<(NodeId, bool)>,
+}
+
+fn out_of_flow(tree: &LayoutTree, node: NodeId) -> Option<bool> {
+    use catpaw_layout::Positioning;
+    Some(matches!(
+        tree.get(tree.box_of(node)?).positioning,
+        Positioning::Absolute | Positioning::Fixed
+    ))
+}
+
+fn capture_anchors(
+    page: &PageState,
+    dom: &Dom,
+    restyled: &[NodeId],
+    offsets: &HashMap<NodeId, (f32, f32)>,
+) -> Vec<PreviousScroll> {
+    let current = window_scroll(page);
+    if current == (0., 0.) && offsets.is_empty() {
+        return Vec::new();
+    }
+    let saved = page.layouts.tree.borrow();
+    let Some(tree) = saved.as_ref() else {
+        return Vec::new();
+    };
+    let mut anchors = Vec::new();
+    let mut capture = |element: Option<NodeId>, id: BoxId, pos: (f32, f32), port: Rect| {
+        if pos == (0., 0.) {
+            return;
+        }
+        let vertical = tree.scroll_region(id, port).1;
+        let block = if vertical { pos.0 } else { pos.1 };
+        let anchor = if block == 0. || tree.snap_containers().contains(&id) {
+            None
+        } else {
+            tree.scroll_anchor(dom, id, port, page.document_state.borrow().focused)
+        };
+        let mut flow = Vec::new();
+        if anchor.is_some() {
+            for &node in restyled {
+                if !dom.contains(node)
+                    || element.is_some_and(|el| !dom.ancestors(node).any(|a| a == el))
+                {
+                    continue;
+                }
+                if let Some(old) = out_of_flow(tree, node) {
+                    flow.push((node, old));
+                }
+            }
+        }
+        anchors.push(PreviousScroll {
+            element,
+            anchor,
+            flow,
+        });
+    };
+    if let Some(id) = tree.root() {
+        let view = viewport(page);
+        capture(
+            None,
+            id,
+            current,
+            Rect::new(current.0, current.1, view.width, view.height),
+        );
+    }
+    for (&node, &pos) in offsets {
+        if let Some(id) = tree.box_of(node) {
+            capture(Some(node), id, pos, tree.padding_box(id));
+        }
+    }
+    anchors
+}
+
+/// Compensate visible content movement and clamp positions after a
+/// scroll range shrinks. Scroll snap re-selection runs afterwards.
+fn restore_anchors(
+    page: &PageState,
+    dom: &Dom,
+    tree: &mut LayoutTree,
+    offsets: &mut HashMap<NodeId, (f32, f32)>,
+    anchors: &[PreviousScroll],
+) {
+    let mut changed = false;
+    for saved in anchors {
+        let (id, current) = match saved.element {
+            Some(node) => {
+                let Some(id) = tree.box_of(node).filter(|&id| tree.is_scroll_container(id)) else {
+                    changed |= offsets.remove(&node).is_some();
+                    continue;
+                };
+                (id, offsets.get(&node).copied().unwrap_or_default())
+            }
+            None => {
+                let Some(id) = tree.root() else { continue };
+                (id, window_scroll(page))
+            }
+        };
+        let (port, max) = port_and_limits(page, dom, tree, id);
+        let delta = saved
+            .anchor
+            .as_ref()
+            .filter(|_| {
+                !saved
+                    .flow
+                    .iter()
+                    .any(|&(node, old)| out_of_flow(tree, node).is_some_and(|new| new != old))
+            })
+            .map(|anchor| tree.anchor_delta(dom, id, port, anchor))
+            .unwrap_or_default();
+        let next = (
+            (current.0 + delta.0).clamp(0., max.0),
+            (current.1 + delta.1).clamp(0., max.1),
+        );
+        if next == current {
+            continue;
+        }
+        changed = true;
+        if let Some(node) = saved.element {
+            offsets.insert(node, next);
+        } else {
+            let mut state = page.document_state.borrow_mut();
+            state.scroll_x = f64::from(next.0);
+            state.scroll_y = f64::from(next.1);
+        }
+        scroll_event(
+            page,
+            saved.element.unwrap_or_else(|| dom.document()),
+            saved.element.is_none(),
+        );
+    }
+    if changed {
+        tree.replace_scrolls(window_scroll(page), offsets);
+    }
+}
+
+/// An outstanding scroll can be observed by a listener without any
+/// explicit geometry read. Update a scrolled document at rendering time.
+pub(crate) fn flush_scrolls(page: &PageState) {
+    if window_scroll(page) != (0., 0.)
+        || !page.layouts.scroll_offsets.borrow().is_empty()
+        || !page.layouts.snapped.borrow().is_empty()
+    {
+        with_layout(page, |_, _| ());
+    }
+}
+
 /// Re-select on initial layout, style changes and content shifts, preserving
 /// the selected elements across changes to the layout tree's box IDs.
 fn resnap(
@@ -600,6 +754,11 @@ fn move_scroll(cx: &mut Cx<'_>, element: Option<NodeId>, goal: (f32, f32), inten
         Some((if root { dom.document() } else { node }, root))
     });
     if let Some((node, root)) = moved {
+        // Keep the old geometry and the new scroll offset consistent
+        // even if script mutates the DOM before its next geometry read.
+        if let Some(tree) = page.layouts.tree.borrow_mut().as_mut() {
+            tree.replace_scrolls(window_scroll(page), &page.layouts.scroll_offsets.borrow());
+        }
         page.layouts
             .scroll_version
             .set(page.layouts.scroll_version.get() + 1);
