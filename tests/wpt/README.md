@@ -125,6 +125,7 @@ For the next two checkpoints keep the same three commands and concurrency counts
 | 99d1992 | 0.3.0-dev.79 | independent79 | ind79 |
 | 1454fd5 | 0.3.0-dev.85 | independent85 | ind85 |
 | bf03ed4 | 0.3.0-dev.90 | independent90 | ind90 |
+| 271616b | 0.3.0-dev.98 | independent98 | ind98 |
 
 The final controller and streaming run uses additional workers to shorten the overall run. This changes scheduling pressure and can affect timeouts. The case list, per-file limits, flags, references and controls are unchanged. The 0.3.0-dev.4 build is used for the separate 360-case protocol matrix.
 

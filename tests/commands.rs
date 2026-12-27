@@ -7529,3 +7529,73 @@ fn named_highlight_paint_is_limited_to_selected_glyphs_and_respects_priority() {
         ]
     );
 }
+
+#[test]
+fn scrollable_overflow_includes_css_transforms_and_honors_nested_clips() {
+    for (source, expected) in [
+        (
+            r#"<!doctype html><body style="margin:0"><main id=t style="width:100px;height:100px;overflow:auto;scrollbar-width:none"><div style="width:200px;height:200px;transform:rotate(45deg)"><div style="width:200px;height:200px;transform:none"></div></div></main>"#,
+            json!([241, 241]),
+        ),
+        (
+            r#"<!doctype html><body style="margin:0"><main id=t style="width:100px;height:100px;overflow:auto;scrollbar-width:none"><div style="width:200px;height:200px;transform:scale(0.5)"><div style="width:200px;height:200px;transform:scale(3)"></div></div></main>"#,
+            json!([250, 250]),
+        ),
+        (
+            r#"<!doctype html><body style="margin:0"><main id=t style="width:100px;height:100px;overflow:auto;scrollbar-width:none"><div style="width:200px;height:200px;transform:translateX(50px);overflow:hidden"><div style="width:200px;height:200px;transform:translate(400px,400px)"></div></div></main>"#,
+            json!([250, 200]),
+        ),
+    ] {
+        let out = json(&[
+            "eval",
+            "--html",
+            source,
+            "--script",
+            "[t.scrollWidth,t.scrollHeight]",
+        ]);
+        assert_eq!(out, expected, "{source}");
+    }
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><main id=t style="width:100px;height:100px;overflow:auto;scrollbar-width:none"><div id=c style="width:50px;height:50px"></div></main>"#,
+        "--script",
+        r#"let a=t.scrollWidth;c.style.transform='translate(200px,300px)';let b=t.scrollWidth;t.scrollTop=250;let d=t.scrollHeight;c.style.transform='translate(200px,-300px)';[a,b,d,t.scrollWidth,t.scrollHeight]"#,
+    ]);
+    assert_eq!(out, json!([100, 250, 350, 100, 100]));
+}
+
+#[test]
+fn scroll_origin_follows_writing_mode_and_flex_direction() {
+    for (source, expected) in [
+        (
+            r#"<!doctype html><style>body{margin:0}main{width:100px;height:80px;overflow:auto;scrollbar-width:none;direction:rtl}div{flex-shrink:0;width:200px;height:160px}</style><main id=t><div id=c></div></main>"#,
+            json!([200, 160, -100, 0, 0, 0]),
+        ),
+        (
+            r#"<!doctype html><style>body{margin:0}main{width:100px;height:80px;overflow:auto;scrollbar-width:none;writing-mode:vertical-rl}div{flex-shrink:0;width:200px;height:160px}</style><main id=t><div id=c></div></main>"#,
+            json!([200, 160, -100, 0, 0, 0]),
+        ),
+        (
+            r#"<!doctype html><style>body{margin:0}main{width:100px;height:80px;overflow:auto;scrollbar-width:none;writing-mode:vertical-lr;direction:rtl}div{flex-shrink:0;width:200px;height:160px}</style><main id=t><div id=c></div></main>"#,
+            json!([200, 160, 0, -80, 0, 0]),
+        ),
+        (
+            r#"<!doctype html><style>body{margin:0}main{width:100px;height:80px;overflow:auto;scrollbar-width:none;direction:rtl;writing-mode:vertical-rl}div{flex-shrink:0;width:200px;height:160px}</style><main id=t><div id=c></div></main>"#,
+            json!([200, 160, -100, -80, 0, 0]),
+        ),
+        (
+            r#"<!doctype html><style>body{margin:0}main{width:100px;height:80px;overflow:auto;scrollbar-width:none;display:flex;flex-direction:row-reverse}div{flex-shrink:0;width:200px;height:160px}</style><main id=t><div id=c></div></main>"#,
+            json!([200, 160, -100, 0, 0, 0]),
+        ),
+    ] {
+        let out = json(&[
+            "eval",
+            "--html",
+            source,
+            "--script",
+            r#"t.scrollTo(-200,-200);[t.scrollWidth,t.scrollHeight,t.scrollLeft,t.scrollTop,c.getBoundingClientRect().x,c.getBoundingClientRect().y]"#,
+        ]);
+        assert_eq!(out, expected, "{source}");
+    }
+}

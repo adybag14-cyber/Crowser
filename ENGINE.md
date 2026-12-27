@@ -539,3 +539,7 @@ Ranges map UTF-16 endpoints onto visual glyph clusters and group selected fragme
 ## 0.3.0-dev.98 development
 
 The renderer resolves named CSS highlight rules for each active registry name, then paints selected text backgrounds and glyph colors in priority order with the ordinary selection on top. Ordinary selection and named highlight colors are available from computed style. Highlight inheritance, CSSOM selector serialization, text decorations and container-relative metrics remain partial.
+
+## 0.3.0-dev.99 development
+
+Transformed border boxes and visible overflow contribute to scrollable extents. Scroll queries visit branches with transforms, apply nested matrices in scrollport coordinates and skip unreachable content. RTL, vertical and reversed flex axes can scroll toward negative offsets. Scroll anchoring and snap clamping respect those directions.

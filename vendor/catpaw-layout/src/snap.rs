@@ -62,7 +62,7 @@ impl Selection {
             Align::Start => start,
             Align::End => end,
         };
-        Some(value.clamp(0., self.max[a]))
+        Some(value.clamp(self.max[a].min(0.), self.max[a].max(0.)))
     }
 
     fn preferred(&self, area: &Area, a: usize) -> bool {
@@ -173,11 +173,12 @@ impl LayoutTree {
         intent: SnapIntent,
     ) -> ((f32, f32), SnapTargets) {
         let snap = self.get(id).style.get_box().scroll_snap_type;
-        let goal = (goal.0.clamp(0., max.0), goal.1.clamp(0., max.1));
+        let goal = self.clamp_scroll(id, goal, max);
         if snap.strictness == Strictness::None {
             return (goal, [None, None]);
         }
         let (view, vertical, rl, rtl) = self.scroll_region(id, port);
+        let [left, up] = self.scroll_reversed(id);
         let axes = match snap.axis {
             ScrollSnapAxis::X => [true, false],
             ScrollSnapAxis::Y => [false, true],
@@ -237,7 +238,10 @@ impl LayoutTree {
             proximity: snap.strictness == Strictness::Proximity,
             current: [current.0, current.1],
             goal: [goal.0, goal.1],
-            max: [max.0, max.1],
+            max: [
+                if left { -max.0 } else { max.0 },
+                if up { -max.1 } else { max.1 },
+            ],
             intent,
         }
         .choose()

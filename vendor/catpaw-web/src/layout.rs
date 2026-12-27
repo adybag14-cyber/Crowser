@@ -732,10 +732,7 @@ fn restore_anchors(
             })
             .map(|anchor| tree.anchor_delta(dom, id, port, anchor))
             .unwrap_or_default();
-        let next = (
-            (current.0 + delta.0).clamp(0., max.0),
-            (current.1 + delta.1).clamp(0., max.1),
-        );
+        let next = tree.clamp_scroll(id, (current.0 + delta.0, current.1 + delta.1), max);
         if next == current {
             continue;
         }

@@ -224,6 +224,7 @@ pub struct LayoutTree {
     collapsed: HashMap<BoxId, taffy::Rect<f32>>,
     table_edges: HashMap<BoxId, Vec<TableEdge>>,
     column_fragments: HashMap<BoxId, Vec<ColumnFragment>>,
+    transformed_branches: std::collections::HashSet<BoxId>,
     needs_backdrop: bool,
     has_text_trim: bool,
     /// The principal box of each element that has one.
@@ -301,6 +302,7 @@ impl LayoutTree {
             collapsed: HashMap::new(),
             table_edges: HashMap::new(),
             column_fragments: HashMap::new(),
+            transformed_branches: Default::default(),
             needs_backdrop: false,
             has_text_trim: false,
             node_box: SecondaryMap::new(),
@@ -395,6 +397,20 @@ impl LayoutTree {
         }
         if anchor_positions {
             tree.resolve_position_anchors(input.dom);
+        }
+        // Skip ordinary subtrees during transformed scroll extent queries.
+        // Mark at most one path through each layout box.
+        for (id, b) in &tree.boxes {
+            if !query::transformed(&b.style) {
+                continue;
+            }
+            let mut node = Some(id);
+            while let Some(key) = node {
+                if !tree.transformed_branches.insert(key) {
+                    break;
+                }
+                node = tree.boxes[key].parent;
+            }
         }
         reuse::count_reused(&mut tree);
         tree

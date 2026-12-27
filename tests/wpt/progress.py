@@ -106,6 +106,9 @@ def main():
     before,latest,control=previous[0],current[0],blood[0]
     gaps=any(row["need"] for row in results.values())
     extra=[]
+    if args.version=="0.3.0-dev.98":
+        extra.append("- The 271616b run used the same pinned files, controls, deadlines and worker counts as dev.90. Concurrent activity can affect timing.")
+        extra.append("- Changes include wrapped columns and fragmentation, text breaks and tabs, SVG transforms, grid and flex positioning, image sets, gradient paint, text ranges, selection and CSS highlights.")
     if args.version=="0.3.0-dev.90":
         extra.append("- The bf03ed4 run used the same pinned files, controls, deadlines and worker counts as dev.85. Concurrent activity can affect timing.")
         extra.append("- Changes include anonymous blocks, bidi ordering, principal writing modes, replaced element sizing, embedded surfaces and motion paths.")

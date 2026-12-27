@@ -501,3 +501,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 
 - [x] Paint named highlights and selection. Validate the combined dev.98 source under the native configuration on all 50,743 IDs and check the 10 portable archives separately.
 - [ ] Require positive functional and visual leads over Blood, track all Chromium-only passes, and retain the prior release as a control.
+
+- [x] Include transformed descendants in scroll extents and support negative scroll axes. Next animate smooth scrolls and implement completion and interruption across independent ports. Dev.99 follows the measured dev.98 source.

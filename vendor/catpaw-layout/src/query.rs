@@ -1524,6 +1524,101 @@ impl LayoutTree {
         rects
     }
 
+    /// Physical directions in which overflow precedes the scroll origin.
+    /// CSSOM reports negative offsets on these axes.
+    pub fn scroll_reversed(&self, id: BoxId) -> [bool; 2] {
+        use style::computed_values::{flex_direction::T as Direction, flex_wrap::T as Wrap};
+        let b = &self.boxes[id];
+        let mode = b.style.writing_mode;
+        let mut inline = if mode.is_vertical() {
+            !mode.is_inline_tb()
+        } else {
+            !mode.is_bidi_ltr()
+        };
+        let mut block = mode.is_vertical_rl();
+        if b.kind == BoxKind::Flex {
+            let pos = b.style.get_position();
+            let (main, cross) =
+                if matches!(pos.flex_direction, Direction::Row | Direction::RowReverse) {
+                    (&mut inline, &mut block)
+                } else {
+                    (&mut block, &mut inline)
+                };
+            *main ^= matches!(
+                pos.flex_direction,
+                Direction::RowReverse | Direction::ColumnReverse
+            );
+            *cross ^= pos.flex_wrap.contains(Wrap::WRAP_REVERSE);
+        }
+        if mode.is_vertical() {
+            [block, inline]
+        } else {
+            [inline, block]
+        }
+    }
+
+    pub fn clamp_scroll(&self, id: BoxId, goal: (f32, f32), max: (f32, f32)) -> (f32, f32) {
+        let [x, y] = self.scroll_reversed(id);
+        let bounded = |v: f32, extent: f32, reverse: bool| {
+            if reverse {
+                v.clamp(-extent, 0.)
+            } else {
+                v.clamp(0., extent)
+            }
+        };
+        (bounded(goal.0, max.0, x), bounded(goal.1, max.1, y))
+    }
+
+    /// Accumulate transforms in the queried scrollport's coordinate
+    /// system. Keep the matrix until the last step so nested rotations
+    /// do not repeatedly expand axis-aligned rectangles.
+    fn transformed_extents(&self, id: BoxId, mut visit: impl FnMut(Rect)) {
+        use crate::projection::Projection;
+        if !self.transformed_branches.contains(&id) {
+            return;
+        }
+        let mut stack = vec![(id, None::<Projection>, false, false)];
+        while let Some((parent, outer, hide_x, hide_y)) = stack.pop() {
+            for &child in &self.boxes[parent].children {
+                let b = &self.boxes[child];
+                if b.positioning == Positioning::Fixed
+                    || !self.transformed_branches.contains(&child)
+                {
+                    continue;
+                }
+                let (clip_x, clip_y) = self.clip_axes(child);
+                let mut projection = outer;
+                if let Some(local) = self.local_projection(child) {
+                    let matrix = outer.map_or(local, |m| local.then(m));
+                    projection = Some(matrix);
+                    let mut r = self.border_box(child);
+                    let overflow = b.layout.scrollable_overflow_rect;
+                    if !clip_x {
+                        r.width = r.width.max(b.layout.border.left + overflow.right);
+                    }
+                    if !clip_y {
+                        r.height = r.height.max(b.layout.border.top + overflow.bottom);
+                    }
+                    if r.width > 0. && r.height > 0. {
+                        let mut projected = matrix.bounds(r);
+                        if hide_x {
+                            projected.x = self.padding_box(id).x;
+                            projected.width = 0.;
+                        }
+                        if hide_y {
+                            projected.y = self.padding_box(id).y;
+                            projected.height = 0.;
+                        }
+                        visit(projected);
+                    }
+                }
+                if !(clip_x && clip_y) && !b.children.is_empty() {
+                    stack.push((child, projection, hide_x || clip_x, hide_y || clip_y));
+                }
+            }
+        }
+    }
+
     /// The scroll geometry of a box: its padding box and how far its
     /// content reaches.
     pub fn scroll_metrics(&self, id: BoxId) -> ScrollMetrics {
@@ -1550,6 +1645,7 @@ impl LayoutTree {
         // The children's margin boxes, and what each shows past its own
         // box without clipping it (a child of fixed height whose content
         // runs on): layout measured that from the child's padding box.
+        let [reverse_x, reverse_y] = self.scroll_reversed(id);
         let mut children_right = f32::NEG_INFINITY;
         let mut children_bottom = f32::NEG_INFINITY;
         for child in &b.children {
@@ -1575,9 +1671,47 @@ impl LayoutTree {
                     end_y = end_y.max(past_y);
                 }
             }
+            if reverse_x {
+                let mut lo = rel_x - c.layout.margin.left;
+                if !clip_x {
+                    lo = lo
+                        .min(rel_x + c.layout.border.left + c.layout.scrollable_overflow_rect.left);
+                }
+                end_x = client.width - lo;
+            }
+            if reverse_y {
+                let mut lo = rel_y - c.layout.margin.top;
+                if !clip_y {
+                    lo =
+                        lo.min(rel_y + c.layout.border.top + c.layout.scrollable_overflow_rect.top);
+                }
+                end_y = client.height - lo;
+            }
             children_right = children_right.max(end_x);
             children_bottom = children_bottom.max(end_y);
         }
+        self.transformed_extents(id, |r| {
+            let r = r.translate(scroll.0, scroll.1);
+            let x = if reverse_x {
+                client.right() - r.x
+            } else {
+                r.right() - client.x
+            };
+            let y = if reverse_y {
+                client.bottom() - r.y
+            } else {
+                r.bottom() - client.y
+            };
+            // A box wholly outside either scrollable half-plane is unreachable.
+            if (x > 0. || r.width == 0.) && (y > 0. || r.height == 0.) {
+                if r.width > 0. {
+                    children_right = children_right.max(x);
+                }
+                if r.height > 0. {
+                    children_bottom = children_bottom.max(y);
+                }
+            }
+        });
         // A scroll container's content reaches its end padding past the
         // last box (CSS Overflow 3), so that scrolling to the end shows it.
         let style = b.style.get_box();
@@ -1588,8 +1722,22 @@ impl LayoutTree {
         } else {
             taffy::Rect::zero()
         };
-        right = right.max(children_right + padding.right);
-        bottom = bottom.max(children_bottom + padding.bottom);
+        right = right.max(
+            children_right
+                + if reverse_x {
+                    padding.left
+                } else {
+                    padding.right
+                },
+        );
+        bottom = bottom.max(
+            children_bottom
+                + if reverse_y {
+                    padding.top
+                } else {
+                    padding.bottom
+                },
+        );
         if !self.columns(id).is_empty() {
             right = client.width;
             bottom = client.height;
