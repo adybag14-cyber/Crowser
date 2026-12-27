@@ -307,7 +307,17 @@ pub(crate) fn parse_fragment_for(cx: &Cx<'_>, markup: &str, context: NodeId) -> 
 }
 
 fn parse_fragment(cx: &Cx<'_>, markup: &str, context: NodeId) -> NodeId {
+    parse_with_registry(cx, markup, context, context)
+}
+
+pub(crate) fn parse_with_registry(
+    cx: &Cx<'_>,
+    markup: &str,
+    context: NodeId,
+    registry_context: NodeId,
+) -> NodeId {
     let fragment = parse_fragment_into(&cx.page.dom, markup, context, true);
+    crate::custom_elements::associate_fragment(cx.page, fragment, registry_context);
     crate::custom_elements::subtree_created(cx.page, fragment);
     fragment
 }

@@ -7,7 +7,7 @@
 //! supported in the same way. Form-associated custom elements are not.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use catpaw_dom::{Attr, CustomElementState, Dom, LocalName, NodeId, QualName, ns};
 use catpaw_js::{Callback, Exception, Fallible, ObjectId, PromiseRef, Value};
@@ -18,6 +18,7 @@ use crate::{Web, node, platform_object};
 
 /// One `customElements.define()`.
 pub struct Definition {
+    scope: Scope,
     name: String,
     local_name: String,
     pub(crate) constructor: Callback,
@@ -55,9 +56,12 @@ enum Reaction {
 pub(crate) struct Registry {
     definitions: RefCell<Vec<Definition>>,
     /// Promises from `whenDefined()` for names not defined yet.
-    when_defined: RefCell<HashMap<String, Vec<PromiseRef>>>,
+    when_defined: RefCell<HashMap<(Scope, String), Vec<PromiseRef>>>,
     /// A definition is being read off its constructor.
-    defining: Cell<bool>,
+    defining: RefCell<HashSet<Scope>>,
+    associations: RefCell<HashMap<NodeId, Scope>>,
+    used: RefCell<HashSet<ObjectId>>,
+    active: RefCell<Vec<u32>>,
     /// The custom element reactions stack: one element queue per
     /// `[CEReactions]` member being run.
     stack: RefCell<Vec<Vec<NodeId>>>,
@@ -70,6 +74,187 @@ pub(crate) struct Registry {
 
 pub struct RegistryObject;
 platform_object!(RegistryObject, CustomElementRegistry);
+/// An unset registry is different from the default document registry.
+/// The global case does not force creation of the singleton wrapper.
+#[derive(Clone, Copy, Debug, Hash, Eq, PartialEq)]
+pub(crate) enum Scope {
+    Global,
+    Scoped(ObjectId),
+    Null,
+}
+
+pub fn new_registry(cx: &mut Cx<'_>) -> ObjectId {
+    cx.page.alloc(RegistryObject)
+}
+
+fn receiver(page: &PageState, id: ObjectId) -> Scope {
+    if page.singletons.borrow().custom_elements == Some(id) {
+        Scope::Global
+    } else {
+        Scope::Scoped(id)
+    }
+}
+
+pub(crate) fn association(page: &PageState, dom: &Dom, node: NodeId) -> Scope {
+    if let Some(&scope) = page.custom_elements.associations.borrow().get(&node) {
+        return scope;
+    }
+    let doc = dom.owner_document(node);
+    if node != doc
+        && let Some(&scope) = page.custom_elements.associations.borrow().get(&doc)
+    {
+        return scope;
+    }
+    if doc == dom.document() {
+        Scope::Global
+    } else {
+        Scope::Null
+    }
+}
+
+pub(crate) fn from_options(
+    cx: &mut Cx<'_>,
+    doc: NodeId,
+    option: Option<Option<ObjectId>>,
+) -> Fallible<Scope> {
+    let default = association(cx.page, &cx.dom(), doc);
+    let scope = match option {
+        Some(Some(id)) => receiver(cx.page, id),
+        Some(None) => Scope::Null,
+        None => default,
+    };
+    if scope == Scope::Global && scope != default {
+        return Err(Exception::not_supported(
+            "The global registry belongs to another document",
+        ));
+    }
+    retain_scope(cx, scope);
+    Ok(scope)
+}
+
+fn retain_scope(cx: &mut Cx<'_>, scope: Scope) {
+    if let Scope::Scoped(id) = scope
+        && cx.page.custom_elements.used.borrow_mut().insert(id)
+    {
+        // A registry associated with a document or subtree has page lifetime.
+        cx.pin(id);
+    }
+}
+
+pub(crate) fn remember(page: &PageState, node: NodeId, scope: Scope) {
+    if scope != Scope::Global {
+        page.custom_elements
+            .associations
+            .borrow_mut()
+            .insert(node, scope);
+    }
+}
+
+pub fn registry_for_node(cx: &mut Cx<'_>, node: NodeId) -> Fallible<Option<ObjectId>> {
+    node::check(cx, node)?;
+    let scope = association(cx.page, &cx.dom(), node);
+    match scope {
+        Scope::Global => <Web as web::WindowImpl>::custom_elements(cx).map(Some),
+        Scope::Scoped(id) => Ok(Some(id)),
+        Scope::Null => Ok(None),
+    }
+}
+
+/// Parser-created nodes inherit the context's registry before upgrades.
+pub(crate) fn associate_fragment(page: &PageState, root: NodeId, context: NodeId) {
+    let dom = page.dom.borrow();
+    let scope = if dom.is_html_element(context, "template") {
+        Scope::Null
+    } else {
+        association(page, &dom, context)
+    };
+    let mut pending = vec![(root, scope)];
+    while let Some((root, scope)) = pending.pop() {
+        for node in dom.descendants(root) {
+            let Some(element) = dom.element(node) else {
+                continue;
+            };
+            remember(page, node, scope);
+            if let Some(fragment) = element.template_contents {
+                pending.push((fragment, Scope::Null));
+            }
+        }
+    }
+}
+
+pub(crate) fn copy_associations(
+    page: &PageState,
+    original: NodeId,
+    copy: NodeId,
+    override_scope: Option<Scope>,
+) {
+    let dom = page.dom.borrow();
+    for (from, to) in dom.traverse(original).zip(dom.traverse(copy)) {
+        if !dom.is_element(to) {
+            continue;
+        }
+        let scope = association(page, &dom, from);
+        let selected = if matches!(scope, Scope::Scoped(_)) {
+            scope
+        } else {
+            override_scope.unwrap_or(scope)
+        };
+        remember(page, to, selected);
+    }
+}
+
+pub fn initialize(cx: &mut Cx<'_>, this: ObjectId, root: NodeId) -> Fallible<()> {
+    node::check(cx, root)?;
+    let page = cx.page;
+    let scope = receiver(page, this);
+    retain_scope(cx, scope);
+    let dom = page.dom.borrow();
+    if scope == Scope::Global
+        && (matches!(dom.kind(root), catpaw_dom::NodeKind::Document(_))
+            || association(page, &dom, dom.owner_document(root)) != scope)
+    {
+        return Err(Exception::not_supported(
+            "The global registry cannot initialize this root",
+        ));
+    }
+    if (dom.shadow_host(root).is_some()
+        || matches!(dom.kind(root), catpaw_dom::NodeKind::Document(_)))
+        && association(page, &dom, root) == Scope::Null
+    {
+        page.custom_elements
+            .associations
+            .borrow_mut()
+            .insert(root, scope);
+    }
+    for el in dom.traverse(root) {
+        if !dom.is_element(el) {
+            continue;
+        }
+        if association(page, &dom, el) == Scope::Null {
+            page.custom_elements
+                .associations
+                .borrow_mut()
+                .insert(el, scope);
+        }
+        if association(page, &dom, el) == scope
+            && let Some(index) = definition_for(page, &dom, el)
+        {
+            enqueue(page, el, Reaction::Upgrade(index));
+        }
+    }
+    Ok(())
+}
+
+pub fn get_name(cx: &mut Cx<'_>, this: ObjectId, ctor: &Callback) -> Option<String> {
+    let scope = receiver(cx.page, this);
+    cx.page
+        .custom_elements
+        .definitions
+        .borrow()
+        .iter()
+        .find(|d| d.scope == scope && cx.script.same_callback(&d.constructor, ctor))
+        .map(|d| d.name.clone())
+}
 
 /// <https://html.spec.whatwg.org/multipage/custom-elements.html#valid-custom-element-name>
 pub(crate) fn is_valid_custom_element_name(name: &str) -> bool {
@@ -100,11 +285,13 @@ pub(crate) fn is_valid_custom_element_name(name: &str) -> bool {
 }
 
 /// The definition for an element with `local_name` and `is` value, by index.
-fn lookup(page: &PageState, local_name: &str, is: Option<&str>) -> Option<u32> {
+fn lookup(page: &PageState, scope: Scope, local_name: &str, is: Option<&str>) -> Option<u32> {
     let definitions = page.custom_elements.definitions.borrow();
     definitions
         .iter()
-        .position(|d| d.local_name == local_name && d.name == is.unwrap_or(local_name))
+        .position(|d| {
+            d.scope == scope && d.local_name == local_name && d.name == is.unwrap_or(local_name)
+        })
         .map(|i| i as u32)
 }
 
@@ -116,7 +303,7 @@ fn definition_for(page: &PageState, dom: &Dom, element: NodeId) -> Option<u32> {
     }
     let is_attribute = data.attr("is").map(str::to_string);
     let is = data.is_value.as_deref().or(is_attribute.as_deref());
-    lookup(page, &data.name.local, is)
+    lookup(page, association(page, dom, element), &data.name.local, is)
 }
 
 pub fn with_definition<R>(
@@ -131,15 +318,22 @@ pub fn with_definition<R>(
         .map(f)
 }
 
-/// The constructors of every definition, with their indices.
+/// During upgrade or synchronous creation, the active definition wins.
+/// Direct constructor calls outside those algorithms use the global registry.
 pub fn constructors(page: &PageState) -> Vec<(u32, Callback)> {
-    page.custom_elements
-        .definitions
-        .borrow()
-        .iter()
-        .enumerate()
-        .map(|(i, d)| (i as u32, d.constructor.clone()))
-        .collect()
+    let definitions = page.custom_elements.definitions.borrow();
+    let mut result = Vec::new();
+    if let Some(&index) = page.custom_elements.active.borrow().last() {
+        result.push((index, definitions[index as usize].constructor.clone()));
+    }
+    result.extend(
+        definitions
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| d.scope == Scope::Global)
+            .map(|(i, d)| (i as u32, d.constructor.clone())),
+    );
+    result
 }
 
 // ---- reactions -------------------------------------------------------------
@@ -271,7 +465,9 @@ fn upgrade(cx: &mut Cx<'_>, element: NodeId, index: u32) -> Fallible<()> {
         enqueue_connected(page, element, index);
     }
 
+    cx.page.custom_elements.active.borrow_mut().push(index);
     let result = cx.script.construct(&constructor, &[]);
+    cx.page.custom_elements.active.borrow_mut().pop();
     page.custom_elements
         .definitions
         .borrow_mut()
@@ -512,13 +708,14 @@ pub(crate) fn subtree_created(page: &PageState, root: NodeId) {
 /// for when there is no element being upgraded: a new one of the
 /// definition's kind.
 pub fn create_for_constructor(cx: &mut Cx<'_>, index: u32, document: NodeId) -> Option<NodeId> {
-    let (local_name, is) = with_definition(cx.page, index, |d| {
+    let (local_name, is, scope) = with_definition(cx.page, index, |d| {
         let is = (!d.is_autonomous()).then(|| d.name.clone());
-        (d.local_name.clone(), is)
+        (d.local_name.clone(), is, d.scope)
     })?;
     let mut dom = cx.dom_mut();
     let name = QualName::new(None, ns!(html), LocalName::from(local_name));
     let element = node::create_element_node(&mut dom, name);
+    remember(cx.page, element, scope);
     dom.set_custom_element_state(element, CustomElementState::Custom(index));
     dom.set_is_value(element, is);
     dom.adopt_subtree(element, document);
@@ -551,10 +748,13 @@ pub(crate) fn create_synchronously(
     document: NodeId,
     local_name: &str,
     is: Option<&str>,
+    scope: Scope,
 ) -> Option<NodeId> {
-    let index = lookup(cx.page, local_name, is)?;
+    let index = lookup(cx.page, scope, local_name, is)?;
     let constructor = with_definition(cx.page, index, |d| d.constructor.clone())?;
+    cx.page.custom_elements.active.borrow_mut().push(index);
     let result = cx.script.construct(&constructor, &[]);
+    cx.page.custom_elements.active.borrow_mut().pop();
     let checked = result.and_then(|value| {
         let Value::Node(element) = value else {
             return Err(Exception::type_error(
@@ -588,6 +788,7 @@ pub(crate) fn create_synchronously(
             let name = QualName::new(None, ns!(html), LocalName::from(local_name));
             let element = node::create_element_node(&mut dom, name);
             dom.set_custom_element_state(element, CustomElementState::Failed);
+            remember(cx.page, element, scope);
             dom.set_is_value(element, is.map(str::to_string));
             dom.adopt_subtree(element, document);
             Some(element)
@@ -621,12 +822,13 @@ fn lifecycle(cx: &mut Cx<'_>, prototype: &Value, name: &str) -> Fallible<Option<
 impl web::CustomElementRegistryImpl for Web {
     fn define(
         cx: &mut Cx<'_>,
-        _this: ObjectId,
+        this: ObjectId,
         name: String,
         constructor: Callback,
         options: web::ElementDefinitionOptions,
     ) -> Fallible<()> {
         let page = cx.page;
+        let scope = receiver(page, this);
         if !cx.script.is_constructor(&constructor) {
             return Err(Exception::type_error(
                 "The custom element constructor is not a constructor",
@@ -639,14 +841,23 @@ impl web::CustomElementRegistryImpl for Web {
         }
         {
             let definitions = page.custom_elements.definitions.borrow();
-            if definitions.iter().any(|d| d.name == name) {
+            if definitions
+                .iter()
+                .any(|d| d.scope == scope && d.name == name)
+            {
                 return Err(Exception::not_supported(format!(
                     "A custom element named '{name}' has already been defined"
                 )));
             }
         }
-        for (_, defined) in constructors(page) {
-            if cx.script.same_callback(&defined, &constructor) {
+        for d in page
+            .custom_elements
+            .definitions
+            .borrow()
+            .iter()
+            .filter(|d| d.scope == scope)
+        {
+            if cx.script.same_callback(&d.constructor, &constructor) {
                 return Err(Exception::not_supported(
                     "The constructor has already been used to define a custom element",
                 ));
@@ -670,7 +881,7 @@ impl web::CustomElementRegistryImpl for Web {
                 extends
             }
         };
-        if page.custom_elements.defining.replace(true) {
+        if !page.custom_elements.defining.borrow_mut().insert(scope) {
             return Err(Exception::not_supported(
                 "A custom element is already being defined",
             ));
@@ -700,6 +911,7 @@ impl web::CustomElementRegistryImpl for Web {
                 }
             }
             Ok(Definition {
+                scope,
                 name: name.clone(),
                 local_name: local_name.clone(),
                 constructor: constructor.clone(),
@@ -712,8 +924,9 @@ impl web::CustomElementRegistryImpl for Web {
                 construction_stack: Vec::new(),
             })
         })();
-        page.custom_elements.defining.set(false);
+        page.custom_elements.defining.borrow_mut().remove(&scope);
         let definition = read?;
+        retain_scope(cx, scope);
 
         page.custom_elements
             .definitions
@@ -724,14 +937,15 @@ impl web::CustomElementRegistryImpl for Web {
             let dom = page.dom.borrow();
             dom.shadow_including_tree(dom.document())
                 .filter(|&n| {
-                    dom.element(n).is_some_and(|e| {
-                        e.is_html()
-                            && *e.name.local == *local_name
-                            && e.custom_element_state == CustomElementState::Undefined
-                            && (local_name == name
-                                || e.is_value.as_deref() == Some(&name)
-                                || e.attr("is") == Some(&name))
-                    })
+                    association(page, &dom, n) == scope
+                        && dom.element(n).is_some_and(|e| {
+                            e.is_html()
+                                && *e.name.local == *local_name
+                                && e.custom_element_state == CustomElementState::Undefined
+                                && (local_name == name
+                                    || e.is_value.as_deref() == Some(&name)
+                                    || e.attr("is") == Some(&name))
+                        })
                 })
                 .collect()
         };
@@ -742,7 +956,11 @@ impl web::CustomElementRegistryImpl for Web {
                 enqueue(page, element, Reaction::Upgrade(index));
             }
         }
-        let waiting = page.custom_elements.when_defined.borrow_mut().remove(&name);
+        let waiting = page
+            .custom_elements
+            .when_defined
+            .borrow_mut()
+            .remove(&(scope, name));
         for promise in waiting.unwrap_or_default() {
             cx.script
                 .resolve_promise(&promise, Value::Callback(constructor.clone()));
@@ -750,15 +968,15 @@ impl web::CustomElementRegistryImpl for Web {
         Ok(())
     }
 
-    fn get(cx: &mut Cx<'_>, _this: ObjectId, name: String) -> Fallible<Option<Callback>> {
+    fn get(cx: &mut Cx<'_>, this: ObjectId, name: String) -> Fallible<Option<Callback>> {
         let definitions = cx.page.custom_elements.definitions.borrow();
         Ok(definitions
             .iter()
-            .find(|d| d.name == name)
+            .find(|d| d.scope == receiver(cx.page, this) && d.name == name)
             .map(|d| d.constructor.clone()))
     }
 
-    fn when_defined(cx: &mut Cx<'_>, _this: ObjectId, name: String) -> Fallible<PromiseRef> {
+    fn when_defined(cx: &mut Cx<'_>, this: ObjectId, name: String) -> Fallible<PromiseRef> {
         let promise = cx.script.new_promise();
         if !is_valid_custom_element_name(&name) {
             cx.script.reject_promise(
@@ -773,7 +991,7 @@ impl web::CustomElementRegistryImpl for Web {
             .definitions
             .borrow()
             .iter()
-            .find(|d| d.name == name)
+            .find(|d| d.scope == receiver(cx.page, this) && d.name == name)
             .map(|d| d.constructor.clone());
         match defined {
             Some(constructor) => cx
@@ -784,16 +1002,24 @@ impl web::CustomElementRegistryImpl for Web {
                 .custom_elements
                 .when_defined
                 .borrow_mut()
-                .entry(name)
+                .entry((receiver(cx.page, this), name))
                 .or_default()
                 .push(promise.clone()),
         }
         Ok(promise)
     }
 
-    fn upgrade(cx: &mut Cx<'_>, _this: ObjectId, root: NodeId) -> Fallible<()> {
+    fn upgrade(cx: &mut Cx<'_>, this: ObjectId, root: NodeId) -> Fallible<()> {
         node::check(cx, root)?;
-        subtree_created(cx.page, root);
+        let scope = receiver(cx.page, this);
+        let dom = cx.dom();
+        for el in dom.shadow_including_tree(root) {
+            if association(cx.page, &dom, el) == scope
+                && let Some(index) = definition_for(cx.page, &dom, el)
+            {
+                enqueue(cx.page, el, Reaction::Upgrade(index));
+            }
+        }
         Ok(())
     }
 }

@@ -489,13 +489,26 @@ impl web::DocumentImpl for Web {
         } else {
             local_name
         };
-        let is = match options {
-            web::StringOrElementCreationOptions::ElementCreationOptions(o) => o.is,
-            web::StringOrElementCreationOptions::String(_) => None,
+        let (is, requested) = match options {
+            web::StringOrElementCreationOptions::ElementCreationOptions(o) => {
+                (o.is, o.custom_element_registry)
+            }
+            web::StringOrElementCreationOptions::String(_) => (None, None),
         };
-        if html
-            && let Some(element) =
-                crate::custom_elements::create_synchronously(cx, this, &local, is.as_deref())
+        if is.is_some() && requested.is_some() {
+            return Err(Exception::not_supported(
+                "Cannot specify both is and customElementRegistry",
+            ));
+        }
+        let registry = crate::custom_elements::from_options(cx, this, requested)?;
+        if (html || xhtml)
+            && let Some(element) = crate::custom_elements::create_synchronously(
+                cx,
+                this,
+                &local,
+                is.as_deref(),
+                registry,
+            )
         {
             return Ok(element);
         }
@@ -509,6 +522,7 @@ impl web::DocumentImpl for Web {
             }
             element
         };
+        crate::custom_elements::remember(cx.page, element, registry);
         Ok(created(cx, this, element))
     }
 
@@ -517,10 +531,38 @@ impl web::DocumentImpl for Web {
         this: NodeId,
         namespace: Option<String>,
         qualified_name: String,
-        _options: web::StringOrElementCreationOptions,
+        options: web::StringOrElementCreationOptions,
     ) -> Fallible<NodeId> {
         let name = validate_and_extract(namespace, &qualified_name, true)?;
+        let (is, requested) = match options {
+            web::StringOrElementCreationOptions::ElementCreationOptions(o) => {
+                (o.is, o.custom_element_registry)
+            }
+            web::StringOrElementCreationOptions::String(_) => (None, None),
+        };
+        if is.is_some() && requested.is_some() {
+            return Err(Exception::not_supported(
+                "Cannot specify both is and customElementRegistry",
+            ));
+        }
+        let registry = crate::custom_elements::from_options(cx, this, requested)?;
+        if &*name.ns == HTML_NS
+            && name.prefix.is_none()
+            && let Some(el) = crate::custom_elements::create_synchronously(
+                cx,
+                this,
+                &name.local,
+                is.as_deref(),
+                registry,
+            )
+        {
+            return Ok(el);
+        }
         let element = node::create_element_node(&mut cx.dom_mut(), name);
+        if let Some(is) = is {
+            cx.dom_mut().set_is_value(element, Some(is));
+        }
+        crate::custom_elements::remember(cx.page, element, registry);
         Ok(created(cx, this, element))
     }
 
@@ -570,11 +612,14 @@ impl web::DocumentImpl for Web {
         if matches!(cx.dom().kind(node), NodeKind::Document(_)) {
             return Err(Exception::not_supported("A document cannot be imported"));
         }
-        let deep = match options {
-            web::BooleanOrImportNodeOptions::Boolean(deep) => deep,
-            web::BooleanOrImportNodeOptions::ImportNodeOptions(o) => !o.self_only,
+        let (deep, requested) = match options {
+            web::BooleanOrImportNodeOptions::Boolean(deep) => (deep, None),
+            web::BooleanOrImportNodeOptions::ImportNodeOptions(o) => {
+                (!o.self_only, o.custom_element_registry.map(Some))
+            }
         };
-        let copy = node::clone_node(cx, node, deep)?;
+        let registry = crate::custom_elements::from_options(cx, this, requested)?;
+        let copy = node::clone_with_registry(cx, node, deep, Some(registry))?;
         Ok(created(cx, this, copy))
     }
 

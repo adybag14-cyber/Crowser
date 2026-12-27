@@ -63,6 +63,8 @@ pub(crate) fn attach(cx: &mut Cx<'_>, host: NodeId, init: web::ShadowRootInit) -
             ));
         }
     }
+    let document = cx.dom().owner_document(host);
+    let registry = custom_elements::from_options(cx, document, init.custom_element_registry)?;
     let kind = FragmentKind::ShadowRoot {
         host,
         open: init.mode == ShadowRootMode::Open,
@@ -72,7 +74,7 @@ pub(crate) fn attach(cx: &mut Cx<'_>, host: NodeId, init: web::ShadowRootInit) -
     };
     let mut dom = cx.dom_mut();
     let shadow = dom.create_fragment(kind);
-    let document = dom.owner_document(host);
+    custom_elements::remember(cx.page, shadow, registry);
     dom.adopt_subtree(shadow, document);
     if let Some(data) = dom.element_mut(host) {
         data.shadow_root = Some(shadow);
@@ -146,7 +148,7 @@ impl web::ShadowRootImpl for Web {
 
     fn set_inner_html(cx: &mut Cx<'_>, this: NodeId, value: String) -> Fallible<()> {
         let host = facts(cx, this)?.host;
-        let fragment = crate::element::parse_fragment_for(cx, &value, host);
+        let fragment = crate::element::parse_with_registry(cx, &value, host, this);
         node::replace_all(cx, Some(fragment), this);
         Ok(())
     }

@@ -1055,13 +1055,11 @@ impl FromJs for web::ElementCreationOptions {
                 "customElementRegistry",
                 ctx,
             )? {
-                Some(m) => {
-                    if (&m).is_null_or_undefined() {
-                        None
-                    } else {
-                        Some(rt::object_from_js((&m), I::CustomElementRegistry, ctx)?)
-                    }
-                }
+                Some(m) => Some(if m.is_null_or_undefined() {
+                    None
+                } else {
+                    Some(rt::object_from_js(&m, I::CustomElementRegistry, ctx)?)
+                }),
                 None => None,
             },
             is: match rt::dictionary_member(&obj, "is", ctx)? {
@@ -2905,13 +2903,11 @@ impl FromJs for web::ShadowRootInit {
                 "customElementRegistry",
                 ctx,
             )? {
-                Some(m) => {
-                    if (&m).is_null_or_undefined() {
-                        None
-                    } else {
-                        Some(rt::object_from_js((&m), I::CustomElementRegistry, ctx)?)
-                    }
-                }
+                Some(m) => Some(if m.is_null_or_undefined() {
+                    None
+                } else {
+                    Some(rt::object_from_js(&m, I::CustomElementRegistry, ctx)?)
+                }),
                 None => None,
             },
         })

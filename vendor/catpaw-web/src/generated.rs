@@ -2672,7 +2672,7 @@ pub struct DragEventInit {
 
 #[derive(Clone, Debug)]
 pub struct ElementCreationOptions {
-    pub custom_element_registry: Option<ObjectId>,
+    pub custom_element_registry: Option<Option<ObjectId>>,
     pub is: Option<String>,
 }
 
@@ -3048,7 +3048,7 @@ pub struct ShadowRootInit {
     pub serializable: bool,
     pub slot_assignment: SlotAssignmentMode,
     pub clonable: bool,
-    pub custom_element_registry: Option<ObjectId>,
+    pub custom_element_registry: Option<Option<ObjectId>>,
 }
 
 #[derive(Clone, Debug)]

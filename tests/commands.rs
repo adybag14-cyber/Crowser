@@ -4499,3 +4499,88 @@ fn repeating_gap_declarations_keep_their_patterns_and_ignore_invalid_edits() {
         ])
     );
 }
+
+#[test]
+fn scoped_registries_isolate_names_promises_constructors_and_parser_upgrades() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><main id='one'></main><section id='two'></section>",
+        "--script",
+        r#"
+      const a=new CustomElementRegistry(), b=new CustomElementRegistry();
+      const ra=one.attachShadow({mode:"open",customElementRegistry:a});
+      const rb=two.attachShadow({mode:"open",customElementRegistry:b});
+      const pending=a.whenDefined("x-view");
+      class Global extends HTMLElement{} class Local extends HTMLElement{}
+      class Other extends HTMLElement{}
+      customElements.define("x-view",Global);
+      ra.innerHTML="<x-view></x-view>";
+      a.define("x-view",Local); b.define("x-view",Other);
+      rb.innerHTML="<x-view></x-view>";
+      const created=document.createElement("x-view",{customElementRegistry:a});
+      const direct=(()=>{try{new Local();return false}catch(e){return e instanceof TypeError}})();
+      pending.then(cls=>[
+          document.customElementRegistry===customElements,ra.customElementRegistry===a,
+          ra.firstChild instanceof Local,rb.firstChild instanceof Other,
+          created instanceof Local,created.customElementRegistry===a,
+          document.createElement("x-view") instanceof Global,cls===Local,
+          a.getName(Local),a.getName(Other),b.get("x-view")===Other,direct
+      ])"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true, true, true, true, true, true, true, true, "x-view", null, true, true
+        ])
+    );
+}
+
+#[test]
+fn explicit_null_registry_stays_unset_until_initialized() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><section></section>",
+        "--script",
+        r#"
+      const reg=new CustomElementRegistry();
+      const root=document.querySelector("section").attachShadow({mode:"open",customElementRegistry:null});
+      root.innerHTML="<div><x-tile></x-tile></div>";
+      const tile=root.querySelector('x-tile');
+      class Card extends HTMLElement{}
+      reg.define('x-tile',Card);
+      const a=[root.customElementRegistry,tile.customElementRegistry,tile instanceof Card];
+      reg.initialize(root);customElements.initialize(tile);
+      const other=document.createElementNS("http://www.w3.org/1999/xhtml","x-tile",{customElementRegistry:reg});
+      const cloned=tile.cloneNode(true);
+      a.concat(root.customElementRegistry===reg,tile.customElementRegistry===reg,
+          tile instanceof Card,other instanceof Card,cloned instanceof Card,
+          cloned.customElementRegistry===reg)"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([null, null, false, true, true, true, true, true, true])
+    );
+}
+
+#[test]
+fn scoped_and_global_registration_can_share_a_constructor() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<body>",
+        "--script",
+        r#"
+       const reg=new CustomElementRegistry();class Both extends HTMLElement{}
+       reg.define('x-inner',Both);customElements.define('x-outer',Both);
+       const x=document.createElement('x-inner',{customElementRegistry:reg});
+       let duplicate;
+       try {reg.define("x-two",Both)}catch(e){duplicate=e.name}
+       [x.localName,new Both().localName,x instanceof Both,reg.getName(Both),duplicate]"#,
+    ]);
+    assert_eq!(
+        out,
+        json!(["x-inner", "x-outer", true, "x-inner", "NotSupportedError"])
+    );
+}

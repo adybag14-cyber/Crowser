@@ -2735,6 +2735,61 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
             },
         );
     }
+    if matches!(def.id, I::Document | I::Element | I::ShadowRoot) {
+        define_attr(
+            ctx,
+            member_holder,
+            &AttrDef {
+                name: "customElementRegistry",
+                setter: None,
+                getter: |this, _, ctx| {
+                    let node = this_node(this, I::Node, ctx)?;
+                    let r = with_cx(ctx, |cx| {
+                        catpaw_web::custom_elements::registry_for_node(cx, node)
+                    });
+                    ret(r, ctx)
+                },
+            },
+        );
+    }
+    if def.id == I::CustomElementRegistry {
+        define_op(
+            ctx,
+            member_holder,
+            &OpDef {
+                name: "initialize",
+                length: 1,
+                func: |this, args, ctx| {
+                    with_ce_reactions(ctx, |ctx| {
+                        let id = this_object(this, I::CustomElementRegistry, ctx)?;
+                        require_args(args, 1, "CustomElementRegistry.initialize")?;
+                        let node = node_from_js(arg(args, 0), I::Node, ctx)?;
+                        let r = with_cx(ctx, |cx| {
+                            catpaw_web::custom_elements::initialize(cx, id, node)
+                        });
+                        ret(r, ctx)
+                    })
+                },
+            },
+        );
+        define_op(
+            ctx,
+            member_holder,
+            &OpDef {
+                name: "getName",
+                length: 1,
+                func: |this, args, ctx| {
+                    let id = this_object(this, I::CustomElementRegistry, ctx)?;
+                    require_args(args, 1, "CustomElementRegistry.getName")?;
+                    let callback = callback_from_js(arg(args, 0), CallbackKind::Function, ctx)?;
+                    let name = with_cx(ctx, |cx| {
+                        catpaw_web::custom_elements::get_name(cx, id, &callback)
+                    });
+                    name.into_js(ctx)
+                },
+            },
+        );
+    }
     if def.id == I::CatPawRemoteWindow {
         install_frame_properties(ctx, member_holder);
         define_attr(
@@ -2832,6 +2887,12 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
         ctx,
         NativeFunction::from_fn_ptr(if def.id == I::ImageData {
             image_data_ctor
+        } else if def.id == I::CustomElementRegistry {
+            |target, _, ctx| {
+                require_new(target, "CustomElementRegistry")?;
+                let id = with_cx(ctx, |cx| catpaw_web::custom_elements::new_registry(cx));
+                wrap_constructed_object(id, target, I::CustomElementRegistry, ctx)
+            }
         } else {
             def.constructor.unwrap_or(illegal_constructor)
         }),

@@ -249,3 +249,7 @@ The style engine parses row and column rules, shared rule shorthands, break mode
 ## 0.3.0-dev.36 development
 
 Grid, flex and column gaps accept comma-separated rule lists, positive integer repeats and one automatic repeat per list. The engine resolves colors, widths and styles per gap without expanding large repeat counts in memory. Collapsed grid tracks still contribute CSSOM line numbers and are skipped for decorations. It supports interpolation between matching list structures. More complex animation combinations, flex fragmentation, grid lanes and some junction insets remain incomplete.
+
+## 0.3.0-dev.37 development
+
+[Scoped custom-element registries](https://html.spec.whatwg.org/multipage/custom-elements.html#custom-elements-api) now own separate names, callbacks, pending definitions and constructor lookups. Elements and shadow roots can retain an explicit registry or defer upgrades with a null registry. Fragment parsing, creation, initialization and cloning carry that association. The page keeps in-use registries alive for its lifetime. Declarative shadow trees, cross-window registries, import and adoption semantics and some constructor reentry cases still need work.

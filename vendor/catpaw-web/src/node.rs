@@ -619,6 +619,15 @@ pub(crate) fn create_element_node(dom: &mut Dom, name: catpaw_dom::QualName) -> 
 
 /// <https://dom.spec.whatwg.org/#concept-node-clone>
 pub(crate) fn clone_node(cx: &Cx<'_>, node: NodeId, deep: bool) -> Fallible<NodeId> {
+    clone_with_registry(cx, node, deep, None)
+}
+
+pub(crate) fn clone_with_registry(
+    cx: &Cx<'_>,
+    node: NodeId,
+    deep: bool,
+    registry: Option<crate::custom_elements::Scope>,
+) -> Fallible<NodeId> {
     let mut dom = cx.dom_mut();
     if !dom.contains(node) {
         return Err(stale());
@@ -626,6 +635,7 @@ pub(crate) fn clone_node(cx: &Cx<'_>, node: NodeId, deep: bool) -> Fallible<Node
     if deep {
         let copy = dom.clone_subtree(node);
         drop(dom);
+        crate::custom_elements::copy_associations(cx.page, node, copy, registry);
         crate::custom_elements::subtree_created(cx.page, copy);
         return Ok(copy);
     }
@@ -659,6 +669,7 @@ pub(crate) fn clone_node(cx: &Cx<'_>, node: NodeId, deep: bool) -> Fallible<Node
     let document = dom.owner_document(node);
     dom.adopt_subtree(new, document);
     drop(dom);
+    crate::custom_elements::copy_associations(cx.page, node, new, registry);
     crate::custom_elements::subtree_created(cx.page, new);
     Ok(new)
 }
