@@ -102,6 +102,7 @@ The [paired history](bench/wpt/PROGRESS.md) groups missing Chromium passes by ar
 
 Beat Blood Browser on both functional WPT files and visual reftests with Crowser's independent Rust engine, then keep closing the gap to Chromium. Verify on the same complete file sets and controls, report crash checks separately, and keep the planner and work log current.
 
+- [x] Beat Blood on functional files. The independent [dev.85 build](bench/wpt/0.3.0-dev.85/README.md) passed 15,035/21,686 files against Blood's 14,883. The strict lead is 152.
 - [ ] Exceed 14,883 of 21,686 complete functional files and 17,768 of 27,375 visual comparisons in the same build. Require both leads, without changing the selection or tolerances. Track Chromium's 18,710 and 23,543 separately and compare the identities of missing passes.
 - [x] Implement byte streams, reader locking, cancellation, backpressure and local transfers with Fetch and Blob integration.
 - [x] Extend transfer to worker and frame boundaries.
@@ -338,8 +339,8 @@ Keep the independent engine and the pinned 21,686 functional files. A strict fun
 
 - [x] Rebuild dev.49 and measure every group with the existing controls.
 - [x] Support headless auxiliary browsing contexts, target keywords, name reuse and opener isolation.
-- [ ] Improve same-origin frame navigation and event delivery. Keep sandbox and origin protections in place.
-- [ ] Check functional losses and prioritize shared causes across directories, then measure the combined changes.
+- [x] Improve same-origin frame navigation and event delivery. Keep sandbox and origin protections in place.
+- [x] Check functional losses and prioritize shared causes across directories, then measure the combined changes.
 
 - [x] Bound deep custom element reactions and retest the recursive slot case.
 - [x] Add validated WebAssembly compilation, numeric exports and module cloning with origin checks.
@@ -452,3 +453,10 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 
 - [x] Build and verify ten packages from 1454fd5. Exercise both Android Bionic targets and run the Windows x64 and Linux musl x64 packages locally.
 - [x] Publish the [preview](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.85), verify the public tag and compare all eleven asset digests.
+
+## Verified dev.85 milestone
+
+- [x] Run every selected ID and check the published summaries. The functional gate passes at 15,035 of 21,686, ahead of Blood by 152. Chromium passes 18,710.
+- [ ] Retain the functional lead while recovering the ten lost passes, including flex baseline layout, frame content and cue scheduling.
+- [ ] Close the visual deficit. The 17,088 visual passes trail Blood by 680. A strict lead requires 681 more. Start with CSS2, writing modes and text layout.
+- [ ] Address the 4,508 functional and 7,271 visual Chromium passes still missing. Crash checks remain separate.

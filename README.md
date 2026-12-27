@@ -10,15 +10,17 @@ The port implements eleven page commands and the surrounding automation protocol
 
 ### Web Platform Tests
 
-[The complete native run at 99d1992](bench/wpt/0.3.0-dev.79/README.md) covers the same 50,743 files as the Blood control. Since b016285, Crowser gained 247 functional files and 12 visual references on net. Reaching a strict lead over Blood still needs **52 more functional and 701 more visual passes**. Chromium passes 4,687 functional and 7,290 visual files that this build misses.
+[The complete native run at 1454fd5](bench/wpt/0.3.0-dev.85/README.md) covers the same 50,743 files as the Blood control. Since 99d1992, Crowser gained 203 functional files and 20 visual references on net. **Crowser leads Blood by 152 functional files.** A visual lead still requires 681 more passing pairs. Chromium passes 4,508 functional and 7,271 visual files that this build misses.
 
-| Group | Files | Crowser 0.3.0-dev.72 | Crowser 0.3.0-dev.79 | Blood 0.1.1 | Chromium |
+| Group | Files | Crowser 0.3.0-dev.79 | Crowser 0.3.0-dev.85 | Blood 0.1.1 | Chromium |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Functional | 21,686 | 14,585 | 14,832 | 14,883 | 18,710 |
-| Visual | 27,375 | 17,056 | 17,068 | 17,768 | 23,543 |
+| Functional | 21,686 | 14,832 | 15,035 | 14,883 | 18,710 |
+| Visual | 27,375 | 17,068 | 17,088 | 17,768 | 23,543 |
 | Crash checks | 1,682 | 1,680 | 1,680 | 1,682 | 1,641 |
 
-The visual count includes 504 fully white matches. Later observer, storage, alignment, URL, style and frame changes will be compared separately.
+The functional score counts complete files. A file needs an OK harness status and every reported subtest passing. Crowser passed 2,497 files Blood missed, and Blood passed 2,345 files Crowser missed. Since dev.79, Crowser gained 213 files and lost ten, including Flexbox baseline, initial iframe content, and media cue cases.
+
+The visual count includes 503 fully white matches. Each browser renders its own reference image. These scores apply to the pinned selection on Linux x64. The ten portable packages use the same source with portable CPU targets.
 
 [Results by version and feature](bench/wpt/PROGRESS.md) include gained and lost passes, fully white images and per-file outcomes. A crash check asks only whether capture finished within budget. The [earlier releases](bench/wpt/README.md) use the same controls.
 

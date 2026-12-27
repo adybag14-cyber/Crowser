@@ -1,5 +1,7 @@
 # Crowser, Blood and Chromium on Web Platform Tests
 
+[Dev.85 results](0.3.0-dev.85/README.md) show Crowser ahead of Blood by 152 functional files. [Progress across versions](PROGRESS.md) lists each complete run. The tables below preserve the older release results.
+
 Crowser falls short of Chromium on functional and visual tests. Crash checks have a narrower success condition. A browser can skip an unsupported feature and still return an image.
 
 Each browser ran **50,743** IDs in the pinned [Blood Browser selection](https://github.com/context-dot-dev/blood-browser/blob/7930f96fe879378198cea02b83ea434246986418/tests/lab/wpt.json) at [WPT 38815ba2](https://github.com/web-platform-tests/wpt/tree/38815ba225aac5315b7a87d3f9e300f48053e2e7). This local comparison uses a custom runner with WPT's manifest, server, testharness scripts and references. It covers a subset of WPT and is separate from wpt.fyi.

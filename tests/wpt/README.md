@@ -179,7 +179,7 @@ This local replay is a diagnostic. The original report uses all RGBA bytes from 
 
 ## Independent engine goal
 
-The immediate milestone is a strict lead over Blood on the functional files. Run `python tests/wpt/progress.py --require-functional-lead --check-only` against a complete published comparison. With the pinned Blood 0.1.1 control, 14,884 passes are required. The gate validates the full inventory and never adds later directory results to the total.
+The [dev.85 comparison](../../bench/wpt/0.3.0-dev.85/README.md) reached the functional milestone with 15,035 passes, 152 ahead of Blood. Run `python tests/wpt/progress.py --require-functional-lead --check-only` against a complete published comparison. With the pinned Blood 0.1.1 control, 14,884 passes are required. The gate validates the full inventory and never adds later directory results to the total.
 
 Run `python tests/wpt/progress.py --require-blood-lead --check-only` to verify the latest published comparison. Set `--version` and `--previous` explicitly for older comparisons. This requires both file totals to exceed the corresponding Blood control. Ties fail. The command checks the same ID inventory, selection and Chromium control and reports each side's unique passes. Crash checks are counted separately. Use `--require-parity` for the stronger criterion of covering every Chromium pass, including crash tests.
 
