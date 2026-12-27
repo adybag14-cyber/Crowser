@@ -159,3 +159,11 @@ The cache test uses a loopback HTTP origin, counts actual requests and verifies 
 The service worker test checks a port transferred to the worker and back with an already queued message. It also checks that a modified typed array is returned with the same port in both the graph and event list. Rust integration tests cover transfers into frames and dedicated workers, failed graph serialization, stream locking, and error data cloning.
 
 The redirect test uses two loopback servers to verify access checks on every redirect, including manual redirects, synchronous XHR and requests with credentials. It checks the paths the destination actually received. The text track test serves two caption resources and an invalid response. It verifies the cue contents, the live list, the events after source replacement and the original request count.
+
+### WebSockets from dev.41
+
+The secure loopback check uses Node 24, the ws package from the client setup and OpenSSL on PATH. It generates an ephemeral test authority and removes it at exit. The check requires a failed connection without the test authority. It checks text and binary messages, the closing handshake, cookie delivery, protocol selection, a denied CONNECT and HTTP/1.1 fallback.
+
+```sh
+(cd "$LAB" && node "$ROOT/tests/websocket_h2.mjs" "$CROWSER")
+```

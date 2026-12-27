@@ -263,10 +263,13 @@ impl web::WebSocketImpl for Web {
             }
         }
         let origin = frames::origin_of(&cx.page.url.borrow());
-        let token = cx
-            .page
-            .net()
-            .and_then(|net| net.ws_connect(parsed.clone(), protocols, origin));
+        let token = if crate::cors::is_bad_port(&parsed) {
+            None
+        } else {
+            cx.page
+                .net()
+                .and_then(|net| net.ws_connect(parsed.clone(), protocols, origin))
+        };
         let this = cx.page.alloc(WebSocketObject {
             token,
             url: parsed,

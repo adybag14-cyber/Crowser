@@ -289,3 +289,8 @@ The [dev.13 native comparison](bench/wpt/0.3.0-dev.13/README.md) needs another 2
 ## Full comparison at cb76b14
 
 The [dev.33 report](bench/wpt/0.3.0-dev.33/README.md) needs another 1,671 functional and 1,135 visual passes to lead Blood. Chromium passes 6,131 functional, 7,690 visual and three crash files this build misses. Recheck all 50,743 files with the later DOM, CSS gaps, registry, shadow and sizing changes. Repeat the head-to-head browser jobs, checking output agreement before timings.
+
+## Network and transforms
+
+- [x] Support HTTP/2 WebSocket handshakes, retain HTTP/1.1 fallback and verify protocol behavior with local TLS fixtures.
+- [ ] Resolve CSS transform boxes, perspective and backface visibility for painting, geometry queries and hit testing.

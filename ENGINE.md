@@ -265,3 +265,9 @@ The layout adapter treats a degenerate ratio as absent. Replaced elements can us
 ## 0.3.0-dev.40 development
 
 The browser installs editing methods with stable prototype descriptors and creates the editing implementation in the calling document on first use. The evaluator now passes source as data to a realm-local function and uses the original JSON and promise operations for the result. Author scripts still see their own global replacements. The browser handles completion values, thenables, undefined and BigInt conversion without compiling a new wrapper around each command.
+
+## 0.3.0-dev.41 development
+
+Secure WebSockets can negotiate [extended CONNECT over HTTP/2](https://www.rfc-editor.org/rfc/rfc8441.html) with the server's SETTINGS permission. If that permission is unavailable during negotiation, the browser can open a separate HTTP/1.1 connection. It does not retry a rejected CONNECT. Both transports use the configured TLS roots, address and proxy policy, cookie jar, subprotocol validation and WebSocket frames. Responses deliver cookies on the page's network turn. Only explicitly supplied URL credentials are used for Basic authentication over TLS. Handshakes to the same host and port are serialized.
+
+The client uses a dedicated HTTP/2 connection per WebSocket. It has a short negotiation window before falling back, and does not yet pool extended connections, support WebSocket extensions or use HTTP/3. This work postdates the dev.40 comparison.

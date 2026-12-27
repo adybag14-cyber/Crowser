@@ -2,17 +2,26 @@
 //! transport (proxy, TLS, address policy and cookies included), then the
 //! framed stream.
 
+use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use http::header::{
     CONNECTION, COOKIE, HOST, ORIGIN, SEC_WEBSOCKET_EXTENSIONS, SEC_WEBSOCKET_KEY,
     SEC_WEBSOCKET_PROTOCOL, SEC_WEBSOCKET_VERSION, UPGRADE, USER_AGENT,
 };
 use http::{HeaderValue, Request, Uri};
+use http_body_util::Empty;
 use hyper_rustls::MaybeHttpsStream;
+use hyper_util::client::legacy::connect::Connection;
+use hyper_util::rt::TokioExecutor;
 use hyper_util::rt::TokioIo;
+use std::future::{Future, poll_fn};
+use std::task::Poll;
+use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::handshake::client::generate_key;
+use tokio_tungstenite::tungstenite::protocol::Role;
 use tokio_tungstenite::tungstenite::protocol::{CloseFrame, Message};
 use tower_service::Service;
 use url::Url;
@@ -20,8 +29,14 @@ use url::Url;
 use crate::client::{NetClient, NetError};
 use crate::policy;
 
+type Transport = MaybeHttpsStream<TokioIo<TcpStream>>;
+
+/// Both the HTTP/1.1 socket and an HTTP/2 CONNECT stream carry the same
+/// WebSocket messages. The latter keeps HTTP/2 flow control in hyper.
+pub trait FrameIo: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> FrameIo for T {}
 /// The framed connection.
-pub type WsStream = WebSocketStream<TokioIo<MaybeHttpsStream<TokioIo<TcpStream>>>>;
+pub type WsStream = WebSocketStream<Box<dyn FrameIo>>;
 
 /// An open WebSocket.
 pub struct WsConnection {
@@ -29,6 +44,8 @@ pub struct WsConnection {
     /// The subprotocol the server chose, if any.
     pub protocol: String,
     pub extensions: String,
+    /// Response cookies are applied on the page's network turn.
+    pub response_cookies: Option<(Url, http::HeaderMap)>,
 }
 
 /// A message either way.
@@ -70,29 +87,74 @@ impl NetClient {
             .parse()
             .map_err(|e| NetError::InvalidUrl(format!("{url}: {e}")))?;
 
-        let mut connector = self.connector();
-        let stream = connector
-            .call(authority)
-            .await
-            .map_err(|e| NetError::Proxy(format!("connecting to {host}:{port}: {e}")))?;
-        let stream = TokioIo::new(stream);
+        let deadline = self.config().timeout;
+        let establish = async {
+            let lock = self.socket_handshake(host, port);
+            let _opening = lock.lock().await;
+            let mut stream = self
+                .connector()
+                .call(authority.clone())
+                .await
+                .map_err(|e| NetError::Proxy(format!("connecting to {host}:{port}: {e}")))?;
+            if stream.connected().is_negotiated_h2() {
+                // Never send a textual Upgrade request on a connection
+                // where ALPN selected HTTP/2. Retry with HTTP/1.1 only
+                // before transmitting any WebSocket handshake.
+                if let Some(open) = self
+                    .extended_connect(stream, url, protocols, origin)
+                    .await?
+                {
+                    return Ok(open);
+                }
+                stream =
+                    self.websocket_http1().call(authority).await.map_err(|e| {
+                        NetError::Proxy(format!("connecting to {host}:{port}: {e}"))
+                    })?;
+            }
+            let stream: Box<dyn FrameIo> = Box::new(TokioIo::new(stream));
 
-        let host_header = if url.port().is_some() {
-            format!("{host}:{port}")
-        } else {
-            host.to_string()
+            let host_header = if url.port().is_some() {
+                format!("{host}:{port}")
+            } else {
+                host.to_string()
+            };
+            let path = match url.query() {
+                Some(q) => format!("{}?{q}", url.path()),
+                None => url.path().to_string(),
+            };
+            let mut cookie_url = url.clone();
+            let _ = cookie_url.set_scheme(scheme);
+            let request = self
+                .ws_headers(&cookie_url, protocols, origin)
+                .method("GET")
+                .uri(format!("{}://{host_header}{path}", url.scheme()))
+                .header(HOST, host_header)
+                .header(UPGRADE, "websocket")
+                .header(CONNECTION, "Upgrade")
+                .header(SEC_WEBSOCKET_KEY, generate_key());
+            let request = request.body(()).map_err(NetError::Http)?;
+
+            let (stream, response) = tokio_tungstenite::client_async(request, stream)
+                .await
+                .map_err(|e| {
+                    NetError::Proxy(format!(
+                        "WebSocket handshake with {host}:{port} failed: {e}"
+                    ))
+                })?;
+            self.finish_websocket(stream, &cookie_url, response.headers(), protocols)
         };
-        let path = match url.query() {
-            Some(q) => format!("{}?{q}", url.path()),
-            None => url.path().to_string(),
-        };
+        tokio::time::timeout(deadline, establish)
+            .await
+            .map_err(|_| NetError::Timeout(deadline))?
+    }
+
+    fn ws_headers(
+        &self,
+        url: &Url,
+        protocols: &[String],
+        origin: Option<&str>,
+    ) -> http::request::Builder {
         let mut request = Request::builder()
-            .method("GET")
-            .uri(format!("{}://{host_header}{path}", url.scheme()))
-            .header(HOST, host_header)
-            .header(UPGRADE, "websocket")
-            .header(CONNECTION, "Upgrade")
-            .header(SEC_WEBSOCKET_KEY, generate_key())
             .header(SEC_WEBSOCKET_VERSION, "13")
             .header(USER_AGENT, self.config().user_agent.as_str());
         if let Some(origin) = origin {
@@ -101,41 +163,141 @@ impl NetClient {
         if !protocols.is_empty() {
             request = request.header(SEC_WEBSOCKET_PROTOCOL, protocols.join(", "));
         }
-        // The HTTP upgrade uses the corresponding HTTP(S) cookie scope.
-        let mut cookie_url = url.clone();
-        let _ = cookie_url.set_scheme(if url.scheme() == "wss" {
-            "https"
-        } else {
-            "http"
-        });
-        if let Some(cookie) = self.cookies().request_header(&cookie_url) {
+        // Only explicit credentials for this TLS destination are used.
+        // Never include userinfo in :authority or the request target.
+        if url.scheme() == "https" && (!url.username().is_empty() || url.password().is_some()) {
+            use base64::Engine as _;
+            let mut bytes =
+                percent_encoding::percent_decode_str(url.username()).collect::<Vec<_>>();
+            if !bytes.contains(&b':') {
+                bytes.push(b':');
+                bytes.extend(percent_encoding::percent_decode_str(
+                    url.password().unwrap_or_default(),
+                ));
+                if !bytes.iter().any(u8::is_ascii_control) {
+                    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+                    if let Ok(mut field) = HeaderValue::from_str(&format!("Basic {encoded}")) {
+                        field.set_sensitive(true);
+                        request = request.header(http::header::AUTHORIZATION, field);
+                    }
+                }
+            }
+        }
+        if let Some(cookie) = self.cookies().request_header(url) {
             request = request.header(COOKIE, cookie);
         }
-        let request = request.body(()).map_err(NetError::Http)?;
+        request
+    }
 
-        let (stream, response) = tokio_tungstenite::client_async(request, stream)
+    /// RFC 8441. A peer must advertise extended CONNECT before a client
+    /// may send :protocol. Drive the handshake until its SETTINGS arrive.
+    async fn extended_connect(
+        &self,
+        io: Transport,
+        url: &Url,
+        protocols: &[String],
+        origin: Option<&str>,
+    ) -> Result<Option<WsConnection>, NetError> {
+        let error =
+            |e: hyper::Error| NetError::Proxy(format!("WebSocket HTTP/2 handshake failed: {e}"));
+        let (mut sender, connection) =
+            hyper::client::conn::http2::handshake::<_, _, Empty<Bytes>>(TokioExecutor::new(), io)
+                .await
+                .map_err(error)?;
+        let mut connection = Box::pin(connection);
+        let negotiated = poll_fn(|cx| {
+            if let Poll::Ready(result) = connection.as_mut().poll(cx) {
+                return Poll::Ready(result.map(|_| false));
+            }
+            if connection.is_extended_connect_protocol_enabled() {
+                Poll::Ready(Ok(true))
+            } else {
+                Poll::Pending
+            }
+        });
+        if !tokio::time::timeout(Duration::from_millis(500), negotiated)
             .await
-            .map_err(|e| NetError::Proxy(format!("WebSocket handshake with {url} failed: {e}")))?;
-        self.cookies()
-            .store_response(&cookie_url, response.headers());
-        let header = |name| {
-            response
-                .headers()
-                .get(name)
-                .and_then(|v: &HeaderValue| v.to_str().ok())
-                .unwrap_or_default()
-                .to_string()
-        };
-        let protocol = header(SEC_WEBSOCKET_PROTOCOL);
-        if !protocol.is_empty() && !protocols.iter().any(|p| p == &protocol) {
+            .unwrap_or(Ok(false))
+            .map_err(error)?
+        {
+            return Ok(None);
+        }
+        let mut address = url.clone();
+        let _ = address.set_scheme("https");
+        address.set_fragment(None);
+        let headers = self.ws_headers(&address, protocols, origin);
+        let _ = address.set_password(None);
+        let _ = address.set_username("");
+        let request = headers
+            .method(http::Method::CONNECT)
+            .version(http::Version::HTTP_2)
+            .uri(address.as_str())
+            .extension(hyper::ext::Protocol::from_static("websocket"))
+            .body(Empty::<Bytes>::new())
+            .map_err(NetError::Http)?;
+        // The connection future is needed for the lifetime of the upgraded
+        // stream. Dropping all senders and streams closes the driver.
+        tokio::spawn(async move {
+            let _ = connection.await;
+        });
+        let mut response = sender.send_request(request).await.map_err(error)?;
+        if response.status() != http::StatusCode::OK {
             return Err(NetError::Proxy(format!(
-                "the server chose a subprotocol that was not offered: {protocol}"
+                "WebSocket CONNECT was rejected with {}",
+                response.status()
             )));
         }
+        let channel = hyper::upgrade::on(&mut response).await.map_err(error)?;
+        let io: Box<dyn FrameIo> = Box::new(TokioIo::new(channel));
+        let stream = WebSocketStream::from_raw_socket(io, Role::Client, None).await;
+        self.finish_websocket(stream, &address, response.headers(), protocols)
+            .map(Some)
+    }
+
+    fn finish_websocket(
+        &self,
+        stream: WsStream,
+        url: &Url,
+        headers: &http::HeaderMap,
+        protocols: &[String],
+    ) -> Result<WsConnection, NetError> {
+        let mut values = headers.get_all(SEC_WEBSOCKET_PROTOCOL).iter();
+        let selected = values.next();
+        let protocol = selected
+            .map(HeaderValue::to_str)
+            .transpose()
+            .map_err(|_| NetError::Proxy("Invalid WebSocket protocol".into()))?
+            .unwrap_or_default();
+        if values.next().is_some()
+            || (selected.is_some()
+                && (protocol.is_empty() || !protocols.iter().any(|p| p == protocol)))
+            || (selected.is_none() && !protocols.is_empty())
+        {
+            return Err(NetError::Proxy(
+                "Invalid WebSocket subprotocol selection".into(),
+            ));
+        }
+        // This transport doesn't offer any extensions.
+        if headers.contains_key(SEC_WEBSOCKET_EXTENSIONS) {
+            return Err(NetError::Proxy("Unsolicited WebSocket extension".into()));
+        }
+        let response_cookies = if headers.contains_key(http::header::SET_COOKIE) {
+            let mut cookies = http::HeaderMap::new();
+            for value in headers.get_all(http::header::SET_COOKIE) {
+                cookies.append(http::header::SET_COOKIE, value.clone());
+            }
+            let mut target = url.clone();
+            let _ = target.set_password(None);
+            let _ = target.set_username("");
+            Some((target, cookies))
+        } else {
+            None
+        };
         Ok(WsConnection {
+            response_cookies,
             stream,
-            protocol,
-            extensions: header(SEC_WEBSOCKET_EXTENSIONS),
+            protocol: protocol.to_owned(),
+            extensions: String::new(),
         })
     }
 }

@@ -87,6 +87,7 @@ enum HostEvent {
     EventHeaders(u64, NetResponse),
     EventChunk(u64, Vec<u8>),
     Socket(u64, WsEvent),
+    SocketCookies(u64, Box<(Url, http::HeaderMap)>),
     /// A hop of a document fetched off the page's thread (see
     /// [`EngineNet::start_document_hop`]).
     Document(u64, Box<Result<FetchedDocument, NetError>>),
@@ -1121,6 +1122,13 @@ impl EngineNet {
                         .push(catpaw_web::net::BodyEvent::Data(token, bytes));
                 }
             }
+            HostEvent::SocketCookies(token, response) => {
+                if self.sockets.borrow().contains_key(&token) {
+                    self.client
+                        .cookies()
+                        .store_response(&response.0, &response.1);
+                }
+            }
             HostEvent::Socket(token, event) => {
                 let mut sockets = self.sockets.borrow_mut();
                 match &event {
@@ -1314,10 +1322,13 @@ impl NetHost for EngineNet {
     }
 
     fn ws_connect(&self, url: Url, protocols: Vec<String>, origin: String) -> Option<u64> {
+        let mut public_url = url.clone();
+        let _ = public_url.set_password(None);
+        let _ = public_url.set_username("");
         // Recordings hold no WebSocket traffic: a replay refuses sockets at
         // once rather than leave one connecting on the real clock.
         if self.client.is_replaying() {
-            let index = self.record(&NetRequest::get(url, RequestKind::Other));
+            let index = self.record(&NetRequest::get(public_url, RequestKind::Other));
             self.finish(
                 index,
                 &Err("WebSockets are refused while replaying a recording".to_string()),
@@ -1348,7 +1359,7 @@ impl NetHost for EngineNet {
         self.sockets.borrow_mut().insert(token, (out_tx, true));
         let client = self.client.clone();
         let tx = self.tx.clone();
-        self.record(&NetRequest::get(url.clone(), RequestKind::Other));
+        self.record(&NetRequest::get(public_url, RequestKind::Other));
         self.runtime.spawn(async move {
             let mut connection = match client.websocket(&url, &protocols, Some(&origin)).await {
                 Ok(connection) => connection,
@@ -1357,6 +1368,9 @@ impl NetHost for EngineNet {
                     return;
                 }
             };
+            if let Some(response)=connection.response_cookies.take(){
+                let _=tx.send(HostEvent::SocketCookies(token,Box::new(response)));
+            }
             let _ = tx.send(HostEvent::Socket(
                 token,
                 WsEvent::Open {

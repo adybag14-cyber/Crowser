@@ -251,6 +251,10 @@ pub struct NetClient {
     /// The transport again, for connections hyper does not make
     /// (WebSockets).
     connector: Connector,
+    websocket_h1: Connector,
+    ws_opening: std::sync::Mutex<
+        std::collections::HashMap<(String, u16), std::sync::Weak<tokio::sync::Mutex<()>>>,
+    >,
     config: NetConfig,
     cookies: CookieJar,
     signer: Option<BotAuthSigner>,
@@ -669,7 +673,7 @@ impl NetClient {
             .https_or_http()
             .enable_http1()
             .wrap_connector(transport);
-        let h1 = Client::builder(TokioExecutor::new()).build(https_h1);
+        let h1 = Client::builder(TokioExecutor::new()).build(https_h1.clone());
         let signer = config
             .bot_auth
             .as_ref()
@@ -696,6 +700,8 @@ impl NetClient {
             h1,
             protocols: Default::default(),
             connector: https,
+            websocket_h1: https_h1,
+            ws_opening: Default::default(),
             config,
             cookies,
             signer,
@@ -716,6 +722,26 @@ impl NetClient {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    /// Only one handshake at a time to the same host and port. The
+    /// lock is released at OPEN or failure, not when the socket closes.
+    pub(crate) fn socket_handshake(&self, host: &str, port: u16) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self.ws_opening.lock().unwrap_or_else(|e| e.into_inner());
+        if locks.len() >= 64 {
+            locks.retain(|_, value| value.strong_count() > 0);
+        }
+        let slot = locks.entry((host.to_owned(), port)).or_default();
+        if let Some(lock) = slot.upgrade() {
+            return lock;
+        }
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        *slot = Arc::downgrade(&lock);
+        lock
+    }
+
+    pub(crate) fn websocket_http1(&self) -> Connector {
+        self.websocket_h1.clone()
     }
 
     pub(crate) fn connector(&self) -> Connector {
