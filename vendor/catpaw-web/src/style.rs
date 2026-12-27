@@ -30,6 +30,7 @@ platform_object!(InlineStyleObject, CSSStyleProperties);
 enum Subject {
     Element,
     Pseudo(Pseudo),
+    ViewTransition,
     /// A pseudo-element there are no styles for: nothing has a value.
     Nothing,
 }
@@ -46,6 +47,9 @@ pub(crate) fn computed_style(cx: &Cx<'_>, element: NodeId, pseudo: Option<&str>)
     // Only an argument that starts with a colon names a pseudo-element.
     let subject = match pseudo.filter(|p| p.starts_with(':')) {
         None => Subject::Element,
+        Some(selector) if selector.eq_ignore_ascii_case("::view-transition") => {
+            Subject::ViewTransition
+        }
         Some(selector) => Pseudo::parse(selector).map_or(Subject::Nothing, Subject::Pseudo),
     };
     cx.page.alloc(ComputedStyleObject { element, subject })
@@ -99,6 +103,20 @@ fn computed_value(cx: &Cx<'_>, element: NodeId, subject: Subject, property: &str
     let pseudo = match subject {
         Subject::Element => None,
         Subject::Pseudo(pseudo) => Some(pseudo),
+        Subject::ViewTransition => {
+            let captured = cx.page.captures.borrow().contains_key(&element);
+            let viewport = crate::layout::viewport(cx.page);
+            return match property {
+                "display" => "block".into(),
+                "position" => "absolute".into(),
+                "top" | "left" | "bottom" | "right" | "inset" => "0px".into(),
+                "width" if captured => format!("{}px", viewport.width),
+                "height" if captured => format!("{}px", viewport.height),
+                "width" | "height" => "auto".into(),
+                "pointer-events" => "none".into(),
+                _ => String::new(),
+            };
+        }
         Subject::Nothing => return String::new(),
     };
     if pseudo.is_none()

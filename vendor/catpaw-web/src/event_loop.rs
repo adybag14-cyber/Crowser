@@ -457,7 +457,11 @@ pub fn run(cx: &mut Cx<'_>, limits: &LoopLimits) -> LoopReport {
         crate::frames::resume_lazy(cx.page);
         crate::intersection_observer::request_frame_if_stale(cx.page);
         crate::resize_observer::request_frame_if_stale(cx.page);
-        let frame = cx.page.raf.borrow().deadline;
+        let frame = if crate::view_transitions::holding(cx.page) {
+            None
+        } else {
+            cx.page.raf.borrow().deadline
+        };
         if frame.is_some_and(|t| t <= now) {
             run_frame(cx);
             steps += 1;

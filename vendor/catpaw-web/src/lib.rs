@@ -51,6 +51,7 @@ mod implementation;
 pub mod input;
 mod intersection_observer;
 mod layout;
+pub mod view_transitions;
 pub use layout::screenshot;
 mod media;
 pub mod media_elements;

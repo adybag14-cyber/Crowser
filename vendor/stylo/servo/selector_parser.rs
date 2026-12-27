@@ -373,6 +373,8 @@ pub struct CustomState(pub AtomIdent);
 #[allow(missing_docs)]
 pub enum NonTSPseudoClass {
     Active,
+    ActiveViewTransition,
+    ActiveViewTransitionType(Box<[AtomIdent]>),
     AnyLink,
     Autofill,
     Checked,
@@ -455,6 +457,17 @@ impl ToCss for NonTSPseudoClass {
 
         dest.write_str(match *self {
             Self::Active => ":active",
+            Self::ActiveViewTransition => ":active-view-transition",
+            Self::ActiveViewTransitionType(ref types) => {
+                dest.write_str(":active-view-transition-type(")?;
+                for (i, ty) in types.iter().enumerate() {
+                    if i != 0 {
+                        dest.write_str(", ")?;
+                    }
+                    ty.to_css(dest)?;
+                }
+                return dest.write_char(')');
+            },
             Self::AnyLink => ":any-link",
             Self::Autofill => ":autofill",
             Self::Checked => ":checked",
@@ -540,6 +553,7 @@ impl NonTSPseudoClass {
             Self::UserValid => ElementState::USER_VALID,
             Self::Valid => ElementState::VALID,
             Self::Visited => ElementState::VISITED,
+            Self::ActiveViewTransition | Self::ActiveViewTransitionType(_) |
             Self::CustomState(_) | Self::Lang(_) | Self::Direction(_) | Self::ServoNonZeroBorder => {
                 ElementState::empty()
             },
@@ -632,6 +646,7 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
     ) -> Result<NonTSPseudoClass, ParseError> {
         let pseudo_class = match_ignore_ascii_case! { &name,
             "active" => NonTSPseudoClass::Active,
+            "active-view-transition" => NonTSPseudoClass::ActiveViewTransition,
             "any-link" => NonTSPseudoClass::AnyLink,
             "autofill" => NonTSPseudoClass::Autofill,
             "checked" => NonTSPseudoClass::Checked,
@@ -704,6 +719,18 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
                 } else {
                     return Err(ParseError::custom(SelectorParseErrorKind::UnexpectedIdent));
                 }
+            },
+            "active-view-transition-type" if !after_part => {
+                let types = parser.parse_comma_separated(|input| {
+                    let name = input.expect_ident()?;
+                    if ["inherit", "initial", "unset", "revert", "revert-layer", "default"]
+                        .iter().any(|css| name.eq_ignore_ascii_case(css))
+                    {
+                        return Err(ParseError::custom(SelectorParseErrorKind::UnexpectedIdent));
+                    }
+                    Ok(AtomIdent::from(name.as_ref()))
+                })?;
+                NonTSPseudoClass::ActiveViewTransitionType(types.into_boxed_slice())
             },
             "state" => {
                 let result = AtomIdent::from(parser.expect_ident()?.as_ref());

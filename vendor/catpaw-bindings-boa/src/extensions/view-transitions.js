@@ -1,0 +1,174 @@
+(host) => {
+  "use strict";
+  const secret = Symbol(), byRoot = new WeakMap(), data = new WeakMap(), sets = new WeakMap();
+  const later = globalThis.setTimeout.bind(globalThis);
+  const cancel = globalThis.clearTimeout.bind(globalThis);
+  const state = transition => {
+    const s = data.get(transition);
+    if (!s) throw new TypeError("Illegal invocation");
+    return s;
+  };
+  function publish(types) {
+    const s = sets.get(types);
+    if (!s.done && s.root) host("types", s.root, Array.from(types));
+  }
+  class ViewTransitionTypeSet extends Set {
+    constructor(key, s) {
+      if (key !== secret) throw new TypeError("Illegal constructor");
+      super();
+      sets.set(this, s);
+    }
+    add(value) {
+      if (arguments.length === 0) throw new TypeError("Missing type");
+      super.add(String(value));
+      publish(this);
+      return this;
+    }
+    has(value) {
+      if (arguments.length === 0) throw new TypeError("Missing type");
+      return super.has(String(value));
+    }
+    delete(value) {
+      if (arguments.length === 0) throw new TypeError("Missing type");
+      const removed = super.delete(String(value));
+      if (removed) publish(this);
+      return removed;
+    }
+    clear() {
+      super.clear();
+      publish(this);
+    }
+    get [Symbol.toStringTag]() { return "ViewTransitionTypeSet"; }
+  }
+  function cleanup(s) {
+    if (s.done) return;
+    s.done = true;
+    cancel(s.timeout);
+    cancel(s.end);
+    if (s.root && byRoot.get(s.root) === s) {
+      byRoot.delete(s.root);
+      host("clear", s.root);
+    }
+  }
+  function finish(s) {
+    if (!s.updated || s.pending || !(s.ended || s.done)) return;
+    cleanup(s);
+    if (s.failed) s.finished.reject(s.error);
+    else s.finished.resolve();
+  }
+  function skip(s, reason) {
+    if (s.done) return;
+    cleanup(s);
+    s.ready.reject(reason);
+    finish(s);
+  }
+  function reason(name) { return new DOMException("The view transition was skipped", name); }
+  class ViewTransition {
+    constructor(key) {
+      if (key !== secret) throw new TypeError("Illegal constructor");
+    }
+    get transitionRoot() { return state(this).root; }
+    get ready() { return state(this).ready.promise; }
+    get updateCallbackDone() { return state(this).update.promise; }
+    get finished() { return state(this).finished.promise; }
+    get types() { return state(this).types; }
+    get [Symbol.toStringTag]() { return "ViewTransition"; }
+    skipTransition() { skip(state(this), reason("AbortError")); }
+    waitUntil(promise) {
+      if (arguments.length === 0) throw new TypeError("Missing promise");
+      const s = state(this);
+      if (s.done) return;
+      s.pending++;
+      function release() { s.pending--; finish(s); }
+      Promise.resolve(promise).then(release, release);
+    }
+  }
+  function rootOf(owner) {
+    return owner.nodeType === 9 ? owner.documentElement : owner;
+  }
+  function active() {
+    return byRoot.get(rootOf(this))?.transition ?? null;
+  }
+  function valid(s) {
+    const root = s.root;
+    if (!root || !root.isConnected || root.ownerDocument !== document ||
+        (root === document.documentElement) !== s.document || !host("valid", root)) return false;
+    const names = new Set();
+    // A display:none subtree cannot produce a named capture. Automatic
+    // names are per element and do not collide with author identifiers.
+    const nodes = [root];
+    while (nodes.length) {
+      const node = nodes.pop();
+      const style = getComputedStyle(node);
+      const display = style.display;
+      if (display === "none") continue;
+      const name = style.viewTransitionName;
+      if (name && display !== "contents" && !["none","match-element","auto"].includes(name)) {
+        if (names.has(name)) return false;
+        names.add(name);
+      }
+      if (style.contentVisibility === "hidden") continue;
+      for (let el = node.lastElementChild; el; el = el.previousElementSibling) nodes.push(el);
+    }
+    return true;
+  }
+  function run(s, callback) {
+    if (!s.done) {
+      if (!valid(s) || !host("capture", s.root)) skip(s, reason("InvalidStateError"));
+      else s.timeout = later(() => skip(s, reason("TimeoutError")), 4000);
+    }
+    // Even an already skipped transition must invoke its callback once,
+    // and updateCallbackDone always reflects the callback's own outcome.
+    let result;
+    try { result = callback?.(); }
+    catch (e) { result = Promise.reject(e); }
+    Promise.resolve(result).then(() => {
+      cancel(s.timeout);
+      s.updated = true;
+      s.update.resolve();
+      if (s.done) return finish(s);
+      if (!valid(s)) return skip(s, reason("InvalidStateError"));
+      const duration = 250;
+      host("play", s.root, duration);
+      s.ready.resolve();
+      s.end = later(() => { s.ended = true; finish(s); }, duration);
+    }, error => {
+      s.failed = s.updated = true;
+      s.error = error;
+      s.update.reject(error);
+      if (!s.done) skip(s, error);
+      else finish(s);
+    });
+  }
+  function start(options) {
+    let callback;
+    let types = [];
+    if (typeof options === "function") callback = options;
+    else if (options != null) {
+      if (typeof options !== "object") throw new TypeError("Expected view transition options");
+      const values = options.types;
+      if (values != null) {
+        if (typeof values[Symbol.iterator] !== "function") throw new TypeError("Expected a sequence");
+        types = Array.from(values, String);
+      }
+      callback = options.update;
+      if (callback != null && typeof callback !== "function") throw new TypeError("Expected an update callback");
+    }
+    const root = rootOf(this);
+    const previous = byRoot.get(root);
+    if (previous) skip(previous, reason("AbortError"));
+    const transition = new ViewTransition(secret);
+    const s = {root, transition, document:this.nodeType === 9 || root === document.documentElement,
+      ready:Promise.withResolvers(), update:Promise.withResolvers(), finished:Promise.withResolvers(), pending:0};
+    data.set(transition, s);
+    s.types = new ViewTransitionTypeSet(secret, s);
+    for (const value of types) Set.prototype.add.call(s.types, value);
+    if (root) {
+      byRoot.set(root, s);
+      publish(s.types);
+    }
+    later(() => run(s, callback), 0);
+    return transition;
+  }
+  return {ViewTransition, ViewTransitionTypeSet, start, active};
+}

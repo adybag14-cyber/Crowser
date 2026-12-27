@@ -422,6 +422,20 @@ impl Element for CatNode {
         match *pseudo_class {
             NonTSPseudoClass::CustomState(ref key) => self.has_custom_state(&key.0),
             NonTSPseudoClass::Active => state.contains(ElementState::ACTIVE),
+            NonTSPseudoClass::ActiveViewTransition => {
+                self.dom().transition_types(self.id).is_some()
+            }
+            NonTSPseudoClass::ActiveViewTransitionType(ref types) => {
+                self.dom().transition_types(self.id).is_some_and(|active| {
+                    types.iter().any(|ty| {
+                        active.iter().any(|name| {
+                            CaseSensitivity::CaseSensitive.eq_atom(&Atom::from(name.as_str()), ty)
+                                && !name.eq_ignore_ascii_case("none")
+                                && !name.to_ascii_lowercase().starts_with("-ua-")
+                        })
+                    })
+                })
+            }
             NonTSPseudoClass::AnyLink => state.intersects(ElementState::VISITED_OR_UNVISITED),
             NonTSPseudoClass::Checked => state.contains(ElementState::CHECKED),
             NonTSPseudoClass::Disabled => state.contains(ElementState::DISABLED),

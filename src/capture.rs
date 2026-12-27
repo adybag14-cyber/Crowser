@@ -450,6 +450,14 @@ pub fn paint(
             Ok(catpaw_paint::render_content(&tree, d, &opts, &content))
         };
         let mut map = render(&mut styles)?;
+        if j.clip.is_none()
+            && j.selector.is_empty()
+            && !j.full_page
+            && !j.transparent
+            && let Content::Live(page) = &tab.content
+        {
+            catpaw_web::view_transitions::composite(page.state(), &mut map);
+        }
         if j.transparent {
             // Infer source alpha by compositing against two known backdrops.
             styles.add_author_stylesheet("html {background-color:black!important}");

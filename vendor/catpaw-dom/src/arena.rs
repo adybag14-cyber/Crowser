@@ -366,6 +366,7 @@ pub struct Dom {
     /// document across its template fragments.
     template_document: Option<NodeId>,
     custom_states: std::collections::HashMap<NodeId, Vec<String>>,
+    view_transitions: std::collections::HashMap<NodeId, Vec<String>>,
     nodes: SlotMap<NodeId, Node>,
     manual_slots: std::collections::HashMap<NodeId, Vec<NodeId>>,
     pub(crate) disabled_shadow: std::collections::HashSet<String>,
@@ -402,6 +403,7 @@ impl Dom {
             top_layer: Vec::new(),
             template_document: None,
             custom_states: Default::default(),
+            view_transitions: Default::default(),
             manual_slots: Default::default(),
             disabled_shadow: Default::default(),
             changes: None,
@@ -713,6 +715,25 @@ impl Dom {
         let inert = self.create_document(DocumentData::default());
         self.template_document = Some(inert);
         inert
+    }
+
+    /// The active transition and its types belong to the transition root.
+    pub fn transition_types(&self, id: NodeId) -> Option<&[String]> {
+        self.view_transitions.get(&id).map(Vec::as_slice)
+    }
+
+    pub fn set_transition_types(&mut self, id: NodeId, types: Option<Vec<String>>) {
+        if self.contains(id) && self.transition_types(id) != types.as_deref() {
+            match types {
+                Some(values) => {
+                    self.view_transitions.insert(id, values);
+                }
+                None => {
+                    self.view_transitions.remove(&id);
+                }
+            }
+            self.log(Change::Data(id));
+        }
     }
 
     pub fn custom_states(&self, id: NodeId) -> Option<&[String]> {
@@ -1311,6 +1332,7 @@ impl Dom {
         let mut stack = vec![id];
         while let Some(n) = stack.pop() {
             self.custom_states.remove(&n);
+            self.view_transitions.remove(&n);
             if let Some(node) = self.nodes.remove(n) {
                 let mut c = node.first_child;
                 while let Some(child) = c {

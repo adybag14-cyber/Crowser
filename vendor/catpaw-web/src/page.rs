@@ -349,6 +349,7 @@ pub struct PageState {
     /// Unique to this document among all the documents of the process:
     /// node keys of different documents can be equal, epochs cannot.
     pub epoch: u64,
+    pub(crate) captures: RefCell<HashMap<NodeId, crate::view_transitions::Capture>>,
     pub dom: Rc<RefCell<Dom>>,
     pub config: PageConfig,
     pub clock: Rc<Clock>,
@@ -545,6 +546,7 @@ impl PageState {
             objects: RefCell::new(SlotMap::with_key()),
             listeners: RefCell::new(HashMap::new()),
             preflights: RefCell::default(),
+            captures: RefCell::default(),
             current_event: Cell::new(None),
             tasks: RefCell::new(VecDeque::new()),
             timers: RefCell::new(Timers::default()),

@@ -365,3 +365,9 @@ Cross-document replay still lacks a back-forward cache, full serialized state re
 [Fetch](https://fetch.spec.whatwg.org/) and [XHR](https://xhr.spec.whatwg.org/) resolve a single byte range on a Blob URL. Invalid and multiple ranges fail. XHR caches parsed JSON, ArrayBuffer and Blob values for a single request, decodes JSON as UTF-8 and retains a request opened inside an abort handler. An asynchronous upload with a body snapshots listeners at send time. Checked preflight grants are page-local, limited to 128 entries and keyed by origin, target URL, credentials, method and unsafe header names. Expiry observes both virtual and elapsed time. Sandboxed documents use opaque request origins.
 
 The JS engine fills a string builder directly when repeating a string, keeping the loop budget without allocating a descriptor per repetition. Response streaming and cross-page preflight sharing remain incomplete.
+
+## 0.3.0-dev.59 development
+
+[View transitions](https://drafts.csswg.org/css-view-transitions-1/) support asynchronous updates, promise settlement, skipping, replacement and duplicate capture checks. The [scoped API](https://drafts.csswg.org/css-view-transitions-2/) includes mutable types, root selector matching and waitUntil. A document capture holds frame callbacks while the update runs. The viewport renderer crossfades the old pixels into the live layout within the affected bounds. Captures have a combined 64 MiB budget per document.
+
+This first implementation uses a rectangular clip and a 250 ms linear fade. It does not reconstruct each named pseudo-element as a separately animated layer. Full-page, transparent and custom clip exports use the live page. Cross-document transitions and author control over timing remain open.

@@ -1045,6 +1045,14 @@ pub(crate) fn elements_from_point(page: &PageState, x: f32, y: f32) -> Vec<NodeI
 /// A PNG of the page as laid out now: the viewport at its scroll position,
 /// or the whole document.
 pub fn screenshot(page: &PageState, full_page: bool) -> Vec<u8> {
+    let mut pixels = render_surface(page, full_page);
+    if !full_page {
+        crate::view_transitions::composite(page, &mut pixels);
+    }
+    catpaw_paint::encode_png(pixels)
+}
+
+pub(crate) fn render_surface(page: &PageState, full_page: bool) -> catpaw_paint::Pixmap {
     with_layout(page, |tree, dom| {
         let viewport = viewport(page);
         let (width, height, scroll) = if full_page {
@@ -1063,7 +1071,7 @@ pub fn screenshot(page: &PageState, full_page: bool) -> Vec<u8> {
             )
         };
         let focused = page.document_state.borrow().focused;
-        catpaw_paint::render_png_content(
+        catpaw_paint::render_content(
             tree,
             dom,
             &catpaw_paint::Options {

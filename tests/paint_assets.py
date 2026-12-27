@@ -445,3 +445,19 @@ with tempfile.TemporaryDirectory() as root:
                            (80,60):white,(110,98):blue}.items():
         assert image.getpixel(point)==expected,(point,image.getpixel(point),expected)
     print("Viewport backdrop boxes paint below their own modal in opening order")
+
+# A view transition paints the old image until the update has finished,
+# blends it over time and leaves the rest of the viewport alone.
+html = """<!doctype html><style>html{background:white}body{margin:0}
+#target{background:red;width:40px;height:60px}</style>
+<body><div id="target"></div>
+<script>target.startViewTransition(()=>{target.style.background="blue"})</script>"""
+for when in [0,125,300]:
+    data = subprocess.check_output([binary,"screenshot","--html",html,"--viewport","80x60",
+              "--wait-until","load","--advance-ms",str(when),"--animations","run"],timeout=12)
+    im = Image.open(BytesIO(data)).convert("RGB")
+    expected = {0:(255,0,0),125:(128,0,128),300:(0,0,255)}[when]
+    actual = im.getpixel((12,20))
+    assert all(abs(a-b) <= 1 for a,b in zip(actual,expected)), (when,actual)
+    assert im.getpixel((60,20)) == (255,255,255), when
+print("Scoped view transition paints old, blended and new content")

@@ -26,7 +26,8 @@ use style::color::{AbsoluteColor, ColorSpace};
 use style::properties::ComputedValues;
 use style::values::computed::TextDecorationLine;
 use style::values::specified::box_::Overflow;
-use tiny_skia::{FillRule, Mask, Paint, Path, PathBuilder, Pixmap, Transform};
+pub use tiny_skia::Pixmap;
+use tiny_skia::{FillRule, Mask, Paint, Path, PathBuilder, Transform};
 
 pub use tiny_skia;
 
@@ -150,7 +151,7 @@ pub fn render_png_with(
 /// A pixmap as PNG, byte for byte what `Pixmap::encode_png` writes, with
 /// the pixels demultiplied where they are rather than in a copy (a
 /// full-page screenshot's pixmap is tens of megabytes).
-fn encode_png(pixmap: Pixmap) -> Vec<u8> {
+pub fn encode_png(pixmap: Pixmap) -> Vec<u8> {
     let (width, height) = (pixmap.width(), pixmap.height());
     let pixels = pixmap.take_demultiplied();
     let mut data = Vec::new();

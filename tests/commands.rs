@@ -6037,3 +6037,74 @@ fn string_repeat_preserves_code_units_and_rejects_overflow() {
     ]);
     assert_eq!(out, json!(["øøø", "ü雪ü雪", 55296, 131074, "RangeError"]));
 }
+
+#[test]
+fn transition_tracks_an_active_root_and_preserves_promise_order() {
+    let out = json(&[
+        "eval",
+        "--wait-until",
+        "networkidle",
+        "--html",
+        "<!doctype html><style>:active-view-transition-type(next) p {color:green}</style><body><p>x",
+        "--script",
+        r#"(async()=>{
+        const root=document.documentElement, log=[];
+        const t=document.startViewTransition({types:["next","next"],update:()=>log.push("callback")});
+        const before=[t instanceof ViewTransition,t.transitionRoot===root,
+            t===document.activeViewTransition,t.types instanceof ViewTransitionTypeSet,Array.from(t.types),
+            root.matches(":active-view-transition"),getComputedStyle(document.querySelector("p")).color];
+        t.updateCallbackDone.then(()=>log.push("updated"));
+        t.ready.then(()=>log.push("ready"));
+        await t.finished;
+        return before.concat([log,document.activeViewTransition,root.matches(":active-view-transition")]);
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true,
+            true,
+            true,
+            true,
+            ["next"],
+            true,
+            "rgb(0, 128, 0)",
+            ["callback", "updated", "ready"],
+            null,
+            false
+        ])
+    );
+}
+
+#[test]
+fn skipped_or_invalid_transitions_still_run_their_update_once() {
+    let out = json(&[
+        "eval",
+        "--wait-until",
+        "networkidle",
+        "--html",
+        r#"<!doctype html><body><div id="s"></div><span id="no">text</span>"#,
+        "--script",
+        r#"(async()=>{
+        let n=0;
+        const first=s.startViewTransition(()=>{n++});
+        const second=s.startViewTransition(()=>{n++});
+        const invalid=no.startViewTransition(()=>{n++});
+        const failures=await Promise.all([first.ready,invalid.ready].map(p=>p.catch(e=>e.name)));
+        await Promise.all([first.finished,second.finished,invalid.finished]);
+        const failed=document.startViewTransition(()=>{throw 17});
+        const rejected=await Promise.all([failed.ready,failed.updateCallbackDone,failed.finished].map(p=>p.catch(e=>e)));
+        return [n,failures,rejected,s.activeViewTransition,document.activeViewTransition];
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            3,
+            ["AbortError", "InvalidStateError"],
+            [17, 17, 17],
+            null,
+            null
+        ])
+    );
+}

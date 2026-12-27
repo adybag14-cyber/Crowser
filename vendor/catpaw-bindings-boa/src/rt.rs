@@ -287,6 +287,7 @@ pub struct Runtime {
     service: RefCell<Option<JsObject>>,
     stream_api: RefCell<Option<JsObject>>,
     motion_api: RefCell<Option<JsObject>>,
+    view_api: RefCell<Option<JsObject>>,
     tracks_api: RefCell<Option<JsObject>>,
     frame_intrinsics: RefCell<HashMap<NodeId, JsObject>>,
     peers: peer::Registry,
@@ -409,6 +410,7 @@ impl Runtime {
             service: RefCell::new(None),
             stream_api: RefCell::new(None),
             motion_api: RefCell::new(None),
+            view_api: RefCell::new(None),
             tracks_api: RefCell::new(None),
             frame_intrinsics: RefCell::new(HashMap::new()),
             peers: peer::Registry::default(),
@@ -2881,6 +2883,32 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
             js_string!("getAnimations"),
             method_descriptor(function(ctx, get, "getAnimations", 0, false)),
         );
+        for (key, name) in [
+            ("start", "startViewTransition"),
+            ("active", "activeViewTransition"),
+        ] {
+            let call = NativeFunction::from_copy_closure(move |this, args, ctx| {
+                this_node(this, iface, ctx)?;
+                view_api(ctx)?
+                    .get(JsString::from(key), ctx)?
+                    .as_callable()
+                    .ok_or_else(|| type_error("Missing view transition operation"))?
+                    .call(this, args, ctx)
+            });
+            let fun = function(ctx, call, name, 0, false);
+            if key == "start" {
+                member_holder.insert_property(JsString::from(name), method_descriptor(fun));
+            } else {
+                member_holder.insert_property(
+                    JsString::from(name),
+                    PropertyDescriptor::builder()
+                        .get(fun)
+                        .enumerable(true)
+                        .configurable(true)
+                        .build(),
+                );
+            }
+        }
         if iface == I::Document {
             define_attr(
                 ctx,
@@ -4264,6 +4292,39 @@ pub(crate) fn track_call(ctx: &mut Context, key: &str, args: &[JsValue]) -> JsRe
         .call(&JsValue::undefined(), args, ctx)
 }
 
+fn view_api(ctx: &mut Context) -> JsResult<JsObject> {
+    let rt = runtime(ctx);
+    if let Some(api) = rt.view_api.borrow().clone() {
+        return Ok(api);
+    }
+    let host = NativeFunction::from_copy_closure(|_, args, ctx| {
+        use catpaw_web::view_transitions;
+        let op = string_from_js(arg(args, 0), ctx)?;
+        let root = node_from_js(arg(args, 1), I::Element, ctx)?;
+        let page = &runtime(ctx).page;
+        match op.as_str() {
+            "types" => {
+                let types = sequence_from_js(arg(args, 2), ctx, string_from_js)?;
+                page.dom
+                    .borrow_mut()
+                    .set_transition_types(root, Some(types));
+            }
+            "valid" => return Ok(view_transitions::valid_scope(page, root).into()),
+            "capture" => return Ok(view_transitions::capture(page, root).into()),
+            "play" => view_transitions::play(page, root, arg(args, 2).to_number(ctx)?),
+            "clear" => view_transitions::clear(page, root),
+            _ => return Err(type_error("Unknown transition operation")),
+        }
+        Ok(JsValue::undefined())
+    });
+    let args = [function(ctx, host, "viewTransition", 3, false).into()];
+    let api = extension_call(ctx, include_str!("extensions/view-transitions.js"), &args)?
+        .as_object()
+        .ok_or_else(|| type_error("Missing view transition API"))?;
+    *rt.view_api.borrow_mut() = Some(api.clone());
+    Ok(api)
+}
+
 fn motion_api(ctx: &mut Context) -> JsResult<JsObject> {
     let rt = runtime(ctx);
     if let Some(api) = rt.motion_api.borrow().clone() {
@@ -4877,6 +4938,9 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
             "TouchEvent" => ctx.eval(boa_engine::Source::from_bytes(include_str!(
                 "extensions/touch.js"
             )))?,
+            "ViewTransition" | "ViewTransitionTypeSet" => {
+                view_api(ctx)?.get(JsString::from(key), ctx)?
+            }
             "Animation" | "CSSAnimation" | "CSSTransition" => {
                 motion_api(ctx)?.get(JsString::from(key), ctx)?
             }
@@ -4992,7 +5056,13 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
     }
     typed::globals(ctx, realm);
     if matches!(realm, Realm::Window) {
-        for key in ["Animation", "CSSAnimation", "CSSTransition"] {
+        for key in [
+            "Animation",
+            "CSSAnimation",
+            "CSSTransition",
+            "ViewTransition",
+            "ViewTransitionTypeSet",
+        ] {
             lazy_builtin(ctx, key);
         }
         for key in ["TouchEvent", "Image", "Audio", "Option", "visualViewport"] {
