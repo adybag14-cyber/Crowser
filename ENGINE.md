@@ -195,3 +195,7 @@ The CLI moves single-job inputs into the parser. Serializing a selected HTML sub
 The [column layout code](vendor/catpaw-layout/src/tree/columns.rs) measures content at the used column width, identifies forced and avoided breaks, and balances content on either side of full-width spanners. It keeps line boxes, replaced elements and scrollable containers together where possible. Client rectangles, offsets, hit testing and painting share a fragment map. Stylo now exposes break rules, column dividers, fill and inherited line-count constraints. See [CSS Multi-column Layout](https://www.w3.org/TR/css-multicol-1/) and [CSS Fragmentation](https://www.w3.org/TR/css-break-3/).
 
 Crowser limits the number of columns and fragments per flow to 1,024 and limits recursive spanner traversal to 128 levels. The painter caps work at 16,384 column fragments per image. Nested breaks in tables, grids and flex items, decorations that repeat at a break, margin handling, transformed content, print pagination and complex spanners remain incomplete.
+
+## 0.3.0-dev.25 development
+
+Long JavaScript strings can now append short pieces without repeatedly copying the entire prefix. The [string view](vendor/boa_string/src/vtable/slice.rs) stores an immutable boundary into a shared append-only list. Reading the content materializes a contiguous buffer once per view. Pieces never point back into a prefix list. Branches and groups exceeding 2,048 pieces or 256 Ki UTF-16 code units of tail start a fresh list. Small additions retain the direct path.

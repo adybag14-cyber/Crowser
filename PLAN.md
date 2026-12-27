@@ -240,4 +240,9 @@ The [dev.13 native comparison](bench/wpt/0.3.0-dev.13/README.md) needs another 2
 
 - [x] Expose column fill, rules, forced breaks and line-count constraints, with matching layout, painting, hit testing and geometry.
 - [ ] Improve multicolumn placement of flex and grid items and nested spanners. Recheck the full selection after changes.
-- [ ] Reduce copying in repeated JavaScript string additions while preserving snapshots, mixed encodings and slices. Retry the remaining crash checks with the original limits.
+- [x] Reduce copying in repeated JavaScript string additions while preserving snapshots, mixed encodings and slices. Retry the remaining crash checks with the original limits.
+
+### Media and automation
+
+- [ ] Connect markup and script-created text tracks, load WebVTT and expose cue lists and events.
+- [ ] Recheck the remaining page deadlines in a complete optimized build. One isolated improvement still needs confirmation.

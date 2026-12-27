@@ -80,3 +80,7 @@ The [additional stylesheet](catpaw-style/src/counter-styles.css) contains the 13
 ## Multiple columns
 
 CatPaw layout, web bindings and paint share a set of column fragments. The Stylo property generator enables column rules, fill and break controls on the Servo backend. Widows and orphans use inherited positive integers and the corresponding Typed OM representation. The generator no longer counts those two properties as unknown.
+
+## Repeated JavaScript string additions
+
+[boa_string](boa_string/) is version 0.22.0, based on [Boa revision 337a3668](https://github.com/boa-dev/boa/tree/337a3668a0dc86dd401ea20906e782249a64a228/core/string). The verified crate archive SHA-256 is 30bf86c2bcff5bf2547acbfc516c5d3108ca527cb131511d749bf6fbef762c0e. Included the [MIT](boa_string/LICENSE-MIT) and [Unlicense](boa_string/LICENSE-UNLICENSE) notices from the vendored Boa engine. The local change gives long sums of small strings immutable prefix views and makes decoding to a Rust string use a direct ASCII or UTF-16 conversion. The Boa engine uses the new path for JavaScript addition.

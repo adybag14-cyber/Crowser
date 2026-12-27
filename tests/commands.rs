@@ -3673,3 +3673,30 @@ fn column_line_constraints_and_overflowing_transforms_are_observable() {
     ]);
     assert_eq!(out, json!([60, "2", "2", 40, true]));
 }
+
+#[test]
+fn growing_strings_preserve_old_snapshots_and_utf16_boundaries() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<body>",
+        "--script",
+        r#"
+        let value="x".repeat(512),saved=[],expected=[];
+        for(let i=0;i<8200;i++){
+          const chunk=i%3===0?"ab":i%3===1?"\uD83D":"\uDE80";
+          value+=chunk;expected.push(chunk);
+          if(i===11||i===3000||i===6000) saved.push([value,expected.join("")]);
+        }
+        const branch=saved[0][0]+saved[1][0].slice(-7);
+        const map=new Map([[value,1],[branch,2]]);
+        [value==="x".repeat(512)+expected.join(""),
+         saved.every(([copy,tail])=>copy==="x".repeat(512)+tail),
+         branch==="x".repeat(512)+saved[0][1]+saved[1][1].slice(-7),
+         map.get("x".repeat(512)+expected.join("")),
+         JSON.parse(JSON.stringify(value))===value,
+         (value+value).length===value.length*2]
+        "#,
+    ]);
+    assert_eq!(out, json!([true, true, true, 1, true, true]));
+}
