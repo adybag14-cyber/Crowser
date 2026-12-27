@@ -153,6 +153,14 @@ where
         sizing_mode == SizingMode::InherentSize && node_size.height.is_none() && style.size().height.is_auto()
     }) {
         let insets = if style.ratio_uses_content_box() { pb_sum } else { Size::ZERO };
+        // CSS Sizing 4: when both preferred sizes are indefinite,
+        // transfer the block constraints to the intrinsic inline size.
+        // Explicit bounds on the destination still take precedence.
+        if node_size.width.is_none() && style.size().width.is_auto() && style.is_compressible_replaced() {
+            let transfer = |height: f32| (height - insets.height).max(0.0) * ratio + insets.width;
+            let width = size.width.maybe_clamp(node_min_size.height.map(transfer), node_max_size.height.map(transfer));
+            size.width = width.maybe_clamp(node_min_size.width, node_max_size.width).max(pb_sum.width);
+        }
         let derived = (size.width - insets.width).max(0.0) / ratio + insets.height;
         size.height = derived.maybe_clamp(node_min_size.height, node_max_size.height).max(pb_sum.height);
     }

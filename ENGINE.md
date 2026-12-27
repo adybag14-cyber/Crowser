@@ -495,3 +495,7 @@ In-flow blocks split enclosing inline boxes into separate lines without changing
 ## 0.3.0-dev.87 development
 
 The first rendered HTML body supplies the [principal writing mode](https://drafts.csswg.org/css-writing-modes-4/#principal-flow) for layout when containment permits. Computed root styles retain the author’s values. Sideways writing modes project text, inline objects and text rectangles into the page. Vertical glyph selection, complex bidi ordering and some mixed-flow tables are incomplete.
+
+## 0.3.0-dev.88 development
+
+[HTML dimension hints](https://html.spec.whatwg.org/multipage/rendering.html#attributes-for-embedded-content-and-images) supply a preferred aspect ratio while the canvas buffer retains its own dimensions. Intrinsic sizes honor transferred minimum and maximum constraints. Percentage resolution through indefinite containers remains incomplete.

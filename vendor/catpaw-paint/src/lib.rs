@@ -1341,7 +1341,7 @@ impl Painter<'_> {
                                 let x = (origin_x + (glyph.y - metrics.ascent) * scale).round()
                                     + ascent;
                                 Transform::from_row(0., -scale, scale, 0., x, y)
-                            } else if style.writing_mode.is_upright() {
+                            } else if style.writing_mode.is_upright() && mode.is_text_vertical() {
                                 let bounds = path.bounds();
                                 let center = if mode.is_vertical_rl() {
                                     track - (line.block_max_coord + line.block_min_coord) * 0.5

@@ -429,3 +429,5 @@
 - 18:34–18:42 UTC. Dev.86. Normal flow passed 723/795 visual files, up 74 with no losses against dev.85. Blood passed 712 and Chromium 790. Fixed the first attempt’s indentation regression and removed trailing spaces at closing borders. Verified all 268 Rust tests, Clippy and integration checks.
 
 - 18:42–18:46 UTC. Dev.87. Writing modes passed 615/1,174 visual files, gaining 105 and losing wm-propagation-body-042.html versus dev.85. The lost case involves the orientation of generated text in sideways flow. Verified 270 Rust tests, Clippy and integrations. Published [dev.86 normal flow](bench/wpt/diagnostics/0.3.0-dev.86/README.md).
+
+- 18:46–18:51 UTC. Dev.88. Direct Chromium comparisons exposed a bitmap-size and CSS-size mix-up. Changed aspect ratio transfer and corrected an initial flex regression. CSS sizing passed 349/583 (+27) and grid items 156/201 (+4), no losses versus dev.85 in either directory. The dev.87 upright case also passed on retest. Verified all 271 Rust tests, Clippy and integrations. Published [dev.87 results](bench/wpt/diagnostics/0.3.0-dev.87/README.md).

@@ -354,6 +354,9 @@ impl LayoutTree {
                 }
                 let style = self.style_of(id);
                 compute_leaf_layout(inputs, &style, resolve_calc_value, |known, _available| {
+                    // An assigned flex or grid dimension transfers before
+                    // falling back to the independent intrinsic dimensions.
+                    let known = known.ratio_with_insets(style.aspect_ratio(), Size::ZERO);
                     let width = known.width.or(intrinsic.width);
                     let height = known.height.or(intrinsic.height);
                     match (width, height, intrinsic.ratio) {

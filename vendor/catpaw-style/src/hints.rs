@@ -59,16 +59,28 @@ pub(crate) fn declarations(dom: &Dom, id: NodeId) -> String {
     );
     let replaced = matches!(
         tag,
-        "img" | "canvas" | "video" | "iframe" | "object" | "embed" | "input"
+        "img" | "video" | "iframe" | "object" | "embed" | "input"
     );
+    // A canvas's attributes size its bitmap, not its CSS box. Both
+    // dimensions together supply an overridable preferred ratio. Images
+    // also map the lengths, but percentages cannot specify a ratio.
+    if tag == "canvas" {
+        if let (Some(w), Some(h)) = (
+            attr("width").and_then(catpaw_dom::canvas_dimension),
+            attr("height").and_then(catpaw_dom::canvas_dimension),
+        ) {
+            let _ = write!(out, "aspect-ratio:auto {w} / {h};");
+        }
+    } else if (matches!(tag, "img" | "video")
+        || (tag == "input" && attr("type").is_some_and(|s| s.eq_ignore_ascii_case("image"))))
+        && let Some(w) = attr("width").and_then(|s| length(s, true))
+        && let Some(h) = attr("height").and_then(|s| length(s, true))
+        && let (Some(w), Some(h)) = (w.strip_suffix("px"), h.strip_suffix("px"))
+    {
+        let _ = write!(out, "aspect-ratio:auto {w} / {h};");
+    }
     if replaced || table_part || tag == "hr" {
         for property in ["width", "height"] {
-            if tag == "canvas" {
-                if let Some(value) = attr(property).and_then(catpaw_dom::canvas_dimension) {
-                    let _ = write!(out, "{property}:{value}px;");
-                }
-                continue;
-            }
             if let Some(value) = attr(property).and_then(|v| length(v, true)) {
                 if (value == "0px" || value == "0%") && table_part {
                     continue;

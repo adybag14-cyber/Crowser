@@ -7111,3 +7111,27 @@ fn sideways_lr_starts_at_the_lower_edge_and_preserves_atom_sizes() {
     ]);
     assert_eq!(out, json!([80, 65, 30, 20]));
 }
+
+#[test]
+fn bitmap_dimensions_supply_canvas_ratio_without_fixed_css_lengths() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><canvas width=10 height=10 style="height:100px"></canvas><canvas width=100 height=50 style="width:200px"></canvas><canvas style="max-height:20px"></canvas><canvas style="min-height:200px"></canvas><canvas width=10 height=10 style="max-height:40px;min-width:90px"></canvas>"#,
+        "--script",
+        r#"(()=>{
+      const c=document.querySelector('canvas'), measures=Array.from(document.querySelectorAll('canvas'),e=>[e.offsetWidth,e.offsetHeight]);
+      c.width=15;
+      return [measures,c.offsetWidth,c.width,getComputedStyle(c).aspectRatio];
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            [[100, 100], [200, 100], [40, 20], [400, 200], [90, 40]],
+            150,
+            15,
+            "auto 15 / 10"
+        ])
+    );
+}

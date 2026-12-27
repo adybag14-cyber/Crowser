@@ -355,6 +355,8 @@ impl LayoutTree {
                 && h > 0
             {
                 let size = &mut b.intrinsic;
+                size.width = Some(w as f32);
+                size.height = Some(h as f32);
                 size.default_width = w as f32;
                 size.default_height = h as f32;
                 size.ratio = Some(w as f32 / h as f32);
