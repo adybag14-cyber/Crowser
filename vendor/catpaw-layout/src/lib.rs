@@ -225,6 +225,8 @@ pub struct LayoutTree {
     table_edges: HashMap<BoxId, Vec<TableEdge>>,
     column_fragments: HashMap<BoxId, Vec<ColumnFragment>>,
     hidden_anchors: std::collections::HashSet<BoxId>,
+    remembered_positions: HashMap<NodeId, anchor_position::Choice>,
+    pending_positions: HashMap<NodeId, anchor_position::Choice>,
     area_insets: HashMap<BoxId, [f32; 4]>,
     transformed_branches: std::collections::HashSet<BoxId>,
     needs_backdrop: bool,
@@ -276,7 +278,7 @@ impl LayoutTree {
 
     /// Builds and lays out the tree for the document.
     pub fn build(input: BuildInput<'_>) -> Self {
-        Self::build_reusing(input, None)
+        Self::build_reusing(input, None, HashMap::new())
     }
 
     /// Builds and lays out the tree for the document as it is now, taking
@@ -285,12 +287,17 @@ impl LayoutTree {
     /// and the layout of the subtrees that are laid out on their own
     /// (flex and grid items, atomic inline boxes, positioned boxes) for
     /// the inputs they had then.
-    pub fn rebuild(previous: LayoutTree, input: BuildInput<'_>) -> Self {
+    pub fn rebuild(mut previous: LayoutTree, input: BuildInput<'_>) -> Self {
+        let placements = std::mem::take(&mut previous.remembered_positions);
         let reuse = (previous.viewport == input.viewport).then(|| reuse::Reuse::new(previous));
-        Self::build_reusing(input, reuse)
+        Self::build_reusing(input, reuse, placements)
     }
 
-    fn build_reusing(input: BuildInput<'_>, mut reuse: Option<reuse::Reuse>) -> Self {
+    fn build_reusing(
+        input: BuildInput<'_>,
+        mut reuse: Option<reuse::Reuse>,
+        remembered_positions: HashMap<NodeId, anchor_position::Choice>,
+    ) -> Self {
         let mut tree = Self {
             axes: stylo_taffy::Axes::Horizontal,
             boxes: SlotMap::with_key(),
@@ -305,6 +312,8 @@ impl LayoutTree {
             table_edges: HashMap::new(),
             column_fragments: HashMap::new(),
             hidden_anchors: Default::default(),
+            remembered_positions,
+            pending_positions: HashMap::new(),
             area_insets: HashMap::new(),
             transformed_branches: Default::default(),
             needs_backdrop: false,

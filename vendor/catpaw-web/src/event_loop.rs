@@ -303,6 +303,7 @@ fn run_frame_callbacks(cx: &mut Cx<'_>) {
         std::mem::take(&mut raf.callbacks)
     };
     crate::layout::advance_scrolls(cx);
+    let scripted = !callbacks.is_empty();
     let timestamp = Value::Number(cx.page.clock.peek());
     for (id, callback) in callbacks {
         // An earlier callback of this frame may have cancelled this one.
@@ -319,6 +320,9 @@ fn run_frame_callbacks(cx: &mut Cx<'_>) {
     cx.checkpoint();
     crate::layout::flush_scrolls(cx.page);
     crate::intersection_observer::update(cx);
+    if scripted {
+        crate::layout::record_position_options(cx.page);
+    }
     crate::resize_observer::update(cx);
 }
 

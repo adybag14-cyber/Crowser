@@ -567,3 +567,7 @@ Position-area establishes a smaller containing rectangle for percentage sizing a
 ## 0.3.0-dev.105 development
 
 Scripted and static capture use the same form-control drawing code, including gauges, options, file labels and color swatches. Intrinsic control sizes and gauge direction follow the writing mode. Custom appearance and author background or border rules affect the native control face. Vertical text shaping within controls and some baselines remain incomplete.
+
+## 0.3.0-dev.106 development
+
+Positioned elements remember a fitting alternative across successive layout trees. The choice is checked against the originating element, layout parent, base declarations and chosen fallback. Frame processing records the last choice after script callbacks. Intermediate style reads do not commit a placement. Explicit anchor offsets within a position-area now use that track’s bounds.

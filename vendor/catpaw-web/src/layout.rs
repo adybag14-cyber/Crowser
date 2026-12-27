@@ -838,6 +838,13 @@ fn restore_anchors(
 
 /// An outstanding scroll can be observed by a listener without any
 /// explicit geometry read. Update a scrolled document at rendering time.
+pub(crate) fn record_position_options(page: &PageState) {
+    with_layout(page, |_, _| ());
+    if let Some(tree) = page.layouts.tree.borrow_mut().as_mut() {
+        tree.record_position_options();
+    }
+}
+
 pub(crate) fn flush_scrolls(page: &PageState) {
     if window_scroll(page) != (0., 0.)
         || !page.layouts.scroll_offsets.borrow().is_empty()

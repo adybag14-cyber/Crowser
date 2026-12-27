@@ -121,6 +121,23 @@ impl Area {
     }
 }
 
+/// Preserve successful placements by DOM identity across layout trees.
+/// Keep the pre-resolution styles so ordinary anchor movement does not
+/// invalidate a choice, but changes to the applicable rules do.
+#[derive(Clone)]
+pub(crate) struct Choice {
+    parent: Option<NodeId>,
+    slot: usize,
+    base: Arc<crate::ComputedValues>,
+    option: Arc<crate::ComputedValues>,
+}
+
+fn equivalent(a: &crate::ComputedValues, b: &crate::ComputedValues) -> bool {
+    a.get_box().position == b.get_box().position
+        && a.get_position() == b.get_position()
+        && a.get_margin() == b.get_margin()
+}
+
 struct Resolver<'a> {
     tree: &'a LayoutTree,
     dom: &'a Dom,
@@ -413,6 +430,13 @@ impl Resolver<'_> {
 }
 
 impl LayoutTree {
+    /// Commit at the rendering opportunity, not during an intermediate
+    /// synchronous style flush from script.
+    pub fn record_position_options(&mut self) {
+        self.remembered_positions
+            .clone_from(&self.pending_positions);
+    }
+
     /// An anchor clipped between the anchor's box and the positioned
     /// element's containing block cannot make its dependent box visible.
     fn visible_anchor(&self, anchor: BoxId, containing: Option<BoxId>, fixed: bool) -> bool {
@@ -547,21 +571,32 @@ impl LayoutTree {
                     own: candidate.writing_mode,
                 };
                 let reference = resolver.target_box(None);
-                let resolved = resolver.resolve().unwrap_or_else(|| candidate.clone());
-                let pos = resolved.get_position();
-                let static_x = pos.left.is_auto() && pos.right.is_auto();
-                let static_y = pos.top.is_auto() && pos.bottom.is_auto();
                 let area = reference
-                    .filter(|_| !pos.position_area.is_none())
+                    .filter(|_| !candidate.get_position().position_area.is_none())
                     .map(|(_, r)| {
                         Area::new(
-                            pos.position_area,
+                            candidate.get_position().position_area,
                             r,
                             containing,
                             mode,
                             candidate.writing_mode,
                         )
                     });
+                // An explicit anchor() inset is relative to the selected
+                // area, not to the unmodified containing block.
+                let mut resolver = resolver;
+                if let Some(a) = area {
+                    resolver.containing = Rect::new(
+                        containing.x + a.horizontal.start,
+                        containing.y + a.vertical.start,
+                        a.horizontal.size(),
+                        a.vertical.size(),
+                    );
+                }
+                let resolved = resolver.resolve().unwrap_or_else(|| candidate.clone());
+                let pos = resolved.get_position();
+                let static_x = pos.left.is_auto() && pos.right.is_auto();
+                let static_y = pos.top.is_auto() && pos.bottom.is_auto();
                 tree.boxes[id].style = resolved.clone();
                 tree.boxes[id].cache.clear();
                 if let Some(area) = area {
@@ -624,15 +659,34 @@ impl LayoutTree {
                 }
                 (reference, area)
             };
-            let mut winner = original.clone();
+            let parent_node = parent.and_then(|p| self.boxes[p].node);
+            let option = |slot: usize| {
+                if slot == 0 {
+                    return Some(original.clone());
+                }
+                let item = alternatives.get(slot - 1)?;
+                styles.position_try_style(dom, node, &original, item)
+            };
+            let prior = self
+                .remembered_positions
+                .get(&node)
+                .filter(|prior| prior.parent == parent_node && equivalent(&prior.base, &original))
+                .and_then(|prior| {
+                    let chosen = option(prior.slot)?;
+                    equivalent(&prior.option, &chosen).then_some((prior.slot, chosen))
+                });
+            let mut selected = prior.as_ref().map_or(0, |(slot, _)| *slot);
+            let keep = selected;
+            let mut winner = prior
+                .as_ref()
+                .map_or_else(|| original.clone(), |(_, s)| s.clone());
             let mut best = None;
             let mut last = original.clone();
             let mut anchor = None;
-            for candidate in std::iter::once(original.clone()).chain(
-                alternatives
-                    .iter()
-                    .filter_map(|item| styles.position_try_style(dom, node, &original, item)),
-            ) {
+            let remaining = (0..=alternatives.len())
+                .filter(|i| *i != keep)
+                .filter_map(|i| Some((i, option(i)?)));
+            for (slot, candidate) in std::iter::once((keep, winner.clone())).chain(remaining) {
                 let (reference, area) = layout(self, &candidate);
                 anchor = reference;
                 last = candidate.clone();
@@ -686,11 +740,23 @@ impl LayoutTree {
                 };
                 if best.is_none_or(|prior| score > prior) {
                     best = Some(score);
+                    selected = slot;
                     winner = candidate;
                 }
-                if order == Order::Normal {
+                if order == Order::Normal || (prior.is_some() && slot == keep) {
                     break;
                 }
+            }
+            if selected != 0 {
+                self.pending_positions.insert(
+                    node,
+                    Choice {
+                        parent: parent_node,
+                        slot: selected,
+                        base: original.clone(),
+                        option: winner.clone(),
+                    },
+                );
             }
             if !Arc::ptr_eq(&winner, &last) {
                 anchor = layout(self, &winner).0;

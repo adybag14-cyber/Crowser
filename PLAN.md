@@ -519,3 +519,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Share form-control rendering and verify appearance changes. Next resolve anchor offsets within the selected position area and retain successful placements across frames.
 
 - [x] Publish the ten dev.98 packages for Windows, macOS, Linux GNU, Linux musl and Android CLI. Verified SHA-256, platform and source identity for all archives.
+
+- [x] Recover the position-area-anchor scroll regression and preserve the last placement during layout updates. Recheck all files for the current main engine alongside the dev.98 preview.

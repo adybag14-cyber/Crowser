@@ -7863,3 +7863,44 @@ fn authored_progress_background_suppresses_the_native_gauge() {
     let image = image::load_from_memory(&bytes).unwrap().to_rgb8();
     assert_eq!(image.get_pixel(30, 10).0, [0, 255, 0]);
 }
+
+#[test]
+fn position_area_anchor_offsets_are_measured_from_the_selected_track() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><main style="position:relative;width:300px;height:200px"><header style="anchor-name:--a;margin-left:80px;width:40px;height:70px"></header><section id=t style="position:absolute;position-anchor:--a;position-area:bottom right;left:anchor(right);top:anchor(bottom);width:30px;height:25px"></section></main>"#,
+        "--script",
+        "[t.offsetLeft,t.offsetTop,getComputedStyle(t).inset]",
+    ]);
+    assert_eq!(out, json!([120, 70, "0px"]));
+}
+
+#[test]
+fn anchored_position_stays_stable_when_the_original_side_becomes_available() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+ main{position:relative;width:300px;height:400px}
+ header{position:relative;top:100px;left:100px;width:100px;height:100px;anchor-name:--a}
+ section{position:absolute;position-anchor:--a;position-area:top center;position-try-fallbacks:flip-block;width:100px;height:200px}
+ </style><main id=box><header id=a></header><section id=t></section></main>
+ <script>
+ const results=[];
+ requestAnimationFrame(()=>{
+  results.push(t.offsetTop);
+  requestAnimationFrame(()=>{
+    box.style.height="600px";a.style.top="210px";
+    results.push(t.offsetTop);
+    t.style.positionTryFallbacks="none";results.push(t.offsetTop);
+  });
+ });
+ </script>"#,
+        "--wait-function",
+        "results.length===3",
+        "--script",
+        "results",
+    ]);
+    assert_eq!(out, json!([200, 310, 10]));
+}
