@@ -84,8 +84,8 @@ def goal_report(results):
 
 def main():
     p=argparse.ArgumentParser()
-    p.add_argument("--version",default="0.3.0-dev.49")
-    p.add_argument("--previous",default="0.3.0-dev.40")
+    p.add_argument("--version",default="0.3.0-dev.56")
+    p.add_argument("--previous",default="0.3.0-dev.49")
     p.add_argument("--require-parity",action="store_true",help="Exit unsuccessfully when a Chromium pass is missing")
     p.add_argument("--require-functional-lead", action="store_true",
                    help="Require a strict lead over Blood on all 21,686 functional files")
@@ -98,6 +98,9 @@ def main():
     before,latest,control=previous[0],current[0],blood[0]
     gaps=any(row["need"] for row in results.values())
     extra=[]
+    if args.version=="0.3.0-dev.60":
+        extra.append("- The 48c6d55 run used 12 functional, eight visual and three crash workers, with the same inventory, controls and deadlines as dev.56. Other builds and tests can affect timing.")
+        extra.append("- This checkpoint includes joint session history, XHR, byte ranges, scoped view transitions and allocation and sandbox changes. Later parser and canvas changes are outside this comparison.")
     if args.version=="0.3.0-dev.56":
         extra.append("- The b2757cf run used 12 functional, eight visual and three crash workers on the same inventory and deadlines as dev.49. Scheduling and other builds can affect timeouts.")
         extra.append("- This checkpoint includes frame targeting, locations, agent cluster decisions, WebAssembly, CSS scoping, frame sandbox and lazy loading, custom element recursion limits and canvas stroke fixes.")

@@ -10,15 +10,15 @@ The port implements eleven page commands and the surrounding automation protocol
 
 ### Web Platform Tests
 
-[The complete native run at b965581](bench/wpt/0.3.0-dev.49/README.md) covers the same 50,743 files as the Blood control. Since 384899b, Crowser gained 424 functional files and 106 visual references on net. Reaching a strict lead over Blood still needs **1,128 more functional and 802 more visual passes**. Chromium passes 5,626 functional and 7,379 visual files that this build misses.
+[The complete native run at b2757cf](bench/wpt/0.3.0-dev.56/README.md) covers the same 50,743 files as the Blood control. Since b965581, Crowser gained 300 functional files and 6 visual references on net. Reaching a strict lead over Blood still needs **828 more functional and 796 more visual passes**. Chromium passes 5,375 functional and 7,374 visual files that this build misses.
 
-| Group | Files | Crowser 0.3.0-dev.40 | Crowser 0.3.0-dev.49 | Blood 0.1.1 | Chromium |
+| Group | Files | Crowser 0.3.0-dev.49 | Crowser 0.3.0-dev.56 | Blood 0.1.1 | Chromium |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Functional | 21,686 | 13,332 | 13,756 | 14,883 | 18,710 |
-| Visual | 27,375 | 16,861 | 16,967 | 17,768 | 23,543 |
-| Crash checks | 1,682 | 1,679 | 1,678 | 1,682 | 1,641 |
+| Functional | 21,686 | 13,756 | 14,056 | 14,883 | 18,710 |
+| Visual | 27,375 | 16,967 | 16,973 | 17,768 | 23,543 |
+| Crash checks | 1,682 | 1,678 | 1,679 | 1,682 | 1,641 |
 
-The visual count includes 499 fully white matches. The later [window and location](bench/wpt/diagnostics/0.3.0-dev.51/README.md), [origin](bench/wpt/diagnostics/0.3.0-dev.53/README.md), [cascade](bench/wpt/diagnostics/0.3.0-dev.54/README.md), [frame policy](bench/wpt/diagnostics/0.3.0-dev.55/README.md) and [iframe loading](bench/wpt/diagnostics/0.3.0-dev.56/README.md) diagnostics stay outside this score.
+The visual count includes 499 fully white matches. The later history, XHR, view-transition, memory and parser changes have separate diagnostic results.
 
 [Results by version and feature](bench/wpt/PROGRESS.md) include gained and lost passes, fully white images and per-file outcomes. A crash check asks only whether capture finished within budget. The [earlier releases](bench/wpt/README.md) use the same controls.
 

@@ -356,8 +356,13 @@ Keep the independent engine and the pinned 21,686 functional files. A strict fun
 - [ ] Carry image read permissions through canvas copies and patterns and support empty and JPEG canvas exports.
 - [x] Apply sandbox restrictions to each committed document and preserve explicit allocator settings.
 - [ ] Recheck the large SVG table allocation and range mutations on a native build.
-- [ ] Recheck the entire dev.56 build after the window, agent cluster, cascade and iframe changes.
+- [x] Recheck the entire dev.56 build after the window, agent cluster, cascade and iframe changes.
+- [ ] Measure the entire dev.60 build using the same controls and resource limits.
 
 ## Complete result for dev.49
 
 [Dev.49](bench/wpt/0.3.0-dev.49/README.md) passed 13,756 functional files, with 1,128 more needed to lead Blood. The visual group needs another 802. Check the functional milestone independently with `python tests/wpt/progress.py --require-functional-lead --check-only`. Keep the two-suite and Chromium checks separate.
+
+## Complete result for dev.56
+
+[Dev.56](bench/wpt/0.3.0-dev.56/README.md) passed 14,056 of 21,686 functional files, leaving 828 to lead Blood. There are 5,375 files Chromium passed that this build missed. The 16,973 visual passes include 499 white matches. Another 796 visual passes are needed for a strict lead on that group.
