@@ -10,17 +10,17 @@ The port implements eleven page commands and the surrounding automation protocol
 
 ### Web Platform Tests
 
-[The complete native run at 271616b](bench/wpt/0.3.0-dev.98/README.md) covers the same 50,743 files as the Blood control. **Crowser leads Blood by 240 functional files and 242 visual references.** Chromium passes 4,425 functional and 6,343 visual files that this build misses.
+[The complete native run at 2020986](bench/wpt/0.3.0-dev.106/README.md) covers the same 50,743 files as the Blood control. **Crowser leads Blood by 368 functional files and 343 visual references.** Chromium passes 4,304 functional and 6,243 visual files that this build misses.
 
-| Group | Files | Crowser 0.3.0-dev.90 | Crowser 0.3.0-dev.98 | Blood 0.1.1 | Chromium |
+| Group | Files | Crowser 0.3.0-dev.98 | Crowser 0.3.0-dev.106 | Blood 0.1.1 | Chromium |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Functional | 21,686 | 15,084 | 15,123 | 14,883 | 18,710 |
-| Visual | 27,375 | 17,520 | 18,010 | 17,768 | 23,543 |
+| Functional | 21,686 | 15,123 | 15,251 | 14,883 | 18,710 |
+| Visual | 27,375 | 18,010 | 18,111 | 17,768 | 23,543 |
 | Crash checks | 1,682 | 1,680 | 1,680 | 1,682 | 1,641 |
 
-Each functional file needs an OK harness status and every reported subtest passing. Crowser passed 2,539 functional files Blood missed. Blood passed 2,299 that Crowser missed. Since [bf03ed4](bench/wpt/0.3.0-dev.90/README.md), Crowser gained 55 functional files and lost 16. It gained 543 visual references and lost 53.
+Each functional file needs an OK harness status and every reported subtest passing. Crowser passed 2,606 functional files Blood missed. Blood passed 2,238 that Crowser missed. Since [271616b](bench/wpt/0.3.0-dev.98/README.md), Crowser gained 146 functional files and lost 18. It gained 107 visual references and lost 6.
 
-The visual count includes 488 fully white matches. Each browser renders its own reference image. These scores apply to the pinned selection on Linux x64. On the 26,857 files where no browser passed with an all-white image, Crowser leads Blood by 103. Counting only each browser’s own nonwhite passes gives Blood a 107-file lead. The [preview downloads](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.98) use the same source with portable CPU targets.
+The visual count includes 440 fully white matches. Each browser renders its own reference image. These scores apply to the pinned selection on Linux x64. On the 26,907 files where no browser passed with an all-white image, Crowser leads Blood by 203. Counting only each browser’s own nonwhite passes gives Crowser a 42-file lead. The [dev.98 preview](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.98) predates this run.
 
 [Results by version and feature](bench/wpt/PROGRESS.md) include gained and lost passes, fully white images and per-file outcomes. A crash check asks only whether capture finished within budget. The [earlier releases](bench/wpt/README.md) use the same controls.
 

@@ -8,6 +8,8 @@ The [engine guide](ENGINE.md) maps implemented features to source files and iden
 
 The [dev.98 preview](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.98) is built from [271616b](https://github.com/adybag14-cyber/Crowser/commit/271616b3567493be330ff696061f1d0dfd363d48). All ten package jobs and both Android Bionic checks passed. The Linux musl x64 package also passed the upstream MCP and saved-script checks. Both the native Linux x64 binary and this package agreed with Blood on all 364 extraction inputs. Each browser matched 359 of the original expected results. The package passed 44 of 49 JavaScript smoke checks. Five extreme recursion cases still timed out across CLI evaluation, screenshots, HTTP, WebDriver and CDP.
 
+The [dev.106 native WPT comparison](bench/wpt/0.3.0-dev.106/README.md) leads Blood by 368 functional and 343 visual files. The visual lead remains after both checks for white references. Two crash cases ran out of time on the independent engine.
+
 The [dev.98 native WPT comparison](bench/wpt/0.3.0-dev.98/README.md) first cleared both Blood totals with the same executable. Some visual references match when both images are white. The report shows the impact of two filters and the exact files Chromium passed that Crowser missed.
 
 The [dev.98 client comparison](bench/dev/CONTROLLER.md) passed 258 of 360 cases, including all 40 direct CDP cases. Blood passed 345. The remaining failures include 62 Playwright and 40 Puppeteer cases. Changes to the input and pointer implementation on main postdate this run.

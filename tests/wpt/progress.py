@@ -114,8 +114,8 @@ def visual_sensitivity(current, blood):
 
 def main():
     p=argparse.ArgumentParser()
-    p.add_argument("--version",default="0.3.0-dev.98")
-    p.add_argument("--previous",default="0.3.0-dev.90")
+    p.add_argument("--version",default="0.3.0-dev.106")
+    p.add_argument("--previous",default="0.3.0-dev.98")
     p.add_argument("--require-parity",action="store_true",help="Exit unsuccessfully when a Chromium pass is missing")
     p.add_argument("--require-functional-lead", action="store_true",
                    help="Require a strict lead over Blood on all 21,686 functional files")
@@ -128,6 +128,9 @@ def main():
     before,latest,control=previous[0],current[0],blood[0]
     gaps=any(row["need"] for row in results.values())
     extra=[]
+    if args.version=="0.3.0-dev.112":
+        extra.append("- The 466a5c8 run used the same pinned files, controls, deadlines and worker counts as dev.106. Concurrent activity can affect timing.")
+        extra.append("- This run adds DOM root tracking and cloning, keyboard and pointer state, selection and caret APIs, hit testing and SVG geometry.")
     if args.version=="0.3.0-dev.106":
         extra.append("- The 2020986 run used the same pinned files, controls, deadlines and worker counts as dev.98. Concurrent activity can affect timing.")
         extra.append("- Changes include transform-aware scrolling, smooth scroll completion, iframe layout, resolved CSS offsets, named anchor fallbacks, conditional visibility and shared control rendering.")
@@ -241,12 +244,14 @@ def main():
             areas += [k for k in ["intersection-observer", "css/css-scroll-snap", "css/css-scroll-anchoring", "css/css-anchor-position", "css/cssom-view", "content-security-policy"] if k in this]
         if args.version in ("0.3.0-dev.26", "0.3.0-dev.33", "0.3.0-dev.40"):
             areas += [k for k in ["css/css-multicol", "css/css-break"] if k in this]
-        if args.version in ("0.3.0-dev.98", "0.3.0-dev.106"):
+        if args.version in ("0.3.0-dev.98", "0.3.0-dev.106", "0.3.0-dev.112"):
             areas += [k for k in ("css/css-images", "css/css-multicol", "css/css-break",
                                    "css/css-highlight-api", "css/css-pseudo", "css/css-position",
                                    "css/cssom-view", "css/cssom", "css/css-ui", "css/css-overflow",
                                    "css/css-anchor-position", "css/css-scroll-snap", "css/css-values",
                                    "dom/nodes", "dom/ranges", "css/motion") if k in this]
+        if args.version=="0.3.0-dev.112":
+            areas += [k for k in ("shadow-dom", "selection", "html/editing") if k in this]
         areas+=sorted(rows,key=lambda k:this[k]["chromium"]-this[k]["both"],reverse=True)[:8]
         lines.extend(["### "+LABELS[kind],"",f"| Directory | Files | {args.previous} | {args.version} | Net | Blood | Chromium | Missing Chromium passes |",
                       "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"])

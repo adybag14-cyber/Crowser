@@ -536,3 +536,6 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Traverse the paint order for overlapping pointer targets. Next connect SVG hit testing and script geometry with the renderer’s transforms.
 
 - [x] Dev.112. Use local SVG bounds and transformed glyph clusters for element and Range geometry and handle image maps in hit testing. Validate transformed text, stroke-only paths and rounded boxes.
+
+- [x] Dev.106. Retain a lead on both main WPT totals and the two comparisons excluding white reference matches. Keep the full set of per-file failures and deadlines visible.
+- [ ] Dev.112. Compare the exact 466a5c8 native build on the pinned WPT set, upstream client cases, extraction and timing. Check all portable archives against the same source before publishing.
