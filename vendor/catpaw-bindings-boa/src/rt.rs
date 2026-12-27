@@ -290,6 +290,7 @@ pub struct Runtime {
     stream_api: RefCell<Option<JsObject>>,
     motion_api: RefCell<Option<JsObject>>,
     view_api: RefCell<Option<JsObject>>,
+    highlight_api: RefCell<Option<JsObject>>,
     tracks_api: RefCell<Option<JsObject>>,
     frame_intrinsics: RefCell<HashMap<NodeId, JsObject>>,
     parsers: RefCell<HashMap<NodeId, JsObject>>,
@@ -416,6 +417,7 @@ impl Runtime {
             stream_api: RefCell::new(None),
             motion_api: RefCell::new(None),
             view_api: RefCell::new(None),
+            highlight_api: RefCell::new(None),
             tracks_api: RefCell::new(None),
             frame_intrinsics: RefCell::new(HashMap::new()),
             parsers: Default::default(),
@@ -4173,6 +4175,17 @@ fn namespace_object(ctx: &Context, def: &'static NamespaceDef) -> JsObject {
     let namespace = JsObject::with_object_proto(ctx.intrinsics());
     if def.name == "CSS" {
         typed::factories(ctx, &namespace);
+        if runtime(ctx).realm.get() == Realm::Window {
+            define_attr(
+                ctx,
+                &namespace,
+                &AttrDef {
+                    name: "highlights",
+                    getter: |_, _, ctx| highlight_api(ctx)?.get(js_string!("highlights"), ctx),
+                    setter: None,
+                },
+            );
+        }
         define_op(
             ctx,
             &namespace,
@@ -4615,6 +4628,52 @@ pub(crate) fn track_call(ctx: &mut Context, key: &str, args: &[JsValue]) -> JsRe
         .as_callable()
         .ok_or_else(illegal_invocation)?
         .call(&JsValue::undefined(), args, ctx)
+}
+
+fn highlight_api(ctx: &mut Context) -> JsResult<JsObject> {
+    let rt = runtime(ctx);
+    if let Some(api) = rt.highlight_api.borrow().clone() {
+        return Ok(api);
+    }
+    let host = NativeFunction::from_copy_closure(|_, args, ctx| {
+        let rt = runtime(ctx);
+        let range = |v: &JsValue, ctx: &mut Context| object_from_js(v, I::AbstractRange, ctx);
+        match string_from_js(arg(args, 0), ctx)?.as_str() {
+            "check" => {
+                range(arg(args, 1), ctx)?;
+            }
+            "update" => {
+                let entries = sequence_from_js(arg(args, 1), ctx, |v, ctx| {
+                    let row = v
+                        .as_object()
+                        .ok_or_else(|| type_error("Invalid highlight registration"))?;
+                    let name = string_from_js(&row.get(0u32, ctx)?, ctx)?;
+                    let priority = row.get(1u32, ctx)?.to_i32(ctx)?;
+                    let ranges = sequence_from_js(&row.get(2u32, ctx)?, ctx, range)?;
+                    Ok(catpaw_web::Highlight {
+                        name,
+                        priority,
+                        ranges,
+                    })
+                })?;
+                catpaw_web::update_highlights(&rt.page, entries);
+            }
+            "hit" => {
+                let id = range(arg(args, 1), ctx)?;
+                let x = arg(args, 2).to_number(ctx)? as f32;
+                let y = arg(args, 3).to_number(ctx)? as f32;
+                return Ok(catpaw_web::highlight_hit(&rt.page, id, x, y).into());
+            }
+            _ => return Err(type_error("Unknown highlight operation")),
+        }
+        Ok(JsValue::undefined())
+    });
+    let args = [function(ctx, host, "highlights", 4, false).into()];
+    let api = extension_call(ctx, include_str!("extensions/highlights.js"), &args)?
+        .as_object()
+        .ok_or_else(|| type_error("Missing highlight API"))?;
+    *rt.highlight_api.borrow_mut() = Some(api.clone());
+    Ok(api)
 }
 
 fn view_api(ctx: &mut Context) -> JsResult<JsObject> {
@@ -5380,6 +5439,9 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
             "TouchEvent" => ctx.eval(boa_engine::Source::from_bytes(include_str!(
                 "extensions/touch.js"
             )))?,
+            "Highlight" | "HighlightRegistry" => {
+                highlight_api(ctx)?.get(JsString::from(key), ctx)?
+            }
             "ViewTransition" | "ViewTransitionTypeSet" => {
                 view_api(ctx)?.get(JsString::from(key), ctx)?
             }
@@ -5505,6 +5567,8 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
             "TransitionEvent",
             "ViewTransition",
             "ViewTransitionTypeSet",
+            "Highlight",
+            "HighlightRegistry",
         ] {
             lazy_builtin(ctx, key);
         }

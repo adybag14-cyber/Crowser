@@ -496,3 +496,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Align hoisted absolute children in the original formatting context. Next wire selected image-set densities into painting and expand gradient rendering.
 
 - [x] Paint image sets and gradient geometry. Next map DOM range boundaries onto the shaped glyph clusters and implement the highlight registry.
+
+- [x] Add text interval geometry, custom highlight registries and point queries. Next paint highlight layers and selection and expose named computed styles.

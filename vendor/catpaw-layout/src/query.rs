@@ -1085,6 +1085,131 @@ impl LayoutTree {
         self.rects_in_context(dom, owner, node)
     }
 
+    /// Map DOM UTF-16 offsets to visible clusters. Shaping runs are in
+    /// visual order, while the range endpoints use logical text offsets.
+    pub fn text_range_rects(&self, dom: &Dom, node: NodeId, start: u32, end: u32) -> Vec<Rect> {
+        let Some(&owner) = self.inline_owner.get(node) else {
+            return Vec::new();
+        };
+        let Some(context) = self.boxes[owner].inline.as_ref() else {
+            return Vec::new();
+        };
+        let Some(text) = dom.node(node).as_text() else {
+            return Vec::new();
+        };
+        let mode = self.boxes[owner].style.writing_mode;
+        let mut clusters = Vec::new();
+        for (row, line) in context.layout.lines().enumerate() {
+            for item in line.items() {
+                let parley::PositionedLayoutItem::GlyphRun(run) = item else {
+                    continue;
+                };
+                if node_of_brush(run.style().brush) != node {
+                    continue;
+                }
+                let rect = self.run_rect(dom, owner, line.metrics(), &run);
+                let mut offset = 0.;
+                for c in run.run().visual_clusters() {
+                    if node_of_brush(c.first_style().brush) != node {
+                        continue;
+                    }
+                    let span = c.text_range();
+                    let width = c.advance();
+                    let bounds = if mode.is_vertical() {
+                        let y = if mode.is_sideways_lr() {
+                            rect.bottom() - offset - width
+                        } else {
+                            rect.y + offset
+                        };
+                        Rect::new(rect.x, y, rect.width, width)
+                    } else {
+                        Rect::new(rect.x + offset, rect.y, width, rect.height)
+                    };
+                    clusters.push((span, row, bounds, c.is_rtl() ^ mode.is_sideways_lr()));
+                    offset += width;
+                }
+            }
+        }
+        clusters.sort_by_key(|(span, ..)| span.start);
+        clusters.dedup_by_key(|(span, ..)| span.start);
+        let mut raw = text.chars().peekable();
+        let mut cursor = 0u32;
+        let mut lines: Vec<(usize, bool, Rect)> = Vec::new();
+        let mut caret = None;
+        for (span, row, rect, reverse) in clusters {
+            let Some(shaped) = context.text.get(span) else {
+                continue;
+            };
+            let first = shaped.chars().next();
+            if first.is_some_and(|c| !c.is_ascii_whitespace()) {
+                while raw.peek().is_some_and(|c| c.is_ascii_whitespace()) {
+                    raw.next();
+                    cursor += 1;
+                }
+            }
+            let lo = cursor;
+            for _ in shaped.chars() {
+                if let Some(c) = raw.next() {
+                    cursor += c.len_utf16() as u32;
+                }
+            }
+            let edge = |trailing: bool| {
+                if mode.is_vertical() {
+                    Rect::new(
+                        rect.x,
+                        if reverse ^ trailing {
+                            rect.bottom()
+                        } else {
+                            rect.y
+                        },
+                        rect.width,
+                        0.,
+                    )
+                } else {
+                    Rect::new(
+                        if reverse ^ trailing {
+                            rect.right()
+                        } else {
+                            rect.x
+                        },
+                        rect.y,
+                        0.,
+                        rect.height,
+                    )
+                }
+            };
+            if end <= lo {
+                if caret.is_none() || start == lo {
+                    caret = Some(edge(false));
+                }
+                break;
+            }
+            if start >= cursor {
+                caret = Some(edge(true));
+                continue;
+            }
+            // A boundary within a surrogate pair or a typographic cluster
+            // includes that unit in its entirety.
+            if let Some((last, rtl, bounds)) = lines.last_mut()
+                && *last == row
+                && *rtl == reverse
+            {
+                *bounds = bounds.union(&rect);
+            } else {
+                lines.push((row, reverse, rect));
+            }
+        }
+        if lines.is_empty()
+            && let Some(caret) = caret
+        {
+            lines.push((0, false, caret));
+        }
+        lines
+            .into_iter()
+            .flat_map(|(_, _, r)| self.fragment_rects(owner, r, true))
+            .collect()
+    }
+
     fn rects_in_context(&self, dom: &Dom, owner: BoxId, node: NodeId) -> Vec<Rect> {
         let fragments = self.inline_fragments(dom, owner, node);
         let count = fragments.len();

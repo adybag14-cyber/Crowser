@@ -307,6 +307,16 @@ pub fn check_visibility(page: &PageState, node: NodeId, opacity: bool, visibilit
 }
 
 /// The rectangles of a node in viewport coordinates, one per fragment.
+pub(crate) fn text_range_rects(page: &PageState, node: NodeId, start: u32, end: u32) -> Vec<Rect> {
+    with_layout(page, |tree, dom| {
+        let fixed = in_fixed(tree, node);
+        tree.text_range_rects(dom, node, start, end)
+            .into_iter()
+            .map(|r| to_viewport(page, r, fixed))
+            .collect()
+    })
+}
+
 pub(crate) fn client_rects(page: &PageState, node: NodeId) -> Vec<Rect> {
     with_layout(page, |tree, dom| {
         let fixed = in_fixed(tree, node);

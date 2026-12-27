@@ -6,8 +6,8 @@
 //! a registry of weak ids, so a range script has let go of is swept like
 //! any other object.
 //!
-//! Without layout, `getBoundingClientRect()` is an empty rectangle, and
-//! `getClientRects()` is absent.
+//! CSSOM geometry and custom highlights share the same selected text
+//! fragments and live boundary points.
 
 use std::cell::RefCell;
 use std::cmp::Ordering;
@@ -149,35 +149,96 @@ fn common_ancestor(dom: &Dom, start: Boundary, end: Boundary) -> NodeId {
 
 // ----------------------------------------------------------- range access
 
-/// The rectangles of the nodes a range touches: its start and end
-/// containers and whatever lies between them.
-fn range_rects(cx: &Cx<'_>, id: ObjectId) -> Fallible<Vec<catpaw_layout::Rect>> {
-    let (start, end, collapsed) = range(cx, id, |r| (r.start.node, r.end.node, r.start == r.end))?;
-    if collapsed {
-        // A caret: no width, at the start of what the node is rendered in.
-        return Ok(crate::layout::client_rects(cx.page, start)
-            .into_iter()
-            .next()
-            .map(|r| catpaw_layout::Rect::new(r.x, r.y, 0.0, r.height))
-            .into_iter()
-            .collect());
+/// The script registry retains the wrappers for these range IDs.
+pub struct Highlight {
+    pub name: String,
+    pub priority: i32,
+    pub ranges: Vec<ObjectId>,
+}
+
+pub fn update_highlights(page: &PageState, mut entries: Vec<Highlight>) {
+    entries.sort_by_key(|entry| entry.priority);
+    *page.highlights.borrow_mut() = entries;
+    crate::event_loop::request_frame(page);
+}
+
+pub(crate) fn highlight_parts(page: &PageState, id: ObjectId) -> Vec<(NodeId, u32, u32)> {
+    let Some((start, end)) = page.try_with::<RangeObject, _>(id, |r| (r.start, r.end)) else {
+        return Vec::new();
+    };
+    let dom = page.dom.borrow();
+    if start == end
+        || !dom.is_connected(start.node)
+        || !dom.is_connected(end.node)
+        || start.offset > node_length(&dom, start.node)
+        || end.offset > node_length(&dom, end.node)
+    {
+        return Vec::new();
     }
-    let mut nodes = vec![start];
-    if end != start {
-        let dom = cx.dom();
-        let mut current = dom.next_in_preorder(start, dom.root_of(start));
-        while let Some(node) = current {
-            nodes.push(node);
-            if node == end {
-                break;
+    fragments(&dom, start, end)
+        .into_iter()
+        .filter_map(|(n, span)| {
+            let (lo, hi) = span?;
+            (hi > lo).then_some((n, lo, hi))
+        })
+        .collect()
+}
+
+pub fn highlight_hit(page: &PageState, id: ObjectId, x: f32, y: f32) -> bool {
+    highlight_parts(page, id).into_iter().any(|(node, lo, hi)| {
+        crate::layout::text_range_rects(page, node, lo, hi)
+            .iter()
+            .any(|r| r.contains(x, y))
+    })
+}
+
+/// CSSOM View includes each selected element whose parent is not
+/// selected, plus the selected part of every text node in tree order.
+pub(crate) fn fragments(
+    dom: &Dom,
+    start: Boundary,
+    end: Boundary,
+) -> Vec<(NodeId, Option<(u32, u32)>)> {
+    let mut result = Vec::new();
+    if dom.root_of(start.node) != dom.root_of(end.node)
+        || position(dom, start, end) == Ordering::Greater
+    {
+        return result;
+    }
+    let common = common_ancestor(dom, start, end);
+    for n in std::iter::once(common).chain(dom.descendants(common)) {
+        if matches!(dom.kind(n), NodeKind::Text(_)) {
+            if n == start.node || n == end.node || contained(dom, n, start, end) {
+                let lo = if n == start.node { start.offset } else { 0 };
+                let hi = if n == end.node {
+                    end.offset
+                } else {
+                    node_length(dom, n)
+                };
+                result.push((n, Some((lo, hi))));
             }
-            current = dom.next_in_preorder(node, dom.root_of(start));
+        } else if dom.is_element(n)
+            && contained(dom, n, start, end)
+            && !dom
+                .parent(n)
+                .is_some_and(|parent| contained(dom, parent, start, end))
+        {
+            result.push((n, None));
         }
-        drop(dom);
     }
+    result
+}
+
+fn range_rects(cx: &Cx<'_>, id: ObjectId) -> Fallible<Vec<catpaw_layout::Rect>> {
+    let (start, end) = bounds(cx, id)?;
+    let parts = fragments(&cx.dom(), start, end);
     let mut rects = Vec::new();
-    for node in nodes {
-        rects.extend(crate::layout::client_rects(cx.page, node));
+    for (node, part) in parts {
+        if let Some((lo, hi)) = part {
+            rects.extend(crate::layout::text_range_rects(cx.page, node, lo, hi));
+        } else {
+            rects.extend(crate::layout::client_rects(cx.page, node));
+        }
     }
     Ok(rects)
 }
@@ -1084,9 +1145,13 @@ impl web::RangeImpl for Web {
     }
 
     fn get_bounding_client_rect(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<ObjectId> {
-        let rect = range_rects(cx, this)?
-            .into_iter()
+        let fragments = range_rects(cx, this)?;
+        let rect = fragments
+            .iter()
+            .copied()
+            .filter(|r| r.width != 0. && r.height != 0.)
             .reduce(|a, b| a.union(&b))
+            .or_else(|| fragments.first().copied())
             .unwrap_or_default();
         Ok(crate::layout::rect_object(cx.page, rect))
     }

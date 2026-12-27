@@ -7437,3 +7437,53 @@ fn image_sets_and_gradient_geometry_are_painted_at_the_selected_resolution() {
     assert_eq!(pixel(40, 150), [0, 128, 0]);
     assert!((84..=87).contains(&pixel(0, 180)[0]));
 }
+
+#[test]
+fn ranges_and_highlight_hits_share_partial_text_and_live_boundaries() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><body style="margin:0;font:16px/20px monospace"><div id=t>ABCDEF</div>"#,
+        "--script",
+        r#"let r=document.createRange(),n=t.firstChild;
+ r.setStart(n,1); r.setEnd(n,3);
+ const bounds=()=>{let a=r.getBoundingClientRect();return [Math.round(a.x),Math.round(a.width)]};
+ const old=bounds(),h=new Highlight(r,r),s=new StaticRange({startContainer:n,startOffset:0,endContainer:n,endOffset:2});
+ const other=new Highlight(s); h.priority=4;
+ const registry=CSS.highlights;
+ registry.set('main',h).set('under',other);
+ const before=registry.highlightsFromPoint(14,10);
+ const outside=registry.highlightsFromPoint(53,10);
+ n.insertData(0,'A');
+ const after=bounds(); r.collapse(true);
+ const hits=registry.highlightsFromPoint(14,10);
+ [old,h.size,before.length,before[0].highlight===h,before[0].ranges[0]===r,outside.length,after,bounds(),hits.length,Array.from(registry.keys())]"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            [10, 19],
+            1,
+            2,
+            true,
+            true,
+            0,
+            [19, 19],
+            [19, 0],
+            1,
+            ["main", "under"]
+        ])
+    );
+}
+
+#[test]
+fn range_geometry_splits_collapsed_space_and_includes_contained_elements() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><body style="margin:0;font:16px/20px monospace"><div id=t>A   BCD</div><div id=u>AB<span>CD</span>EF</div>"#,
+        "--script",
+        r#"let r=document.createRange();r.setStart(t.firstChild,2);r.setEnd(t.firstChild,3);const space=r.getBoundingClientRect();r.selectNodeContents(u);[Math.round(space.x),space.width,[...r.getClientRects()].map(a=>[Math.round(a.x),Math.round(a.width)])]"#,
+    ]);
+    assert_eq!(out, json!([19, 0, [[0, 19], [19, 19], [19, 19], [39, 19]]]));
+}

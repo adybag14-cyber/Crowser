@@ -69,6 +69,7 @@ mod performance;
 pub mod profile;
 pub mod promises;
 mod range;
+pub use range::{Highlight, highlight_hit, update_highlights};
 mod referrer;
 pub mod reflect;
 mod refresh;

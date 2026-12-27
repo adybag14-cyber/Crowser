@@ -531,3 +531,7 @@ Absolute and fixed descendants positioned against a more distant containing bloc
 ## 0.3.0-dev.96 development
 
 Image sets use the CSS engine’s selected candidate. Natural raster and SVG dimensions account for the selected density. Color interpolation includes missing stop resolution, transition hints and bounded sampling in the specified color space. Repeating and conic images use the actual stop period. Ellipses use both radii and CSS side or corner extents.
+
+## 0.3.0-dev.97 development
+
+Ranges map UTF-16 endpoints onto visual glyph clusters and group selected fragments by line and direction. Highlight and HighlightRegistry retain live and static ranges, registration order and priority. Point queries use the same text geometry and gate shadow roots. Highlight painting and named pseudo styles follow separately. Generated text and some transformations of source text still lack an exact offset map.

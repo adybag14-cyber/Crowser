@@ -446,6 +446,7 @@ pub struct PageState {
     pub(crate) fonts: crate::fonts::FontSets,
     /// The live ranges, kept up to date with the tree.
     pub(crate) ranges: crate::range::Ranges,
+    pub(crate) highlights: RefCell<Vec<crate::range::Highlight>>,
     /// The document's named properties (`document.myForm`).
     pub(crate) document_names: crate::document::DocumentNames,
     /// The `blob:` URLs the page made.
@@ -602,6 +603,7 @@ impl PageState {
             custom_elements: Default::default(),
             fonts: Default::default(),
             ranges: Default::default(),
+            highlights: Default::default(),
             document_names: Default::default(),
             blob_urls: Default::default(),
             reactions: Default::default(),
