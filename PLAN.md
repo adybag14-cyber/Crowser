@@ -526,3 +526,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [ ] Close the 107-file deficit when discounting each browser’s own all-white matches. Check progress on dev.106. Target the 4,425 functional and 6,343 visual Chromium-only passes and two outstanding crash deadlines.
 
 - [x] Improve nested DOM construction and cloning while retaining cycle prevention. Next address CSS hover and text editing in real browser clients.
+
+- [x] Check controller text input and hover against both upstream clients. Next expose caret positions from rendered text, including shadow-root retargeting.

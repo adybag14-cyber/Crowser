@@ -344,10 +344,37 @@ fn target_at(cx: &Cx<'_>, x: f32, y: f32) -> Option<NodeId> {
 /// An element and the elements it is in, innermost first: what the
 /// pointer is over when it is over the element.
 fn hover_chain(dom: &Dom, el: NodeId) -> Vec<NodeId> {
-    std::iter::once(el)
-        .chain(dom.ancestors(el))
+    std::iter::successors(Some(el), |&n| dom.parent(n).or_else(|| dom.shadow_host(n)))
         .filter(|&n| dom.is_element(n))
         .collect()
+}
+
+fn set_pointer_state(cx: &Cx<'_>, nodes: &[NodeId], active: bool, value: bool) {
+    let mut dom = cx.dom_mut();
+    for &node in nodes {
+        if dom.element(node).is_some_and(|e| {
+            if active {
+                e.pointer_active != value
+            } else {
+                e.hovered != value
+            }
+        }) && let Some(el) = dom.element_mut(node)
+        {
+            if active {
+                el.pointer_active = value;
+            } else {
+                el.hovered = value;
+            }
+        }
+    }
+}
+
+fn active_chain(cx: &Cx<'_>, node: NodeId, value: bool) {
+    if !cx.dom().contains(node) {
+        return;
+    }
+    let chain = hover_chain(&cx.dom(), node);
+    set_pointer_state(cx, &chain, true, value);
 }
 
 /// Makes `target` the element under the pointer at `x`, `y` (with
@@ -378,6 +405,8 @@ fn hover(cx: &mut Cx<'_>, target: NodeId, x: f32, y: f32, buttons: u16) {
             .collect();
         (left, entered)
     };
+    set_pointer_state(cx, &left, false, false);
+    set_pointer_state(cx, &entered, false, true);
     if let Some(old) = previous {
         let mut state = mouse_state(cx, x, y, 0, buttons, 0);
         state.related_target = Some(EventTargetRef::Node(target));
@@ -406,7 +435,13 @@ fn hover(cx: &mut Cx<'_>, target: NodeId, x: f32, y: f32, buttons: u16) {
 /// and leave events where the element under it changes, then
 /// `pointermove` and `mousemove`.
 fn move_pointer(cx: &mut Cx<'_>, x: f32, y: f32, buttons: u16) -> Option<NodeId> {
-    let target = target_at(cx, x, y)?;
+    let Some(target) = target_at(cx, x, y) else {
+        if let Some(old) = cx.page.input.hover.take().filter(|&n| cx.dom().contains(n)) {
+            let chain = hover_chain(&cx.dom(), old);
+            set_pointer_state(cx, &chain, false, false);
+        }
+        return None;
+    };
     cx.page.input.pointer.set((x, y));
     hover(cx, target, x, y, buttons);
     let state = mouse_state(cx, x, y, 0, buttons, 0);
@@ -429,6 +464,8 @@ fn cancel_pointer(cx: &mut Cx<'_>, x: f32, y: f32) {
         return;
     };
     let left = hover_chain(&cx.dom(), old);
+    set_pointer_state(cx, &left, false, false);
+    set_pointer_state(cx, &left, true, false);
     let state = mouse_state(cx, x, y, 0, 0, 0);
     fire_pointer(cx, old, "pointercancel", false, state.clone());
     fire_pointer(cx, old, "pointerout", true, state.clone());
@@ -517,8 +554,8 @@ impl ClickOptions {
 /// the pending click without synthesizing another press.
 pub fn mouse_button(cx: &mut Cx<'_>, x: f32, y: f32, pressed: bool, options: Option<ClickOptions>) {
     let Some(o) = options else {
-        if !pressed {
-            cx.page.input.down_target.set(None);
+        if !pressed && let Some((node, _)) = cx.page.input.down_target.take() {
+            active_chain(cx, node, false);
         }
         return;
     };
@@ -529,12 +566,24 @@ pub fn mouse_button(cx: &mut Cx<'_>, x: f32, y: f32, pressed: bool, options: Opt
             return;
         };
         cx.page.input.down_target.set(Some((target, o.button)));
+        if o.button == 0 {
+            active_chain(cx, target, true);
+        }
         let down = o.state(cx, x, y, o.bit(), count);
         let pointer = fire_pointer(cx, target, "pointerdown", true, down.clone());
         let allow = !pointer || fire_pointer(cx, target, "mousedown", true, down);
         if allow {
             let focus = focus_target(&cx.dom(), target);
             focus_for_input(cx, focus);
+            if o.button == 0
+                && count >= 3
+                && let Some(field) = focus
+            {
+                let kind = editable(&cx.dom(), field);
+                if let Some(kind) = kind {
+                    select_all(cx, field, kind);
+                }
+            }
         }
         if o.button == 2 {
             let menu = o.state(cx, x, y, o.bit(), count);
@@ -542,6 +591,9 @@ pub fn mouse_button(cx: &mut Cx<'_>, x: f32, y: f32, pressed: bool, options: Opt
         }
     } else {
         let origin = cx.page.input.down_target.take();
+        if let Some((node, _)) = origin {
+            active_chain(cx, node, false);
+        }
         let Some(target) = target_at(cx, x, y) else {
             return;
         };
@@ -893,31 +945,178 @@ fn keyboard_target(cx: &Cx<'_>) -> Option<NodeId> {
         })
 }
 
-/// Edits the value of an editable element through `beforeinput` and
-/// `input`; `false` when `beforeinput` was cancelled.
+/// Script and native keyboard input share a single UTF-16 selection.
+pub fn selection(page: &crate::PageState, node: NodeId) -> Option<(u32, u32, &'static str)> {
+    page.form_state
+        .borrow()
+        .get(&node)
+        .and_then(|s| s.text_selection)
+}
+pub fn set_selection(page: &crate::PageState, node: NodeId, a: u32, b: u32, direction: &str) {
+    let dir = match direction {
+        "forward" => "forward",
+        "backward" => "backward",
+        _ => "none",
+    };
+    page.input.all_selected.set(None);
+    page.form_state
+        .borrow_mut()
+        .entry(node)
+        .or_default()
+        .text_selection = Some((a, b, dir));
+}
+
+fn select_all(cx: &mut Cx<'_>, el: NodeId, kind: Editable) {
+    if kind == Editable::Content {
+        cx.page.input.all_selected.set(Some(el));
+        return;
+    }
+    let end = control_value(cx, el, kind).encode_utf16().count() as u32;
+    set_selection(cx.page, el, 0, end, "none");
+    crate::text_selection_changed(cx, el, true);
+}
+
+fn selection_bounds(cx: &Cx<'_>, el: NodeId, len: usize) -> (usize, usize, bool) {
+    if cx.page.input.all_selected.get() == Some(el) {
+        return (0, len, false);
+    }
+    let (a, b, dir) = selection(cx.page, el).unwrap_or((len as u32, len as u32, "none"));
+    (
+        (a as usize).min(len),
+        (b as usize).min(len),
+        dir == "backward",
+    )
+}
+
+fn step(text: &[u16], at: usize, forward: bool) -> usize {
+    let mut next = if forward {
+        (at + 1).min(text.len())
+    } else {
+        at.saturating_sub(1)
+    };
+    if next > 0
+        && next < text.len()
+        && (0xd800..=0xdbff).contains(&text[next - 1])
+        && (0xdc00..=0xdfff).contains(&text[next])
+    {
+        if forward { next += 1 } else { next -= 1 }
+    }
+    next
+}
+
+fn move_caret(cx: &mut Cx<'_>, el: NodeId, kind: Editable, key: &Key) {
+    if kind == Editable::Content {
+        cx.page.input.all_selected.set(None);
+        return;
+    }
+    let text = control_value(cx, el, kind)
+        .encode_utf16()
+        .collect::<Vec<_>>();
+    let (a, b, backward) = selection_bounds(cx, el, text.len());
+    let (origin, at) = if backward { (b, a) } else { (a, b) };
+    let extend = key.modifiers.shift;
+    let to = match key.key.as_str() {
+        "Home" => text[..at]
+            .iter()
+            .rposition(|&u| u == 10)
+            .map_or(0, |i| i + 1),
+        "End" => text[at..]
+            .iter()
+            .position(|&u| u == 10)
+            .map_or(text.len(), |i| at + i),
+        "ArrowLeft" if !extend && a != b => a,
+        "ArrowRight" if !extend && a != b => b,
+        "ArrowLeft" => step(&text, at, false),
+        "ArrowRight" => step(&text, at, true),
+        "ArrowUp" => 0,
+        "ArrowDown" => text.len(),
+        _ => return,
+    };
+    let from = if extend { origin } else { to };
+    let (lo, hi) = (from.min(to), from.max(to));
+    if (lo, hi) != (a, b) {
+        set_selection(
+            cx.page,
+            el,
+            lo as u32,
+            hi as u32,
+            if from > to {
+                "backward"
+            } else if from < to {
+                "forward"
+            } else {
+                "none"
+            },
+        );
+        crate::text_selection_changed(cx, el, lo != hi);
+    }
+}
+
 fn edit_value(
     cx: &mut Cx<'_>,
     el: NodeId,
     kind: Editable,
     input_type: &str,
     data: Option<String>,
-    edit: impl FnOnce(String) -> String,
 ) -> bool {
-    if !fire_input(cx, el, "beforeinput", input_type, data.clone()) {
+    if !fire_input(cx, el, "beforeinput", input_type, data.clone()) || !cx.dom().contains(el) {
         return false;
     }
-    // A selection of everything is replaced by the edit.
-    let current = if cx.page.input.all_selected.get() == Some(el) {
-        cx.page.input.all_selected.set(None);
-        String::new()
-    } else {
-        control_value(cx, el, kind)
+    let mut text = control_value(cx, el, kind)
+        .encode_utf16()
+        .collect::<Vec<_>>();
+    let (mut a, mut b, _) = selection_bounds(cx, el, text.len());
+    if kind == Editable::Content && cx.page.input.all_selected.get() != Some(el) {
+        a = text.len();
+        b = a;
+    }
+    let replacement = match input_type {
+        "insertLineBreak" => "\n",
+        "insertReplacementText" => {
+            a = 0;
+            b = text.len();
+            data.as_deref().unwrap_or("")
+        }
+        "deleteContentBackward" => {
+            if a == b {
+                a = step(&text, a, false);
+            }
+            ""
+        }
+        "deleteContentForward" => {
+            if a == b {
+                b = step(&text, b, true);
+            }
+            ""
+        }
+        _ => data.as_deref().unwrap_or(""),
     };
-    let next = edit(current);
-    set_control_value(cx, el, kind, next);
+    if a == b && replacement.is_empty() {
+        return true;
+    }
+    let caret = a + replacement.encode_utf16().count();
+    text.splice(a..b, replacement.encode_utf16());
+    set_control_value(cx, el, kind, String::from_utf16_lossy(&text));
+    cx.page.input.all_selected.set(None);
+    if kind != Editable::Content {
+        set_selection(cx.page, el, caret as u32, caret as u32, "none");
+        crate::text_selection_changed(cx, el, false);
+    }
     cx.page.input.typed.set(true);
     fire_input(cx, el, "input", input_type, data);
     true
+}
+
+/// IME and automation insertion replace the current selection in one edit.
+pub fn insert_text(cx: &mut Cx<'_>, text: &str) -> Result<(), InputError> {
+    let Some(node) = keyboard_target(cx) else {
+        return Err(InputError::Detached);
+    };
+    let kind = editable(&cx.dom(), node);
+    if let Some(kind) = kind {
+        edit_value(cx, node, kind, "insertText", Some(text.into()));
+    }
+    Ok(())
 }
 
 /// Types text into the focused element, one character at a time, as key
@@ -1020,9 +1219,7 @@ fn key_default(cx: &mut Cx<'_>, target: NodeId, key: &Key, kind: Option<Editable
                         forms::implicit_submission(cx, target);
                     }
                     ("Enter", Some(Editable::TextArea)) | ("Enter", Some(Editable::Content)) => {
-                        edit_value(cx, target, kind.unwrap(), "insertLineBreak", None, |v| {
-                            v + "\n"
-                        });
+                        edit_value(cx, target, kind.unwrap(), "insertLineBreak", None);
                     }
                     ("Enter", None) | (" ", None) => {
                         // Buttons, links and checkboxes activate from the keyboard.
@@ -1047,15 +1244,7 @@ fn key_default(cx: &mut Cx<'_>, target: NodeId, key: &Key, kind: Option<Editable
                         }
                     }
                     (_, Some(editable)) => {
-                        let text = text.clone();
-                        edit_value(
-                            cx,
-                            target,
-                            editable,
-                            "insertText",
-                            Some(text.clone()),
-                            |v| v + &text,
-                        );
+                        edit_value(cx, target, editable, "insertText", Some(text.clone()));
                     }
                     _ => default_done = false,
                 }
@@ -1069,12 +1258,12 @@ fn key_default(cx: &mut Cx<'_>, target: NodeId, key: &Key, kind: Option<Editable
                             cx,
                             target,
                             editable,
-                            "deleteContentBackward",
-                            None,
-                            |mut v| {
-                                v.pop();
-                                v
+                            if key.key == "Delete" {
+                                "deleteContentForward"
+                            } else {
+                                "deleteContentBackward"
                             },
+                            None,
                         );
                     }
                 }
@@ -1089,12 +1278,12 @@ fn key_default(cx: &mut Cx<'_>, target: NodeId, key: &Key, kind: Option<Editable
                         && kind.is_some() =>
                 {
                     default_done = true;
-                    cx.page.input.all_selected.set(Some(target));
+                    select_all(cx, target, kind.unwrap());
                 }
-                "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown" | "Home" | "End"
-                    if !key.modifiers.shift =>
-                {
-                    cx.page.input.all_selected.set(None);
+                "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown" | "Home" | "End" => {
+                    if let Some(kind) = kind {
+                        move_caret(cx, target, kind, key);
+                    }
                 }
                 _ => {}
             }
@@ -1177,14 +1366,7 @@ pub fn fill(cx: &mut Cx<'_>, el: NodeId, text: &str) -> Result<(), InputError> {
     focus_for_input(cx, focus);
     let text = text.to_string();
     if control_value(cx, el, kind) != text {
-        edit_value(
-            cx,
-            el,
-            kind,
-            "insertReplacementText",
-            Some(text.clone()),
-            |_| text,
-        );
+        edit_value(cx, el, kind, "insertReplacementText", Some(text));
         cx.page.input.typed.set(false);
         events::fire(cx, EventTargetRef::Node(el), "change", true, false);
     }

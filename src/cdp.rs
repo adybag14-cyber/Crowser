@@ -1159,22 +1159,9 @@ impl Connection {
                 self.b.sync()
             }
             "Input.insertText" => {
-                let t = self.b.tab_mut()?;
-                let expr = format!(
-                    r#"(()=>{{
-                    const field=document.activeElement;
-                    if(!field||!['INPUT','TEXTAREA'].includes(field.tagName))return false;
-                    const text={};
-                    const a=field.selectionStart??field.value.length,b=field.selectionEnd??a;
-                    field.value=field.value.slice(0,a)+text+field.value.slice(b);
-                    field.setSelectionRange?.(a+text.length,a+text.length);
-                    field.dispatchEvent(new Event('input',{{bubbles:true}}));return true;
-                }})()"#,
-                    quote(s("text"))
-                );
-                if t.eval(&expr)? != true {
-                    t.live()?.type_text(s("text"))?
-                }
+                let page = self.b.tab_mut()?.live()?;
+                let frame = page.current_frame();
+                page.input_in(frame, |cx| input::insert_text(cx, s("text")))?;
             }
             "Input.dispatchKeyEvent" => {
                 let page = self.b.tab_mut()?.live()?;

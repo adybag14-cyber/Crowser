@@ -575,3 +575,7 @@ Positioned elements remember a fitting alternative across successive layout tree
 ## 0.3.0-dev.107 development
 
 Tree-root lookup uses the current light tree. Inserting a leaf avoids walking its new ancestors when no host relationship is possible. A cross-tree move updates the roots of its ordinary descendants and keeps template and shadow trees separate. Clones are linked top down with an explicit work list. Moving a large subtree across roots still visits each moved node.
+
+## 0.3.0-dev.108 development
+
+Script and keyboard edits share UTF-16 offsets and direction. Arrow keys, range replacement, triple-click selection and insertText use the same editing state. Pointer movement updates the hit element and ancestor hover state before dispatch. Press and release expose active state to selectors. Complex graphemes, pointer capture, vertical caret navigation and editing of rich content remain partial.

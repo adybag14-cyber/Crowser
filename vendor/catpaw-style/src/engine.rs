@@ -1247,6 +1247,12 @@ pub(crate) fn element_state(dom: &Dom, id: NodeId) -> ElementState {
     let Some(el) = dom.element(id) else {
         return state;
     };
+    if el.hovered {
+        state.insert(ElementState::HOVER);
+    }
+    if el.pointer_active {
+        state.insert(ElementState::ACTIVE);
+    }
     if !el.is_html() {
         return state;
     }

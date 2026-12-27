@@ -70,6 +70,8 @@ pub struct ElementData {
     /// participate in the style journal without synthesizing mutations.
     pub focused: bool,
     pub focus_within: bool,
+    pub hovered: bool,
+    pub pointer_active: bool,
     pub checked: Option<bool>,
     pub value_empty: Option<bool>,
     /// Direction of the first strong character in a dirty text control.
@@ -108,6 +110,8 @@ impl ElementData {
             defer_registry: false,
             focused: false,
             focus_within: false,
+            hovered: false,
+            pointer_active: false,
             checked: None,
             value_empty: None,
             value_rtl: None,

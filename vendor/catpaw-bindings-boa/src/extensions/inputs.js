@@ -19,7 +19,10 @@
   if (name === "HTMLInputElement" || name === "HTMLTextAreaElement") {
     const input = name === "HTMLInputElement";
     const selectable = e => !input || ["text","search","url","tel","password"].includes(e.type);
-    const state = new WeakMap();
+    const state = {
+      get(e) { return selectionChanged(e); },
+      set(e, [a,b,direction]) { selectionChanged(e,a,b,direction); }
+    };
     const value = Object.getOwnPropertyDescriptor(proto, "value");
     function get(e) {
       const current = value.get.call(e);

@@ -77,12 +77,27 @@ try {
   await enter("keyDown","\r");
   await enter("keyUp");
   assert.equal((await run("editField.value")).result.value,"\n\n");
+  await run("editField.value='A😀B';editField.setSelectionRange(1,3)");
+  await send("Input.insertText",{text:"é"});
+  assert.equal((await run("[editField.value,editField.selectionStart,editField.selectionEnd].join('|')")).result.value,"AéB|2|2");
+  await send("Input.dispatchKeyEvent",{type:"rawKeyDown",key:"ArrowLeft",code:"ArrowLeft"});
+  await send("Input.insertText",{text:"好"});
+  assert.equal((await run("editField.value")).result.value,"A好éB");
+  await run("editField.addEventListener('beforeinput',e=>e.preventDefault(),{once:true})");
+  await send("Input.insertText",{text:"ignored"});
+  assert.equal((await run("editField.value")).result.value,"A好éB");
   await run(`document.body.innerHTML='<button style="height:44px;width:110px">Go</button>';
     const mouseLog=[];
     for(const type of ["mousedown","mouseup","click"])document.body.addEventListener(type,()=>mouseLog.push(type))`);
   const click=(type,button)=>send("Input.dispatchMouseEvent",{type,button,x:20,y:20,clickCount:1});
+  await send("Input.dispatchMouseEvent",{type:"mouseMoved",x:20,y:20});
+  // Bare :hover and :active have a link-only quirk on a BackCompat document.
+  assert.equal((await run("document.querySelector('button').matches('button:hover') && document.body.matches('body:hover')")).result.value,true);
+  assert.equal((await run("document.querySelector('button').matches(':hover')")).result.value, (await run("document.compatMode")).result.value==="CSS1Compat");
   await click("mousePressed","left");
+  assert.equal((await run("document.querySelector('button').matches('button:active')")).result.value,true);
   await click("mouseReleased","none");
+  assert.equal((await run("document.querySelector('button').matches('button:active')")).result.value,false);
   assert.equal((await run("mouseLog.join()")).result.value,"mousedown");
   await click("mousePressed","left");
   await click("mouseReleased","left");

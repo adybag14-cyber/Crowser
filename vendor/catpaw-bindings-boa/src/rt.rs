@@ -4047,6 +4047,29 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
         let iface = def.id;
         let emit = NativeFunction::from_copy_closure(move |_, args, ctx| {
             let node = node_from_js(arg(args, 0), iface, ctx)?;
+            if args.len() == 1 {
+                let Some((a, b, direction)) =
+                    catpaw_web::input::selection(&runtime(ctx).page, node)
+                else {
+                    return Ok(JsValue::undefined());
+                };
+                return Ok(JsArray::from_iter(
+                    [
+                        JsValue::from(a),
+                        JsValue::from(b),
+                        JsValue::from(JsString::from(direction)),
+                    ],
+                    ctx,
+                )
+                .into());
+            }
+            if args.len() == 4 {
+                let a = arg(args, 1).to_u32(ctx)?;
+                let b = arg(args, 2).to_u32(ctx)?;
+                let d = string_from_js(arg(args, 3), ctx)?;
+                catpaw_web::input::set_selection(&runtime(ctx).page, node, a, b, &d);
+                return Ok(JsValue::undefined());
+            }
             with_cx(ctx, |cx| {
                 catpaw_web::text_selection_changed(cx, node, arg(args, 1).to_boolean())
             });

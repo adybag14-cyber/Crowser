@@ -504,6 +504,7 @@ impl BaseUrl {
 pub struct FormControlState {
     pub custom_validation: String,
     pub value: Option<String>,
+    pub text_selection: Option<(u32, u32, &'static str)>,
     pub checked: Option<bool>,
     /// An option's selectedness, once script or the user set it.
     pub selected: Option<bool>,
