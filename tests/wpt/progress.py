@@ -90,10 +90,32 @@ def goal_report(results):
     return lines
 
 
+def visual_sensitivity(current, blood):
+    """Keep strict totals intact and show the effect of all-white matches."""
+    rows = [(row["crowser"], blood[key]["blood"], row["chromium"])
+            for key, row in current.items() if key[0] == "reftest"]
+    common = [row for row in rows if "pass-blank" not in row]
+    nonwhite = [sum(row[i] == "pass" for row in rows) for i in range(3)]
+    comparable = [sum(row[i] == "pass" for row in common) for i in range(3)]
+    lines = [
+        "## Visual sensitivity to all-white matches", "",
+        "Some tests intentionally render an empty page. Two missing features can also produce identical white images. The main score counts all matches. These two additional comparisons leave the scoring rules unchanged.", "",
+        "| Comparison | IDs | Crowser | Blood | Chromium | Crowser minus Blood |",
+        "| --- | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for title, files, scores in [
+        ("Count only nonwhite passes for each engine", len(rows), nonwhite),
+        ("Remove every ID with an all-white pass in any engine", len(common), comparable),
+    ]:
+        c, b, chrome = scores
+        lines.append(f"| {title} | {files:,} | {c:,} | {b:,} | {chrome:,} | {c-b:+,} |")
+    return lines
+
+
 def main():
     p=argparse.ArgumentParser()
-    p.add_argument("--version",default="0.3.0-dev.90")
-    p.add_argument("--previous",default="0.3.0-dev.85")
+    p.add_argument("--version",default="0.3.0-dev.98")
+    p.add_argument("--previous",default="0.3.0-dev.90")
     p.add_argument("--require-parity",action="store_true",help="Exit unsuccessfully when a Chromium pass is missing")
     p.add_argument("--require-functional-lead", action="store_true",
                    help="Require a strict lead over Blood on all 21,686 functional files")
@@ -106,6 +128,9 @@ def main():
     before,latest,control=previous[0],current[0],blood[0]
     gaps=any(row["need"] for row in results.values())
     extra=[]
+    if args.version=="0.3.0-dev.106":
+        extra.append("- The 2020986 run used the same pinned files, controls, deadlines and worker counts as dev.98. Concurrent activity can affect timing.")
+        extra.append("- Changes include transform-aware scrolling, smooth scroll completion, iframe layout, resolved CSS offsets, named anchor fallbacks, conditional visibility and shared control rendering.")
     if args.version=="0.3.0-dev.98":
         extra.append("- The 271616b run used the same pinned files, controls, deadlines and worker counts as dev.90. Concurrent activity can affect timing.")
         extra.append("- Changes include wrapped columns and fragmentation, text breaks and tabs, SVG transforms, grid and flex positioning, image sets, gradient paint, text ranges, selection and CSS highlights.")
@@ -189,6 +214,7 @@ def main():
     for kind,label in LABELS.items():
         r=results[kind]
         lines.append(f"| {label} | {r['gained']:,} | {r['lost']:,} | {r['current']-r['previous']:+,} | {r['both']:,} | {r['need']:,} | {r['port_gap']:,} | {r['extra']:,} |")
+    lines.extend(["", *visual_sensitivity(current[1],blood[1])])
     f=results["testharness"]
     v=results["reftest"]
     fg=latest["groups"]["testharness"]["all"]
@@ -215,6 +241,12 @@ def main():
             areas += [k for k in ["intersection-observer", "css/css-scroll-snap", "css/css-scroll-anchoring", "css/css-anchor-position", "css/cssom-view", "content-security-policy"] if k in this]
         if args.version in ("0.3.0-dev.26", "0.3.0-dev.33", "0.3.0-dev.40"):
             areas += [k for k in ["css/css-multicol", "css/css-break"] if k in this]
+        if args.version in ("0.3.0-dev.98", "0.3.0-dev.106"):
+            areas += [k for k in ("css/css-images", "css/css-multicol", "css/css-break",
+                                   "css/css-highlight-api", "css/css-pseudo", "css/css-position",
+                                   "css/cssom-view", "css/cssom", "css/css-ui", "css/css-overflow",
+                                   "css/css-anchor-position", "css/css-scroll-snap", "css/css-values",
+                                   "dom/nodes", "dom/ranges", "css/motion") if k in this]
         areas+=sorted(rows,key=lambda k:this[k]["chromium"]-this[k]["both"],reverse=True)[:8]
         lines.extend(["### "+LABELS[kind],"",f"| Directory | Files | {args.previous} | {args.version} | Net | Blood | Chromium | Missing Chromium passes |",
                       "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"])

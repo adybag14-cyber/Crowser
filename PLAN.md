@@ -458,7 +458,7 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 
 - [x] Run every selected ID and check the published summaries. The functional gate passes at 15,035 of 21,686, ahead of Blood by 152. Chromium passes 18,710.
 - [ ] Retain the functional lead while recovering the ten lost passes, including flex baseline layout, frame content and cue scheduling.
-- [ ] Close the visual deficit. The 17,088 visual passes trail Blood by 680. A strict lead requires 681 more. Start with CSS2, writing modes and text layout.
+- [x] Close the dev.85 visual deficit. Dev.98 gained 922 visual matches over dev.85 and leads Blood by 242.
 - [ ] Address the 4,508 functional and 7,271 visual Chromium passes still missing. Crash checks remain separate.
 
 ## Dev.85 speed comparison
@@ -471,7 +471,7 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [ ] Split inline boxes around in-flow block descendants and keep their fragments addressable for geometry and painting.
 - [ ] Correct bidirectional placement of atomic boxes, vertical and sideways flow, and text wrapping.
 - [ ] Investigate multicolumn fragmentation, positioned descendants, motion paths and other shared reference failures.
-- [ ] Recheck the same complete 50,743 IDs against Blood and Chromium. Maintain the functional lead and keep visual matches, blank matches and crash outcomes separate.
+- [x] Recheck the same complete 50,743 IDs against Blood and Chromium. Maintain the functional lead and keep visual matches, blank matches and crash outcomes separate.
 
 - [x] Dev.86 splits nested inline boxes and resolves bidirectional inline objects. The normal-flow diagnostic reached 723/795. Verify again in the combined native run.
 
@@ -500,7 +500,7 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Add text interval geometry, custom highlight registries and point queries. Next paint highlight layers and selection and expose named computed styles.
 
 - [x] Paint named highlights and selection. Validate the combined dev.98 source under the native configuration on all 50,743 IDs and check the 10 portable archives separately.
-- [ ] Require positive functional and visual leads over Blood, track all Chromium-only passes, and retain the prior release as a control.
+- [x] Require positive functional and visual leads over Blood, track all Chromium-only passes, and retain the prior release as a control.
 
 - [x] Include transformed descendants in scroll extents and support negative scroll axes. Next animate smooth scrolls and implement completion and interruption across independent ports. Dev.99 follows the measured dev.98 source.
 
@@ -521,3 +521,6 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Publish the ten dev.98 packages for Windows, macOS, Linux GNU, Linux musl and Android CLI. Verified SHA-256, platform and source identity for all archives.
 
 - [x] Recover the position-area-anchor scroll regression and preserve the last placement during layout updates. Recheck all files for the current main engine alongside the dev.98 preview.
+
+- [x] [Dev.98](bench/wpt/0.3.0-dev.98/README.md) passes both Blood file-count gates on a single native binary. Leads of 240 functional and 242 visual files. A separate common nonwhite selection favors Crowser by 103.
+- [ ] Close the 107-file deficit when discounting each browser’s own all-white matches. Check progress on dev.106. Target the 4,425 functional and 6,343 visual Chromium-only passes and two outstanding crash deadlines.

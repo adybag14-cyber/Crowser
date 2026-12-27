@@ -126,6 +126,7 @@ For the next two checkpoints keep the same three commands and concurrency counts
 | 1454fd5 | 0.3.0-dev.85 | independent85 | ind85 |
 | bf03ed4 | 0.3.0-dev.90 | independent90 | ind90 |
 | 271616b | 0.3.0-dev.98 | independent98 | ind98 |
+| 2020986 | 0.3.0-dev.106 | independent106 | ind106 |
 
 The final controller and streaming run uses additional workers to shorten the overall run. This changes scheduling pressure and can affect timeouts. The case list, per-file limits, flags, references and controls are unchanged. The 0.3.0-dev.4 build is used for the separate 360-case protocol matrix.
 
@@ -182,6 +183,8 @@ This local replay is a diagnostic. The original report uses all RGBA bytes from 
 ## Independent engine goal
 
 The [dev.85 comparison](../../bench/wpt/0.3.0-dev.85/README.md) reached the functional milestone with 15,035 passes, 152 ahead of Blood. Run `python tests/wpt/progress.py --require-functional-lead --check-only` against a complete published comparison. With the pinned Blood 0.1.1 control, 14,884 passes are required. The gate validates the full inventory and never adds later directory results to the total.
+
+The [dev.98 comparison](../../bench/wpt/0.3.0-dev.98/README.md) first cleared both thresholds on a single binary, with 15,123 functional passes and 18,010 visual matches. The additional white-image table shows how the outcome changes under two filters. It counts only nonwhite passes per browser, then independently compares the common set of IDs that had no all-white pass in any browser. These filters leave the main inventory and lead checks unchanged.
 
 Run `python tests/wpt/progress.py --require-blood-lead --check-only` to verify the latest published comparison. Set `--version` and `--previous` explicitly for older comparisons. This requires both file totals to exceed the corresponding Blood control. Ties fail. The command checks the same ID inventory, selection and Chromium control and reports each side's unique passes. Crash checks are counted separately. Use `--require-parity` for the stronger criterion of covering every Chromium pass, including crash tests.
 

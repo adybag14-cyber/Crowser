@@ -1,6 +1,6 @@
 """The lead criterion is independent of Chromium and crashes."""
 from unittest import TestCase, main
-from progress import blood_lead, functional_lead, goal_report
+from progress import blood_lead, functional_lead, goal_report, visual_sensitivity
 
 
 class GoalTest(TestCase):
@@ -30,6 +30,21 @@ class GoalTest(TestCase):
 
     def test_tie_needs_one_more(self):
         self.assertIn("| Functional files | 20 | 20 | +0 | 1 |", goal_report(self.results(0,-1)))
+
+    def test_white_sensitivity_uses_one_shared_set_and_preserves_totals(self):
+        current = {
+            ("reftest", "a"): dict(crowser="pass-blank", chromium="pass"),
+            ("reftest", "b"): dict(crowser="pass", chromium="pass-blank"),
+            ("reftest", "c"): dict(crowser="fail", chromium="pass"),
+            ("reftest", "d"): dict(crowser="pass", chromium="fail"),
+            ("testharness", "e"): dict(crowser="pass", chromium="pass"),
+        }
+        blood = {k: dict(blood=status) for k, status in zip(current,
+                 ["pass", "fail", "pass", "pass-blank", "fail"])}
+        lines = visual_sensitivity(current, blood)
+        self.assertTrue(lines[-2].endswith("| 4 | 2 | 2 | 2 | +0 |"))
+        self.assertTrue(lines[-1].endswith("| 1 | 0 | 1 | 1 | -1 |"))
+        self.assertEqual(current[("reftest", "a")]["crowser"], "pass-blank")
 
     def test_mismatched_file_totals_are_rejected(self):
         counts=self.results(1,2)
