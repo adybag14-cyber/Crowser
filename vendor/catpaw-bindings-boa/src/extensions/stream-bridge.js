@@ -109,5 +109,12 @@
     const stream = exposed.get(native);
     return !!(stream && stream._disturbed);
   }
-  return { ...api, wrap, fromJS, reserve, check, move, tee, disturbed };
+  function textStream(native) {
+    // A null body stays unused. Each read returns a new, closed stream.
+    if (native == null) return new ReadableStream({ start(c) { c.close(); } });
+    check(native);
+    const source = wrap(native, false);
+    return ReadableStream.prototype.pipeThrough.call(source, new TextDecoderStream());
+  }
+  return { ...api, wrap, fromJS, reserve, check, move, tee, disturbed, textStream };
 }

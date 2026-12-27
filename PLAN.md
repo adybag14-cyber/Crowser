@@ -541,3 +541,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [ ] Dev.112. Compare the exact 466a5c8 native build on the pinned WPT set, upstream client cases, extraction and timing. Check all portable archives against the same source before publishing.
 
 - [x] Dev.113. Correct orthogonal block sizing, inline bidi isolates and overrides, RTL whitespace and plaintext paragraph direction. Validate all selected writing-mode tests and white-space visual comparisons independently from the full release run.
+
+- [x] Dev.114. Implement Fetch body textStream, Headers ByteString conversion ordering and lossless Response.json serialization. Keep the debug deadlines separate from the full release results.

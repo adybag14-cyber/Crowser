@@ -8226,3 +8226,45 @@ fn orthogonal_padding_uses_the_outer_inline_basis() {
     ]);
     assert_eq!(out, json!([48, 48, 0, 0]));
 }
+
+#[test]
+fn fetch_text_stream_uses_the_live_body_and_respects_locks() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<title>Body</title>",
+        "--script",
+        r#"(async()=>{
+        const read=async s=>{let text="";for await(let part of s)text+=part;return text};
+        const r=new Response(new ReadableStream({start(c){c.enqueue(new Uint8Array([0xef,0xbb]));c.enqueue(new Uint8Array([0xbf,65,0xc3]));c.enqueue(new Uint8Array([0xa9]));c.close()}}));
+        const s=r.textStream(), used=r.bodyUsed;
+        const q=new Request("https://example.test/",{method:"POST",body:"ok"});
+        let reader=q.body.getReader(), locked=false, consumed=false;
+        try{q.textStream()}catch(e){locked=e instanceof TypeError}
+        reader.releaseLock();
+        const value=await read(q.textStream());
+        try{q.textStream()}catch(e){consumed=e instanceof TypeError}
+        const n=new Response(null);
+        return [used,await read(s),locked,value,consumed,await read(n.textStream()),await read(n.textStream()),n.bodyUsed];
+    })()"#,
+    ]);
+    assert_eq!(out, json!([true, "Aé", true, "ok", true, "", "", false]));
+}
+
+#[test]
+fn headers_validate_bytes_before_reading_more_properties_and_json_preserves_surrogates() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<title>ByteString</title>",
+        "--script",
+        r#"(async()=>{
+        let reads=0, errors=0;
+        for(const input of [{get ["\u1234"](){reads++;return "v"}},{a:"\u1234",get next(){reads++;return "v"}}]){
+            try{new Headers(input)}catch(e){if(e instanceof TypeError)errors++}
+        }
+        return [reads,errors,new URLSearchParams({"\u1234":"ok"}).get("\u1234"),await Response.json("\udc00").text()];
+    })()"#,
+    ]);
+    assert_eq!(out, json!([0, 2, "ok", "\"\\udc00\""]));
+}

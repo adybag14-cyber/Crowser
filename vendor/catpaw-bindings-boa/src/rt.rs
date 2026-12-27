@@ -1481,6 +1481,15 @@ fn key_to_string(key: &PropertyKey) -> Option<String> {
 pub fn record_from_js<T>(
     v: &JsValue,
     ctx: &mut Context,
+    f: impl FnMut(&JsValue, &mut Context) -> JsResult<T>,
+) -> JsResult<Vec<(String, T)>> {
+    convert_record(v, ctx, Ok, f)
+}
+
+fn convert_record<T>(
+    v: &JsValue,
+    ctx: &mut Context,
+    key_from_string: impl Fn(String) -> JsResult<String>,
     mut f: impl FnMut(&JsValue, &mut Context) -> JsResult<T>,
 ) -> JsResult<Vec<(String, T)>> {
     let obj = v
@@ -1496,10 +1505,60 @@ pub fn record_from_js<T>(
         }
         let name =
             key_to_string(&key).ok_or_else(|| type_error("Cannot convert symbol to string"))?;
+        let name = key_from_string(name)?;
         let value = obj.get(key, ctx)?;
         out.push((name, f(&value, ctx)?));
     }
     Ok(out)
+}
+
+/// Web IDL converts record keys before reading their values. Headers
+/// use ByteString for both, unlike URLSearchParams' USVString records.
+fn headers_ctor(target: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    use catpaw_web::generated::{HeadersImpl, StringSequenceSequenceOrStringStringRecord as Init};
+    fn byte_string(s: String) -> JsResult<String> {
+        if s.chars().any(|ch| ch as u32 > 255) {
+            return Err(type_error("Header contains a non-byte character"));
+        }
+        Ok(s)
+    }
+    let convert = |v: &JsValue, ctx: &mut Context| byte_string(string_from_js(v, ctx)?);
+    require_new(target, "Headers")?;
+    let value = arg(args, 0);
+    let init = if value.is_undefined() {
+        None
+    } else if is_iterable(value, ctx)? {
+        Some(Init::StringSequenceSequence(sequence_from_js(
+            value,
+            ctx,
+            |row, ctx| sequence_from_js(row, ctx, convert),
+        )?))
+    } else {
+        Some(Init::StringStringRecord(convert_record(
+            value,
+            ctx,
+            byte_string,
+            convert,
+        )?))
+    };
+    let id = with_cx(ctx, |cx| {
+        <catpaw_web::Web as HeadersImpl>::constructor(cx, init)
+    })
+    .map_err(|e| exception_to_js(e, ctx))?;
+    wrap_constructed_object(id, target, I::Headers, ctx)
+}
+
+/// Keep the original JavaScript data until JSON serialization. A Rust
+/// String conversion would replace unpaired UTF-16 surrogates too early.
+fn response_json(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    use catpaw_web::generated::{ResponseImpl, ResponseInit};
+    require_args(args, 1, "Response.json")?;
+    let value = Value::Opaque(root(args[0].clone()));
+    let init = ResponseInit::from_js(arg(args, 1), ctx)?;
+    let result = with_cx(ctx, |cx| {
+        <catpaw_web::Web as ResponseImpl>::json(cx, value, init)
+    });
+    ret(result, ctx)
 }
 
 pub fn dictionary_object(v: &JsValue, name: &str) -> JsResult<Option<JsObject>> {
@@ -2648,27 +2707,25 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
         define_op(ctx, member_holder, op);
     }
     overlay_api::install(ctx, member_holder, def.id);
-    if def.id == I::Blob {
-        let text = NativeFunction::from_copy_closure(|this, _, ctx| {
-            let id = this_object(this, I::Blob, ctx)?;
-            let stream = with_cx(ctx, |cx| {
-                <catpaw_web::Web as catpaw_web::generated::BlobImpl>::stream(cx, id)
-            });
-            let value = ret(stream, ctx)?;
-            let stream = body_stream(value, false, ctx)?;
-            let pipe = stream
-                .as_object()
-                .ok_or_else(illegal_invocation)?
-                .get(js_string!("pipeThrough"), ctx)?
-                .as_callable()
-                .ok_or_else(illegal_invocation)?;
-            let ctor = ctx
-                .global_object()
-                .get(js_string!("TextDecoderStream"), ctx)?
-                .as_object()
-                .ok_or_else(illegal_invocation)?;
-            let transform = ctor.construct(&[], None, ctx)?;
-            pipe.call(&stream, &[transform.into()], ctx)
+    if matches!(def.id, I::Request | I::Response | I::Blob) {
+        let interface = def.id;
+        let text = NativeFunction::from_copy_closure(move |this, _, ctx| {
+            use catpaw_web::{
+                Web,
+                generated::{BlobImpl, BodyImpl},
+            };
+            let id = this_object(this, interface, ctx)?;
+            let stream = if interface == I::Blob {
+                let result = with_cx(ctx, |cx| <Web as BlobImpl>::stream(cx, id));
+                ret(result, ctx)?
+            } else {
+                if body_used(id, ctx)? {
+                    return Err(type_error("Body has already been used"));
+                }
+                let result = with_cx(ctx, |cx| <Web as BodyImpl>::body(cx, id));
+                ret(result, ctx)?
+            };
+            stream_call("textStream", &[stream], ctx)
         });
         member_holder.insert_property(
             js_string!("textStream"),
@@ -3685,6 +3742,8 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
         ctx,
         NativeFunction::from_fn_ptr(if def.id == I::ImageData {
             image_data_ctor
+        } else if def.id == I::Headers {
+            headers_ctor
         } else if def.id == I::CustomElementRegistry {
             |target, _, ctx| {
                 require_new(target, "CustomElementRegistry")?;
@@ -3768,7 +3827,19 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
         define_attr(ctx, &constructor, attr);
     }
     for op in def.static_ops {
-        define_op(ctx, &constructor, op);
+        if def.id == I::Response && op.name == "json" {
+            define_op(
+                ctx,
+                &constructor,
+                &OpDef {
+                    name: op.name,
+                    length: op.length,
+                    func: response_json,
+                },
+            );
+        } else {
+            define_op(ctx, &constructor, op);
+        }
     }
     for (name, value) in def.consts {
         let descriptor = PropertyDescriptor::builder()

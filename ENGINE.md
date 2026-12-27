@@ -601,3 +601,7 @@ Inline SVG elements retain local bounds and a transform into the outer viewport.
 ## 0.3.0-dev.113 development
 
 Orthogonal block roots now [fit their content](https://www.w3.org/TR/css-writing-modes-3/#orthogonal-auto) in the perpendicular space. A fixed maximum on an otherwise indefinite containing block can reduce the viewport fallback. Inline directional spans supply paired controls to the Unicode bidi resolver, while an empty isolate creates no line. The line breaker measures trailing space before reordering. Plaintext paragraphs choose their direction again at a forced break. Complex mixed typography, alignment in vertical grids, percentage edges combined with percentage sizes and some nested scrollports remain partial.
+
+## 0.3.0-dev.114 development
+
+Request and Response textStream methods consume the live byte stream through a streaming UTF-8 decoder. A null body stays unused. A locked or previously consumed stream throws. The Headers constructor checks a record's ByteString keys before reading its values, while URLSearchParams retains Unicode keys. Response.json preserves the original JavaScript value for serialization, including lone UTF-16 surrogates. Progressive network response delivery, other realms and full HTTP header fidelity remain incomplete.
