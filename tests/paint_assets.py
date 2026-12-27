@@ -430,3 +430,18 @@ with tempfile.TemporaryDirectory() as root:
                            (24,52):white,(48,18):white,(38,85):white}.items():
         assert image.getpixel(point)==expected,(point,image.getpixel(point),expected)
     print("Perspective projection and hidden backface pixels passed")
+
+    page.write_text("""<!doctype html><style>
+        body{margin:0}main{position:fixed;inset:0;z-index:100;background:red}
+        dialog{border:0;padding:0;margin:auto;background:lime}
+        article{width:40px;height:40px}
+        dialog::backdrop{background:var(--shade,blue)}
+        #second::backdrop{inset:30px;background:black}
+        #second{width:20px;height:20px;background:white}
+        </style><main></main><dialog id=first><article></article></dialog>
+        <dialog id=second></dialog><script>first.showModal();second.showModal()</script>""")
+    image=capture(page.as_uri())
+    for point,expected in {(5,5):blue,(35,35):(0,0,0),(64,45):(0,0,0),
+                           (80,60):white,(110,98):blue}.items():
+        assert image.getpixel(point)==expected,(point,image.getpixel(point),expected)
+    print("Viewport backdrop boxes paint below their own modal in opening order")

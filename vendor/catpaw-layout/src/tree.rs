@@ -954,11 +954,15 @@ impl LayoutTree {
                 );
             (inset, margin, auto, size)
         };
+        let style = &self.boxes[child].style;
+        use style::values::computed::Size as CssSize;
+        let fit_width = matches!(style.clone_width(), CssSize::FitContent);
+        let fit_height = matches!(style.clone_height(), CssSize::FitContent);
         let known = Size {
             width: match (inset.left, inset.right, size.width) {
                 (Some(l), Some(r), None) if !replaced => {
                     let stretch = (padding_box.width - l - r - margin.left - margin.right).max(0.);
-                    if justify.is_some_and(|a| !a.stretch) {
+                    if fit_width || justify.is_some_and(|a| !a.stretch) {
                         let mut measure = |width| {
                             self.compute_child_layout(
                                 child.to_taffy(),
@@ -997,7 +1001,9 @@ impl LayoutTree {
                 (_, _, w) => w,
             },
             height: match (inset.top, inset.bottom, size.height) {
-                (Some(t), Some(b), None) if !replaced && !align.is_some_and(|a| !a.stretch) => {
+                (Some(t), Some(b), None)
+                    if !replaced && !fit_height && !align.is_some_and(|a| !a.stretch) =>
+                {
                     Some((padding_box.height - t - b - margin.top - margin.bottom).max(0.0))
                 }
                 (_, _, h) => h,
@@ -1019,7 +1025,7 @@ impl LayoutTree {
         // Auto margins absorb the free space only for a definite pair of
         // insets and a non-auto size (including a replaced natural size).
         if let (Some(left), Some(right)) = (inset.left, inset.right)
-            && (size.width.is_some() || replaced)
+            && (size.width.is_some() || fit_width || replaced)
         {
             let free =
                 padding_box.width - output.size.width - left - right - margin.left - margin.right;
@@ -1035,7 +1041,7 @@ impl LayoutTree {
             }
         }
         if let (Some(top), Some(bottom)) = (inset.top, inset.bottom)
-            && (size.height.is_some() || replaced)
+            && (size.height.is_some() || fit_height || replaced)
         {
             let free =
                 padding_box.height - output.size.height - top - bottom - margin.top - margin.bottom;

@@ -5073,3 +5073,70 @@ fn dialog_commands_sources_and_constructor_state() {
         ])
     );
 }
+
+#[test]
+fn backdrops_have_inherited_variables_and_a_separate_viewport_box() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>dialog{--shade:rgb(14, 31, 63);overlay:auto !important}
+dialog::backdrop{background:var(--shade);inset:0;position:fixed}
+dialog:modal{overlay:none!important;padding:0;border:none}article{width:90px;height:68px}</style>
+<dialog id="popup"><article></article></dialog>"#,
+        "--script",
+        r#"const state=()=>getComputedStyle(popup).overlay;
+        const a=[state()]; popup.showModal(); const b=getComputedStyle(popup,'::backdrop');
+        a.push(state(),b.overlay,b.backgroundColor,b.position,popup.offsetWidth,popup.offsetHeight,
+        popup.getBoundingClientRect().x===(innerWidth-90)/2,popup.getBoundingClientRect().y===(innerHeight-68)/2);
+        popup.style.setProperty('--shade','blue');a.push(getComputedStyle(popup,'::backdrop').backgroundColor);
+        popup.close();a.push(state());a"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            "none",
+            "auto",
+            "none",
+            "rgb(14, 31, 63)",
+            "fixed",
+            90,
+            68,
+            true,
+            true,
+            "rgb(0, 0, 255)",
+            "none"
+        ])
+    );
+}
+
+#[test]
+fn perspective_applies_to_flat_children_not_all_positioned_descendants() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+        body{margin:0}main,section,div{width:120px;height:90px}main{position:relative;perspective:200px}
+        div{transform:translateZ(-200px);position:absolute;left:0;top:0}
+        </style><main id="outer"><section id="middle"><div id="panel"></div></section></main>"#,
+        "--script",
+        r#"const measure=()=>{const r=panel.getBoundingClientRect();return [r.x,r.y,r.width,r.height].map(v=>Math.round(v*10000)/10000)};
+        const a=[measure()];middle.style.display="inline";a.push(measure());outer.appendChild(panel);a.push(measure());a"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([[0, 0, 120, 90], [0, 0, 120, 90], [30, 22.5, 60, 45]])
+    );
+}
+
+#[test]
+fn pseudo_style_queries_resolve_author_rules_in_place() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>input::placeholder{color:rgb(1, 2, 3)}li::marker{color:green}input::file-selector-button{padding-left:11px}</style>
+        <input id="txt" placeholder="Enter"><li id="item">Hello</li><input type="file" id="upload">"#,
+        "--script",
+        r#"[getComputedStyle(txt,'::placeholder').color,getComputedStyle(item,'::marker').color,getComputedStyle(upload,'::file-selector-button').paddingLeft]"#,
+    ]);
+    assert_eq!(out, json!(["rgb(1, 2, 3)", "rgb(0, 128, 0)", "11px"]));
+}

@@ -391,7 +391,7 @@ impl LayoutTree {
                 .then(&Transform3D::translation(x, y, z))
         };
         let mut m = about(m, x, y, z);
-        if let Some(parent) = b.parent
+        if let Some(&parent) = self.perspective_parents.get(&id)
             && let Perspective::Length(distance) = self.get(parent).style.clone_perspective()
         {
             let origin = self.get(parent).style.clone_perspective_origin();
@@ -415,6 +415,18 @@ impl LayoutTree {
             && matches!(bx.overflow_x, Overflow::Visible | Overflow::Clip)
             && matches!(bx.overflow_y, Overflow::Visible | Overflow::Clip)
             && !paint_contained(style)
+    }
+
+    pub fn is_backdrop(&self, id: BoxId) -> bool {
+        !self.backdrop_owners.is_empty() && self.backdrop_owners.contains_key(&id)
+    }
+
+    pub fn separate_backface_children(&self, id: BoxId) -> bool {
+        self.preserves_depth(id)
+            || (!transformed(&self.boxes[id].style)
+                && self.boxes[id]
+                    .parent
+                    .is_some_and(|p| self.preserves_depth(p)))
     }
 
     pub fn local_projection(&self, id: BoxId) -> Option<crate::projection::Projection> {
@@ -712,11 +724,6 @@ impl LayoutTree {
                 layout.location.y = y - base_y;
             }
         }
-        self.top_layer = dom
-            .top_layer()
-            .iter()
-            .filter_map(|&(el, _)| self.box_of(el))
-            .collect();
         let mut order = std::mem::take(&mut self.oof_root);
         order.sort_by_key(|id| self.stacking_key(*id));
         self.oof_root = order;
@@ -1318,7 +1325,7 @@ impl LayoutTree {
         let projection = self.local_projection(id);
         let hidden = projection.is_some_and(|p| p.hidden);
         let (px, py) = if let Some(matrix) = projection {
-            if hidden && !self.preserves_depth(id) {
+            if hidden && !self.separate_backface_children(id) {
                 return None;
             }
             matrix.inverse()?.map(px, py)?
@@ -1422,6 +1429,9 @@ impl LayoutTree {
     /// The element a box stands for: its own, or for an anonymous box the
     /// nearest ancestor's.
     pub fn element_of(&self, id: BoxId) -> Option<NodeId> {
+        if let Some(&owner) = self.backdrop_owners.get(&id) {
+            return Some(owner);
+        }
         let mut current = Some(id);
         while let Some(b) = current {
             if let Some(node) = self.boxes[b].node {

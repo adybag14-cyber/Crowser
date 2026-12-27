@@ -214,6 +214,8 @@ pub struct LayoutTree {
     /// group. Its layout parent and coordinates remain unchanged.
     pub(crate) viewport_layers: HashMap<BoxId, Vec<BoxId>>,
     pub(crate) top_layer: Vec<BoxId>,
+    backdrop_owners: HashMap<BoxId, NodeId>,
+    perspective_parents: HashMap<BoxId, BoxId>,
     /// Track positions retained only for grid containers. Layout cache
     /// hits can reuse the data without copying every line or name.
     grid_tracks: HashMap<BoxId, StdArc<taffy::DetailedGridInfo<style::Atom>>>,
@@ -289,6 +291,8 @@ impl LayoutTree {
             oof_root: Vec::new(),
             viewport_layers: HashMap::new(),
             top_layer: Vec::new(),
+            backdrop_owners: HashMap::new(),
+            perspective_parents: HashMap::new(),
             grid_tracks: HashMap::new(),
             collapsed: HashMap::new(),
             table_edges: HashMap::new(),
@@ -315,6 +319,21 @@ impl LayoutTree {
         );
         let mut anchor_positions = false;
         for (id, b) in &mut tree.boxes {
+            // Projection follows the flat element tree. Absolute positioning
+            // and anonymous boxes can change layout parents independently.
+            if !matches!(
+                b.style.clone_perspective(),
+                style::values::computed::Perspective::None
+            ) && let Some(el) = b.node
+            {
+                for child in input.dom.rendered_children(el) {
+                    if let Some(&box_id) = tree.node_box.get(child)
+                        && !tree.top_layer.contains(&box_id)
+                    {
+                        tree.perspective_parents.insert(box_id, id);
+                    }
+                }
+            }
             anchor_positions |= anchor_position::has_references(b);
             if b.style.get_box().scroll_snap_type.strictness
                 != style::values::computed::ScrollSnapStrictness::None

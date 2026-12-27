@@ -300,5 +300,10 @@ The [dev.33 report](bench/wpt/0.3.0-dev.33/README.md) needs another 1,671 functi
 - [x] Implement native dialog and popover transitions, focus management, form submission, invokers and events.
 - [x] Check top layer ordering, selectors, input, rendering and the matching WPT directory results.
 
-- [ ] Generate and paint backdrop boxes. Check intrinsic popover sizing and rerun the dialog and popover files.
-- [ ] Recheck the four transform regressions unrelated to deadlines.
+- [x] Generate and paint backdrop boxes. Check intrinsic popover sizing and rerun the dialog and popover files.
+- [x] Recheck the four transform regressions unrelated to deadlines.
+
+## Custom elements and registry regressions
+
+- [ ] Give template contents an inert owner document and verify upgrades after insertion into an active document.
+- [ ] Implement custom element internals and state selectors. Check the shadow styling cases lost by dev.40.

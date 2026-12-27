@@ -66,6 +66,31 @@ pub(crate) fn build(
     let root_box = builder.make_box(root, style, None);
     builder.tree.root = Some(root_box);
     builder.fill(root_box, root);
+
+    // A backdrop is a sibling immediately below its originating element.
+    // Use the ordinary viewport layout path for authored insets and sizes.
+    for &(el, _) in dom.top_layer() {
+        let Some(origin) = builder.tree.box_of(el) else {
+            continue;
+        };
+        if let Some(style) = styles.backdrop_style(dom, el)
+            && !style.get_box().display.is_none()
+        {
+            let fixed = Builder::positioning(&style) == Positioning::Fixed;
+            let id = builder.make_anonymous(root_box, style);
+            let b = &mut builder.tree.boxes[id];
+            b.parent = None;
+            b.positioning = if fixed {
+                Positioning::Fixed
+            } else {
+                Positioning::Absolute
+            };
+            builder.tree.oof_root.push(id);
+            builder.tree.backdrop_owners.insert(id, el);
+            builder.tree.top_layer.push(id);
+        }
+        builder.tree.top_layer.push(origin);
+    }
 }
 
 struct Builder<'a> {

@@ -283,3 +283,9 @@ Depth intersection and sorting, nested perspective, SVG reference boxes and some
 The [dialog](https://html.spec.whatwg.org/multipage/interactive-elements.html#the-dialog-element) and [popover](https://html.spec.whatwg.org/multipage/popover.html) APIs maintain a document top layer, focus history and coalesced toggle tasks. Buttons and inputs can invoke popovers. Buttons support command targets, built-in actions and custom commands. Dialog submission returns the submitter value. Cancelable close requests, Escape, click dismissal, shadow retargeting, nested focus delegation and element removal use the same document state. Details elements schedule toggle events through that queue.
 
 Backdrop boxes, interest invokers, animation of the overlay property, some reentrant event sequences, nested hints, focus and inertness across frames, and dismissal on the modal backdrop need more work. There is no native OS window or permission prompt involved.
+
+## 0.3.0-dev.44 development
+
+Crowser resolves [top layer and backdrop rules](https://drafts.csswg.org/css-position-4/) through Stylo, using the [HTML user agent defaults](https://html.spec.whatwg.org/multipage/rendering.html). Each visible backdrop has a viewport box below its originating element. Authored positions, sizes, colors, borders, inherited variables and opacity participate in layout and painting. Computed styles also resolve marker, placeholder, file-selector-button and details-content rules on demand. Drawing all those controls and transitioning overlay removals remain incomplete.
+
+Positioned fit-content boxes use their measured size to distribute automatic margins. A parent's perspective applies to its flat-tree children, independently of the absolute containing block. Backface-hidden boxes without a transform in a 3D group no longer suppress independently visible children. There is still no general depth sorting.

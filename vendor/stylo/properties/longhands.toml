@@ -3827,6 +3827,15 @@ animation_type = "discrete"
 affects = ""
 keyword = { values = ["auto", "smooth"] }
 
+[overlay]
+struct = "box"
+engine = "servo"
+spec = "https://drafts.csswg.org/css-position-4/#overlay"
+animation_type = "discrete"
+affects = "paint"
+servo_restyle_damage = "repaint"
+keyword = { values = ["none", "auto"] }
+
 [isolation]
 struct = "box"
 spec = "https://drafts.fxtf.org/compositing/#isolation"

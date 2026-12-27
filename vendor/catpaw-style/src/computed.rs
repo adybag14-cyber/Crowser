@@ -15,6 +15,11 @@ pub enum Pseudo {
     Before,
     After,
     FirstLetter,
+    Backdrop,
+    Marker,
+    Placeholder,
+    FileSelectorButton,
+    DetailsContent,
 }
 
 impl Pseudo {
@@ -26,6 +31,16 @@ impl Pseudo {
             Some(Pseudo::Before)
         } else if name.eq_ignore_ascii_case("after") {
             Some(Pseudo::After)
+        } else if text.starts_with("::") && name.eq_ignore_ascii_case("backdrop") {
+            Some(Pseudo::Backdrop)
+        } else if text.starts_with("::") && name.eq_ignore_ascii_case("marker") {
+            Some(Pseudo::Marker)
+        } else if text.starts_with("::") && name.eq_ignore_ascii_case("placeholder") {
+            Some(Pseudo::Placeholder)
+        } else if text.starts_with("::") && name.eq_ignore_ascii_case("file-selector-button") {
+            Some(Pseudo::FileSelectorButton)
+        } else if text.starts_with("::") && name.eq_ignore_ascii_case("details-content") {
+            Some(Pseudo::DetailsContent)
         } else if name.eq_ignore_ascii_case("first-letter") {
             Some(Pseudo::FirstLetter)
         } else {

@@ -579,7 +579,7 @@ impl Painter<'_> {
     fn paint_box(&mut self, id: BoxId) {
         let tree = self.tree;
         let b = tree.get(id);
-        let alpha = if b.node.is_some() {
+        let alpha = if b.node.is_some() || tree.is_backdrop(id) {
             b.style.clone_opacity().clamp(0., 1.)
         } else {
             1.
@@ -625,7 +625,7 @@ impl Painter<'_> {
             return;
         }
         let projection = tree.local_projection(id);
-        if projection.is_some_and(|p| p.hidden) && !tree.preserves_depth(id) {
+        if projection.is_some_and(|p| p.hidden) && !tree.separate_backface_children(id) {
             return;
         }
         let matrix = projection.and_then(|p| p.affine());
@@ -823,7 +823,7 @@ impl Painter<'_> {
                     };
                     painter.fill_rect(area, background_color(style));
                 }
-                if b.node.is_some() {
+                if b.node.is_some() || tree.is_backdrop(id) {
                     painter.background_layers(style, border_box, padding_box, content);
                 }
                 if !tree.has_collapsed_border(id) {
@@ -895,8 +895,8 @@ impl Painter<'_> {
         let tree = self.tree;
         let b = tree.get(id);
         let style: &ComputedValues = &b.style;
-        let hidden_face =
-            tree.preserves_depth(id) && tree.local_projection(id).is_some_and(|p| p.hidden);
+        let hidden_face = tree.separate_backface_children(id)
+            && tree.local_projection(id).is_some_and(|p| p.hidden);
         let visible = !hidden_face
             && style.get_inherited_box().visibility
                 == style::computed_values::visibility::T::Visible;

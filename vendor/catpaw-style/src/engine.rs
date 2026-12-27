@@ -562,6 +562,42 @@ impl StyleEngine {
         true
     }
 
+    /// Resolve non-eager pseudos only for a direct style query or a box
+    /// which needs one. Keep selector matching in Stylo's DOM scope.
+    fn lazy_style(
+        &self,
+        dom: &Dom,
+        id: NodeId,
+        pseudo: PseudoElement,
+        parent: &ComputedValues,
+    ) -> Option<Arc<ComputedValues>> {
+        with_style_context(dom, &self.table, || {
+            thread_state::enter(ThreadState::LAYOUT);
+            let lock = self.table.lock().clone();
+            let guard = lock.read();
+            let guards = StylesheetGuards {
+                author: &guard,
+                ua_or_user: &guard,
+            };
+            let style = self.stylist.lazily_compute_pseudo_element_style(
+                &guards,
+                CatNode::new(id),
+                &pseudo,
+                RuleInclusion::All,
+                parent,
+                false,
+                None,
+            );
+            thread_state::exit(ThreadState::LAYOUT);
+            style
+        })
+    }
+
+    pub fn backdrop_style(&self, dom: &Dom, id: NodeId) -> Option<Arc<ComputedValues>> {
+        let style = self.primary_style(id)?;
+        self.lazy_style(dom, id, PseudoElement::Backdrop, &style)
+    }
+
     /// The computed style of a connected element or one of its
     /// pseudo-elements, resolved on demand: only the element and those of
     /// its ancestors not resolved since the last [`StyleEngine::invalidate`]
@@ -574,6 +610,20 @@ impl StyleEngine {
     ) -> Option<ComputedStyle> {
         if !dom.contains(id) || !dom.is_element(id) || !dom.is_connected(id) {
             return None;
+        }
+        let lazy = match pseudo {
+            Some(Pseudo::Backdrop) => Some(PseudoElement::Backdrop),
+            Some(Pseudo::Placeholder) => Some(PseudoElement::Placeholder),
+            Some(Pseudo::Marker) => Some(PseudoElement::Marker),
+            Some(Pseudo::FileSelectorButton) => Some(PseudoElement::FileSelectorButton),
+            Some(Pseudo::DetailsContent) => Some(PseudoElement::DetailsContent),
+            _ => None,
+        };
+        if let Some(pseudo) = lazy {
+            let parent = self.computed_style(dom, id, None)?;
+            return self
+                .lazy_style(dom, id, pseudo, &parent.0)
+                .map(ComputedStyle);
         }
         if self.styled {
             // Catching up with a few changes costs less than resolving
@@ -648,6 +698,7 @@ impl StyleEngine {
                 Pseudo::Before => PseudoElement::Before,
                 Pseudo::After => PseudoElement::After,
                 Pseudo::FirstLetter => PseudoElement::FirstLetter,
+                _ => unreachable!("lazy pseudo resolved separately"),
             });
             let styles = resolve_style(
                 &mut context,
@@ -911,6 +962,7 @@ impl StyleEngine {
             Pseudo::Before => PseudoElement::Before,
             Pseudo::After => PseudoElement::After,
             Pseudo::FirstLetter => PseudoElement::FirstLetter,
+            _ => return None,
         };
         data.styles.pseudos.get(&pseudo).cloned()
     }

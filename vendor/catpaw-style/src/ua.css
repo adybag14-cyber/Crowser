@@ -11,6 +11,12 @@ noscript { display: none; }
 input[type=hidden i] { display: none !important; }
 ::-servo-anonymous-box { display: block; }
 dialog:not([open]):not(:popover-open), [popover]:not(:popover-open):not(dialog[open]) { display: none; }
+/* Top-layer membership is controlled by the UA. */
+* { overlay: none !important; }
+:modal, :popover-open { overlay: auto !important; }
+::backdrop { display: block; position: fixed; inset: 0; overlay: none !important; }
+dialog::backdrop { background-color: rgba(0,0,0,0.1); }
+:popover-open::backdrop { background-color: transparent; pointer-events: none !important; }
 dialog, [popover] {
     position: absolute;
     inset-inline: 0;
