@@ -605,3 +605,7 @@ Orthogonal block roots now [fit their content](https://www.w3.org/TR/css-writing
 ## 0.3.0-dev.114 development
 
 Request and Response textStream methods consume the live byte stream through a streaming UTF-8 decoder. A null body stays unused. A locked or previously consumed stream throws. The Headers constructor checks a record's ByteString keys before reading its values, while URLSearchParams retains Unicode keys. Response.json preserves the original JavaScript value for serialization, including lone UTF-16 surrogates. Progressive network response delivery, other realms and full HTTP header fidelity remain incomplete.
+
+## 0.3.0-dev.115 development
+
+[Emphasis marks](https://www.w3.org/TR/css-text-decor-3/#text-emphasis-style-property) use shaped clusters and the document's fonts. Ruby annotations share the base geometry, reserve room above or below a line, and move with relative positioning. Simple ruby pairs and rtc positioning work. Nested groups, multi-base spans, overhang, selection and vertical annotation shaping remain partial. [Decoration insets](https://drafts.csswg.org/css-text-decor-4/#text-decoration-inset-property) are shared across runs, including sliced fragments. Underlines, overlines and strike-throughs take their color, thickness and style from the decorating element. Ink skipping uses approximate outline bounds on horizontal runs. Some cases involving vertical alignment, percentage insets, font metrics and wave phase still fail.

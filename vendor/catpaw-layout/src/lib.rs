@@ -202,6 +202,14 @@ pub struct TableEdge {
     pub side: usize,
 }
 
+/// A pronunciation or other annotation associated with one ruby base.
+struct RubyNote {
+    node: NodeId,
+    style: Arc<ComputedValues>,
+    under: bool,
+    gap: f32,
+}
+
 /// A laid-out box tree.
 pub struct LayoutTree {
     /// Active containing block axes while Taffy is measuring the tree.
@@ -229,6 +237,7 @@ pub struct LayoutTree {
     pending_positions: HashMap<NodeId, anchor_position::Choice>,
     area_insets: HashMap<BoxId, [f32; 4]>,
     graphics: HashMap<NodeId, svg::Graphic>,
+    ruby: HashMap<NodeId, RubyNote>,
     transformed_branches: std::collections::HashSet<BoxId>,
     needs_backdrop: bool,
     has_text_trim: bool,
@@ -317,6 +326,7 @@ impl LayoutTree {
             pending_positions: HashMap::new(),
             area_insets: HashMap::new(),
             graphics: HashMap::new(),
+            ruby: HashMap::new(),
             transformed_branches: Default::default(),
             needs_backdrop: false,
             has_text_trim: false,
@@ -463,6 +473,158 @@ impl LayoutTree {
         wrap: Option<f32>,
     ) -> parley::Layout<catpaw_text::Brush> {
         inline::shape_label(style, text, wrap, self.fonts.clone())
+    }
+
+    /// Horizontal auto placement follows the language of the surrounding
+    /// text. In vertical modes the physical side is independent of line flow.
+    pub fn emphasis_under(dom: &Dom, node: NodeId, style: &ComputedValues, vertical: bool) -> bool {
+        use style::values::computed::TextEmphasisPosition as Position;
+        let pos = style.get_inherited_text().text_emphasis_position;
+        if vertical {
+            pos.contains(Position::LEFT)
+        } else if pos.contains(Position::AUTO) {
+            dom.parent_element(node)
+                .and_then(|n| catpaw_dom::language::language(dom, n, false))
+                .is_some_and(|lang| {
+                    lang.split('-')
+                        .next()
+                        .is_some_and(|s| s.eq_ignore_ascii_case("zh"))
+                })
+        } else {
+            pos.contains(Position::UNDER)
+        }
+    }
+
+    /// The first character of a shaped cluster determines default emphasis.
+    /// Keep punctuation that Unicode treats as a symbol for text decoration.
+    pub fn emphasis_on_cluster(&self, id: BoxId, range: std::ops::Range<usize>) -> bool {
+        use icu_properties::{CodePointMapData, props::GeneralCategory as G};
+        let Some(text) = self.boxes[id]
+            .inline
+            .as_ref()
+            .and_then(|c| c.text.get(range))
+        else {
+            return false;
+        };
+        let Some(ch) = text.chars().next() else {
+            return false;
+        };
+        if matches!(
+            ch,
+            '#' | '%'
+                | '&'
+                | '@'
+                | '§'
+                | '¶'
+                | '‰'
+                | '‱'
+                | '٪'
+                | '؉'
+                | '؊'
+                | '⁊'
+                | '⁋'
+                | '⁓'
+                | '〽'
+                | '＃'
+                | '％'
+                | '＆'
+                | '＠'
+                | '﹟'
+                | '﹪'
+                | '﹠'
+                | '﹫'
+        ) {
+            return true;
+        }
+        let map = CodePointMapData::<G>::new();
+        match map.get(ch) {
+            G::SpaceSeparator | G::ParagraphSeparator | G::LineSeparator => {
+                text.chars().skip(1).any(|c| {
+                    matches!(
+                        map.get(c),
+                        G::NonspacingMark | G::SpacingMark | G::EnclosingMark
+                    )
+                })
+            }
+            G::Control
+            | G::Format
+            | G::Unassigned
+            | G::OpenPunctuation
+            | G::ClosePunctuation
+            | G::OtherPunctuation
+            | G::InitialPunctuation
+            | G::FinalPunctuation
+            | G::DashPunctuation
+            | G::ConnectorPunctuation => false,
+            _ => true,
+        }
+    }
+
+    /// Shape annotation text with the document's loaded font faces. Ruby
+    /// uses its own computed size and emphasis uses half the base em.
+    pub fn annotation_text(
+        &self,
+        style: &ComputedValues,
+        text: &str,
+        mark: bool,
+    ) -> parley::Layout<catpaw_text::Brush> {
+        inline::shape_sized_label(
+            style,
+            text,
+            None,
+            self.fonts.clone(),
+            Some(if mark { 0.5 } else { 1.0 }),
+        )
+    }
+
+    pub fn ruby_text(&self, base: NodeId) -> Option<(NodeId, &ComputedValues, bool)> {
+        self.ruby
+            .get(&base)
+            .map(|note| (note.node, &*note.style, note.under))
+    }
+
+    /// Return a position relative to the inline root. Ruby geometry
+    /// queries and painting must use the same baseline and logical axes.
+    pub fn annotation_rect(
+        &self,
+        id: BoxId,
+        line: &parley::layout::LineMetrics,
+        run: &parley::layout::GlyphRun<'_, catpaw_text::Brush>,
+        label: &parley::Layout<catpaw_text::Brush>,
+        center: f32,
+        under: bool,
+    ) -> Rect {
+        let size = run.run().font_size();
+        let metrics = run.run().metrics();
+        let mode = self.get(id).style.writing_mode;
+        let (w, h) = (label.width(), label.height());
+        let (x, y) = if mode.is_vertical() {
+            let midpoint = (line.block_min_coord + line.block_max_coord) * 0.5;
+            let column = if mode.is_vertical_rl() {
+                self.content_box(id).width - midpoint
+            } else {
+                midpoint
+            };
+            let side = if under {
+                column - size * 0.5 - w
+            } else {
+                column + size * 0.5
+            };
+            let along = if mode.is_sideways_lr() {
+                self.content_box(id).height - center
+            } else {
+                center
+            };
+            (side, along - h * 0.5)
+        } else {
+            let side = if under {
+                run.baseline() + metrics.descent
+            } else {
+                run.baseline() - metrics.ascent - h
+            };
+            (center - w * 0.5, side)
+        };
+        Rect::new(x, y, w, h)
     }
 
     pub fn viewport(&self) -> Viewport {

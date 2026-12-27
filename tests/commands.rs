@@ -8268,3 +8268,92 @@ fn headers_validate_bytes_before_reading_more_properties_and_json_preserves_surr
     ]);
     assert_eq!(out, json!([0, 2, "ok", "\"\\udc00\""]));
 }
+
+#[test]
+fn emphasis_marks_and_ruby_share_annotation_bands_without_changing_base_width() {
+    let source = r#"<!doctype html><style>body{margin:0;font:24px/80px monospace}#a{text-emphasis:"X" red}rt{color:blue}#low{ruby-position:under}</style><div><span id=a>A B</span></div><div><ruby id=low>A<rp>(</rp><rt id=r>X</rt><rp>)</rp></ruby><span id=b>A</span></div>"#;
+    let out = json(&[
+        "eval",
+        "--html",
+        source,
+        "--script",
+        r#"let rect=n=>n.getBoundingClientRect();[getComputedStyle(a).textEmphasisColor,getComputedStyle(r).fontSize,Math.abs(rect(low).width-rect(b).width)<.1,rect(r).width>0,rect(r).y>rect(b).y]"#,
+    ]);
+    assert_eq!(out, json!(["rgb(255, 0, 0)", "12px", true, true, true]));
+    let bytes = run(&["screenshot", "--html", source, "--viewport", "100x160"]);
+    let image = image::load_from_memory(&bytes).unwrap().to_rgb8();
+    let mut red = [0; 3];
+    let mut blue = 0;
+    for (x, y, p) in image.enumerate_pixels() {
+        if p[0] > p[2] && p[2] < 128 {
+            assert!(y < 40);
+            red[(x / 15).min(2) as usize] += 1;
+        }
+        if p[2] > p[0] && p[0] < 128 {
+            assert!(y > 120);
+            blue += 1;
+        }
+    }
+    assert!(
+        red[0] > 0 && red[1] == 0 && red[2] > 0 && blue > 0,
+        "{red:?} {blue}"
+    );
+}
+
+#[test]
+fn decoration_colour_and_thickness_propagate_across_transparent_children() {
+    let source = r#"<!doctype html><style>
+        body{margin:0;font:20px/1 monospace}
+        div{background:red;width:40px;height:20px;overflow:hidden;color:transparent;text-decoration:solid blue line-through;text-decoration-thickness:200%;text-decoration-skip-ink:none}
+        #d{text-decoration:green double underline;text-decoration-thickness:3px;width:100px;height:40px;background:white;color:transparent}
+        </style><div>A<span>BCD</span></div><div id=d>Abcd</div>"#;
+    let bytes = run(&["screenshot", "--html", source, "--viewport", "110x65"]);
+    let image = image::load_from_memory(&bytes).unwrap().to_rgb8();
+    for x in [3, 15, 28, 38] {
+        for y in [2, 10, 17] {
+            assert_eq!(image.get_pixel(x, y).0, [0, 0, 255], "{x},{y}");
+        }
+    }
+    let rows: Vec<_> = (20..60)
+        .filter(|&y| image.get_pixel(8, y).0 == [0, 128, 0])
+        .collect();
+    assert_eq!(rows.len(), 6);
+    assert!(rows[3] > rows[2] + 1);
+}
+
+#[test]
+fn decoration_insets_are_shared_by_adjacent_runs_and_marks_skip_punctuation() {
+    let source = r#"<!doctype html><style>body{margin:0;font:20px/60px monospace}u{text-decoration-inset:10px;text-decoration:underline blue 4px;text-decoration-skip-ink:none}div{text-emphasis:'X' red}</style><u>A<span>BC</span>D</u><div>A.B</div>"#;
+    let bytes = run(&["screenshot", "--html", source, "--viewport", "90x130"]);
+    let image = image::load_from_memory(&bytes).unwrap().to_rgb8();
+    let blue = |x| (0..60).any(|y| image.get_pixel(x, y).0 == [0, 0, 255]);
+    assert_eq!(
+        [4, 11, 17, 30, 37, 42].map(blue),
+        [false, true, true, true, true, false]
+    );
+    let red = |x| {
+        (60..90).any(|y| {
+            let p = image.get_pixel(x, y);
+            p[0] > p[2] && p[2] < 150
+        })
+    };
+    assert!((0..12).any(red) && !(12..24).any(red) && (24..36).any(red));
+}
+
+#[test]
+fn ruby_reserves_space_and_accumulates_relative_offsets() {
+    let source = r#"<!doctype html><style>body{margin:0;font:20px/1 monospace}ruby,rt{position:relative}#h{ruby-position:under}#b{ruby-position:over}</style>
+    <div id=d><ruby id=g>x<rt id=a>longer</rt></ruby><ruby id=h>y<rt id=b>longer</rt></ruby></div>"#;
+    let out = json(&[
+        "eval",
+        "--html",
+        source,
+        "--script",
+        r#"
+     let rect=n=>n.getBoundingClientRect();let before=rect(a);
+     let values=[d.offsetHeight>=39,before.right<=rect(b).left+.1,before.y<rect(g).y,rect(b).y>rect(h).y];
+     g.style.left='24px';a.style.left='10px';a.style.top='-4px';let after=rect(a);
+     values.concat(Math.round(after.x-before.x),Math.round(after.y-before.y))"#,
+    ]);
+    assert_eq!(out, json!([true, true, true, true, 34, -4]));
+}

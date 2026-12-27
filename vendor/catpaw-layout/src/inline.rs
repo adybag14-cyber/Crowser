@@ -106,6 +106,8 @@ enum Op {
     InlineBox(Option<NodeId>),
     /// Inline start/end edge reservation. These positions have no DOM box.
     Edge(Arc<ComputedValues>, bool),
+    /// A non-DOM advance at one edge of a ruby base.
+    RubySpace(f32),
 }
 
 impl PartialEq for Op {
@@ -116,6 +118,7 @@ impl PartialEq for Op {
             (Op::Pop, Op::Pop) => true,
             (Op::Text(a), Op::Text(b)) => a == b,
             (Op::InlineBox(a), Op::InlineBox(b)) => a == b,
+            (Op::RubySpace(a), Op::RubySpace(b)) => a.to_bits() == b.to_bits(),
             (Op::Edge(a, x), Op::Edge(b, y)) => Arc::ptr_eq(a, b) && x == y,
             _ => false,
         }
@@ -130,6 +133,8 @@ pub(crate) struct Ops {
     root: (Arc<ComputedValues>, Brush),
     items: Vec<Op>,
     pub clear_breaks: Vec<(usize, taffy::Clear)>,
+    pub annotated: bool,
+    pub emphasis_under: HashMap<NodeId, bool>,
     /// The text of the `Text` items, end to end.
     text: String,
     /// A hash of all of it, filled in by `finish`.
@@ -153,6 +158,8 @@ impl Ops {
             root: (style, brush),
             items: Vec::new(),
             clear_breaks: Vec::new(),
+            annotated: false,
+            emphasis_under: HashMap::new(),
             text: String::new(),
             hash: 0,
         }
@@ -211,6 +218,10 @@ impl Ops {
                     5u8.hash(&mut hasher);
                     (style.heap_ptr() as usize).hash(&mut hasher);
                     start.hash(&mut hasher);
+                }
+                Op::RubySpace(w) => {
+                    6u8.hash(&mut hasher);
+                    w.to_bits().hash(&mut hasher);
                 }
                 Op::InlineBox(node) => {
                     4u8.hash(&mut hasher);
@@ -271,7 +282,7 @@ impl Ops {
                     builder.push_text(&self.text[text_start..*end]);
                     text_start = *end;
                 }
-                Op::Edge(_, _) => builder.push_inline_box(parley::InlineBox {
+                Op::Edge(_, _) | Op::RubySpace(_) => builder.push_inline_box(parley::InlineBox {
                     id: 0,
                     kind: parley::InlineBoxKind::InFlow,
                     index: 0,
@@ -372,6 +383,7 @@ impl InlineContext {
             first_letters: &mut tree.first_letters,
             first: styles.pseudo_style(root_node, catpaw_style::Pseudo::FirstLetter),
             boxes: &mut boxes,
+            ruby: &tree.ruby,
             ops: Ops::new(root_style.clone(), brush_for(root_node)),
             transform: root_style.clone_text_transform(),
             ws: ws_mode(&root_style),
@@ -438,6 +450,7 @@ impl InlineContext {
 }
 
 struct Pusher<'a> {
+    ruby: &'a HashMap<NodeId, crate::RubyNote>,
     dom: &'a Dom,
     styles: &'a StyleEngine,
     /// The boxes made so far: an element in here met inside an inline
@@ -504,6 +517,7 @@ impl InlineContext {
             .filter(|b| b.id == 0);
         if let Some(first) = edges.next() {
             let widths = self.ops.items.iter().filter_map(|op| match op {
+                Op::RubySpace(w) => Some(*w),
                 Op::Edge(style, start) => {
                     let (a, b) = inline_edges(style, basis);
                     Some(if *start { a } else { b })
@@ -552,10 +566,30 @@ impl Pusher<'_> {
                         return;
                     }
                 }
+                let annotation = self.ruby.get(&node);
+                self.ops.annotated |= annotation.is_some();
+                let gap = annotation.map_or(0., |note| note.gap);
+                if gap > 0. {
+                    self.flush_space();
+                    self.ops.items.push(Op::RubySpace(gap));
+                }
                 let style = text_style_of_text(self.dom, self.styles, node);
                 let brush = brush_for(node);
                 match style {
                     Some(style) => {
+                        if !matches!(
+                            style.get_inherited_text().text_emphasis_style,
+                            style::values::computed::TextEmphasisStyle::None
+                        ) {
+                            let under = LayoutTree::emphasis_under(
+                                self.dom,
+                                node,
+                                &style,
+                                self.ops.root.0.writing_mode.is_vertical(),
+                            );
+                            self.ops.annotated = true;
+                            self.ops.emphasis_under.insert(node, under);
+                        }
                         self.inline_styles.insert(node, style.clone());
                         self.ops.push_span(&style, brush);
                         self.push_text(text);
@@ -566,6 +600,9 @@ impl Pusher<'_> {
                         self.push_text(text);
                         self.ops.pop();
                     }
+                }
+                if gap > 0. {
+                    self.ops.items.push(Op::RubySpace(gap));
                 }
             }
             InlineItem::Element {
@@ -837,9 +874,23 @@ pub(crate) fn shape_label(
     wrap: Option<f32>,
     fonts: std::sync::Arc<std::sync::Mutex<Fonts>>,
 ) -> parley::Layout<Brush> {
+    shape_sized_label(style, text, wrap, fonts, None)
+}
+
+pub(crate) fn shape_sized_label(
+    style: &ComputedValues,
+    text: &str,
+    wrap: Option<f32>,
+    fonts: std::sync::Arc<std::sync::Mutex<Fonts>>,
+    annotation_scale: Option<f32>,
+) -> parley::Layout<Brush> {
     let mut fonts = fonts.lock().unwrap_or_else(|e| e.into_inner());
     let Fonts { font_cx, layout_cx } = &mut *fonts;
     let mut root = text_style(style, Brush::default());
+    if let Some(factor) = annotation_scale {
+        root.font_size *= factor;
+        root.line_height = LineHeight::FontSizeRelative(1.);
+    }
     if wrap.is_none() {
         root.text_wrap_mode = TextWrapMode::NoWrap;
     }

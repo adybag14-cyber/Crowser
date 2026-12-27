@@ -1,19 +1,19 @@
 // Copyright 2025 the Parley Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
+use crate::InlineBox;
 use crate::layout::alignment::align;
 use crate::layout::alignment::unjustify;
 use crate::layout::data::LayoutData;
 use crate::style::Brush;
-use crate::InlineBox;
 use core::cmp::Ordering;
 use core::fmt;
 
-use crate::layout::{
-    alignment::Alignment, alignment::AlignmentOptions, line::Line, line_break::BreakLines,
-    ContentWidths, Style,
-};
 use crate::IndentOptions;
+use crate::layout::{
+    ContentWidths, Style, alignment::Alignment, alignment::AlignmentOptions, line::Line,
+    line_break::BreakLines,
+};
 
 /// Text layout.
 ///
@@ -212,6 +212,21 @@ impl<B: Brush> Layout<B> {
             extra = extra.max(dy);
         }
         self.data.height += extra;
+    }
+
+    /// Reserve space for annotations that do not fit in a line's leading.
+    /// The original line metrics remain the basis for positioning its glyphs.
+    pub fn reserve_annotation_bands(&mut self, bands: &[(f32, f32)]) -> f32 {
+        let mut extra = 0.;
+        for (line, &(before, after)) in self.data.lines.iter_mut().zip(bands) {
+            extra += before;
+            line.metrics.baseline += extra;
+            line.metrics.block_min_coord += extra;
+            line.metrics.block_max_coord += extra;
+            extra += after;
+        }
+        self.data.height += extra;
+        extra
     }
 
     /// Translate all baselines and line bounds after trimming line edges.

@@ -733,6 +733,47 @@ impl LayoutTree {
             }
         };
         context.height = height;
+        if context.ops.annotated {
+            let mode = self.boxes[id].style.writing_mode;
+            let mut bands = Vec::new();
+            for line in context.layout.lines() {
+                let metrics = line.metrics();
+                let mut start = 0f32;
+                let mut end = 0f32;
+                for item in line.items() {
+                    let catpaw_text::parley::PositionedLayoutItem::GlyphRun(run) = item else {
+                        continue;
+                    };
+                    let node = crate::inline::node_of_brush(run.style().brush);
+                    let size = run.run().font_size();
+                    let extents = run.run().metrics();
+                    let mut reserve = |under: bool, amount: f32| {
+                        let after = under ^ (mode.is_vertical() && !mode.is_vertical_rl());
+                        let gap = if mode.is_vertical() {
+                            (metrics.line_height - size) * 0.5
+                        } else if after {
+                            metrics.block_max_coord - run.baseline() - extents.descent
+                        } else {
+                            run.baseline() - extents.ascent - metrics.block_min_coord
+                        };
+                        let space = amount - gap.max(0.);
+                        if after {
+                            end = end.max(space);
+                        } else {
+                            start = start.max(space);
+                        }
+                    };
+                    if let Some(note) = self.ruby.get(&node) {
+                        reserve(note.under, note.style.clone_font_size().used_size().px());
+                    }
+                    if let Some(&under) = context.ops.emphasis_under.get(&node) {
+                        reserve(under, size * 0.5);
+                    }
+                }
+                bands.push((start, end));
+            }
+            context.height += context.layout.reserve_annotation_bands(&bands);
+        }
         let (alignment, last_line) = {
             let style = &self.boxes[id].style;
             (

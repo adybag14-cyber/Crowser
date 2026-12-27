@@ -75,7 +75,8 @@ td, th { display: table-cell; padding: 1px; vertical-align: inherit; }
 th { font-weight: bold; text-align: center; }
 
 ruby { display: ruby; }
-rt { display: ruby-text; }
+rt { display: ruby-text; font-size: 50%; line-height: 1; }
+rp { display: none; }
 
 input, select, button, textarea, meter, progress, img, video, audio, iframe,
 embed, object, canvas, svg, math { display: inline-block; }

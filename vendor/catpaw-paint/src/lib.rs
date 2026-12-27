@@ -44,9 +44,11 @@ pub enum BackgroundImage {
     },
 }
 
+mod annotations;
 mod backgrounds;
 pub mod canvas;
 pub mod controls;
+mod decoration;
 mod effects;
 mod gaps;
 mod geometry;
@@ -1285,38 +1287,11 @@ impl Painter<'_> {
         }
     }
 
-    /// Whether `node` or an inline ancestor up to the context's root asks
-    /// for an underline.
-    fn underlined(&self, node: NodeId, root: NodeId) -> bool {
-        let mut current = Some(node);
-        while let Some(n) = current {
-            if let Some(style) = self.tree.inline_style(n)
-                && style
-                    .get_text()
-                    .text_decoration_line
-                    .contains(TextDecorationLine::UNDERLINE)
-            {
-                return true;
-            }
-            if n == root {
-                break;
-            }
-            current = self.dom.parent_element(n);
-        }
-        let root_style = self.tree.box_of(root).map(|b| &self.tree.get(b).style);
-        root_style.is_some_and(|s| {
-            s.get_text()
-                .text_decoration_line
-                .contains(TextDecorationLine::UNDERLINE)
-        })
-    }
-
     fn paint_inline(&mut self, id: BoxId, origin_x: f32, origin_y: f32) {
         let tree = self.tree;
         let Some(layout) = tree.inline_layout(id) else {
             return;
         };
-        let root_node = tree.element_of(id);
         let root_style: &ComputedValues = &tree.get(id).style;
         let mode = root_style.writing_mode;
         let vertical = mode.is_vertical();
@@ -1377,35 +1352,34 @@ impl Painter<'_> {
                         Some(ink) => !matches!(self.reach(ink), Reach::Nowhere),
                         None => true,
                     };
-                let underline = root_node.map(|root| {
-                    let metrics = run.run().metrics();
-                    let thickness = (size / 14.0).max(1.0) * scale;
-                    let rect = Rect::new(
-                        origin_x + run.offset() * scale,
-                        origin_y + (run.baseline() + metrics.descent * 0.35) * scale,
-                        run.advance() * scale,
-                        thickness,
-                    );
-                    (root, rect)
-                });
-                let underline = underline.filter(|(_, rect)| !self.off_output(*rect));
-                if !glyphs_show && underline.is_none() {
-                    self.stats.culled += 1;
-                    continue;
-                }
                 let style = tree
                     .glyph_style(run.style().brush)
                     .map_or(root_style, |s| &**s);
+                let decorations = if style.flags.contains(
+                    style::computed_value_flags::ComputedValueFlags::HAS_TEXT_DECORATION_LINES,
+                ) {
+                    self.text_decorations(
+                        id,
+                        &run,
+                        line.metrics(),
+                        (origin_x - dx * scale, origin_y - dy * scale),
+                    )
+                } else {
+                    Vec::new()
+                };
+                if !glyphs_show && decorations.is_empty() {
+                    self.stats.culled += 1;
+                    continue;
+                }
                 if style.get_inherited_box().visibility
                     != style::computed_values::visibility::T::Visible
                 {
                     continue;
                 }
+                self.annotations(id, style, &run, line.metrics(), (origin_x, origin_y));
                 let color = text_color(style);
-                if color.is_transparent() && highlights.is_empty() {
-                    continue;
-                }
-                if glyphs_show {
+                self.draw_text_lines(&decorations, &run, (origin_x, origin_y), false);
+                if glyphs_show && (!color.is_transparent() || !highlights.is_empty()) {
                     let coords = run.run().normalized_coords();
                     let paint = color.paint();
                     for glyph in run.positioned_glyphs() {
@@ -1492,11 +1466,7 @@ impl Painter<'_> {
                         });
                     }
                 }
-                if let Some((root, rect)) = underline
-                    && self.underlined(node, root)
-                {
-                    self.fill_rect(rect, color);
-                }
+                self.draw_text_lines(&decorations, &run, (origin_x, origin_y), true);
             }
         }
     }

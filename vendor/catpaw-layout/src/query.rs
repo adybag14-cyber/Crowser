@@ -1188,12 +1188,66 @@ impl LayoutTree {
         None
     }
 
+    fn ruby_rects(&self, dom: &Dom, node: NodeId) -> Option<Vec<Rect>> {
+        if self.ruby.is_empty() {
+            return None;
+        }
+        let target = if dom.node(node).as_text().is_some() {
+            dom.parent(node)?
+        } else {
+            node
+        };
+        if !dom.is_html_element(target, "rt") {
+            return None;
+        }
+        let (&base, note) = self.ruby.iter().find(|(_, note)| note.node == target)?;
+        let &owner = self.inline_owner.get(base)?;
+        let origin = self.content_box(owner);
+        let under = note.under;
+        let label = self.annotation_text(&note.style, dom.text_content(target).trim(), false);
+        let mut rects = Vec::new();
+        for line in self.inline_layout(owner)?.lines() {
+            for item in line.items() {
+                let parley::PositionedLayoutItem::GlyphRun(run) = item else {
+                    continue;
+                };
+                if node_of_brush(run.style().brush) != base {
+                    continue;
+                }
+                let metrics = run.run().metrics();
+                let (dx, dy) = self.inline_offset(
+                    dom,
+                    owner,
+                    target,
+                    line.metrics(),
+                    metrics.ascent,
+                    metrics.descent,
+                );
+                let r = self
+                    .annotation_rect(
+                        owner,
+                        line.metrics(),
+                        &run,
+                        &label,
+                        run.offset() + run.advance() * 0.5,
+                        under,
+                    )
+                    .translate(origin.x + dx, origin.y + dy);
+                rects.extend(self.fragment_rects(owner, r, true));
+            }
+        }
+        Some(rects)
+    }
+
     /// The rectangles a node is rendered in: one per line for text and
     /// inline elements, the border box for anything with a box, none for
     /// what is not rendered.
     pub fn node_rects(&self, dom: &Dom, node: NodeId) -> Vec<Rect> {
         if let Some(id) = self.node_box.get(node) {
             return self.fragment_rects(*id, self.border_box(*id), false);
+        }
+        if let Some(rects) = self.ruby_rects(dom, node) {
+            return rects;
         }
         if let Some(rects) = self.svg_client_rects(node) {
             return rects;

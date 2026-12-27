@@ -380,6 +380,79 @@ impl Builder<'_> {
                     return;
                 }
                 let floating = style.get_box().float.is_floating();
+                if !floating
+                    && display.outside() == DisplayOutside::Inline
+                    && self.dom.is_html_element(child, "rt")
+                    && self.dom.parent_element(child).is_some_and(|p| {
+                        self.dom.is_html_element(p, "ruby") || self.dom.is_html_element(p, "rtc")
+                    })
+                {
+                    // The annotation belongs to the preceding base, outside
+                    // the advance of the paragraph. Ignore fallback parentheses
+                    // and source formatting between the two.
+                    let dom = self.dom;
+                    let parent = dom.parent_element(child).unwrap();
+                    let sibling = if dom.is_html_element(parent, "rtc") {
+                        parent
+                    } else {
+                        child
+                    };
+                    let base =
+                        std::iter::successors(dom.prev_sibling(sibling), |&n| dom.prev_sibling(n))
+                            .find(|&n| {
+                                !dom.is_html_element(n, "rp")
+                                    && !dom.node(n).as_text().is_some_and(|t| t.trim().is_empty())
+                            });
+                    if let Some(base) = base.filter(|&n| !dom.is_html_element(n, "rt")) {
+                        let text = if dom.node(base).as_text().is_some() {
+                            Some(base)
+                        } else {
+                            dom.descendants(base).find(|&n| {
+                                dom.node(n).as_text().is_some_and(|t| !t.trim().is_empty())
+                            })
+                        };
+                        if let Some(text) = text {
+                            use style::values::computed::RubyPosition;
+                            let owner = self.styles.primary_style(parent);
+                            let under = owner.as_ref().is_some_and(|s| {
+                                matches!(
+                                    s.get_inherited_text().ruby_position,
+                                    RubyPosition::Under | RubyPosition::AlternateUnder
+                                )
+                            });
+                            // Reserve the excess annotation advance on either
+                            // side of its base. Adjacent annotations should
+                            // not overlap just because their bases are short.
+                            let gap = dom
+                                .parent_element(text)
+                                .and_then(|n| self.styles.primary_style(n))
+                                .map_or(0., |s| {
+                                    let base = self.tree.control_text(
+                                        &s,
+                                        dom.node(text).as_text().unwrap_or("").trim(),
+                                        None,
+                                    );
+                                    let note = self.tree.annotation_text(
+                                        &style,
+                                        dom.text_content(child).trim(),
+                                        false,
+                                    );
+                                    (note.width() - base.width()).max(0.) * 0.5
+                                });
+                            self.tree.inline_styles.insert(child, style.clone());
+                            self.tree.ruby.insert(
+                                text,
+                                crate::RubyNote {
+                                    node: child,
+                                    style,
+                                    under,
+                                    gap,
+                                },
+                            );
+                            return;
+                        }
+                    }
+                }
                 if display.outside() == DisplayOutside::Inline && !floating {
                     if display.inside() == DisplayInside::Flow && !is_replaced(self.dom, child) {
                         self.collect_inline(container, child, style, items);
