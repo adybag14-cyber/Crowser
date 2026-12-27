@@ -221,6 +221,8 @@ impl StylesheetContents {
 /// The structure servo uses to represent a stylesheet.
 #[derive(Debug)]
 pub struct Stylesheet {
+    /// The embedding document supplies the owner of an implicit scope.
+    pub scope_owner: Option<ImplicitScopeRoot>,
     /// The contents of this stylesheet.
     pub contents: Locked<Arc<StylesheetContents>>,
     /// The lock used for objects inside this stylesheet
@@ -279,7 +281,7 @@ impl StylesheetInDocument for Stylesheet {
     }
 
     fn implicit_scope_root(&self) -> Option<ImplicitScopeRoot> {
-        None
+        self.scope_owner
     }
 }
 
@@ -309,7 +311,7 @@ impl StylesheetInDocument for DocumentStyleSheet {
     }
 
     fn implicit_scope_root(&self) -> Option<ImplicitScopeRoot> {
-        None
+        self.0.scope_owner
     }
 }
 
@@ -519,6 +521,7 @@ impl Stylesheet {
         );
 
         Stylesheet {
+            scope_owner:None,
             contents: shared_lock.wrap(contents),
             shared_lock,
             media,
@@ -561,6 +564,7 @@ impl Clone for Stylesheet {
         );
 
         Stylesheet {
+            scope_owner:self.scope_owner,
             contents,
             media,
             shared_lock: lock,

@@ -337,3 +337,7 @@ This first implementation caps module input at 16 MiB, linear memory at 32 MiB p
 The [origin-keyed agent cluster flag](https://html.spec.whatwg.org/multipage/browsers.html#origin-keyed-agent-clusters) now uses the top and frame responses. The frame tree remembers secure opt-in decisions for each tuple origin. Opaque origins are isolated. For eligible HTTP(S) pages with site-keyed agents, the [legacy domain setter](https://html.spec.whatwg.org/multipage/browsers.html#dom-document-domain) checks host syntax, suffix boundaries and the public suffix list. The DOM check requires both documents to opt into the same effective domain and scheme. Storage, networking, author callbacks, message origins and Wasm transfer still check their own principals.
 
 Readable embedding elements are local document views. Full opener grouping, cross-origin isolation, page policy inheritance and active frame synchronization remain incomplete. The engine is for trusted content in isolation.
+
+## 0.3.0-dev.54 development
+
+Stylo matches [scoped rules](https://drafts.csswg.org/css-cascade-6/#scope-atrule) with selector roots, limits and proximity, including the style owner's parent as an implicit root in the light tree. Changing that parent changes the cached sheet identity. CSSScopeRule exposes the parsed start and end selector lists. The engine also enables custom-property style queries, font-tech conditions and starting-style parsing. Shadow-root scoping, relative selectors, animated style recalculation and container invalidation are still partial.

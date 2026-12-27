@@ -82,6 +82,10 @@ pub(crate) fn set_prefs() {
         style_config::set_pref!("layout.css.progress-function.enabled", true);
         style_config::set_pref!("layout.variable_fonts.enabled", true);
         style_config::set_pref!("layout.css.has-selector.enabled", true);
+        style_config::set_pref!("layout.css.at-scope.enabled", true);
+        style_config::set_pref!("layout.css.style-queries.enabled", true);
+        style_config::set_pref!("layout.css.font-tech.enabled", true);
+        style_config::set_pref!("layout.css.starting-style-at-rules.enabled", true);
         style_config::set_pref!("layout.css.nth-child-of.enabled", true);
         style_config::set_pref!("layout.threads", -1);
     });
@@ -362,6 +366,16 @@ impl StyleEngine {
     /// rules it cannot narrow down to an id, class or element name).
     /// Otherwise the whole document is restyled from scratch.
     pub fn set_author_stylesheets(&mut self, sheets: &[(u64, &str)]) -> bool {
+        self.set_scoped_stylesheets(sheets, &HashMap::new())
+    }
+
+    /// Include the owner element when resolving prelude-free scope rules.
+    /// The sheet key includes this identity so a move re-evaluates matching.
+    pub fn set_scoped_stylesheets(
+        &mut self,
+        sheets: &[(u64, &str)],
+        roots: &HashMap<u64, NodeId>,
+    ) -> bool {
         let unchanged = sheets.len() == self.author_sheets.len()
             && sheets
                 .iter()
@@ -393,7 +407,14 @@ impl StyleEngine {
             }
             for &(key, css) in sheets {
                 let sheet = old.remove(&key).unwrap_or_else(|| {
-                    make_stylesheet(css, Origin::Author, &lock, &self.url_data, self.quirks_mode)
+                    make_owned_stylesheet(
+                        css,
+                        Origin::Author,
+                        &lock,
+                        &self.url_data,
+                        self.quirks_mode,
+                        roots.get(&key).copied(),
+                    )
                 });
                 self.stylist.append_stylesheet(sheet.clone(), &guard);
                 self.author_sheets.push((key, sheet));
@@ -411,12 +432,13 @@ impl StyleEngine {
             let sheet = match old.get(&key) {
                 Some(sheet) => sheet.clone(),
                 None => {
-                    let sheet = make_stylesheet(
+                    let sheet = make_owned_stylesheet(
                         css,
                         Origin::Author,
                         &lock,
                         &self.url_data,
                         self.quirks_mode,
+                        roots.get(&key).copied(),
                     );
                     // Before the next sheet that stays, if there is one.
                     let before = sheets[i + 1..].iter().find_map(|(k, _)| old.get(k));
@@ -1089,7 +1111,18 @@ fn make_stylesheet(
     url_data: &UrlExtraData,
     quirks_mode: QuirksMode,
 ) -> DocumentStyleSheet {
-    let sheet = Stylesheet::from_str(
+    make_owned_stylesheet(css, origin, lock, url_data, quirks_mode, None)
+}
+
+fn make_owned_stylesheet(
+    css: &str,
+    origin: Origin,
+    lock: &SharedRwLock,
+    url_data: &UrlExtraData,
+    quirks_mode: QuirksMode,
+    owner: Option<NodeId>,
+) -> DocumentStyleSheet {
+    let mut sheet = Stylesheet::from_str(
         css,
         url_data.clone(),
         origin,
@@ -1100,6 +1133,9 @@ fn make_stylesheet(
         quirks_mode,
         AllowImportRules::Yes,
     );
+    sheet.scope_owner = owner.map(|el| {
+        style::stylesheets::scope_rule::ImplicitScopeRoot::InLightTree(CatNode::new(el).opaque_id())
+    });
     DocumentStyleSheet(Arc::new(sheet))
 }
 

@@ -402,12 +402,22 @@ fn element_sheet(page: &PageState, dom: &Dom, node: NodeId) -> Option<(u64, Rc<s
 
 /// The document's style sheets in tree order, then the ones it adopted:
 /// a key for each with its text.
-fn collect_sheets(page: &PageState, dom: &Dom) -> Vec<(u64, Rc<str>)> {
+fn collect_sheets(
+    page: &PageState,
+    dom: &Dom,
+    owners: &mut std::collections::HashMap<u64, NodeId>,
+) -> Vec<(u64, Rc<str>)> {
     let mut sheets: Vec<(u64, Rc<str>)> = dom
         .descendants(dom.document())
         .filter_map(|node| {
-            let (key, text) = element_sheet(page, dom, node)?;
+            let (mut key, text) = element_sheet(page, dom, node)?;
             if text.contains('@') {
+                if let Some(owner) = dom.parent_element(node) {
+                    let mut hasher = DefaultHasher::new();
+                    (key, owner).hash(&mut hasher);
+                    key = hasher.finish();
+                    owners.insert(key, owner);
+                }
                 let base = link_url(page, node).unwrap_or_else(|| page.base_url());
                 crate::fonts::style_source(page, key, &base, &text);
             }
@@ -503,10 +513,11 @@ pub(crate) fn with_engine<R>(page: &PageState, f: impl FnOnce(&mut StyleEngine, 
         };
         if stale {
             let started = Instant::now();
-            let sheets = collect_sheets(page, &dom);
+            let mut owners = std::collections::HashMap::new();
+            let sheets = collect_sheets(page, &dom, &mut owners);
             let keyed: Vec<(u64, &str)> =
                 sheets.iter().map(|(key, text)| (*key, &**text)).collect();
-            let mut changed = engine.set_author_stylesheets(&keyed);
+            let mut changed = engine.set_scoped_stylesheets(&keyed, &owners);
             changed |= apply_shadow_sheets(page, &dom, engine);
             if changed {
                 crate::layout::sheets_changed(page);

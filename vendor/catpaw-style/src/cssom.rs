@@ -35,6 +35,8 @@ pub struct Rule {
     pub selector_text: Option<String>,
     /// The top-level prelude of an editable grouping rule.
     pub header: Option<String>,
+    /// Parsed start and end selectors of a CSSScopeRule.
+    pub scope: Option<Box<(Option<String>, Option<String>)>>,
     pub declarations: Option<String>,
     pub children: Vec<Rule>,
     counter: Option<Box<CounterRule>>,
@@ -142,6 +144,13 @@ fn rule_view(rule: &CssRule, guard: &style::shared_lock::SharedRwLockReadGuard) 
     };
     Rule {
         kind: rule_type(rule),
+        scope: match rule {
+            CssRule::Scope(r) => Some(Box::new((
+                r.bounds.start.as_ref().map(cssparser::ToCss::to_css_string),
+                r.bounds.end.as_ref().map(cssparser::ToCss::to_css_string),
+            ))),
+            _ => None,
+        },
         counter: match rule {
             CssRule::CounterStyle(r) => Some(Box::new(CounterRule(r.read_with(guard).clone()))),
             _ => None,

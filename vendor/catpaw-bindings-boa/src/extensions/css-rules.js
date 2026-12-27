@@ -28,7 +28,10 @@
   class CSSLayerBlockRule extends Grouping {
     get name() { return condition(this); }
   }
-  class CSSScopeRule extends Grouping {}
+  class CSSScopeRule extends Grouping {
+    get start() { return condition(this, false); }
+    get end() { return condition(this, true); }
+  }
   class CSSStartingStyleRule extends Grouping {}
   const classes = { CSSCounterStyleRule, CSSConditionRule, CSSMediaRule, CSSSupportsRule, CSSContainerRule,
     CSSLayerBlockRule, CSSScopeRule, CSSStartingStyleRule };

@@ -331,6 +331,20 @@ pub fn group_rules(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<ObjectId> {
     }))
 }
 
+pub fn scope_bound(cx: &Cx<'_>, this: ObjectId, end: bool) -> Fallible<Option<String>> {
+    let (_, entry) = rule_entry(cx, this)?;
+    let rule = entry.rule.borrow();
+    let bounds = rule
+        .scope
+        .as_ref()
+        .ok_or_else(|| Exception::type_error("Expected a CSSScopeRule"))?;
+    Ok(if end {
+        bounds.1.clone()
+    } else {
+        bounds.0.clone()
+    })
+}
+
 pub fn condition_text(cx: &Cx<'_>, this: ObjectId) -> Fallible<String> {
     let (_, entry) = rule_entry(cx, this)?;
     let rule = entry.rule.borrow();

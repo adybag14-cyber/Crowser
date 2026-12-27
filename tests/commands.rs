@@ -5708,3 +5708,44 @@ fn frame_element_is_visible_only_to_the_matching_principal() {
     ]);
     assert_eq!(out, json!([null, ["visible", null]]));
 }
+
+#[test]
+fn css_scope_uses_the_closest_root_and_ignores_limit_subtrees() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style id="sheet">@scope (section) to (.stop) { :scope { --root: yes } i { z-index: 2; } } @scope (.inner) { i { z-index: 4; } }</style><section><i></i><p class="stop"><i></i></p><div class="inner"><i></i></div></section><i></i>"#,
+        "--script",
+        r#"const r=sheet.sheet.cssRules[0];
+       [r instanceof CSSScopeRule,r.start,r.end,r.cssRules.length,...Array.from(document.querySelectorAll("i"),n=>getComputedStyle(n).zIndex)]"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([true, "section", ".stop", 2, "2", "auto", "4", "auto"])
+    );
+}
+
+#[test]
+fn implicit_css_scope_moves_with_the_owning_style_element() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><main><section><style id="sheet">@scope { i{z-index:5} }</style><i></i></section><aside><i></i></aside></main>"#,
+        "--script",
+        r#"const values=()=>Array.from(document.querySelectorAll("i"),n=>getComputedStyle(n).zIndex);
+        const a=[values()];document.querySelector("aside").appendChild(sheet);a.push(values());a"#,
+    ]);
+    assert_eq!(out, json!([["5", "auto"], ["auto", "5"]]));
+}
+
+#[test]
+fn container_style_query_reacts_to_a_custom_property_change() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>@container style(--mode: night) { #title { z-index: 9 } }</style><main id="m"><b id="title"></b></main>"#,
+        "--script",
+        r#"const value=()=>getComputedStyle(title).zIndex;const a=[value()];m.style.setProperty("--mode","night");a.push(value());m.style.removeProperty("--mode");a.push(value());a"#,
+    ]);
+    assert_eq!(out, json!(["auto", "9", "auto"]));
+}

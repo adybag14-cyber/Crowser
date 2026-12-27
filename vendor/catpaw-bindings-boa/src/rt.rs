@@ -4567,6 +4567,12 @@ fn group_class(ctx: &mut Context, name: &'static str) -> JsResult<JsValue> {
         .ok_or_else(illegal_invocation)?;
     let read = NativeFunction::from_copy_closure(|_, args, ctx| {
         let id = object_from_js(arg(args, 0), I::CSSGroupingRule, ctx)?;
+        if let Some(end) = args.get(1) {
+            let result = with_cx(ctx, |cx| {
+                catpaw_web::cssom::scope_bound(cx, id, end.to_boolean())
+            });
+            return ret(result, ctx);
+        }
         let result = with_cx(ctx, |cx| catpaw_web::cssom::condition_text(cx, id));
         ret(result, ctx)
     });
