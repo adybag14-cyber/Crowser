@@ -34,6 +34,7 @@ impl web::NavigatorImpl for Web {
             None => (None, None),
         };
         let out = Outgoing {
+            blob: None,
             method: "POST".to_string(),
             url,
             headers: content_type

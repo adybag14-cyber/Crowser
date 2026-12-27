@@ -41,6 +41,7 @@ pub enum Redirect {
 
 /// A request as script described it.
 pub struct Outgoing {
+    pub(crate) blob: Option<crate::file_api::BlobEntry>,
     pub method: String,
     pub url: Url,
     /// Author headers, forbidden ones already dropped. Names keep the
@@ -56,6 +57,16 @@ pub struct Outgoing {
     pub kind: RequestKind,
     /// Where script made the request.
     pub site: Option<catpaw_js::SourceSite>,
+}
+
+fn local_request(page: &PageState, out: &Outgoing) -> Option<crate::net::NetResult> {
+    if out.url.scheme() == "blob" {
+        if out.method != "GET" {
+            return Some(Err("Blob URLs require GET".into()));
+        }
+        return Some(crate::net::blob_response(&out.url, out.blob.clone()));
+    }
+    crate::net::local_response(page, &out.url)
 }
 
 /// How much of a response script may see.
@@ -896,7 +907,7 @@ pub(crate) fn send_with_cache(
     let pending = Pending::default();
     let done: Done = Box::new(done);
     // A data URL is its own response, readable by anyone.
-    if let Some(result) = crate::net::local_response(page, &out.url) {
+    if let Some(result) = local_request(page, &out) {
         crate::event_loop::queue_task(page, "data URL", move |cx| {
             done(cx, result.map(local_readable));
         });
@@ -978,7 +989,7 @@ fn start_actual(
 
 /// Sends `out` on the calling thread (synchronous XHR).
 pub fn send_blocking(page: &PageState, out: Outgoing) -> Result<Readable, String> {
-    if let Some(result) = crate::net::local_response(page, &out.url) {
+    if let Some(result) = local_request(page, &out) {
         return result.map(local_readable);
     }
     let mut transfer = Transfer::new(page, out)?;

@@ -30,6 +30,7 @@ pub struct XhrObject {
     sending: bool,
     method: String,
     url: Option<Url>,
+    blob: Option<crate::file_api::BlobEntry>,
     is_async: bool,
     request_headers: Vec<(String, String)>,
     with_credentials: bool,
@@ -322,6 +323,7 @@ fn open(
     let changed = xhr(cx, this, |x| {
         x.sending = false;
         x.method = method;
+        x.blob = crate::file_api::resolve_blob(cx.page, &parsed);
         x.url = Some(parsed);
         x.is_async = is_async;
         x.request_headers.clear();
@@ -518,7 +520,7 @@ impl web::XMLHttpRequestImpl for Web {
     }
 
     fn send(cx: &mut Cx<'_>, this: ObjectId, body: Option<XhrBody>) -> Fallible<()> {
-        let (method, url, mut headers, is_async, with_credentials, timeout_ms) =
+        let (method, url, blob, mut headers, is_async, with_credentials, timeout_ms) =
             xhr(cx, this, |x| {
                 if x.state != OPENED || x.sending {
                     return Err(invalid_state("The object's state must be OPENED"));
@@ -527,6 +529,7 @@ impl web::XMLHttpRequestImpl for Web {
                 Ok((
                     x.method.clone(),
                     url,
+                    x.blob.clone(),
                     x.request_headers.clone(),
                     x.is_async,
                     x.with_credentials,
@@ -601,6 +604,7 @@ impl web::XMLHttpRequestImpl for Web {
             }
         };
         let out = Outgoing {
+            blob,
             method,
             url,
             headers,
@@ -871,6 +875,7 @@ impl web::XMLHttpRequestImpl for Web {
             sending: false,
             method: "GET".to_string(),
             url: None,
+            blob: None,
             is_async: true,
             request_headers: Vec::new(),
             with_credentials: false,

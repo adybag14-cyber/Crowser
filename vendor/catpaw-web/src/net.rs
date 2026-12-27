@@ -274,23 +274,29 @@ fn percent_decode(input: &[u8]) -> Vec<u8> {
 /// the page made.
 pub fn local_response(page: &PageState, url: &Url) -> Option<NetResult> {
     if url.scheme() == "blob" {
-        return Some(match page.blob_urls.borrow().get(url.as_str()) {
-            Some((bytes, type_)) => Ok(NetResponse {
-                streaming: None,
-                url: url.clone(),
-                status: 200,
-                status_text: "OK".to_string(),
-                headers: vec![
-                    ("content-type".to_string(), type_),
-                    ("content-length".to_string(), bytes.len().to_string()),
-                ],
-                body: bytes.to_vec(),
-                redirected: false,
-            }),
-            None => Err("the blob URL is not known".to_string()),
-        });
+        return Some(blob_response(url, crate::file_api::resolve_blob(page, url)));
     }
     data_url_response(url)
+}
+
+pub(crate) fn blob_response(url: &Url, entry: Option<crate::file_api::BlobEntry>) -> NetResult {
+    let Some((bytes, mime)) = entry else {
+        return Err("the blob URL is not known".into());
+    };
+    let mut url = url.clone();
+    url.set_fragment(None);
+    Ok(NetResponse {
+        streaming: None,
+        url,
+        status: 200,
+        status_text: "OK".into(),
+        headers: vec![
+            ("content-type".into(), mime),
+            ("content-length".into(), bytes.len().to_string()),
+        ],
+        body: bytes.to_vec(),
+        redirected: false,
+    })
 }
 
 /// Fetches `request` on the calling thread.

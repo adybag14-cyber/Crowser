@@ -366,6 +366,7 @@ fn copy_request(cx: &Cx<'_>, this: ObjectId, body_stream: Option<ObjectId>) -> F
             return Err(Exception::type_error("The request's body has been used"));
         }
         Ok(RequestObject {
+            blob: r.blob.clone(),
             method: r.method.clone(),
             url: r.url.clone(),
             headers: r.headers.clone(),
@@ -571,6 +572,7 @@ impl web::BodyImpl for Web {
 // ---- Request ---------------------------------------------------------------
 
 pub struct RequestObject {
+    blob: Option<crate::file_api::BlobEntry>,
     method: String,
     url: Url,
     headers: HeaderList,
@@ -639,6 +641,7 @@ fn build_request(
                 )));
             }
             RequestObject {
+                blob: crate::file_api::resolve_blob(cx.page, &url),
                 method: "GET".to_string(),
                 url,
                 headers: Vec::new(),
@@ -671,6 +674,7 @@ fn build_request(
                 }
             }
             Ok(RequestObject {
+                blob: source.blob.clone(),
                 method: source.method.clone(),
                 url: source.url.clone(),
                 headers: source.headers.clone(),
@@ -1221,6 +1225,7 @@ impl Web {
             }
         }
         let out = Outgoing {
+            blob: request.blob,
             method: request.method,
             url: url.clone(),
             headers,

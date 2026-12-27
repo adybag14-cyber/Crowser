@@ -279,7 +279,10 @@ impl web::BlobImpl for Web {
 
     fn text(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<PromiseRef> {
         let (bytes, _) = blob_contents(cx, this)?;
-        let text = String::from_utf8_lossy(&bytes).into_owned();
+        let text = encoding_rs::UTF_8
+            .decode_with_bom_removal(&bytes)
+            .0
+            .into_owned();
         Ok(resolved(cx, Value::String(text)))
     }
 
@@ -337,13 +340,25 @@ impl web::FileImpl for Web {
 /// The page's object URLs: what `blob:` URLs resolve to.
 #[derive(Default)]
 pub struct BlobUrls {
-    entries: HashMap<String, (Rc<Vec<u8>>, String)>,
+    entries: HashMap<String, BlobEntry>,
+}
+
+pub(crate) type BlobEntry = (Rc<Vec<u8>>, String);
+
+/// A request resolves an object URL at creation time. Clones share a
+/// snapshot without retaining the global name after revocation.
+pub(crate) fn resolve_blob(page: &PageState, url: &url::Url) -> Option<BlobEntry> {
+    if url.scheme() != "blob" {
+        return None;
+    }
+    page.blob_urls.borrow().get(url.as_str())
 }
 
 impl BlobUrls {
     /// The bytes and type behind a `blob:` URL, if the page made it.
     pub fn get(&self, url: &str) -> Option<(Rc<Vec<u8>>, String)> {
-        self.entries.get(url).cloned()
+        let key = url.split_once('#').map_or(url, |(before, _)| before);
+        self.entries.get(key).cloned()
     }
 }
 
@@ -373,6 +388,8 @@ const DONE: u16 = 2;
 
 pub struct FileReaderObject {
     state: u16,
+    // A loadstart, progress or abort listener can start a new read.
+    sequence: u64,
     result: Option<StringOrArrayBuffer>,
     error: Value,
 }
@@ -385,62 +402,115 @@ enum ReadAs {
     DataUrl,
 }
 
-fn decode_text(bytes: &[u8], label: Option<&str>) -> String {
+fn decode_text(bytes: &[u8], label: Option<&str>, mime: &str) -> String {
+    let charset = mime.split(';').skip(1).find_map(|param| {
+        let (name, value) = param.split_once('=')?;
+        name.trim()
+            .eq_ignore_ascii_case("charset")
+            .then(|| value.trim().trim_matches('"'))
+    });
     let encoding = label
-        .and_then(|l| encoding_rs::Encoding::for_label(l.as_bytes()))
+        .and_then(|v| encoding_rs::Encoding::for_label(v.as_bytes()))
+        .or_else(|| charset.and_then(|v| encoding_rs::Encoding::for_label(v.as_bytes())))
         .unwrap_or(encoding_rs::UTF_8);
-    let (text, _, _) = encoding.decode(bytes);
-    text.into_owned()
+    encoding.decode(bytes).0.into_owned()
 }
 
-/// <https://w3c.github.io/FileAPI/#readOperation>, with the whole blob
-/// read in one task: `loadstart`, then `progress`, `load` and `loadend`.
-fn read(cx: &mut Cx<'_>, this: ObjectId, blob_id: ObjectId, how: ReadAs) -> Fallible<()> {
-    let state = cx.page.with::<FileReaderObject, _>(this, |r| r.state)?;
-    if state == LOADING {
-        return Err(Exception::invalid_state(
-            "The object is already busy reading Blobs.",
-        ));
-    }
-    let (bytes, type_) = blob_contents(cx, blob_id)?;
-    cx.page.with::<FileReaderObject, _>(this, |r| {
-        r.state = LOADING;
-        r.result = None;
-        r.error = Value::Null;
-    })?;
-    let result = match how {
+fn package(bytes: &[u8], mime: &str, how: ReadAs) -> StringOrArrayBuffer {
+    match how {
         ReadAs::ArrayBuffer => StringOrArrayBuffer::ArrayBuffer(bytes.to_vec()),
         ReadAs::BinaryString => {
             StringOrArrayBuffer::String(bytes.iter().map(|&b| b as char).collect())
         }
-        ReadAs::Text(label) => StringOrArrayBuffer::String(decode_text(&bytes, label.as_deref())),
+        ReadAs::Text(label) => {
+            StringOrArrayBuffer::String(decode_text(bytes, label.as_deref(), mime))
+        }
         ReadAs::DataUrl => {
-            let mime = if type_.is_empty() {
-                "application/octet-stream".to_string()
+            let mime = if mime.is_empty() {
+                "application/octet-stream"
             } else {
-                type_
+                mime
             };
             StringOrArrayBuffer::String(format!(
                 "data:{mime};base64,{}",
-                base64::engine::general_purpose::STANDARD.encode(&*bytes)
+                base64::engine::general_purpose::STANDARD.encode(bytes)
             ))
         }
+    }
+}
+
+pub fn read_sync(
+    cx: &Cx<'_>,
+    blob_id: ObjectId,
+    method: &str,
+    label: Option<String>,
+) -> Fallible<StringOrArrayBuffer> {
+    let (bytes, mime) = blob_contents(cx, blob_id)?;
+    let how = match method {
+        "array" => ReadAs::ArrayBuffer,
+        "binary" => ReadAs::BinaryString,
+        "text" => ReadAs::Text(label),
+        "data" => ReadAs::DataUrl,
+        _ => return Err(Exception::type_error("Invalid reader operation")),
     };
+    Ok(package(&bytes, &mime, how))
+}
+
+fn current(cx: &Cx<'_>, id: ObjectId, sequence: u64, state: u16) -> bool {
+    cx.page
+        .try_with(id, |r: &mut FileReaderObject| {
+            r.sequence == sequence && r.state == state
+        })
+        .unwrap_or(false)
+}
+
+/// Queue file-reading events as independent tasks. No DOM or object-arena
+/// borrow spans a listener. Keep the reader pinned through the final task
+/// even if an abort or a second read supersedes the first.
+fn read(cx: &mut Cx<'_>, this: ObjectId, blob_id: ObjectId, how: ReadAs) -> Fallible<()> {
+    if cx
+        .page
+        .with(this, |r: &mut FileReaderObject| r.state == LOADING)?
+    {
+        return Err(Exception::invalid_state(
+            "The object is already busy reading Blobs.",
+        ));
+    }
+    let (bytes, mime) = blob_contents(cx, blob_id)?;
     let total = bytes.len();
+    let sequence = cx.page.with(this, |r: &mut FileReaderObject| {
+        r.state = LOADING;
+        r.error = Value::Null;
+        r.result = None;
+        r.sequence = r.sequence.wrapping_add(1);
+        r.sequence
+    })?;
     cx.pin(this);
-    crate::event_loop::queue_task(cx.page, "file read", move |cx| {
-        let still_loading = cx
-            .page
-            .try_with::<FileReaderObject, _>(this, |r| r.state == LOADING)
-            .unwrap_or(false);
-        if still_loading {
+    crate::event_loop::queue_task(cx.page, "file loadstart", move |cx| {
+        if current(cx, this, sequence, LOADING) {
             fire_progress(cx, this, "loadstart", 0, total);
-            let _ = cx.page.with::<FileReaderObject, _>(this, |r| {
-                r.state = DONE;
-                r.result = Some(result);
-            });
-            fire_progress(cx, this, "progress", total, total);
-            fire_progress(cx, this, "load", total, total);
+        }
+    });
+    if total != 0 {
+        crate::event_loop::queue_task(cx.page, "file progress", move |cx| {
+            if current(cx, this, sequence, LOADING) {
+                fire_progress(cx, this, "progress", total, total);
+            }
+        });
+    }
+    crate::event_loop::queue_task(cx.page, "file load", move |cx| {
+        if !current(cx, this, sequence, LOADING) {
+            return;
+        }
+        let result = package(&bytes, &mime, how);
+        let _ = cx.page.with(this, |r: &mut FileReaderObject| {
+            r.result = Some(result);
+            r.state = DONE;
+        });
+        fire_progress(cx, this, "load", total, total);
+    });
+    crate::event_loop::queue_task(cx.page, "file loadend", move |cx| {
+        if current(cx, this, sequence, DONE) {
             fire_progress(cx, this, "loadend", total, total);
         }
         cx.unpin(this);
@@ -457,6 +527,7 @@ impl web::FileReaderImpl for Web {
     fn constructor(cx: &mut Cx<'_>) -> Fallible<ObjectId> {
         Ok(cx.page.alloc(FileReaderObject {
             state: EMPTY,
+            sequence: 0,
             result: None,
             error: Value::Null,
         }))
@@ -484,20 +555,25 @@ impl web::FileReaderImpl for Web {
     }
 
     fn abort(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<()> {
-        let was_loading = cx.page.with::<FileReaderObject, _>(this, |r| {
-            let loading = r.state == LOADING;
-            r.state = DONE;
+        let aborted = cx.page.with(this, |r: &mut FileReaderObject| {
             r.result = None;
-            loading
+            if r.state != LOADING {
+                return None;
+            }
+            r.state = DONE;
+            r.sequence = r.sequence.wrapping_add(1);
+            Some(r.sequence)
         })?;
-        if was_loading {
+        if let Some(sequence) = aborted {
             let error = cx
                 .script
                 .exception_value(&Exception::abort("The read was aborted."));
             cx.page
-                .with::<FileReaderObject, _>(this, |r| r.error = error)?;
+                .with(this, |r: &mut FileReaderObject| r.error = error)?;
             fire_progress(cx, this, "abort", 0, 0);
-            fire_progress(cx, this, "loadend", 0, 0);
+            if current(cx, this, sequence, DONE) {
+                fire_progress(cx, this, "loadend", 0, 0);
+            }
         }
         Ok(())
     }
@@ -910,6 +986,16 @@ fn set_entry(cx: &mut Cx<'_>, this: ObjectId, name: String, entry: Entry) -> Fal
 
 // ------------------------------------------------------ bodies and parsing
 
+fn escape_field(name: &str) -> String {
+    // Field names, unlike filenames, undergo newline normalization first.
+    escape_name(
+        &name
+            .replace("\r\n", "\n")
+            .replace('\r', "\n")
+            .replace('\n', "\r\n"),
+    )
+}
+
 fn escape_name(name: &str) -> String {
     name.replace('\r', "%0D")
         .replace('\n', "%0A")
@@ -995,7 +1081,7 @@ pub(crate) fn multipart_body(cx: &Cx<'_>, this: ObjectId) -> Fallible<(Vec<u8>, 
                 out.extend(
                     format!(
                         "Content-Disposition: form-data; name=\"{}\"\r\n\r\n{value}\r\n",
-                        escape_name(name)
+                        escape_field(name)
                     )
                     .into_bytes(),
                 );
@@ -1013,7 +1099,7 @@ pub(crate) fn multipart_body(cx: &Cx<'_>, this: ObjectId) -> Fallible<(Vec<u8>, 
                 out.extend(
                     format!(
                         "Content-Disposition: form-data; name=\"{}\"; filename=\"{}\"\r\nContent-Type: {type_}\r\n\r\n",
-                        escape_name(name),
+                        escape_field(name),
                         escape_name(&filename)
                     )
                     .into_bytes(),

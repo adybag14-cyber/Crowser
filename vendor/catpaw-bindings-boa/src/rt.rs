@@ -1105,7 +1105,47 @@ pub fn to_u64(v: &JsValue, ctx: &mut Context) -> JsResult<u64> {
 }
 
 pub fn to_i64(v: &JsValue, ctx: &mut Context) -> JsResult<i64> {
-    Ok(to_u64(v, ctx)? as i64)
+    // Adding 2^64 to a small negative number in floating point loses
+    // its low bits. Reduce the magnitude before negating as an integer.
+    let n = v.to_number(ctx)?;
+    if !n.is_finite() {
+        return Ok(0);
+    }
+    let magnitude = (n.abs().trunc() % TWO_POW_64) as u64;
+    Ok(if n.is_sign_negative() {
+        magnitude.wrapping_neg()
+    } else {
+        magnitude
+    } as i64)
+}
+
+pub fn clamp_i64(v: &JsValue, ctx: &mut Context) -> JsResult<i64> {
+    Ok(v.to_number(ctx)?.round_ties_even() as i64)
+}
+
+pub fn blob_buffer_from_js(v: &JsValue, ctx: &mut Context) -> JsResult<Vec<u8>> {
+    if let Some(obj) = v.as_object() {
+        let buffer = if let Ok(view) = JsTypedArray::from_object(obj.clone()) {
+            view.buffer(ctx)?
+        } else if let Ok(view) = JsDataView::from_object(obj) {
+            view.buffer(ctx)?
+        } else {
+            v.clone()
+        };
+        if let Some(obj) = buffer.as_object()
+            && let Ok(buffer) = JsArrayBuffer::from_object(obj)
+            && buffer.data().is_none()
+        {
+            return Ok(Vec::new());
+        }
+    }
+    buffer_from_js(v, ctx)
+}
+
+pub fn clear_file_result(this: &JsValue, ctx: &mut Context) {
+    runtime(ctx).cache_of(this, ctx, |cache| {
+        cache.retain(|(name, _)| *name != "fileResult")
+    });
 }
 
 fn array_buffer_bytes(buffer: &JsValue) -> Option<Vec<u8>> {
@@ -2430,6 +2470,33 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
         define_op(ctx, member_holder, op);
     }
     overlay_api::install(ctx, member_holder, def.id);
+    if def.id == I::Blob {
+        let text = NativeFunction::from_copy_closure(|this, _, ctx| {
+            let id = this_object(this, I::Blob, ctx)?;
+            let stream = with_cx(ctx, |cx| {
+                <catpaw_web::Web as catpaw_web::generated::BlobImpl>::stream(cx, id)
+            });
+            let value = ret(stream, ctx)?;
+            let stream = body_stream(value, false, ctx)?;
+            let pipe = stream
+                .as_object()
+                .ok_or_else(illegal_invocation)?
+                .get(js_string!("pipeThrough"), ctx)?
+                .as_callable()
+                .ok_or_else(illegal_invocation)?;
+            let ctor = ctx
+                .global_object()
+                .get(js_string!("TextDecoderStream"), ctx)?
+                .as_object()
+                .ok_or_else(illegal_invocation)?;
+            let transform = ctor.construct(&[], None, ctx)?;
+            pipe.call(&stream, &[transform.into()], ctx)
+        });
+        member_holder.insert_property(
+            js_string!("textStream"),
+            method_descriptor(function(ctx, text, "textStream", 0, false)),
+        );
+    }
     if def.id == I::HTMLElement {
         member_holder.insert_property(
             js_string!("attachInternals"),
@@ -4518,6 +4585,25 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
                     .ok_or_else(|| type_error("Missing CSS namespace"))?;
                 namespace_object(ctx, def).into()
             }
+            "FileReaderSync" => {
+                let read = NativeFunction::from_copy_closure(|_, args, ctx| {
+                    let id = object_from_js(arg(args, 0), I::Blob, ctx)?;
+                    let method = string_from_js(arg(args, 1), ctx)?;
+                    let label = if arg(args, 2).is_undefined() {
+                        None
+                    } else {
+                        Some(string_from_js(arg(args, 2), ctx)?)
+                    };
+                    let result = with_cx(ctx, |cx| catpaw_web::read_sync(cx, id, &method, label));
+                    ret(result, ctx)
+                });
+                let read = function(ctx, read, "read", 3, false);
+                extension_call(
+                    ctx,
+                    include_str!("extensions/file-reader.js"),
+                    &[read.into()],
+                )?
+            }
             "TextEncoderStream" | "TextDecoderStream" => {
                 let exports = ctx
                     .eval(boa_engine::Source::from_bytes(include_str!(
@@ -4729,6 +4815,9 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
     lazy_builtin(ctx, "EventSource");
     lazy_builtin(ctx, "TextEncoderStream");
     lazy_builtin(ctx, "TextDecoderStream");
+    if matches!(realm, Realm::Worker) {
+        lazy_builtin(ctx, "FileReaderSync");
+    }
     for key in [
         "OffscreenCanvas",
         "OffscreenCanvasRenderingContext2D",

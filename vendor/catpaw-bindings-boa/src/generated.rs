@@ -626,13 +626,13 @@ impl FromJs for web::BlobPropertyBag {
     fn from_js(v: &JsValue, ctx: &mut Context) -> JsResult<Self> {
         let obj = rt::dictionary_object(v, "BlobPropertyBag")?;
         Ok(Self {
-            type_: match rt::dictionary_member(&obj, "type", ctx)? {
-                Some(m) => rt::string_from_js((&m), ctx)?,
-                None => "".to_string(),
-            },
             endings: match rt::dictionary_member(&obj, "endings", ctx)? {
                 Some(m) => <web::EndingType as FromJs>::from_js((&m), ctx)?,
                 None => web::EndingType::Transparent,
+            },
+            type_: match rt::dictionary_member(&obj, "type", ctx)? {
+                Some(m) => rt::string_from_js((&m), ctx)?,
+                None => "".to_string(),
             },
         })
     }
@@ -1213,13 +1213,13 @@ impl FromJs for web::FilePropertyBag {
     fn from_js(v: &JsValue, ctx: &mut Context) -> JsResult<Self> {
         let obj = rt::dictionary_object(v, "FilePropertyBag")?;
         Ok(Self {
-            type_: match rt::dictionary_member(&obj, "type", ctx)? {
-                Some(m) => rt::string_from_js((&m), ctx)?,
-                None => "".to_string(),
-            },
             endings: match rt::dictionary_member(&obj, "endings", ctx)? {
                 Some(m) => <web::EndingType as FromJs>::from_js((&m), ctx)?,
                 None => web::EndingType::Transparent,
+            },
+            type_: match rt::dictionary_member(&obj, "type", ctx)? {
+                Some(m) => rt::string_from_js((&m), ctx)?,
+                None => "".to_string(),
             },
             last_modified: match rt::dictionary_member(&obj, "lastModified", ctx)? {
                 Some(m) => Some(rt::to_i64((&m), ctx)?),
@@ -3553,7 +3553,7 @@ impl FromJs for web::BufferSourceOrBlobOrString {
         }
         if rt::is_buffer(v) {
             return Ok(web::BufferSourceOrBlobOrString::BufferSource(
-                rt::buffer_from_js(v, ctx)?,
+                rt::blob_buffer_from_js(v, ctx)?,
             ));
         }
         Ok(web::BufferSourceOrBlobOrString::String(rt::string_from_js(
@@ -4072,7 +4072,7 @@ impl IntoJs for web::StringOrArrayBuffer {
     fn into_js(self, ctx: &mut Context) -> JsResult<JsValue> {
         match self {
             web::StringOrArrayBuffer::String(v) => v.into_js(ctx),
-            web::StringOrArrayBuffer::ArrayBuffer(v) => v.into_js(ctx),
+            web::StringOrArrayBuffer::ArrayBuffer(v) => catpaw_js::ArrayBufferData(v).into_js(ctx),
         }
     }
 }
@@ -4528,12 +4528,12 @@ pub mod blob {
         let _ = (this_js, args);
         let this = rt::this_object(this_js, I::Blob, ctx)?;
         let a0 = if args.len() > 0 && !args[0].is_undefined() {
-            Some(rt::to_i64(rt::arg(args, 0), ctx)?)
+            Some(rt::clamp_i64(rt::arg(args, 0), ctx)?)
         } else {
             None
         };
         let a1 = if args.len() > 1 && !args[1].is_undefined() {
-            Some(rt::to_i64(rt::arg(args, 1), ctx)?)
+            Some(rt::clamp_i64(rt::arg(args, 1), ctx)?)
         } else {
             None
         };
@@ -8881,8 +8881,15 @@ pub mod file_reader {
 
     fn get_result(this_js: &JsValue, _args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         let this = rt::this_object(this_js, I::FileReader, ctx)?;
+        if let Some(value) = rt::cached(this_js, "fileResult", ctx) {
+            return Ok(value);
+        }
         let r = rt::with_cx(ctx, |cx| <Web as web::FileReaderImpl>::result(cx, this));
-        rt::ret(r, ctx)
+        let value=rt::ret(r, ctx)?;
+        if value.is_object() {
+            rt::cache(this_js,"fileResult",&value,ctx);
+        }
+        Ok(value)
     }
 
     fn get_error(this_js: &JsValue, _args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -9023,6 +9030,7 @@ pub mod file_reader {
         let r = rt::with_cx(ctx, |cx| {
             <Web as web::FileReaderImpl>::read_as_array_buffer(cx, this, a0)
         });
+        if r.is_ok() { rt::clear_file_result(this_js,ctx); }
         rt::ret(r, ctx)
     }
 
@@ -9038,6 +9046,7 @@ pub mod file_reader {
         let r = rt::with_cx(ctx, |cx| {
             <Web as web::FileReaderImpl>::read_as_binary_string(cx, this, a0)
         });
+        if r.is_ok() { rt::clear_file_result(this_js,ctx); }
         rt::ret(r, ctx)
     }
 
@@ -9058,6 +9067,7 @@ pub mod file_reader {
         let r = rt::with_cx(ctx, |cx| {
             <Web as web::FileReaderImpl>::read_as_text(cx, this, a0, a1)
         });
+        if r.is_ok() { rt::clear_file_result(this_js,ctx); }
         rt::ret(r, ctx)
     }
 
@@ -9073,6 +9083,7 @@ pub mod file_reader {
         let r = rt::with_cx(ctx, |cx| {
             <Web as web::FileReaderImpl>::read_as_data_url(cx, this, a0)
         });
+        if r.is_ok() { rt::clear_file_result(this_js,ctx); }
         rt::ret(r, ctx)
     }
 
@@ -9080,6 +9091,7 @@ pub mod file_reader {
         let _ = (this_js, args);
         let this = rt::this_object(this_js, I::FileReader, ctx)?;
         let r = rt::with_cx(ctx, |cx| <Web as web::FileReaderImpl>::abort(cx, this));
+        if r.is_ok() { rt::clear_file_result(this_js,ctx); }
         rt::ret(r, ctx)
     }
 

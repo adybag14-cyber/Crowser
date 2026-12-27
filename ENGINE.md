@@ -299,3 +299,9 @@ The accessibility attributes are script-facing defaults. There is no complete pl
 ## 0.3.0-dev.46 development
 
 The HTML tokenizer reads lowercase ASCII tag names and ordinary quoted attributes from one buffer. It waits to consume input until the complete tag has been recognized. The existing state machine handles partial tags, control characters, character references, duplicate names and unusual syntax. The paths share token emission and HTML tree construction. Tests compare serialized trees, parse errors and script stops for a whole input, single-character chunks and every two-way split.
+
+## 0.3.0-dev.47 development
+
+[File API](https://w3c.github.io/FileAPI/) reads keep a generation number so events from an aborted operation cannot overwrite a later read. Progress runs during loading and empty inputs skip it. Array buffer results retain their identity. Text reads use the explicit label, then the MIME charset, and default to UTF-8, with BOM handling. Blob streams support text decoding. Workers can use FileReaderSync. Blob slices use clamped offsets and detached views contribute no bytes. Request clones and opened XHR objects retain a reference to the resolved blob even when the URL is revoked. New requests must still resolve the name and use GET.
+
+Cross-document revocation, worker partitions, MIME parameter parsing, byte ranges and teardown during a read need further work. The pinned Chromium build differs on the charset fallback and a read started by an abort listener. The tests for those cases follow the File API requirements.

@@ -37,7 +37,7 @@ mod fetch;
 mod file_api;
 pub mod internals;
 pub mod overlays;
-pub use file_api::message_blob_bytes;
+pub use file_api::{message_blob_bytes, read_sync};
 pub mod font_source;
 mod fonts;
 mod forms;

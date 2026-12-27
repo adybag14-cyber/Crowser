@@ -5292,3 +5292,120 @@ fn contiguous_and_streaming_html_have_identical_trees_errors_and_script_stops() 
         }
     }
 }
+
+#[test]
+fn file_reader_progress_abort_and_restart_are_independent() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html>"#,
+        "--script",
+        r#"new Promise(resolve=>{
+        const events=[],r=new FileReader();r.abort();events.push(r.readyState);
+        for(const key of ["loadstart","progress","abort","load","loadend"])r.addEventListener(key,e=>events.push([key,r.readyState,r.result instanceof ArrayBuffer]));
+        r.addEventListener("loadstart",()=>r.abort(),{once:true});
+        r.onabort=()=>r.readAsArrayBuffer(new Blob([new Uint8Array([65,255])]));
+        r.onloadend=()=>resolve([...events,r.result===r.result,...new Uint8Array(r.result)]);
+        r.readAsText(new Blob(["discard"]));})"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            0,
+            ["loadstart", 1, false],
+            ["abort", 2, false],
+            ["loadstart", 1, false],
+            ["progress", 1, false],
+            ["load", 2, true],
+            ["loadend", 2, true],
+            true,
+            65,
+            255
+        ])
+    );
+}
+
+#[test]
+fn blob_slices_and_file_reader_respect_encoding_and_dictionary_order() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html>"#,
+        "--script",
+        r#"(async()=>{
+        const keys=[]; const b=new Blob(["abcdefg"],{get type(){keys.push("type");return "TEXT/PLAIN"},get endings(){keys.push("endings");return "transparent"}});
+        const r=new FileReader(), by=new Blob([new Uint8Array([128])],{type:'text/plain;charset=windows-1252'});
+        const read=encoding=>new Promise(ok=>{r.onload=()=>ok(r.result);r.readAsText(by,encoding)});
+        const bom=new Blob([new Uint8Array([239,187,191,65])]);
+        return [keys,b.type,await b.slice(-6,-2).text(),await b.slice(2.5,5.5).text(),await b.slice(-Infinity,Infinity).text(),await bom.text(),await read(),await read("bad"),await read("utf-8")];
+        })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            ["endings", "type"],
+            "text/plain",
+            "bcde",
+            "cdef",
+            "abcdefg",
+            "A",
+            "€",
+            "€",
+            "�"
+        ])
+    );
+}
+
+#[test]
+fn empty_blob_and_binary_reads_observe_loading_until_load() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html>"#,
+        "--script",
+        r#"new Promise(resolve=>{const r=new FileReader(),a=[];
+        r.onloadstart=()=>a.push(["start",r.readyState,r.result]);r.onprogress=e=>a.push(["progress",r.readyState,r.result]);
+        r.onload=()=>a.push(["load",r.readyState,r.result]);r.onloadend=()=>resolve([...a,typeof FileReaderSync]);
+        r.readAsBinaryString(new Blob());})"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([["start", 1, null], ["load", 2, ""], "undefined"])
+    );
+}
+
+#[test]
+fn blob_text_stream_decodes_bom_and_ignores_empty_chunks() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html>"#,
+        "--script",
+        r#"(async()=>{const b=new Blob([new Uint8Array([239,187,191,226]),new Uint8Array([130,172])," book"]);const r=b.textStream().getReader();let s="";for(;;){const part=await r.read();if(part.done)break;s+=part.value}return [s,(await new Blob().textStream().getReader().read()).done]})()"#,
+    ]);
+    assert_eq!(out, json!(["€ book", true]));
+}
+
+#[test]
+fn blob_fetch_and_xhr_capture_the_resource_before_revocation() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html>"#,
+        "--script",
+        r#"(async()=>{
+        const url=URL.createObjectURL(new Blob(['retained'],{type:'text/plain'}));
+        const r=new Request(url+'#section'),x=new XMLHttpRequest();
+        x.open("GET",url+'#text');
+        const response=new Promise(ok=>{x.onload=()=>ok(x.responseText);x.onerror=()=>ok("error")});
+        URL.revokeObjectURL(url);x.send();
+        const a=[await (await fetch(r.clone())).text(), await response];
+        try{await fetch(url)}catch(e){a.push(e.name)}
+        const url2=URL.createObjectURL(new Blob(["no post"]));
+        x.open("POST",url2);
+        a.push(await new Promise(ok=>{x.onerror=()=>ok(x.status);x.onload=()=>ok(x.status);x.send()}));
+        return a;
+        })()"#,
+    ]);
+    assert_eq!(out, json!(["retained", "retained", "TypeError", 0]));
+}
