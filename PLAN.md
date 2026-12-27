@@ -269,7 +269,7 @@ The [dev.13 native comparison](bench/wpt/0.3.0-dev.13/README.md) needs another 2
 - [x] Expose grid track measurements to the CSS object model and preserve them on layout cache hits.
 - [x] Position out-of-flow elements against named CSS anchors and resolve direct fallback values.
 - [x] Enforce frame embedding permissions on the final navigation response and check nested origins.
-- [ ] Repeat the full optimized comparison with the grid, scrolling and positioning changes.
+- [x] Repeat the full optimized comparison with the grid, scrolling and positioning changes.
 
 ## Full comparison at b4357e7
 
@@ -283,3 +283,7 @@ The [dev.13 native comparison](bench/wpt/0.3.0-dev.13/README.md) needs another 2
 - [x] Track scoped custom-element registries during creation, parsing, cloning and upgrades.
 - [x] Parse declarative shadow roots, support deferred registries and clone opt-in shadow trees.
 - [ ] Resolve more aspect-ratio and intrinsic sizing cases, including replaced elements and min/max constraints.
+
+## Full comparison at cb76b14
+
+The [dev.33 report](bench/wpt/0.3.0-dev.33/README.md) needs another 1,671 functional and 1,135 visual passes to lead Blood. Chromium passes 6,131 functional, 7,690 visual and three crash files this build misses. Recheck all 50,743 files with the later DOM, CSS gaps, registry, shadow and sizing changes. Repeat the head-to-head browser jobs, checking output agreement before timings.

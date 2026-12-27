@@ -2,7 +2,7 @@
 
 Crowser is an independent Rust port of [Blood Browser](https://github.com/context-dot-dev/blood-browser) for extracting, automating and capturing web pages. The CLI, HTTP service and automation endpoints run in one native program. Chromium and Blood are separate test controls. Neither is required at runtime.
 
-[Portable preview 0.3.0-dev.26](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.26) · [Stable 0.2.2](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.2.2) · [Build](#build) · [Read a page](#read-a-page) · [Capture](#capture) · [Automate](#automate)
+[Portable preview 0.3.0-dev.33](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.33) · [Stable 0.2.2](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.2.2) · [Build](#build) · [Read a page](#read-a-page) · [Capture](#capture) · [Automate](#automate)
 
 ## Progress on the independent engine
 
@@ -10,15 +10,15 @@ The port implements eleven page commands and the surrounding automation protocol
 
 ### Web Platform Tests
 
-[The complete native run at b4357e7](bench/wpt/0.3.0-dev.26/README.md) covers the same 50,743 files as the Blood control. Since 1a75c61, Crowser gained 166 functional files and 450 visual references on net. Reaching a strict lead over Blood still needs **1,926 more functional and 1,225 more visual passes**. Chromium passes 6,350 functional and 7,775 visual files that this build misses.
+[The complete native run at cb76b14](bench/wpt/0.3.0-dev.33/README.md) covers the same 50,743 files as the Blood control. Since b4357e7, Crowser gained 255 functional files and 90 visual references on net. Reaching a strict lead over Blood still needs **1,671 more functional and 1,135 more visual passes**. Chromium passes 6,131 functional and 7,690 visual files that this build misses.
 
-| Group | Files | Crowser 0.3.0-dev.23 | Crowser 0.3.0-dev.26 | Blood 0.1.1 | Chromium |
+| Group | Files | Crowser 0.3.0-dev.26 | Crowser 0.3.0-dev.33 | Blood 0.1.1 | Chromium |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Functional | 21,686 | 12,792 | 12,958 | 14,883 | 18,710 |
-| Visual | 27,375 | 16,094 | 16,544 | 17,768 | 23,543 |
-| Crash checks | 1,682 | 1,678 | 1,679 | 1,682 | 1,641 |
+| Functional | 21,686 | 12,958 | 13,213 | 14,883 | 18,710 |
+| Visual | 27,375 | 16,544 | 16,634 | 17,768 | 23,543 |
+| Crash checks | 1,682 | 1,679 | 1,679 | 1,682 | 1,641 |
 
-The visual count includes 500 fully white matches. This checkpoint includes multicolumn layout, string handling, text tracks and the redirect check. The newer scroll, grid and CSS anchor changes on main are outside this measurement.
+The visual count includes 501 fully white matches. This checkpoint includes typed CSS, nested scroll clips, grid track sizing queries, CSS positioning and iframe policy checks. Later DOM, shadow tree and gap decoration changes are outside this run.
 
 [Results by version and feature](bench/wpt/PROGRESS.md) include gained and lost passes, fully white images and per-file outcomes. A crash check asks only whether capture finished within budget. The [earlier releases](bench/wpt/README.md) use the same controls.
 
@@ -28,13 +28,13 @@ The [controller at db9b616](bench/dev/CONTROLLER.md) passed **244 of 360** upstr
 
 ### Native Linux performance
 
-The [100-pair run at b4357e7](bench/dev/0.3.0-dev.26.md) gave **21 Crowser wins** and **0 Blood wins** out of 24 comparable jobs, with 3 inconclusive. The two PDF jobs produce different documents and remain unranked. The [dev.23 run](bench/dev/0.3.0-dev.23.md) and [earlier 1,000-pair repeat](bench/dev/0.3.0-dev.3-repeat.md) used different builds. These timings measure browser workloads on one Linux x64 machine with native CPU targeting. Portable downloads use different CPU settings.
+The [100-pair run at cb76b14](bench/dev/0.3.0-dev.33.md) gave **21 Crowser wins** and **0 Blood wins** out of 24 comparable jobs, with 3 inconclusive. The two PDF jobs produce different documents and remain unranked. The [dev.26 run](bench/dev/0.3.0-dev.26.md) and [earlier 1,000-pair repeat](bench/dev/0.3.0-dev.3-repeat.md) used different builds. These timings measure browser workloads on one Linux x64 machine with native CPU targeting. Portable downloads use different CPU settings.
 
 ## Downloads
 
 Use the browser with trusted input in an isolated environment. The dev.17 preview has an incomplete cross-origin redirect check. Dev.26 fixes that redirect check but lacks enforcement for frame-ancestors and X-Frame-Options. Use dev.33 or later for these embedding checks.
 
-[Preview 0.3.0-dev.26](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.26) and [stable 0.2.2](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.2.2) provide Windows, macOS, Linux glibc, Linux musl and Android CLI packages for x64 and ARM64. Verify SHA256SUMS before unpacking. The [packaging notes](packaging/README.md) link the verification jobs and detail platform limits. The preview packages b4357e7. Later work on typed CSS, intersection observers, scrolling, grid tracks, CSS anchors and iframe policies is available on main.
+[Preview 0.3.0-dev.33](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.33) and [stable 0.2.2](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.2.2) provide Windows, macOS, Linux glibc, Linux musl and Android CLI packages for x64 and ARM64. Verify SHA256SUMS before unpacking. The [packaging notes](packaging/README.md) link the verification jobs and detail platform limits. The preview packages cb76b14. The Apple silicon executable was cross-built on Intel macOS and has not been run on an Apple silicon host. Later changes to DOM performance, CSS gap rules and scoped custom elements are available on main.
 
 Run `crowser version` or `.\crowser.exe version` from the unpacked directory.
 
