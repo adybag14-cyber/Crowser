@@ -546,7 +546,6 @@ servo_restyle_damage = "rebuild_stacking_context"
 type = "FillRule"
 initial = "Default::default()"
 struct = "inherited_svg"
-engine = "gecko"
 animation_type = "discrete"
 spec = "https://svgwg.org/svg2-draft/masking.html#ClipRuleProperty"
 affects = "paint"
@@ -1567,7 +1566,6 @@ affects = "overflow"
 type = "LengthPercentage"
 initial = "computed::LengthPercentage::zero()"
 struct = "box"
-engine = "gecko"
 flags = "CAN_ANIMATE_ON_COMPOSITOR SCROLL_LINKED_EFFECTIVE"
 spec = "https://drafts.fxtf.org/motion-1/#offset-distance-property"
 servo_restyle_damage = "rebuild_box"
@@ -1911,7 +1909,6 @@ affects = "layout"
 type = "Resize"
 initial = "computed::Resize::None"
 struct = "box"
-engine = "gecko"
 animation_type = "discrete"
 gecko_ffi_name = "mResize"
 spec = "https://drafts.csswg.org/css-ui/#propdef-resize"
@@ -2039,7 +2036,6 @@ affects = "paint"
 type = "ScrollbarGutter"
 initial = "computed::ScrollbarGutter::AUTO"
 struct = "box"
-engine = "gecko"
 animation_type = "discrete"
 spec = "https://drafts.csswg.org/css-overflow-3/#scrollbar-gutter-property"
 affects = "layout"
@@ -2471,7 +2467,6 @@ affects = ""
 type = "VectorEffect"
 initial = "computed::VectorEffect::none()"
 struct = "svg"
-engine = "gecko"
 animation_type = "discrete"
 spec = "https://svgwg.org/svg2-draft/coords.html#VectorEffects"
 affects = "layout"
@@ -2739,7 +2734,6 @@ affects = "layout"
 type = "TextDecorationSkipInk"
 initial = "computed::TextDecorationSkipInk::Auto"
 struct = "inherited_text"
-engine = "gecko"
 animation_type = "discrete"
 spec = "https://drafts.csswg.org/css-text-decor-4/#text-decoration-skip-ink-property"
 affects = "overflow"
@@ -3743,7 +3737,7 @@ animation_type = "discrete"
 affects = "paint"
 servo_restyle_damage = "repaint"
 vector = {}
-keyword = { values = ["scroll", "fixed"], extra_gecko_values = ["local"], gecko_enum_prefix = "StyleImageLayerAttachment" }
+keyword = { values = ["scroll", "fixed", "local"], gecko_enum_prefix = "StyleImageLayerAttachment" }
 
 [background-clip]
 type = "BackgroundClip"
@@ -3887,8 +3881,7 @@ gecko_ffi_name = "mFont.variantCaps"
 servo_restyle_damage = "rebuild_box"
 
 [font-variant-caps.keyword]
-values = ["normal", "small-caps"]
-extra_gecko_values = ["all-small-caps", "petite-caps", "all-petite-caps", "unicase", "titling-caps"]
+values = ["normal", "small-caps", "all-small-caps", "petite-caps", "all-petite-caps", "unicase", "titling-caps"]
 gecko_constant_prefix = "NS_FONT_VARIANT_CAPS"
 
 [font-kerning]
@@ -3901,7 +3894,6 @@ keyword = { values = ["auto", "none", "normal"], gecko_constant_prefix = "NS_FON
 
 [font-variant-emoji]
 struct = "font"
-engine = "gecko"
 spec = "https://drafts.csswg.org/css-fonts/#propdef-font-variant-emoji"
 animation_type = "discrete"
 affects = "layout"
@@ -3995,7 +3987,6 @@ keyword = { values = ["from-image", "none"] }
 
 [text-anchor]
 struct = "inherited_svg"
-engine = "gecko"
 spec = "https://svgwg.org/svg2-draft/text.html#TextAnchorProperty"
 animation_type = "discrete"
 affects = "layout"
@@ -4003,7 +3994,6 @@ keyword = { values = ["start", "middle", "end"] }
 
 [color-interpolation]
 struct = "inherited_svg"
-engine = "gecko"
 spec = "https://svgwg.org/svg2-draft/painting.html#ColorInterpolationProperty"
 animation_type = "discrete"
 affects = "paint"
@@ -4011,7 +4001,6 @@ keyword = { values = ["srgb", "auto", "linearrgb"] }
 
 [color-interpolation-filters]
 struct = "inherited_svg"
-engine = "gecko"
 spec = "https://svgwg.org/svg2-draft/painting.html#ColorInterpolationFiltersProperty"
 animation_type = "discrete"
 affects = "paint"
@@ -4057,7 +4046,6 @@ keyword = { values = ["show", "hide"] }
 
 [hyphens]
 struct = "inherited_text"
-engine = "gecko"
 spec = "https://drafts.csswg.org/css-text/#propdef-hyphens"
 animation_type = "discrete"
 affects = "layout"

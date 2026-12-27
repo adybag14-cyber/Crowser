@@ -39,7 +39,7 @@ details:not([open]) > *:not(summary) { display: none; }
 select > option, select > optgroup { display: none; }
 
 html, body { display: block; }
-:root { view-transition-name: root; }
+:root { view-transition-name: root; color: CanvasText; }
 body { margin: 8px; }
 
 address, blockquote, center, dialog, div, figure, figcaption, footer, form,

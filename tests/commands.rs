@@ -6715,3 +6715,49 @@ fn transition_event_constructors_and_delayed_transitions() {
         ])
     );
 }
+
+#[test]
+fn document_color_scheme_controls_system_colors_and_keeps_preference() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><meta name="color-scheme" content="dark,light"><meta id=m name="color-scheme" content="dark"><div style="color-scheme:only light;color:CanvasText"></div>"#,
+        "--script",
+        r#"(()=>{
+        const style=e=>getComputedStyle(e), root=document.documentElement, light=document.querySelector('div');
+        const sample=()=>[style(root).color===style(light).color,style(root).colorScheme,matchMedia('(prefers-color-scheme: dark)').matches];
+        const log=[sample()]; m.content='light';log.push(sample());m.content='dark';log.push(sample());m.remove();log.push(sample());return log;
+        })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            [false, "normal", false],
+            [true, "normal", false],
+            [false, "normal", false],
+            [true, "normal", false]
+        ])
+    );
+}
+
+#[test]
+fn typed_declarations_round_trip_opaque_lists_and_preserve_math() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><div id=t></div><div id=b></div>",
+        "--script",
+        r#"(()=>{
+        const a=t.attributeStyleMap,other=b.attributeStyleMap;
+        t.style.textShadow="1px 2px red, 4px 5px blue";
+        other.set('text-shadow',a.get('text-shadow'));
+        a.set('transition-timing-function',new CSSKeywordValue('step-start'));
+        a.set('column-count',new CSSMathSum(CSS.number(2),CSS.number(3)));
+        let err='';try{a.set('grid-row-start', CSS.number(3))}catch(e){err=e.name}
+        return [a.getAll('text-shadow').length,b.style.textShadow===t.style.textShadow,
+        a.get('transition-timing-function').value,a.get('column-count').values.length,
+        t.computedStyleMap().get('column-count').value,err];
+        })()"#,
+    ]);
+    assert_eq!(out, json!([1, true, "step-start", 2, 5, "TypeError"]));
+}

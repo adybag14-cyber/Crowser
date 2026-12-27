@@ -451,3 +451,7 @@ The HTTP Refresh header and HTML meta element share [declarative refresh parsing
 ## 0.3.0-dev.76 development
 
 [Opener policy](https://html.spec.whatwg.org/multipage/browsers.html#cross-origin-opener-policies) is checked when an HTTP(S) document commits in a top-level window. A group switch clears the name, cuts opener references and prevents cross-group DOM access, targeting, messaging and remote closure. Named GET form submissions can open a new popup. A child document with `allow-same-origin` remains subject to the committed origin and response restrictions. Redirect policy changes, report-only collection, named POST popups and complete embedder-policy isolation are still outstanding.
+
+## 0.3.0-dev.77 development
+
+The style engine parses a document’s color-scheme metadata with the CSS property parser, invalidates computed colors after changes and leaves the media preference intact. The root uses CanvasText. Typed maps preserve opaque lists and distinguish specified keywords from computed timing functions. Additional SVG, typography and layout properties participate in parsing and the cascade. Some of these properties still lack painting, layout or hit testing effects.

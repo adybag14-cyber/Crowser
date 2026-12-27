@@ -158,7 +158,7 @@ pub struct StyleEngine {
     size_containers: Vec<NodeId>,
     metrics: crate::fonts::CatFontMetricsProvider,
     fonts_generation: u64,
-    stylist: Stylist,
+    pub(crate) stylist: Stylist,
     pub(crate) snapshots: SnapshotMap,
     pub(crate) animations: style::animation::DocumentAnimationSet,
     pub(crate) animation_time: f64,

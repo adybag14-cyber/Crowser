@@ -97,7 +97,26 @@ impl StyleEngine {
             return;
         }
         self.resolved.clear();
-        match self.synced.and_then(|synced| dom.changes_since(synced)) {
+        let journal = self.synced.and_then(|synced| dom.changes_since(synced));
+        let check_metadata = journal.is_none_or(|changes| {
+            changes.iter().any(|change| match *change {
+                Change::Data(id) => dom.contains(id) && dom.is_html_element(id, "meta"),
+                Change::Inserted { node, .. } | Change::Removed { node, .. } => {
+                    !dom.contains(node)
+                        || dom.traverse(node).any(|id| dom.is_html_element(id, "meta"))
+                }
+                Change::Freed(_) => true,
+            })
+        });
+        if check_metadata {
+            let prefer_dark = self.stylist.device().color_scheme()
+                == style::queries::values::PrefersColorScheme::Dark;
+            let scheme = crate::media::document_scheme(dom, &self.url_data, prefer_dark);
+            if self.stylist.device_mut().set_document_scheme(scheme) {
+                self.invalidate();
+            }
+        }
+        match journal {
             Some(changes) => {
                 for &change in changes {
                     self.apply(dom, change);

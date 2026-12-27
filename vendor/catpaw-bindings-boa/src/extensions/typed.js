@@ -77,9 +77,9 @@
   const multiple = new Set(
     (
       "animation-delay animation-duration animation-timing-function animation-name " +
-      "transition-property transition-duration transition-timing-function transition-delay " +
+      "transition-duration transition-timing-function transition-delay " +
       "background-image background-size background-position background-repeat mask-image " +
-      "box-shadow text-shadow font-family will-change"
+      "background-attachment background-clip background-origin"
     ).split(" "),
   );
   class CSSStyleValue {
@@ -590,17 +590,29 @@
   const shorthands = new Set(("background border border-color border-width border-style " +
     "border-radius margin padding inset font animation transition flex flex-flow columns outline " +
     "text-decoration list-style grid grid-template grid-area grid-column grid-row gap place-items " +
-    "place-content place-self overflow mask").split(" "));
+    "place-content place-self overflow mask grid-gap grid-column-gap grid-row-gap scroll-margin " +
+    "scroll-margin-block scroll-margin-inline scroll-padding scroll-padding-inline scroll-padding-block " +
+    "font-variant font-synthesis").split(" "));
+  const gridLine = /^grid-(?:row|column)-(?:start|end)$/;
+  const integral = /^(?:column-count|orphans|widows|order|z-index)$/;
   const wide = /^(initial|unset|inherit|revert|revert-layer)$/i;
   function opaque(key, text) {
     const value = Object.create(CSSStyleValue.prototype);
     declarations.set(value,{text,key});
     return value;
   }
-  function reify(key, text) {
+  function reify(key, text, computed = false) {
     if (key.startsWith("--") || /\bvar\(/i.test(text)) return unparsed(text);
     if (wide.test(text)) return new CSSKeywordValue(text);
-    if (shorthands.has(key)) return opaque(key,text);
+    if (shorthands.has(key) || key === "font-family" ||
+        (computed && /^(?:border-image-repeat|column-rule-(?:width|style))$/.test(key)) ||
+        (key === "transition-property" && text !== "none") ||
+        ((key === "will-change" || gridLine.test(key)) && text !== "auto"))
+      return opaque(key, text);
+    if (!computed && key.endsWith("-timing-function")) {
+      if (text === "steps(1, start)") return new CSSKeywordValue("step-start");
+      if (text === "steps(1)") return new CSSKeywordValue("step-end");
+    }
     if (key === "background-size" || key === "mask-size")
       text=text.replace(/^(\S+)\s+auto$/i,"$1");
     if ((key === "color" || key.endsWith("-color")) && !/^currentcolor$/i.test(text))
@@ -625,9 +637,9 @@
     if (/^-?[_a-z][\w-]*$/i.test(text)) return new CSSKeywordValue(text);
     return opaque(key,text);
   }
-  function reifyAll(key, text) {
+  function reifyAll(key, text, computed = false) {
     if (!text) return [];
-    return (multiple.has(key) ? split(text, ",") : [text]).map((v) => reify(key, v));
+    return (multiple.has(key) ? split(text, ",") : [text]).map((v) => reify(key, v, computed));
   }
   class StylePropertyMapReadOnly {
     constructor(key, style) {
@@ -643,11 +655,12 @@
       const current = subject ? computedProperty(subject,key) : this._style.getPropertyValue(key);
       const typed = remembered.get(this)?.get(key);
       if (typed && current === typed.css) {
+        if (typed.math) return [parseMath(typed.math)];
         return typed.items.map(item=>item.sum
           ? new CSSMathSum(new CSSUnitValue(item.value,item.unit))
           : new CSSUnitValue(item.value,item.unit));
       }
-      return reifyAll(key, current);
+      return reifyAll(key, current, !!subject);
     }
     has(name) {
       return this.getAll(name).length > 0;
@@ -700,6 +713,9 @@
           CSS.supports(key, "1px")
         )
           throw new TypeError("Expected a dimension");
+        if (value instanceof CSSNumericValue && (gridLine.test(key) ||
+            (key === "shape-image-threshold" && value.type().percent)))
+          throw new TypeError("Numeric type does not match this property");
         let text=String(value);
         if (shorthands.has(key) && value instanceof CSSStyleValue && !record &&
             !(value instanceof CSSUnparsedValue) && !wide.test(text))
@@ -720,7 +736,9 @@
       if (!remembered.has(this)) remembered.set(this,new Map());
       const cache=remembered.get(this);
       const css=this._style.getPropertyValue(key);
-      if (items.length===values.length && css && items.some(item=>item.sum||item.unit==="percent"))
+      if (css && integral.test(key) && values[0] instanceof CSSMathSum)
+        cache.set(key, {css, math:text});
+      else if (items.length===values.length && css && items.some(item=>item.sum||item.unit==="percent"))
         cache.set(key,{css,items});
       else cache.delete(key);
     }

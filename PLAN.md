@@ -403,3 +403,7 @@ Declarative refresh now passes all parsing variants. Check sandboxed documents w
 ## Popup policy and document access
 
 Test group switches, iframe access and popup names in the next complete run. Extend system color selection to page metadata and improve the typed CSS property map.
+
+## Page color schemes and typed CSS
+
+Every metadata color-scheme file passed. Typed OM reached 243/340. Next fix duplicate response field handling, script-free refresh and popup lifetime. Then address declarative DOM updates.

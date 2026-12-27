@@ -69,6 +69,9 @@ pub(super) struct ExtraDeviceData {
     /// Whether the user prefers light mode or dark mode
     #[ignore_malloc_size_of = "Pure stack type"]
     prefers_color_scheme: PrefersColorScheme,
+    /// Schemes supported by the document when the computed property is normal.
+    #[ignore_malloc_size_of = "Pure stack type"]
+    document_scheme: Option<bool>,
     /// The capabilities of the primary pointer input
     #[ignore_malloc_size_of = "Pure stack type"]
     primary_pointer_capabilities: PointerCapabilities,
@@ -119,6 +122,7 @@ impl Device {
                 device_pixel_ratio,
                 quirks_mode,
                 prefers_color_scheme,
+                document_scheme: None,
                 primary_pointer_capabilities,
                 all_pointer_capabilities,
                 font_metrics_provider,
@@ -333,7 +337,19 @@ impl Device {
         self.extra.all_pointer_capabilities
     }
 
+    /// Set the page's fallback without changing prefers-color-scheme queries.
+    pub fn set_document_scheme(&mut self, dark: Option<bool>) -> bool {
+        let changed = self.extra.document_scheme != dark;
+        self.extra.document_scheme = dark;
+        changed
+    }
+
     pub(crate) fn is_dark_color_scheme(&self, color_scheme_flags: ColorSchemeFlags) -> bool {
+        if color_scheme_flags.is_empty() {
+            if let Some(dark) = self.extra.document_scheme {
+                return dark;
+            }
+        }
         // Inspired by
         // https://searchfox.org/firefox-main/rev/0a7f146ccac85b8f413264042dcd764028d419ec/widget/nsXPLookAndFeel.cpp#1296
         let supports_dark_mode = color_scheme_flags.contains(ColorSchemeFlags::DARK);

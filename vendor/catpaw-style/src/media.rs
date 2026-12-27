@@ -125,3 +125,45 @@ mod tests {
         assert!(!unknown.text().is_empty());
     }
 }
+
+/// Use the same syntax as the CSS property, ignoring invalid directives.
+pub(crate) fn document_scheme(
+    dom: &catpaw_dom::Dom,
+    data: &UrlExtraData,
+    prefer_dark: bool,
+) -> Option<bool> {
+    use style::parser::Parse;
+    use style::values::specified::color::{ColorScheme, ColorSchemeFlags};
+    let namespaces = Namespaces::default();
+    let context = ParserContext::new(
+        Origin::Author,
+        data,
+        None,
+        ParsingMode::DEFAULT,
+        QuirksMode::NoQuirks,
+        Cow::Borrowed(&namespaces),
+        None,
+        None,
+        AttrTaint::default(),
+    );
+    for id in dom.descendants(dom.document()) {
+        if !dom.is_html_element(id, "meta")
+            || !dom
+                .attr(id, "name")
+                .is_some_and(|v| v.eq_ignore_ascii_case("color-scheme"))
+        {
+            continue;
+        }
+        let Some(content) = dom.attr(id, "content") else {
+            continue;
+        };
+        let mut input = Parser::new(content);
+        let Ok(scheme) = input.parse_entirely(|p| ColorScheme::parse(&context, p)) else {
+            continue;
+        };
+        let dark = scheme.bits.contains(ColorSchemeFlags::DARK);
+        let light = scheme.bits.contains(ColorSchemeFlags::LIGHT);
+        return Some(dark && (prefer_dark || !light));
+    }
+    None
+}
