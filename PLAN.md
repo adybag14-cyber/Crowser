@@ -363,7 +363,10 @@ Keep the independent engine and the pinned 21,686 functional files. A strict fun
 - [x] Support synchronous callbacks and live DOM references between active same-origin frames.
 - [x] Parse JSON as UTF-16 data, preserve lone surrogate code units and retain the original primitive text for revivers.
 - [x] Apply explicitly enabled alternate sheets and dispatch style and link load events at the right stage.
-- [ ] Expose keyframe rules, indexed reads and editing through the live CSSOM.
+- [x] Expose keyframe rules, indexed reads and editing through the live CSSOM.
+- [x] Register typed custom properties in script and at-rules, including screenshot capture.
+- [ ] Propagate Web Animations effect and iteration composition through interpolation.
+- [ ] Implement scroll-state query matching from the live layout and scroll offsets.
 - [ ] Consolidate the parser, image, media, module and document changes into a native comparison.
 - [x] Apply sandbox restrictions to each committed document and preserve explicit allocator settings.
 - [x] Recheck the large SVG table allocation and range mutations on a native build.

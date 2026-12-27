@@ -46,10 +46,60 @@ struct Link {
     blocks_scripts: bool,
 }
 
+struct Registration {
+    base: Url,
+    name: String,
+    syntax: String,
+    inherits: bool,
+    initial: Option<String>,
+}
+
+impl Registration {
+    fn apply(&self, engine: &mut StyleEngine) -> Result<(), &'static str> {
+        engine.register_property(
+            &self.base,
+            &self.name,
+            &self.syntax,
+            self.inherits,
+            self.initial.as_deref(),
+        )
+    }
+}
+
+pub fn register_property(
+    page: &PageState,
+    name: String,
+    syntax: String,
+    inherits: bool,
+    initial: Option<String>,
+) -> catpaw_js::Fallible<()> {
+    let entry = Registration {
+        base: page.base_url(),
+        name,
+        syntax,
+        inherits,
+        initial,
+    };
+    with_engine(page, |engine, _| entry.apply(engine))
+        .map_err(|e| catpaw_js::Exception::dom(e, "Cannot register custom property"))?;
+    page.styles.registrations.borrow_mut().push(entry);
+    page.styles.edits.set(page.styles.edits.get() + 1);
+    crate::layout::sheets_changed(page);
+    Ok(())
+}
+
+/// Capture builds a separate stylist, including script registrations.
+pub fn copy_registrations(page: &PageState, engine: &mut StyleEngine) {
+    for entry in page.styles.registrations.borrow().iter() {
+        let _ = entry.apply(engine);
+    }
+}
+
 /// The page's style state.
 #[derive(Default)]
 pub(crate) struct Styles {
     engine: RefCell<Option<StyleEngine>>,
+    registrations: RefCell<Vec<Registration>>,
     /// The DOM version and CSSOM edit count the engine's sheets and
     /// resolved styles belong to.
     version: Cell<Option<(u64, u64)>>,

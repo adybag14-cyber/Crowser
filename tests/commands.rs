@@ -6482,3 +6482,91 @@ fn local_sheet_activation_preserves_links_but_detaches_old_sheets() {
         ])
     );
 }
+
+#[test]
+fn keyframe_lists_preserve_rule_identity_while_editing() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style id="s">
+ @keyframes move {from{left:10px} 15%, 60%{top:2px} to{left:30px}}
+ </style><body>"#,
+        "--script",
+        r#"(()=>{
+   const group=s.sheet.cssRules[0];
+   const first=group[0],middle=group[1],last=group[2],list=group.cssRules;
+   const a=[group instanceof CSSKeyframesRule,first instanceof CSSKeyframeRule,
+     group.name,first.style.left,middle.keyText,group.length,last===group.findRule("100%")];
+   middle.keyText="25%, to"; middle.style.top="8px";
+   try{middle.keyText="bad"}catch(e){a.push(e.name)}
+   group.appendRule("75% { left:18px }");
+   const appended=group.findRule("75%");
+   group.appendRule("from{} to{}");
+   group.deleteRule("0%");
+   a.push(first.parentRule===null,first.parentStyleSheet===null,
+     group.length,group[0]===middle,list===group.cssRules,middle.keyText,middle.style.top,appended.style.left,appended.parentRule===group);
+   return a;
+ })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true,
+            true,
+            "move",
+            "10px",
+            "15%, 60%",
+            3,
+            true,
+            "SyntaxError",
+            true,
+            true,
+            3,
+            true,
+            true,
+            "25%, 100%",
+            "8px",
+            "18px",
+            true
+        ])
+    );
+}
+
+#[test]
+fn registered_properties_update_live_css_and_validate_descriptors() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>@property --shade {syntax:'<color>';inherits:false;initial-value:red}body{--gap: 40px;--shade: blue}p{width:var(--gap)}</style><body><p>X"#,
+        "--script",
+        r#"(()=>{
+ const r=document.styleSheets[0].cssRules[0],s=getComputedStyle(document.querySelector("p"));
+ const a=[r instanceof CSSPropertyRule,r.name,r.syntax,r.inherits,r.initialValue,s.getPropertyValue("--shade"),s.width];
+ const opts={name:"--gap",inherits:false,syntax:"<length>",initialValue:"13px"};
+ CSS.registerProperty(opts);
+ a.push(s.width,s.getPropertyValue("--gap"));
+ for(const prop of [opts,{name:"not-custom",inherits:true},{name:"--a",inherits:false,syntax:"<length>",initialValue:"2em"},{name:"--b"}]){
+   try{CSS.registerProperty(prop);a.push(null)}catch(e){a.push(e.name)}
+ }
+ return a
+})()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true,
+            "--shade",
+            "<color>",
+            false,
+            "red",
+            "rgb(255, 0, 0)",
+            "40px",
+            "13px",
+            "13px",
+            "InvalidModificationError",
+            "SyntaxError",
+            "SyntaxError",
+            "TypeError"
+        ])
+    );
+}

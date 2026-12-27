@@ -461,3 +461,11 @@ for when in [0,125,300]:
     assert all(abs(a-b) <= 1 for a,b in zip(actual,expected)), (when,actual)
     assert im.getpixel((60,20)) == (255,255,255), when
 print("Scoped view transition paints old, blended and new content")
+
+# A registry created by script must also reach the separate capture stylist.
+registered = """<!doctype html><style>body {background-color:var(--shade)}</style>
+<script>CSS.registerProperty({name:"--shade",syntax:"<color>",inherits:false,initialValue:"rgb(25, 90, 150)"})</script><body>"""
+data = subprocess.check_output([binary,"screenshot","--html",registered,"--viewport","80x60"],timeout=16)
+color = Image.open(BytesIO(data)).convert("RGB").getpixel((45,30))
+assert color == (25,90,150), color
+print("Registered custom color reaches the viewport")

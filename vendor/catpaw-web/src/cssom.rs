@@ -317,7 +317,7 @@ fn rule_object(cx: &mut Cx<'_>, sheet_id: ObjectId, entry: Rc<RuleEntry>) -> Obj
     }
     let rule = entry.rule.borrow();
     let kind = rule.kind;
-    let group = rule.header.is_some();
+    let group = rule.header.is_some() && !matches!(rule.kind, 7 | 8);
     drop(rule);
     cx.pin(sheet_id);
     let id = cx.page.alloc(RuleObject {
@@ -372,6 +372,15 @@ pub fn condition_text(cx: &Cx<'_>, this: ObjectId) -> Fallible<String> {
 pub fn rule_name(page: &PageState, id: ObjectId) -> Option<&'static str> {
     page.try_with::<RuleObject, _>(id, |r| {
         let data = r.entry.rule.borrow();
+        if data.property.is_some() {
+            return Some("CSSPropertyRule");
+        }
+        if data.kind == 7 {
+            return Some("CSSKeyframesRule");
+        }
+        if data.kind == 8 {
+            return Some("CSSKeyframeRule");
+        }
         if data.kind == 11 {
             return Some("CSSCounterStyleRule");
         }
@@ -386,6 +395,106 @@ pub fn rule_name(page: &PageState, id: ObjectId) -> Option<&'static str> {
         }
     })
     .flatten()
+}
+
+pub fn property_descriptor(cx: &Cx<'_>, this: ObjectId, name: &str) -> Fallible<catpaw_js::Value> {
+    use catpaw_js::Value;
+    let (_, entry) = rule_entry(cx, this)?;
+    let rule = entry.rule.borrow();
+    let data = rule
+        .property
+        .as_deref()
+        .ok_or_else(|| Exception::type_error("Expected CSSPropertyRule"))?;
+    Ok(match name {
+        "name" => Value::String(data.name.clone()),
+        "syntax" => Value::String(data.syntax.clone()),
+        "inherits" => Value::Bool(data.inherits),
+        "initialValue" => data
+            .initial_value
+            .clone()
+            .map_or(Value::Null, Value::String),
+        _ => Value::Undefined,
+    })
+}
+
+pub fn keyframe_at(cx: &mut Cx<'_>, this: ObjectId, index: usize) -> Fallible<Option<ObjectId>> {
+    let (sheet, entry) = rule_entry(cx, this)?;
+    let selected = entry.children.borrow().get(index).cloned();
+    Ok(selected.map(|child| rule_object(cx, sheet, child)))
+}
+
+pub fn keyframe_operation(
+    cx: &mut Cx<'_>,
+    this: ObjectId,
+    op: &str,
+    value: Option<String>,
+) -> Fallible<catpaw_js::Value> {
+    use catpaw_js::Value;
+    let (id, entry) = rule_entry(cx, this)?;
+    let kind = entry.rule.borrow().kind;
+    match (kind, op) {
+        (7, "rules") => return group_rules(cx, this).map(Value::Object),
+        (8, "style") => return Ok(Value::Object(crate::rule_style(cx, this))),
+        (8, "selector") => {
+            let mut rule = entry.rule.borrow_mut();
+            if let Some(text) = value {
+                let key = cssom::key_text(&text)
+                    .ok_or_else(|| Exception::syntax("Invalid keyframe selector"))?;
+                rule.selector_text = Some(key.clone());
+                rule.header = Some(key);
+                changed(cx.page);
+            }
+            return Ok(Value::String(
+                rule.selector_text.clone().unwrap_or_default(),
+            ));
+        }
+        (7, "name") => {
+            if let Some(name) = value {
+                let escaped = cssom::serialize_animation_name(&name);
+                entry.rule.borrow_mut().header = Some(format!("@keyframes {escaped}"));
+                changed(cx.page);
+            }
+            return Ok(Value::String(
+                cssom::parse_animation_name(&condition_text(cx, this)?).unwrap_or_default(),
+            ));
+        }
+        (7, "append") => {
+            let base = sheet(cx, id, |s| s.base_url.clone())?;
+            let input = value.unwrap_or_default();
+            if !cssom::single_keyframe(&input) {
+                return Ok(Value::Undefined);
+            }
+            let wrapped = format!("@keyframes temporary {{ {input} }}");
+            if let Ok(mut group) = cssom::parse_rule(&wrapped, base.as_ref())
+                && group.children.len() == 1
+            {
+                let child = group.children.remove(0);
+                entry
+                    .children
+                    .borrow_mut()
+                    .push(RuleEntry::new(child, Rc::downgrade(&entry)));
+                changed(cx.page);
+            }
+        }
+        (7, "find" | "delete") => {
+            let pos = cssom::key_text(value.as_deref().unwrap_or_default()).and_then(|key| {
+                entry
+                    .children
+                    .borrow()
+                    .iter()
+                    .rposition(|rule| rule.rule.borrow().selector_text.as_ref() == Some(&key))
+            });
+            if op == "find" {
+                let selected = pos.and_then(|i| entry.children.borrow().get(i).cloned());
+                return Ok(selected.map_or(Value::Null, |v| Value::Object(rule_object(cx, id, v))));
+            }
+            if let Some(index) = pos {
+                delete_group_rule(cx, this, index as u32)?;
+            }
+        }
+        _ => return Err(Exception::type_error("Invalid keyframe receiver")),
+    }
+    Ok(Value::Undefined)
 }
 
 pub fn counter_descriptor(

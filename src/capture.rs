@@ -132,6 +132,9 @@ pub fn paint(
             dark_mode: j.dark,
         };
         let mut styles = StyleEngine::new(&style_options);
+        if let Content::Live(page) = &tab.content {
+            catpaw_web::copy_registrations(page.state(), &mut styles);
+        }
         let mut web_fonts = crate::fonts::WebFonts::default();
         styles.set_quirks_mode(d.quirks_mode());
         if !j.blocked("style") {

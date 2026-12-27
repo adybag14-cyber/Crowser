@@ -25,6 +25,15 @@ impl PartialEq for CounterRule {
 }
 impl Eq for CounterRule {}
 
+/// CSSPropertyRule descriptors, separate from declaration blocks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PropertyDescriptors {
+    pub name: String,
+    pub syntax: String,
+    pub inherits: bool,
+    pub initial_value: Option<String>,
+}
+
 /// A top-level rule.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rule {
@@ -40,6 +49,7 @@ pub struct Rule {
     pub declarations: Option<String>,
     pub children: Vec<Rule>,
     counter: Option<Box<CounterRule>>,
+    pub property: Option<Box<PropertyDescriptors>>,
 }
 
 /// `CSSRule.STYLE_RULE`.
@@ -134,13 +144,54 @@ fn rule_view(rule: &CssRule, guard: &style::shared_lock::SharedRwLockReadGuard) 
         }
         _ => None,
     };
-    let children = if header.is_some() {
-        rule.children(guard)
+    // Stylo stores animation keyframes outside the generic child-rule
+    // list. Preserve each parsed selector and declaration block separately.
+    let (header, children) = if let CssRule::Keyframes(rule) = rule {
+        let animation = rule.read_with(guard);
+        let mut name = style_traits::CssStringWriter::new();
+        let _ = style_traits::ToCss::to_css(
+            &animation.name,
+            &mut style_traits::CssWriter::new(&mut name),
+        );
+        let children = animation
+            .keyframes
             .iter()
-            .map(|r| rule_view(r, guard))
-            .collect()
+            .map(|frame| {
+                let frame = frame.read_with(guard);
+                let mut declarations = style_traits::CssStringWriter::new();
+                let _ = frame.block.read_with(guard).to_css(&mut declarations);
+                let mut key = style_traits::CssStringWriter::new();
+                let _ = style_traits::ToCss::to_css(
+                    &frame.selector,
+                    &mut style_traits::CssWriter::new(&mut key),
+                );
+                let key = key.to_string();
+                Rule {
+                    kind: 8,
+                    css_text: frame.to_css_string(guard),
+                    selector_text: Some(key.clone()),
+                    header: Some(key),
+                    scope: None,
+                    declarations: Some(declarations.to_string()),
+                    children: Vec::new(),
+                    counter: None,
+                    property: None,
+                }
+            })
+            .collect();
+        (Some(format!("@keyframes {name}")), children)
     } else {
-        Vec::new()
+        (
+            header.clone(),
+            if header.is_some() {
+                rule.children(guard)
+                    .iter()
+                    .map(|r| rule_view(r, guard))
+                    .collect()
+            } else {
+                Vec::new()
+            },
+        )
     };
     Rule {
         kind: rule_type(rule),
@@ -149,6 +200,32 @@ fn rule_view(rule: &CssRule, guard: &style::shared_lock::SharedRwLockReadGuard) 
                 r.bounds.start.as_ref().map(cssparser::ToCss::to_css_string),
                 r.bounds.end.as_ref().map(cssparser::ToCss::to_css_string),
             ))),
+            _ => None,
+        },
+        property: match rule {
+            CssRule::Property(prop) => {
+                let syntax = prop
+                    .descriptors
+                    .syntax
+                    .as_ref()
+                    .and_then(|s| s.specified_string())
+                    .unwrap_or("*")
+                    .to_string();
+                let name = style_traits::ToCss::to_css_string(&prop.name);
+                Some(Box::new(PropertyDescriptors {
+                    name,
+                    syntax,
+                    inherits: matches!(
+                        prop.descriptors.inherits,
+                        Some(style::properties_and_values::rule::Inherits::True)
+                    ),
+                    initial_value: prop
+                        .descriptors
+                        .initial_value
+                        .as_ref()
+                        .map(|v| v.css_text().to_owned()),
+                }))
+            }
             _ => None,
         },
         counter: match rule {
@@ -161,6 +238,46 @@ fn rule_view(rule: &CssRule, guard: &style::shared_lock::SharedRwLockReadGuard) 
         declarations,
         children,
     }
+}
+
+/// Consume one keyframe selector list and exactly one declaration block.
+pub fn single_keyframe(text: &str) -> bool {
+    let mut parser = cssparser::Parser::new(text);
+    loop {
+        let before = parser.position().byte_index();
+        match parser.next() {
+            Ok(cssparser::Token::CurlyBracketBlock) => {
+                return key_text(&text[..before]).is_some() && parser.is_exhausted();
+            }
+            Ok(_) => continue,
+            Err(_) => return false,
+        }
+    }
+}
+
+pub fn serialize_animation_name(name: &str) -> String {
+    if name.is_empty() {
+        return "\"\"".to_string();
+    }
+    style_traits::ToCss::to_css_string(&style::values::KeyframesName::from_ident(name))
+}
+
+pub fn parse_animation_name(input: &str) -> Option<String> {
+    let mut parser = cssparser::Parser::new(input);
+    parser
+        .expect_ident_or_string()
+        .ok()
+        .map(|name| name.to_string())
+}
+
+/// Parse the entire keyframe selector list and serialize percentages.
+pub fn key_text(text: &str) -> Option<String> {
+    use style::stylesheets::keyframes_rule::KeyframeSelectors;
+    let mut input = cssparser::Parser::new(text);
+    let keys = input.parse_entirely(KeyframeSelectors::parse).ok()?;
+    let mut value = style_traits::CssStringWriter::new();
+    style_traits::ToCss::to_css(&keys, &mut style_traits::CssWriter::new(&mut value)).ok()?;
+    Some(value.to_string())
 }
 
 /// The top-level rules of a sheet, in order. `allow_imports` is false for

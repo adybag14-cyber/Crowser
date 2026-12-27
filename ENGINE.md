@@ -423,3 +423,7 @@ Same-origin scripts can pass callback functions, arrays and live DOM references 
 ## 0.3.0-dev.69 development
 
 Local linked sheets are visible to the next parser script and dispatch their events asynchronously. Removing the disabled attribute [explicitly enables a link](https://html.spec.whatwg.org/multipage/semantics.html#the-link-element). Moving that element retains its state. A clone has its own state. A detached stylesheet can still be inspected but no longer has an owner node. Named stylesheet set selection and imported sheets are incomplete.
+
+## 0.3.0-dev.70 development
+
+Script can inspect and edit [keyframe rules](https://drafts.csswg.org/css-animations-1/#interface-csskeyframesrule) and their declaration blocks. Indexed access and findRule share the same objects until deletion. CSS.registerProperty uses [the per-document registry](https://drafts.css-houdini.org/css-properties-values-api-1/#the-registerproperty-function) in Stylo. The separate screenshot renderer receives the same registrations. CSSPropertyRule exposes the declarative descriptors. Additive effects and accumulated iterations still need work.

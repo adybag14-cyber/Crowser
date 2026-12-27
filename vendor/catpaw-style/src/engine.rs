@@ -84,6 +84,7 @@ pub(crate) fn set_prefs() {
         style_config::set_pref!("layout.css.has-selector.enabled", true);
         style_config::set_pref!("layout.css.at-scope.enabled", true);
         style_config::set_pref!("layout.css.style-queries.enabled", true);
+        style_config::set_pref!("layout.css.properties-and-values.enabled", true);
         style_config::set_pref!("layout.css.font-tech.enabled", true);
         style_config::set_pref!("layout.css.starting-style-at-rules.enabled", true);
         style_config::set_pref!("layout.css.nth-child-of.enabled", true);
@@ -327,6 +328,34 @@ impl StyleEngine {
             self.quirks_mode = mode;
             self.stylist.set_quirks_mode(mode);
             self.invalidate();
+        }
+    }
+
+    /// Register in Stylo's per-document script registry, which takes
+    /// precedence over author @property rules and survives sheet changes.
+    pub fn register_property(
+        &mut self,
+        base: &Url,
+        name: &str,
+        syntax: &str,
+        inherits: bool,
+        initial: Option<&str>,
+    ) -> Result<(), &'static str> {
+        use style::stylist::RegisterCustomPropertyResult::*;
+        let result = self.stylist.register_custom_property(
+            &UrlExtraData(Arc::new(base.clone())),
+            name,
+            syntax,
+            inherits,
+            initial,
+        );
+        match result {
+            SuccessfullyRegistered => {
+                self.invalidate();
+                Ok(())
+            }
+            AlreadyRegistered => Err("InvalidModificationError"),
+            _ => Err("SyntaxError"),
         }
     }
 

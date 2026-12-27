@@ -618,6 +618,37 @@ impl Runtime {
                 return peer::location_proxy(target, ctx);
             }
         }
+        if iface == I::CSSRule
+            && catpaw_web::cssom::rule_name(&self.page, id) == Some("CSSKeyframesRule")
+        {
+            return Ok(JsProxy::builder(target)
+                .get(|_, args, ctx| {
+                    let obj = arg(args, 0).as_object().ok_or_else(illegal_invocation)?;
+                    let key = arg(args, 1);
+                    if key
+                        .as_symbol()
+                        .is_some_and(|s| s == runtime(ctx).target_symbol)
+                    {
+                        return Ok(obj.into());
+                    }
+                    if let Some(i) = trap_key(key).and_then(|key| array_index(&key)) {
+                        let id = obj
+                            .downcast_ref::<ObjectWrapper>()
+                            .ok_or_else(illegal_invocation)?
+                            .id;
+                        let result =
+                            with_cx(ctx, |cx| catpaw_web::cssom::keyframe_at(cx, id, i as usize));
+                        return match result {
+                            Ok(None) => Ok(JsValue::undefined()),
+                            _ => ret(result, ctx),
+                        };
+                    }
+                    let name = property_key(key, ctx)?;
+                    obj.get(name, ctx)
+                })
+                .build(ctx)?
+                .into());
+        }
         if iface == I::CatPawRemoteWindow {
             return Ok(JsProxy::builder(target)
                 .get(peer::read)
@@ -3916,6 +3947,39 @@ fn namespace_object(ctx: &Context, def: &'static NamespaceDef) -> JsObject {
     let namespace = JsObject::with_object_proto(ctx.intrinsics());
     if def.name == "CSS" {
         typed::factories(ctx, &namespace);
+        define_op(
+            ctx,
+            &namespace,
+            &OpDef {
+                name: "registerProperty",
+                length: 1,
+                func: |_, args, ctx| {
+                    require_args(args, 1, "CSS.registerProperty")?;
+                    let obj = dictionary_object(arg(args, 0), "PropertyDefinition")?;
+                    let inherits = dictionary_member(&obj, "inherits", ctx)?
+                        .ok_or_else(|| type_error("Missing inherits"))?
+                        .to_boolean();
+                    let initial = dictionary_member(&obj, "initialValue", ctx)?
+                        .map(|v| string_from_js(&v, ctx))
+                        .transpose()?;
+                    let name = dictionary_member(&obj, "name", ctx)?
+                        .ok_or_else(|| type_error("Missing name"))?;
+                    let name = string_from_js(&name, ctx)?;
+                    let syntax = dictionary_member(&obj, "syntax", ctx)?
+                        .map(|v| string_from_js(&v, ctx))
+                        .transpose()?
+                        .unwrap_or_else(|| "*".into());
+                    let result = catpaw_web::register_property(
+                        &runtime(ctx).page,
+                        name,
+                        syntax,
+                        inherits,
+                        initial,
+                    );
+                    ret(result, ctx)
+                },
+            },
+        );
     }
     for op in def.ops {
         define_op(ctx, &namespace, op);
@@ -4682,6 +4746,9 @@ fn read_origin(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsV
 }
 
 const CSS_GROUPS: &[&str] = &[
+    "CSSKeyframesRule",
+    "CSSPropertyRule",
+    "CSSKeyframeRule",
     "CSSCounterStyleRule",
     "CSSConditionRule",
     "CSSMediaRule",
@@ -4735,6 +4802,25 @@ fn group_class(ctx: &mut Context, name: &'static str) -> JsResult<JsValue> {
         ret(result, ctx)
     });
     let counter = function(ctx, counter, "counterDescriptor", 2, false);
+    let property = NativeFunction::from_copy_closure(|_, args, ctx| {
+        let id = object_from_js(arg(args, 0), I::CSSRule, ctx)?;
+        let key = string_from_js(arg(args, 1), ctx)?;
+        let result = with_cx(ctx, |cx| {
+            catpaw_web::cssom::property_descriptor(cx, id, &key)
+        });
+        ret(result, ctx)
+    });
+    let property = function(ctx, property, "propertyDescriptor", 2, false);
+    let keyframe = NativeFunction::from_copy_closure(|_, args, ctx| {
+        let id = object_from_js(arg(args, 0), I::CSSRule, ctx)?;
+        let op = string_from_js(arg(args, 1), ctx)?;
+        let value = args.get(2).map(|v| string_from_js(v, ctx)).transpose()?;
+        let result = with_cx(ctx, |cx| {
+            catpaw_web::cssom::keyframe_operation(cx, id, &op, value)
+        });
+        ret(result, ctx)
+    });
+    let keyframe = function(ctx, keyframe, "keyframe", 2, false);
     let rule = rt.constructors.borrow()[I::CSSRule as usize]
         .clone()
         .ok_or_else(illegal_invocation)?;
@@ -4747,6 +4833,8 @@ fn group_class(ctx: &mut Context, name: &'static str) -> JsResult<JsValue> {
             media.into(),
             rule.into(),
             counter.into(),
+            keyframe.into(),
+            property.into(),
         ],
     )?
     .as_object()

@@ -112,7 +112,8 @@ pub use page::{
 pub use selection::text_selection_changed;
 pub use stylesheets::{
     add_effect, animation_info, apply_shadow_sheets, capture_animations,
-    computed_value as computed_property, control_animation, decode_css,
+    computed_value as computed_property, control_animation, copy_registrations, decode_css,
+    register_property,
 };
 
 /// The type every generated `XImpl` trait is implemented on.

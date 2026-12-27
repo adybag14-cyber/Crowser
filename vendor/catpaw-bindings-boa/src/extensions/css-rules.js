@@ -1,4 +1,41 @@
-(Grouping, condition, media, Rule, counter) => {
+(Grouping, condition, media, Rule, counter, keyframe, property) => {
+  class CSSPropertyRule extends Rule {
+    get name() { return property(this, "name"); }
+    get syntax() { return property(this, "syntax"); }
+    get inherits() { return property(this, "inherits"); }
+    get initialValue() { return property(this, "initialValue"); }
+  }
+  const lists = new WeakMap(), styles = new WeakMap();
+  class CSSKeyframesRule extends Rule {
+    get name() { return keyframe(this, "name"); }
+    set name(value) { keyframe(this, "name", String(value)); }
+    get cssRules() {
+      if (!lists.has(this)) lists.set(this, keyframe(this, "rules"));
+      return lists.get(this);
+    }
+    get length() { return this.cssRules.length; }
+    appendRule(rule) {
+      if (!arguments.length) throw new TypeError("Expected a keyframe rule");
+      keyframe(this, "append", String(rule));
+    }
+    deleteRule(key) {
+      if (!arguments.length) throw new TypeError("Expected a keyframe selector");
+      keyframe(this, "delete", String(key));
+    }
+    findRule(key) {
+      if (!arguments.length) throw new TypeError("Expected a keyframe selector");
+      return keyframe(this, "find", String(key));
+    }
+  }
+  class CSSKeyframeRule extends Rule {
+    get keyText() { return keyframe(this, "selector"); }
+    set keyText(value) { keyframe(this, "selector", String(value)); }
+    get style() {
+      if (!styles.has(this)) styles.set(this, keyframe(this, "style"));
+      return styles.get(this);
+    }
+    set style(value) { this.style.cssText = String(value); }
+  }
   class CSSCounterStyleRule extends Rule {}
   for (const key of ["name", "system", "symbols", "additiveSymbols", "negative", "prefix",
                      "suffix", "range", "pad", "fallback", "speakAs"]) {
@@ -33,7 +70,7 @@
     get end() { return condition(this, true); }
   }
   class CSSStartingStyleRule extends Grouping {}
-  const classes = { CSSCounterStyleRule, CSSConditionRule, CSSMediaRule, CSSSupportsRule, CSSContainerRule,
+  const classes = { CSSPropertyRule, CSSKeyframesRule, CSSKeyframeRule, CSSCounterStyleRule, CSSConditionRule, CSSMediaRule, CSSSupportsRule, CSSContainerRule,
     CSSLayerBlockRule, CSSScopeRule, CSSStartingStyleRule };
   for (const [name, ctor] of Object.entries(classes)) {
     Object.defineProperty(ctor.prototype, Symbol.toStringTag, {value:name, configurable:true});
