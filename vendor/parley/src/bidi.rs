@@ -50,6 +50,23 @@ impl BidiResolver {
         &self.levels
     }
 
+    /// Remove placeholder characters from the levels used for shaping,
+    /// preserving their resolved levels for the independent inline boxes.
+    pub(crate) fn separate_objects(&mut self, positions: &[usize]) -> Vec<u8> {
+        let mut objects = Vec::with_capacity(positions.len());
+        let mut retained = 0;
+        for i in 0..self.levels.len() {
+            if positions.get(objects.len()) == Some(&i) {
+                objects.push(self.levels[i]);
+            } else {
+                self.levels[retained] = self.levels[i];
+                retained += 1;
+            }
+        }
+        self.levels.truncate(retained);
+        objects
+    }
+
     /// Clears the resolver state.
     pub(crate) fn clear(&mut self) {
         self.initial_types.clear();

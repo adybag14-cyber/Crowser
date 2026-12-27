@@ -465,3 +465,12 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 
 - [x] Check the WPT binary digest and comparable output signatures, and run all 26 jobs with 100 and 1,000 pairs. The repeat gave 22 wins and two inconclusive outcomes in 24 comparable jobs.
 - [ ] Improve fresh CLI startup for short HTML jobs. Check document equivalence before ranking the two PDF jobs.
+
+## Visual conformance after dev.85
+
+- [ ] Split inline boxes around in-flow block descendants and keep their fragments addressable for geometry and painting.
+- [ ] Correct bidirectional placement of atomic boxes, vertical and sideways flow, and text wrapping.
+- [ ] Investigate multicolumn fragmentation, positioned descendants, motion paths and other shared reference failures.
+- [ ] Recheck the same complete 50,743 IDs against Blood and Chromium. Maintain the functional lead and keep visual matches, blank matches and crash outcomes separate.
+
+- [x] Dev.86 splits nested inline boxes and resolves bidirectional inline objects. The normal-flow diagnostic reached 723/795. Verify again in the combined native run.

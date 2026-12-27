@@ -14,7 +14,7 @@ use slotmap::SecondaryMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
-use catpaw_dom::{Dom, NodeId, NodeKind};
+use catpaw_dom::{Dom, NodeId};
 use catpaw_style::StyleEngine;
 use catpaw_text::parley;
 use catpaw_text::parley::style::{
@@ -44,7 +44,13 @@ pub(crate) struct PseudoText {
 pub(crate) enum InlineItem {
     Text(NodeId),
     /// An inline box (a `span`): its content is shaped in this context.
-    Element(NodeId, Arc<ComputedValues>),
+    Element {
+        node: NodeId,
+        style: Arc<ComputedValues>,
+        children: Vec<InlineItem>,
+        first: bool,
+        last: bool,
+    },
     /// An atomic inline-level box (an `inline-block`, an image): laid out
     /// by Taffy, placed by Parley.
     Atomic(BoxId),
@@ -349,15 +355,12 @@ impl InlineContext {
             })
             .unwrap_or_else(|| dom.document());
         let mut inline_styles = std::mem::take(&mut tree.inline_styles);
-        let node_box = std::mem::take(&mut tree.node_box);
         let mut boxes = Vec::new();
         let mut state = Pusher {
             dom,
             styles,
-            node_box: &node_box,
             inline_styles: &mut inline_styles,
             first_letters: &mut tree.first_letters,
-            generated: &tree.generated,
             first: styles.pseudo_style(root_node, catpaw_style::Pseudo::FirstLetter),
             boxes: &mut boxes,
             ops: Ops::new(root_style.clone(), brush_for(root_node)),
@@ -370,8 +373,19 @@ impl InlineContext {
             state.push_item(item);
         }
         let mut ops = state.ops;
+        // A closing edge can flush a pending collapsible space, but it
+        // must not make that space visible at the end of a line.
+        if state.prev_space
+            && ops.text.ends_with(' ')
+            && let Some(index) = ops.items.iter().rposition(|op| matches!(op, Op::Text(_)))
+            && ops.items[index + 1..]
+                .iter()
+                .all(|op| !matches!(op, Op::InlineBox(_)))
+        {
+            ops.text.pop();
+            ops.items[index] = Op::Text(ops.text.len());
+        }
         tree.inline_styles = inline_styles;
-        tree.node_box = node_box;
         // The atomic boxes go into the record as the elements they are.
         let mut atomic = boxes.iter().map(|b| tree.boxes[*b].node);
         for op in &mut ops.items {
@@ -419,10 +433,8 @@ struct Pusher<'a> {
     styles: &'a StyleEngine,
     /// The boxes made so far: an element in here met inside an inline
     /// element is an atomic box to place on the line.
-    node_box: &'a SecondaryMap<NodeId, BoxId>,
     inline_styles: &'a mut SecondaryMap<NodeId, Arc<ComputedValues>>,
     first_letters: &'a mut SecondaryMap<NodeId, Arc<ComputedValues>>,
-    generated: &'a crate::generated::Generated,
     first: Option<Arc<ComputedValues>>,
     boxes: &'a mut Vec<BoxId>,
     /// What is pushed to Parley.
@@ -524,7 +536,13 @@ impl Pusher<'_> {
                     }
                 }
             }
-            InlineItem::Element(node, style) => {
+            InlineItem::Element {
+                node,
+                style,
+                children,
+                first,
+                last,
+            } => {
                 self.inline_styles.insert(node, style.clone());
                 let outer_transform = self.transform;
                 let outer_ws = self.ws;
@@ -533,7 +551,7 @@ impl Pusher<'_> {
                 self.ops.push_span(&style, brush_for(node));
                 let start = inline_edges(&style, Some(0.));
                 let probe = inline_edges(&style, Some(100.));
-                if start.0 != 0. || probe.0 != 0. {
+                if first && (start.0 != 0. || probe.0 != 0.) {
                     self.flush_space();
                     self.ops.items.push(Op::Edge(style.clone(), true));
                 }
@@ -551,22 +569,11 @@ impl Pusher<'_> {
                 } else if self.dom.is_html_element(node, "wbr") {
                     self.ops.push_text("\u{200B}");
                 } else {
-                    if let Some(text) = self.pseudo(node, catpaw_style::Pseudo::Before) {
-                        self.push_pseudo(text);
-                    }
-                    let dom = self.dom;
-                    for child in dom.iter_rendered_children(node) {
-                        match self.dom.kind(child) {
-                            NodeKind::Text(_) => self.push_item(InlineItem::Text(child)),
-                            NodeKind::Element(_) => self.push_element_child(child),
-                            _ => {}
-                        }
-                    }
-                    if let Some(text) = self.pseudo(node, catpaw_style::Pseudo::After) {
-                        self.push_pseudo(text);
+                    for child in children {
+                        self.push_item(child);
                     }
                 }
-                if start.1 != 0. || probe.1 != 0. {
+                if last && (start.1 != 0. || probe.1 != 0.) {
                     self.flush_space();
                     self.ops.items.push(Op::Edge(style.clone(), false));
                 }
@@ -584,61 +591,6 @@ impl Pusher<'_> {
             }
             InlineItem::Pseudo(text) => self.push_pseudo(text),
         }
-    }
-
-    /// An element met inside an inline element: inline boxes recurse here;
-    /// anything that generates a box of its own was already given one by
-    /// the constructor and is placed as an atomic box.
-    fn push_element_child(&mut self, child: NodeId) {
-        if let Some(&id) = self.node_box.get(child) {
-            // Out-of-flow boxes were hung off their containing block; the
-            // rest are atomic inline boxes.
-            let positioning = self
-                .styles
-                .primary_style(child)
-                .map(|s| s.get_box().position);
-            let out_of_flow = matches!(
-                positioning,
-                Some(style::computed_values::position::T::Absolute)
-                    | Some(style::computed_values::position::T::Fixed)
-            );
-            if !out_of_flow {
-                self.push_item(InlineItem::Atomic(id));
-            }
-            return;
-        }
-        let Some(style) = self.styles.primary_style(child) else {
-            return;
-        };
-        let display = style.get_box().display;
-        if display.is_none() {
-            return;
-        }
-        if display.is_contents() {
-            let dom = self.dom;
-            for grandchild in dom.iter_rendered_children(child) {
-                match self.dom.kind(grandchild) {
-                    NodeKind::Text(_) => self.push_item(InlineItem::Text(grandchild)),
-                    NodeKind::Element(_) => self.push_element_child(grandchild),
-                    _ => {}
-                }
-            }
-            return;
-        }
-        self.push_item(InlineItem::Element(child, style));
-    }
-
-    fn pseudo(&self, el: NodeId, pseudo: catpaw_style::Pseudo) -> Option<PseudoText> {
-        let style = self.styles.pseudo_style(el, pseudo)?;
-        if style.get_box().display.is_none() {
-            return None;
-        }
-        let text = self.generated.text(el, pseudo)?;
-        Some(PseudoText {
-            owner: el,
-            text,
-            style,
-        })
     }
 
     fn initial_letter<'b>(&mut self, node: NodeId, text: &'b str) -> &'b str {

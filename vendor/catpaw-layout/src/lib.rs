@@ -229,6 +229,8 @@ pub struct LayoutTree {
     /// The inline formatting context each inline element and text node
     /// takes part in.
     pub(crate) inline_owner: SecondaryMap<NodeId, BoxId>,
+    /// In-flow blocks can split an inline element across formatting contexts.
+    pub(crate) split_inlines: HashMap<NodeId, Vec<BoxId>>,
     /// The computed style each inline element and text node was shaped
     /// with (a text node's is its parent's), for painting.
     pub(crate) inline_styles: SecondaryMap<NodeId, Arc<ComputedValues>>,
@@ -301,6 +303,7 @@ impl LayoutTree {
             has_text_trim: false,
             node_box: SecondaryMap::new(),
             inline_owner: SecondaryMap::new(),
+            split_inlines: HashMap::new(),
             inline_styles: SecondaryMap::new(),
             first_letters: SecondaryMap::new(),
             generated: generated::Generated::default(),

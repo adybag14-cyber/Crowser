@@ -905,6 +905,16 @@ impl LayoutTree {
         let Some(&owner) = self.inline_owner.get(node) else {
             return Vec::new();
         };
+        if let Some(owners) = self.split_inlines.get(&node) {
+            return owners
+                .iter()
+                .flat_map(|&part| self.rects_in_context(dom, part, node))
+                .collect();
+        }
+        self.rects_in_context(dom, owner, node)
+    }
+
+    fn rects_in_context(&self, dom: &Dom, owner: BoxId, node: NodeId) -> Vec<Rect> {
         let fragments = self.inline_fragments(dom, owner, node);
         let count = fragments.len();
         fragments
@@ -1080,6 +1090,14 @@ impl LayoutTree {
         use taffy::{CoreStyle, ResolveOrZero};
         let Some(style) = self.inline_style(node) else {
             return (rect, rect);
+        };
+        let (first, last) = if let Some(parts) = self.split_inlines.get(&node) {
+            (
+                first && parts.first() == Some(&id),
+                last && parts.last() == Some(&id),
+            )
+        } else {
+            (first, last)
         };
         let context = self.content_box(id);
         let mode = style.writing_mode;

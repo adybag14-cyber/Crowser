@@ -487,3 +487,7 @@ The initial text color resolves through the [used color scheme](https://drafts.c
 ## 0.3.0-dev.85 development
 
 A DOM parser created in a same-origin child window tracks the constructor document for URL resolution. [Ancestor origin lists](https://html.spec.whatwg.org/multipage/dom.html#ancestor-origins) expose a read-only sequence and change to an empty list when the document is detached. Iframe navigations capture their referrer policy before the first request, including for inherited initial documents. This remains a partial implementation of navigation and cross-realm DOM behavior.
+
+## 0.3.0-dev.86 development
+
+In-flow blocks split enclosing inline boxes into separate lines without changing DOM parentage. The layout tree tracks all resulting fragments for client rects and outer border placement. Atomic inline boxes participate in bidirectional ordering as object replacement characters. Float interaction and decorations across complex splits remain partial.

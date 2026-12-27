@@ -357,12 +357,7 @@ impl Builder<'_> {
                 let floating = style.get_box().float.is_floating();
                 if display.outside() == DisplayOutside::Inline && !floating {
                     if display.inside() == DisplayInside::Flow && !is_replaced(self.dom, child) {
-                        // An inline box: its content joins the parent's
-                        // inline formatting context, and the atomic boxes
-                        // inside it get boxes of their own now.
-                        self.tree.inline_owner.insert(child, container);
-                        self.prepare_inline_descendants(child, container);
-                        items.push(FlowItem::Inline(InlineItem::Element(child, style)));
+                        self.collect_inline(container, child, style, items);
                     } else {
                         let id = self.make_box(child, style, Some(container));
                         self.fill(id, child);
@@ -417,18 +412,8 @@ impl Builder<'_> {
         Arc::make_mut(&mut style).mutate_box().set_display(display);
         let id = self.make_anonymous(parent, style);
         for item in &items {
-            match item {
-                FlowItem::Block(child) | FlowItem::Inline(InlineItem::Atomic(child)) => {
-                    self.tree.boxes[*child].parent = Some(id)
-                }
-                FlowItem::Inline(InlineItem::Text(node)) => {
-                    self.tree.inline_owner.insert(*node, id);
-                }
-                FlowItem::Inline(InlineItem::Element(node, _)) => {
-                    self.tree.inline_owner.insert(*node, id);
-                    self.reown_inline_descendants(*node, id);
-                }
-                FlowItem::Inline(InlineItem::Pseudo(_)) => {}
+            if let FlowItem::Block(child) = item {
+                self.tree.boxes[*child].parent = Some(id);
             }
         }
         self.attach(id, items);
@@ -595,24 +580,12 @@ impl Builder<'_> {
         let parent_style = self.tree.boxes[container].style.clone();
         let style = self.styles.anonymous_block_style(&parent_style);
         let anon = self.make_anonymous(container, style);
-        for item in &items {
-            match item {
-                InlineItem::Text(node) => {
-                    self.tree.inline_owner.insert(*node, anon);
-                }
-                InlineItem::Element(node, _) => {
-                    self.tree.inline_owner.insert(*node, anon);
-                    self.reown_inline_descendants(*node, anon);
-                }
-                InlineItem::Atomic(id) => self.tree.boxes[*id].parent = Some(anon),
-                InlineItem::Pseudo(_) => {}
-            }
-        }
         self.make_inline_root(anon, items);
         children.push(anon);
     }
 
     fn make_inline_root(&mut self, container: BoxId, items: Vec<InlineItem>) {
+        self.own_items(container, &items);
         let context = InlineContext::build(
             self.tree,
             self.dom,
@@ -638,88 +611,81 @@ impl Builder<'_> {
         container_box.children.extend(oof);
     }
 
-    /// Moves the inline content of `el` (text and inline elements without
-    /// boxes of their own) to the context `owner`, after an anonymous block
-    /// took over from the container they were collected for.
-    fn reown_inline_descendants(&mut self, el: NodeId, owner: BoxId) {
-        let dom = self.dom;
-        for child in dom.iter_rendered_children(el) {
-            match self.dom.kind(child) {
-                NodeKind::Text(_) => {
-                    self.tree.inline_owner.insert(child, owner);
+    fn own_items(&mut self, owner: BoxId, items: &[InlineItem]) {
+        for item in items {
+            match item {
+                InlineItem::Text(node) => {
+                    self.tree.inline_owner.insert(*node, owner);
                 }
-                NodeKind::Element(_) => {
-                    if self.tree.node_box.contains_key(child) {
-                        continue;
+                InlineItem::Atomic(id) => self.tree.boxes[*id].parent = Some(owner),
+                InlineItem::Element {
+                    node,
+                    children,
+                    first,
+                    last,
+                    ..
+                } => {
+                    if *first {
+                        self.tree.inline_owner.insert(*node, owner);
                     }
-                    if self.tree.inline_owner.contains_key(child) {
-                        self.tree.inline_owner.insert(child, owner);
+                    if !*first || !*last {
+                        self.tree
+                            .split_inlines
+                            .entry(*node)
+                            .or_default()
+                            .push(owner);
                     }
-                    self.reown_inline_descendants(child, owner);
+                    self.own_items(owner, children);
                 }
-                _ => {}
+                InlineItem::Pseudo(_) => {}
             }
         }
     }
 
-    /// Walks the content of an inline element: text and inline boxes join
-    /// the context `owner`; atomic inline-level elements (images, form
-    /// controls, inline-blocks), floats and positioned elements get boxes
-    /// of their own, which the inline builder places or which hang off
-    /// their containing block.
-    fn prepare_inline_descendants(&mut self, el: NodeId, owner: BoxId) {
-        let dom = self.dom;
-        for child in dom.iter_rendered_children(el) {
-            match self.dom.kind(child) {
-                NodeKind::Text(_) => {
-                    self.tree.inline_owner.insert(child, owner);
+    /// CSS 2.2 normal flow: lift a block through all enclosing inline
+    /// boxes. The runs on either side keep their ancestors' styles and
+    /// only the outer fragments have inline-start or inline-end decorations.
+    fn collect_inline(
+        &mut self,
+        container: BoxId,
+        node: NodeId,
+        style: Arc<ComputedValues>,
+        out: &mut Vec<FlowItem>,
+    ) {
+        let mut items = Vec::new();
+        self.collect_pseudo(container, node, Pseudo::Before, &mut items);
+        for child in self.dom.iter_rendered_children(node) {
+            self.collect(container, child, &mut items);
+        }
+        self.collect_pseudo(container, node, Pseudo::After, &mut items);
+        let mut first = true;
+        let mut children = Vec::new();
+        for item in items {
+            match item {
+                FlowItem::Inline(item) => children.push(item),
+                FlowItem::Block(id) if self.tree.boxes[id].style.get_box().float.is_floating() => {
+                    children.push(InlineItem::Atomic(id));
                 }
-                NodeKind::Element(_) => {
-                    let Some(style) = self.styles.primary_style(child) else {
-                        continue;
-                    };
-                    let display = style.get_box().display;
-                    if display.is_none() {
-                        continue;
-                    }
-                    if display.is_contents() {
-                        self.prepare_inline_descendants(child, owner);
-                        continue;
-                    }
-                    let positioning = Self::positioning(&style);
-                    if matches!(positioning, Positioning::Absolute | Positioning::Fixed) {
-                        let id = self.make_box(child, style, None);
-                        self.fill(id, child);
-                        match self.containing_block(child, positioning) {
-                            Some(cb) => {
-                                self.tree.boxes[id].parent = Some(cb);
-                                // Fixed relative to this local containing block, not the viewport.
-                                self.tree.boxes[id].positioning = Positioning::Absolute;
-                                self.tree.boxes[cb].children.push(id);
-                            }
-                            None => {
-                                self.tree.boxes[id].parent = self.tree.root;
-                                self.tree.oof_root.push(id);
-                            }
-                        }
-                        continue;
-                    }
-                    let floating = style.get_box().float.is_floating();
-                    let inline_flow = display.outside() == DisplayOutside::Inline
-                        && display.inside() == DisplayInside::Flow
-                        && !is_replaced(self.dom, child);
-                    if inline_flow && !floating {
-                        self.tree.inline_owner.insert(child, owner);
-                        self.prepare_inline_descendants(child, owner);
-                    } else {
-                        // Atomic: laid out by Taffy, placed on the line.
-                        let id = self.make_box(child, style, Some(owner));
-                        self.fill(id, child);
-                    }
+                FlowItem::Block(id) => {
+                    out.push(FlowItem::Inline(InlineItem::Element {
+                        node,
+                        style: style.clone(),
+                        children: std::mem::take(&mut children),
+                        first,
+                        last: false,
+                    }));
+                    out.push(FlowItem::Block(id));
+                    first = false;
                 }
-                _ => {}
             }
         }
+        out.push(FlowItem::Inline(InlineItem::Element {
+            node,
+            style,
+            children,
+            first,
+            last: true,
+        }));
     }
 }
 

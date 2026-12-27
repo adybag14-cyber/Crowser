@@ -307,7 +307,10 @@ fn build_into_layout<B: Brush>(
         "at least one style run is required"
     );
 
-    crate::analysis::analyze_text(lcx, text, line_break_override);
+    // Sort the inline boxes as subsequent code assumes that they are in text index order.
+    // Note: It's important that this is a stable sort to allow users to control the order of contiguous inline boxes
+    lcx.inline_boxes.sort_by_key(|b| b.index);
+    let object_levels = crate::analysis::analyze_text(lcx, text, line_break_override);
 
     layout.data.clear();
     layout.data.scale = scale;
@@ -329,10 +332,6 @@ fn build_into_layout<B: Brush>(
         .styles
         .extend(lcx.style_table.iter().map(|s| s.as_layout_style()));
 
-    // Sort the inline boxes as subsequent code assumes that they are in text index order.
-    // Note: It's important that this is a stable sort to allow users to control the order of contiguous inline boxes
-    lcx.inline_boxes.sort_by_key(|b| b.index);
-
     {
         let query = fcx.collection.query(&mut fcx.source_cache);
         super::shape::shape_text(
@@ -349,6 +348,13 @@ fn build_into_layout<B: Brush>(
         );
     }
 
+    if !object_levels.is_empty() {
+        for item in &mut layout.data.items {
+            if matches!(item.kind, crate::layout::LayoutItemKind::InlineBox) {
+                item.bidi_level = object_levels[item.index];
+            }
+        }
+    }
     // Move inline boxes into the layout
     layout.data.inline_boxes.clear();
     core::mem::swap(&mut layout.data.inline_boxes, &mut lcx.inline_boxes);

@@ -7029,3 +7029,46 @@ fn dom_parser_uses_its_own_document_when_called_across_realms() {
         ])
     );
 }
+
+#[test]
+fn nested_block_splits_inline_lines_and_rejoins_on_restyle() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>main{width:240px;line-height:28px} #inner{display:block;height:40px} #span{border:2px solid red}</style><main><span id=span><b>left</b><i><em id=inner>middle</em></i><b>right</b></span></main>"#,
+        "--script",
+        r#"(()=>{
+          const outer=document.getElementById('span'),mid=document.getElementById('inner');
+          const [first,last]=document.querySelectorAll('b');
+          const b=e=>e.getBoundingClientRect();
+          const data=[b(mid).width,b(first).top<b(mid).top,b(last).top>b(mid).bottom-1,outer.getClientRects().length];
+          mid.style.display='inline';
+          return [...data,b(first).top===b(last).top,outer.getClientRects().length];
+        })()"#,
+    ]);
+    assert_eq!(out, json!([240, true, true, 2, true, 1]));
+}
+
+#[test]
+fn atomic_boxes_follow_rtl_visual_order_without_text() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><div style="direction:rtl;width:300px;position:relative"><img id=a width=90 height=24><img id=b width=60 height=24></div>"#,
+        "--script",
+        "[a.offsetLeft,b.offsetLeft]",
+    ]);
+    assert_eq!(out, json!([210, 150]));
+}
+
+#[test]
+fn trailing_collapsible_space_inside_inline_border_does_not_widen_it() {
+    let r = json(&[
+        "eval",
+        "--html",
+        r#"<style>span{border:2px solid blue}</style><div><span id=a>word </span> </div><div><span id=b>word</span></div>"#,
+        "--script",
+        "a.offsetWidth===b.offsetWidth",
+    ]);
+    assert_eq!(r, json!(true));
+}

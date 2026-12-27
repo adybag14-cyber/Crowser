@@ -602,8 +602,27 @@ impl LayoutTree {
             .length
             .resolve(style::values::computed::Length::new(basis))
             .px();
+        // Anonymous blocks that continue an interrupted inline are not
+        // new paragraphs. Only the first formatted line is indented.
+        let continuation = self.boxes[id].node.is_none()
+            && self.boxes[id].parent.is_some_and(|parent| {
+                self.boxes[parent]
+                    .children
+                    .iter()
+                    .take_while(|&&c| c != id)
+                    .any(|&c| {
+                        !matches!(
+                            self.boxes[c].positioning,
+                            crate::Positioning::Absolute | crate::Positioning::Fixed
+                        ) && !self.boxes[c].style.get_box().float.is_floating()
+                    })
+            });
         context.layout.set_text_indent(
-            indent_width,
+            if continuation && !indent.hanging && !indent.each_line {
+                0.
+            } else {
+                indent_width
+            },
             parley::layout::IndentOptions {
                 hanging: indent.hanging,
                 each_line: indent.each_line,
