@@ -511,3 +511,7 @@ The screenshot path composites committed frame surfaces with alpha and a shared 
 ## 0.3.0-dev.91 development
 
 Column layout accounts for visible overflow below the normal flow, including descendants of positioned boxes. Absolute and fixed children positioned directly against the container use its full dimensions. Nested column, replaced and overflow clipping boundaries limit traversal.
+
+## 0.3.0-dev.92 development
+
+Early column breaks expand intervening horizontal auto-sized containers. Their lines and child positions follow the same break offsets as paint and geometry. Fragmented layouts skip reuse of previously translated coordinates. Vertical flow, multiple rows and spanners still need independent handling.

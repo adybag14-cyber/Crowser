@@ -7260,3 +7260,23 @@ fn column_flow_includes_overflow_but_positions_direct_absolute_children_in_full_
     assert_eq!(image.get_pixel(60, 75).0, [255, 0, 0]);
     assert_eq!(image.get_pixel(120, 80).0, [0, 128, 0]);
 }
+
+#[test]
+fn early_break_expands_intervening_fragments_and_moves_later_children() {
+    let source = r#"<!doctype html><style>body{margin:0}main{width:100px;height:100px;columns:2;column-gap:0;column-fill:auto;background:red}section{display:flex;flex-wrap:wrap}section>div{width:50px;background:green;line-height:0}#second>div{contain:size}</style><main><section><div style="height:20px"></div><div id=second><div style="height:20px"></div><div style="height:100px"></div></div></section></main>"#;
+    let out = json(&[
+        "eval",
+        "--html",
+        source,
+        "--script",
+        r#"[...second.getClientRects()].map(r=>[r.x,r.y,r.width,r.height])"#,
+    ]);
+    assert_eq!(out, json!([[0, 20, 50, 80], [50, 0, 50, 100]]));
+    let bytes = run(&["screenshot", "--html", source, "--viewport", "120x120"]);
+    let image = image::load_from_memory(&bytes).unwrap().to_rgb8();
+    for y in 0..100 {
+        for x in 0..100 {
+            assert_eq!(image.get_pixel(x, y).0, [0, 128, 0]);
+        }
+    }
+}

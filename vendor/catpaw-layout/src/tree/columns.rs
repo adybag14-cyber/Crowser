@@ -23,6 +23,7 @@ pub struct ColumnFragment {
     pub row: usize,
     pub rule_start: f32,
     pub rule_length: f32,
+    capacity: f32,
 }
 
 #[derive(Default)]
@@ -162,6 +163,76 @@ impl Breaks {
 }
 
 impl LayoutTree {
+    /// CSS Break 3, section 5.1. An early break inside a container expands
+    /// its content to the fragmentainer edge. Reflect the extra space
+    /// in both box geometry and line positions before painting.
+    pub(crate) fn expand_fragments(&mut self) {
+        for (&container, parts) in &mut self.column_fragments {
+            if parts.len() < 2 || parts.iter().any(|p| p.vertical || p.row != 0) {
+                continue;
+            }
+            let mut breaks = Vec::new();
+            let mut shift = 0.0;
+            let count = parts.len();
+            for (i, part) in parts.iter_mut().enumerate() {
+                let end = part.destination.bottom() - part.dy;
+                part.dy -= shift;
+                if i + 1 < count && part.capacity > part.destination.height + EPS {
+                    shift += part.capacity - part.destination.height;
+                    part.destination.height = part.capacity;
+                    breaks.push((end, shift));
+                }
+            }
+            if breaks.is_empty() {
+                continue;
+            }
+            let before = |y: f32| {
+                let k = breaks.partition_point(|&(edge, _)| edge <= y + EPS);
+                if k == 0 { 0. } else { breaks[k - 1].1 }
+            };
+            let b = &self.boxes[container];
+            let start = -(b.layout.padding.top + b.layout.border.top);
+            let mut nodes = vec![(container, start, 0.)];
+            while let Some((id, top, offset)) = nodes.pop() {
+                let b = &mut self.boxes[id];
+                if let Some(inline) = b.inline.as_mut() {
+                    let origin = top + b.layout.padding.top + b.layout.border.top;
+                    inline
+                        .layout
+                        .translate_lines(|y| before(origin + y) - offset);
+                    inline.height += before(origin + inline.height - 2. * EPS) - offset;
+                }
+                let children = b.children.clone();
+                for child in children {
+                    let c = &mut self.boxes[child];
+                    if id == container
+                        && matches!(c.positioning, Positioning::Absolute | Positioning::Fixed)
+                    {
+                        continue;
+                    }
+                    let lo = top + c.layout.location.y;
+                    let hi = lo + c.layout.size.height;
+                    let at = before(lo);
+                    c.layout.location.y += at - offset;
+                    if c.kind == BoxKind::Replaced
+                        || c.style.get_column().is_multicol()
+                        || c.style.writing_mode.is_vertical()
+                    {
+                        continue;
+                    }
+                    let growth = before(hi - 2. * EPS) - at;
+                    if growth > EPS && c.style.clone_height().is_auto() {
+                        c.layout.size.height += growth;
+                        c.layout.scrollable_overflow_rect.bottom += growth;
+                    }
+                    if growth > EPS || !c.children.is_empty() {
+                        nodes.push((child, lo, at));
+                    }
+                }
+            }
+        }
+    }
+
     pub fn columns(&self, id: BoxId) -> &[ColumnFragment] {
         self.column_fragments
             .get(&id)
@@ -647,11 +718,21 @@ impl LayoutTree {
                     cursor + s,
                     e - s,
                     rule_height,
+                    h,
                 ));
             }
             row_top += h;
             if after > end && placements.len() < MAX_COLUMNS {
-                placements.push((row * 2 + 1, 0., row_top, available, end, after - end, 0.));
+                placements.push((
+                    row * 2 + 1,
+                    0.,
+                    row_top,
+                    available,
+                    end,
+                    after - end,
+                    0.,
+                    0.,
+                ));
                 row_top += after - end;
             }
             cursor = after;
@@ -663,7 +744,7 @@ impl LayoutTree {
             .max(edges.height);
         let actual = (height - edges.height).max(0.);
         let mut slices = Vec::new();
-        for (row, inline, block, span, start, len, rule_length) in placements {
+        for (row, inline, block, span, start, len, rule_length, capacity) in placements {
             let destination = match axes {
                 Axes::Horizontal => Rect::new(inline, block, span, len),
                 Axes::VerticalLr => Rect::new(block, inline, len, span),
@@ -687,6 +768,7 @@ impl LayoutTree {
                 row,
                 rule_start,
                 rule_length,
+                capacity,
             });
         }
         // A single untranslated fragment needs no extra clip or hit

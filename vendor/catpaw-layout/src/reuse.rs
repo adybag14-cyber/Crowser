@@ -160,9 +160,15 @@ impl Reuse {
     pub(crate) fn new(mut old: LayoutTree) -> Self {
         let mut shaped = ShapedCache::default();
         let mut by_fingerprint: HashMap<u64, Option<BoxId>> = HashMap::new();
+        // Fragmentation shifts are post-layout. Do not carry the already
+        // shifted coordinates into a second expansion pass.
+        let fragmented = !old.column_fragments.is_empty();
         for (id, b) in old.boxes.iter_mut() {
             if let Some(context) = b.inline.take() {
                 shaped.insert(id, context);
+            }
+            if fragmented {
+                continue;
             }
             by_fingerprint
                 .entry(b.fingerprint)

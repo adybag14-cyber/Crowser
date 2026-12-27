@@ -486,3 +486,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [ ] Verify the five revisions together under the native profile, including the motion interpolation deadlines. Check multicolumn continuation and overflow geometry next.
 
 - [x] Include positioned overflow when assigning fragments. Check fragment expansion, spanners and wrapping next. Keep both Blood thresholds and the matched Chromium pass set in view.
+
+- [x] Expand fragmented containers around early breaks. Next cap expansion at CSS maximums and add column rows.

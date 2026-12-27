@@ -204,6 +204,19 @@ impl<B: Brush> Layout<B> {
         align(&mut self.data, alignment, last, options);
     }
 
+    /// Move whole lines past column breaks without reshaping their glyphs.
+    pub fn translate_lines(&mut self, mut shift: impl FnMut(f32) -> f32) {
+        let mut extra=0.0_f32;
+        for line in &mut self.data.lines {
+            let dy=shift(line.metrics.block_min_coord);
+            line.metrics.baseline+=dy;
+            line.metrics.block_min_coord+=dy;
+            line.metrics.block_max_coord+=dy;
+            extra=extra.max(dy);
+        }
+        self.data.height+=extra;
+    }
+
     /// Translate all baselines and line bounds after trimming line edges.
     /// Line breaking regenerates these coordinates on every reflow.
     pub fn trim_edges(&mut self, start: f32, end: f32) {

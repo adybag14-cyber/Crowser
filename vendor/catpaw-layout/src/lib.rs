@@ -377,6 +377,7 @@ impl LayoutTree {
         }
         tree::perform_layout(&mut tree);
         tree::layout_root_oof(&mut tree);
+        tree.expand_fragments();
         if vertical {
             tree::place_physical(&mut tree);
         }
