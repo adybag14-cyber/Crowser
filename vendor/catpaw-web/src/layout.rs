@@ -1445,6 +1445,11 @@ fn control_offset(
     )
 }
 
+pub fn svg_bounds(page: &PageState, node: NodeId, stroke: bool) -> ObjectId {
+    let r = with_layout(page, |tree, _| tree.svg_bounds(node, stroke)).unwrap_or_default();
+    rect_object(page, r)
+}
+
 /// Return the physical edge of the shaped cluster at a control offset.
 pub fn control_caret_rect(page: &PageState, node: NodeId, offset: u32) -> Option<ObjectId> {
     use catpaw_text::parley::{Affinity, Cursor};
@@ -1563,19 +1568,19 @@ fn caret_hit(
         });
         return Some((el, control_offset(tree, dom, el, &value, x, y)?));
     }
-    if let Some(id) = tree.box_of(el) {
-        if dom.local_name(el).is_some_and(|v| &**v == "svg") {
+    if let Some(id) = tree.box_of(el)
+        && tree.get(id).kind == catpaw_layout::BoxKind::Replaced
+        && !dom.local_name(el).is_some_and(|n| &**n == "svg")
+    {
+        return before(el);
+    }
+    for ancestor in std::iter::once(el).chain(dom.ancestors(el)) {
+        if dom.local_name(ancestor).is_some_and(|n| &**n == "svg")
+            && let Some(id) = tree.box_of(ancestor)
+        {
             let r = tree.visual_rect(id, tree.content_box(id));
-            if let Some(offset) = catpaw_layout::svg::text_offset(tree, dom, styles, el, r, x, y) {
-                return Some(offset);
-            }
-            return Some((
-                catpaw_layout::svg::shape_at(dom, el, r, x, y).unwrap_or(el),
-                0,
-            ));
-        }
-        if tree.get(id).kind == catpaw_layout::BoxKind::Replaced {
-            return before(el);
+            return catpaw_layout::svg::text_offset(tree, dom, styles, ancestor, r, x, y)
+                .or(Some((el, 0)));
         }
     }
     let mut best = None;

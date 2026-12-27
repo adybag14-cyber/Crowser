@@ -1,8 +1,8 @@
 //! SVG elements: the interfaces script tells them apart by, and the string
 //! attributes that are objects there (`className`, `href`).
 //!
-//! Not there yet: geometry (`getBBox()` and the like needs layout) and the
-//! animated values other than strings.
+//! Geometry queries use the layout tree. Animated values other than
+//! strings are still incomplete.
 
 use catpaw_dom::{Dom, NodeId};
 use catpaw_js::{Fallible, ObjectId};

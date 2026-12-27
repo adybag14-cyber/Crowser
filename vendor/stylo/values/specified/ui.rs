@@ -281,6 +281,8 @@ pub enum PointerEvents {
     Painted,
     Fill,
     Stroke,
+    /// Target the bounding box of an SVG graphic, including groups.
+    BoundingBox,
     All,
 }
 

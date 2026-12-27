@@ -8079,3 +8079,63 @@ fn hit_stack_follows_paint_order_and_respects_tree_boundaries() {
         assert_eq!(out, expected, "{html}");
     }
 }
+
+#[test]
+fn svg_graphics_share_transforms_for_bounds_and_pointer_hits() {
+    let source = r#"<!doctype html><style>body{margin:0}#g{pointer-events:bounding-box}#off{pointer-events:none}#c{transform:translateX(10px)}</style><svg width="240" height="120" viewBox="0 0 100 60"><g id=g transform="translate(10 0)"><rect id=c x="5" y="5" width="30" height="20" fill="blue"/><rect id=off x="15" y="5" width="10" height="10" fill="red"/></g></svg>"#;
+    let out = json(&[
+        "eval",
+        "--html",
+        source,
+        "--script",
+        r#"let r=q=>[q.x,q.y,q.width,q.height].map(Math.round);[r(c.getBBox()),r(g.getBBox()),r(c.getBoundingClientRect()),document.elementsFromPoint(76,18).map(e=>e.id||e.localName)]"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            [5, 5, 30, 20],
+            [15, 5, 30, 20],
+            [70, 10, 60, 40],
+            ["c", "g", "svg", "body", "html"]
+        ])
+    );
+    let bytes = run(&["screenshot", "--html", source, "--viewport", "250x140"]);
+    let im = image::load_from_memory(&bytes).unwrap().to_rgb8();
+    assert_eq!(im.get_pixel(110, 38).0, [0, 0, 255]);
+    assert_eq!(im.get_pixel(40, 38).0, [255, 255, 255]);
+}
+
+#[test]
+fn stroke_hit_testing_and_image_maps_do_not_claim_the_entire_shape() {
+    let source = r#"<!doctype html><style>body{margin:0}img,svg{display:block}#curve{width:100px;height:100px;border-radius:50%}</style>
+ <svg width="100" height="100"><path id=p d="M10 10H90V90H10Z" fill="none" stroke="blue" stroke-width="6"/></svg>
+ <img id=im width=120 height=60 usemap='#parts'><map name=parts><area id=a shape=rect coords="0,0,20,20"><area id=b shape=circle coords="50,20,10"><area id=c shape=poly coords="70,0 100,0 100,40 70,40"></map>
+ <div id=curve></div>"#;
+    let out = json(&[
+        "eval",
+        "--html",
+        source,
+        "--script",
+        r#"[[10,20],[50,50],[10,110],[50,120],[80,120],[110,145],[1,161],[50,210]].map(([x,y])=>{const e=document.elementFromPoint(x,y);return e.id||e.localName})"#,
+    ]);
+    assert_eq!(
+        out,
+        json!(["p", "svg", "a", "b", "c", "im", "body", "curve"])
+    );
+}
+
+#[test]
+fn svg_text_ranges_follow_clusters_and_transforms() {
+    let source = r#"<!doctype html><style>body{margin:0}</style><svg width="300" height="120"><text id=t transform="translate(8 0) scale(2)" x="10" y="40">A😀BC</text></svg>"#;
+    let out = json(&[
+        "eval",
+        "--html",
+        source,
+        "--script",
+        r#"let r=document.createRange(),n=t.firstChild,b=t.getBoundingClientRect();
+        const box=(a,z)=>{r.setStart(n,a);r.setEnd(n,z);return r.getBoundingClientRect()};
+        let full=box(0,n.length), middle=box(1,3), single=box(1,2), caret=box(3,3);
+        [Math.round(full.x),full.width>0,Math.abs(full.width-b.width)<.1,middle.width>0,middle.width<full.width,single.width==middle.width,Math.abs(caret.x-middle.right)<.1,caret.width]"#,
+    ]);
+    assert_eq!(out, json!([28, true, true, true, true, true, true, 0]));
+}

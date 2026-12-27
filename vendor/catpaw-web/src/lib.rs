@@ -54,7 +54,7 @@ pub use implementation::parser_for_document;
 pub mod input;
 pub mod intersection_observer;
 mod layout;
-pub use layout::{caret_position, control_caret_rect, scope_hits};
+pub use layout::{caret_position, control_caret_rect, scope_hits, svg_bounds};
 pub mod view_transitions;
 mod visibility;
 pub use layout::{embedded_viewport, screenshot};

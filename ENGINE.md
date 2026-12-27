@@ -593,3 +593,7 @@ Selection changes compare logical endpoints and direction even when scripts repl
 ## 0.3.0-dev.111 development
 
 Document and ShadowRoot hit queries share the clipped reverse paint traversal. Queries can continue through covered siblings, skip disabled pointer targets and retarget shadow-internal nodes for the caller. Same-origin child document queries map hits back to their source nodes. SVG group transforms, text and strokes still need fuller geometry.
+
+## 0.3.0-dev.112 development
+
+Inline SVG elements retain local bounds and a transform into the outer viewport. The layout queries use these for getBBox, client rectangles, text ranges and pointer targets. Text ranges map UTF-16 boundaries to shaped clusters, including surrogate pairs. The hit stack tests path fills and strokes, line segments and ellipse outlines. It also resolves mapped areas on images and skips clipped corners on rounded boxes. Curved text paths, nested transforms with complex clips, mixed text and tspan positioning and some SVG pointer-event modes remain approximate.

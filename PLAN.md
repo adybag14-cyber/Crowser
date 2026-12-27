@@ -534,3 +534,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Verify directional selection and control selection events. Next include overlapping boxes, SVG shapes and shadow tree scoping in elementsFromPoint.
 
 - [x] Traverse the paint order for overlapping pointer targets. Next connect SVG hit testing and script geometry with the renderer’s transforms.
+
+- [x] Dev.112. Use local SVG bounds and transformed glyph clusters for element and Range geometry and handle image maps in hit testing. Validate transformed text, stroke-only paths and rounded boxes.

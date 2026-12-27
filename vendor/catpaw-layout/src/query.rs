@@ -1195,6 +1195,9 @@ impl LayoutTree {
         if let Some(id) = self.node_box.get(node) {
             return self.fragment_rects(*id, self.border_box(*id), false);
         }
+        if let Some(rects) = self.svg_client_rects(node) {
+            return rects;
+        }
         let Some(&owner) = self.inline_owner.get(node) else {
             return Vec::new();
         };
@@ -1211,7 +1214,9 @@ impl LayoutTree {
     /// visual order, while the range endpoints use logical text offsets.
     pub fn text_range_rects(&self, dom: &Dom, node: NodeId, start: u32, end: u32) -> Vec<Rect> {
         let Some(&owner) = self.inline_owner.get(node) else {
-            return Vec::new();
+            return self
+                .svg_text_rects(dom, node, start, end)
+                .unwrap_or_default();
         };
         self.text_range_ink(dom, node, start, end)
             .into_iter()
@@ -2162,6 +2167,105 @@ impl LayoutTree {
         hits
     }
 
+    /// Resolve percentage corner radii relative to the border box and
+    /// scale opposing pairs together when they would overlap.
+    fn inside_corners(&self, id: BoxId, rect: Rect, x: f32, y: f32) -> bool {
+        use style::values::computed::Length;
+        let border = self.get(id).style.get_border();
+        let radii = [
+            &border.border_top_left_radius,
+            &border.border_top_right_radius,
+            &border.border_bottom_right_radius,
+            &border.border_bottom_left_radius,
+        ]
+        .map(|r| {
+            (
+                r.0.width().0.resolve(Length::new(rect.width)).px(),
+                r.0.height().0.resolve(Length::new(rect.height)).px(),
+            )
+        });
+        let factor = [
+            (rect.width, radii[0].0 + radii[1].0),
+            (rect.width, radii[2].0 + radii[3].0),
+            (rect.height, radii[0].1 + radii[3].1),
+            (rect.height, radii[1].1 + radii[2].1),
+        ]
+        .into_iter()
+        .filter(|(_, sum)| *sum > 0.)
+        .fold(1_f32, |f, (span, total)| f.min(span / total));
+        let corners = [
+            (x - rect.x, y - rect.y),
+            (rect.right() - x, y - rect.y),
+            (rect.right() - x, rect.bottom() - y),
+            (x - rect.x, rect.bottom() - y),
+        ];
+        for ((rx, ry), (dx, dy)) in radii.iter().zip(corners) {
+            let (a, b) = (*rx * factor, *ry * factor);
+            if a > 0. && b > 0. && dx < a && dy < b && (1. - dx / a).hypot(1. - dy / b) > 1. {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn image_area(dom: &Dom, image: NodeId, x: f32, y: f32) -> Option<NodeId> {
+        let name = dom
+            .attr(image, "usemap")?
+            .strip_prefix('#')
+            .filter(|s| !s.is_empty())?;
+        let map = dom
+            .descendants(dom.root_of(image))
+            .find(|&n| dom.is_html_element(n, "map") && dom.attr(n, "name") == Some(name))?;
+        dom.descendants(map)
+            .filter(|&id| dom.is_html_element(id, "area"))
+            .find(|&id| {
+                let coords = dom
+                    .attr(id, "coords")
+                    .unwrap_or_default()
+                    .split(|c: char| c == ',' || c.is_ascii_whitespace())
+                    .filter(|s| !s.is_empty())
+                    .map(|n| n.parse::<f32>())
+                    .collect::<Result<Vec<_>, _>>();
+                let Ok(c) = coords else {
+                    return false;
+                };
+                match dom
+                    .attr(id, "shape")
+                    .unwrap_or("rect")
+                    .to_ascii_lowercase()
+                    .as_str()
+                {
+                    "default" => true,
+                    "circle" | "circ" => {
+                        c.len() >= 3 && c[2] > 0. && (x - c[0]).hypot(y - c[1]) <= c[2]
+                    }
+                    "poly" | "polygon" => {
+                        if c.len() < 6 {
+                            return false;
+                        }
+                        let mut inside = false;
+                        let mut prev = c.chunks_exact(2).next_back().unwrap();
+                        for p in c.chunks_exact(2) {
+                            if (p[1] > y) != (prev[1] > y)
+                                && x < (prev[0] - p[0]) * (y - p[1]) / (prev[1] - p[1]) + p[0]
+                            {
+                                inside = !inside;
+                            }
+                            prev = p;
+                        }
+                        inside
+                    }
+                    _ => {
+                        c.len() >= 4
+                            && x >= c[0].min(c[2])
+                            && x <= c[0].max(c[2])
+                            && y >= c[1].min(c[3])
+                            && y <= c[1].max(c[3])
+                    }
+                }
+            })
+    }
+
     fn hit_box(
         &self,
         dom: &Dom,
@@ -2197,7 +2301,10 @@ impl LayoutTree {
         {
             return None;
         }
-        let inside = rect.contains(px, py);
+        let inside = rect.contains(px, py) && self.inside_corners(id, rect, px, py);
+        if !inside && rect.contains(px, py) && self.clips_overflow(id) {
+            return None;
+        }
         if !inside {
             let (clip_x, clip_y) = self.clip_axes(id);
             if (clip_x && (px < rect.x || px >= rect.right()))
@@ -2286,8 +2393,15 @@ impl LayoutTree {
             }
         }
         let element = self.element_of(id)?;
+        if dom.is_html_element(element, "img")
+            && content.contains(px, py)
+            && let Some(area) = Self::image_area(dom, element, px - content.x, py - content.y)
+            && emit(area)
+        {
+            return Some(area);
+        }
         if b.kind == BoxKind::Replaced && dom.local_name(element).is_some_and(|n| &**n == "svg") {
-            for shape in crate::svg::shapes_at(dom, element, content, px, py) {
+            for shape in self.svg_hits(dom, element, content, px, py) {
                 if emit(shape) {
                     return Some(shape);
                 }

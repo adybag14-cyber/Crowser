@@ -228,6 +228,7 @@ pub struct LayoutTree {
     remembered_positions: HashMap<NodeId, anchor_position::Choice>,
     pending_positions: HashMap<NodeId, anchor_position::Choice>,
     area_insets: HashMap<BoxId, [f32; 4]>,
+    graphics: HashMap<NodeId, svg::Graphic>,
     transformed_branches: std::collections::HashSet<BoxId>,
     needs_backdrop: bool,
     has_text_trim: bool,
@@ -315,6 +316,7 @@ impl LayoutTree {
             remembered_positions,
             pending_positions: HashMap::new(),
             area_insets: HashMap::new(),
+            graphics: HashMap::new(),
             transformed_branches: Default::default(),
             needs_backdrop: false,
             has_text_trim: false,
@@ -425,6 +427,7 @@ impl LayoutTree {
                 node = tree.boxes[key].parent;
             }
         }
+        tree.collect_graphics(input.dom, input.styles);
         reuse::count_reused(&mut tree);
         tree
     }

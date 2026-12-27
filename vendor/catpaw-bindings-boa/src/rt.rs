@@ -3355,6 +3355,25 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
             },
         );
     }
+    if def.id == I::SVGGraphicsElement {
+        define_op(
+            ctx,
+            member_holder,
+            &OpDef {
+                name: "getBBox",
+                length: 0,
+                func: |this, args, ctx| {
+                    let node = this_node(this, I::SVGGraphicsElement, ctx)?;
+                    let opts = dictionary_object(arg(args, 0), "SVGBoundingBoxOptions")?;
+                    let stroke =
+                        dictionary_member(&opts, "stroke", ctx)?.is_some_and(|v| v.to_boolean());
+                    let rt = runtime(ctx);
+                    let rect = catpaw_web::svg_bounds(&rt.page, node, stroke);
+                    rt.wrap_object(rect, ctx)
+                },
+            },
+        );
+    }
     if def.id == I::Document {
         define_op(
             ctx,
