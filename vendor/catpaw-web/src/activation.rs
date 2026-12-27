@@ -277,12 +277,10 @@ fn link_target(cx: &Cx<'_>, link: NodeId) -> Option<String> {
                 .find(|&n| dom.is_html_element(n, "base") && dom.attr(n, "target").is_some())
                 .and_then(|base| dom.attr(base, "target"))
         })
-        .map(|t| t.trim().to_ascii_lowercase())
+        .map(|t| t.trim().to_owned())
 }
 
-/// Follows a hyperlink: its `href` against the document base, in a new
-/// window (a popup) when its target is `_blank`, else in this page (other
-/// targets that would open a window open here instead).
+/// Follow a link using its explicit or inherited browsing context target.
 fn follow_link(cx: &mut Cx<'_>, link: NodeId) {
     let href = cx.dom().attr(link, "href").map(str::to_string);
     let Some(href) = href else {
@@ -315,9 +313,21 @@ fn follow_link(cx: &mut Cx<'_>, link: NodeId) {
         });
         return;
     }
-    if link_target(cx, link).as_deref() == Some("_blank") {
-        // Opened as a popup, which needs the user's action as any does.
-        let _ = crate::frames::open_popup(cx, Some(url));
+    if let Some(target) = link_target(cx, link).filter(|s| !s.is_empty()) {
+        let rel = cx
+            .dom()
+            .attr(link, "rel")
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let has = |token: &str| rel.split_ascii_whitespace().any(|s| s == token);
+        let features = if has("noreferrer") {
+            "noreferrer"
+        } else if has("noopener") || (target.eq_ignore_ascii_case("_blank") && !has("opener")) {
+            "noopener"
+        } else {
+            ""
+        };
+        let _ = crate::frames::open_popup(cx, Some(url), &target, features);
         return;
     }
     crate::window::navigate(cx, url, false);

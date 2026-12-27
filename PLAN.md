@@ -331,3 +331,12 @@ The [dev.40 results](bench/wpt/0.3.0-dev.40/README.md) leave 1,552 more function
 - [x] Repeat all three inconclusive dev.46 timing jobs at 1,000 pairs each. Keep the loopback result open.
 - [ ] Rebuild the latest source and run the entire pinned selection. Do not add the directory gains to the dev.40 results.
 - [ ] Prioritize navigation and browsing contexts, custom element lifecycle, frame interactions and the remaining CSS visual differences. Continue comparing individual Chromium passes.
+
+## Functional priority after 5bf5103
+
+Keep the independent engine and the pinned 21,686 functional files. A strict functional lead needs at least 14,884 fully passing files. Retain all failures, timeouts and regressions. The separate two-suite goal still requires a visual lead.
+
+- [ ] Rebuild dev.49 and measure every group with the existing controls.
+- [x] Support headless auxiliary browsing contexts, target keywords, name reuse and opener isolation.
+- [ ] Improve same-origin frame navigation and event delivery. Keep sandbox and origin protections in place.
+- [ ] Check functional losses and prioritize shared causes across directories, then measure the combined changes.

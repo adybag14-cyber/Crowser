@@ -38,7 +38,7 @@ Browser
   --clock-ms MS  --seed TEXT  --no-javascript  --dark
   -H, --header 'Name: value'  -b, --cookie name=value  -A, --user-agent TEXT
   --cookie-file FILE  --cookie-jar FILE  --language TEXT  --proxy URL  --no-proxy LIST
-  --block image,font,style,script,media
+  --block image,font,style,script,media,popup
 
 Capture
   --viewport WIDTHxHEIGHT  --width N  --height N  --scale N  --full-page

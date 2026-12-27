@@ -313,3 +313,9 @@ Cross-document revocation, worker partitions, MIME parameter parsing, byte range
 ## 0.3.0-dev.49 development
 
 Canvas contexts now preserve kerning, stretch, capitalization and text-rendering preferences across save and restore. The shaper receives the width and OpenType feature settings. CSS parsing rejects invalid shorthands before changing state. Percentages and em sizes use the canvas element's computed font size or a 10px fallback. Results depend on installed fonts. Full CSS font grammar, synthetic caps and geometric precision are incomplete.
+
+## 0.3.0-dev.50 development
+
+[Window targeting](https://html.spec.whatwg.org/multipage/nav-history-apis.html#window-open-steps) resolves _self, _parent, _top, _blank and named windows within the frame tree. The [target selection rules](https://html.spec.whatwg.org/multipage/document-sequences.html#the-rules-for-choosing-a-navigable) also apply to links. Window names persist across documents in a context. Closing a popup retires its name. The opener link can be omitted or disowned. The noreferrer feature suppresses the initial popup referrer.
+
+Private, script-enabled headless sessions can create virtual windows without a gesture, matching the automation control's popup configuration. They count against the frame budget and do not open OS windows. Use `--block popup` to prevent new auxiliary contexts. Hosted sessions without private network access still require activation. Sandboxed descendants and jobs using host-blocking rules cannot create popups. Full cross-document scripting, feature tokenization, opener policy and popup isolation remain incomplete. Use only trusted inputs in an isolated environment.

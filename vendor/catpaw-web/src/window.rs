@@ -246,8 +246,8 @@ impl web::WindowImpl for Web {
     fn open(
         cx: &mut Cx<'_>,
         url: String,
-        _target: String,
-        _features: String,
+        target: String,
+        features: String,
     ) -> Fallible<Option<WindowRef>> {
         let resolved = if url.is_empty() {
             None
@@ -256,7 +256,7 @@ impl web::WindowImpl for Web {
                 Exception::dom("SyntaxError", format!("'{url}' is not a valid URL"))
             })?)
         };
-        Ok(crate::frames::open_popup(cx, resolved))
+        Ok(crate::frames::open_popup(cx, resolved, &target, &features))
     }
 
     fn opener(cx: &mut Cx<'_>) -> Fallible<Value> {
@@ -267,9 +267,10 @@ impl web::WindowImpl for Web {
         })
     }
 
-    fn set_opener(_cx: &mut Cx<'_>, _value: Value) -> Fallible<()> {
-        // Pages set `opener = null` to cut the link; nothing here reaches
-        // back through it anyway.
+    fn set_opener(cx: &mut Cx<'_>, value: Value) -> Fallible<()> {
+        if matches!(value, Value::Null) {
+            crate::frames::disown(cx.page);
+        }
         Ok(())
     }
 

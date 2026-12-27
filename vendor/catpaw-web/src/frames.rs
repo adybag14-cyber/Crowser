@@ -51,6 +51,12 @@ pub struct FrameTree {
     parents: HashMap<FrameId, FrameId>,
     /// Popups: tops of their own, with an opener rather than a parent.
     popups: HashSet<FrameId>,
+    /// Browsing-context state is separate from a document's global.
+    names: HashMap<FrameId, String>,
+    disowned: HashSet<FrameId>,
+    no_referrer: HashSet<FrameId>,
+    closing: HashSet<FrameId>,
+    restricted: HashSet<FrameId>,
     /// How the dialogs of every frame in the tree are answered.
     pub dialog_policy: crate::page::DialogPolicy,
     pub(crate) storage: crate::storage::Namespace,
@@ -62,6 +68,11 @@ impl Default for FrameTree {
             next: 1,
             parents: HashMap::new(),
             popups: HashSet::new(),
+            names: Default::default(),
+            disowned: Default::default(),
+            no_referrer: Default::default(),
+            closing: Default::default(),
+            restricted: Default::default(),
             dialog_policy: Default::default(),
             storage: Default::default(),
         }
@@ -91,11 +102,62 @@ impl FrameTree {
 
     /// The frame that opened a popup.
     pub fn opener_of(&self, frame: FrameId) -> Option<FrameId> {
-        if self.popups.contains(&frame) {
+        if self.popups.contains(&frame) && !self.disowned.contains(&frame) {
             self.parents.get(&frame).copied()
         } else {
             None
         }
+    }
+
+    pub fn suppress_referrer(&self, frame: FrameId) -> bool {
+        self.no_referrer.contains(&frame)
+    }
+
+    pub fn may_target(&self, from: FrameId, to: FrameId) -> bool {
+        if !self.contains(from) || !self.contains(to) || self.closing.contains(&to) {
+            return false;
+        }
+        if from == to || self.is_ancestor(from, to) || self.opener_of(to) == Some(from) {
+            return true;
+        }
+        if self.restricted.contains(&from) {
+            return false;
+        }
+        if let (Some(a), Some(b)) = (self.active_document(from), self.active_document(to)) {
+            return a.storage_origin().is_some()
+                && a.storage_origin() == b.storage_origin()
+                && !a.storage_denied
+                && !b.storage_denied
+                && (self.top_of(from) == self.top_of(to) || self.opener_of(from) == Some(to));
+        }
+        false
+    }
+
+    fn may_read(&self, caller: &PageState, to: FrameId) -> bool {
+        let Some(me) = caller.frames.id() else {
+            return false;
+        };
+        if !self.contains(to) || self.closing.contains(&to) {
+            return false;
+        }
+        if to == me {
+            return true;
+        }
+        if let Some(doc) = self.active_document(to) {
+            if !self.restricted.contains(&to)
+                && (self.parent_of(to) == Some(me) || self.opener_of(to) == Some(me))
+                && matches!(doc.url.borrow().as_str(), "about:blank" | "about:srcdoc")
+            {
+                return true;
+            }
+            return !caller.storage_denied
+                && !doc.storage_denied
+                && caller.storage_origin().is_some()
+                && caller.storage_origin() == doc.storage_origin();
+        }
+        // A pending child's initial blank document inherits its creator.
+        !self.restricted.contains(&to)
+            && (self.parent_of(to) == Some(me) || self.opener_of(to) == Some(me))
     }
 
     pub fn is_popup(&self, frame: FrameId) -> bool {
@@ -127,6 +189,11 @@ impl FrameTree {
         self.storage.forget(frame);
         self.parents.remove(&frame);
         self.popups.remove(&frame);
+        self.names.remove(&frame);
+        self.disowned.remove(&frame);
+        self.no_referrer.remove(&frame);
+        self.restricted.remove(&frame);
+        self.closing.remove(&frame);
     }
 
     fn is_ancestor(&self, ancestor: FrameId, of: FrameId) -> bool {
@@ -371,7 +438,9 @@ impl FrameState {
     /// Whether a frame may be addressed from here: it is open, and it is
     /// this page's ancestor, descendant, or shares its top.
     fn is_open(&self, frame: FrameId) -> bool {
-        self.tree().borrow().contains(frame)
+        let tree = self.tree();
+        let tree = tree.borrow();
+        tree.contains(frame) && !tree.closing.contains(&frame)
     }
 
     /// Takes the commands queued since the last call.
@@ -394,7 +463,10 @@ impl FrameState {
     }
 
     pub fn navigate(&self, frame: FrameId, request: crate::page::NavigationRequest) {
-        if self.element_of(frame).is_some() {
+        if self
+            .id()
+            .is_some_and(|me| self.tree().borrow().may_target(me, frame))
+        {
             self.push(FrameCommand::Navigate { frame, request });
         }
     }
@@ -460,21 +532,136 @@ pub(crate) fn opener_window(cx: &mut Cx<'_>) -> Option<WindowRef> {
     Some(window_of(cx, opener))
 }
 
-/// `window.open(url)`: a popup, when the user just acted on the page
-/// (browsers block popups otherwise). Returns its window.
-pub(crate) fn open_popup(cx: &mut Cx<'_>, url: Option<Url>) -> Option<WindowRef> {
+pub fn context_name(cx: &Cx<'_>, window: WindowRef, value: Option<String>) -> Fallible<String> {
+    let Some(frame) = frame_of_window(cx.page, window) else {
+        return Ok(String::new());
+    };
+    let tree = cx.page.frames.tree();
+    let mut tree = tree.borrow_mut();
+    if !tree.may_read(cx.page, frame) {
+        return Err(Exception::dom(
+            "SecurityError",
+            "This window's name is not accessible",
+        ));
+    }
+    if let Some(value) = value {
+        tree.names.insert(frame, value);
+    }
+    Ok(tree.names.get(&frame).cloned().unwrap_or_default())
+}
+
+pub fn remote_opener(cx: &mut Cx<'_>, id: ObjectId) -> Fallible<Option<WindowRef>> {
+    let frame = frame_of(cx, id)?;
+    let opener = cx.page.frames.tree().borrow().opener_of(frame);
+    Ok(opener.map(|f| window_of(cx, f)))
+}
+
+pub(crate) fn disown(page: &PageState) {
+    if let Some(me) = page.frames.id() {
+        page.frames.tree().borrow_mut().disowned.insert(me);
+    }
+}
+
+fn has_feature(features: &str, wanted: &str) -> bool {
+    let mut enabled = false;
+    for feature in features.split(',') {
+        let (name, value) = feature.trim().split_once('=').unwrap_or((feature, ""));
+        if name.trim().eq_ignore_ascii_case(wanted) {
+            let value = value.trim();
+            enabled = value.is_empty()
+                || value.eq_ignore_ascii_case("yes")
+                || value.eq_ignore_ascii_case("true")
+                || value.parse::<i64>().is_ok_and(|v| v != 0);
+        }
+    }
+    enabled
+}
+
+/// Resolve special targets and reusable names before allocating a popup.
+/// Name matching is case-sensitive except for the reserved keywords.
+pub(crate) fn open_popup(
+    cx: &mut Cx<'_>,
+    url: Option<Url>,
+    target: &str,
+    features: &str,
+) -> Option<WindowRef> {
     let me = cx.page.frames.id()?;
-    if !cx.page.consume_user_activation() {
-        cx.page.log(
-            crate::page::ConsoleLevel::Warn,
-            "window.open() was blocked: no user activation",
-        );
+    let tree = cx.page.frames.tree();
+    let blank = target.is_empty() || target.eq_ignore_ascii_case("_blank");
+    let noreferrer = has_feature(features, "noreferrer");
+    let noopener = noreferrer || has_feature(features, "noopener");
+    let selected = if target.eq_ignore_ascii_case("_self") {
+        Some(me)
+    } else if target.eq_ignore_ascii_case("_parent") {
+        Some(cx.page.frames.parent().unwrap_or(me))
+    } else if target.eq_ignore_ascii_case("_top") {
+        cx.page.frames.top()
+    } else if blank || noopener {
+        None
+    } else {
+        let tree = tree.borrow();
+        if tree.names.get(&me).is_some_and(|s| s == target) {
+            Some(me)
+        } else {
+            let dom = cx.dom();
+            let direct = dom
+                .descendants(dom.document())
+                .filter_map(|el| cx.page.frames.child_of(el))
+                .find(|id| tree.names.get(id).is_some_and(|s| s == target));
+            direct.or_else(|| {
+                tree.names
+                    .iter()
+                    .filter(|(id, name)| {
+                        name.as_str() == target
+                            && !tree.disowned.contains(id)
+                            && tree.may_target(me, **id)
+                    })
+                    .map(|(id, _)| *id)
+                    .min()
+            })
+        }
+    };
+    if let Some(id) = selected {
+        if let Some(url) = url {
+            if id == me {
+                crate::window::navigate(cx, url, false);
+            } else if tree.borrow().may_target(me, id) {
+                cx.page
+                    .frames
+                    .navigate(id, crate::NavigationRequest::get(url, false));
+            } else {
+                return None;
+            }
+        }
+        return Some(window_of(cx, id));
+    }
+    if cx.page.config.block_popups
+        || tree.borrow().restricted.contains(&me)
+        || tree.borrow().parents.len() >= 32
+    {
         return None;
     }
-    let url = url.unwrap_or_else(|| Url::parse("about:blank").expect("about:blank parses"));
-    let frame = cx.page.frames.tree().borrow_mut().allocate_popup(me);
+    let activated = cx.page.consume_user_activation();
+    if !activated && !cx.page.config.script_popups {
+        return None;
+    }
+    let url = url.unwrap_or_else(|| Url::parse("about:blank").expect("constant URL"));
+    let frame = {
+        let mut tree = tree.borrow_mut();
+        let frame = tree.allocate_popup(me);
+        if !blank && !noopener {
+            tree.names.insert(frame, target.to_owned());
+        }
+        if noopener {
+            tree.disowned.insert(frame);
+        }
+        if noreferrer {
+            tree.no_referrer.insert(frame);
+        }
+        frame
+    };
     cx.page.frames.push(FrameCommand::OpenPopup { frame, url });
-    Some(window_of(cx, frame))
+    (!noopener).then(|| window_of(cx, frame))
 }
 
 /// `window.close()`: a popup goes away; other pages ignore it, as
@@ -484,6 +671,7 @@ pub(crate) fn close_self(page: &PageState) {
         return;
     }
     if let Some(me) = page.frames.id() {
+        page.frames.tree().borrow_mut().closing.insert(me);
         page.frames.push(FrameCommand::Close { frame: me });
     }
 }
@@ -717,7 +905,18 @@ fn open_child(page: &PageState, me: FrameId, el: NodeId, url: Option<Url>, srcdo
     if let Some(old) = page.frames.detach_child(el) {
         page.frames.push(FrameCommand::Close { frame: old });
     }
-    let frame = page.frames.tree().borrow_mut().allocate(me);
+    let tree = page.frames.tree();
+    let frame = tree.borrow_mut().allocate(me);
+    {
+        let dom = page.dom.borrow();
+        let mut tree = tree.borrow_mut();
+        if let Some(name) = dom.attr(el, "name") {
+            tree.names.insert(frame, name.into());
+        }
+        if tree.restricted.contains(&me) || dom.attr(el, "sandbox").is_some() {
+            tree.restricted.insert(frame);
+        }
+    }
     page.frames.children.borrow_mut().insert(el, frame);
     if page.frames.pending.borrow_mut().insert(el) {
         crate::scripting::block_load(page);
@@ -1037,7 +1236,13 @@ impl web::CatPawRemoteWindowImpl for Web {
 
     fn length(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<u32> {
         let frame = frame_of(cx, this)?;
-        Ok(cx.page.frames.tree().borrow().children_of(frame).len() as u32)
+        let tree = cx.page.frames.tree();
+        let tree = tree.borrow();
+        Ok(tree
+            .children_of(frame)
+            .into_iter()
+            .filter(|id| !tree.is_popup(*id))
+            .count() as u32)
     }
 
     fn focus(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<()> {
@@ -1049,7 +1254,13 @@ impl web::CatPawRemoteWindowImpl for Web {
     }
 
     fn close(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<()> {
-        frame_of(cx, this).map(|_| ())
+        let frame = frame_of(cx, this)?;
+        let tree = cx.page.frames.tree();
+        let mut tree = tree.borrow_mut();
+        if tree.is_popup(frame) && tree.closing.insert(frame) {
+            cx.page.frames.push(FrameCommand::Close { frame });
+        }
+        Ok(())
     }
 }
 

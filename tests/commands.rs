@@ -5484,3 +5484,56 @@ fn canvas_typography_state_is_saved_and_invalid_values_are_ignored() {
         ])
     );
 }
+
+#[test]
+fn window_open_selects_named_virtual_contexts_and_closes_only_popups() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><iframe name="Panel"></iframe>"#,
+        "--script",
+        r#"const f=document.querySelector("iframe"),a=[window.open("","_self")===window,window.open("","_PARENT")===window,window.open("","_top")===window];
+        const child=f.contentWindow; a.push(child===open("","Panel"),child.name);
+        f.name="Renamed"; a.push(open("","Renamed")===child);
+        let w=open("","Viewer"),z=open("","viewer");
+        a.push(w!==z,w===open("","Viewer"),w.opener===window,w.name,w.closed,w.length,window.length);
+        w.name="Changed";a.push(open("","Changed")===w);
+        w.close();a.push(w.closed,open("","Changed")!==w,open("","Hidden","noopener")===null);
+        z.close();a"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true, true, true, true, "Panel", false, true, true, true, "Viewer", false, 0, 1, true,
+            true, true, true
+        ])
+    );
+}
+
+#[test]
+fn iframe_inherits_a_name_without_sharing_window_globals() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><body><script>const seen=[];onmessage=e=>seen.push(e.data)</script><iframe name="Panel" srcdoc="&lt;script>parent.postMessage([window.name,open('','_parent')===parent,open('','_top')===top,open('','_SELF')===self],'*')&lt;/script>"></iframe>"#,
+        "--script",
+        r#"seen"#,
+    ]);
+    assert_eq!(out, json!([["Panel", true, true, true]]));
+}
+
+#[test]
+fn popup_resource_policy_prevents_new_windows_but_allows_self() {
+    assert_eq!(
+        json(&[
+            "eval",
+            "--block",
+            "popup",
+            "--html",
+            "<p>local</p>",
+            "--script",
+            "[open('','_blank')===null,open('','_self')===window]"
+        ]),
+        json!([true, true])
+    );
+}

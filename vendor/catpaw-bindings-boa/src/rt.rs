@@ -3094,8 +3094,61 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
             },
         );
     }
+    if matches!(def.id, I::Window | I::CatPawRemoteWindow) {
+        let remote = def.id == I::CatPawRemoteWindow;
+        let receiver = move |this: &JsValue, ctx: &mut Context| -> JsResult<WindowRef> {
+            if remote {
+                this_object(this, I::CatPawRemoteWindow, ctx).map(WindowRef::Remote)
+            } else {
+                this_window(this, ctx)?;
+                Ok(WindowRef::Local)
+            }
+        };
+        let read = NativeFunction::from_copy_closure(move |this, _, ctx| {
+            let window = receiver(this, ctx)?;
+            ret(
+                with_cx(ctx, |cx| catpaw_web::frames::context_name(cx, window, None)),
+                ctx,
+            )
+        });
+        let write = NativeFunction::from_copy_closure(move |this, args, ctx| {
+            let window = receiver(this, ctx)?;
+            let value = string_from_js(arg(args, 0), ctx)?;
+            ret(
+                with_cx(ctx, |cx| {
+                    catpaw_web::frames::context_name(cx, window, Some(value))
+                })
+                .map(drop),
+                ctx,
+            )
+        });
+        member_holder.insert_property(
+            js_string!("name"),
+            PropertyDescriptor::builder()
+                .get(function(ctx, read, "get name", 0, false))
+                .set(function(ctx, write, "set name", 1, false))
+                .enumerable(true)
+                .configurable(true)
+                .build(),
+        );
+    }
     if def.id == I::CatPawRemoteWindow {
         install_frame_properties(ctx, member_holder);
+        define_attr(
+            ctx,
+            member_holder,
+            &AttrDef {
+                name: "opener",
+                getter: |this, _, ctx| {
+                    let id = this_object(this, I::CatPawRemoteWindow, ctx)?;
+                    ret(
+                        with_cx(ctx, |cx| catpaw_web::frames::remote_opener(cx, id)),
+                        ctx,
+                    )
+                },
+                setter: None,
+            },
+        );
         define_attr(
             ctx,
             member_holder,

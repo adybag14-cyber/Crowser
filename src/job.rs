@@ -229,9 +229,10 @@ impl Job {
             );
         }
         ensure!(
-            self.block
-                .iter()
-                .all(|s| matches!(s.as_str(), "image" | "font" | "style" | "script" | "media")),
+            self.block.iter().all(|s| matches!(
+                s.as_str(),
+                "image" | "font" | "style" | "script" | "media" | "popup"
+            )),
             "bad_request: unknown resource category"
         );
         ensure!(

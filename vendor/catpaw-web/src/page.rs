@@ -106,6 +106,9 @@ pub struct PageConfig {
     pub hardware_concurrency: u32,
     /// Run timers on a virtual clock that jumps ahead whenever the page is idle.
     pub virtual_time: bool,
+    /// Automation sessions can open virtual browsing contexts without a gesture.
+    pub script_popups: bool,
+    pub block_popups: bool,
     /// A fixed time origin (Unix milliseconds) for repeatable runs.
     pub time_origin_unix_ms: Option<f64>,
     /// Seeds `Math.random` and `crypto.getRandomValues` for repeatable runs
@@ -156,6 +159,8 @@ impl Default for PageConfig {
             device_pixel_ratio: 1.0,
             hardware_concurrency: 4,
             virtual_time: true,
+            script_popups: false,
+            block_popups: false,
             time_origin_unix_ms: None,
             random_seed: None,
             tab: 0,

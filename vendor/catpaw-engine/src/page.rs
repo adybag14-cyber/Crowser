@@ -1495,7 +1495,13 @@ impl Page {
             &load.method,
             &load.url,
             load.body.clone(),
-            Some(&load.referrer),
+            if matches!(&load.purpose, LoadPurpose::Open(_))
+                && self.tree.borrow().suppress_referrer(load.frame)
+            {
+                None
+            } else {
+                Some(&load.referrer)
+            },
             load.hop_timeout,
         );
         let mut request = NetRequest::get(load.url.clone(), RequestKind::Document);
@@ -1768,11 +1774,12 @@ impl Page {
             history: (0, 0),
         };
         let net = Rc::new(self.net.child());
+        let send_referrer = !self.tree.borrow().suppress_referrer(id);
         let boa = match load(
             &net,
             &info,
             &html,
-            Some(referrer),
+            send_referrer.then_some(referrer),
             &self.options,
             &self.storage,
             placement,
@@ -2356,13 +2363,15 @@ impl Page {
                         self.open_frame(id, frame, None, Some(url), None)
                     }
                     FrameCommand::Navigate { frame, request } => {
-                        if page.frames.element_of(frame).is_some()
-                            && let Some(child) = self.frame_mut(frame)
-                            && child.parent == id
-                        {
-                            // A fresh parent-directed form submission is not a
-                            // continuation of the child's automatic redirect chain.
-                            child.navigations = 0;
+                        if !self.tree.borrow().may_target(id, frame) {
+                            continue;
+                        }
+                        if frame == FrameId(0) {
+                            *self.boa.page().navigation.borrow_mut() = Some(request);
+                        } else if let Some(child) = self.frame_mut(frame) {
+                            if child.parent == id && child.element.is_some() {
+                                child.navigations = 0;
+                            }
                             self.navigate_frame(frame, request);
                         }
                     }

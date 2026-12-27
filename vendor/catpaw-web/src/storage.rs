@@ -50,6 +50,10 @@ impl Namespace {
 }
 
 impl FrameTree {
+    pub(crate) fn active_document(&self, id: FrameId) -> Option<Rc<PageState>> {
+        self.storage.documents.get(&id)?.upgrade()
+    }
+
     /// Return a peer only for two active documents of the same tuple
     /// origin. Opaque and sandboxed frames have no shared principal.
     /// Replacing either document invalidates outstanding method handles.

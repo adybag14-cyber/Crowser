@@ -191,6 +191,10 @@ impl Session {
         opt.page.load_fonts = !j.blocked("font") && !j.blocked("style") && j.block_hosts.is_empty();
         opt.page.load_images =
             !j.blocked("image") && j.block_hosts.is_empty() && self.init.is_empty();
+        // Only private, script-enabled automation can create unprompted
+        // virtual windows. No OS tabs or external programs are launched.
+        opt.page.script_popups = self.private && j.javascript && !j.blocked("script");
+        opt.page.block_popups = j.blocked("popup") || !j.block_hosts.is_empty();
         opt.page.viewport_width = j.width;
         opt.page.viewport_height = j.height;
         opt.page.device_pixel_ratio = j.scale as f64;
