@@ -505,3 +505,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Include transformed descendants in scroll extents and support negative scroll axes. Next animate smooth scrolls and implement completion and interruption across independent ports. Dev.99 follows the measured dev.98 source.
 
 - [x] Animate scrolling and report completion or interruption. Next connect same-origin frame geometry and computed styles to the child viewport.
+
+- [x] Verify dev.90 native functional, visual and crash totals together. Recovered all motion-path debug timeouts on the native build. The visual lead requires 249 additional files. Continue the separate dev.98 comparison with the same control IDs.

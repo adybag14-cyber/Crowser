@@ -10,17 +10,17 @@ The port implements eleven page commands and the surrounding automation protocol
 
 ### Web Platform Tests
 
-[The complete native run at 1454fd5](bench/wpt/0.3.0-dev.85/README.md) covers the same 50,743 files as the Blood control. Since 99d1992, Crowser gained 203 functional files and 20 visual references on net. **Crowser leads Blood by 152 functional files.** A visual lead still requires 681 more passing pairs. Chromium passes 4,508 functional and 7,271 visual files that this build misses.
+[The complete native run at bf03ed4](bench/wpt/0.3.0-dev.90/README.md) covers the same 50,743 files as the Blood control. **Crowser leads Blood by 201 functional files. A visual lead requires 249 more passing pairs.** Chromium passes 4,460 functional and 6,835 visual files that this build misses.
 
-| Group | Files | Crowser 0.3.0-dev.79 | Crowser 0.3.0-dev.85 | Blood 0.1.1 | Chromium |
+| Group | Files | Crowser 0.3.0-dev.85 | Crowser 0.3.0-dev.90 | Blood 0.1.1 | Chromium |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Functional | 21,686 | 14,832 | 15,035 | 14,883 | 18,710 |
-| Visual | 27,375 | 17,068 | 17,088 | 17,768 | 23,543 |
+| Functional | 21,686 | 15,035 | 15,084 | 14,883 | 18,710 |
+| Visual | 27,375 | 17,088 | 17,520 | 17,768 | 23,543 |
 | Crash checks | 1,682 | 1,680 | 1,680 | 1,682 | 1,641 |
 
-The functional score counts complete files. A file needs an OK harness status and every reported subtest passing. Crowser passed 2,497 files Blood missed, and Blood passed 2,345 files Crowser missed. Since dev.79, Crowser gained 213 files and lost ten, including Flexbox baseline, initial iframe content, and media cue cases.
+Each functional file needs an OK harness status and every reported subtest passing. Crowser passed 2,515 functional files Blood missed. Blood passed 2,314 that Crowser missed. Since [1454fd5](bench/wpt/0.3.0-dev.85/README.md), Crowser gained 56 functional files and lost 7. It gained 498 visual references and lost 66.
 
-The visual count includes 503 fully white matches. Each browser renders its own reference image. These scores apply to the pinned selection on Linux x64. The ten portable packages use the same source with portable CPU targets.
+The visual count includes 493 fully white matches. Each browser renders its own reference image. These scores apply to the pinned selection on Linux x64. The dev.85 downloads predate this native build.
 
 [Results by version and feature](bench/wpt/PROGRESS.md) include gained and lost passes, fully white images and per-file outcomes. A crash check asks only whether capture finished within budget. The [earlier releases](bench/wpt/README.md) use the same controls.
 
