@@ -79,8 +79,8 @@ def goal_report(results):
 
 def main():
     p=argparse.ArgumentParser()
-    p.add_argument("--version",default="0.3.0-dev.17")
-    p.add_argument("--previous",default="0.3.0-dev.13")
+    p.add_argument("--version",default="0.3.0-dev.23")
+    p.add_argument("--previous",default="0.3.0-dev.17")
     p.add_argument("--require-parity",action="store_true",help="Exit unsuccessfully when a Chromium pass is missing")
     p.add_argument("--require-blood-lead",action="store_true",
                    help="Require more functional and visual file passes than Blood on this inventory")
@@ -91,6 +91,9 @@ def main():
     before,latest,control=previous[0],current[0],blood[0]
     gaps=any(row["need"] for row in results.values())
     extra=[]
+    if args.version=="0.3.0-dev.26":
+        extra.append("- The b4357e7 comparison uses 12 functional, eight visual and two crash workers. The inventory, controls and per-file limits match the previous run. Scheduling and concurrent activity can affect timeouts.")
+        extra.append("- This run includes multicolumn layout, repeated JS string additions, WebVTT text tracks, and an intermediate redirect permission check. The portable preview binaries have separate CPU flags and validation.")
     if args.version=="0.3.0-dev.23":
         extra.append("- The 1a75c61 comparison uses 12 functional, eight visual and two crash workers. The inventory, controls and per-file limits match the previous run. Scheduling and concurrent activity can affect timeouts.")
         extra.append("- This run includes transferable ports and streams, same-origin window assignments, collapsed table borders, counter styles, CSS alignment and logical inline positioning. The published dev.17 binaries predate these changes.")
@@ -156,8 +159,10 @@ def main():
         rows=[k for k in this if k!="all"]
         rows.sort(key=lambda x:this[x]["files"]-this[x]["crowser"], reverse=True)
         areas=[k for k in ["encoding","workers","streams","fetch","xhr","websockets","selection","eventsource","dom","html/canvas","html/semantics","html/syntax","css/css-conditional","css/selectors","css/css-grid","css/css-contain","css/css-typed-om","css/css-sizing","css/CSS2","css/css-text","css/filter-effects","css/css-writing-modes","css/css-backgrounds","css/css-transforms","css/css-fonts"] if k in this]
-        if args.version == "0.3.0-dev.23":
+        if args.version in ("0.3.0-dev.23", "0.3.0-dev.26"):
             areas += [k for k in ["webmessaging","css/css-tables","css/css-counter-styles","css/css-align"] if k in this]
+        if args.version == "0.3.0-dev.26":
+            areas += [k for k in ["css/css-multicol", "css/css-break"] if k in this]
         areas+=sorted(rows,key=lambda k:this[k]["chromium"]-this[k]["both"],reverse=True)[:8]
         lines.extend(["### "+LABELS[kind],"",f"| Directory | Files | {args.previous} | {args.version} | Net | Blood | Chromium | Missing Chromium passes |",
                       "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"])
