@@ -1557,6 +1557,11 @@ impl LayoutTree {
         }
     }
 
+    pub fn smooth_scroll(&self, id: BoxId) -> bool {
+        self.boxes[id].style.clone_scroll_behavior()
+            == style::computed_values::scroll_behavior::T::Smooth
+    }
+
     pub fn clamp_scroll(&self, id: BoxId, goal: (f32, f32), max: (f32, f32)) -> (f32, f32) {
         let [x, y] = self.scroll_reversed(id);
         let bounded = |v: f32, extent: f32, reverse: bool| {

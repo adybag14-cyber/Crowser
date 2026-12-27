@@ -14,10 +14,11 @@ use std::time::Instant;
 
 use catpaw_dom::QuirksMode;
 use catpaw_dom::{Change, Dom, NodeId, NodeKind};
-use catpaw_js::{EventTargetRef, ObjectId};
+use catpaw_js::{EventTargetRef, ObjectId, PromiseRef, Value};
 use catpaw_layout::snap::{SnapIntent, SnapTargets};
 use catpaw_layout::{BoxId, BuildInput, LayoutTree, Rect, Viewport};
 use catpaw_style::StyleEngine;
+use std::rc::Rc;
 
 use crate::generated::{self as web, InterfaceId};
 use crate::page::{Cx, PageState};
@@ -38,6 +39,7 @@ pub(crate) struct Layouts {
     /// Last non-zero direction on each axis of a scroller.
     directions: RefCell<HashMap<NodeId, u8>>,
     pending_scroll: RefCell<HashSet<NodeId>>,
+    smooth: RefCell<HashMap<NodeId, ScrollAnimation>>,
     /// Bumped whenever an element's scroll position changes.
     scroll_version: Cell<u64>,
     /// How many times a tree was built.
@@ -55,6 +57,7 @@ pub(crate) fn release(page: &PageState) {
     page.layouts.snapped.borrow_mut().clear();
     page.layouts.directions.borrow_mut().clear();
     page.layouts.pending_scroll.borrow_mut().clear();
+    page.layouts.smooth.borrow_mut().clear();
     page.layouts.current.set(None);
 }
 
@@ -611,7 +614,10 @@ fn scroll_event(page: &PageState, node: NodeId, document: bool) {
             return;
         }
         events::fire(cx, EventTargetRef::Node(node), "scroll", document, false);
-        if !cx.page.layouts.pending_scroll.borrow().contains(&node) && cx.dom().contains(node) {
+        if !cx.page.layouts.pending_scroll.borrow().contains(&node)
+            && !cx.page.layouts.smooth.borrow().contains_key(&node)
+            && cx.dom().contains(node)
+        {
             events::fire(cx, EventTargetRef::Node(node), "scrollend", document, false);
         }
     });
@@ -816,7 +822,140 @@ fn resnap(
     }
 }
 
+// One scrollIntoView operation can move several independent scrollports.
+// Resolve its promise exactly once, after every member finishes or aborts.
+struct ScrollGroup {
+    promise: PromiseRef,
+    pending: Cell<usize>,
+    interrupted: Cell<bool>,
+}
+impl ScrollGroup {
+    fn new(cx: &mut Cx<'_>) -> Rc<Self> {
+        Rc::new(Self {
+            promise: cx.script.new_promise(),
+            pending: Cell::new(1),
+            interrupted: Cell::new(false),
+        })
+    }
+    fn complete(&self, cx: &mut Cx<'_>, aborted: bool) {
+        self.interrupted.set(self.interrupted.get() || aborted);
+        self.pending.set(self.pending.get() - 1);
+        if self.pending.get() == 0 {
+            cx.script.resolve_promise(
+                &self.promise,
+                Value::Record(vec![(
+                    "interrupted".to_string(),
+                    Value::Bool(self.interrupted.get()),
+                )]),
+            );
+        }
+    }
+}
+
+struct ScrollAnimation {
+    viewport: bool,
+    from: (f32, f32),
+    to: (f32, f32),
+    start: f64,
+    duration: f64,
+    group: Option<Rc<ScrollGroup>>,
+}
+
+fn apply_scroll(page: &PageState, node: NodeId, root: bool, target: (f32, f32)) {
+    if root {
+        let mut state = page.document_state.borrow_mut();
+        state.scroll_x = f64::from(target.0);
+        state.scroll_y = f64::from(target.1);
+    } else {
+        page.layouts
+            .scroll_offsets
+            .borrow_mut()
+            .insert(node, target);
+    }
+    if let Some(tree) = page.layouts.tree.borrow_mut().as_mut() {
+        tree.replace_scrolls(window_scroll(page), &page.layouts.scroll_offsets.borrow());
+    }
+    page.layouts
+        .scroll_version
+        .set(page.layouts.scroll_version.get() + 1);
+    scroll_event(page, node, root);
+}
+
+pub(crate) fn advance_scrolls(cx: &mut Cx<'_>) {
+    let page = cx.page;
+    let now = page.clock.peek();
+    let motions = std::mem::take(&mut *page.layouts.smooth.borrow_mut());
+    for (node, motion) in motions {
+        let cancelled = !motion.viewport && !page.dom.borrow().is_connected(node);
+        let t = ((now - motion.start) / motion.duration).clamp(0., 1.) as f32;
+        if !cancelled {
+            let progress = t * t * (3. - 2. * t);
+            let at = |a: f32, b: f32| if t >= 1. { b } else { a + progress * (b - a) };
+            apply_scroll(
+                page,
+                node,
+                motion.viewport,
+                (
+                    at(motion.from.0, motion.to.0),
+                    at(motion.from.1, motion.to.1),
+                ),
+            );
+        }
+        if !cancelled && t < 1. {
+            page.layouts.smooth.borrow_mut().insert(node, motion);
+        } else if let Some(group) = motion.group {
+            group.complete(cx, cancelled);
+        }
+    }
+    if !page.layouts.smooth.borrow().is_empty() {
+        crate::event_loop::request_frame(page);
+    }
+}
+
 fn move_scroll(cx: &mut Cx<'_>, element: Option<NodeId>, goal: (f32, f32), intent: SnapIntent) {
+    start_scroll(cx, element, goal, intent, web::ScrollBehavior::Auto, None);
+}
+
+pub(crate) fn scroll_request(
+    cx: &mut Cx<'_>,
+    element: Option<NodeId>,
+    mut coords: (f32, f32),
+    relative: bool,
+    behavior: web::ScrollBehavior,
+) -> PromiseRef {
+    let group = ScrollGroup::new(cx);
+    if relative {
+        let (x, y) = element.map_or_else(
+            || viewport_position(cx.page),
+            |n| scroll_position(cx.page, n),
+        );
+        coords.0 += x;
+        coords.1 += y;
+    }
+    start_scroll(
+        cx,
+        element,
+        coords,
+        if relative {
+            SnapIntent::By
+        } else {
+            SnapIntent::To
+        },
+        behavior,
+        Some(&group),
+    );
+    group.complete(cx, false);
+    group.promise.clone()
+}
+
+fn start_scroll(
+    cx: &mut Cx<'_>,
+    element: Option<NodeId>,
+    goal: (f32, f32),
+    intent: SnapIntent,
+    behavior: web::ScrollBehavior,
+    group: Option<&Rc<ScrollGroup>>,
+) -> (f32, f32) {
     let page = cx.page;
     let moved = with_layout(page, |tree, dom| {
         let id = match element {
@@ -848,9 +987,6 @@ fn move_scroll(cx: &mut Cx<'_>, element: Option<NodeId>, goal: (f32, f32), inten
         } else {
             page.layouts.snapped.borrow_mut().remove(&node);
         }
-        if target == previous {
-            return None;
-        }
         // Only a relative scroll expresses a scrolling direction. Absolute
         // destinations such as scrollTop must preserve the last gesture.
         if matches!(intent, SnapIntent::By) {
@@ -863,29 +999,53 @@ fn move_scroll(cx: &mut Cx<'_>, element: Option<NodeId>, goal: (f32, f32), inten
                 *flags = (*flags & !12) | if target.1 > previous.1 { 8 } else { 4 };
             }
         }
-        if root {
-            let mut state = page.document_state.borrow_mut();
-            state.scroll_x = f64::from(target.0);
-            state.scroll_y = f64::from(target.1);
-        } else {
-            page.layouts
-                .scroll_offsets
-                .borrow_mut()
-                .insert(node, target);
-        }
-        Some((if root { dom.document() } else { node }, root))
+        let smooth = match behavior {
+            web::ScrollBehavior::Instant => false,
+            web::ScrollBehavior::Smooth => true,
+            web::ScrollBehavior::Auto => tree.smooth_scroll(id),
+        };
+        Some((
+            if root { dom.document() } else { node },
+            root,
+            previous,
+            target,
+            smooth,
+        ))
     });
-    if let Some((node, root)) = moved {
-        // Keep the old geometry and the new scroll offset consistent
-        // even if script mutates the DOM before its next geometry read.
-        if let Some(tree) = page.layouts.tree.borrow_mut().as_mut() {
-            tree.replace_scrolls(window_scroll(page), &page.layouts.scroll_offsets.borrow());
-        }
-        page.layouts
-            .scroll_version
-            .set(page.layouts.scroll_version.get() + 1);
-        scroll_event(page, node, root);
+    let Some((node, root, previous, target, smooth)) = moved else {
+        return (0., 0.);
+    };
+    let old = page.layouts.smooth.borrow_mut().remove(&node);
+    if let Some(old) = old
+        && let Some(group) = old.group
+    {
+        group.complete(cx, true);
     }
+    if previous == target {
+        return (0., 0.);
+    }
+    if !smooth {
+        apply_scroll(page, node, root, target);
+        return (0., 0.);
+    }
+    if let Some(group) = group {
+        group.pending.set(group.pending.get() + 1);
+    }
+    let distance = (target.0 - previous.0).hypot(target.1 - previous.1);
+    let duration = f64::from((120. + distance.sqrt() * 5.).min(480.));
+    page.layouts.smooth.borrow_mut().insert(
+        node,
+        ScrollAnimation {
+            viewport: root,
+            from: previous,
+            to: target,
+            start: page.clock.peek(),
+            duration,
+            group: group.cloned(),
+        },
+    );
+    crate::event_loop::request_frame(page);
+    (target.0 - previous.0, target.1 - previous.1)
 }
 
 pub(crate) fn scroll_element_to(cx: &mut Cx<'_>, node: NodeId, x: f32, y: f32) {
@@ -915,7 +1075,16 @@ pub(crate) fn scroll_into_view(
     block: web::ScrollLogicalPosition,
     inline: web::ScrollLogicalPosition,
 ) {
-    scroll_to_target(cx, node, block, inline, false)
+    reveal(
+        cx,
+        node,
+        block,
+        inline,
+        false,
+        false,
+        web::ScrollBehavior::Auto,
+        None,
+    );
 }
 
 pub(crate) fn scroll_to_target(
@@ -924,13 +1093,35 @@ pub(crate) fn scroll_to_target(
     block: web::ScrollLogicalPosition,
     inline: web::ScrollLogicalPosition,
     nearest_only: bool,
-) {
-    reveal(cx, node, block, inline, nearest_only, false);
+    behavior: web::ScrollBehavior,
+) -> PromiseRef {
+    let group = ScrollGroup::new(cx);
+    reveal(
+        cx,
+        node,
+        block,
+        inline,
+        nearest_only,
+        false,
+        behavior,
+        Some(&group),
+    );
+    group.complete(cx, false);
+    group.promise.clone()
 }
 
 pub(crate) fn scroll_for_focus(cx: &mut Cx<'_>, node: NodeId) {
     use web::ScrollLogicalPosition::Nearest;
-    reveal(cx, node, Nearest, Nearest, false, true);
+    reveal(
+        cx,
+        node,
+        Nearest,
+        Nearest,
+        false,
+        true,
+        web::ScrollBehavior::Auto,
+        None,
+    );
 }
 
 fn reveal(
@@ -940,6 +1131,8 @@ fn reveal(
     inline: web::ScrollLogicalPosition,
     nearest_only: bool,
     focus: bool,
+    behavior: web::ScrollBehavior,
+    group: Option<&Rc<ScrollGroup>>,
 ) {
     use web::ScrollLogicalPosition as Align;
     let page = cx.page;
@@ -979,11 +1172,14 @@ fn reveal(
             Align::Nearest => 0.,
         }
     }
+    let mut pending = (0., 0.);
     for container in containers {
         // Remeasure after clamping each inner scroll. An outer container
         // must use the actual displacement, including any sticky offset.
         let movement = with_layout(page, |tree, dom| {
-            let bounds = tree.bounding_rect(dom, node)?;
+            let bounds = tree
+                .bounding_rect(dom, node)?
+                .translate(-pending.0, -pending.1);
             let target = tree.scroll_target(node, bounds);
             let (id, port, current) = match container {
                 Some(el) => {
@@ -1069,7 +1265,9 @@ fn reveal(
         } else {
             SnapIntent::Into(node)
         };
-        move_scroll(cx, container, (x, y), intent);
+        let delta = start_scroll(cx, container, (x, y), intent, behavior, group);
+        pending.0 += delta.0;
+        pending.1 += delta.1;
         if nearest_only {
             break;
         }

@@ -7599,3 +7599,43 @@ fn scroll_origin_follows_writing_mode_and_flex_direction() {
         assert_eq!(out, expected, "{source}");
     }
 }
+
+#[test]
+fn smooth_scroll_uses_frames_and_reports_interruption_per_scrollport() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>main{height:100px;overflow:auto;scroll-behavior:smooth}section{height:600px}</style>
+ <main id=a><section></section></main><main id=b><section></section></main>
+ <script>
+ let results=[];
+ (async()=>{
+   const p=a.scrollTo({top:500}),q=b.scrollBy({top:280,behavior:'smooth'});
+   results.push(a.scrollTop,b.scrollTop);
+   const instant=a.scrollTo({top:90,behavior:'instant'});
+   results.push(a.scrollTop,(await p).interrupted,(await instant).interrupted);
+   results.push((await q).interrupted,b.scrollTop,a.scrollTop);
+ })();
+ </script>"#,
+        "--wait-function",
+        "results.length===8",
+        "--script",
+        "results",
+    ]);
+    assert_eq!(out, json!([0, 0, 90, true, false, false, 280, 90]));
+}
+
+#[test]
+fn scroll_into_view_waits_for_the_last_animated_container() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>body{margin:0}main,section{height:100px;overflow:auto}div{height:300px}</style><main id=a><div></div><section id=b><div></div><p style="margin:0;height:100px" id=c></p></section></main>
+ <script>let results=[];const p=c.scrollIntoView({behavior:'smooth'});results.push(a.scrollTop,b.scrollTop);p.then(r=>results.push(r.interrupted,a.scrollTop,b.scrollTop));</script>"#,
+        "--wait-function",
+        "results.length===5",
+        "--script",
+        "results",
+    ]);
+    assert_eq!(out, json!([0, 0, false, 300, 300]));
+}

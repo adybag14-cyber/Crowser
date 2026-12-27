@@ -841,12 +841,6 @@ fn finite_or_zero(value: f64) -> f32 {
     if value.is_finite() { value as f32 } else { 0.0 }
 }
 
-fn resolved_promise(cx: &mut Cx<'_>) -> PromiseRef {
-    let promise = cx.script.new_promise();
-    cx.script.resolve_promise(&promise, Value::Undefined);
-    promise
-}
-
 // ---------------------------------------------------------------- bindings
 
 impl web::ElementImpl for Web {
@@ -870,6 +864,10 @@ impl web::ElementImpl for Web {
         let nearest = matches!(&arg,
             web::BooleanOrScrollIntoViewOptions::ScrollIntoViewOptions(options)
                 if options.container == web::ScrollIntoViewContainer::Nearest);
+        let behavior = match &arg {
+            web::BooleanOrScrollIntoViewOptions::ScrollIntoViewOptions(opts) => opts.behavior,
+            _ => web::ScrollBehavior::Auto,
+        };
         let (block, inline) = match arg {
             web::BooleanOrScrollIntoViewOptions::Boolean(true) => (
                 web::ScrollLogicalPosition::Start,
@@ -883,8 +881,9 @@ impl web::ElementImpl for Web {
                 (options.block, options.inline)
             }
         };
-        layout::scroll_to_target(cx, this, block, inline, nearest);
-        Ok(resolved_promise(cx))
+        Ok(layout::scroll_to_target(
+            cx, this, block, inline, nearest, behavior,
+        ))
     }
 
     fn scroll(
@@ -907,13 +906,23 @@ impl web::ElementImpl for Web {
         let (x, y) = layout::scroll_position(cx.page, this);
         let x = options.left.map_or(x, finite_or_zero);
         let y = options.top.map_or(y, finite_or_zero);
-        layout::scroll_element_to(cx, this, x, y);
-        Ok(resolved_promise(cx))
+        Ok(layout::scroll_request(
+            cx,
+            Some(this),
+            (x, y),
+            false,
+            options.behavior,
+        ))
     }
 
     fn scroll_to_overload2(cx: &mut Cx<'_>, this: NodeId, x: f64, y: f64) -> Fallible<PromiseRef> {
-        layout::scroll_element_to(cx, this, finite_or_zero(x), finite_or_zero(y));
-        Ok(resolved_promise(cx))
+        Ok(layout::scroll_request(
+            cx,
+            Some(this),
+            (finite_or_zero(x), finite_or_zero(y)),
+            false,
+            web::ScrollBehavior::Auto,
+        ))
     }
 
     fn scroll_by(
@@ -923,13 +932,23 @@ impl web::ElementImpl for Web {
     ) -> Fallible<PromiseRef> {
         let dx = options.left.map_or(0.0, finite_or_zero);
         let dy = options.top.map_or(0.0, finite_or_zero);
-        layout::scroll_relative(cx, Some(this), dx, dy);
-        Ok(resolved_promise(cx))
+        Ok(layout::scroll_request(
+            cx,
+            Some(this),
+            (dx, dy),
+            true,
+            options.behavior,
+        ))
     }
 
     fn scroll_by_overload2(cx: &mut Cx<'_>, this: NodeId, x: f64, y: f64) -> Fallible<PromiseRef> {
-        layout::scroll_relative(cx, Some(this), finite_or_zero(x), finite_or_zero(y));
-        Ok(resolved_promise(cx))
+        Ok(layout::scroll_request(
+            cx,
+            Some(this),
+            (finite_or_zero(x), finite_or_zero(y)),
+            true,
+            web::ScrollBehavior::Auto,
+        ))
     }
 
     fn scroll_top(cx: &mut Cx<'_>, this: NodeId) -> Fallible<f64> {

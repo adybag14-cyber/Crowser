@@ -58,12 +58,6 @@ pub(crate) fn location(cx: &mut Cx<'_>) -> ObjectId {
     )
 }
 
-fn resolved_promise(cx: &mut Cx<'_>) -> PromiseRef {
-    let promise = cx.script.new_promise();
-    cx.script.resolve_promise(&promise, Value::Undefined);
-    promise
-}
-
 /// Answers a dialog by the policy of the page's frame tree (dismissed
 /// unless the embedder said otherwise) and records it.
 fn dialog(cx: &mut Cx<'_>, kind: &'static str, message: String, default: &str) -> DialogAnswer {
@@ -136,25 +130,45 @@ impl web::WindowImpl for Web {
         let (x, y) = crate::layout::viewport_position(cx.page);
         let x = options.left.map_or(x, finite_scroll);
         let y = options.top.map_or(y, finite_scroll);
-        crate::layout::scroll_window_to(cx, x, y);
-        Ok(resolved_promise(cx))
+        Ok(crate::layout::scroll_request(
+            cx,
+            None,
+            (x, y),
+            false,
+            options.behavior,
+        ))
     }
 
     fn scroll_to_overload2(cx: &mut Cx<'_>, x: f64, y: f64) -> Fallible<PromiseRef> {
-        crate::layout::scroll_window_to(cx, finite_scroll(x), finite_scroll(y));
-        Ok(resolved_promise(cx))
+        Ok(crate::layout::scroll_request(
+            cx,
+            None,
+            (finite_scroll(x), finite_scroll(y)),
+            false,
+            web::ScrollBehavior::Auto,
+        ))
     }
 
     fn scroll_by(cx: &mut Cx<'_>, options: web::ScrollToOptions) -> Fallible<PromiseRef> {
         let dx = options.left.map_or(0.0, finite_scroll);
         let dy = options.top.map_or(0.0, finite_scroll);
-        crate::layout::scroll_relative(cx, None, dx, dy);
-        Ok(resolved_promise(cx))
+        Ok(crate::layout::scroll_request(
+            cx,
+            None,
+            (dx, dy),
+            true,
+            options.behavior,
+        ))
     }
 
     fn scroll_by_overload2(cx: &mut Cx<'_>, x: f64, y: f64) -> Fallible<PromiseRef> {
-        crate::layout::scroll_relative(cx, None, finite_scroll(x), finite_scroll(y));
-        Ok(resolved_promise(cx))
+        Ok(crate::layout::scroll_request(
+            cx,
+            None,
+            (finite_scroll(x), finite_scroll(y)),
+            true,
+            web::ScrollBehavior::Auto,
+        ))
     }
 
     fn get_selection(cx: &mut Cx<'_>) -> Fallible<Option<ObjectId>> {

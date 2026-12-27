@@ -503,3 +503,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [ ] Require positive functional and visual leads over Blood, track all Chromium-only passes, and retain the prior release as a control.
 
 - [x] Include transformed descendants in scroll extents and support negative scroll axes. Next animate smooth scrolls and implement completion and interruption across independent ports. Dev.99 follows the measured dev.98 source.
+
+- [x] Animate scrolling and report completion or interruption. Next connect same-origin frame geometry and computed styles to the child viewport.

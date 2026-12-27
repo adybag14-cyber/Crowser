@@ -543,3 +543,7 @@ The renderer resolves named CSS highlight rules for each active registry name, t
 ## 0.3.0-dev.99 development
 
 Transformed border boxes and visible overflow contribute to scrollable extents. Scroll queries visit branches with transforms, apply nested matrices in scrollport coordinates and skip unreachable content. RTL, vertical and reversed flex axes can scroll toward negative offsets. Scroll anchoring and snap clamping respect those directions.
+
+## 0.3.0-dev.100 development
+
+Smooth requests honor explicit behavior or the scrollport’s computed scroll-behavior. Animation frames interpolate toward the snapped destination, and a new request on the same port interrupts its predecessor. Each promise returns the interruption bit and waits for every affected port. Motion duration is a bounded function of distance. Layout changes during an animation and event delivery timing need more coverage.

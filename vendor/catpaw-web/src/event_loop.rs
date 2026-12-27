@@ -302,6 +302,7 @@ fn run_frame_callbacks(cx: &mut Cx<'_>) {
         raf.cancelled.clear();
         std::mem::take(&mut raf.callbacks)
     };
+    crate::layout::advance_scrolls(cx);
     let timestamp = Value::Number(cx.page.clock.peek());
     for (id, callback) in callbacks {
         // An earlier callback of this frame may have cancelled this one.
