@@ -34,6 +34,7 @@ mod encoding;
 pub mod event_loop;
 pub mod events;
 mod faces;
+pub use faces::capture_control_face;
 mod fetch;
 mod file_api;
 pub mod internals;

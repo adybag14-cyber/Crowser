@@ -7,9 +7,8 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use catpaw_dom::{Dom, NodeId};
 use catpaw_layout::{BuildInput, LayoutTree, Viewport};
-use catpaw_paint::{ControlFace, Options, tiny_skia::Pixmap};
+use catpaw_paint::{Options, tiny_skia::Pixmap};
 use catpaw_style::{StyleEngine, StyleOptions};
 use catpaw_web::agent;
 use image::{RgbaImage, codecs::jpeg::JpegEncoder};
@@ -24,61 +23,6 @@ pub struct Shot {
 impl Shot {
     pub fn value(&self) -> V {
         json!({"content_type":self.mime,"width":self.width,"height":self.height,"base64":STANDARD.encode(&self.bytes)})
-    }
-}
-fn face(tab: &Tab, d: &Dom, n: NodeId) -> Option<ControlFace> {
-    let p = if let Content::Live(p) = &tab.content {
-        Some(p.state())
-    } else {
-        None
-    };
-    let attr = |k: &str| d.attr(n, k).unwrap_or_default();
-    let ty = attr("type");
-    let value = || {
-        p.and_then(|p| agent::control_value(p, n))
-            .unwrap_or_else(|| {
-                if tag(d, n) == "textarea" {
-                    d.text_content(n)
-                } else {
-                    attr("value").into()
-                }
-            })
-    };
-    match tag(d, n) {
-        "input" if matches!(ty, "checkbox" | "radio") => Some(ControlFace::Check {
-            radio: ty == "radio",
-            checked: p.map_or_else(
-                || d.attr(n, "checked").is_some(),
-                |p| agent::is_checked(p, n),
-            ),
-        }),
-        "input" if matches!(ty, "button" | "submit" | "reset") => {
-            Some(ControlFace::Button { label: value() })
-        }
-        "textarea" | "input" => {
-            let mut text = value();
-            let placeholder = text.is_empty();
-            if placeholder {
-                text = attr("placeholder").into()
-            } else if ty == "password" {
-                text = "•".repeat(text.chars().count())
-            }
-            Some(if tag(d, n) == "textarea" {
-                ControlFace::Area { text, placeholder }
-            } else {
-                ControlFace::Field { text, placeholder }
-            })
-        }
-        "select" => {
-            let opt = p
-                .and_then(|p| agent::selected_options(p, n).first().copied())
-                .or_else(|| first(d, n, "option[selected]"))
-                .or_else(|| first(d, n, "option"))?;
-            Some(ControlFace::DropDown {
-                label: d.text_content(opt),
-            })
-        }
-        _ => None,
     }
 }
 fn bitmap(bytes: &[u8]) -> Option<Pixmap> {
@@ -480,7 +424,7 @@ pub fn paint(
                             catpaw_web::media_elements::video_frame(active?, id).map(|v| v.0)
                         })
                 },
-                controls: &|id| face(tab, d, id),
+                controls: &|id| catpaw_web::capture_control_face(active.map(AsRef::as_ref), d, id),
                 focused: active.and_then(|p| agent::focused(p)),
             };
             Ok(catpaw_paint::render_content(&tree, d, &opts, &content))

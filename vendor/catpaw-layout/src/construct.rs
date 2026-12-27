@@ -760,12 +760,23 @@ fn intrinsic_size(dom: &Dom, el: NodeId, style: &ComputedValues) -> Intrinsic {
             default_height,
         }
     };
-    let fixed = |width: f32, height: f32| Intrinsic {
-        width: Some(width),
-        height: Some(height),
-        ratio: None,
-        default_width: width,
-        default_height: height,
+    let fixed = |inline: f32, block: f32| {
+        let (width, height) = if style.writing_mode.is_vertical()
+            && matches!(
+                &*data.name.local,
+                "input" | "textarea" | "select" | "meter" | "progress"
+            ) {
+            (block, inline)
+        } else {
+            (inline, block)
+        };
+        Intrinsic {
+            width: Some(width),
+            height: Some(height),
+            ratio: None,
+            default_width: width,
+            default_height: height,
+        }
     };
     if *data.name.ns == *ns!(svg) {
         let mut size = with_attrs(300.0, 150.0);
@@ -834,6 +845,11 @@ fn intrinsic_size(dom: &Dom, el: NodeId, style: &ComputedValues) -> Intrinsic {
                 .map(|t| t.trim().to_ascii_lowercase())
                 .unwrap_or_default();
             match kind.as_str() {
+                "checkbox" | "radio"
+                    if style.clone_appearance() == style::values::computed::Appearance::None =>
+                {
+                    fixed(0., 0.)
+                }
                 "checkbox" | "radio" => fixed(13.0, 13.0),
                 "range" => fixed(129.0, 21.0),
                 "color" => fixed(44.0, 23.0),

@@ -563,3 +563,7 @@ Positioned boxes evaluate named @position-try rules, area alternatives and flip 
 ## 0.3.0-dev.104 development
 
 Position-area establishes a smaller containing rectangle for percentage sizing and inset resolution. Alignment places a popup against its anchor or an explicit edge. Position visibility can suppress drawing and pointer hits while preserving geometry. Nested transforms, clip paths and scrolling still have gaps.
+
+## 0.3.0-dev.105 development
+
+Scripted and static capture use the same form-control drawing code, including gauges, options, file labels and color swatches. Intrinsic control sizes and gauge direction follow the writing mode. Custom appearance and author background or border rules affect the native control face. Vertical text shaping within controls and some baselines remain incomplete.

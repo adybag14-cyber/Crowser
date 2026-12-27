@@ -10,6 +10,16 @@ use crate::page::PageState;
 
 /// What the control `node` shows inside its box, if it is a control.
 pub(crate) fn control_face(page: &PageState, dom: &Dom, node: NodeId) -> Option<ControlFace> {
+    capture_control_face(Some(page), dom, node)
+}
+
+/// Static captures use the same presentation rules, with the markup's
+/// defaults supplying state when there is no live document.
+pub fn capture_control_face(
+    page: Option<&PageState>,
+    dom: &Dom,
+    node: NodeId,
+) -> Option<ControlFace> {
     let el = dom.element(node)?;
     if !el.is_html() {
         return None;
@@ -17,11 +27,12 @@ pub(crate) fn control_face(page: &PageState, dom: &Dom, node: NodeId) -> Option<
     match &*el.name.local {
         "input" => input_face(page, dom, node),
         "textarea" => {
-            let dirty = page
-                .form_state
-                .borrow()
-                .get(&node)
-                .and_then(|s| s.value.clone());
+            let dirty = page.and_then(|p| {
+                p.form_state
+                    .borrow()
+                    .get(&node)
+                    .and_then(|s| s.value.clone())
+            });
             let value = dirty.unwrap_or_else(|| crate::element::child_text_content(dom, node));
             Some(with_placeholder(dom, node, value, |text, placeholder| {
                 ControlFace::Area { text, placeholder }
@@ -82,12 +93,12 @@ fn with_placeholder(
     face(text, false)
 }
 
-fn input_face(page: &PageState, dom: &Dom, node: NodeId) -> Option<ControlFace> {
+fn input_face(page: Option<&PageState>, dom: &Dom, node: NodeId) -> Option<ControlFace> {
     let kind = dom
         .attr(node, "type")
         .map(|t| t.trim().to_ascii_lowercase())
         .unwrap_or_default();
-    let state = page.form_state.borrow().get(&node).cloned();
+    let state = page.and_then(|p| p.form_state.borrow().get(&node).cloned());
     let value = || {
         state
             .as_ref()
@@ -115,7 +126,9 @@ fn input_face(page: &PageState, dom: &Dom, node: NodeId) -> Option<ControlFace> 
                 }),
         },
         "file" => {
-            let names = crate::file_api::chosen_file_names(page, node);
+            let names = page
+                .map(|p| crate::file_api::chosen_file_names(p, node))
+                .unwrap_or_default();
             ControlFace::File {
                 label: match names.as_slice() {
                     [] => "No file chosen".to_string(),
@@ -171,7 +184,7 @@ fn parse_hex_color(value: &str) -> Option<[u8; 3]> {
     Some([byte(0)?, byte(2)?, byte(4)?])
 }
 
-fn select_face(page: &PageState, dom: &Dom, select: NodeId) -> ControlFace {
+fn select_face(page: Option<&PageState>, dom: &Dom, select: NodeId) -> ControlFace {
     let label = |option: NodeId| match dom.attr(option, "label") {
         Some(label) if !label.is_empty() => label.to_string(),
         _ => forms::option_text(dom, option),
@@ -180,14 +193,30 @@ fn select_face(page: &PageState, dom: &Dom, select: NodeId) -> ControlFace {
         .attr(select, "size")
         .and_then(|s| s.trim().parse::<u32>().ok())
         .unwrap_or(0);
+    let selected = |id| {
+        page.map_or_else(
+            || dom.attr(id, "selected").is_some(),
+            |page| forms::option_selected(page, id),
+        )
+    };
     if dom.attr(select, "multiple").is_some() || rows > 1 {
         let options = forms::options_of(dom, select)
             .into_iter()
-            .map(|o| (label(o), forms::option_selected(page, o)))
+            .map(|o| (label(o), selected(o)))
             .collect();
         return ControlFace::ListBox { options };
     }
-    let shown = forms::displayed_options(page, select).first().copied();
+    let shown = if let Some(page) = page {
+        forms::displayed_options(page, select).first().copied()
+    } else {
+        let options = forms::options_of(dom, select);
+        options
+            .iter()
+            .rev()
+            .copied()
+            .find(|o| selected(*o))
+            .or_else(|| options.first().copied())
+    };
     ControlFace::DropDown {
         label: shown.map(label).unwrap_or_default(),
     }

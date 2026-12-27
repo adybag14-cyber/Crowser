@@ -7814,3 +7814,52 @@ fn overflowing_anchor_visibility_suppresses_ink_and_hit_testing_but_keeps_layout
         [255, 255, 255]
     );
 }
+
+#[test]
+fn form_controls_follow_vertical_axes_and_author_appearance() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>textarea,select,input,progress{writing-mode:vertical-rl;display:block}</style><textarea>abc</textarea><input type=range><progress value=".3"></progress><select><option>hello</option></select><input type=checkbox style="appearance:none">"#,
+        "--script",
+        r#"[...document.body.children].map(e=>[e.offsetHeight>e.offsetWidth,e.offsetWidth===0,getComputedStyle(e).appearance])"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            [true, false, "auto"],
+            [true, false, "auto"],
+            [true, false, "auto"],
+            [true, false, "auto"],
+            [false, true, "none"]
+        ])
+    );
+}
+
+#[test]
+fn gauges_share_paint_for_static_and_live_pages() {
+    let markup = r#"<!doctype html><style>body{margin:0}progress{display:block;width:100px;height:20px}#v,#r{writing-mode:vertical-rl;height:100px;width:20px}#r{direction:rtl}#hidden{appearance:none}</style><progress value=".3"></progress><progress id=v value=".3"></progress><progress id=r value=".3"></progress><progress id=hidden value=".3"></progress>"#;
+    for html in [
+        markup.to_owned(),
+        format!("{markup}<script>v.value=.3</script>"),
+    ] {
+        let bytes = run(&["screenshot", "--html", &html, "--viewport", "120x250"]);
+        let im = image::load_from_memory(&bytes).unwrap().to_rgb8();
+        let pixel = |x, y| im.get_pixel(x, y).0;
+        let accent = pixel(10, 10);
+        assert!(accent[2] > accent[0] && accent[1] > accent[0]);
+        assert_eq!(pixel(10, 30), accent);
+        assert_ne!(pixel(10, 100), accent);
+        assert_ne!(pixel(10, 130), accent);
+        assert_eq!(pixel(10, 210), accent);
+        assert_eq!(pixel(10, 230), [255, 255, 255]);
+    }
+}
+
+#[test]
+fn authored_progress_background_suppresses_the_native_gauge() {
+    let source = r#"<!doctype html><body style="margin:0"><progress value=".5" style="display:block;width:100px;height:20px;background:lime"></progress>"#;
+    let bytes = run(&["screenshot", "--html", source, "--viewport", "120x40"]);
+    let image = image::load_from_memory(&bytes).unwrap().to_rgb8();
+    assert_eq!(image.get_pixel(30, 10).0, [0, 255, 0]);
+}

@@ -85,6 +85,101 @@ impl Painter<'_> {
         focused: bool,
     ) {
         let style = self.tree.get(id).style.clone();
+        let mode = style.writing_mode;
+        let native = style.clone_appearance() != style::values::computed::Appearance::None;
+        // CSS UI appearance-disabling properties keep their authored
+        // border/background on meters and progress bars. Checkbox, radio
+        // and range widgets are exceptions and retain their native face.
+        let author_paint = style.flags.contains(
+            style::computed_value_flags::ComputedValueFlags::HAS_AUTHOR_SPECIFIED_BORDER_BACKGROUND,
+        );
+        if author_paint
+            && matches!(
+                face,
+                ControlFace::Gauge {
+                    kind: Gauge::Meter | Gauge::Progress,
+                    ..
+                }
+            )
+        {
+            return;
+        }
+        if !native && matches!(face, ControlFace::Check { .. } | ControlFace::Gauge { .. }) {
+            return;
+        }
+        if !mode.is_vertical()
+            || matches!(face, ControlFace::Check { .. } | ControlFace::Color { .. })
+        {
+            self.paint_control_contents(id, face, content, padding, focused);
+            return;
+        }
+        // Shape in logical coordinates, then map the control's interior
+        // onto its physical axes. Preserve the surrounding clip and mask.
+        let (w, h) = (padding.height.ceil() as u32, padding.width.ceil() as u32);
+        if w == 0 || h == 0 || w > 16384 || h > 16384 || u64::from(w) * u64::from(h) > 4_194_304 {
+            return;
+        }
+        let Some(mut layer) = tiny_skia::Pixmap::new(w, h) else {
+            return;
+        };
+        let old_clip = self.clip.take();
+        let old_mask = std::mem::take(&mut self.clip_mask);
+        std::mem::swap(self.pixmap, &mut layer);
+        let ccw = mode.is_sideways_lr();
+        let logical = Rect::new(
+            if ccw {
+                padding.bottom() - content.bottom()
+            } else {
+                content.y - padding.y
+            },
+            if ccw {
+                content.x - padding.x
+            } else {
+                padding.right() - content.right()
+            },
+            content.height,
+            content.width,
+        );
+        self.paint_control_contents(
+            id,
+            face,
+            logical,
+            Rect::new(0., 0., w as f32, h as f32),
+            focused,
+        );
+        std::mem::swap(self.pixmap, &mut layer);
+        self.clip = old_clip;
+        self.clip_mask = old_mask;
+        let transform = if ccw {
+            Transform::from_row(0., -1., 1., 0., padding.x, padding.bottom())
+        } else {
+            Transform::from_row(0., 1., -1., 0., padding.right(), padding.y)
+        };
+        let bounds = [padding.x, padding.y, padding.right(), padding.bottom()];
+        self.draw_clipped(bounds, |pixmap, mask| {
+            pixmap.draw_pixmap(
+                0,
+                0,
+                layer.as_ref(),
+                &tiny_skia::PixmapPaint::default(),
+                transform,
+                mask,
+            );
+        });
+    }
+
+    fn paint_control_contents(
+        &mut self,
+        id: BoxId,
+        face: &ControlFace,
+        content: Rect,
+        padding: Rect,
+        focused: bool,
+    ) {
+        let style = self.tree.get(id).style.clone();
+        let native = style.clone_appearance() != style::values::computed::Appearance::None;
+        let mode = style.writing_mode;
+        let reversed_lines = mode.is_vertical() && !mode.is_vertical_rl() && !mode.is_sideways_lr();
         let outer_clip = self.clip;
         // What a control holds stays inside it.
         self.clip = self.intersect_clip(padding).or(Some(Rect::default()));
@@ -103,10 +198,14 @@ impl Painter<'_> {
                     visible_text(text),
                     Some((content.width / self.scale).max(1.0)),
                 );
-                self.paint_layout(&layout, content.x, content.y, color);
+                let start = if reversed_lines {
+                    content.bottom() - layout.height() * self.scale
+                } else {
+                    content.y
+                };
+                self.paint_layout(&layout, content.x, start, color);
                 if focused {
-                    let (x, y, height) =
-                        self.caret_after(&layout, content.x, content.y, *placeholder);
+                    let (x, y, height) = self.caret_after(&layout, content.x, start, *placeholder);
                     self.paint_caret(x, y, height, text_color(&style));
                 }
             }
@@ -126,7 +225,7 @@ impl Painter<'_> {
                 self.paint_check(area, *radio, *checked);
             }
             ControlFace::DropDown { label } => {
-                let room = ARROW_ROOM * self.scale;
+                let room = if native { ARROW_ROOM * self.scale } else { 0. };
                 let text_box = Rect::new(
                     content.x,
                     content.y,
@@ -139,19 +238,32 @@ impl Painter<'_> {
                 self.clip = self.intersect_clip(text_box).or(Some(Rect::default()));
                 self.paint_layout(&layout, text_box.x, y, text_color(&style));
                 self.clip = label_clip;
-                self.paint_arrow(content, text_color(&style));
+                if native {
+                    self.paint_arrow(content, text_color(&style));
+                }
             }
             ControlFace::ListBox { options } => {
-                let mut y = content.y;
+                let mut y = if reversed_lines {
+                    content.bottom()
+                } else {
+                    content.y
+                };
                 for (label, selected) in options {
                     let layout = catpaw_layout::shape_control_text(&style, label, None);
                     let row = layout.height() * self.scale;
+                    if reversed_lines {
+                        y -= row;
+                    }
                     if *selected {
                         self.fill_rect(Rect::new(content.x, y, content.width, row), SELECTED_ROW);
                     }
                     self.paint_layout(&layout, content.x + 2.0 * self.scale, y, text_color(&style));
-                    y += row;
-                    if y > content.bottom() {
+                    if !reversed_lines {
+                        y += row;
+                    }
+                    if (reversed_lines && y < content.y)
+                        || (!reversed_lines && y > content.bottom())
+                    {
                         break;
                     }
                 }
@@ -173,7 +285,9 @@ impl Painter<'_> {
                     text_color(&style),
                 );
             }
-            ControlFace::Gauge { kind, fraction } => self.paint_gauge(content, *kind, *fraction),
+            ControlFace::Gauge { kind, fraction } => {
+                self.paint_gauge(content, *kind, *fraction, !mode.is_bidi_ltr())
+            }
             ControlFace::Color { rgb } => {
                 let inset = 4.0 * self.scale;
                 let swatch = Rect::new(
@@ -444,7 +558,7 @@ impl Painter<'_> {
         });
     }
 
-    fn paint_gauge(&mut self, content: Rect, kind: Gauge, fraction: Option<f32>) {
+    fn paint_gauge(&mut self, content: Rect, kind: Gauge, fraction: Option<f32>, reverse: bool) {
         let s = self.scale;
         match kind {
             Gauge::Range => {
@@ -460,9 +574,17 @@ impl Painter<'_> {
                 self.frame(track, s, BORDER);
                 let fraction = fraction.unwrap_or(0.5).clamp(0.0, 1.0);
                 let radius = (content.height / 2.0).min(8.0 * s);
-                let cx = content.x + radius + (content.width - 2.0 * radius) * fraction;
+                let cx = content.x
+                    + radius
+                    + (content.width - 2. * radius)
+                        * if reverse { 1. - fraction } else { fraction };
+                let (start, end) = if reverse {
+                    (cx, track.right())
+                } else {
+                    (track.x, cx)
+                };
                 self.fill_rect(
-                    Rect::new(track.x, track.y, (cx - track.x).max(0.0), track.height),
+                    Rect::new(start, track.y, (end - start).max(0.), track.height),
                     ACCENT,
                 );
                 if let Some(thumb) = PathBuilder::from_circle(cx, cy, radius) {
@@ -487,10 +609,15 @@ impl Painter<'_> {
                     } else {
                         ACCENT
                     };
+                    let extent = ((content.width - 2. * s) * fraction.clamp(0., 1.)).max(0.);
                     let inner = Rect::new(
-                        content.x + s,
+                        if reverse {
+                            content.right() - s - extent
+                        } else {
+                            content.x + s
+                        },
                         content.y + s,
-                        ((content.width - 2.0 * s) * fraction.clamp(0.0, 1.0)).max(0.0),
+                        extent,
                         (content.height - 2.0 * s).max(0.0),
                     );
                     self.fill_rect(inner, fill);

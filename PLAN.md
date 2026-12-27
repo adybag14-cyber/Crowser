@@ -515,3 +515,7 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Add scoped fallback rules and remeasure sizes. Next correct alignment within position-area tracks and apply position-visibility to rendering and pointer hits.
 
 - [x] Add physical area geometry, visibility and pointer suppression. Next connect the control renderer to captures and orient controls on vertical axes.
+
+- [x] Share form-control rendering and verify appearance changes. Next resolve anchor offsets within the selected position area and retain successful placements across frames.
+
+- [x] Publish the ten dev.98 packages for Windows, macOS, Linux GNU, Linux musl and Android CLI. Verified SHA-256, platform and source identity for all archives.

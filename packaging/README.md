@@ -1,10 +1,12 @@
 # Crowser downloads
 
-[Preview 0.3.0-dev.85](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.85) packages [1454fd5](https://github.com/adybag14-cyber/Crowser/commit/1454fd5562b2f59db004a16153786537a30304c4). The [portable workflow](https://github.com/adybag14-cyber/Crowser/actions/runs/52142535714) passed all ten package jobs and both Android Bionic checks. Each desktop archive ran on the corresponding processor. The Android targets are CLI builds for API 26 and later. Test coverage uses the API 28 linker and libraries on Linux. No physical phones were tested.
+[Preview 0.3.0-dev.98](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.98) packages [271616b](https://github.com/adybag14-cyber/Crowser/commit/271616b3567493be330ff696061f1d0dfd363d48). The [portable workflow](https://github.com/adybag14-cyber/Crowser/actions/runs/52162974172) passed all ten package jobs and both Android Bionic checks. Each desktop archive ran on the corresponding processor. The Android targets are CLI builds for API 26 and later. Test coverage uses the API 28 linker and libraries on Linux. No physical phones were tested.
 
-The [checksum manifest](https://github.com/adybag14-cyber/Crowser/releases/download/v0.3.0-dev.85/SHA256SUMS) and all ten uploaded digests matched local verification before and after publication. The tag resolves to the build commit. For the preview, substitute 0.3.0-dev.85 in the example commands below. Use trusted content in isolation.
+The [checksum manifest](https://github.com/adybag14-cyber/Crowser/releases/download/v0.3.0-dev.98/SHA256SUMS) and all ten uploaded digests matched local verification before and after publication. The tag resolves to the build commit. For the preview, substitute 0.3.0-dev.98 in the example commands below. Use trusted content in isolation.
 
-[Previous preview dev.40](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.40) packages 384899b and passed its own [portable builds](https://github.com/adybag14-cyber/Crowser/actions/runs/52045935901).
+[Previous preview dev.85](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.85) packages 1454fd5 and passed its own [portable builds](https://github.com/adybag14-cyber/Crowser/actions/runs/52142535714).
+
+[Earlier preview dev.40](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.40) packages 384899b and passed its own [portable builds](https://github.com/adybag14-cyber/Crowser/actions/runs/52045935901).
 
 The older dev.33 Mac ARM64 build was cross-compiled and lacked a native Apple silicon run. Dev.26 lacks enforcement for frame-ancestors and X-Frame-Options. Dev.17 also lacks a required Fetch redirect check.
 
