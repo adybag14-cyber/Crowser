@@ -6,6 +6,16 @@ Baseline source [7930f96](https://github.com/context-dot-dev/blood-browser/tree/
 
 The [engine guide](ENGINE.md) maps implemented features to source files and identifies which features shipped in each preview. The [WPT progress report](bench/wpt/PROGRESS.md) compares the complete selected files against Blood and Chromium. Its missing-pass counts exclude extra passes on different tests.
 
+### Dev.116
+
+The [native Linux x64 build at a4e483a](bench/wpt/0.3.0-dev.116/README.md) passed 15,350 functional tests and 18,443 visual references. Its leads over Blood were 467 and 675 files. With nonwhite passes only, the visual lead was 376. Removing all IDs with a white pass in any browser yielded a lead of 535. Two of 1,682 crash files reached the deadline, one involving interrupted CSS transitions and one involving HTML parsing. The file-level Chromium goal remains open.
+
+In the [client matrix](bench/dev/CONTROLLER.md) the same executable passed 266 of 360 cases. Blood passed 345. The largest practical gaps include frame and popup behavior, request reporting, client-side waits and device emulation. In the [speed repeat](bench/dev/0.3.0-dev.116-repeat.md) it won 22 of 24 comparable jobs. Blood won loopback HTML in a fresh process. The local HTML CLI result was inconclusive. Neither PDF job has matching documents.
+
+Both the native build and the Linux musl x64 package matched all 364 Blood extraction results. Each matched 359 of the original expected results. The package passed the upstream MCP and saved-script checks and 44/49 smoke checks. The five deep recursion timeouts affected CLI evaluation, screenshots, HTTP, WebDriver and CDP. The [portable workflow](https://github.com/adybag14-cyber/Crowser/actions/runs/52182910587) passed all ten package jobs and both Android runtime checks.
+
+### Prior checkpoints
+
 The [dev.98 preview](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.98) is built from [271616b](https://github.com/adybag14-cyber/Crowser/commit/271616b3567493be330ff696061f1d0dfd363d48). All ten package jobs and both Android Bionic checks passed. The Linux musl x64 package also passed the upstream MCP and saved-script checks. Both the native Linux x64 binary and this package agreed with Blood on all 364 extraction inputs. Each browser matched 359 of the original expected results. The package passed 44 of 49 JavaScript smoke checks. Five extreme recursion cases still timed out across CLI evaluation, screenshots, HTTP, WebDriver and CDP.
 
 The [dev.106 native WPT comparison](bench/wpt/0.3.0-dev.106/README.md) leads Blood by 368 functional and 343 visual files. The visual lead remains after both checks for white references. Two crash cases ran out of time on the independent engine.

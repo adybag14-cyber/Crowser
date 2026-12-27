@@ -114,8 +114,8 @@ def visual_sensitivity(current, blood):
 
 def main():
     p=argparse.ArgumentParser()
-    p.add_argument("--version",default="0.3.0-dev.112")
-    p.add_argument("--previous",default="0.3.0-dev.106")
+    p.add_argument("--version",default="0.3.0-dev.116")
+    p.add_argument("--previous",default="0.3.0-dev.112")
     p.add_argument("--require-parity",action="store_true",help="Exit unsuccessfully when a Chromium pass is missing")
     p.add_argument("--require-functional-lead", action="store_true",
                    help="Require a strict lead over Blood on all 21,686 functional files")

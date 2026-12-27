@@ -1,5 +1,20 @@
 # Browser client compatibility
 
+## Dev.116
+
+The [native build at a4e483a](https://github.com/adybag14-cyber/Crowser/commit/a4e483af2fa46c23bf52056adf5a6089447031e4) passed **266 of 360** upstream automation cases. Blood 0.1.1 passed **345**. Every case name and Blood result matches the previous report. The upstream scripts matched the pinned checkout byte for byte.
+
+| Client | Cases | Dev.112 | Dev.116 | Blood | Both dev.116 and Blood |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Playwright | 163 | 105 | 105 | 156 | 101 |
+| Puppeteer | 157 | 122 | 121 | 157 | 121 |
+| Direct CDP | 40 | 40 | 40 | 32 | 32 |
+| Total | 360 | 267 | 266 | 345 | 254 |
+
+Relative to dev.112, 0 cases started passing and 1 stopped passing. The changed Puppeteer case checks the error name for waitForSelector. In three isolated reruns on each version both returned Error where the client expected TimeoutError. The table retains the full-run outcomes. The [per-case inventory](0.3.0-dev.116-protocol.json) includes failures and client deadlines.
+
+The executable SHA-256 is `78b4128edb62db37d51a000ee712e43ed96a4cb870fcc02f0ac61be6209e8aab`. This matches the [complete dev.116 WPT run](../wpt/0.3.0-dev.116/README.md).
+
 ## Dev.112
 
 The [native build at 466a5c8](https://github.com/adybag14-cyber/Crowser/commit/466a5c87b7b92b27f5c90d317d6f76623166106c) passed **267 of 360** upstream automation cases. Blood 0.1.1 passed **345**. Every case name and Blood result matches the previous report. The upstream scripts matched the pinned checkout byte for byte.

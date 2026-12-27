@@ -48,9 +48,11 @@ def main():
         raise ValueError("Timing and WPT used different builds")
     counts = Counter(row["winner"] for row in run["jobs"])
     verdict = "result" if counts["Unclear"]==1 else "results"
+    def wins(name):
+        return f"{counts[name]} {name} {'win' if counts[name]==1 else 'wins'}"
     lines = [
         f"# Crowser {label} native browser timings with {run['runs']:,} pairs per job", "",
-        f"On {run['cpu']}, {run['runs']:,} pairs per job gave **{counts['Crowser']} Crowser wins**, **{counts['Blood']} Blood wins** and **{counts['Unclear']} inconclusive {verdict}** out of 24 comparable jobs. The two PDF jobs check document structure but produce different output, so both remain unranked.", "",
+        f"On {run['cpu']}, {run['runs']:,} pairs per job gave **{wins('Crowser')}**, **{wins('Blood')}** and **{counts['Unclear']} inconclusive {verdict}** out of 24 comparable jobs. The two PDF jobs check document structure but produce different output, so both remain unranked.", "",
         "The previous 0.2.2 measurement is a separate run. Its outcomes do not carry forward to this executable. These are browser timings for fixed inputs. The standalone language microbenchmarks do not measure Crowser.", "",
         "## Medians", "",
         "| Mode | Job | Blood ms | Crowser ms | Blood / Crowser | 95% interval | Result |",

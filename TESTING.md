@@ -203,3 +203,17 @@ python bench/dev/report.py 0.3.0-dev.85
 python bench/compare.py "$BLOOD" "$CROWSER" --runs 1000 --warmup 4 --output bench/dev/0.3.0-dev.85-repeat.json
 python bench/dev/report.py 0.3.0-dev.85 --repeat
 ```
+
+## Dev.116 native verification
+
+The [full report](bench/wpt/0.3.0-dev.116/README.md), [client matrix](bench/dev/CONTROLLER.md) and [speed trials](bench/dev/0.3.0-dev.116-repeat.md) use a single Linux x64 executable from a4e483a. Its SHA-256 is `78b4128edb62db37d51a000ee712e43ed96a4cb870fcc02f0ac61be6209e8aab`. The [lab instructions](tests/wpt/README.md) describe how to produce raw WPT results. Run these checks on a checkout with the published samples. The final command returns a nonzero status until Crowser covers every Chromium pass.
+
+~~~sh
+python3 tests/wpt/test_goal.py
+python3 tests/wpt/progress.py --check-only --require-blood-lead
+python3 bench/dev/report.py 0.3.0-dev.116
+python3 bench/dev/report.py 0.3.0-dev.116 --repeat
+python3 tests/wpt/progress.py --check-only --require-parity
+~~~
+
+For a new timing run, use the dev.85 comparison and report commands above with the matching version string in place of `0.3.0-dev.85`. Dev.98 and dev.116 were each measured with 100 and 1,000 pairs per job and four warmups. Both retained the same Blood control and all 26 jobs. Start from unused output paths in a scratch checkout. Timings for the portable archives would require separate results.
