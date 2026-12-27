@@ -656,6 +656,134 @@ impl ToCss for MozPrefFeature {
     }
 }
 
+/// A scroll-state condition keeps logical edges until the query
+/// container and its writing mode are known.
+#[derive(Clone, Debug, MallocSizeOf, PartialEq, ToShmem)]
+#[allow(missing_docs)]
+pub enum ScrollQuery {
+    Feature(String, Option<String>),
+    InParens(Box<Self>),
+    Not(Box<Self>),
+    Operation(Box<[Self]>, Operator),
+}
+
+impl ScrollQuery {
+    fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
+        if let Ok(query) = input.try_parse(|p| p.parse_entirely(Self::feature)) {
+            return Ok(query);
+        }
+        Self::parse_internal(context, input, FeatureType::Container, AllowOr::Yes)
+    }
+
+    fn feature(input: &mut Parser) -> Result<Self, ParseError> {
+        let name = input.expect_ident()?.to_ascii_lowercase();
+        if !matches!(name.as_str(), "scrollable" | "scrolled" | "snapped" | "stuck") {
+            return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
+        }
+        let mut value = None;
+        if input.try_parse(|i| i.expect_colon()).is_ok() {
+            let word = input.expect_ident()?.to_ascii_lowercase();
+            let valid = match word.as_str() {
+                "none" => true,
+                "both" => name == "snapped",
+                "x" | "y" | "inline" | "block" => name != "stuck",
+                "left" | "right" | "top" | "bottom" | "block-start" | "block-end" |
+                "inline-start" | "inline-end" => name != "snapped",
+                _ => false,
+            };
+            if !valid {
+                return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
+            }
+            value = Some(word);
+        }
+        Ok(Self::Feature(name, value))
+    }
+
+    fn matches(&self, ctx: &computed::Context) -> KleeneValue {
+        use crate::logical_geometry::PhysicalSide;
+        let (name, value) = match self {
+            Self::Not(child) => return !child.matches(ctx),
+            Self::InParens(child) => return child.matches(ctx),
+            Self::Operation(items, Operator::And) =>
+                return KleeneValue::any_false(items.iter(), |c| c.matches(ctx)),
+            Self::Operation(items, Operator::Or) =>
+                return KleeneValue::any(items.iter(), |c| c.matches(ctx)),
+            Self::Feature(name, value) => (name, value),
+        };
+        let Some(info) = ctx.container_info.as_ref() else { return KleeneValue::Unknown; };
+        let wm = info.wm;
+        let edges = info.scroll_state[match name.as_str() {
+            "scrollable" => 0,
+            "scrolled" => 1,
+            "stuck" => 2,
+            "snapped" => 3,
+            _ => return KleeneValue::Unknown,
+        }];
+        let mask = |edge| match edge {
+            PhysicalSide::Left => 1,
+            PhysicalSide::Right => 2,
+            PhysicalSide::Top => 4,
+            PhysicalSide::Bottom => 8,
+        };
+        let check = match value.as_deref() {
+            None => return KleeneValue::from(edges != 0),
+            Some("none") => return KleeneValue::from(edges == 0),
+            Some("both") => return KleeneValue::from(edges & 3 != 0 && edges & 12 != 0),
+            Some("x") => 3,
+            Some("y") => 12,
+            Some("inline") => if wm.is_vertical() { 12 } else { 3 },
+            Some("block") => if wm.is_vertical() { 3 } else { 12 },
+            Some("left") => 1,
+            Some("right") => 2,
+            Some("top") => 4,
+            Some("bottom") => 8,
+            Some("block-start") => mask(wm.block_start_physical_side()),
+            Some("block-end") => mask(wm.block_end_physical_side()),
+            Some("inline-start") => mask(wm.inline_start_physical_side()),
+            Some("inline-end") => mask(wm.inline_end_physical_side()),
+            _ => return KleeneValue::Unknown,
+        };
+        KleeneValue::from(edges & check != 0)
+    }
+}
+
+impl OperationParser for ScrollQuery {
+    fn parse_in_parens(context: &ParserContext, input: &mut Parser, _: FeatureType) -> Result<Self, ParseError> {
+        input.expect_parenthesis_block()?;
+        input.parse_nested_block(|p| Self::parse(context, p).map(|q| Self::InParens(Box::new(q))))
+    }
+
+    fn new_not(child: Box<Self>) -> Self { Self::Not(child) }
+    fn new_operation(items: Box<[Self]>, op: Operator) -> Self { Self::Operation(items, op) }
+}
+
+impl ToCss for ScrollQuery {
+    fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result where W: fmt::Write {
+        match self {
+            Self::Feature(name, value) => {
+                dest.write_str(name)?;
+                if let Some(value) = value { write!(dest, ": {value}")?; }
+            },
+            Self::InParens(child) => {
+                dest.write_char('(')?;
+                child.to_css(dest)?;
+                dest.write_char(')')?;
+            },
+            Self::Not(child) => {
+                dest.write_str("not ")?;
+                child.to_css(dest)?;
+            },
+            Self::Operation(items, op) => {
+                for (i, condition) in items.iter().enumerate() {
+                    if i > 0 { dest.write_str(if *op == Operator::And { " and " } else { " or " })?; }
+                    condition.to_css(dest)?;
+                }
+            },
+        }
+        Ok(())
+    }
+}
+
 /// Represents a condition.
 #[derive(Clone, Debug, MallocSizeOf, PartialEq, ToShmem)]
 pub enum QueryCondition {
@@ -671,6 +799,8 @@ pub enum QueryCondition {
     InParens(Box<QueryCondition>),
     /// A <style> query.
     Style(StyleQuery),
+    /// A condition on the container's scroll state at the last layout.
+    Scroll(ScrollQuery),
     /// A -moz-pref() query.
     MozPref(MozPrefFeature),
     /// [ <function-token> <any-value>? ) ] | [ ( <any-value>? ) ]
@@ -697,6 +827,11 @@ impl ToCss for QueryCondition {
             },
             QueryCondition::InParens(ref c) => {
                 dest.write_char('(')?;
+                c.to_css(dest)?;
+                dest.write_char(')')
+            },
+            QueryCondition::Scroll(ref c) => {
+                dest.write_str("scroll-state(")?;
                 c.to_css(dest)?;
                 dest.write_char(')')
             },
@@ -741,7 +876,7 @@ impl QueryCondition {
         Self::parse_internal(context, input, feature_type, AllowOr::Yes)
     }
 
-    fn visit<F>(&self, visitor: &mut F)
+    pub(crate) fn visit<F>(&self, visitor: &mut F)
     where
         F: FnMut(&Self),
     {
@@ -751,6 +886,7 @@ impl QueryCondition {
             | Self::Feature(..)
             | Self::GeneralEnclosed(..)
             | Self::Style(..)
+            | Self::Scroll(..)
             | Self::MozPref(..) => {},
             Self::Not(ref cond) => cond.visit(visitor),
             Self::Operation(ref conds, _op) => {
@@ -767,7 +903,7 @@ impl QueryCondition {
     pub fn cumulative_flags(&self) -> FeatureFlags {
         let mut result = FeatureFlags::empty();
         self.visit(&mut |condition| {
-            if let Self::Style(..) = condition {
+            if let Self::Style(..) | Self::Scroll(..) = condition {
                 result.insert(FeatureFlags::STYLE);
             }
             if let Self::Feature(f) = condition {
@@ -831,6 +967,7 @@ impl QueryCondition {
             },
             Self::InParens(ref c) => c.matches(context, custom, attribute_tracker),
             Self::Not(ref c) => !c.matches(context, custom, attribute_tracker),
+            Self::Scroll(ref c) => c.matches(context),
             Self::Style(ref c) => c.matches(context, attribute_tracker),
             Self::MozPref(ref c) => c.matches(context),
             Self::Operation(ref conditions, op) => {
@@ -958,6 +1095,15 @@ impl OperationParser for QueryCondition {
             },
             Token::Function(ref name) => {
                 match_ignore_ascii_case! { name,
+                    "scroll-state" if feature_type == FeatureType::Container &&
+                        crate::pref!("layout.css.scroll-state.enabled") => {
+                        let query = try_parse_block(context, input, start, start_location, |input| {
+                            ScrollQuery::parse(context, input)
+                        });
+                        if let Some(query) = query {
+                            return Ok(Self::Scroll(query));
+                        }
+                    },
                     "style" => {
                         let query = try_parse_block(context, input, start, start_location, |input| {
                             StyleQuery::parse(context, input, feature_type)

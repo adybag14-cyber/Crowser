@@ -84,6 +84,7 @@ pub(crate) fn set_prefs() {
         style_config::set_pref!("layout.css.has-selector.enabled", true);
         style_config::set_pref!("layout.css.at-scope.enabled", true);
         style_config::set_pref!("layout.css.style-queries.enabled", true);
+        style_config::set_pref!("layout.css.scroll-state.enabled", true);
         style_config::set_pref!("layout.css.properties-and-values.enabled", true);
         style_config::set_pref!("layout.css.font-tech.enabled", true);
         style_config::set_pref!("layout.css.starting-style-at-rules.enabled", true);
@@ -903,9 +904,9 @@ impl StyleEngine {
         let is_container = |&node: &NodeId| {
             use style::values::computed::ContainerType;
             self.primary_style(node).is_some_and(|style| {
-                style
-                    .clone_container_type()
-                    .intersects(ContainerType::SIZE | ContainerType::INLINE_SIZE)
+                style.clone_container_type().intersects(
+                    ContainerType::SIZE | ContainerType::INLINE_SIZE | ContainerType::SCROLL_STATE,
+                )
             })
         };
         if full || !self.size_containers.is_empty() {
@@ -1052,6 +1053,38 @@ impl StyleEngine {
 
     pub fn has_size_containers(&self) -> bool {
         !self.size_containers.is_empty()
+    }
+
+    /// Store a snapshot of scroll geometry outside traversal so the next
+    /// cascade can query it without re-entering layout.
+    pub fn update_scroll_states(&mut self, mut sample: impl FnMut(NodeId) -> [u8; 4]) -> bool {
+        use style::values::computed::ContainerType;
+        let mut changed = false;
+        for &node in &self.size_containers {
+            let Some(style) = self.primary_style(node) else {
+                continue;
+            };
+            if !style
+                .clone_container_type()
+                .contains(ContainerType::SCROLL_STATE)
+            {
+                continue;
+            }
+            let writing = style.writing_mode;
+            let Some(slot) = self.table.slot_mut(node) else {
+                continue;
+            };
+            let next = sample(node);
+            if slot.scroll_state != next || slot.scroll_writing != Some(writing) {
+                slot.scroll_writing = Some(writing);
+                slot.scroll_state = next;
+                changed = true;
+            }
+        }
+        if changed {
+            self.invalidate();
+        }
+        changed
     }
 
     /// Give Stylo the content box of each query container for the next

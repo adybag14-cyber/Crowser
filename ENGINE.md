@@ -435,3 +435,7 @@ Keyframe effects support additive and accumulating composition at creation. The 
 ## 0.3.0-dev.72 development
 
 Lazy audio and video elements wait until document load and a nearby visible box before requesting media. Explicit playback and eager loading can resume a request. Decoded video dimensions take part in layout and viewport captures. Video poster rescheduling, WebM and mid-stream changes of size remain incomplete.
+
+## 0.3.0-dev.73 development
+
+The layout pass exposes [scroll-state container queries](https://drafts.csswg.org/css-conditional-5/#scroll-state-container) for scrollability, the last relative scroll direction, sticky offsets and snap targets. Styles are resolved against a snapshot of the prior layout pass with the same convergence limit as size queries. Logical directions use the container's writing mode. The static renderer also measures the scrollport. This is partial support for scroll-state and its timing semantics.

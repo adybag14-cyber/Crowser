@@ -881,6 +881,12 @@ impl TElement for CatNode {
         &self.element_data().name.ns
     }
 
+    fn query_scroll_state(&self) -> [u8; 4] {
+        self.table()
+            .slot(self.id)
+            .map_or([0; 4], |s| s.scroll_state)
+    }
+
     fn query_container_size(
         &self,
         display: &style::values::specified::Display,

@@ -469,3 +469,13 @@ data = subprocess.check_output([binary,"screenshot","--html",registered,"--viewp
 color = Image.open(BytesIO(data)).convert("RGB").getpixel((45,30))
 assert color == (25,90,150), color
 print("Registered custom color reaches the viewport")
+
+scroll_box = """<!doctype html><style>
+body{margin:0}
+#port{container-type:scroll-state;width:60px;height:30px;overflow:scroll}
+#t{height:300px;background:red}
+@container scroll-state(scrollable: block-end){#t{background:green}}
+</style><body><div id="port"><div id="t"></div></div>"""
+data = subprocess.check_output([binary,"screenshot","--html",scroll_box,"--viewport","80x60"],timeout=15)
+assert Image.open(BytesIO(data)).convert("RGB").getpixel((5,5))==(0,128,0)
+print("Scroll container state reaches capture")

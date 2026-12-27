@@ -968,6 +968,12 @@ pub trait TElement:
         display: &Display,
     ) -> euclid::default::Size2D<Option<app_units::Au>>;
 
+    /// Edge masks for scrollable, scrolled, stuck and snapped respectively.
+    /// Bits 0-3 correspond to left, right, top and bottom.
+    fn query_scroll_state(&self) -> [u8; 4] {
+        [0; 4]
+    }
+
     /// Returns true if the element has all of specified selector flags.
     fn has_selector_flags(&self, flags: ElementSelectorFlags) -> bool;
 

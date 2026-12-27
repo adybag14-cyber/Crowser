@@ -130,6 +130,8 @@ pub struct ContainerCondition {
     name: ContainerName,
     condition: Option<QueryCondition>,
     #[css(skip)]
+    requires_scroll: bool,
+    #[css(skip)]
     flags: FeatureFlags,
     #[css(skip)]
     attributes_referenced: AttrReferenceSet,
@@ -224,9 +226,14 @@ impl ContainerCondition {
         let flags = condition
             .as_ref()
             .map_or(FeatureFlags::empty(), |c| c.cumulative_flags());
+        let mut requires_scroll = false;
+        if let Some(ref condition) = condition {
+            condition.visit(&mut |query| requires_scroll |= matches!(query, QueryCondition::Scroll(_)));
+        }
         Ok(Self {
             name,
             condition,
+            requires_scroll,
             flags,
             attributes_referenced,
         })
@@ -256,6 +263,9 @@ impl ContainerCondition {
 
         // Filter by container-type.
         let container_type = box_style.clone_container_type();
+        if self.requires_scroll && !container_type.contains(ContainerType::SCROLL_STATE) {
+            return TraversalResult::InProgress;
+        }
         let available_axes = container_type_axes(container_type, wm);
         if !available_axes.contains(self.flags.container_axes()) {
             return TraversalResult::InProgress;
@@ -274,6 +284,7 @@ impl ContainerCondition {
         TraversalResult::Done(ContainerLookupResult {
             element: potential_container,
             info: ContainerInfo {
+                scroll_state: potential_container.query_scroll_state(),
                 size,
                 wm,
                 inherited_style: {
@@ -420,7 +431,8 @@ impl ContainerCondition {
 #[derive(Clone)]
 pub struct ContainerInfo {
     size: Size2D<Option<Au>>,
-    wm: WritingMode,
+    pub(crate) wm: WritingMode,
+    pub(crate) scroll_state: [u8; 4],
     inherited_style: Option<Arc<ComputedValues>>,
 }
 

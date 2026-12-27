@@ -101,6 +101,37 @@ pub(crate) fn place(tree: &mut LayoutTree) {
 }
 
 impl LayoutTree {
+    /// Edges at which the sticky constraint actually displaced this box.
+    pub fn stuck_edges(&self, id: BoxId) -> u8 {
+        let b = &self.boxes[id];
+        if b.style.get_box().position != style::computed_values::position::T::Sticky {
+            return 0;
+        }
+        let Some(parent) = b.parent else {
+            return 0;
+        };
+        let p = &self.boxes[parent];
+        let scroll = p
+            .node
+            .and_then(|n| self.scroll_offsets.get(&n).copied())
+            .unwrap_or_default();
+        let dx = b.origin.0 - (p.origin.0 - scroll.0 + b.layout.location.x);
+        let dy = b.origin.1 - (p.origin.1 + p.cell_offset - scroll.1 + b.layout.location.y);
+        (if dx > 0.01 {
+            1
+        } else if dx < -0.01 {
+            2
+        } else {
+            0
+        }) | (if dy > 0.01 {
+            4
+        } else if dy < -0.01 {
+            8
+        } else {
+            0
+        })
+    }
+
     /// Sticky insets are measured from the nearest scrollport. Clamp
     /// the displacement to the containing block without disturbing the
     /// normal-flow position used to lay out later siblings.

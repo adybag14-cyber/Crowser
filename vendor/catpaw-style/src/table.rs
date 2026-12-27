@@ -39,6 +39,8 @@ pub struct StyleSlot {
     /// Content box from the preceding layout pass for size container queries.
     /// A fresh cascade must retain the measurements that triggered it.
     pub query_size: euclid::default::Size2D<Option<app_units::Au>>,
+    pub scroll_state: [u8; 4],
+    pub scroll_writing: Option<style::logical_geometry::WritingMode>,
 }
 
 impl StyleSlot {
@@ -68,6 +70,8 @@ impl Default for StyleSlot {
             state: ElementState::empty(),
             attrs: Vec::new(),
             query_size: Default::default(),
+            scroll_state: [0; 4],
+            scroll_writing: None,
         }
     }
 }

@@ -359,14 +359,25 @@ pub fn paint(
                     scroll_offsets: &scroll_offsets,
                 });
                 pass += 1;
-                if pass >= 12
-                    || !styles.has_size_containers()
-                    || !styles.update_containers(|node| {
-                        let rect = tree.content_box(tree.box_of(node)?);
-                        Some((rect.width, rect.height))
-                    })
-                {
+                if pass >= 12 || !styles.has_size_containers() {
                     break tree;
+                }
+                let resized = styles.update_containers(|node| {
+                    let rect = tree.content_box(tree.box_of(node)?);
+                    Some((rect.width, rect.height))
+                });
+                if !resized {
+                    let page = if let Content::Live(page) = &tab.content {
+                        Some(page.state().as_ref())
+                    } else {
+                        None
+                    };
+                    let changed = styles.update_scroll_states(|node| {
+                        catpaw_web::scroll_state(page, d, &tree, &scroll_offsets, node)
+                    });
+                    if !changed {
+                        break tree;
+                    }
                 }
                 styles.restyle(d);
             };

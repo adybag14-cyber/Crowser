@@ -35,6 +35,8 @@ pub(crate) struct Layouts {
     scroll_offsets: RefCell<HashMap<NodeId, (f32, f32)>>,
     /// Scroll snap targets by physical axis, keyed by scroll container.
     snapped: RefCell<HashMap<NodeId, SnapTargets>>,
+    /// Last non-zero direction on each axis of a scroller.
+    directions: RefCell<HashMap<NodeId, u8>>,
     pending_scroll: RefCell<HashSet<NodeId>>,
     /// Bumped whenever an element's scroll position changes.
     scroll_version: Cell<u64>,
@@ -51,6 +53,7 @@ pub(crate) fn animation_tick(page: &PageState) {
 pub(crate) fn release(page: &PageState) {
     *page.layouts.tree.borrow_mut() = None;
     page.layouts.snapped.borrow_mut().clear();
+    page.layouts.directions.borrow_mut().clear();
     page.layouts.pending_scroll.borrow_mut().clear();
     page.layouts.current.set(None);
 }
@@ -148,7 +151,7 @@ pub(crate) fn update_layout(page: &PageState, engine: &mut StyleEngine, dom: &Do
                     Some(previous) => LayoutTree::rebuild(previous, input),
                     None => LayoutTree::build(input),
                 };
-                let changed = pass < 11
+                let mut changed = pass < 11
                     && engine.has_size_containers()
                     && engine.update_containers(|node| {
                         let rect = tree.content_box(tree.box_of(node)?);
@@ -157,6 +160,11 @@ pub(crate) fn update_layout(page: &PageState, engine: &mut StyleEngine, dom: &Do
                 if !changed {
                     restore_anchors(page, dom, &mut tree, &mut scroll_offsets, &anchors);
                     resnap(page, dom, &mut tree, &mut scroll_offsets);
+                    if pass < 11 && engine.has_size_containers() {
+                        changed = engine.update_scroll_states(|node| {
+                            scroll_state(Some(page), dom, &tree, &scroll_offsets, node)
+                        });
+                    }
                 }
                 let reused = tree.reused();
                 *page.layouts.tree.borrow_mut() = Some(tree);
@@ -490,6 +498,98 @@ fn port_and_limits(
     )
 }
 
+/// Snapshot after layout and snap selection. Each bit corresponds to
+/// left, right, top or bottom. Stylo maps logical axes per container.
+pub fn scroll_state(
+    page: Option<&PageState>,
+    dom: &Dom,
+    tree: &LayoutTree,
+    offsets: &HashMap<NodeId, (f32, f32)>,
+    node: NodeId,
+) -> [u8; 4] {
+    let Some(id) = tree.box_of(node) else {
+        return [0; 4];
+    };
+    let root = tree.root() == Some(id);
+    let mut scrollable = 0;
+    // When root overflow is visible the body's overflow is propagated
+    // to the viewport. Its own box has no separate scrolling mechanism.
+    let propagated = dom.is_html_element(node, "body")
+        && tree
+            .root()
+            .is_some_and(|r| tree.clip_axes(r) == (false, false));
+    if root || (!propagated && tree.is_scroll_container(id)) {
+        let max = if let Some(page) = page {
+            port_and_limits(page, dom, tree, id).1
+        } else {
+            let m = tree.scroll_metrics(id);
+            let (w, h) = if root {
+                (tree.viewport().width, tree.viewport().height)
+            } else {
+                (m.client.width, m.client.height)
+            };
+            ((m.scroll_width - w).max(0.), (m.scroll_height - h).max(0.))
+        };
+        let pos = if root {
+            page.map(window_scroll).unwrap_or_default()
+        } else {
+            offsets.get(&node).copied().unwrap_or_default()
+        };
+        if pos.0 > 0.01 {
+            scrollable |= 1;
+        }
+        if pos.0 < max.0 - 0.01 {
+            scrollable |= 2;
+        }
+        if pos.1 > 0.01 {
+            scrollable |= 4;
+        }
+        if pos.1 < max.1 - 0.01 {
+            scrollable |= 8;
+        }
+    }
+    let scrolled = page
+        .and_then(|p| p.layouts.directions.borrow().get(&node).copied())
+        .unwrap_or(0);
+    let mut snapped = 0;
+    let mut apply = |target: SnapTargets| {
+        if target[0] == Some(node) {
+            snapped |= 3;
+        }
+        if target[1] == Some(node) {
+            snapped |= 12;
+        }
+    };
+    if let Some(page) = page {
+        for &target in page.layouts.snapped.borrow().values() {
+            apply(target);
+        }
+    } else {
+        for &container in tree.snap_containers() {
+            let m = tree.scroll_metrics(container);
+            let port = if tree.root() == Some(container) {
+                Rect::new(0., 0., tree.viewport().width, tree.viewport().height)
+            } else {
+                m.client
+            };
+            let max = (
+                (m.scroll_width - port.width).max(0.),
+                (m.scroll_height - port.height).max(0.),
+            );
+            let (_, targets) = tree.snap_position(
+                container,
+                port,
+                (0., 0.),
+                (0., 0.),
+                max,
+                SnapIntent::Layout([None, None]),
+            );
+            apply(targets);
+        }
+    }
+    [scrollable, scrolled, tree.stuck_edges(id), snapped]
+}
+
 fn scroll_event(page: &PageState, node: NodeId, document: bool) {
     // Combine immediate setters on the same scroller. A handler that
     // scrolls again schedules its own delivery before the final scrollend.
@@ -743,6 +843,18 @@ fn move_scroll(cx: &mut Cx<'_>, element: Option<NodeId>, goal: (f32, f32), inten
         }
         if target == previous {
             return None;
+        }
+        // Only a relative scroll expresses a scrolling direction. Absolute
+        // destinations such as scrollTop must preserve the last gesture.
+        if matches!(intent, SnapIntent::By) {
+            let mut directions = page.layouts.directions.borrow_mut();
+            let flags = directions.entry(node).or_default();
+            if target.0 != previous.0 {
+                *flags = (*flags & !3) | if target.0 > previous.0 { 2 } else { 1 };
+            }
+            if target.1 != previous.1 {
+                *flags = (*flags & !12) | if target.1 > previous.1 { 8 } else { 4 };
+            }
         }
         if root {
             let mut state = page.document_state.borrow_mut();

@@ -368,7 +368,8 @@ Keep the independent engine and the pinned 21,686 functional files. A strict fun
 - [x] Propagate Web Animations effect and iteration composition through interpolation.
 - [x] Apply lazy loading to audio and video and propagate decoded dimensions to layout.
 - [ ] Measure the next full native build with worker, frame, JSON, CSS and lazy media changes.
-- [ ] Implement scroll-state query matching from the live layout and scroll offsets.
+- [x] Implement scroll-state query matching from the live layout and scroll offsets.
+- [ ] Deliver CSS animation and transition events on the document clock.
 - [x] Consolidate the parser, image, media, module and document changes into a native comparison.
 - [x] Apply sandbox restrictions to each committed document and preserve explicit allocator settings.
 - [x] Recheck the large SVG table allocation and range mutations on a native build.

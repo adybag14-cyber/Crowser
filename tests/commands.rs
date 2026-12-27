@@ -6605,3 +6605,35 @@ fn web_animation_effect_and_iteration_composition_change_sampled_values() {
         ])
     );
 }
+
+#[test]
+fn scroll_state_queries_observe_physical_edges_and_persist_each_direction() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+    #box{container-type:scroll-state;overflow:scroll;width:90px;height:60px}
+    #t{height:350px;width:330px;--can:no;--up:no;--right:no}
+    @container scroll-state(scrollable: bottom) {#t{--can:yes}}
+    @container scroll-state(scrolled: block-start) {#t{--up:yes}}
+    @container scroll-state((scrolled: right) and (scrollable: top)){#t{--right:yes}}
+    </style><div id=box><div id=t></div></div>"#,
+        "--script",
+        r#"(()=>{
+      const css=getComputedStyle(t),read=()=>['can','up','right'].map(k=>css.getPropertyValue('--'+k));
+      const a=[read()];box.scrollTo(10,10);a.push(read());
+      box.scrollBy(50,130);a.push(read());box.scrollBy(0,-40);a.push(read());
+      box.scrollTop=2000;a.push(read());return a;
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            ["yes", "no", "no"],
+            ["yes", "no", "no"],
+            ["yes", "no", "yes"],
+            ["yes", "yes", "yes"],
+            ["no", "yes", "yes"]
+        ])
+    );
+}
