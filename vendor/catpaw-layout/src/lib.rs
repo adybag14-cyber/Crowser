@@ -17,6 +17,7 @@
 pub mod anchor;
 mod construct;
 pub use tree::ColumnFragment;
+mod anchor_position;
 mod generated;
 mod inline;
 mod query;
@@ -308,7 +309,9 @@ impl LayoutTree {
             input.styles,
             reuse.as_mut().map(|r| &mut r.shaped),
         );
+        let mut anchor_positions = false;
         for (id, b) in &mut tree.boxes {
+            anchor_positions |= anchor_position::has_references(b);
             if b.style.get_box().scroll_snap_type.strictness
                 != style::values::computed::ScrollSnapStrictness::None
                 && b.node.is_some()
@@ -358,6 +361,9 @@ impl LayoutTree {
         {
             tree.position_auto_insets(input.dom);
             query::place(&mut tree);
+        }
+        if anchor_positions {
+            tree.resolve_position_anchors(input.dom);
         }
         reuse::count_reused(&mut tree);
         tree

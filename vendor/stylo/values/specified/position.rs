@@ -428,6 +428,11 @@ pub struct ScopedNameList(
 );
 
 impl ScopedNameList {
+    /// Whether this scope covers a particular dashed name.
+    pub fn includes_name(&self, name:&DashedIdent) -> bool {
+        self.0.iter().any(|ident| ident.0==name.0 || ident.0==atom!("all"))
+    }
+
     /// Return the `none` value.
     pub fn none() -> Self {
         Self(crate::ArcSlice::default())

@@ -4278,3 +4278,83 @@ fn grid_resolved_values_use_actual_tracks_and_remain_live() {
         ])
     );
 }
+
+#[test]
+fn named_anchors_position_and_size_boxes_within_their_containing_block() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+      body{margin:0}
+      main{position:relative;margin:20px;border:5px solid;width:400px;height:250px}
+      button{display:block;anchor-name:--button;position:absolute;left:30px;top:40px;width:120px;height:60px;box-sizing:border-box}
+      aside{position:absolute;position-anchor:--button;left:anchor(center);top:anchor(bottom);
+            width:anchor-size(width);height:anchor-size(height)}
+      footer{position:absolute;right:anchor(--button left);bottom:anchor(--button top);width:10px;height:20px}
+      </style><main><button id="target">trigger</button><aside id="tip"></aside><footer id="above"></footer></main>"#,
+        "--script",
+        r#"const box=e=>{const r=e.getBoundingClientRect();return [r.x,r.y,r.width,r.height]};
+        const a=[box(tip),box(above)];target.style.left="60px";target.style.width="140px";a.push(box(tip));a"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([[115, 125, 120, 60], [45, 45, 10, 20], [155, 125, 140, 60]])
+    );
+}
+
+#[test]
+fn anchor_selection_honors_scope_order_and_fallbacks() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+      body{margin:0}article{anchor-scope:--spot;position:relative;height:150px;width:400px}
+      i{display:block;anchor-name:--spot;height:40px;width:80px}
+      aside{position:absolute;left:anchor(--spot right, 15px);top:anchor(--spot bottom, 30px);
+            width:anchor-size(--spot width, 50px);height:25px}
+      </style><article><i></i><aside id="first"></aside></article>
+      <article><aside id="second"></aside><i id="late" style="width:180px"></i></article>
+      <aside id="outside"></aside>"#,
+        "--script",
+        r#"const box=e=>[e.offsetLeft,e.offsetTop,e.offsetWidth];const a=[box(first),box(second),box(outside)];
+        late.remove();a.push(box(second));a"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([[80, 40, 80], [180, 40, 180], [15, 30, 50], [15, 30, 50]])
+    );
+}
+
+#[test]
+fn position_area_aligns_outside_an_anchor() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+      body{margin:0}
+      section{position:absolute;left:60px;top:45px;width:80px;height:40px;anchor-name:--box}
+      aside{position:absolute;position-anchor:--box;position-area:bottom center;width:30px;height:20px}
+      </style><section></section><aside id="tip"></aside>"#,
+        "--script",
+        r#"const a=[tip.offsetLeft,tip.offsetTop];tip.style.positionArea='top right';a.concat(tip.offsetLeft,tip.offsetTop)"#,
+    ]);
+    assert_eq!(out, json!([85, 85, 140, 25]));
+}
+
+#[test]
+fn anchored_boxes_use_fitting_area_or_flip_options() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+        main{position:relative;width:260px;height:180px}
+        i{position:absolute;left:90px;top:140px;width:60px;height:30px;anchor-name:--trigger}
+        aside{position:absolute;position-anchor:--trigger;position-area:bottom center;
+              position-try-fallbacks:flip-block;width:40px;height:50px}
+        </style><main><i></i><aside id="menu"></aside></main>"#,
+        "--script",
+        r#"const a=[menu.offsetLeft,menu.offsetTop];
+        menu.style.positionTryFallbacks="top right";a.concat(menu.offsetLeft,menu.offsetTop)"#,
+    ]);
+    assert_eq!(out, json!([100, 90, 150, 90]));
+}

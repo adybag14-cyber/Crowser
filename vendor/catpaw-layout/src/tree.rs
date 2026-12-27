@@ -823,7 +823,7 @@ impl LayoutTree {
     /// Positions an absolutely positioned child of an inline root against
     /// the root's padding box: insets where given, the start of the content
     /// otherwise.
-    fn layout_absolute_child(
+    pub(crate) fn layout_absolute_child(
         &mut self,
         child: BoxId,
         container: Size<f32>,

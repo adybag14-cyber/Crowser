@@ -227,3 +227,7 @@ The document scroll range now includes absolute boxes positioned against the ini
 ## 0.3.0-dev.31 development
 
 The layout tree now retains resolved grid tracks and line names for [CSS Grid style queries](https://www.w3.org/TR/css-grid-1/#resolved-track-list). CSSOM reads reflect the layout after changes to container size, the implicit grid and independent subtree reuse. The authored declaration stays intact. Subgrid and masonry sizing remain incomplete.
+
+## 0.3.0-dev.32 development
+
+Named [CSS anchors](https://drafts.csswg.org/css-anchor-position-1/) can supply insets, dimensions or margins to positioned boxes. The layout pass checks named scopes, tree order and shadow-root boundaries, resolves side keywords and percentages, and applies direct fallbacks or auto sizing. Position areas can try another area or a flip when the initial choice overflows. Reflow uses the measured anchor border box. Nested anchor calculations, named try rules, implicit popover relationships, anchor visibility, orthogonal layout and fragmentation remain partial.
