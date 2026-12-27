@@ -447,3 +447,8 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 ## Full dev.79 result
 
 [Dev.79](bench/wpt/0.3.0-dev.79/README.md) reached 14,832 functional passes, 51 behind Blood. The strict functional target remains 14,884. Use the complete dev.85 run at 1454fd5 to test the next six revisions. Do not add local diagnostic gains to dev.79.
+
+## Portable dev.85
+
+- [x] Build and verify ten packages from 1454fd5. Exercise both Android Bionic targets and run the Windows x64 and Linux musl x64 packages locally.
+- [x] Publish the [preview](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.85), verify the public tag and compare all eleven asset digests.
