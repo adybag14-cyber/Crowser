@@ -112,6 +112,25 @@ pub(crate) fn notify_before_unload(ctx: &mut Context, target: ObjectId) {
     });
 }
 
+/// Window.reportError may be borrowed by another active same-origin
+/// global. Dispatch synchronously there, retaining the original value.
+pub(super) fn report_error(ctx: &mut Context, id: ObjectId, value: &JsValue) -> JsResult<JsValue> {
+    use catpaw_web::generated::WindowOrWorkerGlobalScopeImpl;
+    let (epoch, cell) = endpoint(ctx, id).ok_or_else(gone)?;
+    borrow_context(&cell, |peer| {
+        let transferred = transfer_property(ctx, peer, value)?;
+        if endpoint(ctx, id).is_none_or(|(now, _)| now != epoch) {
+            return Err(gone());
+        }
+        let value = value_from_js(&transferred, peer)?;
+        suspend(ctx, || {
+            with_cx(peer, |cx| catpaw_web::Web::report_error(cx, value))
+                .map_err(|e| failed(exception_to_js(e, peer)))?;
+            Ok(JsValue::undefined())
+        })
+    })
+}
+
 pub(super) fn read(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let target = arg(args, 0).as_object().ok_or_else(illegal_invocation)?;
     let key = arg(args, 1);
@@ -220,6 +239,7 @@ pub(super) struct Registry {
 }
 
 struct Lease {
+    inactive_noop: bool,
     frame: catpaw_web::frames::FrameId,
     epoch: u64,
 }
@@ -448,7 +468,11 @@ fn invoke(
     construct: bool,
 ) -> JsResult<JsValue> {
     let receiver = this.as_object().and_then(|obj| imported(ctx, &obj));
-    let cell = bound_context(ctx, &binding.key)?;
+    let cell = match bound_context(ctx, &binding.key) {
+        Ok(cell) => cell,
+        Err(_) if binding.key.inactive_noop => return Ok(JsValue::undefined()),
+        Err(error) => return Err(error),
+    };
     borrow_context(&cell, |peer| {
         let rt = runtime(peer);
         let callable = rt.peers.original(&binding.key).ok_or_else(gone)?;
@@ -545,6 +569,7 @@ fn transfer_property(from: &mut Context, to: &mut Context, value: &JsValue) -> J
     // Retain thenables in their realm. Wrapping the promise lets then()
     // deliver settled values through the normal checked callback bridge.
     let live = matches!(native, Some(Native::Node(..) | Native::Object(..)))
+        || object.is::<boa_engine::builtins::error::Error>()
         || JsPromise::from_object(object.clone()).is_ok();
     if !(proxy || object.is_ordinary() || object.is_callable() || object.is_array() || live) {
         let data = encode(from, value)?;
@@ -573,7 +598,16 @@ fn transfer_property(from: &mut Context, to: &mut Context, value: &JsValue) -> J
             if exports.len() >= 8192 {
                 return Err(type_error("Too many live window references"));
             }
-            let key = Rc::new(Lease { frame, epoch });
+            let inactive_noop = source
+                .print_function
+                .borrow()
+                .as_ref()
+                .is_some_and(|f| JsObject::equals(f, &object));
+            let key = Rc::new(Lease {
+                frame,
+                epoch,
+                inactive_noop,
+            });
             exports.push((Rc::downgrade(&key), object.clone()));
             key
         }

@@ -17,6 +17,7 @@ pub(crate) struct MediaState {
     /// The element's `TextTrackList`, pinned, once asked for.
     text_tracks: Option<ObjectId>,
     element_track: Option<ObjectId>,
+    pending_tracks: std::collections::HashSet<NodeId>,
 }
 
 pub struct TimeRangesObject(f64);
@@ -55,6 +56,7 @@ fn with_state<R>(cx: &mut Cx<'_>, this: NodeId, f: impl FnOnce(&mut MediaState) 
         default_playback_rate: 1.0,
         text_tracks: None,
         element_track: None,
+        pending_tracks: Default::default(),
     });
     f(state)
 }
@@ -90,6 +92,7 @@ struct Playback {
     error: Option<ObjectId>,
     autoplay: bool,
     deferred: bool,
+    waiting_for_tracks: bool,
 }
 
 impl Default for Playback {
@@ -111,6 +114,7 @@ impl Default for Playback {
             error: None,
             autoplay: true,
             deferred: false,
+            waiting_for_tracks: false,
         }
     }
 }
@@ -185,12 +189,13 @@ fn supported(mime: &str) -> CanPlayTypeResult {
     }
 }
 
-fn notify_time(cx: &mut Cx<'_>, id: NodeId) {
+fn notify_time(cx: &mut Cx<'_>, id: NodeId, moving: bool) {
     let time = with_state(cx, id, |s| s.text_tracks.map(|_| s.current_time));
     if let Some(time) = time {
-        let _ = cx
-            .script
-            .track_update("seek", &[Value::Node(id), Value::Number(time)]);
+        let _ = cx.script.track_update(
+            if moving { "advance" } else { "seek" },
+            &[Value::Node(id), Value::Number(time)],
+        );
     }
     fire(cx, id, "timeupdate");
 }
@@ -227,7 +232,7 @@ fn tick(cx: &mut Cx<'_>, id: NodeId, generation: u64) {
         let _ = <Web as web::HTMLMediaElementImpl>::set_current_time(cx, id, 0.);
         return;
     }
-    notify_time(cx, id);
+    notify_time(cx, id, true);
     if !current(cx, id, generation) {
         return;
     }
@@ -334,8 +339,54 @@ fn loaded(cx: &mut Cx<'_>, id: NodeId, generation: u64, clip: Clip) {
     if !current(cx, id, generation) {
         return;
     }
-    with_state(cx, id, |s| s.playback.ready = 4);
+    let initial = with_state(cx, id, |s| {
+        s.playback.ready = 2;
+        (s.current_time > 0. && !s.playback.seeking).then_some(s.current_time)
+    });
+    if let Some(start) = initial {
+        let _ = <Web as web::HTMLMediaElementImpl>::set_current_time(cx, id, start);
+    }
     fire(cx, id, "loadeddata");
+    finish_loading(cx, id, generation);
+}
+
+/// Caption resources selected before playback become ready contribute
+/// to the readiness threshold. Merely reading a text track is insufficient.
+pub fn track_loading(cx: &mut Cx<'_>, id: NodeId, track: NodeId, pending: bool) {
+    if !cx.dom().contains(id) {
+        return;
+    }
+    let resume = with_state(cx, id, |s| {
+        if pending {
+            s.pending_tracks.insert(track);
+            return None;
+        }
+        s.pending_tracks.remove(&track);
+        (s.pending_tracks.is_empty() && std::mem::take(&mut s.playback.waiting_for_tracks))
+            .then_some(s.playback.generation)
+    });
+    if let Some(generation) = resume {
+        event_loop::queue_task(cx.page, "media tracks ready", move |cx| {
+            finish_loading(cx, id, generation)
+        });
+    }
+}
+
+fn finish_loading(cx: &mut Cx<'_>, id: NodeId, generation: u64) {
+    if !current(cx, id, generation)
+        || with_state(cx, id, |s| {
+            s.playback.waiting_for_tracks = !s.pending_tracks.is_empty();
+            s.playback.waiting_for_tracks || s.playback.ready == 4
+        })
+    {
+        return;
+    }
+    with_state(cx, id, |s| s.playback.ready = 4);
+    if let Some(time) = with_state(cx, id, |s| s.text_tracks.map(|_| s.current_time)) {
+        let _ = cx
+            .script
+            .track_update("seek", &[Value::Node(id), Value::Number(time)]);
+    }
     if !current(cx, id, generation) {
         return;
     }
@@ -482,6 +533,9 @@ fn select_now(cx: &mut Cx<'_>, id: NodeId, reload: bool, resuming: bool) {
         queue(cx, id, "abort");
     }
     if previous.network != 0 {
+        if with_state(cx, id, |s| s.text_tracks.is_some()) {
+            let _ = cx.script.track_update("empty", &[Value::Node(id)]);
+        }
         queue(cx, id, "emptied");
         if reset_time {
             queue(cx, id, "timeupdate");
@@ -710,7 +764,7 @@ impl web::HTMLMediaElementImpl for Web {
                     s.playback.seeking = false;
                     s.playback.last_tick = now;
                 });
-                notify_time(cx, this);
+                notify_time(cx, this, false);
                 fire(cx, this, "seeked");
                 schedule_tick(cx, this);
             });

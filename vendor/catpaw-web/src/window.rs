@@ -463,9 +463,16 @@ impl web::WindowOrWorkerGlobalScopeImpl for Web {
     }
 
     fn report_error(cx: &mut Cx<'_>, e: Value) -> Fallible<()> {
-        let text = format!("Uncaught {}", cx.script.display(std::slice::from_ref(&e)));
-        cx.page.errors.borrow_mut().push(text.clone());
-        cx.page.log(ConsoleLevel::Error, text);
+        *cx.page.workers.error_site.borrow_mut() = cx.script.caller_site();
+        let message = match &e {
+            Value::Bool(_)
+            | Value::Number(_)
+            | Value::String(_)
+            | Value::Undefined
+            | Value::Null => format!("Uncaught {}", cx.script.display(std::slice::from_ref(&e))),
+            _ => "Uncaught exception".to_string(),
+        };
+        crate::events::report_with_message(cx, &Exception::Value(e), message);
         Ok(())
     }
 

@@ -801,3 +801,9 @@ The in-process scheduler can temporarily lend an independent tab to a second com
 ### Scrolled background geometry and generated item order
 
 Local backgrounds follow the [scrollable background area](https://drafts.csswg.org/css-backgrounds-3/#the-background-attachment). Their positioning geometry uses the scrollable extent, including reverse axes. Their paint is clipped at the scrollport. Generated flex and grid boxes take their computed order. A fieldset’s legend may overflow a size-contained box. Maximal block sizes constrain the combined fieldset and legend once.
+
+### Script errors, printing and timed text
+
+Classic script errors carry their script address and VM source position when available. Cross-origin classic script errors without CORS are muted. Window and worker reportError dispatch an error event with the supplied value. The print API dispatches beforeprint and afterprint once the document has loaded, suppressing nested calls and requests during unloading. It does not open an operating system print dialog.
+
+Text tracks scheduled before playback can hold the media readiness transition. WebVTT recovers timing lines from malformed blocks, accepts adjacent timing lines and handles separator whitespace. During [normal playback](https://html.spec.whatwg.org/multipage/media.html#time-marches-on), cues crossed between two samples receive ordered enter and exit events and may pause playback. Seeking skips missed cues. Decoder support and rendering captions over video remain incomplete.

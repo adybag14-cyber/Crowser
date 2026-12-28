@@ -10182,3 +10182,84 @@ fn generated_flex_items_sort_with_dom_items_and_anonymous_text() {
     ]);
     assert_eq!(result, json!([80, 30]));
 }
+
+#[test]
+fn script_error_arguments_and_report_error_keep_location_and_identity() {
+    let result = json(&[
+        "eval",
+        "https://fixture.test/walk",
+        "--html",
+        r#"<!doctype html>
+<script>var seen=[];window.onerror=(msg,file,line,col,err)=>{seen.push([typeof msg,file,line,typeof col,err]);return true}</script>
+<script>
+throw 41
+</script>
+<script>reportError(42)</script>"#,
+        "--script",
+        "seen",
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            ["string", "https://fixture.test/walk", 4, "number", 41],
+            ["string", "https://fixture.test/walk", 6, "number", 42]
+        ])
+    );
+}
+
+#[test]
+fn report_error_across_same_origin_windows_uses_the_receiver() {
+    let result = json(&[
+        "eval",
+        "https://fixture.test/",
+        "--html",
+        "<iframe></iframe>",
+        "--script",
+        r#"(()=>{const log=[],win=frames[0],error=new TypeError("boom");
+            window.onerror=()=>log.push("wrong");
+            win.addEventListener("error",e=>{e.preventDefault();log.push(e.error===error)});
+            reportError.call(win,error);return log})()"#,
+    ]);
+    assert_eq!(result, json!([true]));
+}
+
+#[test]
+fn print_during_loading_waits_for_the_document_and_suppresses_nested_requests() {
+    let result = json(&[
+        "eval",
+        "https://fixture.test/",
+        "--html",
+        r#"<!doctype html>
+<script>
+window.log=[];
+onbeforeprint=()=>{log.push("before");print()};
+onafterprint=()=>log.push("after");
+onload=()=>log.push("load");
+print();print();log.push("parsing");
+</script>"#,
+        "--script",
+        "log",
+    ]);
+    assert_eq!(result, json!(["parsing", "load", "before", "after"]));
+}
+
+#[test]
+fn webvtt_timing_lines_recover_after_broken_blocks_and_accept_form_feed() {
+    let result = json(&[
+        "eval",
+        "https://fixture.test/",
+        "--html",
+        "<video></video>",
+        "--script",
+        r#"new Promise(done=>{
+        const t=document.createElement("track");t.default=true;
+        t.onload=()=>done(Array.from(t.track.cues,c=>[c.id,c.startTime,c.endTime,c.text]));
+        t.src=URL.createObjectURL(new Blob(["WEBVTT\n00:01.000-->00:02.000\nA\n00:03.000\f-->00:04.000\nB\n\nthird\n00:05.000 --> 00:06.000\nC"],{type:"text/vtt"}));
+        document.querySelector("video").append(t)
+    })"#,
+    ]);
+    assert_eq!(
+        result,
+        json!([["", 1, 2, "A"], ["", 3, 4, "B"], ["third", 5, 6, "C"]])
+    );
+}

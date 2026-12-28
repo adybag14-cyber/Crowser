@@ -684,3 +684,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Keep a modal script suspended during navigation and evaluation in a second tab. Validate prompt results and both tabs’ retained state.
 
 - [x] Archive [the complete third checkpoint](bench/wpt/0.3.0-rc.3/README.md) and [fresh browser reruns](bench/wpt/0.3.0-rc.3/RECHECK.md). Recheck local backgrounds, generated order and contained fieldsets.
+
+- [x] Verify error arguments, print lifecycle, initial media seeks and pending tracks. Recover adjacent WebVTT cues and dispatch pause-on-exit during normal playback.

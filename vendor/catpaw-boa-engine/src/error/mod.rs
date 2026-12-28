@@ -858,6 +858,22 @@ impl From<RuntimeLimitError> for JsError {
     }
 }
 
+impl JsError {
+    /// Innermost mapped script position. Consult the engine's backtrace
+    /// directly so a page-defined stack getter is never invoked here.
+    #[must_use]
+    pub fn script_position(&self) -> Option<(u32, u32)> {
+        self.backtrace.as_ref()?.iter().rev().find_map(|entry| {
+            if let ShadowEntry::Bytecode { pc, source_info } = entry {
+                let location = source_info.map().find(*pc)?;
+                Some((location.line_number(), location.column_number()))
+            } else {
+                None
+            }
+        })
+    }
+}
+
 impl fmt::Display for JsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.inner {

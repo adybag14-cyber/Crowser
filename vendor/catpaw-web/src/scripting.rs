@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use catpaw_dom::{HtmlParseOptions, HtmlStream, NodeId, TreeChange, WriteQueue};
-use catpaw_js::EventTargetRef;
+use catpaw_js::{EventTargetRef, Value};
 use encoding_rs::Encoding;
 use url::Url;
 
@@ -62,6 +62,8 @@ pub struct ScriptState {
     writes: RefCell<VecDeque<(Option<NodeId>, WriteQueue)>>,
     /// Fetches that must finish before the `load` event.
     load_blockers: Cell<u32>,
+    print_pending: Cell<bool>,
+    printing: Cell<bool>,
     /// Parsing has ended; `load` fires once nothing blocks it.
     load_pending: Cell<bool>,
     /// The page's import map: specifier (or specifier prefix ending in `/`)
@@ -166,9 +168,9 @@ fn classify(type_attr: Option<&str>, language_attr: Option<&str>) -> ScriptKind 
     };
     if JAVASCRIPT_MIME_TYPES.contains(&ty.as_str()) {
         ScriptKind::Classic
-    } else if ty == "module" {
+    } else if type_attr.is_some_and(|t| t.eq_ignore_ascii_case("module")) {
         ScriptKind::Module
-    } else if ty == "importmap" {
+    } else if type_attr.is_some_and(|t| t.eq_ignore_ascii_case("importmap")) {
         ScriptKind::ImportMap
     } else {
         ScriptKind::Data
@@ -284,6 +286,28 @@ fn fire_simple(cx: &mut Cx<'_>, el: NodeId, type_: &'static str) {
     }
 }
 
+/// Position associated with the script that is being reported.
+pub fn set_error_location(page: &PageState, site: catpaw_js::SourceSite) {
+    *page.workers.error_site.borrow_mut() = Some(site);
+}
+
+/// Headless printing dispatches the page lifecycle without opening a
+/// platform print dialog. A request while loading waits for completion.
+pub fn request_print(cx: &mut Cx<'_>) {
+    let state = &cx.page.scripts;
+    if cx.page.frames.unloading() || state.printing.get() || cx.page.frames.id().is_none() {
+        return;
+    }
+    if cx.page.document_state.borrow().ready_state != DocumentReadyState::Complete {
+        state.print_pending.set(true);
+        return;
+    }
+    state.printing.set(true);
+    events::fire(cx, EventTargetRef::Window, "beforeprint", false, false);
+    events::fire(cx, EventTargetRef::Window, "afterprint", false, false);
+    state.printing.set(false);
+}
+
 /// Runs a classic script and reports an uncaught exception.
 /// Runs a classic script whose source starts on line `line` of `url`
 /// (inline scripts start where their element does).
@@ -308,7 +332,39 @@ fn execute(cx: &mut Cx<'_>, el: NodeId, source: &str, url: &str, parser_inserted
     }
     cx.page.document_state.borrow_mut().current_script = previous;
     if let Err(e) = result {
-        cx.report_exception(&e);
+        let cross = Url::parse(url).is_ok_and(|source| {
+            matches!(source.scheme(), "http" | "https")
+                && source.origin() != cx.page.url.borrow().origin()
+        });
+        if cross && cx.dom().attr(el, "crossorigin").is_none() {
+            set_error_location(
+                cx.page,
+                catpaw_js::SourceSite {
+                    url: String::new(),
+                    line: 0,
+                    column: 0,
+                    function: String::new(),
+                },
+            );
+            events::report_with_message(
+                cx,
+                &catpaw_js::Exception::Value(Value::Null),
+                "Script error.".into(),
+            );
+        } else {
+            if cx.page.workers.error_site.borrow().is_none() {
+                set_error_location(
+                    cx.page,
+                    catpaw_js::SourceSite {
+                        url: url.into(),
+                        line: line.max(1),
+                        column: 1,
+                        function: String::new(),
+                    },
+                );
+            }
+            cx.report_exception(&e);
+        }
     }
     if parser_inserted && scripts.parser_script_depth.get() == 0 {
         let stream = scripts.parser.borrow().clone();
@@ -523,6 +579,12 @@ fn prepare(cx: &mut Cx<'_>, el: NodeId, parser_inserted: bool) {
         );
         let nomodule = !svg && data.has_attr("nomodule");
         if src.is_none() && child_text_content(&dom, el).is_empty() {
+            if parser_inserted
+                && !data.has_attr("async")
+                && let Some(data) = dom.element_mut(el)
+            {
+                data.script_force_async = true;
+            }
             return;
         }
         if !dom.is_connected(el) {
@@ -906,8 +968,8 @@ fn parse<R>(page: &PageState, run: impl FnOnce() -> R) -> R {
             }
             if let Some(el) = page.dom.borrow().element(node) {
                 for attr in &el.attrs {
-                    if let Some(event) = attr.name.local.strip_prefix("on") {
-                        crate::css_events::observe(page, event);
+                    if attr.name.local.starts_with("on") {
+                        events::content_handler_changed(page, node, &attr.name.local);
                     }
                 }
             }
@@ -981,6 +1043,9 @@ fn maybe_fire_load(page: &PageState) {
         navigation_timing::reached(cx.page, &cx.page.timing.load_end);
         events::fire(cx, EventTargetRef::Window, "pageshow", false, false);
         cx.page.frames.complete();
+        if cx.page.scripts.print_pending.replace(false) {
+            request_print(cx);
+        }
         crate::refresh::start(cx.page);
     });
 }

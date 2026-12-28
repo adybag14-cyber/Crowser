@@ -272,6 +272,7 @@ pub(crate) fn exception_constants(ctx: &mut Context, rt: &Runtime) -> JsResult<(
 /// context.
 pub struct Runtime {
     pub page: Rc<PageState>,
+    print_function: RefCell<Option<JsObject>>,
     pub jobs: Rc<Jobs>,
     pub(crate) context: RefCell<std::rc::Weak<RefCell<Context>>>,
     defs: Vec<Option<&'static InterfaceDef>>,
@@ -426,6 +427,7 @@ impl Runtime {
             defs[def.id as usize] = Some(def);
         }
         Rc::new(Self {
+            print_function: Default::default(),
             page,
             jobs,
             context: Default::default(),
@@ -2353,7 +2355,19 @@ fn define_attr(ctx: &Context, holder: &JsObject, attr: &AttrDef) {
 }
 
 fn define_op(ctx: &Context, holder: &JsObject, op: &OpDef) {
-    let native = if op.name == "matchMedia" {
+    let native = if op.name == "reportError" {
+        let func = op.func;
+        NativeFunction::from_copy_closure(move |this, args, ctx| {
+            if !this.is_null_or_undefined()
+                && !is_window(this, ctx)
+                && let Ok(WindowRef::Remote(id)) = window_from_js(this, ctx)
+            {
+                require_args(args, 1, "Window.reportError")?;
+                return peer::report_error(ctx, id, &args[0]);
+            }
+            func(this, args, ctx)
+        })
+    } else if op.name == "matchMedia" {
         // The embedded media parser cannot represent reduced-motion defaults.
         // Device emulation may still override this configurable result.
         let func = op.func;
@@ -2390,6 +2404,9 @@ fn define_op(ctx: &Context, holder: &JsObject, op: &OpDef) {
         .length(op.length)
         .constructor(false)
         .build();
+    if op.name == "print" {
+        runtime(ctx).print_function.replace(Some(f.clone().into()));
+    }
     holder.insert_property(name, method_descriptor(f.into()));
 }
 
@@ -3682,6 +3699,21 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
             ctx,
             member_holder,
             &OpDef {
+                name: "print",
+                length: 0,
+                func: |this, _, ctx| {
+                    if !this.is_null_or_undefined() && !is_window(this, ctx) {
+                        return Err(illegal_invocation());
+                    }
+                    with_cx(ctx, catpaw_web::scripting::request_print);
+                    Ok(JsValue::undefined())
+                },
+            },
+        );
+        define_op(
+            ctx,
+            member_holder,
+            &OpDef {
                 name: "stop",
                 length: 0,
                 func: |this, _, ctx| {
@@ -4944,7 +4976,17 @@ fn tracks_api(ctx: &mut Context) -> JsResult<JsObject> {
     if let Some(api) = rt.tracks_api.borrow().clone() {
         return Ok(api);
     }
-    let api = extension_call(ctx, include_str!("extensions/tracks.js"), &[])?
+    let notify = NativeFunction::from_copy_closure(|_, args, ctx| {
+        let owner = node_from_js(arg(args, 0), I::HTMLMediaElement, ctx)?;
+        let track = node_from_js(arg(args, 1), I::HTMLTrackElement, ctx)?;
+        let pending = arg(args, 2).to_boolean();
+        with_cx(ctx, |cx| {
+            catpaw_web::media_elements::track_loading(cx, owner, track, pending)
+        });
+        Ok(JsValue::undefined())
+    });
+    let notify = function(ctx, notify, "trackLoading", 3, false);
+    let api = extension_call(ctx, include_str!("extensions/tracks.js"), &[notify.into()])?
         .as_object()
         .ok_or_else(illegal_invocation)?;
     *rt.tracks_api.borrow_mut() = Some(api.clone());

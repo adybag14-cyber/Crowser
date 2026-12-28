@@ -292,7 +292,12 @@ fn activate_content_handler(cx: &mut Cx<'_>, owner: EventTargetRef, type_: &str)
     if !crate::csp::inline(cx.page, "script-src-attr", &source, None) {
         return;
     }
-    let compiled = match cx.script.compile_function(&["event"], &source, &url) {
+    let params: &[&str] = if owner == EventTargetRef::Window && type_ == "error" {
+        &["event", "source", "lineno", "colno", "error"]
+    } else {
+        &["event"]
+    };
+    let compiled = match cx.script.compile_function(params, &source, &url) {
         Ok(callback) => Some(callback),
         Err(e) => {
             cx.report_exception(&e);
@@ -1138,6 +1143,10 @@ fn error_handler_args(page: &PageState, event: ObjectId) -> Option<Vec<Value>> {
 /// cancelled the event.
 pub fn report_exception(cx: &mut Cx<'_>, exception: &Exception) {
     let text = format!("Uncaught {}", cx.script.describe_exception(exception));
+    report_with_message(cx, exception, text);
+}
+
+pub(crate) fn report_with_message(cx: &mut Cx<'_>, exception: &Exception, text: String) {
     let worker = cx.page.workers.role().is_some();
     if !worker {
         cx.page.errors.borrow_mut().push(text.clone());

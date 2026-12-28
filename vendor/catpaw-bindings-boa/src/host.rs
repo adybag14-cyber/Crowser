@@ -444,6 +444,26 @@ impl ScriptHost for BoaHost<'_> {
             source
         };
         let result = self.eval_timed(source, url);
+        if let Err(error) = &result
+            && self
+                .rt
+                .page
+                .document_state
+                .borrow()
+                .current_script
+                .is_some()
+        {
+            let (line, column) = error.script_position().unwrap_or((line.max(1), 1));
+            catpaw_web::scripting::set_error_location(
+                &self.rt.page,
+                catpaw_js::SourceSite {
+                    url: url.into(),
+                    line,
+                    column,
+                    function: String::new(),
+                },
+            );
+        }
         let out = self.finish(result);
         self.leave();
         out
@@ -524,10 +544,16 @@ impl ScriptHost for BoaHost<'_> {
     fn compile_function(&mut self, params: &[&str], body: &str, url: &str) -> Fallible<Callback> {
         // Event handler content attributes see the element's and the
         // document's properties as variables.
-        let source = format!(
-            "(function({}) {{\nwith (this && this.ownerDocument ? this.ownerDocument : document) {{ with (this || {{}}) {{\n{body}\n}} }}\n}})",
-            params.join(", ")
-        );
+        let source = if params.len() == 5 {
+            // The five Window.onerror arguments, including "event", are
+            // lexical parameters. A Window named property cannot shadow them.
+            format!("(function({}) {{\n{body}\n}})", params.join(", "))
+        } else {
+            format!(
+                "(function({}) {{\nwith (this && this.ownerDocument ? this.ownerDocument : document) {{ with (this || {{}}) {{\n{body}\n}} }}\n}})",
+                params.join(", ")
+            )
+        };
         let result = {
             let _span = profile::span_bytes("compile", || url.to_string(), source.len());
             self.ctx

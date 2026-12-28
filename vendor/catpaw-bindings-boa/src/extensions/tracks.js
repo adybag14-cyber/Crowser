@@ -1,4 +1,4 @@
-(() => {
+((trackLoading) => {
   "use strict";
   const key = Symbol(), tracks = new WeakMap(), elements = new WeakMap();
   const cueInfo = new WeakMap(), lists = new WeakMap(), changes = new WeakSet();
@@ -162,17 +162,30 @@
     data.active=[];
     data.items=[];
   }
-  function seek(track,time) {
+  function seek(track,time,moving=false) {
     const data=state(track);
+    const previous=data.last??0;
+    data.last=time;
     if(track.mode==="disabled")return;
     const was=data.active;
     const now=data.items.filter(c=>c.startTime<=time&&time<c.endTime);
-    const enter=now.filter(c=>!was.includes(c)),exit=was.filter(c=>!now.includes(c));
-    if(!enter.length&&!exit.length)return;
+    const events=[];
+    for(const c of was)if(!now.includes(c))events.push([c.endTime,c,"exit"]);
+    for(const c of now)if(!was.includes(c))events.push([c.startTime,c,"enter"]);
+    if(moving && time>previous) {
+      // A cue can begin and end between two playback ticks. A seek
+      // jumps over such cues without visiting their active interval.
+      for(const c of data.items) {
+        if(c.startTime<=previous||c.startTime>time||c.endTime>time||now.includes(c)||was.includes(c))continue;
+        events.push([c.startTime,c,"enter"],[Math.max(c.startTime,c.endTime),c,"exit"]);
+      }
+    }
+    if(!events.length)return;
     data.active=now;
+    if(moving && events.some(([,cue,type])=>type==="exit" && cue.pauseOnExit))data.media?.pause();
+    events.sort((a,b)=>a[0]-b[0]||data.items.indexOf(a[1])-data.items.indexOf(b[1]));
     setTimeout(()=>{
-      for(const cue of exit)cue.dispatchEvent(new Event("exit"));
-      for(const cue of enter)cue.dispatchEvent(new Event("enter"));
+      for(const [,cue,type] of events)cue.dispatchEvent(new Event(type));
       track.dispatchEvent(new Event("cuechange"));
       data.element?.dispatchEvent(new Event("cuechange"));
     },0);
@@ -217,13 +230,31 @@
     return result;
   }
   function parseVtt(source) {
-    const blocks=source.replace(/^\uFEFF/,"").replace(/\r\n?/g,"\n")
-      .replace(/\0/g,"\uFFFD").split(/\n{2,}/);
-    if(!/^WEBVTT(?:[ \t][^\n]*)?(?:\n|$)/.test(blocks.shift()))throw new TypeError("Invalid WebVTT signature");
+    const input=source.replace(/^\uFEFF/,"").replace(/\r\n?/g,"\n")
+      .replace(/\0/g,"\uFFFD").split("\n");
+    if(!/^WEBVTT(?:[ \t].*)?$/.test(input[0]))throw new TypeError("Invalid WebVTT signature");
+    // Recover at a new timing line even when the preceding cue, comment
+    // or file header was missing its trailing blank line.
+    const blocks=[];
+    let header=true,current=[],timed=false;
+    const flush=()=>{
+      if(current.length)blocks.push(current);
+      current=[];timed=false;
+    };
+    for(let i=1;i<input.length;++i){
+      const line=input[i];
+      if(line===""){flush();header=false;continue;}
+      if(line.includes("-->")){
+        if(header||timed||current.length>1||/^(?:NOTE|STYLE|REGION)(?:[ \t]|$)/.test(current[0]??""))flush();
+        header=false;
+        timed=true;
+      }
+      if(!header)current.push(line);
+    }
+    flush();
     const cues=[],regions=new Map();
     const percent=s=>/^(?:\d+(?:\.\d+)?)%$/.test(s)?parseFloat(s):NaN;
-    for(const block of blocks) {
-      const lines=block.split("\n");
+    for(const lines of blocks) {
       if(!lines[0]||/^NOTE(?:[ \t]|$)/.test(lines[0])||lines[0]==="STYLE")continue;
       if(lines[0]==="REGION"){
         const region=new VTTRegion();
@@ -246,11 +277,11 @@
         continue;
       }
       const id=lines[0].includes("-->")?"":lines.shift();
-      const interval=/^[ \t]*(\S+)[ \t]+-->[ \t]+(\S+)(.*)$/.exec(lines.shift()||"");
+      const interval=/^[ \t\f]*(\S+?)[ \t\f]*-->[ \t\f]*(\S+)(.*)$/.exec(lines.shift()||"");
       if(!interval)continue;
       const begin=timestamp(interval[1]),end=timestamp(interval[2]);
       if(!Number.isFinite(begin)||!Number.isFinite(end))continue;
-      const cue=new VTTCue(begin,end,lines.join("\n").replace(/\n$/,""));cue.id=id;
+      const cue=new VTTCue(begin,end,lines.join("\n"));cue.id=id;
       for(const setting of interval[3].trim().split(/[ \t]+/)) {
         const [name,body]=setting.split(":");
         if(!body)continue;
@@ -283,6 +314,7 @@
     const url=source===null?null:source===""?"":el.src;
     if(reset && url!==null && url===data.url && data.media)return;
     if(reset) {
+      if(data.waiting){trackLoading(data.waiting,el,false);data.waiting=null;}
       data.request++;
       if(data.controller) {
         data.controller.abort();
@@ -297,6 +329,8 @@
     if(data.url===url)return;
     data.url=url;
     const serial=++data.request;
+    data.waiting=data.media;
+    trackLoading(data.media,el,true);
     // Resolve local blob URLs while the registration is still live.
     const controller=new AbortController();
     const blob=url.startsWith("blob:")?fetch(url,{signal:controller.signal}):null;
@@ -325,12 +359,24 @@
       if(serial!==data.request)return;
       data.controller=null;
       elements.set(el,ok?2:3);
-      setTimeout(()=>{if(serial===data.request)el.dispatchEvent(new Event(ok?"load":"error"));},0);
+      setTimeout(()=>{
+        if(serial!==data.request)return;
+        try {el.dispatchEvent(new Event(ok?"load":"error"));}
+        finally {
+          if(serial===data.request&&data.waiting) {
+            trackLoading(data.waiting,el,false);
+            data.waiting=null;
+          }
+        }
+      },0);
     });
   }
   function update(action,track,media,element,list) {
-    if(action==="seek") {
-      for(let i=0;i<track.textTracks.length;++i)seek(track.textTracks[i],media);
+    if(action==="seek"||action==="advance"||action==="empty") {
+      for(const t of Array.from(track.textTracks)) {
+        if(action==="empty"){state(t).active=[];state(t).last=0;}
+        else seek(t,media,action==="advance");
+      }
       return;
     }
     const data=state(track);
