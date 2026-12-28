@@ -128,6 +128,10 @@ def main():
     before,latest,control=previous[0],current[0],blood[0]
     gaps=any(row["need"] for row in results.values())
     extra=[]
+    if args.version=="0.3.0-rc.6":
+        extra.append("- This checkpoint uses the optimized 314ab48 binary, the same manifest and the archived controls. Concurrent development can affect timeouts.")
+        extra.append("- Changes since rc.3 include content visibility, target isolation, WebVTT, stylesheets and the blank navigation fix. It predates the backdrop, clipping, text and anchor work.")
+        extra.append("- The [new comparison](RECHECK.md) uses the two fresh control runs on the same IDs.")
     if args.version=="0.3.0-rc.3":
         extra.append("- This is an intermediate native checkpoint at 1b2e9c7, using the same ID list, deadlines and controls as dev.135. Concurrent development activity can affect timeouts.")
         extra.append("- The run includes form data, frame, XHR, flex fragmentation, baseline, paint order and gap improvements. Later policy, controller and layout work is outside this snapshot.")
