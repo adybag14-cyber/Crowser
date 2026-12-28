@@ -685,3 +685,7 @@ Repeated CSS transition changes replace the current live effect for each propert
 ## 0.3.0-dev.133 development
 
 The HTML tree builder now compares common attribute sets without allocations. Its order-independent fallback sorts references and preserves duplicate multiplicity. Active formatting checks still traverse the current list and very deep documents can exceed the page deadline.
+
+## 0.3.0-dev.133 preview
+
+The [released packages](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.133) contain the dev.117–133 changes. All ten platform builds and both Android checks passed on [6a9031c](https://github.com/adybag14-cyber/Crowser/commit/6a9031c665643c378cfff9d2bda211fd287bdaa8). The native [WPT results](bench/wpt/0.3.0-dev.133/README.md), [controller results](bench/dev/CONTROLLER.md) and [timing repeat](bench/dev/0.3.0-dev.133-repeat.md) record the measurements for a single CPU-specific executable.

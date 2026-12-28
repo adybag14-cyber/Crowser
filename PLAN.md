@@ -8,7 +8,7 @@ Source snapshot [7930f96](https://github.com/context-dot-dev/blood-browser/tree/
 | --- | --- | --- |
 | First simultaneous lead | [dev.98](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.98) at 271616b | [Verified result](bench/wpt/0.3.0-dev.98/README.md) over Blood on both WPT totals. |
 | Latest full native run | [dev.133](https://github.com/adybag14-cyber/Crowser/commit/6a9031c665643c378cfff9d2bda211fd287bdaa8) at 6a9031c | [15,460 functional, 18,598 visual and 1,682 crash passes](bench/wpt/0.3.0-dev.133/README.md) on the same 50,743 IDs. |
-| Latest portable preview | [dev.116](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.116) | Ten [verified packages](packaging/README.md) from the same source. [Client tests](bench/dev/CONTROLLER.md) and [native timings](bench/dev/0.3.0-dev.116-repeat.md) are independent of WPT. |
+| Latest portable preview | [dev.133](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.133) | Ten [verified packages](packaging/README.md) from the same source. [Client tests](bench/dev/CONTROLLER.md) and [native timings](bench/dev/0.3.0-dev.133-repeat.md) are independent of WPT. |
 
 - [x] Beat Blood on functional and visual totals with an independent Rust executable. Recheck with `python tests/wpt/progress.py --require-blood-lead --check-only`.
 - [ ] Cover every file Chromium passes. Still missing 4,125 functional files and 5,811 visual references. All crash checks completed within budget. Use the [largest remaining groups](bench/wpt/PROGRESS.md#largest-remaining-groups) to choose the next work.
@@ -610,4 +610,4 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 
 - [x] Dev.133. Eliminate repeated attribute cloning in HTML formatting and check reconstruction when order differs.
 - [x] Verify dev.133 on 50,743 WPT IDs, 360 client cases and 364 extraction inputs. Complete both timing runs and check the ten portable archives.
-- [ ] Publish the preview and verify the remote tag and all 11 uploaded assets.
+- [x] Publish dev.133 and verify the remote tag and all 11 uploaded assets.

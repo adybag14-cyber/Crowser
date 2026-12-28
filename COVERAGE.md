@@ -6,7 +6,7 @@ Baseline source [7930f96](https://github.com/context-dot-dev/blood-browser/tree/
 
 The [engine guide](ENGINE.md) maps implemented features to source files and identifies which features shipped in each preview. The [WPT progress report](bench/wpt/PROGRESS.md) compares the complete selected files against Blood and Chromium. Its missing-pass counts exclude extra passes on different tests.
 
-### Dev.133
+### [Dev.133 preview](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.133)
 
 The [native Linux x64 run at 6a9031c](bench/wpt/0.3.0-dev.133/README.md) passed 15,460 functional files and 18,598 visual references. Crowser led Blood by 577 and 830 respectively. All 1,682 crash checks finished within budget for both browsers. Counting nonwhite matches only, the visual lead was 531. Excluding every ID where any browser passed with an all-white image left a lead of 690. The comparison uses the pinned selection of 50,743 files. Crowser still misses 4,125 functional and 5,811 visual passes from the Chromium control.
 
@@ -14,7 +14,7 @@ Compared with dev.116, the largest gains included 105 net visual references in v
 
 The [automation matrix](bench/dev/CONTROLLER.md) reached 306/360, gaining 40 cases with no losses. Blood passed 345. Direct CDP reached 40/40 for Crowser and 32/40 for Blood. The virtual text clipboard and location settings operate inside the browser without accessing operating system services. Frame control, uploads, some popups and navigation cancellation are incomplete.
 
-The native executable and portable Linux musl x64 archive each agreed with Blood on 364/364 extraction inputs. All three matched 359 stored expectations. The musl package passed the MCP and saved-script suites and 44/49 smoke checks. Five deep recursion cases timed out in CLI evaluation, screenshots, HTTP, WebDriver and CDP. These are separate from the WPT crash checks. The Windows x64 archive passed the local wire and client tests. The [portable workflow](https://github.com/adybag14-cyber/Crowser/actions/runs/52206926175) passed all ten builds and both Android runtime checks.
+The native executable and portable Linux musl x64 archive each agreed with Blood on 364/364 extraction inputs. All three matched 359 stored expectations. The musl package passed the MCP and saved-script suites. Both native and musl executables passed 44/49 smoke checks. Five deep recursion cases timed out in CLI evaluation, screenshots, HTTP, WebDriver and CDP. These are separate from the WPT crash checks. The Windows x64 archive passed the local wire and client tests. The [portable workflow](https://github.com/adybag14-cyber/Crowser/actions/runs/52206926175) passed all ten builds and both Android runtime checks.
 
 ### [Dev.116 preview](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.116)
 

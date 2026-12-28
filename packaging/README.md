@@ -1,10 +1,12 @@
 # Crowser downloads
 
-[Preview 0.3.0-dev.116](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.116) packages [a4e483a](https://github.com/adybag14-cyber/Crowser/commit/a4e483af2fa46c23bf52056adf5a6089447031e4). The [portable workflow](https://github.com/adybag14-cyber/Crowser/actions/runs/52182910587) passed all ten package jobs and both Android Bionic checks. Each desktop archive ran on the corresponding processor. The Android targets are CLI builds for API 26 and later. Test coverage uses the API 28 linker and libraries on Linux. No physical phones were tested.
+[Preview 0.3.0-dev.133](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.133) packages [6a9031c](https://github.com/adybag14-cyber/Crowser/commit/6a9031c665643c378cfff9d2bda211fd287bdaa8). The [portable workflow](https://github.com/adybag14-cyber/Crowser/actions/runs/52206926175) passed all ten package jobs and both Android Bionic checks. Each desktop archive ran on the corresponding processor. The Android targets are CLI builds for API 26 and later. Test coverage uses the API 28 linker and libraries on Linux. No physical phones were tested.
 
-The [checksum manifest](https://github.com/adybag14-cyber/Crowser/releases/download/v0.3.0-dev.116/SHA256SUMS) and all ten uploaded digests matched local verification before and after publication. The tag resolves to the build commit. For the preview, substitute 0.3.0-dev.116 in the example commands below. Use trusted content in isolation.
+The [checksum manifest](https://github.com/adybag14-cyber/Crowser/releases/download/v0.3.0-dev.133/SHA256SUMS) and all ten uploaded digests matched local verification before and after publication. The tag resolves to the build commit. For the preview, substitute 0.3.0-dev.133 in the example commands below. Use trusted content in isolation.
 
-SHA-256 of the published manifest is `433effa30a906d54c8d6b2afc9b4c9e94e463406845bf74a297c0e1920eaa19c`. The portable archives use generic CPU targets. The [native WPT report](../bench/wpt/0.3.0-dev.116/README.md) and [speed measurements](../bench/dev/0.3.0-dev.116-repeat.md) use the same source with a machine-specific executable.
+SHA-256 of the published manifest is `ad6bcad9d88c97d9d32e78c8459d752b5254c4044bd3a34105418bbb8074ad6f`. The portable archives use generic CPU targets. The [native WPT report](../bench/wpt/0.3.0-dev.133/README.md) and [speed measurements](../bench/dev/0.3.0-dev.133-repeat.md) use the same source with a machine-specific executable.
+
+[Previous preview dev.116](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.116) packages a4e483a and passed its own [portable checks](https://github.com/adybag14-cyber/Crowser/actions/runs/52182910587).
 
 [Previous preview dev.98](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.98) packages 271616b and passed its own [portable checks](https://github.com/adybag14-cyber/Crowser/actions/runs/52162974172).
 
