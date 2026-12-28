@@ -116,6 +116,11 @@
           return remember(new Date(input.getTime()));
         case "RegExp":
           return remember(new RegExp(input.source, input.flags));
+        case "ImageData": {
+          const pixels = canvas("pixels", input);
+          if (!pixels || detached.call(pixels[0].buffer)) fail("Invalid ImageData");
+          return remember(canvas("image", clone(pixels[0]), pixels[1], pixels[2]));
+        }
         case "ImageBitmap":
           return remember(canvas("clone",input));
         case "DOMException":

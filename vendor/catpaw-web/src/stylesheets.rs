@@ -579,6 +579,11 @@ fn loaded(cx: &mut Cx<'_>, el: NodeId, url: &Url, outcome: NetResult) {
         clean = !response.cross_origin_redirect
             && url.origin() == origin
             && response.url.origin() == origin;
+        if cors.is_none()
+            && !crate::cors::resource_allowed(&crate::cors::request_origin(page), &response)
+        {
+            return None;
+        }
         if !clean && let Some(credentials) = cors {
             let allow = response.header("access-control-allow-origin")?.trim();
             if !(allow == origin.ascii_serialization() || allow == "*" && !credentials)

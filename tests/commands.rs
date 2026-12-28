@@ -10584,3 +10584,25 @@ fn fixed_anchor_center_shrink_wraps_intrinsic_contents() {
     ]);
     assert_eq!(out, json!([30, 65, 20]));
 }
+
+#[test]
+fn image_data_clone_preserves_a_shared_view_in_workers_and_local_graphs() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><body>",
+        "--script",
+        r#"(async()=>{
+        const input=new ImageData(2,2);input.data[3]=127;
+        const local=structuredClone([input,input.data,input]);local[0].data[0]=13;
+        const script='onmessage=e=>{const [im,bytes]=e.data;im.data[0]++;postMessage([im,bytes,im.data===bytes])}';
+        const w=new Worker(URL.createObjectURL(new Blob([script],{type:'text/javascript'})));
+        const response=new Promise((resolve,reject)=>{w.onmessage=e=>resolve(e.data);w.onerror=reject});
+        w.postMessage(local);
+        const [img,data,same]=await response; w.terminate();
+        return [input.data[0],local[0]===local[2],local[1]===local[0].data,same,img instanceof ImageData,
+            data===img.data,img.width,img.height,data[0],data[3]];
+    })()"#,
+    ]);
+    assert_eq!(out, json!([0, true, true, true, true, true, 2, 2, 14, 127]));
+}

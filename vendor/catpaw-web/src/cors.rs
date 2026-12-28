@@ -386,6 +386,62 @@ pub(crate) struct Preflight {
     credentials: bool,
 }
 
+/// Origin used by Fetch, including inherited origins in an initial
+/// document and opaque origins in sandboxed frames.
+pub(crate) fn request_origin(page: &PageState) -> Origin {
+    let url = page.url.borrow();
+    if page.config.sandbox_origin {
+        Origin::new_opaque()
+    } else if url.scheme() == "about" {
+        page.storage_origin()
+            .and_then(|url| Url::parse(url).ok())
+            .map_or_else(Origin::new_opaque, |url| url.origin())
+    } else {
+        url.origin()
+    }
+}
+
+fn site_key(host: &url::Host<String>) -> &str {
+    match host {
+        url::Host::Domain(domain) => psl::domain_str(domain).unwrap_or(domain),
+        _ => "",
+    }
+}
+
+/// Fetch §3.7.2, for no-CORS subresources. Inspect the unfiltered
+/// response. An invalid value, including multiple header values, does
+/// not specify a resource policy. This is separate from CORS exposure.
+pub(crate) fn resource_allowed(origin: &Origin, response: &NetResponse) -> bool {
+    let mut values = response
+        .headers
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("cross-origin-resource-policy"))
+        .map(|(_, value)| value.trim_matches([' ', '\t']));
+    let Some(policy) = values.next() else {
+        return true;
+    };
+    if values.next().is_some() || !matches!(policy, "same-origin" | "same-site") {
+        return true;
+    }
+    let target = response.url.origin();
+    if *origin == target {
+        return true;
+    }
+    if policy == "same-origin" {
+        return false;
+    }
+    let (Origin::Tuple(scheme, host, _), Origin::Tuple(resource_scheme, resource_host, _)) =
+        (origin, &target)
+    else {
+        return false;
+    };
+    if resource_scheme == "https" && scheme != "https" {
+        return false;
+    }
+    host == resource_host
+        || (!site_key(host).is_empty() && site_key(host) == site_key(resource_host))
+}
+
 struct Transfer {
     // Only the internal resource decoder may consume opaque bytes.
     decoder: bool,
@@ -442,15 +498,7 @@ impl Transfer {
             decoder: false,
             destination: out.destination,
             force_preflight: out.force_preflight,
-            page_origin: if page.config.sandbox_origin {
-                Origin::new_opaque()
-            } else if page_url.scheme() == "about" {
-                page.storage_origin()
-                    .and_then(|url| Url::parse(url).ok())
-                    .map_or_else(Origin::new_opaque, |url| url.origin())
-            } else {
-                page_url.origin()
-            },
+            page_origin: request_origin(page),
             page_url,
             mode: out.mode,
             credentials: out.credentials,
@@ -825,6 +873,10 @@ impl Transfer {
     /// What a response to the current URL leads to; for a redirect,
     /// <https://fetch.spec.whatwg.org/#concept-http-redirect-fetch>.
     fn on_response(&mut self, response: NetResponse) -> Step {
+        // A blocked redirect cannot be followed, even back to our origin.
+        if self.tainting == Tainting::Opaque && !resource_allowed(&self.page_origin, &response) {
+            return Step::Deliver(Err("Cross-Origin-Resource-Policy blocked the resource".into()));
+        }
         if !is_redirect_status(response.status) {
             return Step::Deliver(self.finish(response));
         }
@@ -997,7 +1049,21 @@ pub(crate) fn fetch_module(
     referrer_policy: ReferrerPolicy,
     done: impl FnOnce(&mut Cx<'_>, crate::net::NetResult) + 'static,
 ) {
-    let out = Outgoing {
+    let out = cors_script_request(page, url, include, destination, referrer, referrer_policy);
+    send_with_cache(page, out, RequestCache::NoStore, move |cx, result| {
+        done(cx, result.map(|r| r.response))
+    });
+}
+
+pub(crate) fn cors_script_request(
+    page: &PageState,
+    url: Url,
+    include: bool,
+    destination: &'static str,
+    referrer: Option<Url>,
+    referrer_policy: ReferrerPolicy,
+) -> Outgoing {
+    Outgoing {
         force_preflight: false,
         blob: crate::file_api::resolve_blob(page, &url),
         method: "GET".into(),
@@ -1016,10 +1082,7 @@ pub(crate) fn fetch_module(
         referrer_policy,
         kind: RequestKind::Script,
         site: None,
-    };
-    send_with_cache(page, out, RequestCache::NoStore, move |cx, result| {
-        done(cx, result.map(|r| r.response))
-    });
+    }
 }
 
 /// Decode-only GET for images and media. The normal Fetch API cannot turn

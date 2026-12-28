@@ -5,8 +5,9 @@
     constructor(url, options = {}) {
       super();
       if (!arguments.length) throw new TypeError("A script URL is required");
+      if (typeof options === "symbol") throw new TypeError("Invalid shared worker name");
       const [worker, port] = connect(String(url),
-        typeof options === "string" ? {name: options} : options);
+        options != null && Object(options) !== options ? {name: String(options)} : options);
       ports.set(this, port);
       worker.addEventListener("error", e => {
         const event = new ErrorEvent("error", {message:e.message, filename:e.filename, cancelable:true});

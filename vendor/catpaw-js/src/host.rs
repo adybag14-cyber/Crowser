@@ -116,6 +116,13 @@ pub trait ScriptHost {
     /// otherwise.
     fn exception_value(&mut self, exception: &Exception) -> Value;
 
+    /// Associate an error location with its actual script exception, so
+    /// a caught exception cannot affect the next uncaught one.
+    fn remember_exception_site(&mut self, _value: &Value, _site: SourceSite) {}
+    fn exception_site(&mut self, _exception: &Exception) -> Option<SourceSite> {
+        None
+    }
+
     /// A human-readable rendering of an exception (message and, when the
     /// engine has one, a stack).
     fn describe_exception(&mut self, exception: &Exception) -> String;

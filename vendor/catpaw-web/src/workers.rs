@@ -202,20 +202,43 @@ pub fn worker_error_at(
     event_loop::queue_task(page, "worker error", move |cx| {
         let object = cx.page.workers.objects.borrow().get(&worker).copied();
         if let Some(object) = object {
-            let mut event = Event::new("error", false, true, cx.page.clock.peek());
-            event.iface = InterfaceId::ErrorEvent;
-            event.trusted = true;
-            event.data = EventData::Error {
-                message,
-                filename,
-                lineno: 0,
-                colno: 0,
-                error: Value::Undefined,
+            let make_event = |cx: &mut Cx<'_>| {
+                let mut event = Event::new("error", false, true, cx.page.clock.peek());
+                event.iface = InterfaceId::ErrorEvent;
+                event.trusted = true;
+                event.data = EventData::Error {
+                    message: message.clone(),
+                    filename: filename.clone(),
+                    lineno: 0,
+                    colno: 0,
+                    error: Value::Null,
+                };
+                cx.page.alloc(event)
             };
-            let event = cx.page.alloc(event);
+            let event = make_event(cx);
             cx.pin(event);
-            events::dispatch(cx, EventTargetRef::Object(object), event);
+            let proceed = events::dispatch(cx, EventTargetRef::Object(object), event);
             cx.unpin(event);
+            // An uncanceled runtime error in a dedicated worker is
+            // reported to its owner. A load failure stops at the worker.
+            if proceed
+                && !ended
+                && !cx
+                    .page
+                    .workers
+                    .shared
+                    .borrow()
+                    .values()
+                    .any(|&w| w == worker)
+            {
+                let owner_error = make_event(cx);
+                cx.pin(owner_error);
+                let uncanceled = events::dispatch(cx, EventTargetRef::Window, owner_error);
+                cx.unpin(owner_error);
+                if uncanceled {
+                    cx.page.errors.borrow_mut().push(message);
+                }
+            }
         }
         if ended {
             release(cx, worker);
@@ -667,12 +690,20 @@ impl web::WorkerGlobalScopeImpl for Web {
             let url = cx.page.resolve_url(input).ok_or_else(|| {
                 Exception::dom("SyntaxError", format!("'{input}' is not a valid URL"))
             })?;
-            resolved.push(url);
+            // Resolve the complete list, including blob URL entries,
+            // before any imported script gets a chance to revoke them.
+            let local =
+                (url.scheme() == "blob").then(|| crate::file_api::resolve_blob(cx.page, &url));
+            resolved.push((url, local));
         }
-        for url in resolved {
+        for (url, local) in resolved {
             let mut request = NetRequest::get(url.clone(), RequestKind::Script);
             request.referrer = crate::referrer::for_document(cx.page, &url);
-            let response = net::fetch_blocking(cx.page, request).map_err(|e| {
+            let response = match local {
+                Some(entry) => net::blob_response(&url, entry, None),
+                None => net::fetch_blocking(cx.page, request),
+            }
+            .map_err(|e| {
                 Exception::dom(
                     "NetworkError",
                     format!("importScripts failed for {url}: {e}"),
@@ -696,7 +727,13 @@ impl web::WorkerGlobalScopeImpl for Web {
             ) {
                 let cross = matches!(response.url.scheme(), "http" | "https")
                     && frames::origin_of(&response.url) != frames::origin_of(&cx.page.url.borrow());
-                *cx.page.workers.error_site.borrow_mut() = if cross {
+                // A nested import can propagate the original exception
+                // through multiple script evaluations. Preserve its site
+                // unless this boundary must suppress cross-origin details.
+                if !cross && cx.script.exception_site(&error).is_some() {
+                    return Err(error);
+                }
+                let location = if cross {
                     site
                 } else {
                     Some(catpaw_js::SourceSite {
@@ -706,14 +743,16 @@ impl web::WorkerGlobalScopeImpl for Web {
                         function: String::new(),
                     })
                 };
-                cx.page.queue_microtask(|cx| {
-                    cx.page.workers.error_site.borrow_mut().take();
-                });
-                return Err(if cross {
+                let error = if cross {
                     Exception::network("Cross-origin imported script failed")
                 } else {
                     error
-                });
+                };
+                let value = cx.script.exception_value(&error);
+                if let Some(site) = location {
+                    cx.script.remember_exception_site(&value, site);
+                }
+                return Err(Exception::Value(value));
             }
         }
         Ok(())

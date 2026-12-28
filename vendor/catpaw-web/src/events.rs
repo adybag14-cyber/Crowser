@@ -1153,6 +1153,11 @@ pub(crate) fn report_with_message(cx: &mut Cx<'_>, exception: &Exception, text: 
         cx.page.errors.borrow_mut().push(text.clone());
     }
     let site = cx.page.workers.error_site.borrow_mut().take();
+    let site = if worker {
+        cx.script.exception_site(exception).or(site)
+    } else {
+        site
+    };
 
     // An exception thrown while one is being reported is only logged.
     let handled = if cx.page.reporting_error.replace(true) {

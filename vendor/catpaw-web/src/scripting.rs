@@ -696,10 +696,26 @@ fn prepare(cx: &mut Cx<'_>, el: NodeId, parser_inserted: bool) {
             .insert(url.to_string(), policy);
     }
 
+    let cors = cx
+        .dom()
+        .attr(el, "crossorigin")
+        .map(|s| s.eq_ignore_ascii_case("use-credentials"));
+    let use_cors = module || cors.is_some() && matches!(url.scheme(), "http" | "https");
+    let include = cors.unwrap_or(false);
     if parser_inserted && !module && !is_async && !is_defer {
         // The parser waits for the script, but the window can still paint
         // and run timers while a network response is outstanding.
-        let result = if cx.page.scripts.parser_script_depth.get() == 0
+        let result = if use_cors {
+            let out = crate::cors::cors_script_request(
+                cx.page,
+                url.clone(),
+                include,
+                "script",
+                request.referrer,
+                policy,
+            );
+            crate::cors::send_blocking(cx.page, out).map(|r| r.response)
+        } else if cx.page.scripts.parser_script_depth.get() == 0
             && cx.page.scripts.render_links.borrow().is_some()
             && (cx.page.raf.borrow().is_requested()
                 || cx
@@ -715,21 +731,29 @@ fn prepare(cx: &mut Cx<'_>, el: NodeId, parser_inserted: bool) {
         } else {
             net::fetch_blocking(cx.page, request)
         };
+        let result = if use_cors {
+            result
+        } else {
+            enforce_script_policy(cx.page, result)
+        };
         execute_fetched(cx, el, &url, result, true, false);
         return;
     }
 
-    let include = cx
-        .dom()
-        .attr(el, "crossorigin")
-        .is_some_and(|s| s.eq_ignore_ascii_case("use-credentials"));
     if parser_inserted && !is_async && (module || is_defer) {
         // Fetched while parsing continues; run in order when it ends.
         let result = Rc::new(RefCell::new(None));
         let slot = result.clone();
-        start_script(cx.page, request, module, include, move |_cx, outcome| {
-            *slot.borrow_mut() = Some(outcome);
-        });
+        start_script(
+            cx.page,
+            request,
+            module,
+            cors,
+            policy,
+            move |_cx, outcome| {
+                *slot.borrow_mut() = Some(outcome);
+            },
+        );
         cx.page.scripts.deferred.borrow_mut().push(Deferred {
             element: el,
             url,
@@ -750,49 +774,63 @@ fn prepare(cx: &mut Cx<'_>, el: NodeId, parser_inserted: bool) {
             module,
             pending: Pending::Fetch(slot.clone()),
         });
-        start_script(cx.page, request, module, include, move |cx, outcome| {
-            *slot.borrow_mut() = Some(outcome);
-            // A response can arrive while the current module graph is
-            // being linked. A later task can run its own dependency jobs.
-            queue_task(cx.page, "ordered scripts", |cx| {
-                loop {
-                    let item = {
-                        let mut ordered = cx.page.scripts.ordered.borrow_mut();
-                        let Some(front) = ordered.front() else {
-                            break;
+        start_script(
+            cx.page,
+            request,
+            module,
+            cors,
+            policy,
+            move |cx, outcome| {
+                *slot.borrow_mut() = Some(outcome);
+                // A response can arrive while the current module graph is
+                // being linked. A later task can run its own dependency jobs.
+                queue_task(cx.page, "ordered scripts", |cx| {
+                    loop {
+                        let item = {
+                            let mut ordered = cx.page.scripts.ordered.borrow_mut();
+                            let Some(front) = ordered.front() else {
+                                break;
+                            };
+                            let Pending::Fetch(ready) = &front.pending else {
+                                break;
+                            };
+                            let Some(result) = ready.borrow_mut().take() else {
+                                break;
+                            };
+                            (ordered.pop_front().expect("ready head"), result)
                         };
-                        let Pending::Fetch(ready) = &front.pending else {
-                            break;
-                        };
-                        let Some(result) = ready.borrow_mut().take() else {
-                            break;
-                        };
-                        (ordered.pop_front().expect("ready head"), result)
-                    };
-                    let (entry, result) = item;
-                    execute_fetched(cx, entry.element, &entry.url, result, false, entry.module);
-                    unblock_load(cx.page);
-                }
-            });
-        });
+                        let (entry, result) = item;
+                        execute_fetched(cx, entry.element, &entry.url, result, false, entry.module);
+                        unblock_load(cx.page);
+                    }
+                });
+            },
+        );
         return;
     }
 
     // Unordered scripts run as soon as their own fetch completes.
     block_load(cx.page);
-    start_script(cx.page, request, module, include, move |cx, outcome| {
-        let execute = move |cx: &mut Cx<'_>| {
-            execute_fetched(cx, el, &url, outcome, false, module);
-            unblock_load(cx.page);
-        };
-        if module {
-            // The asynchronous job executor may itself be pumping the
-            // network. Do not fire load before that executor can run.
-            queue_task(cx.page, "external module", execute);
-        } else {
-            execute(cx);
-        }
-    });
+    start_script(
+        cx.page,
+        request,
+        module,
+        cors,
+        policy,
+        move |cx, outcome| {
+            let execute = move |cx: &mut Cx<'_>| {
+                execute_fetched(cx, el, &url, outcome, false, module);
+                unblock_load(cx.page);
+            };
+            if module {
+                // The asynchronous job executor may itself be pumping the
+                // network. Do not fire load before that executor can run.
+                queue_task(cx.page, "external module", execute);
+            } else {
+                execute(cx);
+            }
+        },
+    );
 }
 
 fn script_policy(page: &PageState, el: NodeId) -> ReferrerPolicy {
@@ -853,14 +891,24 @@ pub fn module_credentials(page: &PageState, base: &Url, target: &Url) -> bool {
     *credentials.entry(target.to_string()).or_insert(include)
 }
 
+fn enforce_script_policy(page: &PageState, result: NetResult) -> NetResult {
+    let response = result?;
+    if !crate::cors::resource_allowed(&crate::cors::request_origin(page), &response) {
+        return Err("Cross-Origin-Resource-Policy blocked a script".into());
+    }
+    Ok(response)
+}
+
 fn start_script(
     page: &PageState,
     request: NetRequest,
     module: bool,
-    include: bool,
+    cors: Option<bool>,
+    policy: ReferrerPolicy,
     done: impl FnOnce(&mut Cx<'_>, NetResult) + 'static,
 ) {
     if module {
+        let include = cors.unwrap_or(false);
         page.scripts
             .credentials
             .borrow_mut()
@@ -876,8 +924,22 @@ fn start_script(
             policy,
             done,
         );
+    } else if let Some(include) = cors
+        && matches!(request.url.scheme(), "http" | "https")
+    {
+        crate::cors::fetch_module(
+            page,
+            request.url,
+            include,
+            "script",
+            request.referrer,
+            policy,
+            done,
+        );
     } else {
-        net::start_request(page, request, done);
+        net::start_request(page, request, move |cx, result| {
+            done(cx, enforce_script_policy(cx.page, result))
+        });
     }
 }
 
@@ -1149,6 +1211,7 @@ fn preload_scripts(page: &PageState, html: &str) {
         // Module requests and their redirects need the origin/credentials
         // policy chosen for the script at preparation time.
         if tag_attribute(tag, "referrerpolicy").is_some()
+            || tag_attribute(tag, "crossorigin").is_some()
             || page.scripts.document_policy.get().is_some()
             || classify(tag_attribute(tag, "type"), tag_attribute(tag, "language"))
                 != ScriptKind::Classic

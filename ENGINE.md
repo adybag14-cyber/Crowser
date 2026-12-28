@@ -839,3 +839,7 @@ The painter samples already composited pixels within the backdrop root. It mirro
 The layout engine resolves CSS math trees against laid-out anchors and handles their fallbacks before computing used lengths. Position areas include external anchor extents. Sizing uses the effective containing block and the relevant scrollable padding area. The CSSOM exposes CSSPositionTryRule and its editable descriptor block. Cross-tree anchor scoping, some vertical fit-content sizing, animation interpolation and fragmented containing blocks remain partial.
 
 Text runs preserve the DOM owner of a collapsed space across span boundaries. Ranges in one highlight are united before alpha compositing. Highlight decorations use the decorating style and actual glyph metrics including underline thickness and offsets. Selection colors, joined ligatures and overlapping highlights with inherited colors still have differences.
+
+### Cross-origin resources and workers
+
+The HTTP Fetch path checks Cross-Origin-Resource-Policy on no-CORS responses before consuming bytes or following redirects. It compares origins and registrable domains and enforces the HTTPS boundary for same-site policies. Cross-origin classic scripts with a crossorigin setting use the CORS loader. This step does not provide full embedder isolation or complete COEP enforcement. Worker exception metadata uses a bounded weak-reference table, so caught failures do not set a location on the next unrelated exception. ImageData can share a cloned array view with other references in the transferred graph.

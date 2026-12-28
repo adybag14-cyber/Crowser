@@ -285,6 +285,7 @@ pub struct Runtime {
     window_cache: RefCell<SameObjectCache>,
     /// `WeakRef` and `WeakRef.prototype.deref`, captured at startup.
     weak_ref: RefCell<Option<(JsObject, JsObject)>>,
+    error_locations: RefCell<Vec<(JsObject, catpaw_js::SourceSite)>>,
     pub(crate) prelude: RefCell<Option<Prelude>>,
     typed: RefCell<[Option<JsObject>; 4]>,
     builtins: RefCell<HashMap<&'static str, JsValue>>,
@@ -441,6 +442,7 @@ impl Runtime {
             objects: RefCell::new(HashMap::new()),
             window_cache: RefCell::new(Vec::new()),
             weak_ref: RefCell::new(None),
+            error_locations: RefCell::new(Vec::new()),
             prelude: RefCell::new(None),
             typed: RefCell::new([None, None, None, None]),
             builtins: RefCell::new(HashMap::new()),
@@ -595,6 +597,49 @@ impl Runtime {
             },
         );
         wrapper.into()
+    }
+
+    /// Keep only weak handles. A retained Error can be rethrown by an
+    /// imported script even after its initial microtask checkpoint.
+    pub(crate) fn remember_site(
+        &self,
+        value: &JsValue,
+        site: catpaw_js::SourceSite,
+        ctx: &mut Context,
+    ) {
+        if !value.is_object() {
+            return;
+        }
+        let Some(constructor) = self.weak_ref.borrow().as_ref().map(|(c, _)| c.clone()) else {
+            return;
+        };
+        let Ok(weak) = constructor.construct(std::slice::from_ref(value), None, ctx) else {
+            return;
+        };
+        let mut locations = self.error_locations.borrow_mut();
+        if locations.len() >= 64 {
+            locations.remove(0);
+        }
+        locations.push((weak, site));
+    }
+
+    pub(crate) fn error_site(
+        &self,
+        value: &JsValue,
+        ctx: &mut Context,
+    ) -> Option<catpaw_js::SourceSite> {
+        if !value.is_object() {
+            return None;
+        }
+        let locations = self.error_locations.borrow();
+        for (weak, site) in locations.iter().rev() {
+            if let Some(object) = self.weak_deref(weak, ctx)
+                && value.strict_equals(&object.into())
+            {
+                return Some(site.clone());
+            }
+        }
+        None
     }
 
     fn weak_deref(&self, weak: &JsObject, ctx: &mut Context) -> Option<JsObject> {
@@ -5764,6 +5809,35 @@ fn group_class(ctx: &mut Context, name: &'static str) -> JsResult<JsValue> {
 pub(crate) fn canvas_codec(ctx: &mut Context) -> JsValue {
     let helper = NativeFunction::from_copy_closure(|_, args, ctx| {
         let rt = runtime(ctx);
+        match arg(args, 0)
+            .as_string()
+            .map(|s| s.to_std_string_escaped())
+            .as_deref()
+        {
+            Some("pixels") => {
+                use catpaw_web::{Web, generated::ImageDataImpl};
+                let image = arg(args, 1);
+                let Ok(id) = this_object(image, I::ImageData, ctx) else {
+                    return Ok(JsValue::undefined());
+                };
+                let (w, h) = with_cx(ctx, |cx| -> catpaw_js::Fallible<_> {
+                    Ok((Web::width(cx, id)?, Web::height(cx, id)?))
+                })
+                .map_err(|e| exception_to_js(e, ctx))?;
+                let data = image_data_getter(image, &[], ctx)?;
+                return Ok(
+                    JsArray::from_iter([data, JsValue::from(w), JsValue::from(h)], ctx).into(),
+                );
+            }
+            Some("image") => {
+                rt.ensure(I::ImageData, ctx)?;
+                let ctor = rt.constructors.borrow()[I::ImageData as usize]
+                    .clone()
+                    .ok_or_else(illegal_invocation)?;
+                return ctor.construct(&args[1..], None, ctx).map(JsValue::from);
+            }
+            _ => (),
+        }
         if !rt.builtins.borrow().contains_key("canvasTransfer") {
             ctx.global_object()
                 .get(js_string!("OffscreenCanvas"), ctx)?;

@@ -666,6 +666,20 @@ impl ScriptHost for BoaHost<'_> {
         }
     }
 
+    fn remember_exception_site(&mut self, value: &Value, site: catpaw_js::SourceSite) {
+        let value = self.js_value(value);
+        self.rt.remember_site(&value, site, self.ctx);
+    }
+
+    fn exception_site(&mut self, exception: &Exception) -> Option<catpaw_js::SourceSite> {
+        let value = match exception {
+            Exception::Thrown(root) => rt::rooted(root),
+            Exception::Value(value) => self.js_value(value),
+            _ => return None,
+        };
+        self.rt.error_site(&value, self.ctx)
+    }
+
     fn describe_exception(&mut self, exception: &Exception) -> String {
         match exception {
             Exception::Value(value) => {

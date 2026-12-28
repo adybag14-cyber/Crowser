@@ -92,6 +92,12 @@
           if (item.detached) fail();
           records.push([kind, bytes.push(item) - 1, item.resizable ? item.maxByteLength : null]);
           break;
+        case "ImageData": {
+          const pixels = canvas("pixels", item);
+          if (!pixels || pixels[0].buffer.detached) fail();
+          records.push([kind, ref(pixels[0]), pixels[1], pixels[2]]);
+          break;
+        }
         case "OffscreenCanvas":
         case "ImageBitmap": {
           if(kind==="OffscreenCanvas" && !graphics.has(item)) fail();
@@ -188,7 +194,7 @@
         case "WebAssembly.Module": objects[i] = wasm(bytes[a],true); break;
         case "Blob": objects[i] = new Blob([bytes[a]], {type:b}); break;
         case "File": objects[i] = new File([bytes[a]], c, {type:b, lastModified:d}); break;
-        case "view": break;
+        case "ImageData": case "view": break;
         default: fail();
       }
     }
@@ -198,6 +204,12 @@
       if (type !== "DataView" && !Object.hasOwn(typed, type)) fail();
       const Ctor = type === "DataView" ? DataView : typed[type];
       objects[i] = new Ctor(deref(buffer), offset, length);
+    }
+    // ImageData owns a typed array that can also appear elsewhere in
+    // the graph. Reuse that view after the backing buffers are decoded.
+    for (let i = 0; i < records.length; i++) {
+      const [kind, view, width, height] = records[i];
+      if (kind === "ImageData") objects[i] = canvas("image", deref(view), width, height);
     }
     for (let i = 0; i < records.length; i++) {
       const [kind, entries, , cause, hasCause, stack] = records[i], result = objects[i];
