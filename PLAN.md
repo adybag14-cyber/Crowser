@@ -666,3 +666,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Update embedded viewport geometry independently from capture, measure child observer targets and support controller responses to beforeunload.
 
 - [x] Measure classic script calls and CSS matching on demand. Verify UTF-16 source retrieval, per-session counts and context cancellation on real upstream clients.
+
+- [x] Handle opt-in document authentication, disallow challenge reuse and verify header removal on a cross-origin redirect.

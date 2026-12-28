@@ -20,6 +20,7 @@ pub struct Session {
     #[serde(skip)]
     pub permissions: catpaw_web::permissions::Permissions,
 }
+#[derive(Clone)]
 pub struct Input {
     pub url: Url,
     pub status: u16,
@@ -33,6 +34,59 @@ pub struct Input {
     /// response object still uses its single-value JSON representation.
     pub response_fields: Vec<(String, String)>,
 }
+/// Suspend a challenged document before parsing the unauthorized body.
+/// The controller can decline and use that exact response without refetching.
+pub struct Challenge {
+    pub realm: String,
+    pub input: Input,
+}
+impl std::fmt::Debug for Challenge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HTTP authentication challenge")
+    }
+}
+impl std::fmt::Display for Challenge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(self, f)
+    }
+}
+impl std::error::Error for Challenge {}
+
+fn basic_realm(input: &Input) -> Option<String> {
+    let url = &input.url;
+    let local = match url.host()? {
+        url::Host::Ipv4(addr) => addr.is_loopback(),
+        url::Host::Ipv6(addr) => addr.is_loopback(),
+        url::Host::Domain(name) => name == "localhost",
+    };
+    if input.status != 401
+        || (url.scheme() != "https" && !local)
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return None;
+    }
+    for (name, value) in &input.response_fields {
+        if !name.eq_ignore_ascii_case("www-authenticate") {
+            continue;
+        }
+        let Some((scheme, parameters)) = value.trim().split_once(char::is_whitespace) else {
+            continue;
+        };
+        if !scheme.eq_ignore_ascii_case("basic") {
+            continue;
+        }
+        for param in parameters.split(',') {
+            if let Some((name, realm)) = param.trim().split_once('=')
+                && name.trim().eq_ignore_ascii_case("realm")
+            {
+                return Some(realm.trim().trim_matches('"').to_string());
+            }
+        }
+    }
+    None
+}
+
 pub fn parse_url(s: &str) -> Result<Url> {
     let s = s.trim();
     let raw = if s.get(..5).is_some_and(|t| t.eq_ignore_ascii_case("file:")) {
@@ -277,6 +331,13 @@ impl Session {
         mut url: Url,
         interactive: bool,
     ) -> Result<Input> {
+        if let Some(denied) = &j.denied_response {
+            ensure!(
+                j.observe_http && denied.input.url == url,
+                "Mismatched challenge"
+            );
+            return Ok(denied.input.clone());
+        }
         let mut status = 0;
         let mut headers = json!({});
         let mut response_fields = Vec::new();
@@ -354,6 +415,12 @@ impl Session {
                                 .context("bad_request: invalid header value")?,
                         );
                     }
+                    if let Some((expected, header)) = &j.challenge_header {
+                        ensure!(j.observe_http && expected == &url, "Mismatched challenge");
+                        request
+                            .headers
+                            .insert(http::header::AUTHORIZATION, header.clone());
+                    }
                     let (resp, jar) =
                         document_request(opt, &url, request, j.navigation_cancel.as_deref())?;
                     self.jar = Some(jar);
@@ -406,7 +473,7 @@ impl Session {
             html.len() <= 64 * 1024 * 1024,
             "too_large: document limit exceeded"
         );
-        Ok(Input {
+        let input = Input {
             url,
             status,
             html,
@@ -416,7 +483,16 @@ impl Session {
             raw_source,
             headers,
             response_fields,
-        })
+        };
+        if j.observe_http
+            && j.pause_for_auth
+            && !j.insecure
+            && input.html.len() <= 4 * 1024 * 1024
+            && let Some(realm) = basic_realm(&input)
+        {
+            return Err(Challenge { realm, input }.into());
+        }
+        Ok(input)
     }
 }
 pub fn host_blocked(j: &Job, url: &Url) -> bool {

@@ -767,3 +767,7 @@ A size change updates the child’s viewport and stylesheet engine before the qu
 ### Controller code coverage and cancellation
 
 Script collection is off by default. In a tracked document, the bytecode compiler supplies function identities and UTF-16 spans. The VM records actual entries and the controller computes per-session deltas. The bounded journal covers classic scripts and named eval sources. It does not provide statement counts or full module coverage. CSS usage samples the active author sheets and checks matching selectors, including media groups, at controller turns. It can miss transient states and complex conditional rules. A pending document GET now responds to controller cancellation without resending the request.
+
+### Controller HTTP authentication
+
+The Fetch domain can pause a challenged top-level document before it is committed. A matching client can decline or provide a single Basic response. The controller does not retain the supplied credentials for another origin or later navigation. The initial implementation covers server challenges on HTTPS and loopback with standard verification enabled. Proxy negotiation, child-frame challenges and repeated sign-in prompts are outside this implementation.

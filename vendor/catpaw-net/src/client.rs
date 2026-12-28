@@ -1028,7 +1028,7 @@ impl NetClient {
         &self,
         method: Method,
         url: &Url,
-        options: RequestOptions,
+        mut options: RequestOptions,
         observer: Option<&StreamObserver<'_>>,
     ) -> Result<Response, NetError> {
         let mut method = method;
@@ -1109,6 +1109,12 @@ impl NetClient {
                 if switch_to_get {
                     method = Method::GET;
                     body = None;
+                }
+                if location.origin() != url.origin() {
+                    // Credentials belong to the challenged origin, including
+                    // its port. A later hop back must not restore them.
+                    options.headers.remove(http::header::AUTHORIZATION);
+                    options.headers.remove(http::header::COOKIE);
                 }
                 chain.push(url);
                 url = location;

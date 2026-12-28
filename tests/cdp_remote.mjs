@@ -506,6 +506,68 @@ try {
   } finally {
     await rmdir(downloadDir);
   }
+  const attempts=[], forwarded=[];
+  const destination=createServer((req,res)=>{
+    forwarded.push(!!req.headers.authorization);
+    res.setHeader("Content-Type","text/html");
+    res.end("<!doctype html><title>Next</title>ok");
+  });
+  destination.listen(0,"127.0.0.1");
+  await once(destination,"listening");
+  const firstOrigin=createServer((req,res)=>{
+    attempts.push(!!req.headers.authorization);
+    if(!req.headers.authorization){
+      res.writeHead(401,{"Content-Type":"text/html","WWW-Authenticate":'Basic realm="private fixture"'});
+      res.end("<!doctype html><title>Denied</title>");
+      return;
+    }
+    res.writeHead(302,{Location:"http://127.0.0.1:"+destination.address().port+"/"});
+    res.end();
+  });
+  firstOrigin.listen(0,"127.0.0.1");
+  await once(firstOrigin,"listening");
+  const challengeContext=await send("Target.createBrowserContext");
+  try {
+    const {targetId}=await send("Target.createTarget",{...challengeContext,url:"about:blank"});
+    const {sessionId}=await send("Target.attachToTarget",{targetId,flatten:true});
+    const command=(method,params={})=>send(method,params,sessionId);
+    const url="http://127.0.0.1:"+firstOrigin.address().port+"/";
+    const event=async method=>{
+      for(let i=0;i<200;i++){
+        const result=notifications.find(n=>n.sessionId===sessionId&&n.method===method);
+        if(result)return result.params;
+        await new Promise(resolve=>setTimeout(resolve,10));
+      }
+      throw new Error("Missing "+method);
+    };
+    await command("Fetch.enable",{handleAuthRequests:true});
+    for(const answer of ["CancelAuth","ProvideCredentials"]){
+      notifications.length=0;
+      const navigation=command("Page.navigate",{url});
+      const {requestId}=await event("Fetch.requestPaused");
+      await command("Fetch.continueRequest",{requestId});
+      const challenge=await event("Fetch.authRequired");
+      assert.equal(challenge.authChallenge.origin,new URL(url).origin);
+      assert.equal(challenge.authChallenge.realm,"private fixture");
+      assert.equal(challenge.requestId,requestId);
+      const authChallengeResponse=answer==="CancelAuth"?{response:answer}:
+        {response:answer,username:"test-client",password:"test-fixture"};
+      await command("Fetch.continueWithAuth",{requestId,authChallengeResponse});
+      await navigation;
+      assert.equal((await command("Runtime.evaluate",{expression:"document.title"})).result.value,
+        answer==="CancelAuth"?"Denied":"Next");
+      await assert.rejects(command("Fetch.continueWithAuth",{requestId,authChallengeResponse}),/challenge/);
+    }
+    assert.deepEqual(attempts,[false,false,true]);
+    assert.deepEqual(forwarded,[false]);
+    console.log("Cancelled, single-use and cross-origin redirect HTTP authorization checks passed");
+  } finally {
+    destination.close();
+    firstOrigin.close();
+    destination.closeAllConnections();
+    firstOrigin.closeAllConnections();
+    await send("Target.disposeBrowserContext",challengeContext);
+  }
   const {targetId:kept}=await send("Target.createTarget",{url:"about:blank"});
   const {browserContextId}=await send("Target.createBrowserContext",{disposeOnDetach:true});
   const {targetId:transient}=await send("Target.createTarget",{url:"about:blank",browserContextId});

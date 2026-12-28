@@ -39,6 +39,12 @@ pub struct Job {
     pub inspector_bindings: Vec<String>,
     #[serde(skip)]
     pub track_scripts: bool,
+    #[serde(skip)]
+    pub pause_for_auth: bool,
+    #[serde(skip)]
+    pub denied_response: Option<std::sync::Arc<crate::net::Challenge>>,
+    #[serde(skip)]
+    pub challenge_header: Option<(url::Url, http::HeaderValue)>,
     /// Controller-owned cancellation for an in-flight navigation.
     #[serde(skip)]
     pub navigation_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
@@ -118,6 +124,9 @@ impl Default for Job {
             observe_http: false,
             inspector_bindings: Vec::new(),
             track_scripts: false,
+            pause_for_auth: false,
+            denied_response: None,
+            challenge_header: None,
             navigation_cancel: None,
             emulation: V::Null,
             permissions: None,

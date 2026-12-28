@@ -17,6 +17,8 @@ use std::{
 };
 use tungstenite::{Message, WebSocket};
 
+#[path = "cdp_auth.rs"]
+mod auth;
 #[path = "cdp_coverage.rs"]
 mod coverage;
 #[path = "cdp_dom.rs"]
@@ -96,6 +98,7 @@ struct Connection {
     trace: bool,
     intercepts: HashMap<String, V>,
     pending: HashMap<String, Paused>,
+    challenges: HashMap<String, auth::Waiting>,
     evaluations: Vec<RemoteWait>,
     deferred: Option<RemoteWait>,
     requests: HashMap<String, (String, u64, String)>,
@@ -167,6 +170,7 @@ impl Connection {
             trace: opts.tools.trace,
             intercepts: HashMap::new(),
             pending: HashMap::new(),
+            challenges: HashMap::new(),
             evaluations: Vec::new(),
             deferred: None,
             requests: HashMap::new(),
@@ -254,6 +258,8 @@ impl Connection {
         self.dom_views.retain(|(owner, _), _| owner != sid);
         self.screencast.remove(sid);
         self.pending.retain(|_, p| p.sid != sid);
+        self.challenges
+            .retain(|_, c| c.session != sid && c.navigation.sid != sid);
         self.enabled.retain(|key| {
             key.split_once(':')
                 .is_none_or(|(session, _)| session != sid)
@@ -1029,12 +1035,21 @@ impl Connection {
                     return self.finished(frame, loader, result);
                 }
             }
+            "Fetch.continueWithAuth" => return self.answer_challenge(p),
             "Fetch.enable" => {
+                let key = format!("{}:Fetch.auth", self.sid);
+                if p["handleAuthRequests"] == true {
+                    self.enabled.insert(key);
+                } else {
+                    self.enabled.remove(&key);
+                }
                 self.intercepts
                     .insert(self.sid.clone(), p["patterns"].clone());
                 self.fetch_config(Some(&p["patterns"]))?;
             }
             "Fetch.disable" => {
+                self.enabled.remove(&format!("{}:Fetch.auth", self.sid));
+                self.cancel_challenges()?;
                 self.intercepts.remove(&self.sid);
                 self.fetch_config(None)?;
             }
@@ -2370,12 +2385,27 @@ impl Connection {
                             self.b.config.headers.insert(name.into(), value.into());
                         }
                     }
+                    self.b.config.pause_for_auth =
+                        self.enabled.contains(&format!("{sid}:Fetch.auth"))
+                            && self.challenges.len() < 8;
                     let result = self.b.goto(p["url"].as_str().unwrap_or(&pending.url), None);
+                    self.b.config.pause_for_auth = false;
                     self.b.config.headers = saved;
                     result
                 }
             }
         })();
+        let loaded = match loaded {
+            Err(error) => match error.downcast::<crate::net::Challenge>() {
+                Ok(challenge) => {
+                    self.sid = sid;
+                    self.prompt_challenge(id, pending, challenge);
+                    return Ok(json!({}));
+                }
+                Err(error) => Err(error),
+            },
+            ok => ok,
+        };
         let nav = self.finished(pending.frame, pending.loader, loaded);
         self.sid = sid;
         let mut answer = json!({"id":pending.id,"result":nav?});
