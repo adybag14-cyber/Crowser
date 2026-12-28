@@ -2,6 +2,18 @@
 
 Source snapshot [7930f96](https://github.com/context-dot-dev/blood-browser/tree/7930f96fe879378198cea02b83ea434246986418), reference executable v0.1.1 on Linux x86-64. Target a standalone Cargo build with no runtime dependency on Blood, Node or Chromium.
 
+## 0.3.0 sprint · 28–29 December 2026
+
+The sprint runs from 13:48 UTC to 01:48 UTC. Keep the Rust engine independent. The target for a full release is 0.3.0. Reuse one mutable build tree for development and retire intermediate binaries once their results have been recorded.
+
+- [x] Verify local and remote main against the dev.135 evidence. Restore the pinned WPT suite and both reference browsers. Keep the archived controls intact.
+- [ ] Improve same-origin frames, navigation, script execution and event delivery. Keep cross-origin restrictions and verify the upstream recursion cases.
+- [ ] Cover more functional files in forms, CSSOM, Fetch, workers, canvas and layout. Track individual Chromium passes missed by Crowser.
+- [ ] Improve visual rendering in the largest gaps. Include the all-white reference checks.
+- [ ] Retest all 50,743 IDs with the final CPU-specific Rust binary. Report the previous and current comparison on matching files, including lost passes and crashes.
+- [ ] Verify the full client matrix, extraction corpus and original smoke suites. Run 100 and 1,000 alternating timing pairs for each browser job.
+- [ ] Verify Windows, macOS, Linux glibc, Linux musl and Android CLI on both x64 and ARM64. Publish one full release with the verified archives and SHA256SUMS. Keep the operating system and user tool caches intact.
+
 ## Current checkpoints
 
 | Scope | Source | Evidence |
@@ -620,3 +632,7 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Reject dev.134 as a release candidate after the upstream depth suite reported a stack overflow. Add limits for nested dynamic code and regular expressions and test error recovery in dev.135.
 
 - [x] Publish dev.135 for all ten portable targets. Verify the remote tag, the checksum manifest and each uploaded archive.
+
+## Full release work log
+
+- [x] Support early same-origin frame script access, callbacks, constructors and proxy references. Keep the upstream smoke result open pending the full optimized run.

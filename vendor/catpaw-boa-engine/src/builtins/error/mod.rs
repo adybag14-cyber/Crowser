@@ -145,6 +145,12 @@ pub struct Error {
 }
 
 impl Error {
+    /// The native exception class, independent of script-defined properties.
+    #[must_use]
+    pub const fn error_kind(&self) -> ErrorKind {
+        self.tag
+    }
+
     /// Create a new [`Error`].
     #[inline]
     #[must_use]

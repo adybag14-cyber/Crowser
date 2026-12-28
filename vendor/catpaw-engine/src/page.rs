@@ -620,6 +620,53 @@ fn load(
     state.set_net(net.clone());
     state.frames.place(placement.frame, placement.tree);
     state.frames.assign_cluster(&state, &info.headers);
+    if !state.config.sandbox_origin && !state.config.sandbox_scripts {
+        let network = Rc::downgrade(net);
+        let document_start = options.document_start.clone();
+        state
+            .frames
+            .set_initial_factory(Box::new(move |parent, frame, element, count, depth| {
+                if count > MAX_FRAMES || depth > MAX_FRAME_DEPTH {
+                    return None;
+                }
+                let tree = parent.frames.tree();
+                let url = Url::parse("about:blank").ok()?;
+                let source = tree
+                    .borrow()
+                    .frame_referrer(frame, &parent.url.borrow(), &url);
+                let placement = Placement {
+                    frame,
+                    tree,
+                    viewport: Some(frames::frame_viewport(parent, element)),
+                    sandboxed_scripts: false,
+                    sandboxed_storage: false,
+                    sandboxed_domain: parent.config.sandbox_domain,
+                    history: (0, 0),
+                };
+                let child_net = Rc::new(network.upgrade()?.child());
+                let base = PageOptions {
+                    page: parent.config.clone(),
+                    net: NetConfig {
+                        user_agent: parent.config.user_agent.clone(),
+                        ..Default::default()
+                    },
+                    document_start: document_start.clone(),
+                    ..Default::default()
+                };
+                let info = DocumentInfo::local(&url, "");
+                let child = load(
+                    &child_net,
+                    &info,
+                    "",
+                    source.as_ref(),
+                    &base,
+                    &HashMap::new(),
+                    placement,
+                )
+                .ok()?;
+                Some(Box::new((child, child_net)))
+            }));
+    }
     {
         let mut document = state.document_state.borrow_mut();
         document.charset = info.encoding.to_string();
@@ -1959,23 +2006,37 @@ impl Page {
             viewport: element.map(|element| frames::frame_viewport(&parent_page, element)),
             history: (0, 0),
         };
-        let net = Rc::new(self.net.child());
-        let source = self.tree.borrow().frame_referrer(id, referrer, &info.url);
-        let boa = match load(
-            &net,
-            &info,
-            &html,
-            source.as_ref(),
-            &self.options,
-            &self.storage,
-            placement,
-        ) {
-            Ok(boa) => boa,
-            Err(e) => {
-                parent_page.log(ConsoleLevel::Error, format!("Failed to open frame: {e}"));
-                frame.fail(&parent_page);
-                return;
-            }
+        let initial = parent_page
+            .frames
+            .take_initial_window::<(BoaPage, Rc<EngineNet>)>(id);
+        let (boa, net) = if let Some(initial) = initial
+            && frames::is_initial_blank(&info.url)
+            && html.is_empty()
+            && !placement.sandboxed_storage
+            && !placement.sandboxed_scripts
+            && !placement.sandboxed_domain
+        {
+            initial
+        } else {
+            let net = Rc::new(self.net.child());
+            let source = self.tree.borrow().frame_referrer(id, referrer, &info.url);
+            let boa = match load(
+                &net,
+                &info,
+                &html,
+                source.as_ref(),
+                &self.options,
+                &self.storage,
+                placement,
+            ) {
+                Ok(boa) => boa,
+                Err(e) => {
+                    parent_page.log(ConsoleLevel::Error, format!("Failed to open frame: {e}"));
+                    frame.fail(&parent_page);
+                    return;
+                }
+            };
+            (boa, net)
         };
         let origin = if boa.page().config.sandbox_origin {
             "null".to_owned()

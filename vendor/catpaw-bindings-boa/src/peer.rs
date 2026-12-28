@@ -7,6 +7,7 @@ use catpaw_js::MessagePacket;
 fn endpoint(ctx: &mut Context, id: ObjectId) -> Option<(u64, Rc<RefCell<Context>>)> {
     let rt = runtime(ctx);
     let frame = catpaw_web::frames::frame_of_window(&rt.page, WindowRef::Remote(id))?;
+    rt.page.frames.ensure_initial_window(&rt.page, frame);
     let tree = rt.page.frames.tree();
     let result = tree.try_borrow().ok()?.same_origin_realm(&rt.page, frame);
     result
@@ -31,8 +32,26 @@ fn gone() -> JsError {
 fn busy() -> JsError {
     type_error("The frame is already running script")
 }
-fn failed(_: JsError) -> JsError {
-    type_error("The operation failed in the other window")
+fn failed(error: JsError) -> JsError {
+    use boa_engine::JsNativeError;
+    use boa_engine::builtins::error::{Error, ErrorKind};
+    // Never read a thrown object's name or message. Those can be accessors.
+    let tag = error
+        .as_opaque()
+        .and_then(JsValue::as_object)
+        .and_then(|o| o.downcast_ref::<Error>().map(|e| e.error_kind()));
+    let native = error.as_native();
+    let kind = if tag == Some(ErrorKind::Range) || native.is_some_and(|e| e.is_range()) {
+        JsNativeError::range()
+    } else if tag == Some(ErrorKind::Syntax) || native.is_some_and(|e| e.is_syntax()) {
+        JsNativeError::syntax()
+    } else if tag == Some(ErrorKind::Reference) || native.is_some_and(|e| e.is_reference()) {
+        JsNativeError::reference()
+    } else {
+        JsNativeError::typ()
+    };
+    kind.with_message("The operation failed in the other window")
+        .into()
 }
 
 // A synchronous call A -> B can invoke a callback B -> A before the
@@ -69,7 +88,9 @@ fn suspend<T>(ctx: &mut Context, call: impl FnOnce() -> JsResult<T>) -> JsResult
         }
     }
     if DEPTH.with(|v| v.get()) >= 32 {
-        return Err(type_error("Too many nested window calls"));
+        return Err(boa_engine::JsNativeError::range()
+            .with_message("Too many nested window calls")
+            .into());
     }
     DEPTH.with(|v| v.set(v.get() + 1));
     let _guard = Guard;
@@ -350,6 +371,44 @@ fn invoke_property(
     binding: &Bound,
     ctx: &mut Context,
 ) -> JsResult<JsValue> {
+    invoke(this, args, binding, ctx, false)
+}
+
+// In Boa a constructable native function receives newTarget instead of
+// the receiver. The apply trap preserves thisArg for ordinary calls.
+fn apply_callable(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let target = arg(args, 0).as_object().ok_or_else(illegal_invocation)?;
+    let args_list = JsArray::from_object(arg(args, 2).as_object().ok_or_else(illegal_invocation)?)?;
+    let count = args_list.length(ctx)?;
+    let mut forwarded = Vec::with_capacity(count as usize + 1);
+    forwarded.push(arg(args, 1).clone());
+    for i in 0..count {
+        forwarded.push(args_list.at(i as i64, ctx)?);
+    }
+    target.call(&JsValue::undefined(), &forwarded, ctx)
+}
+
+fn invoke_constructable(
+    new_target: &JsValue,
+    args: &[JsValue],
+    binding: &Bound,
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    if new_target.is_undefined() {
+        let (this, values) = args.split_first().ok_or_else(illegal_invocation)?;
+        invoke(this, values, binding, ctx, false)
+    } else {
+        invoke(&JsValue::undefined(), args, binding, ctx, true)
+    }
+}
+
+fn invoke(
+    this: &JsValue,
+    args: &[JsValue],
+    binding: &Bound,
+    ctx: &mut Context,
+    construct: bool,
+) -> JsResult<JsValue> {
     let receiver = this.as_object().and_then(|obj| imported(ctx, &obj));
     let cell = bound_context(ctx, &binding.key)?;
     borrow_context(&cell, |peer| {
@@ -363,11 +422,22 @@ fn invoke_property(
             .map(|v| transfer_property(ctx, peer, v))
             .collect::<JsResult<Vec<_>>>()?;
         bound_context(ctx, &binding.key)?;
+        let previous = peer.deadline();
+        let limit = previous.into_iter().chain(ctx.deadline()).min();
+        peer.set_deadline(limit);
         let result = suspend(ctx, || {
-            callable.call(&owner.into(), &values, peer).map_err(failed)
-        })?;
+            if construct {
+                callable
+                    .construct(&values, None, peer)
+                    .map(JsValue::from)
+                    .map_err(failed)
+            } else {
+                callable.call(&owner.into(), &values, peer).map_err(failed)
+            }
+        });
+        peer.set_deadline(previous);
         bound_context(ctx, &binding.key)?;
-        transfer_property(peer, ctx, &result)
+        transfer_property(peer, ctx, &result?)
     })
 }
 
@@ -385,7 +455,14 @@ fn transfer_property(from: &mut Context, to: &mut Context, value: &JsValue) -> J
     {
         return Ok(original.into());
     }
-    let native = source.native_of(&object, from);
+    // Looking for a platform-object marker on a user Proxy would run
+    // its get trap even before script reads a property.
+    let proxy = JsProxy::from_object(object.clone()).is_ok();
+    let native = if proxy {
+        None
+    } else {
+        source.native_of(&object, from)
+    };
     if matches!(native, Some(Native::Window)) {
         let frame = source.page.frames.id().ok_or_else(gone)?;
         return with_cx(to, |cx| catpaw_web::frames::window_of(cx, frame)).into_js(to);
@@ -405,7 +482,7 @@ fn transfer_property(from: &mut Context, to: &mut Context, value: &JsValue) -> J
                 )
         )
     );
-    if !(object.is_ordinary() || object.is_callable() || object.is_array() || live) {
+    if !(proxy || object.is_ordinary() || object.is_callable() || object.is_array() || live) {
         let data = encode(from, value)?;
         return decode(to, data);
     }
@@ -451,7 +528,14 @@ fn transfer_property(from: &mut Context, to: &mut Context, value: &JsValue) -> J
         return Ok(wrapper.into());
     }
     let binding = Bound { key };
-    let wrapper = if object.is_callable() {
+    let wrapper = if object.is_constructor() {
+        let invoke = NativeFunction::from_copy_closure_with_captures(invoke_constructable, binding);
+        let target = function(to, invoke, "windowConstructor", 0, true);
+        JsProxy::builder(target)
+            .apply(apply_callable)
+            .build(to)?
+            .into()
+    } else if object.is_callable() {
         let invoke = NativeFunction::from_copy_closure_with_captures(invoke_property, binding);
         function(to, invoke, "windowCallback", 0, false)
     } else {

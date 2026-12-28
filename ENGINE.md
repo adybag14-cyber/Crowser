@@ -701,3 +701,9 @@ Before recursive parsing, dynamic eval and Function inputs with many possible de
 ## 0.3.0-dev.135 preview
 
 [Dev.135](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.135) packages 6942aa0 and supersedes dev.133. The unmodified depth suite completed on the native and portable Linux musl x64 builds. Extremely nested input no longer exceeded the deadline in these checks, though four cross-frame callback cases still failed. The [WPT comparison](bench/wpt/0.3.0-dev.135/README.md) and [automation results](bench/dev/CONTROLLER.md) each record one fewer pass than dev.133 in their respective functional and client totals. The separate [reruns](bench/wpt/diagnostics/0.3.0-dev.135/README.md) preserve the full-run numbers.
+
+## 0.3.0 release development
+
+### Initial child windows
+
+An unsandboxed blank iframe can initialize its own JavaScript realm on first access before the parent parser returns. The scheduler adopts that realm when the frame opens. Removal, navigation and document replacement invalidate the old references. The bridge checks the active origin and document generation for each operation. It handles ordinary function calls, constructor calls and live Proxy references. It preserves standard error classes without exposing the other realm’s exception object. Opaque origins and sandboxed frames retain their access restrictions. Child DOM snapshots and navigation during parsing still have limitations.

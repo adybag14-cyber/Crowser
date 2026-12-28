@@ -318,6 +318,11 @@ struct DocumentInput {
     stream: catpaw_dom::HtmlStream,
 }
 
+// The embedding engine owns the realm and network types. Keep them
+// together until the deferred frame scheduler adopts the initial window.
+type InitialWindowFactory =
+    dyn Fn(&PageState, FrameId, NodeId, usize, u32) -> Option<Box<dyn std::any::Any>>;
+
 /// The page's place in the frame tree, its child frames, and the commands
 /// waiting for the embedder.
 #[derive(Default)]
@@ -332,6 +337,8 @@ pub struct FrameState {
     tree: RefCell<Rc<RefCell<FrameTree>>>,
     /// The child frames by their `iframe` element.
     children: RefCell<HashMap<NodeId, FrameId>>,
+    initial_factory: RefCell<Option<Box<InitialWindowFactory>>>,
+    initial_windows: RefCell<HashMap<FrameId, Box<dyn std::any::Any>>>,
     /// Readable documents are nodes in the parent's arena. A null value
     /// records that the embedding engine denied access on navigation.
     views: RefCell<HashMap<NodeId, Option<NodeId>>>,
@@ -363,6 +370,87 @@ pub struct FrameState {
 }
 
 impl FrameState {
+    pub fn set_initial_factory(&self, factory: Box<InitialWindowFactory>) {
+        *self.initial_factory.borrow_mut() = Some(factory);
+    }
+
+    /// Access to an initial blank window can precede the scheduler's first
+    /// turn. Only a pending, connected child in the current document can
+    /// request it. A committed document or a sandbox cannot be replaced here.
+    pub fn ensure_initial_window(&self, page: &PageState, frame: FrameId) {
+        let Some(parent) = self.id() else { return };
+        let Some(el) = self.element_of(frame) else {
+            return;
+        };
+        if page.config.sandbox_origin
+            || page.config.sandbox_scripts
+            || page.storage_origin().is_none()
+            || !self.pending.borrow().contains(&el)
+            || self.initial_windows.borrow().contains_key(&frame)
+        {
+            return;
+        }
+        let pending = self.commands.borrow().iter().any(|cmd| {
+            matches!(cmd,FrameCommand::Open{frame:id,element,url,srcdoc:None}
+                if *id==frame && *element==el && url.as_ref().is_none_or(is_initial_blank))
+        });
+        if !pending {
+            return;
+        }
+        {
+            let Ok(dom) = page.dom.try_borrow() else {
+                return;
+            };
+            if !dom.contains(el)
+                || !dom.is_connected(el)
+                || !dom.is_html_element(el, "iframe")
+                || dom.attr(el, "sandbox").is_some()
+            {
+                return;
+            }
+        }
+        let tree = self.tree();
+        let (count, depth) = {
+            let Ok(tree) = tree.try_borrow() else { return };
+            if tree.parent_of(frame) != Some(parent)
+                || !tree.may_read(page, frame)
+                || !tree
+                    .active_document(parent)
+                    .is_some_and(|p| std::ptr::eq(&*p, page))
+                || tree.active_document(frame).is_some()
+            {
+                return;
+            }
+            let mut depth = 0;
+            let mut ancestor = frame;
+            while let Some(owner) = tree.parent_of(ancestor) {
+                depth += 1;
+                ancestor = owner;
+            }
+            (tree.parents.len(), depth)
+        };
+        let Some(initial) = self
+            .initial_factory
+            .borrow()
+            .as_ref()
+            .and_then(|create| create(page, frame, el, count, depth))
+        else {
+            return;
+        };
+        if self.child_of(el) == Some(frame) {
+            self.initial_windows.borrow_mut().insert(frame, initial);
+        }
+    }
+
+    pub fn take_initial_window<T: 'static>(&self, frame: FrameId) -> Option<T> {
+        self.initial_windows
+            .borrow_mut()
+            .remove(&frame)?
+            .downcast::<T>()
+            .ok()
+            .map(|value| *value)
+    }
+
     pub fn assign_cluster(&self, page: &PageState, headers: &[(String, String)]) {
         // The flags of a committed document replace the initial blank
         // document's restrictions. An element edit alone never relaxes them.
@@ -551,6 +639,7 @@ impl FrameState {
     /// elsewhere).
     pub fn detach_child(&self, element: NodeId) -> Option<FrameId> {
         let frame = self.children.borrow_mut().remove(&element)?;
+        self.initial_windows.borrow_mut().remove(&frame);
         self.lazy.borrow_mut().remove(&element);
         self.generations.borrow_mut().remove(&element);
         self.clear_view(element);
@@ -1186,6 +1275,8 @@ fn open_child(page: &PageState, me: FrameId, el: NodeId, url: Option<Url>, srcdo
                 .is_some_and(|s| s.eq_ignore_ascii_case("lazy"))
     };
     *page.frames.generations.borrow_mut().entry(el).or_default() += 1;
+    // A replacement navigation invalidates the uncommitted initial realm.
+    page.frames.initial_windows.borrow_mut().remove(&frame);
     // Only the final change made before the next host turn starts a load.
     page.frames.commands.borrow_mut().retain(|c| {
         !matches!(c,

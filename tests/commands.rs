@@ -9000,3 +9000,76 @@ fn dynamic_parsing_limits_preserve_literals_and_restore_the_realm() {
         ])
     );
 }
+
+#[test]
+fn initial_blank_frame_preserves_early_globals_and_reentrant_callbacks() {
+    let result = json(&[
+        "eval",
+        "https://host.test/owner",
+        "--html",
+        r#"<!doctype html><title>Main</title>
+      <iframe id="child"></iframe>
+      <script>
+        const w=child.contentWindow;
+        w.back=n=>n+2;
+        w.eval("var own=12; function answer(n){return back(own+n)}");
+        window.initial=[w.eval("document.title"),w.answer(3),typeof window.own];
+        window.saved=w.answer;
+      </script>"#,
+        "--script",
+        r#"(()=>{
+        const values=[...initial,w===child.contentWindow,w.answer===saved,saved(1)];
+        child.remove();
+        try{saved(1)}catch(e){values.push(e.name)}
+        return values;
+      })()"#,
+    ]);
+    assert_eq!(
+        result,
+        json!(["", 17, "undefined", true, true, 15, "TypeError"])
+    );
+}
+
+#[test]
+fn initial_frame_access_respects_sandbox_and_navigation() {
+    let result = json(&[
+        "eval",
+        "https://host.test/owner",
+        "--html",
+        r#"<!doctype html><body>
+        <iframe id=denied sandbox="allow-scripts"></iframe><script>
+        let blocked;try{blocked=typeof denied.contentWindow.eval!=="function"}catch(e){blocked=true}
+        const f=document.body.appendChild(document.createElement("iframe"));
+        f.contentWindow.early=123;
+        f.srcdoc="<p>Replacement</p>";
+        </script>"#,
+        "--script",
+        "[blocked,typeof f.contentWindow.early,f.contentDocument.body.textContent]",
+    ]);
+    assert_eq!(result, json!([true, "undefined", "Replacement"]));
+}
+
+#[test]
+fn cross_window_construction_proxy_reads_and_error_classes_use_the_child_realm() {
+    let out = json(&[
+        "eval",
+        "https://example.org/app",
+        "--html",
+        r#"<!doctype html><iframe id=frame></iframe>
+    <script>
+      const peer=frame.contentWindow;
+      peer.eval("window.Card=class Card{ constructor(v){this.value=v} add(n){return this.value+n} }; window.reads=0; window.bag=new Proxy({}, {get(t,k){reads++;return k}});window.raise=()=>{throw new RangeError('test')}");
+      const bag=peer.bag;
+      peer.eval("var counter={n:1, add:function(v){this.n+=v;return this.n}}");
+      window.values=[peer.reads,bag.test,peer.reads,new peer.Card(40).add(2),peer.counter.add(7),peer.counter.n];
+      try {peer.raise()}catch(e){values.push(e instanceof RangeError)}
+      peer.reply=()=>peer.descend();
+      peer.eval("function descend(){return reply()}");
+      try {peer.descend()}catch(e){values.push(e.name)}
+      values.push(peer.eval("1+1"));
+    </script>"#,
+        "--script",
+        "values",
+    ]);
+    assert_eq!(out, json!([0, "test", 1, 42, 8, 8, true, "RangeError", 2]));
+}
