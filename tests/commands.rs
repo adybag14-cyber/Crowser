@@ -9342,3 +9342,81 @@ fn blank_popups_adopt_early_handlers_and_preserve_proxy_identity() {
         json!([["", true, false, 489, true, true], 17, true, true])
     );
 }
+
+#[test]
+fn beforeunload_event_type_controls_cancellation_and_string_return_values() {
+    let out = json(&[
+        "eval",
+        "https://example.test/",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(()=>{
+        onbeforeunload=()=>false;
+        const plain=new CustomEvent('beforeunload',{cancelable:true});
+        const e=document.createEvent('BeforeUnloadEvent');
+        e.initEvent('beforeunload',false,true);
+        const transition=new PageTransitionEvent('pagehide',{persisted:true});
+        return [dispatchEvent(plain),dispatchEvent(e),e.returnValue,e instanceof BeforeUnloadEvent,transition.persisted,transition instanceof Event];
+    })()"#,
+    ]);
+    assert_eq!(out, json!([true, false, "false", true, true, true]));
+}
+
+#[test]
+fn child_navigation_runs_exit_handlers_once_before_the_replacement_document() {
+    let out = json(&[
+        "eval",
+        "https://example.test/",
+        "--html",
+        r#"<!doctype html><body><script>
+        const log=[];
+        window.record=value=>log.push(value);
+        let count=0;
+        function loaded(frame) {
+          if (++count!==1) return;
+          let w=frame.contentWindow;
+          w.onbeforeunload=()=>log.push("prompt");
+          w.eval("onpagehide=e=>{document.open();document.write('discarded');parent.record(e.type+':'+e.persisted+':'+document.hidden)};document.onvisibilitychange=()=>parent.record('hidden:'+document.hidden);onunload=()=>parent.record('unloaded')");
+          w.location.href="about:blank";
+          log.push("assigned");
+        }
+    </script><iframe onload="loaded(this)" srcdoc="<body>before"></iframe>"#,
+        "--script",
+        "log",
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            "prompt",
+            "assigned",
+            "pagehide:false:false",
+            "hidden:true",
+            "unloaded"
+        ])
+    );
+}
+
+#[test]
+fn unload_retains_original_document_and_proxy_targets() {
+    let out = json(&[
+        "eval",
+        "https://example.test/",
+        "--html",
+        r#"<!doctype html><body>
+    <script>
+      const log=[];
+      window.observe=e=>{const frame=document.querySelector('iframe');
+          log.push([e.target===frame.contentDocument,e.currentTarget===frame.contentWindow,e.eventPhase]);};
+      window.onload=e=>{
+          log.push([e.target===document,e.currentTarget===window]);
+          const peer=document.querySelector('iframe').contentWindow;
+          peer.addEventListener("unload",observe);
+          peer.location='about:blank';
+      };
+    </script><iframe srcdoc="before"></iframe>"#,
+        "--script",
+        "log",
+    ]);
+    assert_eq!(out, json!([[true, true], [true, true, 2]]));
+}

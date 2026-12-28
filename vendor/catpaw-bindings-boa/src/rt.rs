@@ -594,6 +594,8 @@ impl Runtime {
             let key = self
                 .page
                 .try_with(id, |e: &mut Event| match e.data {
+                    EventData::BeforeUnload(_) => Some("BeforeUnloadEvent"),
+                    EventData::PageTransition { .. } => Some("PageTransitionEvent"),
                     EventData::Toggle { .. } => Some("ToggleEvent"),
                     EventData::Command { .. } => Some("CommandEvent"),
                     EventData::Motion {
@@ -608,6 +610,8 @@ impl Runtime {
             if let Some(key) = key {
                 let ctor = if matches!(key, "TransitionEvent" | "AnimationEvent") {
                     motion_api(ctx)?.get(JsString::from(key), ctx)?
+                } else if matches!(key, "BeforeUnloadEvent" | "PageTransitionEvent") {
+                    lifecycle_class(ctx, key)?
                 } else {
                     overlay_api::event_class(ctx, key)?
                 }
@@ -4283,7 +4287,7 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
 }
 
 #[path = "peer.rs"]
-mod peer;
+pub(crate) mod peer;
 
 #[path = "typed.rs"]
 mod typed;
@@ -5634,6 +5638,54 @@ pub(crate) fn canvas_codec(ctx: &mut Context) -> JsValue {
     helper.to_js_function(ctx.realm()).into()
 }
 
+fn lifecycle_class(ctx: &mut Context, key: &'static str) -> JsResult<JsValue> {
+    let rt = runtime(ctx);
+    if let Some(cached) = rt.builtins.borrow().get(key).cloned() {
+        return Ok(cached);
+    }
+    let access = NativeFunction::from_copy_closure(|_, args, ctx| {
+        use catpaw_web::events::{Event, EventData};
+        let event = this_object(arg(args, 0), I::Event, ctx)?;
+        let operation = arg(args, 1)
+            .as_string()
+            .ok_or_else(illegal_invocation)?
+            .to_std_string_lossy();
+        let value = arg(args, 2).as_string().map(|s| s.to_std_string_lossy());
+        runtime(ctx)
+            .page
+            .try_with(event, |event: &mut Event| {
+                match (&mut event.data, operation.as_str()) {
+                    (EventData::BeforeUnload(text), "get") => {
+                        Some(JsValue::from(JsString::from(text.as_str())))
+                    }
+                    (EventData::BeforeUnload(text), "set") => {
+                        *text = value.unwrap_or_default();
+                        Some(JsValue::undefined())
+                    }
+                    (EventData::PageTransition { persisted }, "persisted") => {
+                        Some(JsValue::from(*persisted))
+                    }
+                    _ => None,
+                }
+            })
+            .flatten()
+            .ok_or_else(illegal_invocation)
+    });
+    let access = function(ctx, access, "access", 2, false);
+    let props = extension_call(
+        ctx,
+        include_str!("extensions/lifecycle.js"),
+        &[access.into()],
+    )?
+    .as_object()
+    .ok_or_else(illegal_invocation)?;
+    for name in ["BeforeUnloadEvent", "PageTransitionEvent"] {
+        let ctor = props.get(JsString::from(name), ctx)?;
+        rt.builtins.borrow_mut().insert(name, ctor);
+    }
+    Ok(rt.builtins.borrow().get(key).cloned().unwrap_or_default())
+}
+
 const BAR_PROPERTIES: &[&str] = &[
     "BarProp",
     "locationbar",
@@ -5732,6 +5784,7 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
                     .cloned()
                     .ok_or_else(|| type_error("Missing canvas interface"));
             }
+            "BeforeUnloadEvent" | "PageTransitionEvent" => return lifecycle_class(ctx, key),
             "ToggleEvent" | "CommandEvent" => return overlay_api::event_class(ctx, key),
             "CustomStateSet" | "ElementInternals" => return internals_api::builtin(ctx, key),
             key if CSS_GROUPS.contains(&key) => return group_class(ctx, key),
@@ -5973,6 +6026,8 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
         }
     }
     lazy_builtin(ctx, "NodeFilter");
+    lazy_builtin(ctx, "BeforeUnloadEvent");
+    lazy_builtin(ctx, "PageTransitionEvent");
     lazy_builtin(ctx, "ToggleEvent");
     lazy_builtin(ctx, "CommandEvent");
     lazy_builtin(ctx, "ElementInternals");

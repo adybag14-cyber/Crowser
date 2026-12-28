@@ -660,6 +660,12 @@ impl web::DocumentImpl for Web {
     fn create_event(cx: &mut Cx<'_>, _this: NodeId, interface: String) -> Fallible<ObjectId> {
         let iface = match interface.to_ascii_lowercase().as_str() {
             "event" | "events" | "htmlevents" | "svgevents" => InterfaceId::Event,
+            "beforeunloadevent" => {
+                let mut event = events::Event::new("", false, false, cx.page.clock.peek());
+                event.initialized = false;
+                event.data = events::EventData::BeforeUnload(String::new());
+                return Ok(cx.page.alloc(event));
+            }
             "customevent" => InterfaceId::CustomEvent,
             "uievent" | "uievents" => InterfaceId::UIEvent,
             "mouseevent" | "mouseevents" => InterfaceId::MouseEvent,
@@ -954,11 +960,11 @@ impl web::DocumentImpl for Web {
     }
 
     fn hidden(cx: &mut Cx<'_>, this: NodeId) -> Fallible<bool> {
-        Ok(!has_window(cx, this))
+        Ok(!has_window(cx, this) || cx.page.frames.hidden())
     }
 
     fn visibility_state(cx: &mut Cx<'_>, this: NodeId) -> Fallible<DocumentVisibilityState> {
-        Ok(if has_window(cx, this) {
+        Ok(if has_window(cx, this) && !cx.page.frames.hidden() {
             DocumentVisibilityState::Visible
         } else {
             DocumentVisibilityState::Hidden

@@ -1209,6 +1209,7 @@ impl Page {
         replace: bool,
         referrer: Option<Url>,
     ) -> Result<bool, EngineError> {
+        self.unload_document_tree(FrameId(0));
         // The new document comes: what the old one held, had on its way
         // or kept open goes, and so does its layout.
         catpaw_web::agent::release_layout(self.boa.page());
@@ -2496,6 +2497,54 @@ impl Page {
 
     /// Loads the document a frame's navigation request asks for, in place
     /// of its current one.
+    /// Prompt the whole outgoing subtree before unloading the first
+    /// document. Popups have distinct histories and outlive the opener.
+    fn unload_document_tree(&mut self, root: FrameId) {
+        let mut outgoing = vec![root];
+        let mut i = 0;
+        while i < outgoing.len() {
+            let id = outgoing[i];
+            outgoing.extend(
+                self.frames
+                    .iter()
+                    .filter(|f| f.element.is_some() && f.parent == id)
+                    .map(|f| f.id),
+            );
+            i += 1;
+        }
+        for &id in &outgoing {
+            if let Some(boa) = self.boa_of(id) {
+                boa.with_cx(frames::before_unload);
+            }
+        }
+        for id in outgoing {
+            if let Some(boa) = self.boa_of(id) {
+                boa.with_cx(frames::unload);
+            }
+            let Some(page) = self.page_of(id) else {
+                continue;
+            };
+            // Keep final posted messages in the destination's own task
+            // queue. Discard any navigation queued by the discarded realm.
+            for command in page.frames.take_commands() {
+                if let FrameCommand::PostMessage {
+                    to,
+                    data,
+                    target_origin,
+                } = command
+                {
+                    let origin = self.origin_of(id);
+                    if self.tree.borrow().same_group(id, to)
+                        && let Some(target) = self.page_of(to)
+                        && frames::origin_allows(&target_origin, &self.origin_of(to))
+                    {
+                        frames::deliver_message(target, data, origin, Some(id));
+                    }
+                }
+            }
+        }
+    }
+
     fn navigate_frame(&mut self, id: FrameId, request: NavigationRequest) {
         let Some(index) = self.frames.iter().position(|f| f.id == id) else {
             return;
@@ -2631,6 +2680,7 @@ impl Page {
         let Some(parent_page) = self.page_of(context).cloned() else {
             return;
         };
+        self.unload_document_tree(id);
         let frame = &self.frames[index];
         let (replace, traversing, reload) =
             disposition.unwrap_or((!frame.load_reported, false, false));

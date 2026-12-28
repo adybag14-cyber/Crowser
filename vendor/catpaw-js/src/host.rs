@@ -37,6 +37,10 @@ impl std::fmt::Display for SourceSite {
 /// across any method that may run script (`call`, `eval_script`,
 /// `run_microtasks`, promise settlement).
 pub trait ScriptHost {
+    /// Run a readable peer's synchronous navigation notification, when
+    /// the scripting backend can enter that document now.
+    fn notify_before_unload(&mut self, _target: ObjectId) {}
+
     /// Invokes a callback. For callback interfaces the `handleEvent` method
     /// is looked up now. A thrown exception comes back as `Err`.
     fn call(&mut self, callback: &Callback, this: &Value, args: &[Value]) -> Fallible<Value>;

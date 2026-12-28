@@ -719,3 +719,7 @@ A script URL runs in the active target document on its task queue. Non-string re
 ### Auxiliary windows and identity
 
 `window.open` parses case-insensitive feature names, integer values, legacy aliases, noopener and noreferrer. The headless viewport represents the requested geometry within bounds. Script can initialize the same-origin blank popup before control returns to the scheduler. Window references that travel through a callback resolve to the original proxy. A discarded iframe keeps the identity of an already readable document. Closing marks the window closed before the final event task. The frame budget remains 32 and limits large bursts of simultaneous popups.
+
+### Navigating documents
+
+When replacing a document, the scheduler notifies its descendants before tearing down any of their realms. The headless policy continues after beforeunload without displaying a confirmation dialog. Pagehide precedes the visibility update and unload. Outgoing postMessage calls enter the destination queue with the ordinary origin checks. The engine does not restore discarded pages from a back-forward cache. Concurrent parent navigation during a child prompt and some remote history traversals remain incomplete.

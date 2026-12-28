@@ -1239,6 +1239,9 @@ pub(crate) fn clear_document_listeners(page: &PageState, document: NodeId) {
 /// `document.open()`: once the document has loaded, starts over with an
 /// empty document and a fresh parser.
 pub(crate) fn document_open(cx: &mut Cx<'_>) {
+    if cx.page.frames.unloading() {
+        return;
+    }
     if cx.page.scripts.parser.borrow().is_some() {
         return;
     }
@@ -1264,6 +1267,9 @@ pub(crate) fn document_open(cx: &mut Cx<'_>) {
 
 /// `document.close()`: ends a parse started by `document.open()`.
 pub(crate) fn document_close(cx: &mut Cx<'_>) {
+    if cx.page.frames.unloading() {
+        return;
+    }
     if !cx.page.scripts.script_created_parser.get() {
         return;
     }
@@ -1277,6 +1283,9 @@ pub(crate) fn document_close(cx: &mut Cx<'_>) {
 
 /// `document.write()`.
 pub(crate) fn document_write(cx: &mut Cx<'_>, text: &str) {
+    if cx.page.frames.unloading() {
+        return;
+    }
     let scripts = &cx.page.scripts;
     if scripts.parser.borrow().is_none() {
         document_open(cx);

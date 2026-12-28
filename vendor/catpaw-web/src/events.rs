@@ -19,6 +19,10 @@ pub const PHASE_BUBBLING: u16 = 3;
 /// What the interfaces derived from `Event` add to it.
 #[derive(Clone, Debug, Default)]
 pub enum EventData {
+    BeforeUnload(String),
+    PageTransition {
+        persisted: bool,
+    },
     Motion {
         transition: bool,
         name: String,
@@ -615,6 +619,27 @@ fn invoke(
             Ok(Value::Bool(true)) if error_args.is_some() => {
                 let _ = cx.page.with::<Event, _>(event, Event::cancel);
             }
+            // OnBeforeUnloadEventHandler coerces non-null returns to
+            // strings. Only a real BeforeUnloadEvent can be canceled here.
+            Ok(value)
+                if is_handler && type_ == "beforeunload" && current == EventTargetRef::Window =>
+            {
+                if !matches!(value, Value::Null | Value::Undefined) {
+                    match cx.script.to_dom_string(&value) {
+                        Ok(text) => {
+                            let _ = cx.page.with::<Event, _>(event, |e| {
+                                if let EventData::BeforeUnload(saved) = &mut e.data {
+                                    if saved.is_empty() {
+                                        *saved = text;
+                                    }
+                                    e.cancel();
+                                }
+                            });
+                        }
+                        Err(e) => cx.report_exception(&e),
+                    }
+                }
+            }
             // An event handler returning false cancels the event.
             Ok(Value::Bool(false)) if is_handler && error_args.is_none() => {
                 let _ = cx.page.with::<Event, _>(event, Event::cancel);
@@ -640,6 +665,20 @@ pub fn dispatch(cx: &mut Cx<'_>, target: EventTargetRef, event: ObjectId) -> boo
         (e.type_.clone(), e.bubbles, e.composed)
     }) else {
         return true;
+    };
+    // A trusted window load or unload has the document as its legacy
+    // target override. The listener and propagation path stay on Window.
+    let legacy_target = if target == EventTargetRef::Window
+        && matches!(type_.as_str(), "load" | "unload")
+        && cx.page.frames.id().is_some()
+        && cx
+            .page
+            .try_with(event, |e: &mut Event| e.trusted)
+            .unwrap_or(false)
+    {
+        Some(EventTargetRef::Node(cx.dom().document()))
+    } else {
+        None
     };
     let mut path = event_path(cx.page, target, &type_, composed);
     if composed && let EventTargetRef::Node(node) = target {
@@ -693,7 +732,9 @@ pub fn dispatch(cx: &mut Cx<'_>, target: EventTargetRef, event: ObjectId) -> boo
         } else {
             PHASE_CAPTURING
         };
-        let _ = cx.page.with::<Event, _>(event, |e| e.target = Some(seen));
+        let _ = cx
+            .page
+            .with::<Event, _>(event, |e| e.target = Some(legacy_target.unwrap_or(seen)));
         invoke(cx, current, event, &type_, phase, true);
     }
     // Bubble: innermost to outermost.
@@ -709,7 +750,9 @@ pub fn dispatch(cx: &mut Cx<'_>, target: EventTargetRef, event: ObjectId) -> boo
         } else {
             PHASE_BUBBLING
         };
-        let _ = cx.page.with::<Event, _>(event, |e| e.target = Some(seen));
+        let _ = cx
+            .page
+            .with::<Event, _>(event, |e| e.target = Some(legacy_target.unwrap_or(seen)));
         invoke(cx, current, event, &type_, phase, false);
     }
 
@@ -761,6 +804,11 @@ pub fn server_message(
 pub fn create_event(page: &PageState, type_: &str, bubbles: bool, cancelable: bool) -> ObjectId {
     let mut event = Event::new(type_, bubbles, cancelable, page.clock.peek());
     event.trusted = true;
+    event.data = match type_ {
+        "pagehide" | "pageshow" => EventData::PageTransition { persisted: false },
+        "beforeunload" => EventData::BeforeUnload(String::new()),
+        _ => EventData::None,
+    };
     page.alloc(event)
 }
 

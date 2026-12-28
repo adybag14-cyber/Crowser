@@ -97,6 +97,21 @@ fn suspend<T>(ctx: &mut Context, call: impl FnOnce() -> JsResult<T>) -> JsResult
     SUSPENDED.set(ctx, call)
 }
 
+pub(crate) fn notify_before_unload(ctx: &mut Context, target: ObjectId) {
+    let Some((epoch, cell)) = endpoint(ctx, target) else {
+        return;
+    };
+    let _ = borrow_context(&cell, |peer| {
+        if endpoint(ctx, target).is_none_or(|(now, _)| now != epoch) {
+            return Ok(());
+        }
+        suspend(ctx, || {
+            with_cx(peer, catpaw_web::frames::before_unload);
+            Ok(())
+        })
+    });
+}
+
 pub(super) fn read(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let target = arg(args, 0).as_object().ok_or_else(illegal_invocation)?;
     let key = arg(args, 1);
@@ -498,6 +513,34 @@ fn transfer_property(from: &mut Context, to: &mut Context, value: &JsValue) -> J
     if matches!(native, Some(Native::Window)) {
         let frame = source.page.frames.id().ok_or_else(gone)?;
         return with_cx(to, |cx| catpaw_web::frames::window_of(cx, frame)).into_js(to);
+    }
+    // For a child returning its active document use the caller's
+    // existing view. This also preserves the target of unload events.
+    if source.page.dom.try_borrow().is_ok_and(|dom| {
+        source
+            .nodes
+            .borrow()
+            .get(&dom.document())
+            .is_some_and(|slot| JsObject::equals(&slot.wrapper, &object))
+    }) && let Some(frame) = source.page.frames.id()
+        && dest.page.frames.element_of(frame).is_some()
+        && dest
+            .page
+            .frames
+            .tree()
+            .borrow()
+            .same_origin_realm::<Context>(&dest.page, frame)
+            .is_some_and(|(_, peer)| std::ptr::eq(peer.as_ptr(), from))
+    {
+        let view = with_cx(to, |cx| {
+            let WindowRef::Remote(id) = catpaw_web::frames::window_of(cx, frame) else {
+                return None;
+            };
+            catpaw_web::frames::checked_document(cx, id).ok().flatten()
+        });
+        if let Some(view) = view {
+            return view.into_js(to);
+        }
     }
     // Retain thenables in their realm. Wrapping the promise lets then()
     // deliver settled values through the normal checked callback bridge.

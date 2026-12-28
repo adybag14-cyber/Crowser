@@ -385,6 +385,9 @@ pub struct FrameState {
     generations: RefCell<HashMap<NodeId, u64>>,
     /// The page asked to close itself (`window.close()` in a popup).
     closing: Cell<bool>,
+    before_unload_sent: Cell<bool>,
+    unloading: Cell<bool>,
+    hidden: Cell<bool>,
     origin_keyed: Cell<bool>,
     ancestor_origins: RefCell<Vec<String>>,
     loaded: Cell<bool>,
@@ -691,6 +694,14 @@ impl FrameState {
                 .geometry
                 .get(&id)
                 .is_some_and(|settings| settings.popup)
+    }
+
+    pub fn unloading(&self) -> bool {
+        self.unloading.get()
+    }
+
+    pub fn hidden(&self) -> bool {
+        self.hidden.get()
     }
 
     /// Whether the page closed itself.
@@ -1005,7 +1016,8 @@ pub(crate) fn open_popup(
         }
         return Some(window_of(cx, id));
     }
-    if cx.page.config.block_popups
+    if cx.page.frames.unloading()
+        || cx.page.config.block_popups
         || tree.borrow().restricted.contains(&me)
         || tree.borrow().parents.len() >= 32
     {
@@ -1035,6 +1047,37 @@ pub(crate) fn open_popup(
     (!noopener).then(|| window_of(cx, frame))
 }
 
+/// Deliver the prompt event once. A headless navigation continues without
+/// presenting a dialog. The active document stays usable during the event.
+pub fn before_unload(cx: &mut Cx<'_>) {
+    let state = &cx.page.frames;
+    if state.unloading() || state.before_unload_sent.replace(true) {
+        return;
+    }
+    state.unloading.set(true);
+    events::fire(cx, EventTargetRef::Window, "beforeunload", false, true);
+    cx.page.frames.unloading.set(false);
+}
+
+/// This engine discards outgoing realms and does not use a back-forward
+/// cache. Both page transition events therefore report persisted=false.
+pub fn unload(cx: &mut Cx<'_>) {
+    if cx.page.frames.unloading.replace(true) {
+        return;
+    }
+    events::fire(cx, EventTargetRef::Window, "pagehide", false, false);
+    cx.page.frames.hidden.set(true);
+    let doc = cx.dom().document();
+    events::fire(
+        cx,
+        EventTargetRef::Node(doc),
+        "visibilitychange",
+        true,
+        false,
+    );
+    events::fire(cx, EventTargetRef::Window, "unload", false, false);
+}
+
 /// `window.close()`: a popup goes away; other pages ignore it, as
 /// browsers do for windows script did not open.
 pub(crate) fn close_self(page: &PageState) {
@@ -1046,9 +1089,8 @@ pub(crate) fn close_self(page: &PageState) {
         // Keep the document alive through the close lifecycle so its
         // final messages precede the close command in the same queue.
         event_loop::queue_task(page, "close auxiliary window", move |cx| {
-            events::fire(cx, EventTargetRef::Window, "beforeunload", false, true);
-            events::fire(cx, EventTargetRef::Window, "pagehide", false, false);
-            events::fire(cx, EventTargetRef::Window, "unload", false, false);
+            before_unload(cx);
+            unload(cx);
             cx.page.frames.push(FrameCommand::Close { frame: me });
         });
     }

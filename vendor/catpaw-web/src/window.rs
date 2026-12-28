@@ -588,6 +588,9 @@ impl web::WindowSessionStorageImpl for Web {
 /// Navigates to `url`: within the document when only the fragment differs,
 /// otherwise by asking the embedder to load it.
 pub(crate) fn navigate(cx: &mut Cx<'_>, url: Url, replace: bool) {
+    if cx.page.frames.unloading() {
+        return;
+    }
     if url.scheme() == "javascript" {
         crate::script_url::queue(cx.page, &url);
         return;
@@ -604,6 +607,11 @@ pub(crate) fn navigate(cx: &mut Cx<'_>, url: Url, replace: bool) {
         a == b && url.fragment().is_some()
     };
     if !same_document {
+        if cx.page.frames.completely_loaded()
+            && matches!(url.scheme(), "http" | "https" | "data" | "about" | "blob")
+        {
+            crate::frames::before_unload(cx);
+        }
         *cx.page.navigation.borrow_mut() = Some(NavigationRequest::get(url, replace));
         return;
     }
@@ -727,6 +735,24 @@ fn navigate_location(cx: &mut Cx<'_>, this: ObjectId, url: Url, replace: bool) -
                     crate::history::fire_hashchange(cx, &old, &url);
                 });
             }
+            return Ok(());
+        }
+    }
+    if tree
+        .borrow()
+        .active_document(frame)
+        .is_some_and(|peer| peer.frames.unloading())
+    {
+        return Ok(());
+    }
+    if epoch != 0 && tree.borrow().may_read(cx.page, frame) {
+        let window = crate::frames::remote_window(cx, frame);
+        cx.script.notify_before_unload(window);
+        if tree
+            .borrow()
+            .active_document(frame)
+            .is_none_or(|p| p.epoch != epoch)
+        {
             return Ok(());
         }
     }

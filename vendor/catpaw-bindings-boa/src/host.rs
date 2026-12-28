@@ -276,6 +276,10 @@ impl<'a> BoaHost<'a> {
 }
 
 impl ScriptHost for BoaHost<'_> {
+    fn notify_before_unload(&mut self, target: catpaw_js::ObjectId) {
+        rt::peer::notify_before_unload(self.ctx, target);
+    }
+
     fn track_update(&mut self, action: &str, args: &[Value]) -> Fallible<()> {
         let mut values = vec![JsString::from(action).into()];
         for value in args {

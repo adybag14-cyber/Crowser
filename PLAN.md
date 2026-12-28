@@ -642,3 +642,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Implement queued script URLs, document replacement and form navigation ordering. Retest the full optimized depth suite.
 
 - [x] Add popup feature parsing, geometry, blank-window initialization, proxy identity and close events.
+
+- [x] Run the outgoing frame lifecycle, preserve document identity on load and unload and test event cancellation and visibility.
