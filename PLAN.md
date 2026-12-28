@@ -644,3 +644,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Add popup feature parsing, geometry, blank-window initialization, proxy identity and close events.
 
 - [x] Run the outgoing frame lifecycle, preserve document identity on load and unload and test event cancellation and visibility.
+
+- [x] Preserve HTTP and XHR field metadata, decoding, progress, status and event order. Verify in a loopback test and measure the header and timer cases.

@@ -88,3 +88,7 @@ CatPaw layout, web bindings and paint share a set of column fragments. The Stylo
 ## Text tracks and redirects
 
 CatPaw Web maintains the media element’s track list, reflects track attributes and invokes the local Boa cue adapter. The adapter uses the existing browser Fetch implementation. Script Fetch and XHR both use the same redirect validation on network and cached responses.
+
+## Hyper 1.13.1
+
+The published crate archive had SHA-256 `0b4103e2402359816f712c8d94e2258d6a1af36030e67bdec27448b22526eb0c`. The [local source](hyper/src/ext/mod.rs) adds a helper to validate existing HTTP/1 request header names and preserve their spelling through Hyper’s original-case encoder. The public function cannot add a new header or change its value. The HTTP/2 encoder continues using lowercase names. The [MIT licence](hyper/LICENSE) and original documentation are included.

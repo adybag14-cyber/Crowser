@@ -366,6 +366,9 @@ fn client_request(request: NetRequest) -> Result<(Method, Url, RequestOptions), 
     // Network-facing Web IDL header values are ByteStrings. A UTF-8
     // encoding of the Rust String would encode non-ASCII bytes twice.
     for (name, value) in &request.headers {
+        if matches!(request.kind, RequestKind::Xhr) {
+            options.header_spellings.push(name.clone());
+        }
         let bytes: Vec<u8> = value
             .chars()
             .map(|c| u8::try_from(c as u32))
@@ -449,12 +452,8 @@ fn page_response(response: Response) -> NetResponse {
     NetResponse {
         streaming: None,
         status: response.status.as_u16(),
-        status_text: response
-            .status
-            .canonical_reason()
-            .unwrap_or_default()
-            .to_string(),
-        headers: header_pairs(&response.headers),
+        status_text: response.status_text.clone(),
+        headers: header_pairs(response.wire_headers.as_ref().unwrap_or(&response.headers)),
         redirected: !response.redirect_chain.is_empty(),
         body: response.body.to_vec(),
         url: response.url,
@@ -488,12 +487,8 @@ fn document_notice(result: &Result<FetchedDocument, NetError>) -> NetResult {
     Ok(NetResponse {
         streaming: None,
         status: response.status.as_u16(),
-        status_text: response
-            .status
-            .canonical_reason()
-            .unwrap_or_default()
-            .to_string(),
-        headers: header_pairs(&response.headers),
+        status_text: response.status_text.clone(),
+        headers: header_pairs(response.wire_headers.as_ref().unwrap_or(&response.headers)),
         redirected: !response.redirect_chain.is_empty(),
         body: Vec::new(),
         url: response.url.clone(),

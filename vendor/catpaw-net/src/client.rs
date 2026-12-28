@@ -175,6 +175,8 @@ impl Default for NetConfig {
 pub struct RequestOptions {
     /// Resource destination for the optional inspector.
     pub destination: &'static str,
+    /// First spelling supplied by XMLHttpRequest before combining values.
+    pub header_spellings: Vec<String>,
     /// Extra headers; they override the client defaults.
     pub headers: HeaderMap,
     pub body: Option<Bytes>,
@@ -201,6 +203,7 @@ impl Default for RequestOptions {
     fn default() -> Self {
         Self {
             destination: "Other",
+            header_spellings: Vec::new(),
             headers: HeaderMap::new(),
             body: None,
             follow_redirects: true,
@@ -217,6 +220,11 @@ impl Default for RequestOptions {
 pub struct Response {
     /// The final URL after redirects.
     pub url: Url,
+    /// The HTTP/1 reason phrase as a ByteString. HTTP/2 has none.
+    pub status_text: String,
+    /// Original fields for Fetch and XHR when decoding changes the
+    /// representation. Other consumers use the decoded headers.
+    pub wire_headers: Option<HeaderMap>,
     pub status: StatusCode,
     pub headers: HeaderMap,
     pub body: Bytes,
@@ -445,6 +453,8 @@ impl NetworkLog {
 }
 
 struct Hop {
+    status_text: String,
+    wire_headers: Option<HeaderMap>,
     header_len: usize,
     received: Instant,
     address: Option<std::net::SocketAddr>,
@@ -884,13 +894,17 @@ impl NetClient {
             .enable_http1()
             .enable_http2()
             .wrap_connector(transport.clone());
-        let inner = Client::builder(TokioExecutor::new()).build(https.clone());
+        let inner = Client::builder(TokioExecutor::new())
+            .http1_title_case_headers(true)
+            .build(https.clone());
         let https_h1 = hyper_rustls::HttpsConnectorBuilder::new()
             .with_tls_config(tls)
             .https_or_http()
             .enable_http1()
             .wrap_connector(transport);
-        let h1 = Client::builder(TokioExecutor::new()).build(https_h1.clone());
+        let h1 = Client::builder(TokioExecutor::new())
+            .http1_title_case_headers(true)
+            .build(https_h1.clone());
         let signer = config
             .bot_auth
             .as_ref()
@@ -1104,6 +1118,8 @@ impl NetClient {
             return Ok(Response {
                 url,
                 status: hop.status,
+                status_text: hop.status_text,
+                wire_headers: hop.wire_headers,
                 headers: hop.headers,
                 body: hop.body,
                 redirect_chain: chain,
@@ -1201,6 +1217,12 @@ impl NetClient {
                         header_len: 0,
                         received: Instant::now(),
                         status: answer.status,
+                        status_text: answer
+                            .status
+                            .canonical_reason()
+                            .unwrap_or_default()
+                            .to_string(),
+                        wire_headers: None,
                         headers: answer.headers,
                         body: answer.body,
                         saved: None,
@@ -1242,7 +1264,17 @@ impl NetClient {
             if let Some(h) = request.headers_mut() {
                 *h = headers;
             }
-            request.body(Full::new(body.unwrap_or_default()))
+            request
+                .body(Full::new(body.unwrap_or_default()))
+                .map(|mut request| {
+                    if !options.header_spellings.is_empty() {
+                        hyper::ext::preserve_request_header_names(
+                            &mut request,
+                            &options.header_spellings,
+                        );
+                    }
+                    request
+                })
         };
         let timeout = self.config.timeout;
         let started = Instant::now();
@@ -1297,6 +1329,17 @@ impl NetClient {
         };
         let received = Instant::now();
         let (parts, incoming) = response.into_parts();
+        let status_text = if parts.version == http::Version::HTTP_2 {
+            String::new()
+        } else if let Some(reason) = parts.extensions.get::<hyper::ext::ReasonPhrase>() {
+            reason.as_bytes().iter().copied().map(char::from).collect()
+        } else {
+            parts
+                .status
+                .canonical_reason()
+                .unwrap_or_default()
+                .to_string()
+        };
         // HTTP/1 framing includes the status line and final empty line.
         // Hyper exposes normalized field values, so this is an estimate.
         // Compressed HTTP/2 field block lengths are not exposed.
@@ -1361,6 +1404,8 @@ impl NetClient {
                 header_len,
                 received,
                 status: parts.status,
+                status_text,
+                wire_headers: None,
                 headers: parts.headers,
                 body: Bytes::new(),
                 saved: Some(saved),
@@ -1422,6 +1467,9 @@ impl NetClient {
         )?;
 
         let mut headers = parts.headers;
+        let wire_headers = headers
+            .contains_key(CONTENT_ENCODING)
+            .then(|| headers.clone());
         // Preserve the length supplied for an identity representation.
         // A transformed payload can no longer use the encoded length.
         if let Some(coding) = headers.remove(CONTENT_ENCODING)
@@ -1457,6 +1505,8 @@ impl NetClient {
             header_len,
             received,
             status: parts.status,
+            status_text,
+            wire_headers,
             headers,
             body: decoded,
             saved: None,
@@ -1505,6 +1555,8 @@ mod tests {
         let r = Response {
             url: Url::parse("https://example.com/").unwrap(),
             status: StatusCode::OK,
+            status_text: "OK".into(),
+            wire_headers: None,
             headers,
             body: Bytes::new(),
             redirect_chain: vec![],

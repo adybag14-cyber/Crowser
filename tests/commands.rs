@@ -9420,3 +9420,69 @@ fn unload_retains_original_document_and_proxy_targets() {
     ]);
     assert_eq!(out, json!([[true, true], [true, true, 2]]));
 }
+
+#[test]
+fn synchronous_requests_finish_with_load_and_loadend_and_head_omits_the_data() {
+    let out = json(&[
+        "eval",
+        "https://example.test/",
+        "--html",
+        "<body>",
+        "--script",
+        r#"(()=>{
+      function issue(method){
+        const seen=[], request=new XMLHttpRequest();
+        request.open(method,'data:text/plain,body',false);
+        for (const type of ['loadstart','progress','readystatechange','load','loadend']){
+           request.addEventListener(type,e=>seen.push([type,request.readyState,e.loaded??0]));
+        }
+        request.send();
+        return [request.responseText,seen];
+      }
+      return [issue("GET"),issue("HEAD")];
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            [
+                "body",
+                [
+                    ["readystatechange", 4, 0],
+                    ["load", 4, 4],
+                    ["loadend", 4, 4]
+                ]
+            ],
+            [
+                "",
+                [
+                    ["readystatechange", 4, 0],
+                    ["load", 4, 0],
+                    ["loadend", 4, 0]
+                ]
+            ]
+        ])
+    );
+}
+
+#[test]
+fn overriding_a_mime_type_changes_the_charset_only_if_it_supplies_a_new_one() {
+    let out = json(&[
+        "eval",
+        "https://example.test/",
+        "--html",
+        "<body>",
+        "--script",
+        r#"(()=>{
+      function read(type){
+         let x=new XMLHttpRequest();
+         x.overrideMimeType(type);
+         x.open("GET","data:text/plain;charset=windows-1252,%C2%F0",false);
+         x.send();
+         return x.responseText;
+      }
+      return ["text/xml","bad;charset=shift_jis","text/plain;charset=UTF-8","text/plain;charset=unknown"].map(read);
+    })()"#,
+    ]);
+    assert_eq!(out, json!(["Âð", "Âð", "��", "��"]));
+}

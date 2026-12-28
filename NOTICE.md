@@ -19,3 +19,5 @@ The DevTools controller includes local source for [catpaw-boa-engine 0.22.0](ven
 The web bindings embed [web-streams-polyfill 4.5.1](https://github.com/MattiasBuelens/web-streams-polyfill) under the [MIT licence](licenses/web-streams-polyfill.txt).
 
 The layout engine uses [Taffy 0.14.0](vendor/taffy) with a local extension for CSS float geometry. Its [MIT licence](vendor/taffy/LICENSE) is included in the source and the packaged dependency notices.
+
+The HTTP/1 client uses [Hyper 1.13.1](vendor/hyper) with a local extension that validates and preserves header name spelling. Its [MIT licence](vendor/hyper/LICENSE) accompanies the source and appears in the portable distribution notices.

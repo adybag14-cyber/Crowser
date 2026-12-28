@@ -35,6 +35,7 @@ pub struct XhrObject {
     request_headers: Vec<(String, String)>,
     with_credentials: bool,
     timeout_ms: u32,
+    started_ms: f64,
     response_type: ResponseType,
     override_mime: Option<String>,
     upload: Option<ObjectId>,
@@ -135,7 +136,22 @@ fn fire_progress_on(cx: &mut Cx<'_>, target: ObjectId, type_: &str, loaded: usiz
     events::dispatch(cx, EventTargetRef::Object(target), event);
 }
 
-fn succeed(cx: &mut Cx<'_>, this: ObjectId, response: NetResponse) {
+fn transfer_size(response: &NetResponse) -> usize {
+    if !response.body.is_empty() && response.header("content-encoding").is_some() {
+        response
+            .header("content-length")
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(response.body.len())
+    } else {
+        response.body.len()
+    }
+}
+
+fn succeed(cx: &mut Cx<'_>, this: ObjectId, mut response: NetResponse) {
+    // Local data replies also obey the null-body rule for HEAD.
+    if xhr(cx, this, |x| x.method == "HEAD").unwrap_or(false) {
+        response.body.clear();
+    }
     let generation = xhr(cx, this, |x| x.generation).ok();
     let active = |cx: &Cx<'_>| {
         xhr(cx, this, |x| Some(x.generation) == generation && x.sending).unwrap_or(false)
@@ -156,7 +172,8 @@ fn succeed(cx: &mut Cx<'_>, this: ObjectId, response: NetResponse) {
         }
         let _ = xhr(cx, this, |x| x.upload_total = None);
     }
-    let loaded = response.body.len();
+    // Content-Length describes transferred bytes before content decoding.
+    let loaded = transfer_size(&response);
     let _ = xhr(cx, this, |x| {
         x.response = Some(response);
         x.state = HEADERS_RECEIVED;
@@ -221,14 +238,53 @@ fn terminate(cx: &mut Cx<'_>, this: ObjectId) {
     release(cx, this);
 }
 
-fn charset_of(content_type: Option<&str>) -> Option<&'static Encoding> {
-    content_type?.split(';').skip(1).find_map(|param| {
-        let (name, value) = param.split_once('=')?;
-        name.trim()
-            .eq_ignore_ascii_case("charset")
-            .then(|| Encoding::for_label(value.trim().trim_matches('"').as_bytes()))
-            .flatten()
-    })
+/// A timeout changed during transfer is measured from the original
+/// send time. A late timeout queues a task and never fires reentrantly.
+fn schedule_timeout(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<()> {
+    let (previous, limit, generation, started, armed) = xhr(cx, this, |x| {
+        (
+            x.timer.take(),
+            x.timeout_ms,
+            x.generation,
+            x.started_ms,
+            x.pending.is_some() && x.sending,
+        )
+    })?;
+    if let Some(timer) = previous {
+        event_loop::clear_timer(cx.page, timer);
+    }
+    if !armed || limit == 0 {
+        return Ok(());
+    }
+    let remaining = (f64::from(limit) - (cx.page.clock.peek() - started))
+        .ceil()
+        .max(0.0);
+    let timer = event_loop::set_timer(
+        cx.page,
+        TimerAction::Native(Rc::new(move |cx| {
+            let current =
+                xhr(cx, this, |x| x.generation == generation && x.sending).unwrap_or(false);
+            if current {
+                terminate(cx, this);
+                fail(cx, this, "timeout");
+            }
+        })),
+        remaining as i32,
+        false,
+    );
+    xhr(cx, this, |x| x.timer = Some(timer))
+}
+
+// The override replaces the response charset only when it declares
+// one. An explicitly unrecognized label resolves to the default encoding.
+fn final_encoding(x: &XhrObject, response: &NetResponse) -> Option<&'static Encoding> {
+    let parsed = x.override_mime.as_deref().and_then(crate::mime::parse);
+    let original = response.header("content-type").and_then(crate::mime::parse);
+    let label = parsed
+        .as_ref()
+        .and_then(|m| m.parameter("charset"))
+        .or_else(|| original.as_ref().and_then(|m| m.parameter("charset")))?;
+    Encoding::for_label(label.as_bytes())
 }
 
 /// The response body as text: BOM, then the declared charset, then UTF-8.
@@ -242,7 +298,7 @@ fn response_text(x: &XhrObject) -> String {
         .or_else(|| response.header("content-type"));
     // Only the default response type looks inside an XML body for its
     // encoding; "text" takes the MIME type's word or UTF-8.
-    let encoding = charset_of(declared)
+    let encoding = final_encoding(x, response)
         .or_else(|| {
             (x.response_type == ResponseType::Empty)
                 .then(|| xml_declared_encoding(declared, &response.body))
@@ -302,10 +358,12 @@ fn open(
     } else {
         method
     };
-    let mut parsed = cx
-        .page
-        .resolve_url(&url)
-        .ok_or_else(|| Exception::syntax(format!("'{url}' is not a valid URL")))?;
+    let mut parsed = crate::hyperlink::resolve(
+        &cx.page.base_url(),
+        &url,
+        crate::hyperlink::document_encoding(cx),
+    )
+    .ok_or_else(|| Exception::syntax(format!("'{url}' is not a valid URL")))?;
     if let Some((username, password)) = credentials {
         if let Some(username) = username {
             let _ = parsed.set_username(&username);
@@ -394,7 +452,7 @@ pub fn response_document(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<Option<cat
         if !xml && !(kind == ResponseType::Document && mime == "text/html") {
             return None;
         }
-        let encoding = charset_of(Some(content_type))
+        let encoding = final_encoding(x, response)
             .or_else(|| xml_declared_encoding(Some(content_type), &response.body))
             .unwrap_or(encoding_rs::UTF_8);
         let text = encoding.decode(&response.body).0.into_owned();
@@ -516,7 +574,8 @@ impl web::XMLHttpRequestImpl for Web {
                 "Synchronous requests from a document must not set a timeout",
             ));
         }
-        xhr(cx, this, |x| x.timeout_ms = value)
+        xhr(cx, this, |x| x.timeout_ms = value)?;
+        schedule_timeout(cx, this)
     }
 
     fn with_credentials(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<bool> {
@@ -546,22 +605,20 @@ impl web::XMLHttpRequestImpl for Web {
     }
 
     fn send(cx: &mut Cx<'_>, this: ObjectId, body: Option<XhrBody>) -> Fallible<()> {
-        let (method, url, blob, mut headers, is_async, with_credentials, timeout_ms) =
-            xhr(cx, this, |x| {
-                if x.state != OPENED || x.sending {
-                    return Err(invalid_state("The object's state must be OPENED"));
-                }
-                let url = x.url.clone().ok_or_else(|| invalid_state("No URL"))?;
-                Ok((
-                    x.method.clone(),
-                    url,
-                    x.blob.clone(),
-                    x.request_headers.clone(),
-                    x.is_async,
-                    x.with_credentials,
-                    x.timeout_ms,
-                ))
-            })??;
+        let (method, url, blob, mut headers, is_async, with_credentials) = xhr(cx, this, |x| {
+            if x.state != OPENED || x.sending {
+                return Err(invalid_state("The object's state must be OPENED"));
+            }
+            let url = x.url.clone().ok_or_else(|| invalid_state("No URL"))?;
+            Ok((
+                x.method.clone(),
+                url,
+                x.blob.clone(),
+                x.request_headers.clone(),
+                x.is_async,
+                x.with_credentials,
+            ))
+        })??;
 
         let body = match body.filter(|_| !matches!(method.as_str(), "GET" | "HEAD")) {
             None => None,
@@ -666,12 +723,25 @@ impl web::XMLHttpRequestImpl for Web {
         if !is_async {
             let result = cors::send_blocking(cx.page, out);
             return match result {
-                Ok(readable) => {
-                    let _ = xhr(cx, this, |x| {
+                Ok(mut readable) => {
+                    let (loaded, total) = xhr(cx, this, |x| {
+                        if x.method == "HEAD" {
+                            readable.response.body.clear();
+                        }
+                        let loaded = transfer_size(&readable.response);
+                        let total = readable
+                            .response
+                            .header("content-length")
+                            .and_then(|s| s.parse::<usize>().ok())
+                            .unwrap_or(0);
                         x.response = Some(readable.response);
                         x.state = DONE;
-                    });
+                        (loaded, total)
+                    })?;
                     fire(cx, this, "readystatechange");
+                    // Synchronous transfers skip intermediate progress notifications.
+                    fire_progress_on(cx, this, "load", loaded, total);
+                    fire_progress_on(cx, this, "loadend", loaded, total);
                     Ok(())
                 }
                 Err(reason) => {
@@ -685,6 +755,7 @@ impl web::XMLHttpRequestImpl for Web {
         let generation = xhr(cx, this, |x| {
             x.sending = true;
             x.pinned = true;
+            x.started_ms = cx.page.clock.peek();
             x.upload_total = upload_total;
             x.generation
         })?;
@@ -702,25 +773,8 @@ impl web::XMLHttpRequestImpl for Web {
         let pending = cors::send(cx.page, out, move |cx, result| {
             finish(cx, this, generation, result)
         });
-        let timer = (timeout_ms > 0).then(|| {
-            event_loop::set_timer(
-                cx.page,
-                TimerAction::Native(Rc::new(move |cx| {
-                    let current =
-                        xhr(cx, this, |x| x.generation == generation && x.sending).unwrap_or(false);
-                    if current {
-                        terminate(cx, this);
-                        fail(cx, this, "timeout");
-                    }
-                })),
-                i32::try_from(timeout_ms).unwrap_or(i32::MAX),
-                false,
-            )
-        });
-        xhr(cx, this, |x| {
-            x.pending = Some(pending);
-            x.timer = timer;
-        })
+        xhr(cx, this, |x| x.pending = Some(pending))?;
+        schedule_timeout(cx, this)
     }
 
     fn abort(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<()> {
@@ -821,7 +875,11 @@ impl web::XMLHttpRequestImpl for Web {
                     "The MIME type cannot be overridden once loading has started",
                 ));
             }
-            x.override_mime = Some(mime);
+            x.override_mime = Some(
+                crate::mime::parse(&mime)
+                    .map(|mime| mime.serialize())
+                    .unwrap_or_else(|| "application/octet-stream".to_string()),
+            );
             Ok(())
         })?
     }
@@ -910,6 +968,7 @@ impl web::XMLHttpRequestImpl for Web {
             request_headers: Vec::new(),
             with_credentials: false,
             timeout_ms: 0,
+            started_ms: 0.0,
             response_type: ResponseType::Empty,
             override_mime: None,
             upload: None,

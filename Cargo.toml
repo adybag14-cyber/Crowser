@@ -55,6 +55,7 @@ mimalloc = "=3.7.3"
 libc = "=0.2.192"
 
 [patch.crates-io]
+hyper = { path = "vendor/hyper" }
 boa_string = { path = "vendor/boa_string" }
 catpaw-js = { path = "vendor/catpaw-js" }
 html5ever = { path = "vendor/html5ever" }

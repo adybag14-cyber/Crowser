@@ -723,3 +723,7 @@ A script URL runs in the active target document on its task queue. Non-string re
 ### Navigating documents
 
 When replacing a document, the scheduler notifies its descendants before tearing down any of their realms. The headless policy continues after beforeunload without displaying a confirmation dialog. Pagehide precedes the visibility update and unload. Outgoing postMessage calls enter the destination queue with the ordinary origin checks. The engine does not restore discarded pages from a back-forward cache. Concurrent parent navigation during a child prompt and some remote history traversals remain incomplete.
+
+### XMLHttpRequest and HTTP metadata
+
+XHR resolves query strings in the document’s encoding, uses the original response charset when a MIME override omits one and reschedules active timers against the original send time. A synchronous request dispatches final load and loadend events. The HTTP client reports the server’s HTTP/1 status text and an empty HTTP/2 reason. The web interfaces preserve transferred lengths and content encoding alongside decoded bodies. HTTP/1 keeps the first spelling supplied by an XHR caller for combined fields. The wire integration check exercises these behaviors and mutates active timeouts against a loopback server.
