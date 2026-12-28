@@ -2,7 +2,7 @@
 //! the data a drag carries, seen through `DataTransfer` objects, and the
 //! events a drag of an element fires from `dragstart` to `dragend`.
 //!
-//! Only elements are dragged, never selections or files: a drag carries
+//! Element drags and controller-provided text share the store. A drag carries
 //! what its `dragstart` listeners put in it (a link or an image starts
 //! with its URL), and nothing is drawn while it goes on. The drag is run
 //! by the agent's drags (`input::drag_element`), in steps.
@@ -34,6 +34,7 @@ enum Mode {
 struct Store {
     items: Vec<(String, String)>,
     mode: Mode,
+    files: Vec<ObjectId>,
     /// The effects the drag allows, as `dragstart` left `effectAllowed`.
     allowed: String,
 }
@@ -42,6 +43,7 @@ impl Store {
     fn shared(items: Vec<(String, String)>, mode: Mode, allowed: &str) -> Rc<RefCell<Store>> {
         Rc::new(RefCell::new(Store {
             items,
+            files: Vec::new(),
             mode,
             allowed: allowed.to_string(),
         }))
@@ -51,11 +53,35 @@ impl Store {
 /// A `DataTransfer`: a view of a drag's store, made for one event (or by
 /// script, with a store of its own).
 pub struct DataTransferObject {
+    list: Option<ObjectId>,
     store: Rc<RefCell<Store>>,
     drop_effect: String,
     effect_allowed: String,
 }
-platform_object!(DataTransferObject, DataTransfer);
+platform_object!(
+    DataTransferObject,
+    DataTransfer,
+    pinned = |t| t.list.into_iter().collect()
+);
+
+/// A write comes from a script-created transfer or a dragstart listener.
+/// No filesystem reads are involved. All entries are existing File objects.
+pub fn change_transfer_files(
+    cx: &mut Cx<'_>,
+    id: ObjectId,
+    files: Option<Vec<ObjectId>>,
+) -> Fallible<bool> {
+    let store = transfer(cx, id, |t| t.store.clone())?;
+    if store.borrow().mode != Mode::ReadWrite {
+        return Ok(false);
+    }
+    if let Some(files) = files {
+        let list = <Web as web::DataTransferImpl>::files(cx, id)?;
+        file_api::replace_files(cx, list, files.clone())?;
+        store.borrow_mut().files = files;
+    }
+    Ok(true)
+}
 
 fn transfer<R>(
     cx: &Cx<'_>,
@@ -101,6 +127,7 @@ const EFFECTS_ALLOWED: &[&str] = &[
 impl web::DataTransferImpl for Web {
     fn constructor(cx: &mut Cx<'_>) -> Fallible<ObjectId> {
         Ok(cx.page.alloc(DataTransferObject {
+            list: None,
             store: Store::shared(Vec::new(), Mode::ReadWrite, "none"),
             drop_effect: "none".to_string(),
             effect_allowed: "none".to_string(),
@@ -134,12 +161,12 @@ impl web::DataTransferImpl for Web {
 
     fn types(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<Vec<String>> {
         transfer(cx, this, |t| {
-            t.store
-                .borrow()
-                .items
-                .iter()
-                .map(|(type_, _)| type_.clone())
-                .collect()
+            let store = t.store.borrow();
+            let mut types: Vec<_> = store.items.iter().map(|(type_, _)| type_.clone()).collect();
+            if !store.files.is_empty() {
+                types.push("Files".into());
+            }
+            types
         })
     }
 
@@ -193,8 +220,18 @@ impl web::DataTransferImpl for Web {
     }
 
     fn files(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<ObjectId> {
-        transfer(cx, this, |_| ())?;
-        Ok(file_api::empty_file_list(cx))
+        let (list, store) = transfer(cx, this, |t| (t.list, t.store.clone()))?;
+        if let Some(list) = list {
+            return Ok(list);
+        }
+        let list = file_api::empty_file_list(cx);
+        let store = store.borrow();
+        if store.mode != Mode::Protected && !store.files.is_empty() {
+            file_api::replace_files(cx, list, store.files.clone())?;
+        }
+        cx.pin(list);
+        transfer(cx, this, |t| t.list = Some(list))?;
+        Ok(list)
     }
 }
 
@@ -228,7 +265,7 @@ pub(crate) fn drag_source(dom: &Dom, node: NodeId) -> Option<NodeId> {
 /// A drag of an element under way: the drag-and-drop processing model's
 /// state between the steps of the pointer.
 pub(crate) struct Drag {
-    source: NodeId,
+    source: Option<NodeId>,
     store: Rc<RefCell<Store>>,
     /// Whether a link is dragged: it is linked to, by default.
     link: bool,
@@ -258,6 +295,48 @@ fn operation(allowed: &str, drop_effect: &str) -> &'static str {
 }
 
 impl Drag {
+    pub(crate) fn payload(&self) -> crate::input::DragData {
+        let store = self.store.borrow();
+        let mask = match store.allowed.as_str() {
+            "none" => 0,
+            "copy" => 1,
+            "link" => 2,
+            "copyLink" => 3,
+            "move" => 16,
+            "copyMove" => 17,
+            "linkMove" => 18,
+            _ => 19,
+        };
+        crate::input::DragData {
+            items: store.items.clone(),
+            mask,
+        }
+    }
+
+    pub(crate) fn external(data: crate::input::DragData, at: (f32, f32)) -> Drag {
+        let effect = match data.mask & 19 {
+            0 => "none",
+            1 => "copy",
+            2 => "link",
+            3 => "copyLink",
+            16 => "move",
+            17 => "copyMove",
+            18 => "linkMove",
+            _ => "all",
+        };
+        Self {
+            source: None,
+            store: Store::shared(data.items, Mode::Protected, effect),
+            link: false,
+            current: None,
+            operation: "none".into(),
+            at,
+        }
+    }
+    pub(crate) fn replace_data(&self, data: crate::input::DragData) {
+        self.store.borrow_mut().items = data.items;
+    }
+
     /// Starts dragging `source`, pressed at `at`: `dragstart`, whose
     /// listeners fill the store. `None` when one cancelled it: there is
     /// no drag then.
@@ -277,7 +356,7 @@ impl Drag {
             .map(|url| vec![("text/uri-list".to_string(), url.to_string())])
             .unwrap_or_default();
         let drag = Drag {
-            source,
+            source: Some(source),
             store: Store::shared(items, Mode::Protected, "uninitialized"),
             link,
             current: None,
@@ -303,8 +382,9 @@ impl Drag {
     /// cancelled the drag.
     pub(crate) fn step(&mut self, cx: &mut Cx<'_>, at: (f32, f32), under: Option<NodeId>) -> bool {
         self.at = at;
-        let (going, _, _) = self.fire(cx, "drag", self.source, None);
-        if !going {
+        if let Some(source) = self.source
+            && (!cx.dom().contains(source) || !self.fire(cx, "drag", source, None).0)
+        {
             self.operation = "none".to_string();
             return false;
         }
@@ -354,7 +434,14 @@ impl Drag {
             }
             None => self.operation = "none".to_string(),
         }
-        self.fire(cx, "dragend", self.source, None);
+        if let Some(source) = self.source
+            && cx.dom().contains(source)
+        {
+            self.fire(cx, "dragend", source, None);
+        }
+        for file in self.store.borrow_mut().files.drain(..) {
+            cx.unpin(file);
+        }
     }
 
     /// The `dropEffect` a `dragenter` or `dragover` starts with, by the
@@ -392,6 +479,7 @@ impl Drag {
             store.allowed.clone()
         };
         let transfer = cx.page.alloc(DataTransferObject {
+            list: None,
             store: self.store.clone(),
             drop_effect: drop_effect.to_string(),
             effect_allowed: allowed,
@@ -419,6 +507,13 @@ impl Drag {
         );
         let _ = cx.page.with::<Event, _>(event, |e| e.trusted = true);
         let proceed = events::dispatch(cx, EventTargetRef::Node(target), event);
+        // Keep the store's File objects alive between the source
+        // transfer and the distinct transfer created for drop.
+        if type_ == "dragstart" && proceed {
+            for &file in &self.store.borrow().files {
+                cx.pin(file);
+            }
+        }
         self.store.borrow_mut().mode = Mode::Protected;
         let (drop_effect, effect_allowed) = cx
             .page

@@ -3666,6 +3666,25 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
             },
         );
     }
+    if def.id == I::DataTransfer {
+        define_attr(
+            ctx,
+            member_holder,
+            &AttrDef {
+                name: "items",
+                setter: None,
+                getter: |this, _, ctx| {
+                    this_object(this, I::DataTransfer, ctx)?;
+                    let list = transfer_class(ctx, "[[transferItems]]")?;
+                    list.as_callable().ok_or_else(illegal_invocation)?.call(
+                        &JsValue::undefined(),
+                        std::slice::from_ref(this),
+                        ctx,
+                    )
+                },
+            },
+        );
+    }
     if def.id == I::CatPawRemoteWindow {
         install_frame_properties(ctx, member_holder);
         define_attr(
@@ -5655,6 +5674,49 @@ pub(crate) fn canvas_codec(ctx: &mut Context) -> JsValue {
     helper.to_js_function(ctx.realm()).into()
 }
 
+fn transfer_class(ctx: &mut Context, key: &'static str) -> JsResult<JsValue> {
+    let rt = runtime(ctx);
+    if let Some(value) = rt.builtins.borrow().get(key).cloned() {
+        return Ok(value);
+    }
+    let update = NativeFunction::from_copy_closure(|_, args, ctx| {
+        let target = this_object(arg(args, 0), I::DataTransfer, ctx)?;
+        let files = if args.len() > 1 {
+            Some(sequence_from_js(&args[1], ctx, |v, ctx| {
+                object_from_js(v, I::File, ctx)
+            })?)
+        } else {
+            None
+        };
+        ret(
+            with_cx(ctx, |cx| {
+                catpaw_web::change_transfer_files(cx, target, files)
+            }),
+            ctx,
+        )
+    });
+    let update = function(ctx, update, "changeFiles", 2, false);
+    let api = extension_call(
+        ctx,
+        include_str!("extensions/transfer-items.js"),
+        &[update.into()],
+    )?
+    .as_object()
+    .ok_or_else(illegal_invocation)?;
+    for field in ["DataTransferItem", "DataTransferItemList", "list"] {
+        let v = api.get(JsString::from(field), ctx)?;
+        rt.builtins.borrow_mut().insert(
+            if field == "list" {
+                "[[transferItems]]"
+            } else {
+                field
+            },
+            v,
+        );
+    }
+    Ok(rt.builtins.borrow().get(key).cloned().unwrap_or_default())
+}
+
 fn lifecycle_class(ctx: &mut Context, key: &'static str) -> JsResult<JsValue> {
     let rt = runtime(ctx);
     if let Some(cached) = rt.builtins.borrow().get(key).cloned() {
@@ -5802,6 +5864,7 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
                     .ok_or_else(|| type_error("Missing canvas interface"));
             }
             "BeforeUnloadEvent" | "PageTransitionEvent" => return lifecycle_class(ctx, key),
+            "DataTransferItem" | "DataTransferItemList" => return transfer_class(ctx, key),
             "ToggleEvent" | "CommandEvent" => return overlay_api::event_class(ctx, key),
             "CustomStateSet" | "ElementInternals" => return internals_api::builtin(ctx, key),
             key if CSS_GROUPS.contains(&key) => return group_class(ctx, key),
@@ -6045,6 +6108,8 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
     lazy_builtin(ctx, "NodeFilter");
     lazy_builtin(ctx, "BeforeUnloadEvent");
     lazy_builtin(ctx, "PageTransitionEvent");
+    lazy_builtin(ctx, "DataTransferItem");
+    lazy_builtin(ctx, "DataTransferItemList");
     lazy_builtin(ctx, "ToggleEvent");
     lazy_builtin(ctx, "CommandEvent");
     lazy_builtin(ctx, "ElementInternals");

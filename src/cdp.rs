@@ -27,6 +27,8 @@ mod network;
 mod storage;
 #[path = "cdp_targets.rs"]
 mod targets;
+#[path = "cdp_upload.rs"]
+mod upload;
 pub(crate) use hub::Hub;
 pub(crate) use targets::Targets;
 
@@ -1505,6 +1507,67 @@ impl Connection {
                 })?;
             }
             "Input.dispatchTouchEvent" => self.touch_input(p)?,
+            "Input.setInterceptDrags" => {
+                let key = format!("{}:dragIntercept", self.sid);
+                if p["enabled"].as_bool().context("enabled must be boolean")? {
+                    self.enabled.insert(key);
+                } else {
+                    self.enabled.remove(&key);
+                }
+            }
+            "Input.dispatchDragEvent" | "Input.cancelDragging" => {
+                let action = if m == "Input.cancelDragging" {
+                    "dragCancel"
+                } else {
+                    s("type")
+                };
+                ensure!(
+                    matches!(action, "dragCancel" | "dragEnter" | "dragOver" | "drop"),
+                    "Invalid drag event type"
+                );
+                let (x, y) = if action == "dragCancel" {
+                    self.mouse
+                } else {
+                    (
+                        p["x"].as_f64().context("x required")? as f32,
+                        p["y"].as_f64().context("y required")? as f32,
+                    )
+                };
+                let data = if action == "dragCancel" {
+                    None
+                } else {
+                    let data = &p["data"];
+                    ensure!(
+                        data["files"].as_array().is_none_or(Vec::is_empty),
+                        "Only text drag items are supported"
+                    );
+                    let items = data["items"]
+                        .as_array()
+                        .context("drag items required")?
+                        .iter()
+                        .map(|item| {
+                            let kind = item["mimeType"]
+                                .as_str()
+                                .context("missing drag type")?
+                                .to_ascii_lowercase();
+                            let value = item["data"]
+                                .as_str()
+                                .context("missing drag data")?
+                                .to_owned();
+                            Ok((kind, value))
+                        })
+                        .collect::<Result<Vec<_>>>()?;
+                    Some(input::DragData {
+                        items,
+                        mask: data["dragOperationsMask"].as_u64().unwrap_or(19) as u32,
+                    })
+                };
+                let page = self.b.tab_mut()?.live()?;
+                page.input_in(page.current_frame(), |cx| {
+                    input::dispatch_drag(cx, x, y, action, data);
+                    Ok(())
+                })?;
+            }
             "Input.dispatchMouseEvent" => {
                 ensure!(
                     matches!(
@@ -1518,6 +1581,9 @@ impl Connection {
                     p["y"].as_f64().unwrap_or_default() as f32,
                 );
                 self.mouse = pos;
+                let intercept = self
+                    .enabled
+                    .contains(&format!("{}:dragIntercept", self.sid));
                 let page = self.b.tab_mut()?.live()?;
                 let frame = page.current_frame();
                 match s("type") {
@@ -1548,7 +1614,24 @@ impl Connection {
                         })?;
                     }
                     "mouseMoved" => {
-                        page.input_in(frame, |cx| Ok(input::pointer_move(cx, pos.0, pos.1)))?;
+                        let buttons = p["buttons"]
+                            .as_u64()
+                            .unwrap_or_else(|| u64::from(s("button") == "left"))
+                            as u16;
+                        let start = page.input_in(frame, |cx| {
+                            Ok(input::mouse_move(cx, pos.0, pos.1, buttons, intercept))
+                        })?;
+                        if let Some(data) = start {
+                            let items = data
+                                .items
+                                .into_iter()
+                                .map(|(mime, value)| json!({"mimeType":mime,"data":value}))
+                                .collect::<Vec<_>>();
+                            self.event(
+                                "Input.dragIntercepted",
+                                json!({"data":{"items":items,"dragOperationsMask":data.mask}}),
+                            );
+                        }
                     }
                     "mouseWheel" => {
                         page.input_in(frame, |cx| {
@@ -1598,6 +1681,7 @@ impl Connection {
                     + 1;
                 return Ok(json!({"nodeId":index,"backendNodeId":index}));
             }
+            "DOM.setFileInputFiles" => self.set_file_input_files(p)?,
             "DOM.getAttributes" => {
                 let id = self.node_id(p)?;
                 return Ok(json!({"attributes":self.node_json(id,0)?["attributes"]}));

@@ -115,6 +115,21 @@ pub(crate) fn empty_file_list(cx: &Cx<'_>) -> ObjectId {
     cx.page.alloc(FileListObject { files: Vec::new() })
 }
 
+/// Replace the live contents of a DataTransfer's FileList. Keep one
+/// reference for each entry, including duplicate files.
+pub(crate) fn replace_files(cx: &mut Cx<'_>, list: ObjectId, files: Vec<ObjectId>) -> Fallible<()> {
+    for &file in &files {
+        cx.pin(file);
+    }
+    let old = cx
+        .page
+        .with::<FileListObject, _>(list, |l| std::mem::replace(&mut l.files, files))?;
+    for file in old {
+        cx.unpin(file);
+    }
+    Ok(())
+}
+
 /// The `FileList` of a file input: the same object until the choice
 /// changes.
 pub(crate) fn file_list(cx: &mut Cx<'_>, input: NodeId) -> ObjectId {

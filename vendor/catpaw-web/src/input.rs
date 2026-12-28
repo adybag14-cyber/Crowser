@@ -63,6 +63,8 @@ pub struct InputState {
     hover: Cell<Option<NodeId>>,
     pointer: Cell<(f32, f32)>,
     down_target: Cell<Option<(NodeId, i16)>>,
+    drag_origin: Cell<Option<(NodeId, f32, f32)>>,
+    active_drag: Cell<Option<dnd::Drag>>,
     key_cancelled: Cell<bool>,
     /// Typing changed the focused control's value since it took focus, so
     /// `change` fires when focus leaves it.
@@ -456,6 +458,77 @@ pub fn pointer_move(cx: &mut Cx<'_>, x: f32, y: f32) -> Option<NodeId> {
     move_pointer(cx, x, y, 0)
 }
 
+/// Transferable text formats from a controller-intercepted drag.
+pub struct DragData {
+    pub items: Vec<(String, String)>,
+    pub mask: u32,
+}
+
+/// A move while the primary button is held can transition from ordinary
+/// mouse events to an HTML drag. The client can take over after dragstart.
+pub fn mouse_move(
+    cx: &mut Cx<'_>,
+    x: f32,
+    y: f32,
+    buttons: u16,
+    intercept: bool,
+) -> Option<DragData> {
+    if let Some(drag) = cx.page.input.active_drag.take() {
+        cx.page.input.active_drag.set(Some(drag));
+        if !intercept {
+            dispatch_drag(cx, x, y, "dragOver", None);
+        }
+        return None;
+    }
+    move_pointer(cx, x, y, buttons);
+    let (source, sx, sy) = cx.page.input.drag_origin.get()?;
+    if buttons & 1 == 0 || (x - sx).hypot(y - sy) < 3. {
+        return None;
+    }
+    cx.page.input.drag_origin.set(None);
+    if !cx.dom().contains(source) || !cx.dom().is_connected(source) {
+        return None;
+    }
+    let drag = dnd::Drag::start(cx, source, (sx, sy))?;
+    cancel_pointer(cx, x, y);
+    if let Some((old, _)) = cx.page.input.down_target.take() {
+        active_chain(cx, old, false);
+    }
+    let payload = intercept.then(|| drag.payload());
+    cx.page.input.active_drag.set(Some(drag));
+    if !intercept {
+        dispatch_drag(cx, x, y, "dragOver", None);
+    }
+    payload
+}
+
+pub fn dispatch_drag(cx: &mut Cx<'_>, x: f32, y: f32, kind: &str, data: Option<DragData>) {
+    let drag = cx.page.input.active_drag.take();
+    let mut drag = match (drag, data) {
+        (Some(drag), data) => {
+            if let Some(data) = data {
+                drag.replace_data(data);
+            }
+            drag
+        }
+        (None, Some(data)) if kind == "dragEnter" => dnd::Drag::external(data, (x, y)),
+        _ => return,
+    };
+    if kind == "dragCancel" {
+        drag.finish(cx, false);
+        return;
+    }
+    cx.page.input.pointer.set((x, y));
+    let under = target_at(cx, x, y);
+    if (kind != "drop" || under != drag.current()) && !drag.step(cx, (x, y), under) {
+        drag.finish(cx, false);
+    } else if kind == "drop" {
+        drag.finish(cx, true);
+    } else {
+        cx.page.input.active_drag.set(Some(drag));
+    }
+}
+
 /// A drag of the page's own took the pointer over: its pointer events end
 /// with `pointercancel`, then `pointerout` and `pointerleave` at what it
 /// was over. The next move starts over.
@@ -553,6 +626,16 @@ impl ClickOptions {
 /// Dispatch one phase. A release without an identified button cancels
 /// the pending click without synthesizing another press.
 pub fn mouse_button(cx: &mut Cx<'_>, x: f32, y: f32, pressed: bool, options: Option<ClickOptions>) {
+    cx.page.input.drag_origin.set(None);
+    if let Some(drag) = cx.page.input.active_drag.take() {
+        if pressed || options.is_none() {
+            drag.finish(cx, false);
+        } else {
+            cx.page.input.active_drag.set(Some(drag));
+            dispatch_drag(cx, x, y, "drop", None);
+            return;
+        }
+    }
     let Some(o) = options else {
         if !pressed && let Some((node, _)) = cx.page.input.down_target.take() {
             active_chain(cx, node, false);
@@ -573,6 +656,11 @@ pub fn mouse_button(cx: &mut Cx<'_>, x: f32, y: f32, pressed: bool, options: Opt
         let pointer = fire_pointer(cx, target, "pointerdown", true, down.clone());
         let allow = !pointer || fire_pointer(cx, target, "mousedown", true, down);
         if allow {
+            if o.button == 0
+                && let Some(source) = dnd::drag_source(&cx.dom(), target)
+            {
+                cx.page.input.drag_origin.set(Some((source, x, y)));
+            }
             let focus = focus_target(&cx.dom(), target);
             focus_for_input(cx, focus);
             if o.button == 0

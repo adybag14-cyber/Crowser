@@ -9908,3 +9908,57 @@ fn translucent_leaf_layers_keep_their_origin_and_the_parent_clip() {
     assert_eq!(color(71, 52), [255, 255, 255]);
     assert_eq!(color(34, 40), [255, 255, 255]);
 }
+
+#[test]
+fn transfer_items_preserve_mixed_order_and_expose_an_assignable_file_list() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<input id=upload type=file multiple>"#,
+        "--script",
+        r#"(async()=>{
+      const dt=new DataTransfer(),items=dt.items,files=dt.files;
+      const text=items.add("air","text/plain");
+      const file=new File(["first"],"letter.txt",{type:"text/plain"});
+      let a=items.add(file),b=items.add(new File(["second"],"other.txt"));
+      const types=Array.from(dt.types);
+      let duplicate;
+      try {items.add("twice","TEXT/PLAIN")} catch(e){duplicate=e.name}
+      let result=[items===dt.items,items instanceof DataTransferItemList,a instanceof DataTransferItem,
+                  Object.keys(items).join(","),types,duplicate,a.getAsFile()===file,files===dt.files];
+      upload.files=files;
+      result.push(upload.files[1].name,await upload.files[0].text(),await new Promise(resolve=>text.getAsString(resolve)));
+      items.remove(1);
+      result.push(a.getAsFile(),files.length,files[0].name,b===items[1]);
+      dt.clearData();
+      result.push(items.length,items[0].kind);
+      items.clear();
+      result.push(files.length,items.length);
+      return result;
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true,
+            true,
+            true,
+            "0,1,2",
+            ["text/plain", "Files"],
+            "NotSupportedError",
+            true,
+            true,
+            "other.txt",
+            "first",
+            "air",
+            null,
+            1,
+            "other.txt",
+            true,
+            1,
+            "file",
+            0,
+            0
+        ])
+    );
+}
