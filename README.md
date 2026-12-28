@@ -2,7 +2,7 @@
 
 Crowser is an independent Rust port of [Blood Browser](https://github.com/context-dot-dev/blood-browser) for extracting, automating and capturing web pages. The CLI, HTTP service and automation endpoints run in one native program. Chromium and Blood are separate test controls. Neither is required at runtime.
 
-[Portable preview 0.3.0-dev.133](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.133) · [Stable 0.2.2](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.2.2) · [Build](#build) · [Read a page](#read-a-page) · [Capture](#capture) · [Automate](#automate)
+[Portable preview 0.3.0-dev.135](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.135) · [Stable 0.2.2](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.2.2) · [Build](#build) · [Read a page](#read-a-page) · [Capture](#capture) · [Automate](#automate)
 
 ## Progress on the independent engine
 
@@ -43,7 +43,7 @@ Crowser won all 12 comparable HTTP jobs and ten CLI jobs in the repeat. An inter
 
 Use the browser with trusted input in an isolated environment. The dev.17 preview has an incomplete cross-origin redirect check. Dev.26 fixes that redirect check but lacks enforcement for frame-ancestors and X-Frame-Options. Use dev.33 or later for these embedding checks.
 
-[Preview 0.3.0-dev.133](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.133) and [stable 0.2.2](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.2.2) provide Windows, macOS, Linux glibc, Linux musl and Android CLI packages for x64 and ARM64. Verify SHA256SUMS before unpacking. The [packaging notes](packaging/README.md) link the verification jobs and detail platform limits. The preview packages [6a9031c](https://github.com/adybag14-cyber/Crowser/commit/6a9031c665643c378cfff9d2bda211fd287bdaa8) with changes to browser automation, view transitions, worker canvases, CSS animation and grid sizing, HTML parsing and module loading. Native checks passed on Windows, Linux and macOS on both architectures. Android CLI binaries passed both API 28 Bionic checks.
+[Preview 0.3.0-dev.135](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.135) and [stable 0.2.2](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.2.2) provide Windows, macOS, Linux glibc, Linux musl and Android CLI packages for x64 and ARM64. Verify SHA256SUMS before unpacking. The [packaging notes](packaging/README.md) link the verification jobs and detail platform limits. The preview packages [6942aa0](https://github.com/adybag14-cyber/Crowser/commit/6942aa028377f062368e60b0ce3ef07164153718) with limits on dynamic code and data nesting, fixes for view-transition style queries and more accurate link activation. It includes the recent controller, worker canvas, animation, grid and module changes. Native checks passed on Windows, Linux and macOS on both architectures. Android CLI binaries passed both API 28 Bionic checks.
 
 Run `crowser version` or `.\crowser.exe version` from the unpacked directory.
 

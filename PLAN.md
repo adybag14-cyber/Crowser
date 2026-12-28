@@ -8,7 +8,7 @@ Source snapshot [7930f96](https://github.com/context-dot-dev/blood-browser/tree/
 | --- | --- | --- |
 | First simultaneous lead | [dev.98](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.98) at 271616b | [Verified result](bench/wpt/0.3.0-dev.98/README.md) over Blood on both WPT totals. |
 | Latest full native run | [dev.135](https://github.com/adybag14-cyber/Crowser/commit/6942aa028377f062368e60b0ce3ef07164153718) at 6942aa0 | [15,459 functional, 18,598 visual and 1,682 crash passes](bench/wpt/0.3.0-dev.135/README.md) on the same 50,743 IDs. |
-| Latest portable preview | [dev.133](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.133) | Ten [verified packages](packaging/README.md) from the same source. [Client tests](bench/dev/CONTROLLER.md) and [native timings](bench/dev/0.3.0-dev.133-repeat.md) are independent of WPT. |
+| Latest portable preview | [dev.135](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.135) | Ten [verified packages](packaging/README.md) from the same source. [Client tests](bench/dev/CONTROLLER.md) and [native timings](bench/dev/0.3.0-dev.135-repeat.md) are independent of WPT. |
 
 - [x] Beat Blood on functional and visual totals with an independent Rust executable. Recheck with `python tests/wpt/progress.py --require-blood-lead --check-only`.
 - [ ] Cover every file Chromium passes. Still missing 4,125 functional files and 5,811 visual references. All crash checks completed in budget. Use the [largest remaining groups](bench/wpt/PROGRESS.md#largest-remaining-groups) to choose the next work.
@@ -618,3 +618,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Verify dev.135 against the full WPT selection, recursion suite and client cases, then compare with the dev.133 preview.
 
 - [x] Reject dev.134 as a release candidate after the upstream depth suite reported a stack overflow. Add limits for nested dynamic code and regular expressions and test error recovery in dev.135.
+
+- [x] Publish dev.135 for all ten portable targets. Verify the remote tag, the checksum manifest and each uploaded archive.

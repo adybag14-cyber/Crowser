@@ -697,3 +697,7 @@ JSON serialization and array flattening account for their active traversal depth
 ## 0.3.0-dev.135 development
 
 Before recursive parsing, dynamic eval and Function inputs with many possible delimiters get a token-based nesting check. Regular expression compilation counts unescaped groups outside character classes. These checks cap nesting at the lower of 512 and the configured VM recursion limit. The lexer pass is a precaution for dynamic code and does not provide general resource isolation. Excessively deep input and complex syntax remain reasons to use an isolated process.
+
+## 0.3.0-dev.135 preview
+
+[Dev.135](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.135) packages 6942aa0 and supersedes dev.133. The unmodified depth suite completed on the native and portable Linux musl x64 builds. Extremely nested input no longer exceeded the deadline in these checks, though four cross-frame callback cases still failed. The [WPT comparison](bench/wpt/0.3.0-dev.135/README.md) and [automation results](bench/dev/CONTROLLER.md) each record one fewer pass than dev.133 in their respective functional and client totals. The separate [reruns](bench/wpt/diagnostics/0.3.0-dev.135/README.md) preserve the full-run numbers.
