@@ -12,6 +12,8 @@ class Scripts(Handler):
             "/": "<!doctype html><title>workers</title>",
             "/syntax": "1 + ;",
             "/fail": "throw new Error('worker failed')",
+            "/notjs": "postMessage('unexpected')",
+            "/missing": "postMessage('unexpected')",
             "/caller": """
 self.onerror = (msg, file, line, col, error) => {
     postMessage([error.name, new URL(file).pathname, line]);
@@ -31,8 +33,8 @@ try { importScripts(target) } catch (e) { postMessage(e.name) }
 """,
         }
         body = scripts[self.path].encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "text/html" if self.path == "/" else "text/javascript")
+        self.send_response(404 if self.path == "/missing" else 200)
+        self.send_header("Content-Type", "text/html" if self.path in ("/", "/notjs") else "text/javascript")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -62,12 +64,19 @@ if __name__ == "__main__":
                 blobs.onerror = reject;
             });
             blobs.terminate();
+            let leaked=0;
+            window.onerror=()=>{leaked++;return true;};
+            const startup=await Promise.all(["/syntax","/notjs","/missing"].map(path=>new Promise(resolve=>{
+                const candidate = new Worker(path);
+                candidate.onerror=()=>{ resolve("error") };
+                candidate.onmessage=()=>resolve("message");
+            })));
             const owner = await new Promise(resolve => {
                 window.onerror = (_, file) => { resolve(new URL(file).pathname); return true; };
                 new Worker('/fail');
             });
-            return [site, cross, events, owner];
+            return [site, cross, events, owner, startup, leaked];
         })()""" % (other + "/syntax"))
         assert out == [["SyntaxError", "/syntax", 1], ["NetworkError", "/caller", 8],
-                       ["ran", "NetworkError"], "/fail"], out
+                       ["ran", "NetworkError"], "/fail", ["error", "error", "error"], 0], out
     print("Imported exception identity, muted origins, blob capture and worker propagation passed")

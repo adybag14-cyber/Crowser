@@ -506,7 +506,14 @@ impl Transfer {
             credentials: out.credentials,
             redirect: out.redirect,
             referrer: out.referrer,
-            referrer_policy: out.referrer_policy,
+            referrer_policy: if out.referrer_policy == ReferrerPolicy::Empty {
+                page.scripts
+                    .document_policy
+                    .get()
+                    .unwrap_or(ReferrerPolicy::Empty)
+            } else {
+                out.referrer_policy
+            },
             kind: out.kind,
             method: out.method,
             headers,
@@ -715,6 +722,7 @@ impl Transfer {
         // These browser headers are added after author header validation.
         let accept = match self.destination {
             "json" => Some("application/json,*/*;q=0.5"),
+            "text" => Some("text/plain,*/*;q=0.5"),
             "style" => Some("text/css,*/*;q=0.1"),
             "image" => Some("image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5"),
             _ => None,
@@ -1001,6 +1009,9 @@ impl Transfer {
                 response.headers.retain(|(name, _)| {
                     let name = name.to_ascii_lowercase();
                     expose_all
+                        // Preserve internal module policy metadata. Module
+                        // loaders never expose this header list to scripts.
+                        || (self.kind==RequestKind::Script && name=="referrer-policy")
                         || SAFELISTED_RESPONSE_HEADERS.contains(&name.as_str())
                         || exposed.contains(&name)
                 });

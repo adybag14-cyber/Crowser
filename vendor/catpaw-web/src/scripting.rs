@@ -26,6 +26,12 @@ use crate::net::{self, NetRequest, NetResult, RequestKind};
 use crate::page::{ConsoleLevel, Cx, PageState};
 use crate::stylesheets;
 
+type ModuleCompletion = Box<dyn FnOnce(&mut Cx<'_>, NetResult)>;
+enum PreloadedModule {
+    Pending(Vec<ModuleCompletion>),
+    Ready(NetResult),
+}
+
 /// Script-loading state of a page.
 #[derive(Default)]
 pub struct ScriptState {
@@ -47,7 +53,11 @@ pub struct ScriptState {
     render_links: RefCell<Option<Vec<NodeId>>>,
     credentials: RefCell<std::collections::HashMap<String, bool>>,
     module_policies: RefCell<std::collections::HashMap<String, ReferrerPolicy>>,
-    document_policy: Cell<Option<ReferrerPolicy>>,
+    pub(crate) document_policy: Cell<Option<ReferrerPolicy>>,
+    inline_module: Cell<bool>,
+    module_preloads: RefCell<std::collections::HashMap<Url, PreloadedModule>>,
+    preload_size: Cell<usize>,
+    preload_links: RefCell<std::collections::HashMap<NodeId, Url>>,
     integrity: RefCell<std::collections::HashMap<NodeId, (String, bool)>>,
     /// How many external or module scripts are running: while positive,
     /// `document.open()` (and `document.write()` without an insertion
@@ -410,7 +420,9 @@ fn execute_module(cx: &mut Cx<'_>, element: NodeId, source: &str, url: &str) -> 
     let previous = cx.page.document_state.borrow_mut().current_script.take();
     let counter = &cx.page.scripts.ignore_destructive_writes;
     counter.set(counter.get() + 1);
+    let was_inline = cx.page.scripts.inline_module.replace(inline);
     let result = cx.script.eval_module(source, url);
+    cx.page.scripts.inline_module.set(was_inline);
     if inline {
         let mut policies = cx.page.scripts.module_policies.borrow_mut();
         if let Some(policy) = previous_policy {
@@ -653,7 +665,11 @@ fn prepare(cx: &mut Cx<'_>, el: NodeId, parser_inserted: bool) {
 
     let Some(src) = src else {
         let source = child_text_content(&cx.dom(), el);
-        let url = cx.page.url.borrow().clone();
+        let url = if module {
+            cx.page.base_url()
+        } else {
+            cx.page.url.borrow().clone()
+        };
         if !module {
             // The parser stands at the end tag: the source began as many
             // lines up as it has line breaks.
@@ -886,9 +902,27 @@ pub fn module_response_policy(page: &PageState, url: &Url, value: &str) {
     }
 }
 
+/// An inline script has a base URL, but never occupies that URL's
+/// entry in the external module map.
+pub fn inline_module(page: &PageState) -> bool {
+    page.scripts.inline_module.get()
+}
+
+pub(crate) fn ready_preload(page: &PageState, url: &Url, destination: &str) -> Option<NetResult> {
+    if destination != "script" {
+        return None;
+    }
+    match page.scripts.module_preloads.borrow().get(url) {
+        Some(PreloadedModule::Ready(response)) => Some(response.clone()),
+        _ => None,
+    }
+}
+
 /// Avoid speculative requests with different policy, credentials or source.
 pub fn may_prefetch_module(page: &PageState, base: &Url) -> bool {
-    module_policy(page, base) == ReferrerPolicy::Empty && *page.url.borrow() == *base
+    module_policy(page, base) == ReferrerPolicy::Empty
+        && *page.url.borrow() == *base
+        && page.scripts.module_preloads.borrow().is_empty()
 }
 
 /// JSON module MIME types must be valid HTTP tokens on both sides of the slash.
@@ -923,6 +957,140 @@ fn enforce_script_policy(page: &PageState, result: NetResult) -> NetResult {
     Ok(response)
 }
 
+/// Link preloads and their eventual module consumers join one CORS
+/// transfer. A preload caches bytes only and cannot execute the module.
+pub(crate) fn request_module(
+    page: &PageState,
+    url: Url,
+    include: bool,
+    destination: &'static str,
+    referrer: Option<Url>,
+    policy: ReferrerPolicy,
+    done: impl FnOnce(&mut Cx<'_>, NetResult) + 'static,
+) {
+    if destination == "script" {
+        let mut map = page.scripts.module_preloads.borrow_mut();
+        if let Some(entry) = map.get_mut(&url) {
+            match entry {
+                PreloadedModule::Pending(waiters) => waiters.push(Box::new(done)),
+                PreloadedModule::Ready(response) => {
+                    let result = response.clone();
+                    queue_task(page, "module preload", move |cx| done(cx, result));
+                }
+            }
+            return;
+        }
+    }
+    crate::cors::fetch_module(page, url, include, destination, referrer, policy, done);
+}
+
+pub(crate) fn preload_module(page: &PageState, el: NodeId, url: Url) {
+    let (include, integrity, as_type, allowed) = {
+        let d = page.dom.borrow();
+        if !d.is_connected(el) || page.config.sandbox_scripts {
+            return;
+        }
+        if page.scripts.preload_links.borrow().get(&el) == Some(&url) {
+            return;
+        }
+        let include = d
+            .attr(el, "crossorigin")
+            .is_some_and(|s| s.eq_ignore_ascii_case("use-credentials"));
+        (
+            include,
+            d.attr(el, "integrity").unwrap_or("").to_owned(),
+            d.attr(el, "as").unwrap_or("").to_ascii_lowercase(),
+            crate::csp::external(page, "script-src-elem", &url, d.attr(el, "nonce")),
+        )
+    };
+    page.scripts
+        .preload_links
+        .borrow_mut()
+        .insert(el, url.clone());
+    let target = url.clone();
+    let required = integrity.clone();
+    let notify = move |cx: &mut Cx<'_>, result: NetResult| {
+        let current = cx.page.scripts.preload_links.borrow().get(&el) == Some(&target);
+        if current && cx.dom().contains(el) && cx.dom().is_connected(el) {
+            let ok = result.is_ok_and(|response| {
+                response.is_success()
+                    && !blocked_script_type(&response, true)
+                    && crate::integrity::matches(&integrity, &response.body, true)
+            });
+            fire_simple(cx, el, if ok { "load" } else { "error" });
+        }
+    };
+    if !allowed
+        || !matches!(
+            as_type.as_str(),
+            "" | "script"
+                | "worker"
+                | "sharedworker"
+                | "serviceworker"
+                | "audioworklet"
+                | "paintworklet"
+        )
+    {
+        queue_task(page, "module preload error", move |cx| {
+            notify(cx, Err("Blocked module preload".into()))
+        });
+        return;
+    }
+    let policy = script_policy(page, el);
+    let source = page.url.borrow().clone();
+    let existing = page.scripts.module_preloads.borrow().contains_key(&url);
+    if existing || page.scripts.module_preloads.borrow().len() >= 128 {
+        request_module(page, url, include, "script", Some(source), policy, notify);
+        return;
+    }
+    page.scripts
+        .module_policies
+        .borrow_mut()
+        .insert(url.to_string(), policy);
+    page.scripts
+        .credentials
+        .borrow_mut()
+        .insert(url.to_string(), include);
+    page.scripts.module_preloads.borrow_mut().insert(
+        url.clone(),
+        PreloadedModule::Pending(vec![Box::new(notify)]),
+    );
+    crate::cors::fetch_module(
+        page,
+        url.clone(),
+        include,
+        "script",
+        Some(source),
+        policy,
+        move |cx, result| {
+            let scripts = &cx.page.scripts;
+            let Some(PreloadedModule::Pending(waiters)) =
+                scripts.module_preloads.borrow_mut().remove(&url)
+            else {
+                return;
+            };
+            let result = result.and_then(|response| {
+                if !crate::integrity::matches(&required, &response.body, true) {
+                    return Err("Module preload failed integrity verification".into());
+                }
+                Ok(response)
+            });
+            let size = result.as_ref().map_or(0, |v| v.body.len());
+            let total = scripts.preload_size.get().saturating_add(size);
+            if total <= 16 * 1024 * 1024 {
+                scripts.preload_size.set(total);
+                scripts
+                    .module_preloads
+                    .borrow_mut()
+                    .insert(url, PreloadedModule::Ready(result.clone()));
+            }
+            for f in waiters {
+                f(cx, result.clone());
+            }
+        },
+    );
+}
+
 fn start_script(
     page: &PageState,
     request: NetRequest,
@@ -939,7 +1107,7 @@ fn start_script(
             .entry(request.url.to_string())
             .or_insert(include);
         let policy = module_policy(page, &request.url);
-        crate::cors::fetch_module(
+        request_module(
             page,
             request.url,
             include,
@@ -1063,6 +1231,7 @@ fn parse<R>(cx: &mut Cx<'_>, run: impl FnOnce() -> R) -> R {
             crate::csp::meta(page, node);
             crate::csp::style_attribute(page, node);
             crate::refresh::meta(page, node);
+            crate::referrer::meta(page, node);
             stylesheets::link_changed(page, node, true);
             crate::frames::iframe_changed(page, node);
             crate::canvas::load_image(page, node);
@@ -1332,6 +1501,10 @@ pub fn load_document(cx: &mut Cx<'_>, html: &str) {
         return;
     }
     if !cx.page.config.sandbox_scripts
+        && !html
+            .as_bytes()
+            .windows(8)
+            .any(|word| word.eq_ignore_ascii_case(b"referrer"))
         && !crate::csp::active(cx.page)
         && !html
             .as_bytes()
@@ -1598,6 +1771,7 @@ pub(crate) fn nodes_inserted(cx: &mut Cx<'_>, parent: NodeId, inserted: &[NodeId
             for n in dom.traverse(node) {
                 crate::csp::meta(cx.page, n);
                 crate::refresh::meta(cx.page, n);
+                crate::referrer::meta(cx.page, n);
                 if dom.is_html_element(n, "img") {
                     images.push(n);
                 }

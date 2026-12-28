@@ -128,23 +128,58 @@ impl<'a> BoaHost<'a> {
     /// `Context::eval`, with parsing and compiling timed apart from running
     /// for the profile.
     fn eval_timed(&mut self, source: &str, url: &str) -> Result<JsValue, JsError> {
-        let script = {
+        let page_script = self
+            .rt
+            .page
+            .document_state
+            .borrow()
+            .current_script
+            .is_some();
+        let cacheable = self.rt.inspector_turn.get() && self.rt.depth.get()==1 && !page_script
+            && source.len()<=16*1024 && url.len()<=2048 && !url.starts_with("crowser:")
+            // Tagged templates have per-script object identity.
+            && !source.as_bytes().contains(&b'`');
+        let cached = if cacheable {
+            self.rt
+                .inspector_expressions
+                .borrow()
+                .iter()
+                .rev()
+                .find(|(code, path, _)| code == source && path == url)
+                .map(|(_, _, script)| script.clone())
+        } else {
+            None
+        };
+        let script = if let Some(script) = cached {
+            script
+        } else {
             let _span = profile::span_bytes("compile", || url.to_string(), source.len());
             let script = Script::parse(
                 Source::from_bytes(source).with_path(Path::new(url)),
                 None,
                 self.ctx,
-            )?;
+            )
+            .inspect_err(|_| {
+                if self.rt.depth.get() == 1 {
+                    self.rt.page.workers.startup_parse_error();
+                }
+            })?;
+            let expression = cacheable && script.is_single_expression();
+            // Global lexical declarations can shadow bindings used by an
+            // earlier expression. Invalidate before executing such a script.
+            if !expression && !url.starts_with("crowser:") {
+                self.rt.inspector_expressions.borrow_mut().clear();
+            }
             let block = script.codeblock(self.ctx)?;
-            if self
-                .rt
-                .page
-                .document_state
-                .borrow()
-                .current_script
-                .is_some()
-            {
+            if page_script {
                 self.ctx.record_script(&block, source, url);
+            }
+            if expression {
+                let mut entries = self.rt.inspector_expressions.borrow_mut();
+                if entries.len() == 8 {
+                    entries.pop_front();
+                }
+                entries.push_back((source.to_owned(), url.to_owned(), script.clone()));
             }
             script
         };
@@ -504,6 +539,9 @@ impl ScriptHost for BoaHost<'_> {
                 self.ctx,
             )
             .map_err(|error| {
+                if self.rt.depth.get() == 1 {
+                    self.rt.page.workers.startup_parse_error();
+                }
                 let converted = error
                     .clone()
                     .into_opaque(self.ctx)

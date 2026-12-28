@@ -310,6 +310,10 @@ pub struct Runtime {
     /// Additional time limit for the current debugger expression.
     pub inspection_timeout: Cell<Option<std::time::Duration>>,
     pub inspector_turn: Cell<bool>,
+    /// Only bytecode is retained. Every inspector request executes in the
+    /// realm that owns this cache and reads live globals and DOM state.
+    pub(crate) inspector_expressions:
+        RefCell<std::collections::VecDeque<(String, String, boa_engine::Script)>>,
     /// A microtask checkpoint is running (they do not nest).
     pub(crate) in_checkpoint: Cell<bool>,
     /// Number of wrapped objects at which the next sweep happens.
@@ -466,6 +470,7 @@ impl Runtime {
             depth: Cell::new(0),
             inspection_timeout: Cell::new(None),
             inspector_turn: Cell::new(false),
+            inspector_expressions: Default::default(),
             in_checkpoint: Cell::new(false),
             sweep_at: Cell::new(4096),
             rejections: RefCell::new(Vec::new()),

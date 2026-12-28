@@ -472,14 +472,16 @@ pub fn fetch_pending(
     destination: &'static str,
 ) -> PendingResponse {
     let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
-    if let Some(result) = local_response(page, &request.url) {
+    if let Some(result) = crate::scripting::ready_preload(page, &request.url, destination)
+        .or_else(|| local_response(page, &request.url))
+    {
         *slot.borrow_mut() = Some(result);
     } else if page.net().is_none() {
         *slot.borrow_mut() = Some(Err("no network available".to_string()));
     } else {
         let filled = slot.clone();
         let policy = crate::scripting::module_policy(page, &request.url);
-        crate::cors::fetch_module(
+        crate::scripting::request_module(
             page,
             request.url,
             request.credentials,

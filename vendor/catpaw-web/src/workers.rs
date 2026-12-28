@@ -68,6 +68,8 @@ pub struct WorkerState {
     resource_hook: RefCell<Option<catpaw_js::Callback>>,
     selected: RefCell<HashMap<WorkerId, crate::net::NetResult>>,
     module: Cell<bool>,
+    starting: Cell<bool>,
+    parse_failed: Cell<bool>,
     pub(crate) error_site: RefCell<Option<catpaw_js::SourceSite>>,
     shared: RefCell<HashMap<(Url, String), WorkerId>>,
     ports: RefCell<HashMap<(Option<WorkerId>, u32), ObjectId>>,
@@ -81,6 +83,11 @@ pub struct WorkerState {
 }
 
 impl WorkerState {
+    pub fn startup_parse_error(&self) {
+        if self.starting.get() {
+            self.parse_failed.set(true);
+        }
+    }
     pub fn set_resource_hook(&self, hook: Option<catpaw_js::Callback>) {
         self.resource_hook.replace(hook);
     }
@@ -628,18 +635,71 @@ platform_object!(WorkerLocationObject, WorkerLocation);
 pub struct WorkerNavigatorObject;
 platform_object!(WorkerNavigatorObject, WorkerNavigator);
 
-/// Runs the worker's script in its realm: the first thing after the
-/// embedder set the realm up. Uncaught exceptions are reported in the
-/// scope (its `error` event, then `page.errors`).
-pub fn run_script(cx: &mut Cx<'_>, source: &str, url: &Url, module: bool) {
+/// Fetch a dedicated or shared worker's entry script through the
+/// ordinary network host, enforcing the request origin on every hop.
+pub fn fetch_entry(page: &PageState, url: &Url, shared: bool, module: bool) -> net::NetResult {
+    let mut current = url.clone();
+    for _ in 0..=20 {
+        if current.origin() != url.origin()
+            || !matches!(current.scheme(), "http" | "https")
+            || !current.username().is_empty()
+            || current.password().is_some()
+        {
+            return Err("Worker redirect is not same-origin".into());
+        }
+        let mut request = NetRequest::get(current.clone(), RequestKind::Script);
+        request.follow_redirects = false;
+        request.referrer = crate::referrer::for_document(page, &current);
+        if crate::window::is_secure(&current) {
+            request.headers.extend([
+                (
+                    "sec-fetch-dest".into(),
+                    if shared { "sharedworker" } else { "worker" }.into(),
+                ),
+                (
+                    "sec-fetch-mode".into(),
+                    if module { "cors" } else { "same-origin" }.into(),
+                ),
+                ("sec-fetch-site".into(), "same-origin".into()),
+            ]);
+        }
+        let response = net::fetch_blocking(page, request)?;
+        if matches!(response.status, 301 | 302 | 303 | 307 | 308) {
+            let new = response
+                .header("location")
+                .and_then(|value| current.join(value).ok())
+                .ok_or("Invalid worker redirect")?;
+            current = new;
+            continue;
+        }
+        if response.url.origin() != url.origin()
+            || !response.is_success()
+            || crate::scripting::blocked_script_type(&response, true)
+        {
+            return Err("Invalid worker script response".into());
+        }
+        return Ok(response);
+    }
+    Err("Worker redirect limit exceeded".into())
+}
+
+/// A failed initial compilation ends startup and signals the worker
+/// object. Exceptions after evaluation begins follow runtime reporting.
+pub fn run_script(cx: &mut Cx<'_>, source: &str, url: &Url, module: bool) -> Result<(), String> {
+    cx.page.workers.starting.set(true);
     let result = if module {
         cx.script.eval_module(source, url.as_str())
     } else {
         cx.script.eval_script(source, url.as_str(), 1).map(|_| ())
     };
+    cx.page.workers.starting.set(false);
     if let Err(e) = result {
+        if cx.page.workers.parse_failed.replace(false) {
+            return Err(cx.script.describe_exception(&e));
+        }
         cx.report_exception(&e);
     }
+    Ok(())
 }
 
 /// The embedder delivers a message the owner posted to this worker.

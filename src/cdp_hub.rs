@@ -483,7 +483,15 @@ pub(super) fn serve_messages(
             if pending > 0 && timeout.is_some_and(|budget| last_progress.elapsed() >= budget) {
                 anyhow::bail!("timeout: waiting for page target");
             }
-            match answers.recv_timeout(Duration::from_millis(2)) {
+            // A network observer alone should not delay the next command.
+            // With replies outstanding, sleep on the answer channel and
+            // probe the socket without an additional blocking read.
+            let pause = if pending == 0 {
+                Duration::ZERO
+            } else {
+                Duration::from_millis(1)
+            };
+            match answers.recv_timeout(pause) {
                 Ok(answer) => {
                     let (messages, end, complete) = answer?;
                     last_progress = std::time::Instant::now();
@@ -508,18 +516,27 @@ pub(super) fn serve_messages(
                 }
             }
         }
-        if waiting != polling {
-            waiting = polling;
+        let watch_idle = pending == 0 && !observers.is_empty();
+        if waiting != watch_idle {
+            waiting = watch_idle;
             ws.get_ref().set_read_timeout(if waiting {
                 Some(Duration::from_millis(6))
             } else {
                 normal
             })?;
         }
-        let msg = match ws.read() {
+        let incoming = if pending > 0 {
+            ws.get_ref().set_nonblocking(true)?;
+            let result = ws.read();
+            ws.get_ref().set_nonblocking(false)?;
+            result
+        } else {
+            ws.read()
+        };
+        let msg = match incoming {
             Ok(m) => m,
             Err(tungstenite::Error::Io(e))
-                if waiting && matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) =>
+                if polling && matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) =>
             {
                 continue;
             }

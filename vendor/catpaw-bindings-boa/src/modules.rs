@@ -21,6 +21,7 @@ use url::Url;
 enum ModuleType {
     JavaScript,
     Json,
+    Text,
     Css,
 }
 
@@ -41,6 +42,7 @@ impl ModuleType {
             None => Ok(Self::JavaScript),
             Some("json") => Ok(Self::Json),
             Some("css") => Ok(Self::Css),
+            Some("text") => Ok(Self::Text),
             Some(other) => Err(load_error(format!("Unsupported module type: {other}"))),
         }
     }
@@ -58,6 +60,7 @@ impl ModuleType {
             }
             Self::Json => catpaw_web::scripting::json_mime(&essence),
             Self::Css => essence == "text/css",
+            Self::Text => true,
         }
     }
 }
@@ -172,7 +175,9 @@ impl PageModuleLoader {
     /// Records the module a script element was evaluated as, so that an
     /// import of the same URL does not load it a second time.
     pub fn register(&self, url: &str, module: Module) {
-        if self.page.url.borrow().as_str() == url {
+        if catpaw_web::scripting::inline_module(&self.page)
+            || self.page.url.borrow().as_str() == url
+        {
             return;
         }
         self.modules
@@ -186,7 +191,9 @@ impl PageModuleLoader {
     }
 
     pub(crate) fn cached_root(&self, url: &str) -> Option<JsResult<Module>> {
-        if self.page.url.borrow().as_str() == url {
+        if catpaw_web::scripting::inline_module(&self.page)
+            || self.page.url.borrow().as_str() == url
+        {
             return None;
         }
         let key = (url.to_string(), ModuleType::JavaScript);
@@ -199,7 +206,9 @@ impl PageModuleLoader {
     }
 
     pub(crate) fn remember_parse_error(&self, url: &str, error: boa_engine::JsError) {
-        if self.page.url.borrow().as_str() != url {
+        if !catpaw_web::scripting::inline_module(&self.page)
+            && self.page.url.borrow().as_str() != url
+        {
             self.errors
                 .borrow_mut()
                 .insert((url.to_owned(), ModuleType::JavaScript), error);
@@ -288,6 +297,7 @@ impl PageModuleLoader {
     async fn fetch(&self, base: &Url, url: &Url, kind: ModuleType) -> JsResult<String> {
         let destination = match kind {
             ModuleType::Json => "json",
+            ModuleType::Text => "text",
             ModuleType::Css => "style",
             ModuleType::JavaScript => "script",
         };
@@ -336,6 +346,10 @@ impl PageModuleLoader {
         let module = match kind {
             ModuleType::Json => {
                 Module::parse_json(JsString::from(text.as_str()), &mut context.borrow_mut())?
+            }
+            ModuleType::Text => {
+                let value = boa_engine::JsValue::from(JsString::from(text.as_str()));
+                Module::from_value_as_default(value, &mut context.borrow_mut())
             }
             ModuleType::Css => {
                 let ctx = &mut **context.borrow_mut();

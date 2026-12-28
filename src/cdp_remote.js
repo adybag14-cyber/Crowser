@@ -23,9 +23,10 @@
     if (byValue) {
       if (type !== "object") return {type};
       try {
-        // Copy once so toJSON and accessor properties run at most once.
+        // This is a final by-value result. Preserve root toJSON semantics
+        // and never parse and stringify the same graph a second time.
         const encoded = JSON.stringify(value);
-        return encoded === undefined ? {type} : {type, value:JSON.parse(encoded)};
+        return encoded === undefined ? {type} : '{"type":"object","value":' + encoded + '}';
       } catch (e) {
         if (e instanceof TypeError && /cyclic|circular|recursive|cycle/i.test(e.message))
           return {serializationError:"Object reference chain is too long"};
@@ -130,10 +131,11 @@
     return exception(error);
   }
   };
+  const serialize = result => typeof result === "string" ? result : JSON.stringify(result);
   return (value,thrown,url,id,encoded)=>{
     const options=JSON.parse(encoded);
     const result=describe(url,id,options,value,thrown);
-    if (options.wait && result instanceof Promise) return result.then(v=>JSON.stringify(v));
-    return JSON.stringify(result);
+    if (options.wait && result instanceof Promise) return result.then(serialize);
+    return serialize(result);
   };
 })()

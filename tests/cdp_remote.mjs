@@ -58,6 +58,25 @@ try {
   await assert.rejects(send("Runtime.getProperties"));
   await assert.rejects(send("Runtime.callFunctionOn",{functionDeclaration:"()=>1"}));
   await assert.rejects(send("DOM.describeNode"));
+  // Reusing an expression must re-read live state, instantiate fresh
+  // objects and preserve single-pass root toJSON and getter behavior.
+  await run("self.probeCount=0;self.jsonReads=0");
+  const live="({get value(){return ++self.probeCount}})";
+  for(let i=1;i<=5;i++){
+    const r=await run(live,{returnByValue:true,awaitPromise:i%2===0});
+    assert.deepEqual(r.result.value,{value:i});
+  }
+  const mapped=await run("({toJSON(key){return [key,++self.jsonReads]}})",{returnByValue:true});
+  assert.deepEqual(mapped.result.value,["",1]);
+  assert.equal((await run("typeof lateBinding")).result.value,"undefined");
+  await run("let lateBinding=17");
+  assert.equal((await run("typeof lateBinding")).result.value,"number");
+  const make="(()=>({}))()";
+  const objA=(await run(make)).result.objectId,objB=(await run(make)).result.objectId;
+  assert.ok(objA && objB && objA!==objB);
+  const same=await send("Runtime.callFunctionOn",{objectId:objA,functionDeclaration:"function(x){return this===x}",arguments:[{objectId:objB}],returnByValue:true});
+  assert.equal(same.result.value,false);
+  console.log("Repeated expressions, live bindings, fresh objects and by-value reads passed");
   assert.equal((await run("-0")).result.unserializableValue,"-0");
   const {exceptionDetails:e}=await run("function outer(){throw new TypeError('problem')}\nouter()\n//# sourceURL=fragment.js");
   assert.equal(e.exception.className,"TypeError");

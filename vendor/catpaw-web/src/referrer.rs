@@ -70,10 +70,45 @@ pub(crate) fn from_header(value: &str) -> Option<ReferrerPolicy> {
         .next_back()
 }
 
+/// A later meta policy affects subsequent requests. Removing the element
+/// does not restore the previous policy.
+pub(crate) fn meta(page: &PageState, node: catpaw_dom::NodeId) {
+    let d = page.dom.borrow();
+    if !d.is_html_element(node, "meta")
+        || !d.is_connected(node)
+        || d.root_of(node) != d.document()
+        || !d
+            .attr(node, "name")
+            .is_some_and(|v| v.eq_ignore_ascii_case("referrer"))
+    {
+        return;
+    }
+    let Some(value) = d.attr(node, "content") else {
+        return;
+    };
+    let policy = match value.trim_ascii().to_ascii_lowercase().as_str() {
+        "never" => Some(ReferrerPolicy::NoReferrer),
+        "always" => Some(ReferrerPolicy::UnsafeUrl),
+        "default" => Some(ReferrerPolicy::StrictOriginWhenCrossOrigin),
+        "origin-when-crossorigin" => Some(ReferrerPolicy::OriginWhenCrossOrigin),
+        token => from_token(token),
+    };
+    if let Some(policy) = policy {
+        page.scripts.document_policy.set(Some(policy));
+    }
+}
+
 /// The referrer of a request the document makes on its own behalf (a
 /// script, a style sheet), under the default policy.
 pub(crate) fn for_document(page: &PageState, target: &Url) -> Option<Url> {
-    determine(ReferrerPolicy::Empty, &page.url.borrow(), target)
+    determine(
+        page.scripts
+            .document_policy
+            .get()
+            .unwrap_or(ReferrerPolicy::Empty),
+        &page.url.borrow(),
+        target,
+    )
 }
 
 #[cfg(test)]

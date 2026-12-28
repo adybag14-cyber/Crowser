@@ -117,6 +117,17 @@ impl Script {
         })
     }
 
+    /// Whether the uncompiled program consists of a single expression
+    /// statement and cannot introduce a global declaration on evaluation.
+    #[must_use]
+    pub fn is_single_expression(&self) -> bool {
+        let phase=self.inner.phase.borrow();
+        let ScriptPhase::Ast(source)=&*phase else{return false};
+        matches!(source.statements().statements(),
+            [boa_ast::StatementListItem::Statement(statement)]
+            if matches!(statement.as_ref(),boa_ast::Statement::Expression(_)))
+    }
+
     /// Compiles the codeblock of this script.
     ///
     /// This is a no-op if this has been called previously.

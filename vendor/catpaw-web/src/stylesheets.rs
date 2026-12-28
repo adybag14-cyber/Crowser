@@ -199,9 +199,7 @@ fn preload_module(page: &PageState, dom: &Dom, el: NodeId) {
     else {
         return;
     };
-    let mut request = NetRequest::get(url.clone(), RequestKind::Script);
-    request.referrer = crate::referrer::for_document(page, &url);
-    net::prefetch(page, request);
+    scripting::preload_module(page, el, url);
 }
 
 pub(crate) fn enable(page: &PageState, el: NodeId) {

@@ -10828,3 +10828,21 @@ fn svg_attribute_mutations_refresh_intersection_geometry_in_viewport_units() {
     ]);
     assert_eq!(out, json!([[208, false], [8, true]]));
 }
+
+#[test]
+fn text_imports_keep_bytes_as_utf8_data_without_running_script() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><body>",
+        "--script",
+        r#"(async()=>{
+        const url=URL.createObjectURL(new Blob(["\ufeffself.mal=42;\n雪"],{type:"application/javascript"}));
+        const attrs={with:{type:"text"}};
+        const [a,b]=await Promise.all([import(url,attrs),import(url,attrs)]);
+        const empty=await import("data:application/octet-stream,",attrs);
+        return [a===b,a.default,typeof self.mal,empty.default];
+    })()"#,
+    ]);
+    assert_eq!(out, json!([true, "self.mal=42;\n雪", "undefined", ""]));
+}

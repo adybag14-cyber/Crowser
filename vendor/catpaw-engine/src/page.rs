@@ -2478,22 +2478,13 @@ impl Page {
             {
                 Some(Ok(response)) => Ok((response.url, response.body)),
                 Some(Err(e)) => Err(e),
-                None => {
-                    let result = {
-                        let _span =
-                            catpaw_web::profile::span("wait", || "worker script".to_string());
-                        self.net.block_on(self.net.client().get(&url))
-                    };
-                    self.net.record_document(
-                        "GET",
-                        &url,
-                        result.as_ref().ok().map(|r| r.status.as_u16()),
-                    );
-                    match result {
-                        Ok(response) => Ok((response.url, response.body.to_vec())),
-                        Err(e) => Err(e.to_string()),
-                    }
-                }
+                None => workers::fetch_entry(
+                    &owner_page,
+                    &url,
+                    owner_page.workers.is_shared(local),
+                    module,
+                )
+                .map(|response| (response.url, response.body)),
             }
         };
         let (script_url, body) = match fetched {
@@ -2558,7 +2549,12 @@ impl Page {
             None
         };
         let source = String::from_utf8_lossy(&body).into_owned();
-        boa.with_cx(|cx| workers::run_script(cx, &source, &script_url, module));
+        if let Err(message) =
+            boa.with_cx(|cx| workers::run_script(cx, &source, &script_url, module))
+        {
+            workers::worker_error_at(&owner_page, local, message, true, script_url.to_string());
+            return;
+        }
         if let Some(start) = lifecycle {
             if let Err(message) = boa.start_service_worker(start) {
                 workers::worker_error(&owner_page, local, message, true);
