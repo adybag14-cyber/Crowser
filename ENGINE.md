@@ -811,3 +811,9 @@ Text tracks scheduled before playback can hold the media readiness transition. W
 ### Passive document serialization
 
 Whole-document HTML reads can serialize a bounded subset of balanced, passive HTML in one pass. Start tags and attributes are parsed and normalized and missing HTML, head and body containers are generated. Unsupported markup, content needing tree repair, page script, actions, selectors or waits use the standard tree builder. The fallback reuses fetched and decoded bytes. Both paths use the normal HTTP policy, cookie state, response envelopes and job deadline. Differential tests compare accepted documents with the full parser. Generated text documents now use the browser’s wrapping hint independently of author style permission.
+
+### Stylesheet access and controller timing
+
+An allowed file document can apply a local CSS resource within its canonical parent folder. The controller still requires explicit local-file permission. File responses expose content type and last modification time. A stylesheet that crossed origins without CORS permission can be displayed but its rules cannot be read or modified. Origin checks include HTTP redirect history. The first non-alternate named set establishes a preferred title, and empty stylesheet titles return null. Full stylesheet-set selection and CORS handling for every redirect are incomplete.
+
+The debugger keeps one serialization callback per realm. It passes command options and the script URL as data and releases the root with the realm. No pending request shares the last evaluated promise. The [CDP timing driver](bench/cdp_latency.mjs) exercises three separate browser processes with a single client.

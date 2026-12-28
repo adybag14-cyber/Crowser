@@ -248,3 +248,15 @@ python3 tests/wpt/recheck.py --lab /var/local/crowser-wpt --version 0.3.0 --bina
 python3 tests/wpt/recheck.py --check --require-blood-lead
 python3 tests/wpt/recheck.py --check --require-parity
 ```
+
+## Three-way CDP timing
+
+Use the same Linux lab and pinned binaries for the additional [CDP timing driver](../../bench/cdp_latency.mjs). Copy it and Blood’s unmodified `tests/lab/png.mjs` into the lab. The browser commands run in the same private network and mount namespaces as the client tests, with loopback enabled, a temporary home and no external route. Run as the lab’s unprivileged account. Chrome is a dedicated headless test shell in this isolated environment. Its full launch flags are stored with the timings.
+
+```sh
+./node cdp_latency.mjs ./independent300 ./blood-browser \
+  ./chrome-headless-shell-linux64/chrome-headless-shell ./png.mjs \
+  ./results/0.3.0-cdp-latency.json 300 12
+```
+
+Copy the resulting JSON file into `bench/dev` and run `python3 -B bench/cdp_latency.py 0.3.0`. Add `--check` to verify the checked-in medians, paired intervals, sample counts, browser hashes and report text. These operations use persistent browser processes. The separate CLI repeat measures fresh processes.

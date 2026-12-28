@@ -81,6 +81,8 @@ pub struct NetResponse {
     /// The decoded (content-encoding removed) body.
     pub body: Vec<u8>,
     pub redirected: bool,
+    /// One or more HTTP redirect hops crossed an origin boundary.
+    pub cross_origin_redirect: bool,
 }
 
 impl NetResponse {
@@ -248,6 +250,7 @@ pub fn data_url_response(url: &Url) -> Option<NetResult> {
         headers: vec![("content-type".to_string(), content_type)],
         body,
         redirected: false,
+        cross_origin_redirect: false,
     }))
 }
 
@@ -346,6 +349,7 @@ pub(crate) fn blob_response(
         headers,
         body,
         redirected: false,
+        cross_origin_redirect: false,
     })
 }
 

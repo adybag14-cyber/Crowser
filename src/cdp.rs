@@ -512,13 +512,8 @@ impl Connection {
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| worker.map_or(tab.url.as_str(), |w| w.url.as_str()))
             .to_owned();
-        let mapper = format!(
-            "(globalThis.__crowserRemote ??= (0,eval)({})).encode({},{},{})",
-            quote(include_str!("cdp_remote.js")),
-            quote(src),
-            quote(&id),
-            options
-        );
+        let mapper = include_str!("cdp_remote.js");
+        let encoded = options.to_string();
         let mut limits = tab.options.limits.clone();
         // Yield to other commands once a short foreground turn has run.
         // Outstanding promises continue from the controller's background turns.
@@ -543,10 +538,16 @@ impl Connection {
                 .map_err(crate::page::script_error)?;
         }
         page.inspect_scope_interrupt(scope, self.interrupt.clone());
-        let result =
-            page.begin_scope_inspection(scope, src, &url, &mapper, &limits, timeout, |text| {
-                json!({"type":"string","value":text}).to_string()
-            });
+        let result = page.begin_scope_inspection(
+            scope,
+            src,
+            &url,
+            mapper,
+            Some((&id, &encoded)),
+            &limits,
+            timeout,
+            |text| json!({"type":"string","value":text}).to_string(),
+        );
         page.inspect_scope_interrupt(scope, None);
         if self.active_world > 1 {
             page.select_inspector_world(None)
@@ -2367,8 +2368,8 @@ impl Connection {
         key: &str,
     ) -> Vec<(catpaw_web::ConsoleMessage, Option<String>, bool)> {
         let mapper = format!(
-            r#"(value,key,thrown)=>JSON.stringify((globalThis.__crowserRemote ??= (0,eval)({}))("",key,{{console:true,objectGroup:"console"}},value,thrown))"#,
-            quote(include_str!("cdp_remote.js"))
+            r#"(value,key,thrown)=>({})(value,thrown,"",key,'{{"console":true,"objectGroup":"console"}}')"#,
+            include_str!("cdp_remote.js")
         );
         page.take_console_for(scope, &mapper, key)
     }

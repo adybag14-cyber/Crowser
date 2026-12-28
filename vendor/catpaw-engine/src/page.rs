@@ -3696,6 +3696,7 @@ impl Page {
             source,
             url,
             mapper,
+            None,
             limits,
             timeout,
             encode_text,
@@ -3711,6 +3712,7 @@ impl Page {
         source: &str,
         url: &str,
         mapper: &str,
+        controller: Option<(&str, &str)>,
         limits: &LoopLimits,
         timeout: Option<std::time::Duration>,
         encode_text: fn(String) -> String,
@@ -3720,15 +3722,35 @@ impl Page {
             .ok_or("Execution context was destroyed.")?;
         let runtime = boa.runtime().clone();
         let previous = runtime.inspector_turn.replace(true);
+        // The result mapper is trusted debugger code. Compile it once in
+        // the selected realm, keep a private root there, and pass command
+        // metadata as values rather than parsing the script as a string twice.
+        let cached = if controller.is_some() {
+            boa.inspector_mapper
+                .as_ref()
+                .filter(|(program, _)| program == mapper)
+                .map(|(_, f)| f.clone())
+        } else {
+            None
+        };
+        let mut compiled = None;
         let result = boa.with_cx(|cx| {
-            let transform = cx
-                .script
-                .eval_script(mapper, "crowser:inspector", 1)
-                .map_err(|e| cx.script.describe_exception(&e))?;
-            let cb = cx
-                .script
-                .as_callback(&transform)
-                .ok_or("Missing result mapper")?;
+            let cb = if let Some(callback) = cached {
+                callback
+            } else {
+                let transform = cx
+                    .script
+                    .eval_script(mapper, "crowser:inspector", 1)
+                    .map_err(|e| cx.script.describe_exception(&e))?;
+                let callback = cx
+                    .script
+                    .as_callback(&transform)
+                    .ok_or("Missing result mapper")?;
+                if controller.is_some() {
+                    compiled = Some(callback.clone());
+                }
+                callback
+            };
             let saved = runtime.inspection_timeout.replace(timeout);
             let raw = cx.script.eval_script(source, url, 1);
             runtime.inspection_timeout.set(saved);
@@ -3741,13 +3763,34 @@ impl Page {
                 Err(catpaw_js::Exception::Value(v)) => (v, true),
                 Err(error) => return Err(cx.script.describe_exception(&error)),
             };
-            cx.script
-                .call(&cb, &Value::Undefined, &[value, Value::Bool(thrown)])
-                .map(Ok)
-                .map_err(|e| cx.script.describe_exception(&e))
+            if let Some((id, options)) = controller {
+                cx.script.call(
+                    &cb,
+                    &Value::Undefined,
+                    &[
+                        value,
+                        Value::Bool(thrown),
+                        Value::String(url.to_owned()),
+                        Value::String(id.to_owned()),
+                        Value::String(options.to_owned()),
+                    ],
+                )
+            } else {
+                cx.script
+                    .call(&cb, &Value::Undefined, &[value, Value::Bool(thrown)])
+            }
+            .map(Ok)
+            .map_err(|e| cx.script.describe_exception(&e))
         });
         runtime.inspector_turn.set(previous);
+        if let Some(callback) = compiled {
+            boa.inspector_mapper = Some((mapper.to_owned(), callback));
+        }
         match result? {
+            Ok(Value::String(encoded)) if controller.is_some() => {
+                self.settle(limits);
+                Ok(InspectionResult::Ready(encoded))
+            }
             Ok(value) => {
                 let state = Rc::downgrade(boa.page());
                 let slot = Rc::new(RefCell::new(None));

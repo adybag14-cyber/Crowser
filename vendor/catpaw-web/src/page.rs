@@ -95,6 +95,10 @@ macro_rules! platform_object {
 /// What the page tells sites and scripts about itself.
 #[derive(Clone, Debug)]
 pub struct PageConfig {
+    pub local_stylesheet: Option<(
+        std::path::PathBuf,
+        fn(&std::path::Path, &Url) -> crate::net::NetResult,
+    )>,
     pub user_agent: String,
     /// Preferred languages, most preferred first (`navigator.languages`).
     pub languages: Vec<String>,
@@ -165,6 +169,7 @@ impl Default for PageConfig {
             "Linux x86_64"
         };
         Self {
+            local_stylesheet: None,
             // As the network sends it (catpaw-net's `DEFAULT_USER_AGENT`).
             user_agent: concat!(
                 "CatPaw/",

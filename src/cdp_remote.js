@@ -5,7 +5,7 @@
   const Promise=globalThis.Promise, resolve=Promise.resolve.bind(Promise);
   const JSON={parse:globalThis.JSON.parse, stringify:globalThis.JSON.stringify};
   const map=Function.call.bind(Array.prototype.map);
-  const describe=(source, id, options, completion, thrown) => {
+  const describe=(url, id, options, completion, thrown) => {
   const objects = globalThis.__crowserObjects ??= Object.create(null);
   const groups = globalThis.__crowserObjectGroups ??= Object.create(null);
   const group = options.objectGroup;
@@ -106,7 +106,6 @@
   function exception(error) {
     const description = String(error);
     const stack = typeof error?.stack === "string" ? error.stack : "";
-    const url = source.match(/\/\/[#@]\s*sourceURL\s*=\s*(\S+)/)?.[1] || "";
     const frames = [];
     for (const line of stack.split("\n")) {
       const location = line.match(/^\s*at (.*?) \((.*?):(\d+):(\d+)\)$/);
@@ -131,7 +130,10 @@
     return exception(error);
   }
   };
-  describe.encode=(source,id,options)=>(value,thrown)=>
-    resolve(describe(source,id,options,value,thrown)).then(result=>JSON.stringify(result));
-  return describe;
+  return (value,thrown,url,id,encoded)=>{
+    const options=JSON.parse(encoded);
+    const result=describe(url,id,options,value,thrown);
+    if (options.wait && result instanceof Promise) return result.then(v=>JSON.stringify(v));
+    return JSON.stringify(result);
+  };
 })()

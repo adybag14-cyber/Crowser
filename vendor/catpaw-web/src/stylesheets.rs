@@ -43,6 +43,8 @@ enum LinkState {
 
 /// A `link` element that refers to a style sheet.
 struct Link {
+    origin_clean: bool,
+    cors: Option<bool>,
     serial: u64,
     url: Url,
     state: LinkState,
@@ -112,6 +114,7 @@ pub(crate) struct Styles {
     /// A removal of the disabled attribute explicitly activates a link.
     /// The state belongs to the node, so clones start without it.
     enabled: RefCell<HashSet<NodeId>>,
+    preferred_set: RefCell<Option<String>>,
     /// The number of loading sheets that hold up scripts.
     blocking: Cell<u32>,
     /// The sheet objects script has for `style` and `link` elements.
@@ -131,6 +134,14 @@ pub(crate) fn loaded_link_text(page: &PageState, el: NodeId) -> Option<Rc<str>> 
         }) => Some(text.clone()),
         _ => None,
     }
+}
+
+pub(crate) fn origin_clean(page: &PageState, el: NodeId) -> bool {
+    page.styles
+        .links
+        .borrow()
+        .get(&el)
+        .is_none_or(|link| link.origin_clean)
 }
 
 /// The URL a `link` element's sheet is fetched from.
@@ -197,13 +208,43 @@ pub(crate) fn enable(page: &PageState, el: NodeId) {
     page.styles.version.set(None);
 }
 
-pub(crate) fn inactive_alternate(page: &PageState, dom: &Dom, el: NodeId) -> bool {
+fn alternate(dom: &Dom, el: NodeId) -> bool {
     dom.is_html_element(el, "link")
         && dom.attr(el, "rel").is_some_and(|rel| {
             rel.split_ascii_whitespace()
-                .any(|token| token.eq_ignore_ascii_case("alternate"))
+                .any(|v| v.eq_ignore_ascii_case("alternate"))
         })
-        && !page.styles.enabled.borrow().contains(&el)
+}
+
+fn remember_set(page: &PageState, el: NodeId) {
+    if page.styles.preferred_set.borrow().is_some() {
+        return;
+    }
+    let dom = page.dom.borrow();
+    if dom.root_of(el) == dom.document()
+        && !alternate(&dom, el)
+        && let Some(title) = dom.attr(el, "title").filter(|s| !s.is_empty())
+    {
+        page.styles.preferred_set.replace(Some(title.to_owned()));
+    }
+}
+
+pub(crate) fn inactive_alternate(page: &PageState, dom: &Dom, el: NodeId) -> bool {
+    if page.styles.enabled.borrow().contains(&el) {
+        return false;
+    }
+    let name = dom.attr(el, "title").filter(|s| !s.is_empty());
+    let Some(title) = name else {
+        return alternate(dom, el);
+    };
+    if dom.root_of(el) != dom.document() {
+        return alternate(dom, el);
+    }
+    page.styles
+        .preferred_set
+        .borrow()
+        .as_deref()
+        .map_or_else(|| alternate(dom, el), |preferred| preferred != title)
 }
 
 pub(crate) fn style_inserted(page: &PageState, el: NodeId) {
@@ -217,6 +258,7 @@ pub(crate) fn style_inserted(page: &PageState, el: NodeId) {
     } {
         return;
     }
+    remember_set(page, el);
     let allowed = if crate::csp::active(page) {
         let dom = page.dom.borrow();
         crate::csp::style_element(
@@ -298,12 +340,26 @@ pub(crate) fn link_changed(page: &PageState, el: NodeId, parser_inserted: bool) 
         });
         return;
     }
+    remember_set(page, el);
     let blocks_scripts = parser_inserted
         && media_applies(page, media.as_deref())
         && !inactive_alternate(page, &page.dom.borrow(), el);
     let serial = page.styles.serial.get().wrapping_add(1);
     page.styles.serial.set(serial);
-    if let Some(outcome) = net::local_response(page, &url) {
+    let cors = page
+        .dom
+        .borrow()
+        .attr(el, "crossorigin")
+        .map(|s| s.eq_ignore_ascii_case("use-credentials"));
+    let local = if url.scheme() == "file" && page.url.borrow().scheme() == "file" {
+        page.config
+            .local_stylesheet
+            .as_ref()
+            .map(|(root, load)| load(root, &url))
+    } else {
+        net::local_response(page, &url)
+    };
+    if let Some(outcome) = local {
         // Local sheets can be exposed before the following parser script.
         // Their events are still tasks and stay ahead of document load.
         let text = outcome
@@ -314,6 +370,8 @@ pub(crate) fn link_changed(page: &PageState, el: NodeId, parser_inserted: bool) 
         page.styles.links.borrow_mut().insert(
             el,
             Link {
+                origin_clean: url.scheme() != "file",
+                cors,
                 serial,
                 url,
                 state,
@@ -341,6 +399,15 @@ pub(crate) fn link_changed(page: &PageState, el: NodeId, parser_inserted: bool) 
         return;
     }
     let mut request = NetRequest::get(url.clone(), RequestKind::Style);
+    if let Some(credentials) = cors
+        && page.url.borrow().origin() != url.origin()
+    {
+        request.credentials = credentials;
+        request.headers.push((
+            "Origin".into(),
+            page.url.borrow().origin().ascii_serialization(),
+        ));
+    }
     request.referrer = crate::referrer::for_document(page, &url);
     request
         .headers
@@ -382,6 +449,8 @@ pub(crate) fn link_changed(page: &PageState, el: NodeId, parser_inserted: bool) 
     page.styles.links.borrow_mut().insert(
         el,
         Link {
+            origin_clean: false,
+            cors,
             serial,
             url,
             state: LinkState::Loading(token),
@@ -474,6 +543,7 @@ fn sheet_text(page: &PageState, response: &NetResponse) -> Option<String> {
             .is_some_and(|s| s.trim().eq_ignore_ascii_case("nosniff"))
     });
     let lenient = !nosniff
+        && !response.cross_origin_redirect
         && page.url.borrow().origin() == response.url.origin()
         && (!essence.contains('/')
             || page.dom.borrow().quirks_mode() == catpaw_dom::QuirksMode::Quirks);
@@ -497,9 +567,30 @@ fn sheet_text(page: &PageState, response: &NetResponse) -> Option<String> {
 
 fn loaded(cx: &mut Cx<'_>, el: NodeId, url: &Url, outcome: NetResult) {
     let page = cx.page;
-    let text = outcome
-        .ok()
-        .and_then(|response| sheet_text(page, &response));
+    let cors = page
+        .styles
+        .links
+        .borrow()
+        .get(&el)
+        .and_then(|link| link.cors);
+    let mut clean = false;
+    let text = outcome.ok().and_then(|response| {
+        let origin = page.url.borrow().origin();
+        clean = !response.cross_origin_redirect
+            && url.origin() == origin
+            && response.url.origin() == origin;
+        if !clean && let Some(credentials) = cors {
+            let allow = response.header("access-control-allow-origin")?.trim();
+            if !(allow == origin.ascii_serialization() || allow == "*" && !credentials)
+                || (credentials
+                    && response.header("access-control-allow-credentials") != Some("true"))
+            {
+                return None;
+            }
+            clean = true;
+        }
+        sheet_text(page, &response)
+    });
     let ok = text.is_some();
     {
         let mut links = page.styles.links.borrow_mut();
@@ -510,6 +601,7 @@ fn loaded(cx: &mut Cx<'_>, el: NodeId, url: &Url, outcome: NetResult) {
         if !matches!(link.state, LinkState::Loading(_)) {
             return;
         }
+        link.origin_clean = clean;
         link.state = match text {
             Some(text) => LinkState::Loaded(text.into()),
             None => LinkState::Failed,
@@ -571,7 +663,7 @@ fn element_sheet(page: &PageState, dom: &Dom, node: NodeId) -> Option<(u64, Rc<s
         return None;
     }
     let text: Rc<str> = match &*el.name.local {
-        "style" => {
+        "style" if !inactive_alternate(page, dom, node) => {
             let is_css = el.attr("type").is_none_or(|t| {
                 let t = t.trim();
                 t.is_empty() || t.eq_ignore_ascii_case("text/css")

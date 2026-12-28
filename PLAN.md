@@ -688,3 +688,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Verify error arguments, print lifecycle, initial media seeks and pending tracks. Recover adjacent WebVTT cues and dispatch pause-on-exit during normal playback.
 
 - [x] Profile cold starts and HTML serialization. Verify passive document output, form script insertion from isolated worlds and text wrapping under a restrictive policy.
+
+- [x] Add a common three-browser CDP timing harness. Keep default and file-enabled automation results separate and enforce stylesheet origin checks.

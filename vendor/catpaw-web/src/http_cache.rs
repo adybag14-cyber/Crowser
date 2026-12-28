@@ -221,6 +221,7 @@ pub(crate) fn lookup(page: &PageState, request: &mut NetRequest, mut mode: Reque
                 url: miss_url.clone(),
                 streaming: None,
                 redirected: false,
+                cross_origin_redirect: false,
                 status: 504,
                 status_text: "Gateway Timeout".into(),
                 headers: vec![],

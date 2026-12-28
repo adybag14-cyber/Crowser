@@ -1,4 +1,4 @@
-"""Join the two independently collected CDP test reports by test name."""
+"""Join complete CDP test reports by client, test name and occurrence."""
 import argparse
 import json
 from collections import defaultdict
@@ -11,6 +11,8 @@ def load(filename):
     occurrences = defaultdict(int)
     result = {}
     for row in rows:
+        if type(row.get("ok")) is not bool:
+            raise ValueError("Each case must have a boolean outcome")
         name = (row["lib"], row["name"])
         occurrences[name] += 1
         result[(*name, occurrences[name])] = row
@@ -21,18 +23,26 @@ def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("blood",type=Path)
     parser.add_argument("crowser",type=Path)
+    parser.add_argument("--chrome", type=Path)
+    parser.add_argument("--local-files", type=Path, help="Separate explicitly file-enabled Crowser run")
     parser.add_argument("--output",type=Path,default=Path(__file__).parent/"protocol-results.json")
     args=parser.parse_args()
     reference,candidate=load(args.blood),load(args.crowser)
-    if len(reference)!=360 or len(candidate)!=360:
-        raise ValueError("An incomplete protocol matrix cannot be compared")
-    if set(reference) != set(candidate):
-        raise ValueError("Different case inventories")
+    reports = {"blood": reference, "crowser": candidate}
+    if args.chrome:
+        reports["chrome"] = load(args.chrome)
+    if args.local_files:
+        reports["crowser_local_files"] = load(args.local_files)
+    for name, cases in reports.items():
+        if len(cases) != 360:
+            raise ValueError(f"Incomplete protocol matrix for {name}")
+        if cases.keys() != reference.keys():
+            raise ValueError(f"Different case inventory for {name}")
     rows = []
     for key in sorted(reference):
-        entry = {"lib":key[0], "case":key[1],
-                 "blood":reference[key]["ok"], "crowser":candidate[key]["ok"]}
-        for name, source in [("blood", reference), ("crowser", candidate)]:
+        entry = {"lib": key[0], "case": key[1]}
+        for name, source in reports.items():
+            entry[name] = source[key]["ok"]
             if "reason" in source[key]:
                 entry[name+"_note"] = source[key]["reason"]
         rows.append(entry)
@@ -42,9 +52,10 @@ def main():
         tests = [r for r in rows if lib=="all" or r["lib"]==lib]
         print(lib, "cases", len(tests), "Blood", sum(r["blood"] for r in tests),
               "Crowser", sum(r["crowser"] for r in tests),
-              "both",sum(r["crowser"] and r["blood"] for r in tests))
+              "both",sum(r["crowser"] and r["blood"] for r in tests),
+              *(f"{k} {sum(r[k] for r in tests)}" for k in reports if k not in ("blood","crowser")))
     for r in rows:
-        if r.get("crowser_note") or r.get("blood_note"):
+        if any(r.get(k + "_note") for k in reports):
             print("Client limit", r)
 
 

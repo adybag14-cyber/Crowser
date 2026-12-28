@@ -283,6 +283,7 @@ fn worker_response(url: Url, source: &str) -> net::NetResult {
         headers,
         body,
         redirected: false,
+        cross_origin_redirect: false,
     })
 }
 

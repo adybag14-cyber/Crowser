@@ -200,6 +200,55 @@ pub fn add_cookies(jar: &CookieJar, url: &Url, cookies: &V) -> Result<()> {
 }
 /// A blocking document load does not need its own background thread pool.
 /// Drive the same transport and policy directly on the caller's executor.
+/// RFC 9110 IMF-fixdate, always in GMT.
+fn http_date(value: std::time::SystemTime) -> String {
+    let date = time::OffsetDateTime::from(value);
+    let day = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+        [date.weekday().number_days_from_monday() as usize];
+    let month = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ][date.month() as usize - 1];
+    format!(
+        "{day}, {:02} {month} {:04} {:02}:{:02}:{:02} GMT",
+        date.day(),
+        date.year(),
+        date.hour(),
+        date.minute(),
+        date.second()
+    )
+}
+
+/// The embedding application supplies the capability only for an opened
+/// file document. A page URL or a base element alone cannot grant it.
+fn local_stylesheet(root: &std::path::Path, url: &Url) -> catpaw_web::net::NetResult {
+    let path = url
+        .to_file_path()
+        .map_err(|_| "Invalid stylesheet URL")?
+        .canonicalize()
+        .map_err(|_| "Stylesheet unavailable")?;
+    if !path.starts_with(root)
+        || !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("css"))
+        || !path
+            .metadata()
+            .is_ok_and(|m| m.is_file() && m.len() <= 8 * 1024 * 1024)
+    {
+        return Err("Stylesheet outside document permissions".into());
+    }
+    let body = std::fs::read(path).map_err(|_| "Stylesheet unavailable")?;
+    Ok(catpaw_web::net::NetResponse {
+        url: url.clone(),
+        status: 200,
+        status_text: "OK".into(),
+        headers: vec![("content-type".into(), "text/css".into())],
+        body,
+        streaming: None,
+        redirected: false,
+        cross_origin_redirect: false,
+    })
+}
+
 fn document_request(
     opt: &PageOptions,
     url: &Url,
@@ -397,6 +446,16 @@ impl Session {
                         "svg" => "image/svg+xml",
                         _ => "text/html",
                     };
+                    headers["content-type"] = mime.into();
+                    if let Ok(time) = path.metadata().and_then(|meta| meta.modified()) {
+                        headers["last-modified"] = http_date(time).into();
+                    }
+                    if !j.blocked("style")
+                        && let Ok(resolved) = path.canonicalize()
+                        && let Some(parent) = resolved.parent()
+                    {
+                        opt.page.local_stylesheet = Some((parent.to_owned(), local_stylesheet));
+                    }
                     (
                         mime.into(),
                         std::fs::read(path).context("not_found: file could not be read")?,

@@ -138,6 +138,7 @@ impl HostHooks for Hooks {
 /// A Boa context set up as the script environment of one page.
 pub struct BoaPage {
     isolated: bool,
+    pub inspector_mapper: Option<(String, catpaw_js::Callback)>,
     hooks: Rc<Hooks>,
     context: Rc<std::cell::RefCell<Context>>,
     runtime: Rc<Runtime>,
@@ -292,6 +293,7 @@ impl BoaPage {
         let zone = runtime.page.config.timezone_name.clone();
         let mut page = Self {
             isolated,
+            inspector_mapper: None,
             context,
             runtime,
             hooks,
@@ -536,6 +538,7 @@ impl BoaPage {
 
 impl Drop for BoaPage {
     fn drop(&mut self) {
+        self.inspector_mapper.take();
         // Roots released by the page's teardown are dropped with it.
         rt::release_roots();
         if !self.isolated {

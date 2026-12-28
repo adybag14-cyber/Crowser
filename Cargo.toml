@@ -38,6 +38,7 @@ httparse = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 percent-encoding = "2"
 regex = "1"
+time = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 tungstenite = "0.26"

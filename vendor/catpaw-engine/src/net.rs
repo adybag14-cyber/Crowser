@@ -445,6 +445,10 @@ async fn perform_rest(
         .map_err(|e| e.to_string())?;
     let mut response = page_response(response);
     response.redirected |= !rest.redirect_chain.is_empty();
+    response.cross_origin_redirect |= rest
+        .redirect_chain
+        .iter()
+        .any(|via| via.origin() != response.url.origin());
     Ok(response)
 }
 
@@ -465,6 +469,10 @@ fn page_response(response: Response) -> NetResponse {
         status_text: response.status_text.clone(),
         headers: header_pairs(response.wire_headers.as_ref().unwrap_or(&response.headers)),
         redirected: !response.redirect_chain.is_empty(),
+        cross_origin_redirect: response
+            .redirect_chain
+            .iter()
+            .any(|via| via.origin() != response.url.origin()),
         body: response.body.to_vec(),
         url: response.url,
     }
@@ -500,6 +508,10 @@ fn document_notice(result: &Result<FetchedDocument, NetError>) -> NetResult {
         status_text: response.status_text.clone(),
         headers: header_pairs(response.wire_headers.as_ref().unwrap_or(&response.headers)),
         redirected: !response.redirect_chain.is_empty(),
+        cross_origin_redirect: response
+            .redirect_chain
+            .iter()
+            .any(|via| via.origin() != response.url.origin()),
         body: Vec::new(),
         url: response.url.clone(),
     })
@@ -1038,6 +1050,7 @@ impl EngineNet {
                             headers: header_pairs(headers),
                             body: vec![],
                             redirected: false,
+                            cross_origin_redirect: false,
                         },
                     ),
                     Some(bytes) => HostEvent::EventChunk(token, bytes.to_vec()),

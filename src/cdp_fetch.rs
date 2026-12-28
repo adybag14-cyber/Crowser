@@ -108,6 +108,7 @@ fn response(p: &V, url: &url::Url) -> Result<NetResponse> {
         body,
         streaming: None,
         redirected: false,
+        cross_origin_redirect: false,
         headers: pairs(&p["responseHeaders"], false)?,
     })
 }

@@ -89,6 +89,7 @@ impl RuleEntry {
     }
 }
 pub struct SheetObject {
+    origin_clean: bool,
     /// The `<style>` or `<link>` the sheet belongs to; none when constructed.
     owner: Option<NodeId>,
     constructed: bool,
@@ -232,7 +233,9 @@ pub(crate) fn sheet_of_element(cx: &mut Cx<'_>, element: NodeId) -> Option<Objec
         (
             text,
             href,
-            el.attr("title").map(str::to_string),
+            el.attr("title")
+                .filter(|v| !v.is_empty())
+                .map(str::to_string),
             el.attr("media").map(parse_media).unwrap_or_default(),
             dom.is_connected(element),
         )
@@ -244,8 +247,10 @@ pub(crate) fn sheet_of_element(cx: &mut Cx<'_>, element: NodeId) -> Option<Objec
         sync_element_sheet(cx.page, id, &text);
         return Some(id);
     }
-    let base_url = cx.page.url.borrow().clone();
+    let base_url = crate::stylesheets::link_url(cx.page, element)
+        .unwrap_or_else(|| cx.page.url.borrow().clone());
     let mut object = SheetObject {
+        origin_clean: crate::stylesheets::origin_clean(cx.page, element),
         owner: Some(element),
         constructed: false,
         base_url: Some(base_url.clone()),
@@ -639,12 +644,22 @@ impl web::StyleSheetImpl for Web {
         })?;
         if !value
             && let Some(el) = owner
-            && cx.dom().is_html_element(el, "link")
+            && (cx.dom().is_html_element(el, "link") || cx.dom().is_html_element(el, "style"))
         {
             stylesheets::enable(cx.page, el);
         }
         changed(cx.page);
         Ok(())
+    }
+}
+
+fn require_clean(cx: &Cx<'_>, id: ObjectId) -> Fallible<()> {
+    if sheet(cx, id, |s| s.origin_clean)? {
+        Ok(())
+    } else {
+        Err(Exception::security(
+            "Cross-origin stylesheet rules are not accessible",
+        ))
     }
 }
 
@@ -665,6 +680,7 @@ impl web::CSSStyleSheetImpl for Web {
             }
         };
         Ok(cx.page.alloc(SheetObject {
+            origin_clean: true,
             owner: None,
             constructed: true,
             base_url,
@@ -683,7 +699,7 @@ impl web::CSSStyleSheetImpl for Web {
     }
 
     fn css_rules(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<ObjectId> {
-        sheet(cx, this, |_| ())?;
+        require_clean(cx, this)?;
         cx.pin(this);
         Ok(cx.page.alloc(RuleListObject {
             sheet: this,
@@ -697,6 +713,7 @@ impl web::CSSStyleSheetImpl for Web {
 
     /// <https://drafts.csswg.org/cssom/#dom-cssstylesheet-insertrule>
     fn insert_rule(cx: &mut Cx<'_>, this: ObjectId, rule: String, index: u32) -> Fallible<u32> {
+        require_clean(cx, this)?;
         let (len, base) = sheet(cx, this, |s| (s.rules.len(), s.base_url.clone()))?;
         let index = index as usize;
         if index > len {
@@ -719,6 +736,7 @@ impl web::CSSStyleSheetImpl for Web {
     }
 
     fn delete_rule(cx: &mut Cx<'_>, this: ObjectId, index: u32) -> Fallible<()> {
+        require_clean(cx, this)?;
         let removed = sheet(cx, this, |s| {
             let index = index as usize;
             if index < s.rules.len() {
