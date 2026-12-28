@@ -126,10 +126,11 @@ fn run(mut options: Options, queue: mpsc::Receiver<Work>, busy: Busy) {
                 if !messages.is_empty() {
                     let _ = client.answers.send(Ok((messages, false, false)));
                 }
-                if client.connection.workers_enabled() {
+                if client.connection.workers_enabled() || !client.connection.intercepts.is_empty() {
                     let c = &mut client.connection;
                     std::mem::swap(shared, &mut c.b);
                     c.sync_workers();
+                    c.poll_routes();
                     std::mem::swap(shared, &mut c.b);
                     if !c.events.is_empty() {
                         let _ =
@@ -190,9 +191,20 @@ fn run(mut options: Options, queue: mpsc::Receiver<Work>, busy: Busy) {
                 );
             }
             Work::Disconnect(id) => {
-                if let Some(client) = clients.remove(&id)
+                if let Some(mut client) = clients.remove(&id)
                     && let Some(shared) = browser.as_mut()
                 {
+                    std::mem::swap(shared, &mut client.connection.b);
+                    for sid in client
+                        .connection
+                        .intercepts
+                        .keys()
+                        .cloned()
+                        .collect::<Vec<_>>()
+                    {
+                        client.connection.release_routes(&sid);
+                    }
+                    std::mem::swap(shared, &mut client.connection.b);
                     let groups = client.connection.dispose_on_detach;
                     let closing: Vec<String> = shared
                         .groups

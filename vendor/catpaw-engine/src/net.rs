@@ -250,7 +250,13 @@ pub enum DocumentFetch {
 /// `sendBeacon`, a WebSocket) before it is sent.
 pub type RequestGate = dyn Fn(&NetRequest) -> Gate;
 
+pub enum InterceptReply {
+    Continue(NetRequest),
+    Complete(NetResult),
+}
+
 struct HeldRequest {
+    inspector: bool,
     id: u64,
     token: u64,
     request: NetRequest,
@@ -336,21 +342,25 @@ fn header<'a>(request: &'a NetRequest, name: &str) -> Option<&'a str> {
         .map(|(_, v)| v.as_str())
 }
 
+pub fn destination(kind: RequestKind) -> &'static str {
+    match kind {
+        RequestKind::Document => "Document",
+        RequestKind::Script => "Script",
+        RequestKind::Style => "Stylesheet",
+        RequestKind::Xhr => "XHR",
+        RequestKind::Fetch => "Fetch",
+        RequestKind::Beacon => "Ping",
+        RequestKind::Other => "Other",
+    }
+}
+
 /// What the client is asked for a request the page made: its method, URL
 /// and options.
 fn client_request(request: NetRequest) -> Result<(Method, Url, RequestOptions), String> {
     let method = Method::from_bytes(request.method.as_bytes())
         .map_err(|_| format!("invalid method `{}`", request.method))?;
     let mut options = RequestOptions {
-        destination: match request.kind {
-            RequestKind::Document => "Document",
-            RequestKind::Script => "Script",
-            RequestKind::Style => "Stylesheet",
-            RequestKind::Xhr => "XHR",
-            RequestKind::Fetch => "Fetch",
-            RequestKind::Beacon => "Ping",
-            RequestKind::Other => "Other",
-        },
+        destination: destination(request.kind),
         ..Default::default()
     };
     // Subresource requests accept anything unless the page says otherwise.
@@ -818,6 +828,54 @@ impl EngineNet {
             .collect()
     }
 
+    pub(crate) fn intercepted(&self) -> Vec<(u64, NetRequest)> {
+        self.held
+            .borrow()
+            .iter()
+            .filter(|h| h.inspector)
+            .map(|h| (h.id, h.request.clone()))
+            .collect()
+    }
+
+    /// Complete the original request in place. A normal continuation goes
+    /// through the same network client and policy as a non-intercepted request.
+    pub(crate) fn has_intercept(&self, id: u64) -> bool {
+        self.held.borrow().iter().any(|h| h.inspector && h.id == id)
+    }
+    pub(crate) fn answer_intercept(&self, id: u64, answer: InterceptReply) -> bool {
+        let mut held = self.held.borrow_mut();
+        let Some(index) = held.iter().position(|h| h.inspector && h.id == id) else {
+            return false;
+        };
+        let item = held.remove(index);
+        drop(held);
+        match answer {
+            InterceptReply::Continue(request) => self.dispatch(item.token, request, item.index),
+            InterceptReply::Complete(result) => {
+                self.finish(item.index, &result);
+                self.ready.borrow_mut().push_back((item.token, result));
+            }
+        }
+        true
+    }
+
+    fn intercepted_by_controller(&self, request: &NetRequest) -> bool {
+        matches!(
+            request.kind,
+            RequestKind::Fetch
+                | RequestKind::Xhr
+                | RequestKind::Style
+                | RequestKind::Script
+                | RequestKind::Beacon
+        ) && prepared_method(request).is_none()
+            && self
+                .client
+                .config()
+                .inspection
+                .as_ref()
+                .is_some_and(|log| log.intercepts(destination(request.kind), &request.url))
+    }
+
     fn take_held(&self, ids: &[u64]) -> Vec<HeldRequest> {
         let mut held = self.held.borrow_mut();
         let (taken, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut *held)
@@ -1242,6 +1300,7 @@ impl NetHost for EngineNet {
     fn prefetch(&self, request: NetRequest) {
         if request.kind != RequestKind::Script
             || self.client.is_replaying()
+            || self.intercepted_by_controller(&request)
             || self.prefetched.borrow().contains_key(request.url.as_str())
         {
             return;
@@ -1262,10 +1321,17 @@ impl NetHost for EngineNet {
         self.next_token.set(token + 1);
         let index = self.record(&request);
         let decision = scripted(&request).then(|| self.judge(&request)).flatten();
-        match decision {
+        let inspector = matches!(decision, None | Some(Gate::Allow))
+            && self.intercepted_by_controller(&request);
+        match if inspector {
+            Some(Gate::Hold)
+        } else {
+            decision
+        } {
             Some(Gate::Hold) => {
                 let id = self.next_hold_id();
                 self.held.borrow_mut().push(HeldRequest {
+                    inspector,
                     id,
                     token,
                     request,

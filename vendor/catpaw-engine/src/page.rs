@@ -940,6 +940,36 @@ impl Page {
             .chain(self.workers.iter().map(|w| &w.net))
     }
 
+    /// Only requests paused by an inspector can be answered through this API.
+    /// The owner epoch prevents replies crossing a navigation or frame reuse.
+    pub fn intercepted_requests(&self) -> Vec<(FrameId, u64, u64, catpaw_web::net::NetRequest)> {
+        let mut requests = Vec::new();
+        for (frame, epoch, net) in
+            std::iter::once((FrameId(0), self.state().epoch, &self.net))
+                .chain(
+                    self.frames
+                        .iter()
+                        .map(|f| (f.id, f.boa.page().epoch, &f.net)),
+                )
+                .chain(self.workers.iter().filter_map(|w| {
+                    Some((self.frame_of_scope(w.owner)?, w.boa.page().epoch, &w.net))
+                }))
+        {
+            for (id, request) in net.intercepted() {
+                requests.push((frame, epoch, id, request))
+            }
+        }
+        requests
+    }
+    pub fn answer_intercept(&mut self, id: u64, answer: crate::net::InterceptReply) -> bool {
+        for net in self.nets() {
+            if net.has_intercept(id) {
+                return net.answer_intercept(id, answer);
+            }
+        }
+        false
+    }
+
     /// The requests script made that the gate holds, in the page, its
     /// frames and its workers.
     pub fn held_requests(&self) -> Vec<crate::net::HeldRequestInfo> {

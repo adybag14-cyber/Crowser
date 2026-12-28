@@ -289,6 +289,54 @@ try {
     await run("fetch('/drop').catch(()=>false)",{awaitPromise:true});
     assert.ok(observed("loadingFailed").some(r=>r.errorText.startsWith("net::ERR_")));
     assert.equal(fetched.filter(q=>q==="/echo").length,1);
+    {
+      const before=fetched.length;
+      await run("window.originalFetch=fetch");
+      await send("Fetch.enable",{patterns:[{urlPattern:"*/intercept*"}]});
+      assert.equal((await run("fetch===originalFetch")).result.value,true);
+      const held=async path=>{
+        for(let i=0;i<250;i++){
+          const match=notifications.find(n=>n.method==="Fetch.requestPaused" && n.params.request.url===url+path);
+          if(match)return match.params;
+          await new Promise(done=>setTimeout(done,5));
+        }
+        throw Error("Request not paused "+path);
+      };
+      const evaluate=expression=>run(expression,{awaitPromise:true,returnByValue:true});
+      const get=evaluate("fetch('/intercept.bin').then(r=>r.arrayBuffer()).then(b=>[...new Uint8Array(b)])");
+      const xhr=evaluate("new Promise(resolve=>{const x=new XMLHttpRequest();x.open('GET','/intercept.txt');x.onload=()=>resolve([x.status,x.getResponseHeader('x-ok'),x.responseText]);x.send()})");
+      const first=await held("/intercept.bin"),second=await held("/intercept.txt");
+      assert.deepEqual([first.resourceType,second.resourceType],["Fetch","XHR"]);
+      const answer=async(req,body,responseHeaders=[])=>send("Fetch.fulfillRequest",
+        {requestId:req.requestId,responseCode:201,responseHeaders,body:Buffer.from(body).toString("base64")});
+      await answer(second,"finished first",[{name:"x-ok",value:"yes"}]);
+      assert.deepEqual((await xhr).result.value,[201,"yes","finished first"]);
+      await answer(first,[255,2,0]);
+      assert.deepEqual((await get).result.value,[255,2,0]);
+      assert.deepEqual(await send("Network.getResponseBody",{requestId:first.requestId}),
+        {base64Encoded:true,body:Buffer.from([255,2,0]).toString("base64")});
+      await assert.rejects(answer(first,[]),/unknown/);
+      for(const [name,type,strict,expected] of [
+        ["ok","text/css",true,true],["broken","x-broken",false,true],
+        ["plain","text/plain",false,false],["guard","x-broken",true,false]
+      ]){
+        const path="/intercept-"+name+".css";
+        const css=evaluate("new Promise(resolve=>{const l=document.createElement('link');l.rel='stylesheet';l.href='"+path+"';l.onload=()=>resolve(l.sheet.cssRules[0].selectorText);l.onerror=()=>resolve(null);document.head.append(l)})");
+        const pause=await held(path);
+        assert.equal(pause.resourceType,"Stylesheet");
+        const headers=[{name:"Content-Type",value:type}];
+        if(strict)headers.push({name:"X-Content-Type-Options",value:"nosniff"});
+        await answer(pause,"b{color:red}",headers);
+        assert.equal((await css).result.value,expected?"b":null);
+      }
+      assert.equal(fetched.length,before);
+      const pending=evaluate("fetch('/intercept-live').then(r=>r.status)");
+      await held("/intercept-live");
+      await send("Fetch.disable");
+      assert.equal((await pending).result.value,404);
+      assert.deepEqual(fetched.slice(before),["/intercept-live"]);
+      console.log("Native Fetch, XHR, binary body, MIME checks, out-of-order routing and disable passed");
+    }
     const offlineRule={urlPattern:"",offline:true,latency:0,downloadThroughput:-1,uploadThroughput:-1};
     const rules=await send("Network.emulateNetworkConditionsByRule",{matchedNetworkConditions:[offlineRule]});
     assert.equal(rules.ruleIds.length,1);

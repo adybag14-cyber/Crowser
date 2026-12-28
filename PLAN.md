@@ -670,3 +670,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Handle opt-in document authentication, disallow challenge reuse and verify header removal on a cross-origin redirect.
 
 - [x] Attach debugger sessions to dedicated worker realms and verify live handles, promise settlement, console messages and termination.
+
+- [x] Move CDP subresource interception off the page's JavaScript globals, retain MIME checks and accept out-of-order answers.

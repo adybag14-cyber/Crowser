@@ -18,6 +18,7 @@ pub enum Content {
     Live(Box<Page>),
 }
 pub struct Tab {
+    pub pending_images: Vec<Url>,
     pub content: Content,
     pub options: PageOptions,
     pub url: Url,
@@ -291,6 +292,7 @@ impl Session {
             ))
         };
         let mut tab = Tab {
+            pending_images: Vec::new(),
             content,
             options,
             encoding,
@@ -669,12 +671,14 @@ impl Tab {
             if Instant::now() >= deadline {
                 break;
             }
-            let key = quote(url.as_str());
-            let held = self
-                .live()?
-                .eval(&format!("globalThis.__crowserFetch?.image({key})"))
-                .unwrap_or_default();
-            if held == "true" {
+            if self
+                .options
+                .net
+                .inspection
+                .as_ref()
+                .is_some_and(|log| log.intercepts("Image", &url))
+            {
+                self.pending_images.push(url.clone());
                 self.images.insert(url.to_string(), Vec::new());
                 continue;
             }

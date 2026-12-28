@@ -40,6 +40,8 @@ pub struct Job {
     #[serde(skip)]
     pub track_scripts: bool,
     #[serde(skip)]
+    pub routes: Vec<(Option<String>, regex::Regex)>,
+    #[serde(skip)]
     pub pause_for_auth: bool,
     #[serde(skip)]
     pub denied_response: Option<std::sync::Arc<crate::net::Challenge>>,
@@ -124,6 +126,7 @@ impl Default for Job {
             observe_http: false,
             inspector_bindings: Vec::new(),
             track_scripts: false,
+            routes: Vec::new(),
             pause_for_auth: false,
             denied_response: None,
             challenge_header: None,

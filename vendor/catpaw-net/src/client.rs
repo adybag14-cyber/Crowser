@@ -346,8 +346,11 @@ pub struct SocketRecord {
     pub activity: SocketActivity,
 }
 
+type Interceptor = std::sync::Arc<dyn Fn(&str, &str) -> bool + Send + Sync>;
+
 #[derive(Default)]
 struct Observations {
+    intercept: Option<Interceptor>,
     sockets: std::collections::VecDeque<(usize, SocketRecord)>,
     socket_bytes: usize,
     offline: bool,
@@ -365,6 +368,24 @@ impl NetworkLog {
     /// All clients attached to this page observe one network override.
     pub fn set_offline(&self, offline: bool) {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).offline = offline;
+    }
+
+    /// Authorize a request-stage pause before the transport is started.
+    /// Controllers never gain access to the transport's cookie jar.
+    pub fn set_interceptor(&self, filter: Option<Interceptor>) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).intercept = filter;
+    }
+    pub fn intercepts(&self, dest: &str, url: &Url) -> bool {
+        if !matches!(url.scheme(), "http" | "https") {
+            return false;
+        }
+        let filter = self
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .intercept
+            .clone();
+        filter.is_some_and(|f| f(dest, url.as_str()))
     }
 
     pub(crate) fn offline(&self) -> bool {

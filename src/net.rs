@@ -257,6 +257,17 @@ impl Session {
             .inspector_bindings
             .clone_from(&j.inspector_bindings);
         if j.observe_http {
+            if !j.routes.is_empty() {
+                let routes = j.routes.clone();
+                opt.net
+                    .inspection
+                    .get_or_insert_default()
+                    .set_interceptor(Some(std::sync::Arc::new(move |dest, url| {
+                        routes.iter().any(|(kind, pat)| {
+                            kind.as_deref().is_none_or(|k| k == dest) && pat.is_match(url)
+                        })
+                    })));
+            }
             // An interactive page can resume on the next controller turn.
             // Bound a single turn so self-posting scripts cannot monopolize it.
             opt.limits.max_steps = 256;
@@ -290,8 +301,13 @@ impl Session {
         opt.page.load_fonts = !j.blocked("font") && !j.blocked("style") && j.block_hosts.is_empty();
         opt.page.load_media =
             !j.blocked("media") && j.block_hosts.is_empty() && self.init.is_empty();
-        opt.page.load_images =
-            !j.blocked("image") && j.block_hosts.is_empty() && self.init.is_empty();
+        opt.page.load_images = !j.blocked("image")
+            && j.block_hosts.is_empty()
+            && self.init.is_empty()
+            && !j
+                .routes
+                .iter()
+                .any(|(kind, _)| kind.as_deref().is_none_or(|k| k == "Image"));
         // Only private, script-enabled automation can create unprompted
         // virtual windows. No OS tabs or external programs are launched.
         opt.page.script_popups = self.private && j.javascript && !j.blocked("script");

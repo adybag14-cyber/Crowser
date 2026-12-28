@@ -26,6 +26,8 @@ mod coverage;
 mod dom_events;
 #[path = "cdp_download.rs"]
 mod download;
+#[path = "cdp_fetch.rs"]
+mod fetch;
 #[path = "cdp_frames.rs"]
 mod frame_scopes;
 #[path = "cdp_hub.rs"]
@@ -105,10 +107,7 @@ struct Connection {
     challenges: HashMap<String, auth::Waiting>,
     evaluations: Vec<RemoteWait>,
     deferred: Option<RemoteWait>,
-    requests: HashMap<String, (String, u64, String)>,
-    waiting: HashMap<String, V>,
-    fetch_init: HashMap<String, String>,
-    held_images: HashMap<String, String>,
+    routing: fetch::Routing,
     enabled: HashSet<String>,
     browser_sessions: HashSet<String>,
     whitespace: HashSet<String>,
@@ -178,10 +177,7 @@ impl Connection {
             challenges: HashMap::new(),
             evaluations: Vec::new(),
             deferred: None,
-            requests: HashMap::new(),
-            waiting: HashMap::new(),
-            fetch_init: HashMap::new(),
-            held_images: HashMap::new(),
+            routing: Default::default(),
             enabled: HashSet::new(),
             browser_sessions: HashSet::new(),
             whitespace: HashSet::new(),
@@ -248,17 +244,9 @@ impl Connection {
         self.runtimes.remove(sid);
         self.worlds.remove(sid);
         self.intercepts.remove(sid);
-        self.requests.retain(|_, (session, _, _)| session != sid);
-        self.held_images
-            .retain(|key, _| self.requests.contains_key(key));
-        self.waiting.remove(sid);
+        self.release_routes(sid);
         self.resources.release(sid);
         self.bindings.retain(|(session, _), _| session != sid);
-        if let Some(init) = self.fetch_init.remove(sid) {
-            for ctx in self.b.contexts.values_mut() {
-                ctx.init.retain(|s| s != &init)
-            }
-        }
         self.browser_sessions.remove(sid);
         self.whitespace.remove(sid);
         self.dom_views.retain(|(owner, _), _| owner != sid);
@@ -441,17 +429,23 @@ impl Connection {
             json!({"timestamp":self.timestamp()}),
         );
         self.lifecycle(&loader, "DOMContentLoaded");
-        self.lifecycle(&loader, "load");
-        self.event("Page.loadEventFired", json!({"timestamp":self.timestamp()}));
-        self.event("Page.frameStoppedLoading", json!({"frameId":frame}));
-        self.lifecycle(&loader, "networkAlmostIdle");
-        self.lifecycle(&loader, "networkIdle");
+        if !self.pause_load(&frame, &loader) {
+            self.finish_load(&frame, &loader);
+        }
         self.root(
             "Target.targetInfoChanged",
             json!({"targetInfo":self.info(&frame)}),
         );
         Ok(json!({"frameId":frame,"loaderId":loader,"isDownload":false}))
     }
+    fn finish_load(&mut self, frame: &str, loader: &str) {
+        self.lifecycle(loader, "load");
+        self.event("Page.loadEventFired", json!({"timestamp":self.timestamp()}));
+        self.event("Page.frameStoppedLoading", json!({"frameId":frame}));
+        self.lifecycle(loader, "networkAlmostIdle");
+        self.lifecycle(loader, "networkIdle");
+    }
+
     fn remote(&mut self, src: &str, by_value: bool, wait: bool) -> Result<V> {
         self.describe_remote(src, json!({"byValue":by_value,"wait":wait}))
     }
@@ -459,9 +453,8 @@ impl Connection {
     fn describe_remote(&mut self, src: &str, options: V) -> Result<V> {
         let id = self.b.id("obj-");
         let target = self.b.current.clone();
-        // Fetch interception has a separate held-request continuation.
         let worker = self.workers.sessions.get(&self.sid);
-        let defer = options["wait"] == true && (worker.is_some() || self.intercepts.is_empty());
+        let defer = options["wait"] == true;
         let start = Instant::now();
         // Cache the helper in its owning realm. Resolving a property descriptor
         // on another frame must not transfer a reference to the top document.
@@ -1083,10 +1076,7 @@ impl Connection {
                 self.fetch_config(None)?;
             }
             "Fetch.failRequest" | "Fetch.continueRequest" | "Fetch.fulfillRequest" => {
-                if self.requests.contains_key(s("requestId")) {
-                    return self.fetch_resume(m, p);
-                }
-                return self.resume(m, p);
+                return self.fetch_resume(m, p);
             }
             "Page.reload" => {
                 let url = self.b.tab()?.url.to_string();
@@ -1278,11 +1268,19 @@ impl Connection {
                     .map(|(_, name)| name.clone()),
             );
         }
-        let target = self.attached.get(&self.sid).unwrap_or(&self.b.current);
-        self.b.config.track_scripts = self.track_code_on(target);
+        let target = self
+            .attached
+            .get(&self.sid)
+            .unwrap_or(&self.b.current)
+            .clone();
+        self.b.config.track_scripts = self.track_code_on(&target);
+        if !self.intercepts.is_empty() && (m.starts_with("Fetch.") || m.starts_with("Page.")) {
+            self.prepare_routes(&target);
+        }
         self.b.config.navigation_cancel = self.interrupt.clone();
         let command_result = self.command(m, &v["params"]);
         self.b.config.navigation_cancel = None;
+        self.b.config.routes.clear();
         self.b.config.inspector_bindings.clear();
         match command_result {
             Ok(data) => {
@@ -1367,17 +1365,6 @@ impl Connection {
         }
         if !self.intercepts.is_empty() && self.b.tab().is_ok() {
             self.fetch_events();
-            if self
-                .requests
-                .values()
-                .any(|(_, _, tab)| tab == &self.b.current)
-                && response["result"]["exceptionDetails"]["text"]
-                    .as_str()
-                    .is_some_and(|e| e.contains("promise did not settle"))
-            {
-                self.waiting.insert(self.sid.clone(), response);
-                return std::mem::take(&mut self.events);
-            }
         }
         self.sync_workers();
         if let Some(mut deferred) = self.deferred.take() {
@@ -2321,14 +2308,13 @@ impl Connection {
                 .get(&self.b.current)
                 .cloned()
                 .unwrap_or_else(|| self.b.current.clone());
-            for name in ["init", "DOMContentLoaded", "load", "networkIdle"] {
+            for name in ["init", "DOMContentLoaded"] {
                 self.lifecycle(&loader, name)
             }
-            self.event("Page.loadEventFired", json!({"timestamp":self.timestamp()}));
-            self.event(
-                "Page.frameStoppedLoading",
-                json!({"frameId":self.b.current}),
-            );
+            let frame = self.b.current.clone();
+            if !self.pause_load(&frame, &loader) {
+                self.finish_load(&frame, &loader);
+            }
         }
         if written && self.enabled.contains(&format!("{}:DOM.enable", self.sid)) {
             self.dom_views.retain(|(_, tab), _| tab != &self.b.current);
@@ -2723,125 +2709,6 @@ impl Connection {
             )
         }
         Ok(())
-    }
-}
-
-impl Connection {
-    fn fetch_config(&mut self, patterns: Option<&V>) -> Result<()> {
-        let group = self.b.group();
-        if let Some(old) = self.fetch_init.remove(&self.sid)
-            && let Some(ctx) = self.b.contexts.get_mut(&group)
-        {
-            ctx.init.retain(|s| s != &old)
-        }
-        let script = if let Some(rules) = patterns {
-            let script = format!(
-                "{}\n__crowserFetch?.enable({rules});",
-                include_str!("fetch.js")
-            );
-            self.fetch_init.insert(self.sid.clone(), script.clone());
-            if let Some(ctx) = self.b.contexts.get_mut(&group) {
-                ctx.init.push(script.clone());
-            }
-            script
-        } else {
-            "globalThis.__crowserFetch?.disable()".into()
-        };
-        if let Ok(t) = self.b.tab_mut() {
-            t.live()?.eval(&script).map_err(crate::page::script_error)?;
-        }
-        Ok(())
-    }
-    fn fetch_events(&mut self) {
-        if self.fetch_init.is_empty() {
-            return;
-        }
-        let Some(sid) = self
-            .fetch_init
-            .keys()
-            .find(|id| self.attached.get(*id) == Some(&self.b.current) || id.is_empty())
-            .cloned()
-        else {
-            return;
-        };
-        let Ok(tab) = self.b.tab_mut() else { return };
-        let Ok(V::Array(list)) = tab.eval("globalThis.__crowserFetch?.drain()??[]") else {
-            return;
-        };
-        let frame = self.b.current.clone();
-        for entry in list.into_iter().take(128) {
-            let Some(index) = entry["id"].as_u64() else {
-                continue;
-            };
-            let id = self.b.id("fetch-");
-            let kind = if entry["resourceType"] == "Image" {
-                if let Some(url) = entry["url"].as_str() {
-                    self.held_images.insert(id.clone(), url.into());
-                }
-                "Image"
-            } else {
-                "Fetch"
-            };
-            let req = json!({"url":entry["url"],"method":entry["method"],"headers":entry["headers"],"postData":entry["postData"],"hasPostData":entry["postData"].is_string(),"initialPriority":"High","referrerPolicy":"strict-origin-when-cross-origin"});
-            self.requests
-                .insert(id.clone(), (sid.clone(), index, frame.clone()));
-            self.send(&sid,"Network.requestWillBeSent",json!({"requestId":id,"loaderId":self.loaders.get(&frame),"frameId":frame,"documentURL":entry["url"],"request":req,"timestamp":self.timestamp(),"wallTime":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64(),"initiator":{"type":"script"},"type":kind,"redirectHasExtraInfo":false}));
-            self.send(&sid,"Fetch.requestPaused",json!({"requestId":id,"networkId":id,"frameId":frame,"resourceType":kind,"request":req}));
-        }
-    }
-    fn fetch_resume(&mut self, method: &str, p: &V) -> Result<V> {
-        let key = p["requestId"].as_str().context("requestId required")?;
-        let (sid, index, tab) = self.requests.remove(key).context("unknown fetch")?;
-        ensure!(
-            sid == self.sid && tab == self.b.current,
-            "request belongs to a different session"
-        );
-        if let Some(url) = self.held_images.remove(key) {
-            let bytes = match method {
-                "Fetch.failRequest" => Vec::new(),
-                "Fetch.fulfillRequest" => {
-                    STANDARD.decode(p["body"].as_str().unwrap_or_default())?
-                }
-                _ => {
-                    let dest = url::Url::parse(p["url"].as_str().unwrap_or(&url))?;
-                    crate::net::asset(&self.b.tab()?.options, &self.b.config, &dest, None)
-                        .unwrap_or_default()
-                }
-            };
-            if bytes.is_empty() {
-                self.event("Network.loadingFailed",json!({"requestId":key,"timestamp":self.timestamp(),"type":"Image","errorText":"net::ERR_FAILED"}));
-            } else {
-                self.event("Network.loadingFinished",json!({"requestId":key,"timestamp":self.timestamp(),"encodedDataLength":bytes.len()}));
-            }
-            self.b.tab_mut()?.image_ready(&url, bytes)?;
-        } else {
-            let mut params = p.clone();
-            for field in ["body", "postData"] {
-                if let Some(encoded) = params[field].as_str() {
-                    let raw = STANDARD.decode(encoded)?;
-                    params[field] = String::from_utf8_lossy(&raw).as_ref().into()
-                }
-            }
-            self.b.tab_mut()?.eval(&format!(
-                "globalThis.__crowserFetch.resume({index},'{}',{params})",
-                method
-            ))?;
-        }
-        self.fetch_events();
-        if !self.requests.values().any(|(_, _, frame)| frame == &tab)
-            && let Some(mut response) = self.waiting.remove(&sid)
-        {
-            match self
-                .b
-                .tab_mut()?
-                .eval("globalThis.__crowserObjects.__pending")
-            {
-                Ok(result) => response["result"] = json!({"result":result}),
-                Err(e) => response["result"]["exceptionDetails"]["text"] = e.to_string().into(),
-            }
-            self.events.push(response);
-        }
-        Ok(json!({}))
     }
 }
 

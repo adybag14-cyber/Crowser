@@ -775,3 +775,7 @@ The Fetch domain can pause a challenged top-level document before it is committe
 ### Dedicated worker inspection
 
 With automatic attachment enabled, a page session observes dedicated workers created by the document and frames. Worker sessions receive execution contexts, query live objects and collect console messages in the worker realm. Worker termination retires handles and cancels pending evaluations. Nested workers may attach to an opted-in parent worker. Workers can run before their debugger attaches. Service and shared worker targets, worker debugger breakpoints and independent network controls remain unavailable. The discovery response and Browser.getVersion identify the engine as Crowser.
+
+### Request interception at the transport boundary
+
+CDP Fetch can pause asynchronous Fetch, XHR, linked CSS, asynchronous scripts, beacons and image loads. Request IDs refer to real pending continuations. Responses resume the original consumer with their status, headers and raw bytes. Valid non-CSS types remain blocked on standards-mode documents. Same-origin missing or malformed types may fall back to CSS when nosniff is absent. The controller can change outgoing data, continue a request through the page client, supply a response or fail it. URL changes for subresources stay within the original origin. Synchronous parser fetches, arbitrary cross-origin rewrites, response-stage interception and independent per-worker routing are incomplete.

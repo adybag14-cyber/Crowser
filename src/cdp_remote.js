@@ -121,9 +121,7 @@
     if (thrown) return exception(completion);
     const value = completion;
     if (!options.wait) return wrap(value, options.byValue);
-    const pending=Promise.resolve(value).then(v=>wrap(v, options.byValue),exception);
-    if (globalThis.__crowserFetch) objects.__pending=pending;
-    return pending;
+    return Promise.resolve(value).then(v=>wrap(v, options.byValue),exception);
   } catch(error) {
     return exception(error);
   }

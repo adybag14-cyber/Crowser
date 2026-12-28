@@ -405,13 +405,24 @@ fn sheet_text(page: &PageState, response: &NetResponse) -> Option<String> {
         return None;
     }
     let content_type = response.header("content-type");
-    let is_css = content_type.is_some_and(|value| {
-        let essence = value.split(';').next().unwrap_or_default().trim();
-        essence.eq_ignore_ascii_case("text/css")
+    let essence = content_type
+        .unwrap_or("")
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim();
+    let is_css = essence.eq_ignore_ascii_case("text/css");
+    // For same-origin links, absent or unparseable media types fall back
+    // to the expected resource type. A valid non-CSS type stays distinct.
+    let nosniff = response.header("x-content-type-options").is_some_and(|s| {
+        s.split(',')
+            .next()
+            .is_some_and(|s| s.trim().eq_ignore_ascii_case("nosniff"))
     });
-    // Quirks mode lets a sheet from the document's own origin be mislabelled.
-    let lenient = page.dom.borrow().quirks_mode() == catpaw_dom::QuirksMode::Quirks
-        && response.url.origin() == page.url.borrow().origin();
+    let lenient = !nosniff
+        && page.url.borrow().origin() == response.url.origin()
+        && (!essence.contains('/')
+            || page.dom.borrow().quirks_mode() == catpaw_dom::QuirksMode::Quirks);
     if !is_css && !lenient {
         page.log(
             crate::ConsoleLevel::Warn,

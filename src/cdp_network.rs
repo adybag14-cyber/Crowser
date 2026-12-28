@@ -37,6 +37,22 @@ impl Resources {
         self.bytes += size;
         self.items.push_back(item);
     }
+    pub(super) fn record_answer(
+        &mut self,
+        session: &str,
+        id: &str,
+        body: Vec<u8>,
+        post: Option<Vec<u8>>,
+        binary: bool,
+    ) {
+        self.remember(Resource {
+            id: id.into(),
+            session: session.into(),
+            body: Some(Bytes::from(body)),
+            post: post.map(Bytes::from),
+            binary,
+        });
+    }
     pub(super) fn release(&mut self, sid: &str) {
         self.items.retain(|r| r.session != sid);
         self.bytes = self.items.iter().map(Resource::size).sum();
@@ -199,9 +215,24 @@ impl Connection {
             if e.destination == "Main" {
                 continue;
             }
-            let key = self.b.id("resource-");
             let destination = kind(&e);
-            self.request_event(&e, &key, None);
+            let key = if let Some(i) =
+                self.routing
+                    .continued
+                    .iter()
+                    .position(|(sid, _, url, kind)| {
+                        *sid == self.sid && url == e.url.as_str() && kind == destination
+                    }) {
+                self.routing
+                    .continued
+                    .remove(i)
+                    .expect("pending request index")
+                    .1
+            } else {
+                let id = self.b.id("resource-");
+                self.request_event(&e, &id, None);
+                id
+            };
             let end = self.at(e.finished);
             match &e.response {
                 Ok(r) => {
