@@ -40,7 +40,24 @@
         ArrayBuffer.isView(value) ? "typedarray" : undefined;
     const description = type === "symbol" ? String(value) : type === "function" ? Function.prototype.toString.call(value) :
         subtype === "array" ? "Array(" + value.length + ")" : subtype === "error" ? String(value) : className;
-    return {type, subtype, objectId:key, className, description};
+    const object={type, subtype, objectId:key, className, description};
+    if (options.console && type==="object") {
+      // Preview own data properties without evaluating accessors.
+      const properties=[];
+      let overflow=false;
+      for(const name of Object.getOwnPropertyNames(value)) {
+        const d=Object.getOwnPropertyDescriptor(value,name);
+        if (!d?.enumerable) continue;
+        if (properties.length>=5) {overflow=true;break;}
+        if (!("value" in d)) {properties.push({name,type:"accessor"});continue;}
+        const v=d.value, type=typeof v;
+        const text=v===null?"null":type==="object"?(Array.isArray(v)?"Array":"Object"):
+          type==="function"?"function":String(v).slice(0,180);
+        properties.push({name,type,value:text,...(v===null?{subtype:"null"}:{})});
+      }
+      object.preview={type,subtype,description,overflow,properties};
+    }
+    return object;
   }
   function reference(v) {
     return wrap(v, false, id + ":" + ++serial);
@@ -79,6 +96,7 @@
     return {result,internalProperties};
   }
   if (options.inspect) return inspect();
+  if (options.console && !thrown) return completion.map(reference);
 
   function exception(error) {
     const description = String(error);

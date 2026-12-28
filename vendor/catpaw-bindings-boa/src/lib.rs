@@ -331,6 +331,50 @@ impl BoaPage {
         &self.runtime
     }
 
+    /// CDP Runtime bindings enqueue one string payload in their own realm.
+    /// Script never gets access to the controller or the delivery queue.
+    pub fn add_inspector_binding(&mut self, name: &str) -> Result<(), String> {
+        use boa_engine::{JsNativeError, JsString, NativeFunction};
+        let key = JsString::from(name);
+        let function = NativeFunction::from_copy_closure_with_captures(
+            |_, args, name: &JsString, ctx| {
+                let [value] = args else {
+                    return Err(JsNativeError::typ()
+                        .with_message("Expected one string argument")
+                        .into());
+                };
+                let payload = value.as_string().ok_or_else(|| {
+                    JsNativeError::typ().with_message("Expected a string argument")
+                })?;
+                let runtime = rt::runtime(ctx);
+                let mut calls = runtime.page.binding_calls.borrow_mut();
+                if calls.len() >= 1024 || payload.len() > 1024 * 1024 {
+                    return Err(JsNativeError::range()
+                        .with_message("Too many debugger binding messages")
+                        .into());
+                }
+                let text = payload.to_std_string_lossy();
+                if calls
+                    .iter()
+                    .map(|(key, data)| key.len() + data.len())
+                    .sum::<usize>()
+                    + text.len()
+                    > 4 * 1024 * 1024
+                {
+                    return Err(JsNativeError::range()
+                        .with_message("Debugger binding message limit exceeded")
+                        .into());
+                }
+                calls.push((name.to_std_string_lossy(), text));
+                Ok(JsValue::undefined())
+            },
+            key.clone(),
+        );
+        self.context()
+            .register_global_builtin_callable(key, 1, function)
+            .map_err(|e| e.to_string())
+    }
+
     /// The underlying engine context.
     pub fn context(&mut self) -> std::cell::RefMut<'_, Context> {
         self.context.borrow_mut()

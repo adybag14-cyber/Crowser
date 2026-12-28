@@ -175,6 +175,10 @@ fn document_request(
 impl Session {
     pub fn options(&self, j: &Job, url: &Url) -> Result<PageOptions> {
         let mut opt = PageOptions::default();
+        opt.page.inspector_console = j.observe_http;
+        opt.page
+            .inspector_bindings
+            .clone_from(&j.inspector_bindings);
         if j.observe_http {
             opt.net.inspection = Some(Default::default());
         }

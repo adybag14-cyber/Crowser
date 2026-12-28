@@ -108,6 +108,9 @@ pub struct PageConfig {
     pub virtual_time: bool,
     /// Automation sessions can open virtual browsing contexts without a gesture.
     pub script_popups: bool,
+    /// Retain a bounded set of console arguments for an attached inspector.
+    pub inspector_console: bool,
+    pub inspector_bindings: Vec<String>,
     pub block_popups: bool,
     /// Inherited policy from embedding elements and response sandbox directives.
     pub sandbox_scripts: bool,
@@ -167,6 +170,8 @@ impl Default for PageConfig {
             hardware_concurrency: 4,
             virtual_time: true,
             script_popups: false,
+            inspector_console: false,
+            inspector_bindings: Vec::new(),
             block_popups: false,
             sandbox_scripts: false,
             sandbox_origin: false,
@@ -412,6 +417,8 @@ pub struct PageState {
     pub(crate) masked_values: RefCell<std::collections::HashSet<NodeId>>,
 
     console: RefCell<Vec<ConsoleMessage>>,
+    inspector_values: RefCell<HashMap<usize, (Vec<catpaw_js::Value>, bool)>>,
+    pub binding_calls: RefCell<Vec<(String, String)>>,
     console_sink: RefCell<Option<ConsoleSink>>,
     pub(crate) console_state: RefCell<ConsoleState>,
     pub dialogs: RefCell<Vec<DialogRecord>>,
@@ -578,6 +585,8 @@ impl PageState {
             media: RefCell::new(HashMap::new()),
             masked_values: RefCell::new(std::collections::HashSet::new()),
             console: RefCell::new(Vec::new()),
+            inspector_values: RefCell::default(),
+            binding_calls: RefCell::default(),
             console_sink: RefCell::new(None),
             console_state: RefCell::new(ConsoleState::default()),
             dialogs: RefCell::new(Vec::new()),
@@ -667,7 +676,24 @@ impl PageState {
         self.console.borrow().clone()
     }
 
+    pub(crate) fn inspector_arguments(&self, values: &[catpaw_js::Value], thrown: bool) {
+        if !self.config.inspector_console {
+            return;
+        }
+        let mut store = self.inspector_values.borrow_mut();
+        if store.len() >= 512 || values.len() > 128 {
+            return;
+        }
+        let index = self.console_len().saturating_sub(1);
+        store.insert(index, (values.to_vec(), thrown));
+    }
+
+    pub fn take_inspector_values(&self) -> HashMap<usize, (Vec<catpaw_js::Value>, bool)> {
+        std::mem::take(&mut *self.inspector_values.borrow_mut())
+    }
+
     pub fn take_console_messages(&self) -> Vec<ConsoleMessage> {
+        self.inspector_values.borrow_mut().clear();
         std::mem::take(&mut *self.console.borrow_mut())
     }
 

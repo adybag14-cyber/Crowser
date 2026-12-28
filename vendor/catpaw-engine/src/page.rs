@@ -630,6 +630,10 @@ fn load(
     }
     scripting::response_metadata(&state, &info.headers, referrer);
     let mut boa = BoaPage::new(state).map_err(EngineError::Script)?;
+    for binding in &options.page.inspector_bindings {
+        boa.add_inspector_binding(binding)
+            .map_err(EngineError::Script)?;
+    }
     if let Some(source) = &options.document_start {
         boa.eval(source).map_err(EngineError::Script)?;
     }
@@ -3037,6 +3041,85 @@ impl Page {
         value: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     ) {
         let _ = self.current_boa().context().replace_host_interrupt(value);
+    }
+
+    pub fn add_inspector_binding(&mut self, name: &str) -> Result<(), String> {
+        self.current_boa().add_inspector_binding(name)?;
+        if !self
+            .options
+            .page
+            .inspector_bindings
+            .iter()
+            .any(|n| n == name)
+        {
+            self.options.page.inspector_bindings.push(name.to_owned());
+        }
+        Ok(())
+    }
+
+    pub fn remove_inspector_binding(&mut self, name: &str) {
+        self.options
+            .page
+            .inspector_bindings
+            .retain(|key| key != name);
+    }
+
+    /// Wrap retained console arguments in the realm where they were logged.
+    /// Drop the page borrows before evaluating the debugger's mapper.
+    pub fn take_inspector_console(
+        &mut self,
+        mapper: &str,
+        prefix: &str,
+    ) -> Vec<(catpaw_web::ConsoleMessage, Option<String>, bool)> {
+        let mut values = self.state().take_inspector_values();
+        let messages = self.state().take_console_messages();
+        if messages.is_empty() {
+            return Vec::new();
+        }
+        self.boa.with_cx(|cx| {
+            let callback = cx
+                .script
+                .eval_script(mapper, "crowser:console", 1)
+                .ok()
+                .and_then(|v| cx.script.as_callback(&v));
+            messages
+                .into_iter()
+                .enumerate()
+                .map(|(i, message)| {
+                    let Some((mut args, thrown)) = values.remove(&i) else {
+                        return (message, None, false);
+                    };
+                    let payload = if thrown {
+                        args.pop().unwrap_or(Value::Undefined)
+                    } else {
+                        Value::Array(args)
+                    };
+                    let encoded = callback
+                        .as_ref()
+                        .and_then(|f| {
+                            cx.script
+                                .call(
+                                    f,
+                                    &Value::Undefined,
+                                    &[
+                                        payload,
+                                        Value::String(format!("{prefix}:{i}")),
+                                        Value::Bool(thrown),
+                                    ],
+                                )
+                                .ok()
+                        })
+                        .and_then(|v| {
+                            if let Value::String(s) = v {
+                                Some(s)
+                            } else {
+                                None
+                            }
+                        });
+                    (message, encoded, thrown)
+                })
+                .collect()
+        })
     }
 
     /// Evaluate a debugger script in the selected global lexical environment.

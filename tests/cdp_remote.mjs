@@ -193,6 +193,10 @@ try {
   await once(origin,"listening");
   try {
     const url="http://127.0.0.1:"+origin.address().port;
+    await send("Runtime.enable");
+    await send("Runtime.addBinding",{name:"hostNotice"});
+    await run("hostNotice('before navigation')");
+    assert.equal(notifications.find(r=>r.method==="Runtime.bindingCalled")?.params.payload,"before navigation");
     await send("Network.enable");
     notifications.length=0;
     const stale=assert.rejects(run("new Promise(()=>{})",{awaitPromise:true}),/context was destroyed/i);
@@ -207,6 +211,24 @@ try {
     const script=observed("responseReceived").find(r=>r.type==="Script");
     assert.equal(script.response.url,url+"/script.js");
     assert.equal((await run("loaded")).result.value,13);
+    await run("hostNotice('new document')");
+    const bindings=()=>notifications.filter(r=>r.method==="Runtime.bindingCalled");
+    assert.deepEqual(bindings().map(r=>r.params.payload),["new document"]);
+    await send("Runtime.removeBinding",{name:"hostNotice"});
+    await run("hostNotice('not delivered')");
+    assert.equal(bindings().length,1);
+    await run("globalThis.gets=0;console.log('event',9,{n:42,get danger(){gets++;return null}})");
+    const log=notifications.find(r=>r.method==="Runtime.consoleAPICalled" && r.params.args[0]?.value==="event");
+    assert.equal(log.params.args[1].value,9);
+    const obj=log.params.args[2];
+    assert.equal(obj.preview.properties.find(p=>p.name==="danger").type,"accessor");
+    assert.equal((await run("gets")).result.value,0);
+    assert.equal((await send("Runtime.getProperties",{objectId:obj.objectId,ownProperties:true})).result[0].value.value,42);
+    await send("Runtime.releaseObjectGroup",{objectGroup:"console"});
+    await assert.rejects(send("Runtime.getProperties",{objectId:obj.objectId}));
+    await run("setTimeout(()=>{throw new TypeError('wire failure')},1)");
+    assert.ok(notifications.some(r=>r.method==="Runtime.exceptionThrown" && r.params.exceptionDetails.exception?.description.includes("wire failure")));
+    console.log("Console object handles, error events and navigation-safe bindings passed");
     assert.equal((await run("fetch('/echo',{method:'POST',body:'hello'}).then(r=>r.text())",{awaitPromise:true})).result.value,"hello");
     const request=observed("requestWillBeSent").find(q=>q.request.url===url+"/echo");
     const echo={requestId:request.requestId};

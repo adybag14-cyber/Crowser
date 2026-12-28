@@ -73,6 +73,7 @@ struct Connection {
     discover: bool,
     auto: bool,
     runtimes: HashSet<String>,
+    bindings: HashMap<(String, String), u64>,
     worlds: HashMap<String, Vec<String>>,
     loaders: HashMap<String, String>,
     scripts: HashMap<String, (String, String)>,
@@ -138,6 +139,7 @@ impl Connection {
             discover: false,
             auto: false,
             runtimes: HashSet::new(),
+            bindings: HashMap::new(),
             worlds: HashMap::new(),
             loaders: HashMap::new(),
             scripts: HashMap::new(),
@@ -215,6 +217,7 @@ impl Connection {
             .retain(|key, _| self.requests.contains_key(key));
         self.waiting.remove(sid);
         self.resources.release(sid);
+        self.bindings.retain(|(session, _), _| session != sid);
         if let Some(init) = self.fetch_init.remove(sid) {
             for ctx in self.b.contexts.values_mut() {
                 ctx.init.retain(|s| s != &init)
@@ -639,12 +642,38 @@ impl Connection {
                 }
             }
             "Runtime.addBinding" => {
-                self.b.tab_mut()?.eval(&format!("globalThis[{}]=payload=>(globalThis.__crowserBindings??=[]).push([{},payload]);void 0",quote(s("name")),quote(s("name"))))?;
-            }
-            "Runtime.removeBinding" => {
+                let name = p["name"].as_str().context("Missing binding name")?;
+                ensure!(
+                    name.len() <= 4096 && self.bindings.len() < 1024,
+                    "Too many bindings or name too long"
+                );
+                ensure!(
+                    p["executionContextId"].is_null() || p["executionContextName"].is_null(),
+                    "Conflicting execution contexts"
+                );
+                let context = p["executionContextId"]
+                    .as_u64()
+                    .or_else(|| {
+                        let world = p["executionContextName"].as_str()?;
+                        self.worlds
+                            .get(&self.sid)?
+                            .iter()
+                            .position(|w| w == world)
+                            .map(|i| i as u64 + 2)
+                    })
+                    .unwrap_or(1);
                 self.b
                     .tab_mut()?
-                    .eval(&format!("delete globalThis[{}]", quote(s("name"))))?;
+                    .live()?
+                    .add_inspector_binding(name)
+                    .map_err(crate::page::script_error)?;
+                self.bindings
+                    .insert((self.sid.clone(), name.to_string()), context);
+            }
+            "Runtime.removeBinding" => {
+                let name = p["name"].as_str().context("Missing binding name")?;
+                self.bindings.remove(&(self.sid.clone(), name.to_owned()));
+                self.b.tab_mut()?.live()?.remove_inspector_binding(name);
             }
             "Runtime.getHeapUsage" => {
                 let bytes = self
@@ -660,7 +689,14 @@ impl Connection {
                     }
                 }
             }
-            "Runtime.runIfWaitingForDebugger" | "Runtime.discardConsoleEntries" => {}
+            "Runtime.discardConsoleEntries" => {
+                self.b.tab_mut()?.live()?.state().take_console_messages();
+                self.runtime(
+                    "Runtime.releaseObjectGroup",
+                    &json!({"objectGroup":"console"}),
+                )?;
+            }
+            "Runtime.runIfWaitingForDebugger" => {}
             _ => bail!("unknown method {method}"),
         }
         Ok(json!({}))
@@ -1005,7 +1041,23 @@ impl Connection {
             page.state().note_user_activation();
         }
         let began = self.timestamp();
-        match self.command(m, &v["params"]) {
+        // Page loads create a new realm. Install the target's active
+        // bindings before document-start hooks and author scripts.
+        self.b.config.inspector_bindings.clear();
+        if matches!(
+            m,
+            "Page.navigate" | "Page.reload" | "Page.navigateToHistoryEntry"
+        ) {
+            self.b.config.inspector_bindings.extend(
+                self.bindings
+                    .keys()
+                    .filter(|(session, _)| session == &self.sid)
+                    .map(|(_, name)| name.clone()),
+            );
+        }
+        let command_result = self.command(m, &v["params"]);
+        self.b.config.inspector_bindings.clear();
+        match command_result {
             Ok(data) => {
                 if self.trace && !data["exceptionDetails"].is_null() {
                     eprintln!("cdp exception: {}", data["exceptionDetails"]["text"])
@@ -1665,13 +1717,54 @@ impl Connection {
 
 impl Connection {
     fn console(&mut self) {
+        if let Ok(page) = self.b.tab_mut().and_then(|tab| tab.live()) {
+            let calls = std::mem::take(&mut *page.state().binding_calls.borrow_mut());
+            for (name, payload) in calls {
+                if let Some(&context) = self.bindings.get(&(self.sid.clone(), name.clone())) {
+                    self.event(
+                        "Runtime.bindingCalled",
+                        json!({"name":name,"payload":payload,"executionContextId":context}),
+                    );
+                }
+            }
+        }
         if !self.runtimes.contains(&self.sid) {
             return;
         }
+        if self
+            .b
+            .tab_mut()
+            .and_then(|t| t.live())
+            .is_ok_and(|page| page.state().console_len() == 0)
+        {
+            return;
+        }
+        let key = self.b.id("console-");
         let Ok(tab) = self.b.tab_mut() else { return };
         let Ok(page) = tab.live() else { return };
-        for msg in page.state().take_console_messages() {
-            self.event("Runtime.consoleAPICalled",json!({"type":msg.level.as_str(),"args":[{"type":"string","value":msg.text}],"executionContextId":1,"timestamp":self.timestamp()*1000.}));
+        let mapper = format!(
+            r#"(value,key,thrown)=>JSON.stringify((globalThis.__crowserRemote ??= (0,eval)({}))("",key,{{console:true,objectGroup:"console"}},value,thrown))"#,
+            quote(include_str!("cdp_remote.js"))
+        );
+        let messages = page.take_inspector_console(&mapper, &key);
+        for (msg, encoded, thrown) in messages {
+            let value = encoded.and_then(|s| serde_json::from_str::<V>(&s).ok());
+            if thrown {
+                let mut details = value
+                    .and_then(|obj| obj.get("thrown").cloned())
+                    .unwrap_or_else(|| json!({"text":msg.text,"lineNumber":0,"columnNumber":0}));
+                details["exceptionId"] = self.b.serial.into();
+                details["executionContextId"] = 1.into();
+                self.event(
+                    "Runtime.exceptionThrown",
+                    json!({"timestamp":self.timestamp()*1000.,"exceptionDetails":details}),
+                );
+            } else {
+                let args = value
+                    .filter(V::is_array)
+                    .unwrap_or_else(|| json!([{"type":"string","value":msg.text}]));
+                self.event("Runtime.consoleAPICalled",json!({"type":msg.level.as_str(),"args":args,"executionContextId":1,"timestamp":self.timestamp()*1000.}));
+            }
         }
     }
     fn observe(

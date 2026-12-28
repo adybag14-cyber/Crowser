@@ -1123,6 +1123,14 @@ pub fn report_exception(cx: &mut Cx<'_>, exception: &Exception) {
             cx.page.errors.borrow_mut().push(text.clone());
         }
         cx.page.log(crate::page::ConsoleLevel::Error, text);
+        if cx.page.config.inspector_console {
+            let exception = match exception {
+                Exception::Thrown(root) => Value::Opaque(root.clone()),
+                Exception::Value(v) => v.clone(),
+                _ => Value::String(cx.script.describe_exception(exception)),
+            };
+            cx.page.inspector_arguments(&[exception], true);
+        }
     }
 }
 

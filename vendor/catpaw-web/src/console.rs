@@ -65,8 +65,27 @@ fn format(cx: &mut Cx<'_>, data: &[Value]) -> String {
 }
 
 fn log(cx: &mut Cx<'_>, level: ConsoleLevel, data: &[Value]) {
-    let text = format(cx, data);
+    // The inspector retains actual values for the remote-object table.
+    // Keep the plain-text fallback from walking an object's getters before
+    // the inspector has a chance to read its property descriptors.
+    let text = if cx.page.config.inspector_console {
+        let summary = data
+            .iter()
+            .map(|value| match value {
+                Value::Bool(_)
+                | Value::Number(_)
+                | Value::String(_)
+                | Value::Undefined
+                | Value::Null => value.clone(),
+                _ => Value::String("Object".into()),
+            })
+            .collect::<Vec<_>>();
+        format(cx, &summary)
+    } else {
+        format(cx, data)
+    };
     emit(cx, level, text);
+    cx.page.inspector_arguments(data, false);
 }
 
 fn emit(cx: &mut Cx<'_>, level: ConsoleLevel, text: String) {

@@ -579,3 +579,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Dev.118. Report subresource and redirect activity through CDP, retain bounded response bodies, and verify against upstream automation cases.
 
 - [x] Dev.119. Fix cookie context selection and expired-cookie restoration. Check scope, expiry and storage state through CDP and the upstream clients.
+
+- [x] Dev.120. Support typed console arguments, exception events and client bindings across navigation. Protect accessor properties from preview reads.
