@@ -652,3 +652,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Preserve line membership, fragmented baselines and fieldset legend placement across layout and painting. Check scroll offsets against Chrome.
 
 - [x] Use stable CSS order, preserve static positions across columns and independently fragment parallel flex lines. Compare the full optimized network directories and retain the per-file results.
+
+- [x] Resolve visible intersections, stroke extents and gaps across grid and multicolumn breaks. Restrict compositing work for empty translucent boxes and rerun the visual groups.

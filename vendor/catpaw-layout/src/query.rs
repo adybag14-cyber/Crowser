@@ -2244,6 +2244,9 @@ impl LayoutTree {
 
     /// Overflow may be visible on one axis while the other uses clip.
     pub fn clip_axes(&self, id: BoxId) -> (bool, bool) {
+        if self.propagated_body == Some(id) {
+            return (false, false);
+        }
         let style = &self.boxes[id].style;
         let overflow = style.get_box();
         let contained = paint_contained(style);
@@ -2255,6 +2258,9 @@ impl LayoutTree {
 
     /// Whether the box is a scroll container.
     pub fn is_scroll_container(&self, id: BoxId) -> bool {
+        if self.propagated_body == Some(id) {
+            return false;
+        }
         let overflow = &self.boxes[id].style.get_box();
         matches!(
             overflow.overflow_x,

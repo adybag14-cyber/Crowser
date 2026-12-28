@@ -33,7 +33,7 @@ impl Painter<'_> {
     pub(super) fn paint_gap_rules(&mut self, id: BoxId, fixed: bool) {
         let tree = self.tree;
         let b = tree.get(id);
-        if !matches!(b.kind, BoxKind::Grid | BoxKind::Flex) {
+        if !matches!(b.kind, BoxKind::Grid | BoxKind::Flex) && tree.columns(id).is_empty() {
             return;
         }
         let r = b.style.get_column();
@@ -113,8 +113,10 @@ impl Painter<'_> {
             };
             if b.kind == BoxKind::Grid {
                 tree.grid_rules(id, columns, draw);
-            } else {
+            } else if b.kind == BoxKind::Flex {
                 tree.flex_rules(id, columns, draw);
+            } else {
+                tree.multicol_rules(id, columns, draw);
             }
         }
     }

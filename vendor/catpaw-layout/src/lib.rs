@@ -220,6 +220,8 @@ pub struct LayoutTree {
     axes: stylo_taffy::Axes,
     pub(crate) boxes: SlotMap<BoxId, LayoutBox>,
     pub(crate) root: Option<BoxId>,
+    /// A body whose overflow is used by the viewport.
+    propagated_body: Option<BoxId>,
     /// Boxes positioned against the initial containing block: absolutely
     /// positioned ones without a positioned ancestor, and fixed ones. They
     /// are not children of the root box.
@@ -238,6 +240,8 @@ pub struct LayoutTree {
     collapsed: HashMap<BoxId, taffy::Rect<f32>>,
     table_edges: HashMap<BoxId, Vec<TableEdge>>,
     column_fragments: HashMap<BoxId, Vec<ColumnFragment>>,
+    /// Grid gutters consumed by column breaks, indexed by preceding track.
+    suppressed_row_gaps: HashMap<BoxId, Vec<bool>>,
     hidden_anchors: std::collections::HashSet<BoxId>,
     remembered_positions: HashMap<NodeId, anchor_position::Choice>,
     pending_positions: HashMap<NodeId, anchor_position::Choice>,
@@ -319,6 +323,7 @@ impl LayoutTree {
             axes: stylo_taffy::Axes::Horizontal,
             boxes: SlotMap::with_key(),
             root: None,
+            propagated_body: None,
             oof_root: Vec::new(),
             viewport_layers: HashMap::new(),
             paint_ranks: SecondaryMap::new(),
@@ -329,6 +334,7 @@ impl LayoutTree {
             collapsed: HashMap::new(),
             table_edges: HashMap::new(),
             column_fragments: HashMap::new(),
+            suppressed_row_gaps: HashMap::new(),
             hidden_anchors: Default::default(),
             remembered_positions,
             pending_positions: HashMap::new(),

@@ -697,6 +697,82 @@ impl Painter<'_> {
             .is_some_and(|node| Some(node) != layer.owner && layer.named.contains(&node))
     }
 
+    // An empty flow box paints inside its own decoration bounds. Keep
+    // source-over grouping intact without clearing a viewport-sized
+    // layer for every translucent tile or empty grid cell.
+    fn paint_opacity_leaf(&mut self, id: BoxId, alpha: f32, blend: tiny_skia::BlendMode) -> bool {
+        let tree = self.tree;
+        let b = tree.get(id);
+        if b.kind != BoxKind::Block
+            || b.node.is_none()
+            || self.focused == b.node
+            || !tree.children(id).is_empty()
+            || !tree.columns(id).is_empty()
+            || !tree.table_edges(id).is_empty()
+            || tree.outside_marker(id).is_some()
+            || !tree.paint_order(id).is_empty()
+            || self.layer.is_some()
+            || !matches!(
+                b.style.clone_display().inside(),
+                style::values::specified::box_::DisplayInside::Flow
+                    | style::values::specified::box_::DisplayInside::FlowRoot
+            )
+        {
+            return false;
+        }
+        let fixed = tree.fixed_ancestor(id).is_some();
+        let rect = self.to_output(tree.border_box(id), fixed);
+        let x = (rect.x.floor() - 1.).max(0.) as u32;
+        let y = (rect.y.floor() - 1.).max(0.) as u32;
+        let right = ((rect.right().ceil() + 1.).max(0.) as u32).min(self.pixmap.width());
+        let bottom = ((rect.bottom().ceil() + 1.).max(0.) as u32).min(self.pixmap.height());
+        if x >= right || y >= bottom {
+            self.stats.culled += 1;
+            return true;
+        }
+        let pixels = u64::from(right - x) * u64::from(bottom - y);
+        if self.layer_pixels + pixels > 32 * 1024 * 1024 {
+            return false;
+        }
+        let Some(mut layer) = Pixmap::new(right - x, bottom - y) else {
+            return false;
+        };
+        let clip = self.clip.take();
+        let outer_mask = std::mem::take(&mut self.clip_mask);
+        let offset = self.fragment_offset;
+        self.fragment_offset = (
+            offset.0 - x as f32 / self.scale,
+            offset.1 - y as f32 / self.scale,
+        );
+        std::mem::swap(&mut layer, self.pixmap);
+        if !self.grid_backgrounds.remove(&id) {
+            self.paint_decoration(id);
+        }
+        std::mem::swap(&mut layer, self.pixmap);
+        self.clip = clip;
+        self.clip_mask = outer_mask;
+        self.fragment_offset = offset;
+        let paint = tiny_skia::PixmapPaint {
+            opacity: alpha,
+            blend_mode: blend,
+            ..Default::default()
+        };
+        self.draw_clipped(
+            [x as f32, y as f32, right as f32, bottom as f32],
+            |canvas, mask| {
+                canvas.draw_pixmap(
+                    x as i32,
+                    y as i32,
+                    layer.as_ref(),
+                    &paint,
+                    Transform::identity(),
+                    mask,
+                );
+            },
+        );
+        true
+    }
+
     fn paint_box(&mut self, id: BoxId) {
         let tree = self.tree;
         if tree.anchor_hidden(id) || self.captured_separately(id) {
@@ -778,6 +854,16 @@ impl Painter<'_> {
             && legacy.is_none()
         {
             return self.paint_subtree(id);
+        }
+        if (alpha < 1. || isolate)
+            && shape.is_none()
+            && projection.is_none()
+            && !filtered
+            && !masked
+            && legacy.is_none()
+            && self.paint_opacity_leaf(id, alpha, blend)
+        {
+            return;
         }
         let mut transform = Transform::identity();
         if let Some(m) = matrix {
@@ -1079,50 +1165,11 @@ impl Painter<'_> {
     fn paint_columns(&mut self, id: BoxId, fixed: bool, visible: bool, padding_box: Rect) {
         let tree = self.tree;
         let origin = tree.content_box(id);
-        let style = &tree.get(id).style;
         let columns = tree.columns(id);
         let offset = self.fragment_offset;
         let clip = self.clip;
-        let rule = &style.get_column();
-        if visible && !rule.column_rule_style.all(|s| s.none_or_hidden()) {
-            let count = columns
-                .windows(2)
-                .filter(|pair| pair[0].row == pair[1].row)
-                .count();
-            for (index, pair) in columns
-                .windows(2)
-                .filter(|pair| pair[0].row == pair[1].row)
-                .enumerate()
-            {
-                let stroke = *rule.column_rule_style.at(index, count);
-                if stroke.none_or_hidden() {
-                    continue;
-                }
-                let width = rule.column_rule_width.at(index, count).0.to_f32_px();
-                let color = Rgba::from_style(
-                    &rule
-                        .column_rule_color
-                        .at(index, count)
-                        .resolve_to_absolute(&style.clone_color()),
-                );
-                let start = pair[0].rule_start;
-                let len = pair[0].rule_length;
-                let a = pair[0].destination;
-                let b = pair[1].destination;
-                let rect = if pair[0].vertical {
-                    let y = (a.y + b.y + a.height) * 0.5;
-                    Rect::new(origin.x + start, origin.y + y - width * 0.5, len, width)
-                } else {
-                    let x = (a.x + b.x + a.width) * 0.5;
-                    Rect::new(origin.x + x - width * 0.5, origin.y + start, width, len)
-                };
-                self.draw_rule(
-                    self.to_output(rect, fixed),
-                    !pair[0].vertical,
-                    stroke,
-                    color,
-                );
-            }
+        if visible {
+            self.paint_gap_rules(id, fixed);
         }
         for column in columns {
             self.fragment_offset = offset;
@@ -1168,7 +1215,7 @@ impl Painter<'_> {
         let tree = self.tree;
         let b = tree.get(id);
         let style = &*b.style;
-        if visible {
+        if visible && tree.columns(id).is_empty() {
             self.paint_gap_rules(id, fixed);
         }
         if visible && let Some(marker) = tree.outside_marker(id) {
@@ -1345,7 +1392,7 @@ impl Painter<'_> {
                 return;
             }
         }
-        for (side_style, color, rect) in sides {
+        for (index, (side_style, color, rect)) in sides.into_iter().enumerate() {
             if matches!(side_style, BorderStyle::None | BorderStyle::Hidden)
                 || rect.width <= 0.0
                 || rect.height <= 0.0
@@ -1353,7 +1400,14 @@ impl Painter<'_> {
                 continue;
             }
             let color = Rgba::from_style(&color.resolve_to_absolute(&current));
-            self.fill_rect(rect, color);
+            if matches!(
+                side_style,
+                BorderStyle::Double | BorderStyle::Dotted | BorderStyle::Dashed
+            ) {
+                self.draw_rule(rect, index % 2 == 1, side_style, color);
+            } else {
+                self.fill_rect(rect, color);
+            }
         }
     }
 

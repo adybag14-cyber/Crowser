@@ -28,6 +28,193 @@ fn gap(a: Track, b: Track) -> f32 {
 }
 
 impl LayoutTree {
+    /// Resolve per-row and per-column rule fragments in a multicolumn
+    /// box. Spanners separate column sets. A wrapped row may be shorter
+    /// than the rows above it and still have visible empty tracks.
+    pub fn multicol_rules(&self, id: BoxId, columns: bool, mut draw: impl FnMut(Segment)) {
+        let parts = self.columns(id);
+        if parts.is_empty() {
+            return;
+        }
+        let style = &self.get(id).style;
+        let rule = style.get_column();
+        let mode = style.writing_mode;
+        let content = self.content_box(id);
+        let vertical = columns != mode.is_vertical();
+        let (inline, block, extent) = if mode.is_vertical() {
+            (content.y, content.x, content.height)
+        } else {
+            (content.x, content.y, content.width)
+        };
+        let rtl = !mode.is_bidi_ltr();
+        let reverse = mode.is_vertical_rl();
+        struct Row {
+            start: f32,
+            end: f32,
+            span: bool,
+            filled: usize,
+        }
+        let mut rows: Vec<Row> = Vec::new();
+        let mut last = None;
+        let mut slots = 0;
+        let mut size = 0.;
+        let mut gutter = 0.;
+        for part in parts {
+            let span = part.row % 2 == 1;
+            if last != Some(part.row) {
+                let rect = part.destination;
+                let (s, e) = if span {
+                    if part.vertical {
+                        (rect.x, rect.right())
+                    } else {
+                        (rect.y, rect.bottom())
+                    }
+                } else {
+                    (part.rule_start, part.rule_start + part.rule_length)
+                };
+                rows.push(Row {
+                    start: block + s,
+                    end: block + e,
+                    span,
+                    filled: 0,
+                });
+                last = Some(part.row);
+            }
+            if !span {
+                let row = rows.last_mut().unwrap();
+                row.filled += 1;
+                slots = slots.max(row.filled);
+                if !style.clone_column_count().is_auto() {
+                    slots = slots.max(part.track_count);
+                }
+                size = if part.vertical {
+                    part.destination.height
+                } else {
+                    part.destination.width
+                };
+                gutter = part.gutter;
+            }
+        }
+        if slots == 0 {
+            return;
+        }
+        let slot = |i: usize| {
+            let at = i as f32 * (size + gutter);
+            let lo = inline + if rtl { extent - size - at } else { at };
+            (lo, lo + size)
+        };
+        if columns {
+            if slots < 2 {
+                return;
+            }
+            let count = slots - 1;
+            // In multicol, normal column decorations stop at row gaps.
+            // Normal row decorations continue across column gaps.
+            let split = rule.column_rule_break != RuleBreak::None;
+            let ignore_spanners = rule.column_rule_break == RuleBreak::None;
+            for index in 0..count {
+                let center = if rtl {
+                    slot(index).0 - gutter * 0.5
+                } else {
+                    slot(index).1 + gutter * 0.5
+                };
+                let visible = |row: &Row| {
+                    !row.span
+                        && match rule.column_rule_visibility_items {
+                            Visibility::All => true,
+                            Visibility::Around => row.filled > index,
+                            _ => row.filled > index + 1,
+                        }
+                };
+                let mut i = 0;
+                while i < rows.len() {
+                    if !visible(&rows[i]) {
+                        i += 1;
+                        continue;
+                    }
+                    let start = i;
+                    if !split {
+                        while i + 1 < rows.len() {
+                            let mut j = i + 1;
+                            if ignore_spanners {
+                                while j < rows.len() && rows[j].span {
+                                    j += 1;
+                                }
+                            }
+                            if j >= rows.len() || !visible(&rows[j]) {
+                                break;
+                            }
+                            i = j;
+                        }
+                    }
+                    let (before, after) = if reverse { (i, start) } else { (start, i) };
+                    let neighbor_gap = |at: usize, previous: bool| {
+                        if !split {
+                            return None;
+                        }
+                        let step = if previous ^ reverse { -1isize } else { 1 };
+                        let other = rows.get(at.checked_add_signed(step)?)?;
+                        if other.span {
+                            return None;
+                        }
+                        Some(if previous {
+                            (rows[at].start - other.end).max(0.)
+                        } else {
+                            (other.start - rows[at].end).max(0.)
+                        })
+                    };
+                    draw(Segment {
+                        index,
+                        count,
+                        vertical,
+                        center,
+                        from: rows[before].start,
+                        to: rows[after].end,
+                        start_gap: neighbor_gap(before, true),
+                        end_gap: neighbor_gap(after, false),
+                        reversed: reverse,
+                    });
+                    i += 1;
+                }
+            }
+        } else {
+            let pairs: Vec<_> = rows
+                .windows(2)
+                .filter(|pair| !pair[0].span && !pair[1].span)
+                .collect();
+            for (index, pair) in pairs.iter().enumerate() {
+                let (a, b) = (&pair[0], &pair[1]);
+                let center = if reverse {
+                    (a.start + b.end) * 0.5
+                } else {
+                    (a.end + b.start) * 0.5
+                };
+                let n = match rule.row_rule_visibility_items {
+                    Visibility::Around => a.filled.max(b.filled),
+                    Visibility::Between => a.filled.min(b.filled),
+                    _ => slots,
+                };
+                let split = rule.row_rule_break == RuleBreak::Intersection;
+                for i in 0..if split { n } else { 1 } {
+                    let j = if split { i + 1 } else { n };
+                    let (left, right) = if rtl { (j - 1, i) } else { (i, j - 1) };
+                    let (from, to) = (slot(left).0, slot(right).1);
+                    draw(Segment {
+                        index,
+                        count: pairs.len(),
+                        vertical,
+                        center,
+                        from,
+                        to,
+                        start_gap: (from > inline + 0.001).then_some(gutter),
+                        end_gap: (to < inline + extent - 0.001).then_some(gutter),
+                        reversed: rtl,
+                    });
+                }
+            }
+        }
+    }
+
     /// Return segments between grid tracks, respecting spanning grid items
     /// and the visibility of each adjacent track.
     pub fn grid_rules(&self, id: BoxId, columns: bool, mut draw: impl FnMut(Segment)) {
@@ -103,30 +290,80 @@ impl LayoutTree {
             })
             .collect();
         let n = cross_tracks.len();
+        // Decorations follow the tracks, including overflow outside the
+        // container. Free space beyond the last track is not a gutter.
+        let backwards = cross_tracks
+            .first()
+            .zip(cross_tracks.last())
+            .is_some_and(|(a, b)| a.0 > b.0);
+        let first = cross_tracks.first().map_or(first, |track| {
+            cross_origin + if backwards { track.1 } else { track.0 }
+        });
+        let last = cross_tracks.last().map_or(last, |track| {
+            cross_origin + if backwards { track.0 } else { track.1 }
+        });
+        let gap_size = |i: usize| {
+            if backwards {
+                gap(cross_tracks[i], cross_tracks[i - 1])
+            } else {
+                gap(cross_tracks[i - 1], cross_tracks[i])
+            }
+        };
+        let (cross_visibility, cross_break) = if columns {
+            (rules.row_rule_visibility_items, rules.row_rule_break)
+        } else {
+            (rules.column_rule_visibility_items, rules.column_rule_break)
+        };
         let mut occupancy = vec![0u8; n];
+        let mut spanning = vec![0u8; n + 1];
+        let mut junction = vec![false; n + 1];
         for (index, pair) in slots.windows(2).enumerate() {
+            if !columns
+                && self
+                    .suppressed_row_gaps
+                    .get(&id)
+                    .and_then(|cuts| cuts.get(pair[0]))
+                    .copied()
+                    .unwrap_or(false)
+            {
+                continue;
+            }
             let mut pos = (main.positions[pair[0]].end + main.positions[pair[1]].start) * 0.5;
             if vertical && mode.is_vertical_rl() && !columns {
                 pos = bounds.width - pos;
             }
             let mid = origin + pos;
-            let mut emit = |lo: usize, hi: usize| {
+            let mut emit = |lo: usize, hi: usize, junction: &[bool]| {
                 let (mut from, mut start_gap) = if lo == 0 {
                     (first, None)
                 } else {
                     (
-                        cross_origin + cross_tracks[lo].0,
-                        Some(gap(cross_tracks[lo - 1], cross_tracks[lo])),
+                        cross_origin
+                            + if backwards {
+                                cross_tracks[lo].1
+                            } else {
+                                cross_tracks[lo].0
+                            },
+                        junction[lo].then(|| gap_size(lo)),
                     )
                 };
                 let (mut to, mut end_gap) = if hi == n {
                     (last, None)
                 } else {
                     (
-                        cross_origin + cross_tracks[hi - 1].1,
-                        Some(gap(cross_tracks[hi - 1], cross_tracks[hi])),
+                        cross_origin
+                            + if backwards {
+                                cross_tracks[hi - 1].0
+                            } else {
+                                cross_tracks[hi - 1].1
+                            },
+                        junction[hi].then(|| gap_size(hi)),
                     )
                 };
+                if backwards {
+                    std::mem::swap(&mut from, &mut to);
+                    std::mem::swap(&mut start_gap, &mut end_gap);
+                }
                 if !vertical && columns && mode.is_vertical_rl() {
                     let axis = 2. * cross_origin + bounds.width;
                     (from, to) = (axis - to, axis - from);
@@ -146,10 +383,11 @@ impl LayoutTree {
             };
             let filter = matches!(visibility, Visibility::Around | Visibility::Between);
             if n == 0 || (breaking == RuleBreak::None && !filter) {
-                emit(0, n);
+                emit(0, n, &junction);
                 continue;
             }
             occupancy.fill(0);
+            spanning.fill(0);
             // Bits 0/1 are occupied cells on either side. Bit 2 is one
             // item crossing the line. No full two-dimensional matrix.
             for item in &grid.items {
@@ -178,9 +416,31 @@ impl LayoutTree {
                 };
                 let start = others.partition_point(|&slot| slot + 1 < usize::from(c));
                 let end = others.partition_point(|&slot| slot + 1 < usize::from(d));
+                if start + 1 < end {
+                    for edges in &mut spanning[start + 1..end] {
+                        *edges |= bits & 3;
+                    }
+                }
                 for cell in occupancy[start..end].iter_mut() {
                     *cell |= bits;
                 }
+            }
+            // At a dangling endpoint the cap inset applies. A pair of
+            // spanning items on opposite sides removes the intersection.
+            for i in 1..n {
+                let before = occupancy[i - 1] & 3;
+                let after = occupancy[i] & 3;
+                let available = match cross_visibility {
+                    Visibility::Around => before | after,
+                    Visibility::Between => before & after,
+                    _ => 3,
+                };
+                let blocked = if cross_break == RuleBreak::None {
+                    0
+                } else {
+                    spanning[i]
+                };
+                junction[i] = available & !blocked != 0;
             }
             let mut start = None;
             for (i, &bits) in occupancy.iter().enumerate() {
@@ -192,16 +452,16 @@ impl LayoutTree {
                     };
                 if painted {
                     let lo = *start.get_or_insert(i);
-                    if breaking == RuleBreak::Intersection {
-                        emit(lo, i + 1);
+                    if breaking == RuleBreak::Intersection && spanning[i + 1] != 3 {
+                        emit(lo, i + 1, &junction);
                         start = None;
                     }
                 } else if let Some(lo) = start.take() {
-                    emit(lo, i);
+                    emit(lo, i, &junction);
                 }
             }
             if let Some(lo) = start {
-                emit(lo, n);
+                emit(lo, n, &junction);
             }
         }
     }

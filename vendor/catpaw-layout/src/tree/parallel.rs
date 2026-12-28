@@ -286,9 +286,104 @@ impl LayoutTree {
         displacement
     }
 
+    /// Suppress a gap that would run through a fragment edge. The origin
+    /// of the following track moves to the edge, so later spans, geometry
+    /// queries and the row decoration pass all see the same placement.
+    fn fragment_grid_rows(&mut self, id: BoxId, origin: f32, cap: f32) -> bool {
+        let Some(info) = self.grid_tracks.get(&id).cloned() else {
+            return false;
+        };
+        let rows = &info.rows.positions;
+        if rows.len() < 2 {
+            return false;
+        }
+        let children: Vec<_> = self.boxes[id]
+            .children
+            .iter()
+            .copied()
+            .filter(|&child| {
+                matches!(
+                    self.boxes[child].positioning,
+                    Positioning::Static | Positioning::Relative
+                )
+            })
+            .collect();
+        if children.len() != info.items.len() {
+            return false;
+        }
+        let mut breaks = vec![false; rows.len()];
+        let mut keep = vec![false; rows.len()];
+        let mut suppressed = vec![false; rows.len()];
+        let mut offsets = vec![0.; rows.len()];
+        for (&child, placement) in children.iter().zip(&info.items) {
+            let item = &self.boxes[child];
+            let at = usize::from(placement.row_start.saturating_sub(1));
+            let end = usize::from(placement.row_end.saturating_sub(1));
+            if at >= rows.len() || end > rows.len() || end <= at {
+                return false;
+            }
+            breaks[at] |= forced(item.style.clone_break_before());
+            if end < rows.len() {
+                breaks[end] |= forced(item.style.clone_break_after());
+            }
+            if end == at + 1 {
+                keep[at] |= matches!(
+                    item.style.clone_break_inside(),
+                    BreakWithin::Avoid | BreakWithin::AvoidColumn
+                );
+            }
+        }
+        let mut shift = 0.;
+        for i in 1..rows.len() {
+            let end = origin + rows[i - 1].end + shift;
+            let y = origin + rows[i].start + shift;
+            let edge = next_edge(end, cap);
+            if edge > origin + EPS
+                && (breaks[i]
+                    || (y > end + EPS && y >= edge - EPS)
+                    || (keep[i]
+                        && origin + rows[i].end + shift > edge + EPS
+                        && rows[i].end - rows[i].start <= cap + EPS))
+            {
+                suppressed[i - 1] = true;
+                shift += edge - y;
+            }
+            offsets[i] = shift;
+        }
+        if !suppressed.iter().any(|&v| v) {
+            return false;
+        }
+        let mut adjusted = (*info).clone();
+        for (row, &by) in adjusted.rows.positions.iter_mut().zip(&offsets) {
+            row.start += by;
+            row.end += by;
+        }
+        for (&child, placement) in children.iter().zip(&info.items) {
+            let item = &mut self.boxes[child];
+            let start = usize::from(placement.row_start - 1);
+            let last = usize::from(placement.row_end - 2);
+            let difference = offsets[last] - offsets[start];
+            item.layout.location.y += offsets[start];
+            if last != start && item.style.clone_height().is_auto() {
+                item.layout.size.height = (item.layout.size.height + difference).max(0.);
+                item.layout.scrollable_overflow_rect.bottom =
+                    (item.layout.scrollable_overflow_rect.bottom + difference).max(0.);
+            }
+        }
+        let grid = &mut self.boxes[id];
+        if grid.style.clone_height().is_auto() {
+            grid.layout.size.height = (grid.layout.size.height + shift).max(0.);
+            grid.layout.scrollable_overflow_rect.bottom =
+                (grid.layout.scrollable_overflow_rect.bottom + shift).max(0.);
+        }
+        self.grid_tracks.insert(id, std::sync::Arc::new(adjusted));
+        self.suppressed_row_gaps.insert(id, suppressed);
+        true
+    }
+
     /// Separate flex lines have independent break opportunities. Definite
     /// column boxes provide the fragmentainer height before this pass.
-    pub(super) fn fragment_flex(&mut self, container: BoxId) -> bool {
+    pub(super) fn fragment_item_container(&mut self, container: BoxId) -> bool {
         let b = &self.boxes[container];
         if b.style.clone_column_fill() != column_fill::T::Auto || b.style.writing_mode.is_vertical()
         {
@@ -308,7 +403,7 @@ impl LayoutTree {
         };
         let flex = &self.boxes[id];
         if children.next().is_some()
-            || flex.kind != BoxKind::Flex
+            || !matches!(flex.kind, BoxKind::Flex | BoxKind::Grid)
             || flex.style.writing_mode.is_vertical()
             || self.clips_overflow(id)
         {
@@ -322,6 +417,13 @@ impl LayoutTree {
         }
         let first = parts[0];
         let stride = parts[1].dx - first.dx;
+        if flex.kind == BoxKind::Grid {
+            if !self.fragment_grid_rows(id, origin, cap) {
+                return false;
+            }
+            self.rebuild_slices(container, inset, cap, first, stride);
+            return true;
+        }
         let column = matches!(
             flex.style.get_position().flex_direction,
             Direction::Column | Direction::ColumnReverse
@@ -395,6 +497,18 @@ impl LayoutTree {
             flex.layout.size.height = (flex.layout.size.height + delta).max(0.);
             flex.layout.scrollable_overflow_rect.bottom += delta;
         }
+        self.rebuild_slices(container, inset, cap, first, stride);
+        true
+    }
+
+    fn rebuild_slices(
+        &mut self,
+        container: BoxId,
+        inset: f32,
+        cap: f32,
+        first: ColumnFragment,
+        stride: f32,
+    ) {
         let extent = self.flow_extent(container, inset);
         let count = (((extent - EPS) / cap).ceil() as usize).clamp(1, MAX_COLUMNS);
         let mut adjusted = Vec::with_capacity(count);
@@ -410,6 +524,5 @@ impl LayoutTree {
             adjusted.push(part);
         }
         self.column_fragments.insert(container, adjusted);
-        true
     }
 }

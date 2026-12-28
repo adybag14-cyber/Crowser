@@ -9800,3 +9800,111 @@ fn absolutely_positioned_descendants_keep_their_flex_items_paint_order() {
     ]);
     assert_eq!(out, json!(["front", "back"]));
 }
+
+#[test]
+fn wrapped_columns_and_rows_share_continuous_rules_and_intersection_breaks() {
+    let page = r#"<!doctype html><style>
+      body{margin:0}main{columns:3;column-height:40px;column-wrap:wrap;width:140px;height:90px;gap:10px;
+           column-rule:6px solid blue;row-rule:4px solid red}
+      div{height:40px}
+    </style><main><div></div><div></div><div></div><div></div><div></div><div></div></main>"#;
+    let pixels = |html: &str| {
+        let png = run(&["screenshot", "--html", html, "--viewport", "150x100"]);
+        let image = image::load_from_memory(&png).unwrap().to_rgb8();
+        [(45, 20), (95, 72), (28, 45), (45, 45), (45, 41)].map(|(x, y)| image.get_pixel(x, y).0)
+    };
+    let blue = [0, 0, 255];
+    let red = [255, 0, 0];
+    let white = [255, 255, 255];
+    assert_eq!(pixels(page), [blue, blue, red, red, white]);
+    let continuous = page.replace("columns:3;", "columns:3;column-rule-break:none;");
+    assert_eq!(pixels(&continuous), [blue, blue, red, red, blue]);
+    let split = page.replace(
+        "columns:3;",
+        "columns:3;rule-break:intersection;rule-inset:0;",
+    );
+    assert_eq!(pixels(&split), [blue, blue, red, white, white]);
+}
+
+#[test]
+fn a_grid_row_gap_split_by_a_fragment_edge_has_no_rule_and_shifts_subsequent_rows() {
+    let page = r#"<!doctype html><style>
+       body{margin:0}main{width:180px;height:80px;columns:3;column-fill:auto;column-gap:0}
+       section{display:grid;grid-template-rows:repeat(3,70px);row-gap:20px;row-rule:6px solid red}
+       i{background:blue}
+    </style><main><section><i></i><i></i><i></i></section></main>"#;
+    let out = json(&[
+        "eval",
+        "--html",
+        page,
+        "--script",
+        r#"Array.from(document.querySelectorAll('i'),e=>{
+       const r=e.getBoundingClientRect();return [r.x,r.y,r.width,r.height];
+    })"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([[0, 0, 60, 70], [60, 0, 60, 70], [120, 0, 60, 70]])
+    );
+    let png = run(&["screenshot", "--html", page, "--viewport", "180x80"]);
+    let image = image::load_from_memory(&png).unwrap().to_rgb8();
+    assert_eq!(image.get_pixel(91, 0).0, [0, 0, 255]);
+    assert_eq!(image.get_pixel(17, 78).0, [255, 255, 255]);
+    assert!(!image.pixels().any(|p| p.0 == [255, 0, 0]));
+}
+
+#[test]
+fn rule_paint_extents_use_grid_tracks_including_overflow_and_unoccupied_space() {
+    let page = r#"<!doctype html>
+    <style>body{margin:0}
+      main{display:grid;grid-template:40px 40px/40px 40px;width:140px;height:55px;
+        gap:10px;column-rule:4px solid blue;row-rule:4px solid green}
+    </style><main></main>"#;
+    let png = run(&["screenshot", "--html", page, "--viewport", "160x100"]);
+    let image = image::load_from_memory(&png).unwrap().to_rgb8();
+    assert_eq!(image.get_pixel(45, 81).0, [0, 0, 255]);
+    assert_eq!(image.get_pixel(81, 45).0, [0, 128, 0]);
+    assert_eq!(image.get_pixel(125, 45).0, [255, 255, 255]);
+}
+
+#[test]
+fn right_to_left_tracks_and_body_overflow_leave_rules_in_the_viewport() {
+    let page = r#"<!doctype html><style>
+       body { margin:0; overflow:hidden; height:40px }
+       main { display:grid; direction:rtl; grid-template:40px 40px/40px 40px;
+              gap:10px;width:90px;column-rule:4px solid blue;row-rule:4px solid green }
+    </style><main></main>"#;
+    let png = run(&["screenshot", "--html", page, "--viewport", "100x100"]);
+    let im = image::load_from_memory(&png).unwrap().to_rgb8();
+    assert_eq!(im.get_pixel(78, 45).0, [0, 128, 0]);
+    assert_eq!(im.get_pixel(45, 74).0, [0, 0, 255]);
+    let html = page.replace("body {", "html{overflow:auto}body {");
+    let clipped = run(&["screenshot", "--html", &html, "--viewport", "100x100"]);
+    assert_eq!(
+        image::load_from_memory(&clipped)
+            .unwrap()
+            .to_rgb8()
+            .get_pixel(45, 74)
+            .0,
+        [255, 255, 255]
+    );
+}
+
+#[test]
+fn translucent_leaf_layers_keep_their_origin_and_the_parent_clip() {
+    let page = r#"<!doctype html><style>
+       body{margin:0;background:white}
+       section{position:absolute;top:30px;left:20px;overflow:hidden;width:50px;height:50px}
+       div{width:48px;height:28px;margin:11px 0 0 14px;background:blue;
+           opacity:0.5;border:4px solid red}
+    </style><section><div></div></section>"#;
+    let png = run(&["screenshot", "--html", page, "--viewport", "150x120"]);
+    let image = image::load_from_memory(&png).unwrap().to_rgb8();
+    let color = |x, y| image.get_pixel(x, y).0;
+    let [a, b, c] = color(35, 42);
+    assert!(a == 255 && (126..=129).contains(&b) && b == c);
+    let [a, b, c] = color(42, 52);
+    assert!(c == 255 && (126..=129).contains(&b) && a == b);
+    assert_eq!(color(71, 52), [255, 255, 255]);
+    assert_eq!(color(34, 40), [255, 255, 255]);
+}

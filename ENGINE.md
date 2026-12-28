@@ -739,3 +739,7 @@ Taffy supplies each flex item’s actual line. The renderer uses the start or en
 ### Ordered layout and flex fragmentation
 
 Flex and grid item placement follows stable CSS order. Promoted paint layers inherit the traversal order of their formatting context, including positioned descendants attached elsewhere for layout. DOM order remains intact. A hypothetical position at a column boundary stays in the preceding fragment. A definite horizontal multicolumn flow can fragment each parallel flex line separately. Adjacent lines no longer inherit displacement from a neighboring column. Nested formatting contexts use the general break collector. Automatic balancing and vertical fragmentation still need further work.
+
+### Grid and multicolumn rules
+
+The painter derives rule segments from occupied tracks, spans, writing mode and visible intersections. Column and row breaks use the final track offsets. The gap does not paint across a consumed column boundary. Ordinary dashed, dotted and double borders share the same stroke renderer. A leaf with no ink outside its decoration can use a smaller temporary layer for group opacity and blending. The viewport receives overflow from the first eligible body. A hidden first body prevents a later body from taking over.

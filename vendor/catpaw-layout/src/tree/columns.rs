@@ -30,6 +30,8 @@ pub struct ColumnFragment {
     /// Logical source coordinate before slicing, measured from the
     /// unfragmented content box.
     pub(crate) source_start: f32,
+    pub(crate) track_count: usize,
+    pub(crate) gutter: f32,
 }
 
 #[derive(Default)]
@@ -175,7 +177,7 @@ impl LayoutTree {
     pub(crate) fn expand_fragments(&mut self) {
         let containers: Vec<_> = self.column_fragments.keys().copied().collect();
         for id in containers {
-            self.fragment_flex(id);
+            self.fragment_item_container(id);
         }
         for (&container, parts) in &mut self.column_fragments {
             if parts.len() < 2 || parts.iter().any(|p| p.vertical || p.row != 0) {
@@ -451,7 +453,10 @@ impl LayoutTree {
                 if last > 0. {
                     result.protected.push((bottom - last, bottom));
                 }
-                let unsplittable = b.kind == BoxKind::Replaced || self.is_scroll_container(node);
+                let unsplittable = b.kind == BoxKind::Replaced
+                    || self.is_scroll_container(node)
+                    || b.style.writing_mode.is_vertical()
+                        != self.boxes[id].style.writing_mode.is_vertical();
                 if unsplittable {
                     result.atomic.push((top, bottom));
                 }
@@ -954,6 +959,8 @@ impl LayoutTree {
             };
             slices.push(ColumnFragment {
                 source_start: start,
+                track_count: count,
+                gutter: gap,
                 destination,
                 dx,
                 dy,

@@ -91,6 +91,16 @@ pub(crate) fn build(
     let root_box = builder.make_box(root, style, None);
     builder.tree.root = Some(root_box);
     builder.fill(root_box, root);
+    if dom.is_html_element(root, "html")
+        && allows(&builder.tree.boxes[root_box].style)
+        && builder.tree.clip_axes(root_box) == (false, false)
+    {
+        builder.tree.propagated_body = dom
+            .child_elements(root)
+            .find(|&n| dom.is_html_element(n, "body"))
+            .and_then(|n| builder.tree.box_of(n))
+            .filter(|&id| allows(&builder.tree.boxes[id].style));
+    }
     if !builder.tree.paint_ranks.is_empty() {
         // A descendant promoted to the enclosing stacking context keeps
         // its flex/grid item's order. Ordinary positioned siblings use
