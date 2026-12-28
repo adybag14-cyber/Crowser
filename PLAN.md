@@ -577,3 +577,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Dev.117. Preserve live promises for later CDP commands and handle selector timeouts on both browser and page transports. Keep the dev.116 measurement separate.
 
 - [x] Dev.118. Report subresource and redirect activity through CDP, retain bounded response bodies, and verify against upstream automation cases.
+
+- [x] Dev.119. Fix cookie context selection and expired-cookie restoration. Check scope, expiry and storage state through CDP and the upstream clients.

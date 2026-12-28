@@ -625,3 +625,7 @@ The controller keeps pending evaluations on their owning thread and routes repli
 ## 0.3.0-dev.118 development
 
 Developer tools receive request, response, data, termination and failure events for HTTP exchanges from the page's real network client. Document redirects retain the loader ID. Byte captures are bounded in memory and only enabled for the CDP browser. CLI and ordinary HTTP jobs do not create an inspection log. HTTP/1 header lengths are estimated from normalized fields. Compressed HTTP/2 header lengths are unavailable. Publication occurs at controller checkpoints and does not provide a continuous stream of socket events. Request credentials are omitted from resource header events.
+
+## 0.3.0-dev.119 development
+
+CDP Storage operations use the requested browser context even when a tab in a different context is active. Network cookie reads filter by request URLs, with each live cookie returned once. Host-only entries preserve their effective host and derived path, and expiration and SameSite metadata survive restoration. Cookie changes synchronize the context's live tabs. Partitioned cookie storage remains incomplete.

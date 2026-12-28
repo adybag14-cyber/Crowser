@@ -50,7 +50,10 @@ impl Jar {
         let Ok(cookie) = cookie_store::Cookie::try_from_raw_cookie(raw, url) else {
             return;
         };
-        let cookie = cookie.into_owned();
+        self.insert_stored(cookie.into_owned(), url);
+    }
+
+    fn insert_stored(&mut self, cookie: StoredCookie, url: &Url) {
         let key = key_of(&cookie);
         let replaces_live = self.store.get(&key.0, &key.1, &key.2).is_some();
         if let Ok(StoreAction::Inserted | StoreAction::UpdatedExisting) =
@@ -106,6 +109,9 @@ pub struct CookieEntry {
     pub value: String,
     pub secure: bool,
     pub http_only: bool,
+    pub host_only: bool,
+    pub expires: Option<i64>,
+    pub same_site: Option<String>,
 }
 
 impl CookieJar {
@@ -191,7 +197,12 @@ impl CookieJar {
     /// first), for keeping between runs. Session cookies are included.
     pub fn to_json(&self) -> String {
         let jar = self.lock();
-        match serde_json::to_string_pretty(&jar.by_creation()) {
+        let live: Vec<_> = jar
+            .by_creation()
+            .into_iter()
+            .filter(|c| !c.is_expired())
+            .collect();
+        match serde_json::to_string_pretty(&live) {
             Ok(text) => format!("{text}\n"),
             Err(_) => "[]\n".to_string(),
         }
@@ -203,21 +214,59 @@ impl CookieJar {
         let loaded: Vec<StoredCookie> =
             serde_json::from_str(json).map_err(|e| format!("reading the cookie file: {e}"))?;
         let mut jar = self.lock();
-        for cookie in &loaded {
-            jar.insert(cookie, &cookie_url(cookie));
+        // Restore the original absolute expiration, not a fresh Max-Age.
+        // An expired replacement may still contain the previous raw value.
+        let mut count = 0;
+        for cookie in loaded.into_iter().filter(|c| !c.is_expired()) {
+            let url = cookie_url(&cookie);
+            jar.insert_stored(cookie, &url);
+            count += 1;
         }
-        Ok(loaded.len())
+        Ok(count)
     }
 
     /// All unexpired cookies, oldest first, for inspection and checkpoints.
     pub fn entries(&self) -> Vec<CookieEntry> {
+        self.entries_for(&[])
+    }
+
+    /// Remove only matching entries and their ordering metadata.
+    pub fn delete(&self, name: &str, domain: Option<&str>, path: Option<&str>, url: Option<&Url>) {
+        let mut jar = self.lock();
+        let keys: Vec<_> = jar
+            .store
+            .iter_any()
+            .filter(|c| {
+                c.name() == name
+                    && domain.is_none_or(|d| {
+                        String::from(&c.domain).eq_ignore_ascii_case(d.trim_start_matches('.'))
+                    })
+                    && path.is_none_or(|p| String::from(&c.path) == p)
+                    && url.is_none_or(|u| c.matches(u))
+            })
+            .map(key_of)
+            .collect();
+        for key in keys {
+            jar.store.remove(&key.0, &key.1, &key.2);
+            jar.created.remove(&key);
+        }
+    }
+
+    /// Return each matching cookie once even if several URLs match.
+    pub fn entries_for(&self, urls: &[Url]) -> Vec<CookieEntry> {
         let jar = self.lock();
         jar.by_creation()
             .into_iter()
-            .filter(|c| !c.is_expired())
+            .filter(|c| !c.is_expired() && (urls.is_empty() || urls.iter().any(|u| c.matches(u))))
             .map(|c| CookieEntry {
-                domain: c.domain().unwrap_or_default().to_string(),
-                path: c.path().unwrap_or("/").to_string(),
+                domain: String::from(&c.domain),
+                path: String::from(&c.path),
+                host_only: matches!(c.domain, cookie_store::CookieDomain::HostOnly(_)),
+                expires: match c.expires {
+                    cookie_store::CookieExpiration::AtUtc(at) => Some(at.unix_timestamp()),
+                    cookie_store::CookieExpiration::SessionEnd => None,
+                },
+                same_site: c.same_site().map(|p| p.to_string()),
                 name: c.name().to_string(),
                 value: c.value().to_string(),
                 secure: c.secure().unwrap_or(false),
@@ -283,6 +332,22 @@ mod tests {
             jar.request_header(&Url::parse("https://other.example/").unwrap()),
             None
         );
+    }
+
+    #[test]
+    fn expired_cookie_stays_deleted_across_checkpoints() {
+        let jar = CookieJar::new();
+        let url = Url::parse("https://example.test/one/page").unwrap();
+        set(
+            &jar,
+            &url,
+            &["first=1; Path=/", "second=2", "first=; Path=/; Max-Age=0"],
+        );
+        let restored = CookieJar::new();
+        assert_eq!(restored.load_json(&jar.to_json()).unwrap(), 1);
+        assert_eq!(restored.request_header(&url).as_deref(), Some("second=2"));
+        assert_eq!(restored.entries()[0].domain, "example.test");
+        assert_eq!(restored.entries()[0].path, "/one");
     }
 
     #[test]

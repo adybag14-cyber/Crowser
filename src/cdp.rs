@@ -23,6 +23,8 @@ mod dom_events;
 mod hub;
 #[path = "cdp_network.rs"]
 mod network;
+#[path = "cdp_storage.rs"]
+mod storage;
 #[path = "cdp_targets.rs"]
 mod targets;
 pub(crate) use hub::Hub;
@@ -1243,32 +1245,16 @@ impl Connection {
                     .resources
                     .read(&self.sid, id, m == "Network.getRequestPostData");
             }
-            "Network.getAllCookies" | "Storage.getCookies" | "Network.getCookies" => {
-                let mut values = if self.b.tabs.is_empty() {
-                    json!([])
-                } else {
-                    self.b.cookie_list()?
-                };
-                for c in values.as_array_mut().into_iter().flatten() {
-                    c["expires"] = (-1).into();
-                    c["session"] = true.into();
-                    c["sameSite"] = "Lax".into()
-                }
-                return Ok(json!({"cookies":values}));
-            }
-            "Network.setCookies" | "Storage.setCookies" | "Network.setCookie" => {
-                self.b.ensure_tab()?;
-                let cookies = if m == "Network.setCookie" {
-                    json!([p])
-                } else {
-                    p["cookies"].clone()
-                };
-                self.b.set_cookies(&cookies)?;
-                return Ok(json!({"success":true}));
-            }
-            "Network.clearBrowserCookies" | "Storage.clearCookies" => {
-                self.b.tab_mut()?.live()?.net().client().cookies().clear();
-                self.b.sync()
+            "Network.getAllCookies"
+            | "Storage.getCookies"
+            | "Network.getCookies"
+            | "Network.setCookies"
+            | "Storage.setCookies"
+            | "Network.setCookie"
+            | "Network.deleteCookies"
+            | "Network.clearBrowserCookies"
+            | "Storage.clearCookies" => {
+                return self.cookie_command(m, p);
             }
             "Input.insertText" => {
                 let page = self.b.tab_mut()?.live()?;
