@@ -25,6 +25,8 @@ mod frame_scopes;
 mod hub;
 #[path = "cdp_network.rs"]
 mod network;
+#[path = "cdp_popups.rs"]
+mod popups;
 #[path = "cdp_storage.rs"]
 mod storage;
 #[path = "cdp_targets.rs"]
@@ -193,6 +195,9 @@ impl Connection {
         self.start.elapsed().as_secs_f64()
     }
     fn info(&self, id: &str) -> V {
+        if let Some(info) = self.popup_info(id) {
+            return info;
+        }
         let Some(t) = self.b.tabs.get(id) else {
             return json!({"type":"browser","targetId":"browser","url":"","title":"Crowser","attached":true,"canAccessOpener":false});
         };
@@ -242,6 +247,16 @@ impl Connection {
         });
     }
     fn close(&mut self, id: &str) -> Result<()> {
+        let related = self
+            .b
+            .popups
+            .iter()
+            .filter(|(_, w)| w.tab == id)
+            .map(|(id, _)| id.clone())
+            .collect::<Vec<_>>();
+        for popup in related {
+            self.close(&popup)?;
+        }
         self.b.close(id)?;
         self.b.devices.remove(id);
         self.touch.remove(id);
@@ -267,15 +282,15 @@ impl Connection {
     }
     fn frame(&self) -> Result<V> {
         let id = &self.b.current;
-        let t = self.b.tab()?;
+        let target_url = self.target_url()?;
         Ok(
-            json!({"id":id,"loaderId":self.loaders.get(id).unwrap_or(id),"url":t.url.as_str(),"domainAndRegistry":t.url.host_str().unwrap_or_default(),"securityOrigin":t.url.origin().ascii_serialization(),"mimeType":"text/html","secureContextType":if t.url.scheme()=="https"{"Secure"}else{"InsecureScheme"},"crossOriginIsolatedContextType":"NotIsolated","gatedAPIFeatures":[]}),
+            json!({"id":id,"loaderId":self.loaders.get(id).unwrap_or(id),"url":target_url.as_str(),"domainAndRegistry":target_url.host_str().unwrap_or_default(),"securityOrigin":target_url.origin().ascii_serialization(),"mimeType":"text/html","secureContextType":if target_url.scheme()=="https"{"Secure"}else{"InsecureScheme"},"crossOriginIsolatedContextType":"NotIsolated","gatedAPIFeatures":[]}),
         )
     }
     fn context(&mut self, world: &str, id: usize) -> Result<()> {
-        let data = json!({"context":{"id":id,"origin":self.b.tab()?.url.origin().ascii_serialization(),"name":world,"uniqueId":self.b.id("execution-"),"auxData":{"isDefault":id==1,"type":if id==1{"default"}else{"isolated"},"frameId":self.b.current}}});
+        let data = json!({"context":{"id":id,"origin":self.target_url()?.origin().ascii_serialization(),"name":world,"uniqueId":self.b.id("execution-"),"auxData":{"isDefault":id==1,"type":if id==1{"default"}else{"isolated"},"frameId":self.b.current}}});
         if let Some(unique) = data["context"]["uniqueId"].as_str() {
-            self.bind_world(unique, catpaw_engine::FrameId(0));
+            self.bind_world(unique, self.b.root_frame());
         }
         self.event("Runtime.executionContextCreated", data);
         Ok(())
@@ -312,7 +327,7 @@ impl Connection {
         if html.is_none()
             && let Ok(mut target) = url::Url::parse(url)
         {
-            let mut old = self.b.tab()?.url.clone();
+            let mut old = self.target_url()?;
             let frag = target.fragment().map(str::to_string);
             target.set_fragment(None);
             old.set_fragment(None);
@@ -539,14 +554,15 @@ impl Connection {
         let mut i = 0;
         while i < self.evaluations.len() {
             let wait = &self.evaluations[i];
-            let page = shared
-                .unwrap_or(&self.b)
-                .tabs
+            let browser = shared.unwrap_or(&self.b);
+            let owner = browser
+                .popups
                 .get(&wait.target)
-                .and_then(|tab| match &tab.content {
-                    crate::page::Content::Live(page) => Some(page.as_ref()),
-                    _ => None,
-                });
+                .map_or(&wait.target, |w| &w.tab);
+            let page = browser.tabs.get(owner).and_then(|tab| match &tab.content {
+                crate::page::Content::Live(page) => Some(page.as_ref()),
+                _ => None,
+            });
             let done = if wait.cancelled {
                 Some(Err("Execution was terminated".into()))
             } else if !wait.session.is_empty()
@@ -798,7 +814,7 @@ impl Connection {
             }
             "Target.getTargets" => {
                 return Ok(
-                    json!({"targetInfos":self.b.tabs.keys().map(|k|self.info(k)).collect::<Vec<_>>()}),
+                    json!({"targetInfos":self.all_targets().iter().map(|k|self.info(k)).collect::<Vec<_>>()}),
                 );
             }
             "Target.getBrowserContexts" => {
@@ -824,7 +840,9 @@ impl Connection {
                     .map(|(id, _)| id.clone())
                     .collect::<Vec<_>>()
                 {
-                    self.close(&id)?
+                    if self.b.tabs.contains_key(&id) || self.b.popups.contains_key(&id) {
+                        self.close(&id)?;
+                    }
                 }
                 self.dispose_on_detach.remove(group);
                 self.b.contexts.remove(group);
@@ -832,7 +850,7 @@ impl Connection {
             "Target.setDiscoverTargets" => {
                 self.discover = p["discover"] == true;
                 if self.discover {
-                    for id in self.b.tabs.keys().cloned().collect::<Vec<_>>() {
+                    for id in self.all_targets() {
                         self.root("Target.targetCreated", json!({"targetInfo":self.info(&id)}))
                     }
                 }
@@ -840,7 +858,7 @@ impl Connection {
             "Target.setAutoAttach" if self.sid.is_empty() => {
                 self.auto = p["autoAttach"] == true;
                 if self.auto {
-                    for id in self.b.tabs.keys().cloned().collect::<Vec<_>>() {
+                    for id in self.all_targets() {
                         if !self.attached.values().any(|v| v == &id) {
                             self.attach(&id, false);
                         }
@@ -856,7 +874,10 @@ impl Connection {
             }
             "Target.attachToTarget" => {
                 let id = s("targetId");
-                ensure!(self.b.tabs.contains_key(id), "no target");
+                ensure!(
+                    self.b.tabs.contains_key(id) || self.b.popups.contains_key(id),
+                    "no target"
+                );
                 return Ok(json!({"sessionId":self.attach(id,false)}));
             }
             "Target.detachFromTarget" => {
@@ -973,7 +994,11 @@ impl Connection {
                 return self.navigate(&url, Some(s("html").into()));
             }
             "Page.setLifecycleEventsEnabled" if p["enabled"] == true => {
-                let id = self.b.current.clone();
+                let id = self
+                    .loaders
+                    .get(&self.b.current)
+                    .cloned()
+                    .unwrap_or_else(|| self.b.current.clone());
                 for name in ["init", "DOMContentLoaded", "load", "networkIdle"] {
                     self.lifecycle(&id, name)
                 }
@@ -1032,7 +1057,8 @@ impl Connection {
                 }
                 let answer = self.runtime(m, p);
                 if id != 0 {
-                    self.b.tab_mut()?.live()?.select_top_frame()
+                    let root = self.b.root_frame();
+                    self.b.tab_mut()?.live()?.select_inspector_frame(root)?;
                 }
                 return answer;
             }
@@ -1169,6 +1195,14 @@ impl Connection {
             let _ = self.sync_children();
         } else if matches!(m, "Page.navigate" | "Page.reload") {
             self.console()
+        }
+        if tracked
+            || matches!(
+                m,
+                "Page.navigate" | "Page.reload" | "Page.setDocumentContent"
+            )
+        {
+            let _ = self.sync_popups();
         }
         if tracked {
             self.chooser_events();
@@ -1366,9 +1400,11 @@ impl Connection {
                     .clamp(0.1, 8.) as f32;
                 j.url = self.b.tab()?.url.to_string();
                 j.validate()?;
-                self.b.config.width = j.width;
-                self.b.config.height = j.height;
-                self.b.config.scale = j.scale;
+                if !self.b.popups.contains_key(&self.b.current) {
+                    self.b.config.width = j.width;
+                    self.b.config.height = j.height;
+                    self.b.config.scale = j.scale;
+                }
                 let overrides = self
                     .b
                     .devices
@@ -2553,15 +2589,22 @@ fn frame_tree(root: &V, children: &[V]) -> V {
 impl Connection {
     fn children(&mut self) -> Result<Vec<V>> {
         let top = self.b.current.clone();
+        let root = self.b.root_frame();
         let page = self.b.tab_mut()?.live()?;
         let key = |id: u32| {
-            if id == 0 {
+            if id == root.0 {
                 top.clone()
             } else {
                 format!("{top}:child:{id}")
             }
         };
-        Ok(page.frames().into_iter().filter(|f|!f.popup&&f.id.0!=0).map(|f|{
+        let frames = page.frames();
+        let mut owned = HashSet::from([root]);
+        Ok(frames.into_iter().filter(|f|{
+            if f.popup||f.id.0==0||!f.parent.is_some_and(|p|owned.contains(&p)){return false;}
+            owned.insert(f.id);
+            true
+        }).map(|f|{
             let parent=f.parent.unwrap_or(catpaw_engine::FrameId(0));
             let name=f.element.and_then(|el|{
                 let state=page.frame_state(parent)?;

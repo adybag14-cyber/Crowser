@@ -197,7 +197,12 @@ impl Session {
                 if let Some(settings) = j.emulation.as_object() {
                     device.as_object_mut().unwrap().extend(settings.clone());
                 }
-                let platform = format!("{}\n__crowserDevice({device});", include_str!("web.js"));
+                // The child has its own viewport and uses the opener's
+                // device defaults only for non-geometric settings.
+                let platform = format!(
+                    "{}\n(d=>{{if(window!==top||window.opener){{delete d.width;delete d.height;}}__crowserDevice(d)}})({device});",
+                    include_str!("web.js")
+                );
                 options.document_start = Some(platform.into());
             }
             if !self.init.is_empty() {

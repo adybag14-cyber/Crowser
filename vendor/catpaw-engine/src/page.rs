@@ -2113,6 +2113,9 @@ impl Page {
             origin
         };
         if element.is_none() {
+            parent_page
+                .frames
+                .adopt_popup_view(&parent_page, id, boa.page());
             self.events.push(PageEvent::PopupOpened {
                 frame: id,
                 opener: parent,

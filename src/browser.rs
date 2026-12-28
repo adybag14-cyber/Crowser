@@ -17,7 +17,16 @@ struct History {
     at: usize,
 }
 
+#[derive(Clone)]
+pub(crate) struct Auxiliary {
+    pub tab: String,
+    pub frame: catpaw_engine::FrameId,
+    pub opener: Option<String>,
+    pub parent: String,
+}
+
 pub struct Browser {
+    pub(crate) popups: BTreeMap<String, Auxiliary>,
     pub tabs: BTreeMap<String, Tab>,
     pub current: String,
     pub config: Job,
@@ -38,6 +47,7 @@ impl Browser {
         };
         Self {
             tabs: BTreeMap::new(),
+            popups: BTreeMap::new(),
             current: String::new(),
             config: Job::default(),
             contexts: BTreeMap::from([(String::new(), default)]),
@@ -69,14 +79,29 @@ impl Browser {
     pub fn group(&self) -> String {
         self.groups.get(&self.current).cloned().unwrap_or_default()
     }
+    pub(crate) fn owner_id(&self) -> &str {
+        self.popups
+            .get(&self.current)
+            .map_or(&self.current, |w| &w.tab)
+    }
+    pub(crate) fn root_frame(&self) -> catpaw_engine::FrameId {
+        self.popups
+            .get(&self.current)
+            .map_or(catpaw_engine::FrameId(0), |w| w.frame)
+    }
+
     pub fn tab(&self) -> Result<&Tab> {
         self.tabs
-            .get(&self.current)
+            .get(self.owner_id())
             .context("no_such_element: no active page")
     }
     pub fn tab_mut(&mut self) -> Result<&mut Tab> {
+        let owner = self
+            .popups
+            .get(&self.current)
+            .map_or(&self.current, |w| &w.tab);
         self.tabs
-            .get_mut(&self.current)
+            .get_mut(owner)
             .context("no_such_element: no active page")
     }
     pub fn ensure_tab(&mut self) -> Result<()> {
@@ -94,15 +119,27 @@ impl Browser {
         }
     }
     pub fn switch(&mut self, name: &str) -> Result<()> {
-        ensure!(self.tabs.contains_key(name), "no_such_element: unknown tab");
+        ensure!(
+            self.tabs.contains_key(name) || self.popups.contains_key(name),
+            "no_such_element: unknown tab"
+        );
         if name != self.current {
+            let previous = self.owner_id().to_owned();
             self.sync();
             self.current = name.to_owned();
-            if let Some(jar) = self.contexts[&self.group()].jar.clone() {
+            if previous != self.owner_id()
+                && let Some(jar) = self.contexts[&self.group()].jar.clone()
+            {
                 let cookies = self.tab_mut()?.live()?.net().client().cookies();
                 cookies.clear();
                 cookies.load_json(&jar).map_err(anyhow::Error::msg)?;
             }
+        }
+        let root = self.root_frame();
+        if self.config.observe_http
+            && let Ok(page) = self.tab_mut()?.live()
+        {
+            page.select_inspector_frame(root)?;
         }
         Ok(())
     }
@@ -147,20 +184,62 @@ impl Browser {
         if name == self.current {
             self.sync()
         }
-        self.tabs
-            .remove(name)
-            .context("no_such_element: unknown tab")?;
+        if let Some(window) = self.popups.remove(name) {
+            if let Some(tab) = self.tabs.get_mut(&window.tab)
+                && let Ok(page) = tab.live()
+                && page.is_popup(window.frame)
+            {
+                page.close_popup(window.frame)?;
+            }
+        } else {
+            self.tabs
+                .remove(name)
+                .context("no_such_element: unknown tab")?;
+        }
         self.history.remove(name);
         self.groups.remove(name);
         self.devices.remove(name);
         self.invalidate(name);
         if name == self.current {
-            self.current = self.tabs.keys().next().cloned().unwrap_or_default()
+            self.current = self.tabs.keys().next().cloned().unwrap_or_default();
+            if self.config.observe_http
+                && let Ok(page) = self.tab_mut().and_then(Tab::live)
+            {
+                page.select_top_frame();
+            }
         }
         Ok(())
     }
     pub fn goto(&mut self, url: &str, html: Option<String>) -> Result<()> {
-        self.load(url, html)?;
+        if self.config.observe_http
+            && html.is_none()
+            && self.popups.values().any(|p| p.tab == self.owner_id())
+        {
+            let root = self.root_frame();
+            let parsed = url::Url::parse(url)?;
+            ensure!(
+                matches!(parsed.scheme(), "http" | "https" | "about" | "data"),
+                "Unsupported document scheme"
+            );
+            let tab = self.tab_mut()?;
+            let live = tab.live()?;
+            live.goto_in(root, parsed)?;
+            if root.0 == 0 {
+                let new_url = live.url();
+                let status = live.document().status;
+                tab.url = new_url;
+                tab.status = status;
+                tab.source = None;
+            }
+        } else if self.popups.contains_key(&self.current) {
+            let html = html.context("Popup markup required")?;
+            self.tab_mut()?.eval(&format!(
+                "document.open();document.write({});document.close();true",
+                crate::page::quote(&html)
+            ))?;
+        } else {
+            self.load(url, html)?;
+        }
         self.visit(url);
         Ok(())
     }

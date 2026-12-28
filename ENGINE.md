@@ -751,3 +751,7 @@ CDP pointer sequences start a drag only after movement beyond the press. Interce
 ### Frame-scoped controller handles
 
 DOM and Runtime operations use the selected frame’s own document. Child handles retain a document lifetime and cannot resolve a different node after navigation. Input coordinates are relative to the containing viewport, and scroll commands reveal the owners up to the main frame. This is an inspector capability. The JS realm still checks whether another window’s data can be read. A blocked script URL leaves the initial blank frame attached.
+
+### Auxiliary targets
+
+The controller exposes the actual live auxiliary frame as a page target, using the opener’s browser context and reporting its own URL, window name and viewport. Early changes made through the initial blank document are copied before the scheduler adopts that page. Navigating the owner keeps the popup alive. Closing the entire owner target currently also retires its auxiliaries. Discovery across simultaneous connections and independent popup device emulation are incomplete.

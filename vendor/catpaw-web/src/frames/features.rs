@@ -7,6 +7,8 @@ pub struct Features {
     pub size: (u32, u32),
     pub origin: (i32, i32),
     pub popup: bool,
+    pub explicit_size: bool,
+    pub user_gesture: bool,
     pub noopener: bool,
     pub noreferrer: bool,
 }
@@ -105,6 +107,8 @@ impl Features {
             size: (size("width", parent.0), size("height", parent.1)),
             origin: (number("left").max(0), number("top").max(0)),
             popup,
+            explicit_size: map.contains_key("width") || map.contains_key("height"),
+            user_gesture: false,
             noopener,
             noreferrer,
         }

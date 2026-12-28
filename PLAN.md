@@ -658,3 +658,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Support native and controller-intercepted drags, live transfer items and file pickers. Test both the default restrictions and explicit local-file mode.
 
 - [x] Give DevTools stable child-document and execution identifiers, accurate frame ownership, nested input coordinates and frame lifecycle notifications.
+
+- [x] Expose live popup targets and preserve their contents and communication across opener navigation. Exercise both CDP and ordinary upstream clients.

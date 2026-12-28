@@ -28,7 +28,7 @@ try {
     };
   }
   await connect(target.webSocketDebuggerUrl);
-  function send(method,params={}){
+  function send(method,params={},sessionId){
     return new Promise((resolve,reject)=>{
       const id=++seq;
       const timer=setTimeout(()=>reject(new Error("Timed out on "+method)),6000);
@@ -37,7 +37,7 @@ try {
         if(r.error)reject(new Error(r.error.message));
         else resolve(r.result);
       });
-      ws.send(JSON.stringify({id,method,params}));
+      ws.send(JSON.stringify({id,method,params,sessionId}));
     });
   }
   const run=async (expression,extra={})=>send("Runtime.evaluate",{expression,...extra});
@@ -393,6 +393,43 @@ try {
   await send("Target.closeTarget",{targetId:jarTab});
   await send("Target.disposeBrowserContext",storage);
   console.log("Cookie context isolation, URL scope and deletion passed");
+  const localPopups=createServer((req,res)=>{
+    res.setHeader("Content-Type","text/html");
+    res.end("<!doctype html><title>fixture</title><p>loaded</p>");
+  });
+  localPopups.listen(0,"127.0.0.1");
+  await once(localPopups,"listening");
+  const popupContext=await send("Target.createBrowserContext");
+  try {
+    const url="http://127.0.0.1:"+localPopups.address().port+"/";
+    const parentTarget=await send("Target.createTarget",{url,...popupContext});
+    const {sessionId:creator}=await send("Target.attachToTarget",{...parentTarget,flatten:true});
+    const exec=(sid,expression)=>send("Runtime.evaluate",{expression,returnByValue:true,awaitPromise:true},sid);
+    await send("Page.enable",{},creator);
+    await send("Runtime.enable",{},creator);
+    await exec(creator,`window.popupHandle=open("","panel","width=373,height=255");
+      popupHandle.document.body.innerHTML="<b>inside</b>";
+      popupHandle.reference=41;window.reply=new Promise(r=>onmessage=e=>r(e.data));true`);
+    const all=(await send("Target.getTargets")).targetInfos;
+    const aux=all.find(t=>t.openerId===parentTarget.targetId);
+    assert.equal(aux.browserContextId,popupContext.browserContextId);
+    assert.ok(notifications.some(e=>e.method==="Page.windowOpen" && e.params.windowFeatures.includes("width=373")));
+    const {sessionId:side}=await send("Target.attachToTarget",{targetId:aux.targetId,flatten:true});
+    await send("Runtime.enable",{},side);
+    assert.deepEqual((await exec(side,"[name,reference,document.querySelector('b').textContent,innerWidth,innerHeight]")).result.value,
+      ["panel",41,"inside",373,255]);
+    await exec(side,"opener.postMessage(reference+1,'*');true");
+    assert.equal((await exec(creator,"reply")).result.value,42);
+    await send("Page.navigate",{url:url+"next"},creator);
+    assert.equal((await exec(side,"document.body.textContent")).result.value,"inside");
+    await send("Target.closeTarget",{targetId:aux.targetId});
+    assert.ok(!(await send("Target.getTargets")).targetInfos.some(t=>t.targetId===aux.targetId));
+    console.log("Popup targets retain content, opener messages, viewport and context through navigation");
+  } finally {
+    localPopups.close();
+    localPopups.closeAllConnections();
+    await send("Target.disposeBrowserContext",popupContext);
+  }
   const {targetId:kept}=await send("Target.createTarget",{url:"about:blank"});
   const {browserContextId}=await send("Target.createBrowserContext",{disposeOnDetach:true});
   const {targetId:transient}=await send("Target.createTarget",{url:"about:blank",browserContextId});

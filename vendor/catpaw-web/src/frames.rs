@@ -673,6 +673,47 @@ impl FrameState {
             .is_some_and(|id| self.tree().borrow().is_popup(id))
     }
 
+    pub fn popup_features(&self) -> Option<Features> {
+        self.tree().borrow().geometry.get(&self.id()?).copied()
+    }
+
+    pub fn window_name(&self) -> Option<String> {
+        self.tree().borrow().names.get(&self.id()?).cloned()
+    }
+
+    /// Reconcile an opener's synchronous changes to the initial blank
+    /// document before accepting the popup into the frame scheduler.
+    pub fn adopt_popup_view(&self, owner: &PageState, id: FrameId, popup: &PageState) {
+        let Some((_, doc)) = self.peer_documents.borrow().get(&id).copied() else {
+            return;
+        };
+        if !is_initial_blank(&popup.url.borrow())
+            || !self.tree().borrow().may_read(owner, id)
+            || !self
+                .tree()
+                .borrow()
+                .active_document(id)
+                .is_some_and(|p| std::ptr::eq(&*p, popup))
+        {
+            return;
+        }
+        let source = owner.dom.borrow();
+        if !source.contains(doc) {
+            return;
+        }
+        // Preserve a realm modified through its own script when the
+        // opener only inspected its empty view.
+        let changed = source.descendants(doc).any(|n| {
+            source.element(n).is_some_and(|el| !el.attrs.is_empty())
+                || !(source.is_html_element(n, "html")
+                    || source.is_html_element(n, "head")
+                    || source.is_html_element(n, "body"))
+        });
+        if changed {
+            sync_initial_document(&mut popup.dom.borrow_mut(), &source, doc);
+        }
+    }
+
     pub fn screen_origin(&self) -> (i32, i32) {
         self.id()
             .and_then(|id| {
@@ -996,7 +1037,7 @@ pub(crate) fn open_popup(
 ) -> Option<WindowRef> {
     let me = cx.page.frames.id()?;
     let tree = cx.page.frames.tree();
-    let settings = Features::parse(
+    let mut settings = Features::parse(
         features,
         (
             cx.page.config.viewport_width,
@@ -1038,6 +1079,7 @@ pub(crate) fn open_popup(
     let frame = {
         let mut tree = tree.borrow_mut();
         let frame = tree.allocate_popup(me);
+        settings.user_gesture = activated;
         tree.geometry.insert(frame, settings);
         if !target.is_empty() && !target.eq_ignore_ascii_case("_blank") && !noopener {
             tree.names.insert(frame, target.to_owned());

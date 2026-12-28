@@ -195,7 +195,7 @@ impl Connection {
     }
 
     pub(super) fn child_id(&self, id: FrameId) -> String {
-        if id.0 == 0 {
+        if id == self.b.root_frame() {
             self.b.current.clone()
         } else {
             format!("{}:child:{}", self.b.current, id.0)
@@ -325,7 +325,8 @@ impl Connection {
         }
         let result = self.page_command(m, &args);
         if frame.0 != 0 {
-            self.b.tab_mut()?.live()?.select_top_frame();
+            let root = self.b.root_frame();
+            self.b.tab_mut()?.live()?.select_inspector_frame(root)?;
         }
         let mut result = result?;
         if frame.0 != 0 {
