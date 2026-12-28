@@ -40,7 +40,7 @@
             if(!(init.request instanceof Request))throw new TypeError("Request required");
             Object.defineProperties(this,{
                 request:{value:init.request},clientId:{value:init.clientId??""},
-                resultingClientId:{value:""},preloadResponse:{value:Promise.resolve(undefined)}
+                resultingClientId:{value:init.resultingClientId??""},preloadResponse:{value:Promise.resolve(undefined)}
             });
         }
         respondWith(value){
@@ -108,7 +108,12 @@
         }else if(kind==="fetch"){
             (async()=>{
                 try{
-                    const ev=new FetchEvent("fetch",{request:new Request(info.url,{method:info.method,headers:info.headers}),clientId:client.id});
+                    const navigation=info.mode==="navigate";
+                    const request=new Request(info.url,{method:info.method,headers:info.headers,mode:navigation?"same-origin":info.mode});
+                    if(navigation)Object.defineProperty(request,"mode",{value:"navigate"});
+                    if(info.destination)Object.defineProperty(request,"destination",{value:info.destination});
+                    const ev=new FetchEvent("fetch",{request,clientId:navigation?"":client.id,
+                        resultingClientId:navigation?"reserved-"+String(body):""});
                     await deliver(ev);
                     if(!responses.has(ev)){send(["fetch",body,null]);return;}
                     const reply=await responses.get(ev);

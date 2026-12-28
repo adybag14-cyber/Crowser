@@ -19,8 +19,14 @@ self.addEventListener("message",event=>{
   } else event.source.postMessage([event.data, self.installed, self instanceof ServiceWorkerGlobalScope]);
 });
 self.addEventListener("fetch",event=>{
-  if(new URL(event.request.url).pathname==="/app/handled")
+  const path=new URL(event.request.url).pathname;
+  if(path==="/app/handled")
     event.respondWith(new Response("handled here",{headers:{"Content-Type":"text/plain"}}));
+  if(path==="/app/child" || path==="/outside")
+    event.respondWith(new Response(JSON.stringify([event.request.mode,event.request.destination,
+      !!event.clientId,!!event.resultingClientId]),{headers:{"Content-Type":"text/html"}}));
+  if(path==="/app/css" && event.request.destination==="style" && event.clientId)
+    event.respondWith(new Response("p {color: rgb(9,8,7)}",{headers:{"Content-Type":"text/css"}}));
 });
 """
 
@@ -70,7 +76,23 @@ with http.server.ThreadingHTTPServer(("127.0.0.1",0),Origin) as server:
           const content=await (await fetch("handled")).text();
           const fallback=await (await fetch("network")).text();
           const result=[reg===active,reg.active.state,sw.controller===reg.active,reply,content,fallback,port];
-          result.push(await reg.unregister(),(await sw.getRegistrations()).length);
+          const frame=async path=>{
+            const f=document.createElement('iframe');
+            const loaded=new Promise(ok=>f.onload=ok);
+            f.src=path;
+            document.body.append(f);
+            await loaded;
+            return f.contentDocument.body.textContent;
+          };
+          const sheet=async path=>{
+            const link=document.createElement('link');
+            const done=new Promise(ok=>{link.onload=()=>ok(true);link.onerror=()=>ok(false)});
+            link.rel='stylesheet';link.href=path;document.head.append(link);
+            return done;
+          };
+          result.push(JSON.parse(await frame("child")),await frame("/outside"),await sheet("css"),
+            getComputedStyle(document.querySelector("p")).color);
+          result.push(await reg.unregister(),(await sw.getRegistrations()).length,await frame("child?after"));
           for(const [script,scope] of [["bad.js","./"],["sw.js","/"],["https://outside.test/sw.js","./"]]){
             try {await sw.register(script,{scope});result.push("accepted");}
             catch(e){result.push(e.name);}
@@ -84,8 +106,11 @@ with http.server.ThreadingHTTPServer(("127.0.0.1",0),Origin) as server:
         result.check_returncode()
         data=json.loads(result.stdout)["data"]
         assert data==[True,"activated",True,[["hello",True,True],True],"handled here","from origin",
-                      [True,True,24,0,"queued"],True,0,"TypeError","SecurityError","SecurityError"],data
+                      [True,True,24,0,"queued"],["navigate","iframe",False,True],"from origin",
+                      True,"rgb(9, 8, 7)",True,0,"from origin","TypeError","SecurityError","SecurityError"],data
         assert "/app/handled" not in server.urls and "/app/network" in server.urls
+        assert not {"/app/child","/app/css"}.intersection(server.urls),server.urls
+        assert {"/outside","/app/child?after"}.issubset(server.urls),server.urls
     finally:
         server.shutdown()
         thread.join()

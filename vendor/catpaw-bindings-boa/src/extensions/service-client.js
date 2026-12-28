@@ -1,6 +1,6 @@
 // One registration store per owning document. The engine performs script
 // validation and scheduling. No registration survives a closed document.
-((launch) => {
+((launch,setResourceHook) => {
   "use strict";
   const registrations=new Map(), clients=new WeakMap(), states=new WeakMap();
   const marker=Symbol(), pending=new Map();
@@ -24,7 +24,7 @@
     if(!state||state.status==="redundant")return;
     state.status="redundant";
     state.host.terminate();
-    if(controlled===reg){controlled=null;container.dispatchEvent(new Event("controllerchange"));}
+    if(controlled===reg){controlled=null;setResourceHook(null);container.dispatchEvent(new Event("controllerchange"));}
     for(const [id,pair] of pending){
       if(pair.reg===reg){pending.delete(id);pair.reject(new TypeError("Registration ended"));}
     }
@@ -71,6 +71,15 @@
           container.dispatchEvent(msg);
         }else if(type==="claim" && location.href.startsWith(scope)){
           controlled=this;
+          setResourceHook(async (url,destination)=>{
+            const reg=controlled;
+            if(!reg||!reg.active)return null;
+            const target=new URL(url);
+            if(destination==="iframe" && (target.origin!==location.origin||!target.href.startsWith(reg.scope)))return null;
+            const response=await dispatchFetch(reg,{url:target.href,method:"GET",headers:[],
+              mode:destination==="iframe"?"navigate":"no-cors",destination});
+            return response===null?null:encodeResponse(response);
+          });
           container.dispatchEvent(new Event("controllerchange"));
         }else if(type==="unregister"){
           this.unregister();
@@ -128,17 +137,23 @@
   }
   events(ServiceWorkerContainer.prototype,["message","messageerror","controllerchange"]);
   const container=new ServiceWorkerContainer(marker);
+  const encodeResponse=JSON.stringify.bind(JSON);
+  function dispatchFetch(reg,info) {
+    return new Promise((resolve,reject)=>{
+      const id=++serial;
+      pending.set(id,{reg,resolve,reject});
+      try { states.get(reg).host.postMessage(["fetch",id,info]); }
+      catch(error) { pending.delete(id);reject(error); }
+    });
+  }
   const fetchNetwork=globalThis.fetch.bind(globalThis);
   globalThis.fetch=async function fetch(input,options){
     const reg=controlled;
     if(!reg || !reg.active)return fetchNetwork(input,options);
     const request=new Request(input,options);
     if(new URL(request.url).origin!==location.origin || !["GET","HEAD"].includes(request.method))return fetchNetwork(request);
-    const result=await new Promise((resolve,reject)=>{
-      const id=++serial;
-      pending.set(id,{reg,resolve,reject});
-      states.get(reg).host.postMessage(["fetch",id,{url:request.url,method:request.method,headers:Array.from(request.headers)}]);
-    });
+    const result=await dispatchFetch(reg,{url:request.url,method:request.method,headers:Array.from(request.headers),
+        mode:request.mode,destination:request.destination});
     if(!result)return fetchNetwork(request);
     const body=[204,205,304].includes(result.status)||request.method==="HEAD"?null:new Uint8Array(result.data);
     return new Response(body,{status:result.status,statusText:result.statusText,headers:result.headers});

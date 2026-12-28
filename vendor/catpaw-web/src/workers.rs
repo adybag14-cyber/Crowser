@@ -65,6 +65,7 @@ pub struct WorkerState {
     next: Cell<u32>,
     next_port: Cell<u32>,
     service: RefCell<HashMap<WorkerId, ServiceSource>>,
+    resource_hook: RefCell<Option<catpaw_js::Callback>>,
     selected: RefCell<HashMap<WorkerId, crate::net::NetResult>>,
     module: Cell<bool>,
     pub(crate) error_site: RefCell<Option<catpaw_js::SourceSite>>,
@@ -80,6 +81,13 @@ pub struct WorkerState {
 }
 
 impl WorkerState {
+    pub fn set_resource_hook(&self, hook: Option<catpaw_js::Callback>) {
+        self.resource_hook.replace(hook);
+    }
+    pub fn controlled(&self) -> bool {
+        self.resource_hook.borrow().is_some()
+    }
+
     /// Makes this page state a worker's global scope.
     pub fn take_script(&self, id: WorkerId) -> Option<crate::net::NetResult> {
         self.selected.borrow_mut().remove(&id)
@@ -218,6 +226,64 @@ pub fn worker_error_at(
 /// The embedder says a worker is gone (it closed itself).
 pub fn worker_ended(page: &PageState, worker: WorkerId) {
     event_loop::queue_task(page, "worker ended", move |cx| release(cx, worker));
+}
+
+/// A service-worker reply is a new response for the original URL.
+/// Keep the request and the response in the owning page's scheduling
+/// turn. A worker that does not call respondWith falls back to the network.
+pub fn dispatch_resource(
+    page: &PageState,
+    url: Url,
+    destination: &'static str,
+    done: impl FnOnce(&mut Cx<'_>, Option<net::NetResult>) + 'static,
+) {
+    event_loop::queue_task(page, "controlled resource", move |cx| {
+        let Some(hook) = cx.page.workers.resource_hook.borrow().clone() else {
+            return done(cx, None);
+        };
+        let args = [
+            Value::String(url.to_string()),
+            Value::String(destination.into()),
+        ];
+        let result = cx.script.call(&hook, &Value::Undefined, &args);
+        match result {
+            Ok(promise) => crate::promises::when_settled(cx, promise, move |cx, result| {
+                let response = match result {
+                    Ok(Value::Null | Value::Undefined) => None,
+                    Ok(Value::String(s)) => Some(worker_response(url, &s)),
+                    _ => Some(Err("Service worker rejected the resource".to_owned())),
+                };
+                done(cx, response)
+            }),
+            Err(_) => done(cx, Some(Err("Service worker dispatch failed".into()))),
+        }
+    })
+}
+
+fn worker_response(url: Url, source: &str) -> net::NetResult {
+    if source.len() > 18 * 1024 * 1024 {
+        return Err("Service worker response too large".into());
+    }
+    let mut fields: serde_json::Value = serde_json::from_str(source).map_err(|e| e.to_string())?;
+    let status = fields["status"]
+        .as_u64()
+        .filter(|s| (200..=599).contains(s))
+        .ok_or("Invalid worker response status")? as u16;
+    let headers: Vec<(String, String)> =
+        serde_json::from_value(fields["headers"].take()).map_err(|e| e.to_string())?;
+    let body: Vec<u8> = serde_json::from_value(fields["data"].take()).map_err(|e| e.to_string())?;
+    if body.len() > 4 * 1024 * 1024 {
+        return Err("Service worker response too large".into());
+    }
+    Ok(net::NetResponse {
+        url,
+        status,
+        status_text: fields["statusText"].as_str().unwrap_or("").to_owned(),
+        streaming: None,
+        headers,
+        body,
+        redirected: false,
+    })
 }
 
 /// A service script must pass the registration policy before the embedder

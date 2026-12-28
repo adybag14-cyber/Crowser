@@ -5479,10 +5479,21 @@ fn service_api(ctx: &mut Context) -> JsResult<JsObject> {
         runtime(ctx).wrap_object(id, ctx)
     });
     let ctor = function(ctx, create, "register", 3, false);
+    let resource = NativeFunction::from_copy_closure(|_, args, ctx| {
+        let f = arg(args, 0);
+        let callback = if f.is_null_or_undefined() {
+            None
+        } else {
+            Some(callback_from_js(f, CallbackKind::Function, ctx)?)
+        };
+        runtime(ctx).page.workers.set_resource_hook(callback);
+        Ok(JsValue::undefined())
+    });
+    let resource = function(ctx, resource, "setResourceHook", 1, false);
     let api = extension_call(
         ctx,
         include_str!("extensions/service-client.js"),
-        &[ctor.into()],
+        &[ctor.into(), resource.into()],
     )?
     .as_object()
     .ok_or_else(|| type_error("Missing service interfaces"))?;

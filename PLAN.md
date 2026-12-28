@@ -674,3 +674,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Move CDP subresource interception off the page's JavaScript globals, retain MIME checks and accept out-of-order answers.
 
 - [x] Enforce document policies on common script, style and connection paths. Fix blank navigations after cancellation and disabled submitters.
+
+- [x] Route controlled iframe and stylesheet requests through service workers with network fallback, client identity and unregister coverage.

@@ -487,6 +487,9 @@ impl PendingFrame {
 /// thread (`EngineNet::start_document_hop`), each redirect judged here
 /// before the next hop goes (see `Page::pump_documents`).
 struct DocumentLoad {
+    /// Service workers get a turn before an in-scope document request
+    /// starts on the network. The weak reply expires on cancellation.
+    service: Option<Rc<RefCell<Option<Option<catpaw_web::net::NetResult>>>>>,
     /// The frame whose page waits for the hop as for a request of its
     /// own, the hop started on its network: the parent for a frame's
     /// first document, the frame itself for another in its place.
@@ -564,10 +567,16 @@ fn response_sandbox(info: &DocumentInfo, config: &mut PageConfig) {
 
 fn data_document(url: &Url) -> Option<(DocumentInfo, String)> {
     let response = catpaw_web::net::data_url_response(url)?.ok()?;
+    Some(local_document(url, response))
+}
+
+fn local_document(url: &Url, response: catpaw_web::net::NetResponse) -> (DocumentInfo, String) {
     let mime = response
-        .header("content-type")?
+        .header("content-type")
+        .unwrap_or("text/plain")
         .split(';')
-        .next()?
+        .next()
+        .unwrap_or_default()
         .trim()
         .to_ascii_lowercase();
     let decoded = String::from_utf8_lossy(&response.body);
@@ -587,7 +596,10 @@ fn data_document(url: &Url) -> Option<(DocumentInfo, String)> {
     };
     let mut info = DocumentInfo::local(url, &text);
     info.mime = Some(mime);
-    Some((info, text))
+    info.status = response.status;
+    info.body_bytes = response.body.len();
+    info.headers = response.headers;
+    (info, text)
 }
 
 /// Parses `html` as the document at `info.url` in a new realm, running its
@@ -1779,6 +1791,7 @@ impl Page {
                     return;
                 }
                 self.start_load(DocumentLoad {
+                    service: None,
                     tracker: parent,
                     token: 0,
                     frame: id,
@@ -1837,6 +1850,36 @@ impl Page {
     /// Starts the hop a load is at on its tracker's network; the
     /// tracker's page waits for the answer as for a request of its own.
     fn start_load(&mut self, mut load: DocumentLoad) {
+        if load.chain.is_empty()
+            && load.method == "GET"
+            && matches!(load.url.scheme(), "http" | "https")
+            && let Some(owner) = self.load_parent(&load)
+            && owner.workers.controlled()
+            && load.url.origin() == owner.url.borrow().origin()
+            && !owner.config.sandbox_origin
+            && match &load.purpose {
+                LoadPurpose::Open(frame) => frame.element.is_some(),
+                LoadPurpose::Navigate(_) => self
+                    .frame(load.frame)
+                    .is_some_and(|frame| frame.element.is_some()),
+            }
+        {
+            let slot = Rc::new(RefCell::new(None));
+            let weak = Rc::downgrade(&slot);
+            workers::dispatch_resource(&owner, load.url.clone(), "iframe", move |cx, answer| {
+                if let Some(slot) = weak.upgrade() {
+                    *slot.borrow_mut() = Some(answer);
+                    cx.page.frames.ask_embedder();
+                }
+            });
+            load.service = Some(slot);
+            self.loading.push(load);
+            return;
+        }
+        self.start_document_network(load);
+    }
+
+    fn start_document_network(&mut self, mut load: DocumentLoad) {
         let (Some(page), Some(host)) = (
             self.page_of(load.tracker).cloned(),
             self.host_of(load.tracker),
@@ -1875,6 +1918,9 @@ impl Page {
             .partition(|load| which(load));
         self.loading = kept;
         for load in gone {
+            if load.service.is_some() {
+                continue;
+            }
             if let Some(page) = self.page_of(load.tracker) {
                 catpaw_web::net::abort_request(page, load.token);
             }
@@ -1891,6 +1937,32 @@ impl Page {
         let mut did = false;
         let mut i = 0;
         while i < self.loading.len() {
+            if let Some(reply) = &self.loading[i].service {
+                let ready = reply.borrow_mut().take();
+                let Some(result) = ready else {
+                    i += 1;
+                    continue;
+                };
+                let mut load = self.loading.remove(i);
+                load.service = None;
+                did = true;
+                match result {
+                    None => self.start_document_network(load),
+                    Some(Err(error)) => self.load_failed(load, NetError::Decode(error)),
+                    Some(Ok(response)) => {
+                        if matches!(response.status, 204 | 205 | 301 | 302 | 303 | 307 | 308) {
+                            self.load_failed(
+                                load,
+                                NetError::Decode("Service response has no usable document".into()),
+                            );
+                        } else {
+                            let (info, html) = local_document(&load.url, response);
+                            self.commit_frame_response(load, info, html);
+                        }
+                    }
+                }
+                continue;
+            }
             let (tracker, token) = (self.loading[i].tracker, self.loading[i].token);
             let answer = self
                 .host_of(tracker)
@@ -1987,9 +2059,13 @@ impl Page {
 
     /// Opens the document a load brought in its frame.
     fn load_done(&mut self, load: DocumentLoad, fetched: FetchedDocument) {
-        let mut info = DocumentInfo::from_fetch(&fetched);
+        let info = DocumentInfo::from_fetch(&fetched);
+        self.commit_frame_response(load, info, fetched.html().to_string());
+    }
+
+    fn commit_frame_response(&mut self, load: DocumentLoad, mut info: DocumentInfo, html: String) {
         let html = if crate::frame_policy::allowed(&info, &self.embedding_origins(&load)) {
-            fetched.html().to_string()
+            html
         } else {
             if let Some(parent) = self.load_parent(&load) {
                 parent.log(
@@ -2759,6 +2835,7 @@ impl Page {
         // it as for a request of its own; its document stays meanwhile, as
         // a browser keeps one until the next arrives.
         self.start_load(DocumentLoad {
+            service: None,
             tracker: id,
             token: 0,
             frame: id,

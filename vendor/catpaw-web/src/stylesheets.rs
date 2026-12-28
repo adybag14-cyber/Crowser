@@ -350,9 +350,35 @@ pub(crate) fn link_changed(page: &PageState, el: NodeId, parser_inserted: bool) 
         page.styles.blocking.set(page.styles.blocking.get() + 1);
     }
     let requested = url.clone();
-    let token = net::start_request(page, request, move |cx, outcome| {
-        loaded(cx, el, &requested, outcome);
-    });
+    let token = if page.workers.controlled() && matches!(url.scheme(), "http" | "https") {
+        crate::workers::dispatch_resource(page, url.clone(), "style", move |cx, reply| {
+            if !cx
+                .page
+                .styles
+                .links
+                .borrow()
+                .get(&el)
+                .is_some_and(|link| link.serial == serial)
+            {
+                return;
+            }
+            if let Some(response) = reply {
+                loaded(cx, el, &requested, response);
+            } else {
+                let token = net::start_request(cx.page, request, move |cx, outcome| {
+                    loaded(cx, el, &requested, outcome)
+                });
+                if let Some(link) = cx.page.styles.links.borrow_mut().get_mut(&el) {
+                    link.state = LinkState::Loading(token);
+                }
+            }
+        });
+        None
+    } else {
+        net::start_request(page, request, move |cx, outcome| {
+            loaded(cx, el, &requested, outcome);
+        })
+    };
     page.styles.links.borrow_mut().insert(
         el,
         Link {
