@@ -759,3 +759,7 @@ The controller exposes the actual live auxiliary frame as a page target, using t
 ### Printing, tracing and browser downloads
 
 The CLI’s --outline option and CDP generateDocumentOutline build a bookmark tree from visible headings. Destinations use the selected page list and retain Unicode titles. The trace includes request timings, load notifications and opt-in JPEG snapshots, capped at 16 MiB of encoded images. Accessibility.queryAXTree pairs names and roles with real DOM handles. A controller must select a download destination. By default only generated filenames in an existing private temporary subdirectory are supported. General destinations or suggested names require --allow-local-files. New files never overwrite existing ones. The in-memory transfer limit is 8 MiB. An oversized file is canceled instead of being reported as a complete download.
+
+### Embedded viewport updates
+
+A size change updates the child’s viewport and stylesheet engine before the queued resize event. Capture and normal rendering do not consume that notification. Resize and intersection measurements can use the active document view retained in a parent, preserving the target’s wrapper identity. A standalone blank document has a unique script identity that its initial, unsandboxed descendants can inherit. It is never a storage key. A beforeunload dialog is offered to a closing controller session only with prior activation and an actual page request.

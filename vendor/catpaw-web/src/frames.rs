@@ -352,6 +352,9 @@ type InitialWindowFactory =
 /// waiting for the embedder.
 #[derive(Default)]
 pub struct FrameState {
+    viewport: Cell<Option<(u32, u32)>>,
+    measured_parent: Cell<Option<(u64, u64, u32, u32)>>,
+    resize_pending: Cell<bool>,
     /// This page's frame; `None` until the embedder places it (the top
     /// page is frame 0).
     id: Cell<Option<FrameId>>,
@@ -400,6 +403,53 @@ pub struct FrameState {
     attention: Cell<bool>,
 }
 
+impl PageState {
+    pub fn viewport_size(&self) -> (u32, u32) {
+        self.frames
+            .viewport
+            .get()
+            .unwrap_or((self.config.viewport_width, self.config.viewport_height))
+    }
+}
+
+/// Frame layout and event delivery are deliberately separate. Snapshot
+/// rendering can measure an embedding element without consuming a pending
+/// resize notification, even if several CSSOM edits are coalesced.
+pub fn refresh_viewport(parent: &PageState, element: NodeId, child: &PageState) -> bool {
+    let Some(id) = child.frames.id() else {
+        return false;
+    };
+    if parent.frames.child_of(element) != Some(id) {
+        return false;
+    }
+    let (w, h) = parent.viewport_size();
+    let key = Some((
+        parent.dom.borrow().version(),
+        parent.styles.edits.get(),
+        w,
+        h,
+    ));
+    if child.frames.measured_parent.replace(key) == key {
+        return false;
+    }
+    let size = frame_viewport(parent, element);
+    let prev = child.viewport_size();
+    if prev == size {
+        return false;
+    }
+    child.frames.viewport.set(Some(size));
+    crate::stylesheets::resize(child);
+    if !child.frames.resize_pending.replace(true) {
+        event_loop::queue_task(child, "iframe viewport change", move |cx| {
+            cx.page.frames.resize_pending.set(false);
+            if cx.page.viewport_size() != prev {
+                events::fire(cx, EventTargetRef::Window, "resize", false, false);
+            }
+        });
+    }
+    true
+}
+
 impl FrameState {
     pub fn set_initial_factory(&self, factory: Box<InitialWindowFactory>) {
         *self.initial_factory.borrow_mut() = Some(factory);
@@ -414,7 +464,7 @@ impl FrameState {
         if page.config.sandbox_origin
             || page.config.sandbox_domain
             || page.config.sandbox_scripts
-            || page.storage_origin().is_none()
+            || (page.storage_origin().is_none() && page.inherited_blank.is_none())
             || self.initial_windows.borrow().contains_key(&frame)
         {
             return;
@@ -1037,13 +1087,7 @@ pub(crate) fn open_popup(
 ) -> Option<WindowRef> {
     let me = cx.page.frames.id()?;
     let tree = cx.page.frames.tree();
-    let mut settings = Features::parse(
-        features,
-        (
-            cx.page.config.viewport_width,
-            cx.page.config.viewport_height,
-        ),
-    );
+    let mut settings = Features::parse(features, cx.page.viewport_size());
     let noreferrer = settings.noreferrer;
     let noopener = settings.noopener || tree.borrow().force_noopener(me, cx.page);
     let selected = resolve_target(cx, target, noopener);
@@ -1096,16 +1140,29 @@ pub(crate) fn open_popup(
     (!noopener).then(|| window_of(cx, frame))
 }
 
-/// Deliver the prompt event once. A headless navigation continues without
-/// presenting a dialog. The active document stays usable during the event.
+/// A normal headless navigation continues without displaying a dialog.
 pub fn before_unload(cx: &mut Cx<'_>) {
-    let state = &cx.page.frames;
-    if state.unloading() || state.before_unload_sent.replace(true) {
-        return;
+    let _ = request_unload(cx);
+}
+
+/// Report a requested confirmation to the embedding controller. Script
+/// cannot display a confirmation without prior sticky user activation.
+pub fn request_unload(cx: &mut Cx<'_>) -> bool {
+    if cx.page.frames.unloading() || cx.page.frames.before_unload_sent.replace(true) {
+        return false;
     }
-    state.unloading.set(true);
-    events::fire(cx, EventTargetRef::Window, "beforeunload", false, true);
+    cx.page.frames.unloading.set(true);
+    let event = events::create_event(cx.page, "beforeunload", false, true);
+    cx.pin(event);
+    let canceled = !events::dispatch(cx, EventTargetRef::Window, event);
+    let text=cx.page.try_with(event,|e:&mut events::Event|matches!(&e.data,events::EventData::BeforeUnload(s) if !s.is_empty())).unwrap_or_default();
+    cx.unpin(event);
     cx.page.frames.unloading.set(false);
+    cx.page.sticky_activation.get() && (canceled || text)
+}
+
+pub fn cancel_unload(page: &PageState) {
+    page.frames.before_unload_sent.set(false);
 }
 
 /// This engine discards outgoing realms and does not use a back-forward

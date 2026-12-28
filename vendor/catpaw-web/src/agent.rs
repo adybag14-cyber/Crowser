@@ -214,7 +214,7 @@ pub fn shown_version(page: &PageState) -> u64 {
         listeners,
         page.document_state.borrow().focused,
         page.url.borrow().as_str(),
-        (page.config.viewport_width, page.config.viewport_height),
+        page.viewport_size(),
     ))
 }
 
@@ -225,7 +225,7 @@ pub fn release_layout(page: &PageState) {
 
 /// The viewport size in CSS pixels.
 pub fn viewport(page: &PageState) -> (u32, u32) {
-    (page.config.viewport_width, page.config.viewport_height)
+    page.viewport_size()
 }
 
 /// The window's scroll position in CSS pixels.

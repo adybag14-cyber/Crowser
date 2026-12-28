@@ -21,8 +21,8 @@ platform_object!(ScreenObject, Screen);
 /// The device media queries are evaluated against.
 pub(crate) fn device(page: &PageState) -> StyleOptions {
     StyleOptions {
-        viewport_width: page.config.viewport_width as f32,
-        viewport_height: page.config.viewport_height as f32,
+        viewport_width: page.viewport_size().0 as f32,
+        viewport_height: page.viewport_size().1 as f32,
         device_pixel_ratio: page.config.device_pixel_ratio as f32,
         base_url: page.url.borrow().clone(),
         dark_mode: false,

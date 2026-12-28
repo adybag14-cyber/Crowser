@@ -630,6 +630,17 @@ fn sheets_may_have_changed(dom: &Dom, since: u64) -> bool {
     })
 }
 
+pub(crate) fn resize(page: &PageState) {
+    let mut state = page.styles.engine.borrow_mut();
+    if state.is_some() {
+        let mut engine = StyleEngine::new(&media::device(page));
+        copy_registrations(page, &mut engine);
+        *state = Some(engine);
+    }
+    page.styles.version.set(None);
+    crate::layout::invalidate_resources(page);
+}
+
 /// Brings the style engine up to date with the document and runs `f` on it.
 /// The sheets are collected again only when something they come from may
 /// have changed; the styles follow the document by themselves (the engine

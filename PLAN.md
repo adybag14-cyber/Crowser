@@ -662,3 +662,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Expose live popup targets and preserve their contents and communication across opener navigation. Exercise both CDP and ordinary upstream clients.
 
 - [x] Retest the corrected client controls. Implement accessibility queries, trace snapshots, PDF destinations and attachment and blob downloads.
+
+- [x] Update embedded viewport geometry independently from capture, measure child observer targets and support controller responses to beforeunload.

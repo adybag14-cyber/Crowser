@@ -420,6 +420,9 @@ pub struct PageState {
     pub(crate) storage: [Rc<crate::storage::Area>; 2],
     pub(crate) storage_origin: Option<String>,
     pub(crate) storage_denied: bool,
+    /// Identity of a standalone initial blank document inherited by
+    /// directly created blank and srcdoc realms, never a storage key.
+    pub(crate) inherited_blank: Option<u64>,
     /// Element ids and names of the document tree, for `getElementById`
     /// and the window's named properties.
     pub(crate) id_index: RefCell<crate::node::NameIndex>,
@@ -458,6 +461,7 @@ pub struct PageState {
     /// When the user last activated the page (a trusted click or key),
     /// on the page clock: transient activation lasts five seconds.
     pub user_activation: Cell<Option<f64>>,
+    pub(crate) sticky_activation: Cell<bool>,
     /// A file picker activation is reported to the host. No local file is selected implicitly.
     pub file_request: Cell<Option<NodeId>>,
     /// The page's dedicated workers, or its role as one.
@@ -604,6 +608,7 @@ impl PageState {
             storage: Default::default(),
             storage_origin: None,
             storage_denied: false,
+            inherited_blank: None,
             id_index: Default::default(),
             base_url_cache: RefCell::new(None),
             form_state: RefCell::new(HashMap::new()),
@@ -627,6 +632,7 @@ impl PageState {
             input: Default::default(),
             frames: Default::default(),
             user_activation: Cell::new(None),
+            sticky_activation: Cell::new(false),
             file_request: Cell::new(None),
             workers: Default::default(),
             channels: Default::default(),
@@ -742,6 +748,7 @@ impl PageState {
 
     /// A trusted click or key press happened.
     pub fn note_user_activation(&self) {
+        self.sticky_activation.set(true);
         self.user_activation.set(Some(self.clock.peek()));
     }
 

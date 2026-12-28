@@ -264,6 +264,8 @@ pub(crate) fn geometry_version(page: &PageState) -> u64 {
     for part in [
         page.styles.edits.get(),
         page.layouts.scroll_version.get(),
+        u64::from(page.viewport_size().0),
+        u64::from(page.viewport_size().1),
         u64::from(sx.to_bits()),
         u64::from(sy.to_bits()),
     ] {
@@ -274,8 +276,8 @@ pub(crate) fn geometry_version(page: &PageState) -> u64 {
 
 pub(crate) fn viewport(page: &PageState) -> Viewport {
     Viewport {
-        width: page.config.viewport_width as f32,
-        height: page.config.viewport_height as f32,
+        width: page.viewport_size().0 as f32,
+        height: page.viewport_size().1 as f32,
     }
 }
 

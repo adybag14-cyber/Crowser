@@ -95,11 +95,11 @@ fn finite_scroll(value: f64) -> f32 {
 
 impl web::WindowImpl for Web {
     fn inner_width(cx: &mut Cx<'_>) -> Fallible<i32> {
-        Ok(cx.page.config.viewport_width as i32)
+        Ok(cx.page.viewport_size().0 as i32)
     }
 
     fn inner_height(cx: &mut Cx<'_>) -> Fallible<i32> {
-        Ok(cx.page.config.viewport_height as i32)
+        Ok(cx.page.viewport_size().1 as i32)
     }
 
     fn scroll_x(cx: &mut Cx<'_>) -> Fallible<f64> {
@@ -225,11 +225,11 @@ impl web::WindowImpl for Web {
     }
 
     fn outer_width(cx: &mut Cx<'_>) -> Fallible<i32> {
-        Ok(cx.page.config.viewport_width as i32)
+        Ok(cx.page.viewport_size().0 as i32)
     }
 
     fn outer_height(cx: &mut Cx<'_>) -> Fallible<i32> {
-        Ok(cx.page.config.viewport_height as i32)
+        Ok(cx.page.viewport_size().1 as i32)
     }
 
     fn window(_cx: &mut Cx<'_>) -> Fallible<WindowRef> {

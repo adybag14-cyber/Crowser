@@ -75,31 +75,37 @@ pub(crate) fn request_frame_if_stale(page: &PageState) {
 }
 
 fn measure(page: &PageState, node: NodeId) -> Sizes {
-    let connected = {
-        let dom = page.dom.borrow();
-        dom.contains(node) && dom.is_connected(node)
-    };
-    if !connected {
+    if !page.dom.borrow().contains(node) {
         return Sizes::default();
     }
-    layout::with_layout(page, |tree, _| {
-        let Some(id) = tree.box_of(node) else {
-            return Sizes::default();
-        };
-        let border = tree.border_box(id);
-        let content = tree.content_box(id);
-        let dpr = page.config.device_pixel_ratio as f32;
-        Sizes {
-            content_x: content.x - border.x,
-            content_y: content.y - border.y,
-            content: (content.width, content.height),
-            border: (border.width, border.height),
-            device: (
-                (content.width * dpr).round(),
-                (content.height * dpr).round(),
-            ),
-        }
-    })
+    if let Some(result) =
+        layout::with_frame_layout(page, node, |_, tree, _, child| box_sizes(page, tree, child))
+    {
+        return result;
+    }
+    if !page.dom.borrow().is_connected(node) {
+        return Sizes::default();
+    }
+    layout::with_layout(page, |tree, _| box_sizes(page, tree, node))
+}
+
+fn box_sizes(page: &PageState, tree: &catpaw_layout::LayoutTree, node: NodeId) -> Sizes {
+    let Some(id) = tree.box_of(node) else {
+        return Sizes::default();
+    };
+    let border = tree.border_box(id);
+    let content = tree.content_box(id);
+    let dpr = page.config.device_pixel_ratio as f32;
+    Sizes {
+        content_x: content.x - border.x,
+        content_y: content.y - border.y,
+        content: (content.width, content.height),
+        border: (border.width, border.height),
+        device: (
+            (content.width * dpr).round(),
+            (content.height * dpr).round(),
+        ),
+    }
 }
 
 /// Gathers and broadcasts observations: part of a frame, after animation

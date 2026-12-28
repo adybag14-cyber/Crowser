@@ -2996,6 +2996,13 @@ impl Page {
             }
             frames::frame_loaded(&parent_state, element);
         }
+        for frame in &self.frames {
+            if let Some(el) = frame.element
+                && let Some(parent) = self.page_of(frame.parent)
+            {
+                did |= frames::refresh_viewport(parent, el, frame.boa.page());
+            }
+        }
         did
     }
 

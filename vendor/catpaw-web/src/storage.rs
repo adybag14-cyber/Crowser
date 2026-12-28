@@ -105,8 +105,7 @@ impl FrameTree {
         peer: FrameId,
     ) -> Option<(u64, Rc<RefCell<T>>)> {
         let id = caller.frames.id()?;
-        let principal = caller.storage_origin.as_ref()?;
-        if !self.contains(id) || !self.contains(peer) || peer == id || caller.storage_denied {
+        if !self.contains(id) || !self.contains(peer) || peer == id || !self.same_group(id, peer) {
             return None;
         }
         if !std::ptr::eq(self.storage.documents.get(&id)?.as_ptr(), caller) {
@@ -122,7 +121,13 @@ impl FrameTree {
             }
         }
         let document = self.storage.documents.get(&peer)?.upgrade()?;
-        if document.storage_denied || document.storage_origin.as_ref() != Some(principal) {
+        let same_tuple = !caller.storage_denied
+            && !document.storage_denied
+            && caller.storage_origin.is_some()
+            && document.storage_origin == caller.storage_origin;
+        let same_initial =
+            caller.inherited_blank.is_some() && document.inherited_blank == caller.inherited_blank;
+        if !same_tuple && !same_initial {
             return None;
         }
         document.frames.script_realm()
@@ -222,6 +227,22 @@ impl FrameTree {
         // map. They never read or seed maps of other opaque documents.
         page.storage_denied = origin.is_none()
             && (sandboxed || owner.is_some() || !matches!(url.scheme(), "file" | "about"));
+        if origin.is_none()
+            && !sandboxed
+            && !page.config.sandbox_origin
+            && !page.config.sandbox_domain
+            && !page.config.sandbox_scripts
+            && url.scheme() == "about"
+            && matches!(url.path(), "blank" | "srcdoc")
+        {
+            page.inherited_blank = if id == FrameId(0) && url.path() == "blank" {
+                Some(page.epoch)
+            } else {
+                owner
+                    .and_then(|f| self.active_document(f))
+                    .and_then(|p| p.inherited_blank)
+            };
+        }
         page.storage_origin = origin;
         let page = Rc::new(page);
         self.storage.documents.insert(id, Rc::downgrade(&page));

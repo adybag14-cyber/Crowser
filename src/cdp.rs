@@ -107,6 +107,8 @@ struct Connection {
     object_frames: HashMap<String, u32>,
     scopes: frame_scopes::FrameScopes,
     downloads: HashMap<String, download::Destination>,
+    close_prompt: HashMap<String, String>,
+    close_after_reply: Option<String>,
     touch: HashMap<String, (f32, f32)>,
     offline: HashSet<String>,
     tracing: Option<Trace>,
@@ -175,6 +177,8 @@ impl Connection {
             object_frames: HashMap::new(),
             scopes: Default::default(),
             downloads: HashMap::new(),
+            close_prompt: HashMap::new(),
+            close_after_reply: None,
             touch: HashMap::new(),
             offline: HashSet::new(),
             tracing: None,
@@ -251,6 +255,7 @@ impl Connection {
         });
     }
     fn close(&mut self, id: &str) -> Result<()> {
+        self.close_prompt.remove(id);
         let related = self
             .b
             .popups
@@ -912,8 +917,47 @@ impl Connection {
                 }
                 return Ok(json!({"targetId":id}));
             }
+            "Page.handleJavaScriptDialog" => {
+                let id = self.b.current.clone();
+                let accepted = p["accept"].as_bool().context("Missing accept value")?;
+                let session = self.close_prompt.remove(&id).context("No pending dialog")?;
+                self.send(
+                    &session,
+                    "Page.javascriptDialogClosed",
+                    json!({"frameId":id,"result":accepted,"userInput":""}),
+                );
+                let page = self.b.tab_mut()?.live()?;
+                let frame = page.current_frame();
+                if accepted {
+                    let _ = page.input_in(frame, |cx| {
+                        catpaw_web::frames::unload(cx);
+                        Ok(())
+                    });
+                    self.close_after_reply = Some(id);
+                } else if let Some(state) = page.frame_state(frame) {
+                    catpaw_web::frames::cancel_unload(state);
+                }
+                return Ok(json!({}));
+            }
             "Target.closeTarget" | "Page.close" => {
                 let id = p["targetId"].as_str().unwrap_or(&self.b.current).to_owned();
+                if m == "Page.close" && self.enabled.contains(&format!("{}:page", self.sid)) {
+                    if self.close_prompt.contains_key(&id) {
+                        return Ok(json!({}));
+                    }
+                    let url = self.target_url()?;
+                    let page = self.b.tab_mut()?.live()?;
+                    let frame = page.current_frame();
+                    if page.input_in(frame, |cx| Ok(catpaw_web::frames::request_unload(cx)))? {
+                        self.close_prompt.insert(id.clone(), self.sid.clone());
+                        self.event("Page.javascriptDialogOpening",json!({"frameId":id,"url":url.as_str(),"type":"beforeunload","message":"","defaultPrompt":"","hasBrowserHandler":true}));
+                        return Ok(json!({}));
+                    }
+                    let _ = page.input_in(frame, |cx| {
+                        catpaw_web::frames::unload(cx);
+                        Ok(())
+                    });
+                }
                 self.close(&id)?;
                 return Ok(json!({"success":true}));
             }
@@ -1282,6 +1326,11 @@ impl Connection {
             self.evaluations.push(deferred);
         } else {
             self.events.push(response);
+        }
+        // A session must receive the confirmation response before its
+        // target is detached, even when both happen in the same turn.
+        if let Some(id) = self.close_after_reply.take() {
+            let _ = self.close(&id);
         }
         std::mem::take(&mut self.events)
     }

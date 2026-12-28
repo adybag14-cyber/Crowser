@@ -9976,3 +9976,70 @@ fn heading_outlines_are_per_print_and_refer_to_the_emitted_pages() {
         text.contains("/Title <FEFF0394>") && text.contains("/Prev ") && text.contains("/Next ")
     );
 }
+
+#[test]
+fn resizing_an_embedded_view_updates_js_css_and_media_before_notifying() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html>
+      <iframe style="width:200px;height:100px" srcdoc="<style>div{width:50vw;height:20px}</style><div></div>"></iframe>"#,
+        "--script",
+        r#"(async()=>{
+        const f=document.querySelector("iframe"), w=f.contentWindow;
+        const snapshot=()=>[w.innerWidth,w.eval("document.querySelector('div').offsetWidth"),w.matchMedia("(min-width:300px)").matches];
+        const sizes=[snapshot()];
+        await new Promise(resolve=>{
+          w.addEventListener("resize",()=>{sizes.push(snapshot());resolve()},{once:true});
+          f.style.width="250px";
+          f.style.width="320px";
+        });
+        return sizes;
+      })()"#,
+    ]);
+    assert_eq!(out, json!([[200, 100, false], [320, 160, true]]));
+}
+
+#[test]
+fn blank_script_identity_does_not_grant_storage_or_unrelated_opaque_access() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><iframe></iframe>
+       <iframe sandbox="allow-scripts" srcdoc="<script>window.secret=5</script>"></iframe>
+       <iframe src="data:text/html,%3Cscript%3Ewindow.secret=6%3C/script%3E"></iframe>"#,
+        "--script",
+        r#"(()=>{
+         const a=frames[0]; a.secret=4;
+         const denied=w=>{try{return w.secret===undefined}catch{return true}};
+         return [a.eval("secret"),denied(frames[1]),denied(frames[2]),
+           a.eval("(()=>{try{localStorage.length;return false}catch{return true}})()")];
+      })()"#,
+    ]);
+    assert_eq!(out, json!([4, true, true, true]));
+}
+
+#[test]
+fn observers_keep_an_embedded_targets_identity_and_measure_its_own_document() {
+    let out = json(&[
+        "eval",
+        "https://example.test/",
+        "--html",
+        r#"<!doctype html>
+      <iframe style="width:150px;height:90px" srcdoc="<div style='height:40px;width:220px'></div>"></iframe>"#,
+        "--script",
+        r#"(async()=>{
+         const p=document.querySelector('iframe').contentDocument.querySelector('div');
+         const size=await new Promise(done=>{
+            const o=new ResizeObserver(([v])=>{o.disconnect();done([v.target===p,v.contentRect.width,v.contentRect.height])});
+            o.observe(p);
+         });
+         const visible=await new Promise(done=>{
+            const o=new IntersectionObserver(([v])=>{o.disconnect();done([v.target===p,v.boundingClientRect.x,v.intersectionRect.width])});
+            o.observe(p);
+         });
+         return [size,visible];
+      })()"#,
+    ]);
+    assert_eq!(out, json!([[true, 220, 40], [true, 8, 142]]));
+}

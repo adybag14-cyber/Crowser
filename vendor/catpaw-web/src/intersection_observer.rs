@@ -241,8 +241,8 @@ fn root_bounds_of(
             Rect {
                 x: 0.,
                 y: 0.,
-                width: f64::from(page.config.viewport_width),
-                height: f64::from(page.config.viewport_height),
+                width: f64::from(page.viewport_size().0),
+                height: f64::from(page.viewport_size().1),
             },
             true,
         ),
@@ -258,6 +258,7 @@ fn root_bounds_of(
 /// What one observation of a target found.
 #[derive(Clone, Copy)]
 struct Observation {
+    rendered: bool,
     bounding: Rect,
     intersection: Rect,
     ratio: f64,
@@ -267,12 +268,78 @@ struct Observation {
 
 fn hidden() -> Observation {
     Observation {
+        rendered: false,
         bounding: EMPTY,
         intersection: EMPTY,
         ratio: 0.,
         is_intersecting: false,
         visible: false,
     }
+}
+
+/// A same-origin target imported into its embedding realm keeps the
+/// child viewport as its coordinate system. Clip through the visible
+/// part of the embedding element, translated into that viewport.
+fn observe_child(
+    page: &PageState,
+    target: NodeId,
+    root_bounds: Option<Rect>,
+    margin: Margins,
+) -> Option<Observation> {
+    let owner = {
+        let dom = page.dom.borrow();
+        if !dom.contains(target) {
+            return None;
+        }
+        page.frames.document_owner(dom.owner_document(target))?
+    };
+    let (left, top, w, h) = crate::agent::frame_content_box(page, owner)?;
+    let owner_obs = observe(page, Root::Implicit, root_bounds, margin, owner);
+    let child_bounds = Rect {
+        x: 0.,
+        y: 0.,
+        width: w.into(),
+        height: h.into(),
+    };
+    let mut clip = owner_obs.intersection;
+    clip.x -= f64::from(left);
+    clip.y -= f64::from(top);
+    let clip = owner_obs
+        .is_intersecting
+        .then_some(clip)
+        .and_then(|r| r.intersection(&child_bounds));
+    layout::with_frame_layout(page, target, |_, tree, dom, node| {
+        let Some(bounds) = tree.bounding_rect(dom, node) else {
+            return hidden();
+        };
+        let bounding = Rect::from_layout(bounds);
+        let mut area = clip.and_then(|r| r.intersection(&bounding));
+        let mut current = tree.box_of(node).and_then(|id| tree.layout_parent(id));
+        while let Some(id) = current {
+            if tree.clips_overflow(id) && tree.root() != Some(id) {
+                let mut r = Rect::from_layout(tree.visual_rect(id, tree.padding_box(id)));
+                if tree.is_scroll_container(id) {
+                    r = r.expand(margin, r);
+                }
+                area = area.and_then(|a| a.intersection(&r));
+            }
+            current = tree.layout_parent(id);
+        }
+        Observation {
+            rendered: true,
+            bounding,
+            intersection: area.unwrap_or(EMPTY),
+            ratio: area.map_or(0., |v| {
+                if bounding.area() > 0. {
+                    (v.area() / bounding.area()).clamp(0., 1.)
+                } else {
+                    1.
+                }
+            }),
+            is_intersecting: area.is_some(),
+            visible: false,
+        }
+    })
 }
 
 fn observe(
@@ -344,6 +411,7 @@ fn observe(
             Some(_) => 1.,
         };
         Observation {
+            rendered: true,
             bounding,
             intersection: intersection.unwrap_or(EMPTY),
             ratio,
@@ -469,11 +537,18 @@ pub(crate) fn update(cx: &mut Cx<'_>) {
                 let dom = page.dom.borrow();
                 intersects(&dom, root, node)
             };
-            let mut observation = if intersecting {
-                observe(page, root, root_bounds, scroll_margin, node)
+            let child = if matches!(root, Root::Implicit) {
+                observe_child(page, node, root_bounds, scroll_margin)
             } else {
-                hidden()
+                None
             };
+            let mut observation = child.unwrap_or_else(|| {
+                if intersecting {
+                    observe(page, root, root_bounds, scroll_margin, node)
+                } else {
+                    hidden()
+                }
+            });
             if track && observation.is_intersecting {
                 let r = observation.intersection;
                 observation.visible = crate::visibility::visible(
@@ -530,7 +605,11 @@ pub(crate) fn update(cx: &mut Cx<'_>) {
             .map(|(target, observation)| {
                 page.alloc(IntersectionObserverEntryObject {
                     time,
-                    root_bounds: root_bounds.unwrap_or(EMPTY),
+                    root_bounds: if observation.rendered {
+                        root_bounds.unwrap_or(EMPTY)
+                    } else {
+                        EMPTY
+                    },
                     observation,
                     target,
                 })
