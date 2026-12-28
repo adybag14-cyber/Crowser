@@ -107,6 +107,16 @@ mod tests {
 /// Parse a complete CSS color value with the stylesheet grammar. Canvas
 /// has no element cascade of its own, so unresolved currentColor is black.
 pub fn canvas_color(css: &str) -> Option<style::color::AbsoluteColor> {
+    canvas_color_with_base(css, None, false)
+}
+
+/// Resolve currentColor inside a relative color or color-mix at the
+/// moment the drawing style is assigned, including styles on a canvas.
+pub fn canvas_color_with_base(
+    css: &str,
+    base: Option<&str>,
+    dark: bool,
+) -> Option<style::color::AbsoluteColor> {
     use style::values::specified::Color;
     set_prefs();
     let url_data = UrlExtraData(Arc::new(Url::parse("about:blank").expect("valid URL")));
@@ -122,6 +132,32 @@ pub fn canvas_color(css: &str) -> Option<style::color::AbsoluteColor> {
         None,
         AttrTaint::default(),
     );
-    let color = Color::parse_and_compute(&context, &mut Parser::new(css), None).ok()?;
-    Some(color.resolve_to_absolute(&style::color::AbsoluteColor::BLACK))
+    use style::parser::Parse;
+    let parsed = Parser::new(css)
+        .parse_entirely(|input| Color::parse(&context, input))
+        .ok()?;
+    // Selecting a color scheme must not give an offscreen canvas a
+    // made-up font or viewport for a computationally dependent color.
+    let mut branch = &parsed;
+    while let Color::LightDark(options) = branch {
+        branch = if dark { &options.dark } else { &options.light };
+    }
+    let color = if matches!(branch, Color::System(_)) {
+        let device = crate::engine::make_device(&crate::StyleOptions {
+            dark_mode: dark,
+            ..Default::default()
+        });
+        style::values::computed::Context::for_media_query_evaluation(
+            &device,
+            device.quirks_mode(),
+            |ctx| branch.to_computed_color(Some(ctx)),
+        )
+        .ok()?
+    } else {
+        branch.to_computed_color(None).ok()?
+    };
+    let current = base
+        .and_then(canvas_color)
+        .unwrap_or(style::color::AbsoluteColor::BLACK);
+    color.try_resolve_to_absolute(&current)
 }

@@ -4260,6 +4260,7 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
                     done.into(),
                     JsString::from(url.as_str()).into(),
                     JsValue::from(serial as f64),
+                    rt.page.canvases.image_decoded(node).into(),
                 ],
                 ctx,
             )

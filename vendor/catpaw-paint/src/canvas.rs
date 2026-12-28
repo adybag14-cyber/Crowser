@@ -31,6 +31,24 @@ pub fn parse_color(css: &str) -> Option<Color> {
     )
 }
 
+/// Keep the normalized CSS representation for a modern color, alongside
+/// the sRGB raster value. Hex serialization is only for legacy syntax.
+pub fn drawing_color(css: &str, base: Option<&str>, dark: bool) -> Option<(Color, Option<String>)> {
+    use style_traits::ToCss;
+    let absolute = catpaw_style::supports::canvas_color_with_base(css, base, dark)?;
+    let text = (!absolute.is_legacy_syntax()).then(|| absolute.to_css_string());
+    let [r, g, b, a] = crate::Rgba::from_style(&absolute).0;
+    Some((
+        Color::from_rgba(
+            r.clamp(0., 1.),
+            g.clamp(0., 1.),
+            b.clamp(0., 1.),
+            a.clamp(0., 1.),
+        )?,
+        text,
+    ))
+}
+
 /// A color as `fillStyle` reports it: `#rrggbb`, or `rgba(r, g, b, a)`
 /// when not opaque.
 pub fn serialize_color(color: Color) -> String {
@@ -86,6 +104,72 @@ pub enum Style {
 }
 
 impl Style {
+    /// Raster gradients use linear interpolation between stops. Sample
+    /// a bounded number of intermediate colors in premultiplied Oklab
+    /// for a gradient which contains non-legacy CSS colors.
+    pub fn oklab_gradient(mut self) -> Self {
+        use style::color::{AbsoluteColor, ColorSpace};
+        let stops = match &mut self {
+            Self::Linear { stops, .. } | Self::Radial { stops, .. } | Self::Conic { stops, .. } => {
+                stops
+            }
+            _ => return self,
+        };
+        if stops.len() < 2 {
+            return self;
+        }
+        let steps = (4096 / stops.len()).clamp(1, 32);
+        if steps < 2 {
+            return self;
+        }
+        let lab = |color: Color| {
+            let v = AbsoluteColor::new(
+                ColorSpace::Srgb,
+                color.red(),
+                color.green(),
+                color.blue(),
+                color.alpha(),
+            )
+            .to_color_space(ColorSpace::Oklab);
+            *v.raw_components()
+        };
+        let mut expanded = Vec::new();
+        for interval in stops.windows(2) {
+            let (a, b) = (interval[0], interval[1]);
+            expanded.push(a);
+            if a.0 >= b.0 {
+                continue;
+            }
+            let left = lab(a.1);
+            let right = lab(b.1);
+            for i in 1..steps {
+                let t = i as f32 / steps as f32;
+                let alpha = left[3] * (1. - t) + right[3] * t;
+                let blend = |k: usize| {
+                    if alpha == 0. {
+                        0.
+                    } else {
+                        (left[k] * left[3] * (1. - t) + right[k] * right[3] * t) / alpha
+                    }
+                };
+                let color =
+                    AbsoluteColor::new(ColorSpace::Oklab, blend(0), blend(1), blend(2), alpha);
+                let [r, g, b1, a1] = crate::Rgba::from_style(&color).0;
+                if let Some(color) = Color::from_rgba(
+                    r.clamp(0., 1.),
+                    g.clamp(0., 1.),
+                    b1.clamp(0., 1.),
+                    a1.clamp(0., 1.),
+                ) {
+                    expanded.push((a.0 + (b.0 - a.0) * t, color));
+                }
+            }
+        }
+        expanded.push(*stops.last().unwrap());
+        *stops = expanded;
+        self
+    }
+
     fn transparent(&self) -> bool {
         match self {
             Self::Color(color) => color.alpha() == 0.,

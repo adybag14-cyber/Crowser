@@ -8605,3 +8605,69 @@ fn worker_draws_refresh_the_placeholder_canvas() {
     ]);
     assert_eq!(result, json!([6, 4, 255, 0, 0, 255]));
 }
+
+#[test]
+fn modern_canvas_colors_survive_save_restore_and_live_gradients() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><canvas style="color:blue" width=100 height=10></canvas>"#,
+        "--script",
+        r#"
+      let c=document.querySelector("canvas").getContext("2d");
+      c.fillStyle="color-mix(in srgb, currentColor, red)";
+      c.save();c.fillStyle="red";c.restore();
+      let saved=c.fillStyle;
+      c.strokeStyle="rgb(from red g r b)";
+      let g=c.createLinearGradient(0,0,100,0);
+      c.fillStyle=g;g.addColorStop(0,"red");g.addColorStop(1,"rgb(from red g r b)");
+      c.fillRect(0,0,100,10);
+      const [r,b]=c.getImageData(50,0,1,1).data;
+      [saved,c.strokeStyle,r>200&&r<217,b>164&&b<176]
+    "#,
+    ]);
+    assert_eq!(
+        out,
+        json!(["color(srgb 0.5 0 0.5)", "color(srgb 0 1 0)", true, true])
+    );
+}
+
+#[test]
+fn canvas_lighting_follows_its_element_and_rejects_relative_lengths_without_a_context() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><canvas></canvas>",
+        "--script",
+        r#"
+      let canvas=document.querySelector("canvas"), ctx=canvas.getContext("2d");
+      let css="light-dark(red, blue)";
+      ctx.fillStyle=css;
+      canvas.style.colorScheme="dark";
+      ctx.strokeStyle=css;
+      let other=new OffscreenCanvas(5,5).getContext("2d");
+      other.fillStyle='lime';other.fillStyle='light-dark(rgb(calc(255 * 1em / 1px) 0 0), blue)';
+      [ctx.fillStyle,ctx.strokeStyle,other.fillStyle]
+    "#,
+    ]);
+    assert_eq!(out, json!(["#ff0000", "#0000ff", "#00ff00"]));
+}
+
+#[test]
+fn zero_sized_svg_loads_but_has_no_pattern() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><canvas></canvas>",
+        "--script",
+        r#" (async()=>{
+          const ctx=document.querySelector('canvas').getContext('2d'), img=new Image();
+          const event=new Promise(resolve=>{
+            img.onload=()=>resolve("load"); img.onerror=()=>resolve("error");
+          });
+          img.src="data:image/svg+xml,"+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="0" height="7"/>');
+          return [await event,await img.decode().then(()=>true),img.naturalWidth,img.naturalHeight,ctx.createPattern(img,"repeat")===null];
+        })()"#,
+    ]);
+    assert_eq!(out, json!(["load", true, 0, 7, true]));
+}

@@ -641,3 +641,7 @@ Connected console messages retain bounded lists of arguments in the source realm
 ## 0.3.0-dev.122 development
 
 The [OffscreenCanvas](https://html.spec.whatwg.org/multipage/canvas.html#the-offscreencanvas-interface) transport validates brands, context ownership and the complete clone graph before detaching a sender. A transferred placeholder receives coalesced 2D updates over a private port. ImageBitmap transfers and copies preserve identity within the clone graph and reject closed or origin-unclean sources. Document cluster identity uses the browsing group and origin or schemeful site. Dedicated workers inherit their owner's cluster. Placeholder updates are partial for resizes and bitmap renderers. Cross-cluster, shared worker and WebGL coverage is incomplete.
+
+## 0.3.0-dev.123 development
+
+Canvas 2D retains modern CSS color values across save and restore, resolves relative colors and currentColor, uses the canvas color scheme for light-dark(), and interpolates modern gradient stops in Oklab. A missing dependency leaves the drawing style unchanged. A loaded zero-size SVG can decode without providing pixels. Direct drawing from an SVG image element and full color-managed wide-gamut output remain incomplete.

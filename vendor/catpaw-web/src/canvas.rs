@@ -349,7 +349,7 @@ fn select_image(page: &PageState, node: NodeId, resuming: bool) {
                 entry.done = true;
             }
             crate::layout::invalidate_resources(cx.page);
-            let event = if cache.image_for(node).is_some() {
+            let event = if cache.image_decoded(node) {
                 "load"
             } else {
                 "error"
@@ -383,8 +383,12 @@ fn select_image(page: &PageState, node: NodeId, resuming: bool) {
             if let Ok((bytes, clean)) = result
                 && cache.image_serial(node) == serial
                 && cache.image_bytes.get() < 64 * 1024 * 1024
-                && let Some(pix) = decode_image(&bytes)
             {
+                let Some(pix) = decode_image(&bytes) else {
+                    cache.record_empty_vector(node, serial, &bytes, clean);
+                    finish(cx, &selected);
+                    return;
+                };
                 let total = cache.image_bytes.get() + pix.data().len();
                 if total <= 64 * 1024 * 1024
                     && let Some(entry) = cache.requests.borrow_mut().get_mut(&node)
@@ -412,7 +416,11 @@ fn select_image(page: &PageState, node: NodeId, resuming: bool) {
         let req = crate::net::NetRequest::get(url.clone(), crate::net::RequestKind::Other);
         crate::net::start_request(page, req, move |cx, result| {
             if let Ok(resp) = result {
-                cx.page.canvases.store_image(url.as_str(), &resp.body);
+                let cache = &cx.page.canvases;
+                cache.store_image(url.as_str(), &resp.body);
+                if cache.image(url.as_str()).is_none() {
+                    cache.record_empty_vector(node, serial, &resp.body, true);
+                }
             }
             finish(cx, url.as_str());
         });
@@ -420,6 +428,23 @@ fn select_image(page: &PageState, node: NodeId, resuming: bool) {
 }
 
 impl Canvases {
+    // A valid SVG whose intrinsic size has a zero axis has no pixmap.
+    // Keep its dimensions and load state distinct from a broken image.
+    fn record_empty_vector(&self, node: NodeId, serial: usize, bytes: &[u8], clean: bool) {
+        if let Some(catpaw_paint::BackgroundImage::Vector { width, height, .. }) =
+            crate::svg_raster::background(bytes)
+            && (width == Some(0.) || height == Some(0.))
+            && let Some(request) = self.requests.borrow_mut().get_mut(&node)
+            && request.serial == serial
+        {
+            request.external_size = Some((
+                width.unwrap_or_default().ceil() as u32,
+                height.unwrap_or_default().ceil() as u32,
+            ));
+            request.origin_clean = clean;
+        }
+    }
+
     pub fn image_info(&self, el: NodeId) -> (u32, u32, bool, String) {
         let requests = self.requests.borrow();
         let Some(r) = requests.get(&el) else {
@@ -434,6 +459,18 @@ impl Canvases {
         } else {
             (0, 0, r.done, current)
         }
+    }
+    /// A decoded vector may have either or both dimensions equal to zero.
+    pub fn image_decoded(&self, el: NodeId) -> bool {
+        self.requests.borrow().get(&el).is_some_and(|entry| {
+            entry.done
+                && (entry.external_size.is_some()
+                    || if entry.network {
+                        entry.pixels.is_some()
+                    } else {
+                        self.images.borrow().contains_key(&entry.url)
+                    })
+        })
     }
     pub fn image_serial(&self, el: NodeId) -> usize {
         self.requests.borrow().get(&el).map_or(0, |r| r.serial)
@@ -541,6 +578,8 @@ platform_object!(ContextObject, CanvasRenderingContext2D);
 
 pub struct GradientObject {
     style: RefCell<Style>,
+    modern: Cell<bool>,
+    interpolated: RefCell<Option<Style>>,
 }
 platform_object!(GradientObject, CanvasGradient);
 
@@ -628,6 +667,9 @@ fn style_report(c: &ContextObject, fill: bool) -> web::StringOrCanvasGradientOrC
         &state.state().stroke
     };
     match (style, object) {
+        (Style::Color(_), Some(value @ web::StringOrCanvasGradientOrCanvasPattern::String(_))) => {
+            value
+        }
         (Style::Color(color), _) => {
             web::StringOrCanvasGradientOrCanvasPattern::String(canvas::serialize_color(*color))
         }
@@ -708,31 +750,60 @@ fn resolve_style(
     cx: &Cx<'_>,
     this: ObjectId,
     value: &web::StringOrCanvasGradientOrCanvasPattern,
-) -> Option<Style> {
-    if let web::StringOrCanvasGradientOrCanvasPattern::String(text) = value
-        && text.trim().eq_ignore_ascii_case("currentcolor")
-    {
-        let canvas = ctx(cx, this, |c| c.canvas).ok()?;
-        let value = if cx.dom().is_connected(canvas) {
-            crate::stylesheets::computed_value(cx.page, canvas, None, "color")
+) -> Option<(Style, StyleObject)> {
+    if let web::StringOrCanvasGradientOrCanvasPattern::String(text) = value {
+        let base = if text.to_ascii_lowercase().contains("currentcolor") {
+            let node = ctx(cx, this, |c| c.canvas).ok()?;
+            if cx.dom().is_connected(node) {
+                Some(crate::stylesheets::computed_value(
+                    cx.page, node, None, "color",
+                ))
+            } else {
+                None
+            }
         } else {
-            "black".into()
+            None
         };
-        return Some(Style::Color(
-            canvas::parse_color(&value).unwrap_or(catpaw_paint::tiny_skia::Color::BLACK),
+        let dark = if text.to_ascii_lowercase().contains("light-dark(") {
+            let node = ctx(cx, this, |c| c.canvas).ok()?;
+            if cx.dom().is_connected(node) {
+                let scheme =
+                    crate::stylesheets::computed_value(cx.page, node, None, "color-scheme");
+                let mut keywords = scheme
+                    .split_ascii_whitespace()
+                    .filter(|s| matches!(*s, "light" | "dark"));
+                let first = keywords.next();
+                first == Some("dark") && !keywords.any(|s| s == "light")
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        let (color, serialized) = canvas::drawing_color(text, base.as_deref(), dark)?;
+        return Some((
+            Style::Color(color),
+            serialized.map(web::StringOrCanvasGradientOrCanvasPattern::String),
         ));
     }
-    style_from(cx, value)
+    style_from(cx, value).map(|style| (style, Some(value.clone())))
 }
 
 fn style_from(cx: &Cx<'_>, value: &web::StringOrCanvasGradientOrCanvasPattern) -> Option<Style> {
     match value {
-        web::StringOrCanvasGradientOrCanvasPattern::String(s) => {
-            canvas::parse_color(s).map(Style::Color)
+        // Static color pixels are already in the saved canvas state.
+        web::StringOrCanvasGradientOrCanvasPattern::String(_) => None,
+        web::StringOrCanvasGradientOrCanvasPattern::CanvasGradient(id) => {
+            cx.page.try_with::<GradientObject, _>(*id, |g| {
+                if !g.modern.get() {
+                    return g.style.borrow().clone();
+                }
+                g.interpolated
+                    .borrow_mut()
+                    .get_or_insert_with(|| g.style.borrow().clone().oklab_gradient())
+                    .clone()
+            })
         }
-        web::StringOrCanvasGradientOrCanvasPattern::CanvasGradient(id) => cx
-            .page
-            .try_with::<GradientObject, _>(*id, |g| g.style.borrow().clone()),
         web::StringOrCanvasGradientOrCanvasPattern::CanvasPattern(id) => cx
             .page
             .try_with::<PatternObject, _>(*id, |p| p.style.clone()),
@@ -769,7 +840,19 @@ fn canvas_source(
                 .borrow()
                 .get(el)
                 .is_some_and(|r| r.origin_clean);
-            Ok(images.image_for(*el).map(|p| (p.as_ref().clone(), clean)))
+            let source = images.image_for(*el);
+            if source.is_none()
+                && images
+                    .requests
+                    .borrow()
+                    .get(el)
+                    .is_some_and(|r| r.done && !r.url.is_empty() && r.external_size.is_none())
+            {
+                return Err(Exception::invalid_state(
+                    "The source image could not be decoded",
+                ));
+            }
+            Ok(source.map(|p| (p.as_ref().clone(), clean)))
         }
         _ => Ok(None),
     }
@@ -1143,7 +1226,7 @@ impl web::CanvasFillStrokeStylesImpl for Web {
         this: ObjectId,
         value: web::StringOrCanvasGradientOrCanvasPattern,
     ) -> Fallible<()> {
-        let Some(style) = resolve_style(cx, this, &value) else {
+        let Some((style, object)) = resolve_style(cx, this, &value) else {
             return Ok(());
         };
         if let web::StringOrCanvasGradientOrCanvasPattern::CanvasPattern(id) = &value
@@ -1151,10 +1234,6 @@ impl web::CanvasFillStrokeStylesImpl for Web {
         {
             ctx(cx, this, |c| c.bitmap.borrow_mut().origin_clean = false)?;
         }
-        let object = match &style {
-            Style::Color(_) => None,
-            _ => Some(value),
-        };
         ctx(cx, this, |c| {
             *c.stroke_object.borrow_mut() = object;
             c.bitmap.borrow_mut().state_mut().stroke = style;
@@ -1173,7 +1252,7 @@ impl web::CanvasFillStrokeStylesImpl for Web {
         this: ObjectId,
         value: web::StringOrCanvasGradientOrCanvasPattern,
     ) -> Fallible<()> {
-        let Some(style) = resolve_style(cx, this, &value) else {
+        let Some((style, object)) = resolve_style(cx, this, &value) else {
             return Ok(());
         };
         if let web::StringOrCanvasGradientOrCanvasPattern::CanvasPattern(id) = &value
@@ -1181,10 +1260,6 @@ impl web::CanvasFillStrokeStylesImpl for Web {
         {
             ctx(cx, this, |c| c.bitmap.borrow_mut().origin_clean = false)?;
         }
-        let object = match &style {
-            Style::Color(_) => None,
-            _ => Some(value),
-        };
         ctx(cx, this, |c| {
             *c.fill_object.borrow_mut() = object;
             c.bitmap.borrow_mut().state_mut().fill = style;
@@ -1206,6 +1281,8 @@ impl web::CanvasFillStrokeStylesImpl for Web {
             ));
         }
         Ok(cx.page.alloc(GradientObject {
+            modern: Cell::new(false),
+            interpolated: RefCell::new(None),
             style: RefCell::new(Style::Linear {
                 x0: f(x0),
                 y0: f(y0),
@@ -1239,6 +1316,8 @@ impl web::CanvasFillStrokeStylesImpl for Web {
             ));
         }
         Ok(cx.page.alloc(GradientObject {
+            modern: Cell::new(false),
+            interpolated: RefCell::new(None),
             style: RefCell::new(Style::Radial {
                 x0: f(x0),
                 y0: f(y0),
@@ -1260,6 +1339,8 @@ impl web::CanvasFillStrokeStylesImpl for Web {
     ) -> Fallible<ObjectId> {
         ctx(cx, this, |_| ())?;
         Ok(cx.page.alloc(GradientObject {
+            modern: Cell::new(false),
+            interpolated: RefCell::new(None),
             style: RefCell::new(Style::Conic {
                 angle: f(start_angle),
                 x: f(x),
@@ -1307,9 +1388,11 @@ impl web::CanvasGradientImpl for Web {
                 "the offset must be between 0 and 1",
             ));
         }
-        let color = canvas::parse_color(&color)
+        let (color, serialized) = canvas::drawing_color(&color, None, false)
             .ok_or_else(|| Exception::dom("SyntaxError", format!("'{color}' is not a color")))?;
         cx.page.with::<GradientObject, _>(this, |g| {
+            g.modern.set(g.modern.get() || serialized.is_some());
+            g.interpolated.borrow_mut().take();
             let mut style = g.style.borrow_mut();
             let stops = match &mut *style {
                 Style::Linear { stops, .. }

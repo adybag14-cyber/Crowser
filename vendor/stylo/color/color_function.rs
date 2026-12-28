@@ -469,15 +469,21 @@ impl ColorFunction<ComputedColor> {
         })
     }
 
+    /// Resolve without inventing missing font or viewport metrics when
+    /// the caller is parsing a standalone color (for example Canvas 2D).
+    pub fn try_resolve_to_absolute(&self, current_color: &AbsoluteColor) -> Option<AbsoluteColor> {
+        let origin = match self.origin_color() {
+            Some(value) => Some(ComputedColor::Absolute(
+                value.try_resolve_to_absolute(current_color)?,
+            )),
+            None => None,
+        };
+        self.to_computed_value(None, origin).to_absolute_color().ok()
+    }
+
     /// Resolve a computed color function to an absolute computed color.
     pub fn resolve_to_absolute(&self, current_color: &AbsoluteColor) -> AbsoluteColor {
-        // Resolve the origin color (e.g. currentcolor) to an absolute color, then
-        // substitute and assemble.
-        let origin = self
-            .origin_color()
-            .map(|o| ComputedColor::Absolute(o.resolve_to_absolute(current_color)));
-        let resolved = self.to_computed_value(None, origin);
-        resolved.to_absolute_color().unwrap_or_else(|_| {
+        self.try_resolve_to_absolute(current_color).unwrap_or_else(|| {
             debug_assert!(
                 false,
                 "the color could not be resolved even with a currentcolor specified?"

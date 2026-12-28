@@ -116,7 +116,8 @@
         const check = () => {
           img.removeEventListener("load",check);
           img.removeEventListener("error",check);
-          if (imageInfo(img)[4] === serial && img.naturalWidth) resolve();
+          const info = imageInfo(img);
+          if (info[4] === serial && info[5]) resolve();
           else fail();
         };
         // Settle after the synchronous source selection steps. A request

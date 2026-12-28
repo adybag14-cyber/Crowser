@@ -79,6 +79,31 @@ impl Color {
         }
     }
 
+    /// Resolve a standalone color without assuming a complete style
+    /// context. A missing dependency invalidates the entire color.
+    pub fn try_resolve_to_absolute(&self, current: &AbsoluteColor) -> Option<AbsoluteColor> {
+        match self {
+            Self::ColorFunction(f) => f.try_resolve_to_absolute(current),
+            Self::ColorMix(m) => {
+                use crate::color::mix;
+                let fill = m.omitted_weight().unwrap_or(0.0);
+                let mut stops = Vec::with_capacity(m.items.len());
+                for item in m.items.iter() {
+                    stops.push(mix::ColorMixItem::new(
+                        item.color.try_resolve_to_absolute(current)?,
+                        item.percentage.as_ref().map_or(fill, |p| p.0),
+                    ));
+                }
+                Some(mix::mix_many(m.interpolation, stops.into_iter(), m.flags))
+            },
+            Self::ContrastColor(c) => Some(Self::resolve_contrast_color(
+                &c.try_resolve_to_absolute(current)?,
+            )),
+            Self::CurrentColor => Some(*current),
+            Self::Absolute(color) => Some(*color),
+        }
+    }
+
     /// Combine this complex color with the given foreground color into an absolute color.
     pub fn resolve_to_absolute(&self, current_color: &AbsoluteColor) -> AbsoluteColor {
         match *self {
