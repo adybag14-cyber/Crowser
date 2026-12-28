@@ -56,7 +56,11 @@ impl Connection {
         let page = self.b.tab_mut()?.live()?;
         let frame = page.current_frame();
         let target = {
-            let dom = page.dom();
+            let dom = page
+                .frame_state(frame)
+                .context("No active frame")?
+                .dom
+                .borrow();
             let id = dom
                 .traverse(dom.document())
                 .nth(index)

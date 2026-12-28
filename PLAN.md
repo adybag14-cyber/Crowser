@@ -656,3 +656,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Resolve visible intersections, stroke extents and gaps across grid and multicolumn breaks. Restrict compositing work for empty translucent boxes and rerun the visual groups.
 
 - [x] Support native and controller-intercepted drags, live transfer items and file pickers. Test both the default restrictions and explicit local-file mode.
+
+- [x] Give DevTools stable child-document and execution identifiers, accurate frame ownership, nested input coordinates and frame lifecycle notifications.

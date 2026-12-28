@@ -679,7 +679,8 @@ pub fn run(cx: &mut Cx<'_>, limits: &LoopLimits) -> LoopReport {
 
 /// Work that should wake an attached interactive controller.
 pub fn controller_pending(page: &PageState) -> bool {
-    page.config.controller_poll && (!page.tasks.borrow().is_empty() || !nothing_left(page))
+    page.config.controller_poll
+        && (page.frames.has_commands() || !page.tasks.borrow().is_empty() || !nothing_left(page))
 }
 
 /// Whether the page has nothing at all left to do.

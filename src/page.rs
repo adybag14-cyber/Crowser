@@ -465,6 +465,15 @@ impl Tab {
             _ => bail!("unsupported: action requires active page"),
         }
     }
+    pub fn with_frame_dom<T>(&self, f: impl FnOnce(&Dom) -> T) -> T {
+        if let Content::Live(page) = &self.content
+            && let Some(state) = page.frame_state(page.current_frame())
+        {
+            return f(&state.dom.borrow());
+        }
+        self.with_dom(f)
+    }
+
     pub fn with_dom<T>(&self, f: impl FnOnce(&Dom) -> T) -> T {
         match &self.content {
             Content::Static(d) => f(d),

@@ -233,6 +233,23 @@ pub fn window_scroll(page: &PageState) -> (f32, f32) {
     crate::layout::window_scroll(page)
 }
 
+/// Origin and extent of a frame's content viewport relative to its
+/// parent's viewport. Exclude the frame owner's border and padding.
+pub fn frame_content_box(page: &PageState, el: NodeId) -> Option<(f32, f32, f32, f32)> {
+    let (x, y, _, _) = element_rect(page, el)?;
+    crate::layout::with_layout(page, |tree, _| {
+        let id = tree.box_of(el)?;
+        let outer = tree.border_box(id);
+        let inner = tree.content_box(id);
+        Some((
+            x + inner.x - outer.x,
+            y + inner.y - outer.y,
+            inner.width,
+            inner.height,
+        ))
+    })
+}
+
 /// The element at a point of the viewport (CSS pixels), as a click there
 /// would hit it.
 pub fn element_at(page: &PageState, x: f32, y: f32) -> Option<NodeId> {
@@ -248,6 +265,12 @@ pub fn scroll_into_view(cx: &mut Cx<'_>, el: NodeId) {
         web::ScrollLogicalPosition::Nearest,
         web::ScrollLogicalPosition::Nearest,
     );
+}
+
+/// Center off-screen elements and leave fully visible elements in
+/// their existing scroll position for inspector-driven input.
+pub fn scroll_for_inspector(cx: &mut Cx<'_>, el: NodeId) {
+    crate::layout::scroll_for_focus(cx, el);
 }
 
 /// Scrolls the window by a distance in CSS pixels (clamped to the page).

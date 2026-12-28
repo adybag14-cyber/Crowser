@@ -19,6 +19,8 @@ use tungstenite::{Message, WebSocket};
 
 #[path = "cdp_dom.rs"]
 mod dom_events;
+#[path = "cdp_frames.rs"]
+mod frame_scopes;
 #[path = "cdp_hub.rs"]
 mod hub;
 #[path = "cdp_network.rs"]
@@ -99,6 +101,7 @@ struct Connection {
     whitespace: HashSet<String>,
     dom_views: HashMap<(String, String), dom_events::View>,
     object_frames: HashMap<String, u32>,
+    scopes: frame_scopes::FrameScopes,
     touch: HashMap<String, (f32, f32)>,
     offline: HashSet<String>,
     tracing: Option<Trace>,
@@ -165,6 +168,7 @@ impl Connection {
             whitespace: HashSet::new(),
             dom_views: HashMap::new(),
             object_frames: HashMap::new(),
+            scopes: Default::default(),
             touch: HashMap::new(),
             offline: HashSet::new(),
             tracing: None,
@@ -270,6 +274,9 @@ impl Connection {
     }
     fn context(&mut self, world: &str, id: usize) -> Result<()> {
         let data = json!({"context":{"id":id,"origin":self.b.tab()?.url.origin().ascii_serialization(),"name":world,"uniqueId":self.b.id("execution-"),"auxData":{"isDefault":id==1,"type":if id==1{"default"}else{"isolated"},"frameId":self.b.current}}});
+        if let Some(unique) = data["context"]["uniqueId"].as_str() {
+            self.bind_world(unique, catpaw_engine::FrameId(0));
+        }
         self.event("Runtime.executionContextCreated", data);
         Ok(())
     }
@@ -357,13 +364,16 @@ impl Connection {
         let resp = json!({"url":t.url.as_str(),"status":t.status,"statusText":http::StatusCode::from_u16(t.status).ok().and_then(|s|s.canonical_reason()).unwrap_or("OK"),"headers":t.headers,"mimeType":"text/html","charset":"utf-8","connectionReused":false,"connectionId":1,"encodedDataLength":len,"securityState":"neutral","protocol":"http/1.1"});
         let (resp, len) = document.unwrap_or((resp, len));
         self.event("Network.responseReceived",json!({"requestId":loader,"loaderId":loader,"frameId":frame,"timestamp":self.timestamp(),"type":"Document","response":resp,"hasExtraInfo":false}));
+        self.reset_scopes();
         self.event("Runtime.executionContextsCleared", json!({}));
         self.lifecycle(&loader, "init");
         self.event(
             "Page.frameNavigated",
             json!({"frame":self.frame()?,"type":"Navigation"}),
         );
-        for child in self.children()? {
+        let children = self.children()?;
+        self.remember_children(children.clone());
+        for child in children {
             self.event(
                 "Page.frameAttached",
                 json!({"frameId":child["id"],"parentFrameId":child["parentId"]}),
@@ -893,6 +903,9 @@ impl Connection {
                     url::Url::parse(url).is_ok(),
                     "Cannot navigate to invalid URL"
                 );
+                if !s("frameId").is_empty() && s("frameId") != self.b.current {
+                    return self.navigate_child(s("frameId"), url);
+                }
                 let old = self.b.config.headers.clone();
                 if !s("referrer").is_empty() {
                     self.b
@@ -1008,6 +1021,11 @@ impl Connection {
                     .or(p["contextId"].as_u64())
                     .map(|v| (v / 1000) as u32)
                     .or_else(|| self.object_frames.get(s("objectId")).copied())
+                    .or_else(|| self.object_frames.get(s("promiseObjectId")).copied())
+                    .or(p["uniqueContextId"]
+                        .as_str()
+                        .map(|id| self.unique_frame(id))
+                        .transpose()?)
                     .unwrap_or_default();
                 if id != 0 {
                     self.switch_frame(id)?
@@ -1018,6 +1036,7 @@ impl Connection {
                 }
                 return answer;
             }
+            _ if m.starts_with("DOM.") => return self.handle_dom(m, p),
             _ => return self.page_command(m, p),
         }
         Ok(json!({}))
@@ -1078,7 +1097,12 @@ impl Connection {
         if !self.sid.is_empty() {
             response["sessionId"] = self.sid.clone().into()
         }
-        if m == "Page.navigate" && self.intercept(&v).unwrap_or(false) {
+        if m == "Page.navigate"
+            && v["params"]["frameId"]
+                .as_str()
+                .is_none_or(|frame| frame == self.b.current)
+            && self.intercept(&v).unwrap_or(false)
+        {
             return std::mem::take(&mut self.events);
         }
         let tracked =
@@ -1142,6 +1166,7 @@ impl Connection {
         }
         if let Some((url, epoch, version, root)) = before {
             self.observe(url, epoch, version, root);
+            let _ = self.sync_children();
         } else if matches!(m, "Page.navigate" | "Page.reload") {
             self.console()
         }
@@ -1488,13 +1513,13 @@ impl Connection {
                 return self.cookie_command(m, p);
             }
             "Input.insertText" => {
+                let frame = self.keyboard_scope();
                 let page = self.b.tab_mut()?.live()?;
-                let frame = page.current_frame();
                 page.input_in(frame, |cx| input::insert_text(cx, s("text")))?;
             }
             "Input.dispatchKeyEvent" => {
+                let frame = self.keyboard_scope();
                 let page = self.b.tab_mut()?.live()?;
-                let frame = page.current_frame();
                 page.input_in(frame, |cx| {
                     input::dispatch_key(
                         cx,
@@ -1581,11 +1606,15 @@ impl Connection {
                     p["y"].as_f64().unwrap_or_default() as f32,
                 );
                 self.mouse = pos;
+                let (frame, x, y) = self.point_frame(pos.0, pos.1)?;
+                let pos = (x, y);
+                if s("type") == "mousePressed" {
+                    self.focus_scope(frame);
+                }
                 let intercept = self
                     .enabled
                     .contains(&format!("{}:dragIntercept", self.sid));
                 let page = self.b.tab_mut()?.live()?;
-                let frame = page.current_frame();
                 match s("type") {
                     "mousePressed" | "mouseReleased" => {
                         let modifiers = p["modifiers"].as_i64().unwrap_or_default();
@@ -1660,27 +1689,7 @@ impl Connection {
             "DOM.performSearch" | "DOM.getSearchResults" | "DOM.discardSearchResults" => {
                 return self.search_nodes(m, p);
             }
-            "DOM.getFrameOwner" => {
-                let id = s("frameId")
-                    .rsplit(':')
-                    .next()
-                    .unwrap_or("")
-                    .parse::<u32>()?;
-                let p = self.b.tab_mut()?.live()?;
-                let el = p
-                    .frames()
-                    .iter()
-                    .find(|f| f.id.0 == id)
-                    .and_then(|f| f.element)
-                    .context("unknown frame")?;
-                let index = p
-                    .dom()
-                    .traverse(p.dom().document())
-                    .position(|n| n == el)
-                    .context("frame owner not found")?
-                    + 1;
-                return Ok(json!({"nodeId":index,"backendNodeId":index}));
-            }
+            "DOM.getFrameOwner" => return self.owner_node(s("frameId")),
             "DOM.setFileInputFiles" => self.set_file_input_files(p)?,
             "DOM.getAttributes" => {
                 let id = self.node_id(p)?;
@@ -1740,7 +1749,7 @@ impl Connection {
             }
             "DOM.querySelector" | "DOM.querySelectorAll" => {
                 let root = self.node_id(p)?;
-                let hits = self.b.tab()?.with_dom(|d| {
+                let hits = self.b.tab()?.with_frame_dom(|d| {
                     let nodes = d.traverse(d.document()).collect::<Vec<_>>();
                     let Some(n) = nodes.get(root.saturating_sub(1)) else {
                         return vec![];
@@ -1778,15 +1787,14 @@ impl Connection {
                         json!({"outerHTML":self.b.tab_mut()?.eval(&format!("{expr}.outerHTML"))?}),
                     );
                 }
-                if m == "DOM.focus" || m == "DOM.scrollIntoViewIfNeeded" {
-                    let method = if m == "DOM.focus" {
-                        "focus"
-                    } else {
-                        "scrollIntoView"
-                    };
-                    self.b.tab_mut()?.eval(&format!("{expr}.{method}()"))?;
+                if m == "DOM.scrollIntoViewIfNeeded" {
+                    self.scroll_owner_chain(n)?;
+                } else if m == "DOM.focus" {
+                    self.focus_scope(self.current_scope());
+                    self.b.tab_mut()?.eval(&format!("{expr}.focus()"))?;
                 } else {
-                    let rect=self.b.tab_mut()?.eval(&format!("(r=>[r.left,r.top,r.right,r.top,r.right,r.bottom,r.left,r.bottom])({expr}.getBoundingClientRect())"))?;
+                    let (x, y) = self.frame_origin(self.current_scope())?;
+                    let rect=self.b.tab_mut()?.eval(&format!("((r,x,y)=>[r.left+x,r.top+y,r.right+x,r.top+y,r.right+x,r.bottom+y,r.left+x,r.bottom+y])({expr}.getBoundingClientRect(),{x},{y})"))?;
                     if m == "DOM.getContentQuads" {
                         return Ok(json!({"quads":[rect]}));
                     }
@@ -1937,7 +1945,7 @@ impl Connection {
         if id == 1 {
             return Ok("document".into());
         }
-        self.b.tab()?.with_dom(|d| {
+        self.b.tab()?.with_frame_dom(|d| {
             let mut node = d
                 .traverse(d.document())
                 .nth(id.saturating_sub(1))
@@ -1958,7 +1966,7 @@ impl Connection {
     fn node_json(&self, id: usize, depth: i64) -> Result<V> {
         let tab = self.b.tab()?;
         let whitespace = self.whitespace.contains(&self.sid);
-        tab.with_dom(|d|{
+        tab.with_frame_dom(|d|{
             let map=d.traverse(d.document()).enumerate().map(|(i,n)|(n,i+1)).collect::<HashMap<_,_>>();
             let n=d.traverse(d.document()).nth(id.saturating_sub(1)).context("node not found")?;
             fn describe(d:&catpaw_dom::Dom,n:catpaw_dom::NodeId,map:&HashMap<catpaw_dom::NodeId,usize>,depth:i64,frame:&str,whitespace:bool)->V{
@@ -1971,7 +1979,13 @@ impl Connection {
                 if depth>0{node["children"]=V::Array(children.into_iter().map(|n|describe(d,n,map,depth-1,frame,whitespace)).collect())}
                 node
             }
-            Ok(describe(d,n,&map,if depth<0{64}else{depth.min(64)},&self.b.current,whitespace))
+            let owner=self.current_scope();
+            let mut out=describe(d,n,&map,if depth<0{64}else{depth.min(64)},&self.child_id(owner),whitespace);
+            if let crate::page::Content::Live(page)=&tab.content && let Some(state)=page.frame_state(owner)
+                && let Some(child)=state.frames.child_of(n){
+                 out["frameId"]=json!(self.child_id(child));
+            }
+            Ok(out)
         })
     }
 }
@@ -2565,33 +2579,15 @@ impl Connection {
             .unwrap_or_default();
         let id = index * 1000 + world;
         let unique = self.b.id("frame-exec-");
+        self.bind_world(&unique, catpaw_engine::FrameId(index as u32));
         self.event("Runtime.executionContextCreated",json!({"context":{"id":id,"uniqueId":unique,"origin":child["securityOrigin"],"name":name,"auxData":{"frameId":child["id"],"isDefault":world==1,"type":if world==1{"default"}else{"isolated"}}}}));
         id
     }
-    fn switch_frame(&mut self, mut id: u32) -> Result<()> {
-        let page = self.b.tab_mut()?.live()?;
-        let frames = page.frames();
-        let mut chain = vec![];
-        while id != 0 {
-            let frame = frames
-                .iter()
-                .find(|f| f.id.0 == id)
-                .context("detached frame")?;
-            let parent = frame.parent.context("missing parent")?;
-            let state = page.frame_state(parent).context("missing frame")?;
-            chain.push(crate::browser::path(
-                &state.dom.borrow(),
-                frame.element.context("not an iframe")?,
-            ));
-            id = parent.0;
-        }
-        page.select_top_frame();
-        for selector in chain.iter().rev() {
-            if let Err(e) = page.select_frame(selector) {
-                page.select_top_frame();
-                return Err(e.into());
-            }
-        }
+    fn switch_frame(&mut self, id: u32) -> Result<()> {
+        self.b
+            .tab_mut()?
+            .live()?
+            .select_inspector_frame(catpaw_engine::FrameId(id))?;
         Ok(())
     }
 }

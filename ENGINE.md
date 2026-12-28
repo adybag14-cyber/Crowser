@@ -747,3 +747,7 @@ The painter derives rule segments from occupied tracks, spans, writing mode and 
 ### Drag data and file input
 
 CDP pointer sequences start a drag only after movement beyond the press. Intercepted text items pass through the Input domain. A completed drop requires the target to accept dragover. Script-created DataTransfer objects expose a live item list and assignable FileList. DOM.setFileInputFiles uses existing file-input validation and dispatches input and change only after validating the whole selection. A path requires --allow-local-files. Clearing a selection and passing existing JavaScript File objects work without that switch. Selections are limited to regular files, 256 entries and 32 MB total.
+
+### Frame-scoped controller handles
+
+DOM and Runtime operations use the selected frame’s own document. Child handles retain a document lifetime and cannot resolve a different node after navigation. Input coordinates are relative to the containing viewport, and scroll commands reveal the owners up to the main frame. This is an inspector capability. The JS realm still checks whether another window’s data can be read. A blocked script URL leaves the initial blank frame attached.

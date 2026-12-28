@@ -1504,6 +1504,16 @@ impl Page {
     }
 
     /// The frame actions and evaluations address; the top one at first.
+    /// Select a live frame by its inspector identity. Using a selector
+    /// here would be ambiguous after a DOM reorder or document.open().
+    pub fn select_inspector_frame(&mut self, frame: FrameId) -> Result<(), ActionError> {
+        if self.page_of(frame).is_none() {
+            return Err(ActionError::NoFrame(format!("frame {}", frame.0)));
+        }
+        self.current = frame;
+        Ok(())
+    }
+
     pub fn current_frame(&self) -> FrameId {
         self.current
     }
@@ -1592,10 +1602,14 @@ impl Page {
                 // ordinary frame sandbox, nesting and origin checks.
                 self.open_frame(parent, id, element, None, None);
             }
-            if !catpaw_web::script_url::queue_for_frame(&parent_page, id, script) {
-                if let Some(element) = element {
-                    frames::frame_failed(&parent_page, element);
-                }
+            if !catpaw_web::script_url::queue_for_frame(&parent_page, id, script)
+                && let Some(element) = element
+                && let Some(frame) = self.frame(id)
+                && frame.load_reported
+            {
+                // A blocked script cannot replace or detach the initial
+                // document. The pending first load is reported normally.
+                frames::frame_loaded(&parent_page, element);
             }
             return;
         }
@@ -3583,13 +3597,13 @@ impl Page {
         Ok(result)
     }
 
-    /// Navigates a tab (the top frame or a popup) to `url` as typed into
+    /// Navigates the selected top, auxiliary or embedded document to `url` as typed into
     /// its address bar, following what the new document then asks for.
     pub fn goto_in(&mut self, frame: FrameId, url: Url) -> Result<(), ActionError> {
         if frame == FrameId(0) {
             return Ok(self.goto(url)?);
         }
-        if !self.is_popup(frame) {
+        if self.frame(frame).is_none() {
             return Err(ActionError::NoFrame(format!("frame {}", frame.0)));
         }
         self.user_acted();
