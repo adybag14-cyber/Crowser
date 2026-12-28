@@ -711,3 +711,7 @@ An unsandboxed blank iframe can initialize its own JavaScript realm on first acc
 ### Fragment navigation and frame events
 
 [HTML fragment selection](https://html.spec.whatwg.org/multipage/browsing-the-web.html#scroll-to-the-fragment) uses exact names before decoded names, rechecks document ownership and keeps the target identity through removal. Navigation reveals closed details and hidden-until-found ancestors, scrolls through the page layout and moves focus. Each same-document history entry has a viewport position and restoration mode. Window listeners use the live same-origin callback bridge, including event subclasses and promise methods. Nested document scrolling and multi-document scroll restoration remain incomplete.
+
+### Script URLs and scheduled submissions
+
+A script URL runs in the active target document on its task queue. Non-string results leave the document in place. A string becomes local markup with the existing document URL. Frame targeting checks both documents, origin, sandbox flags and applicable inline script restrictions. This covers a subset of Content Security Policy. Replaced or detached documents discard queued work. A new planned form navigation supersedes the previous one for the same target. A submit callback may change the control type or cancel the request.

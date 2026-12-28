@@ -31,6 +31,8 @@ use crate::stylesheets;
 pub struct ScriptState {
     pub(crate) refresh: crate::refresh::Refresh,
     pub(crate) fragment_handled: Cell<bool>,
+    pub(crate) script_url_sequence: Cell<u64>,
+    pub(crate) script_url_blocked: Cell<bool>,
     /// The parser of the document being loaded or rewritten.
     parser: RefCell<Option<Rc<HtmlStream>>>,
     /// The active parser was created by `document.open()`.
@@ -84,6 +86,9 @@ pub fn response_metadata(page: &PageState, headers: &[(String, String)], source:
         .unwrap_or_default();
     }
     for (name, value) in headers {
+        if name.eq_ignore_ascii_case("content-security-policy") {
+            crate::script_url::apply_policy(page, value);
+        }
         if name.eq_ignore_ascii_case("referrer-policy")
             && let Some(policy) = crate::referrer::from_header(value)
         {

@@ -78,6 +78,7 @@ mod referrer;
 pub mod reflect;
 mod refresh;
 mod resize_observer;
+pub mod script_url;
 pub mod scripting;
 mod selection;
 pub mod settle;

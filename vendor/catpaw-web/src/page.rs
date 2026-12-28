@@ -236,6 +236,9 @@ pub struct ConsoleMessage {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NavigationRequest {
     pub url: Url,
+    /// Markup produced by a page-local script URL. The destination must
+    /// remain that same active document URL, without a network fetch.
+    pub local_html: Option<String>,
     pub replace: bool,
     pub reload: bool,
     /// `GET`, or `POST` for a form submission.
@@ -256,6 +259,7 @@ impl NavigationRequest {
     pub fn get(url: Url, replace: bool) -> Self {
         Self {
             url,
+            local_html: None,
             replace,
             reload: false,
             method: "GET".to_string(),
@@ -342,6 +346,9 @@ pub struct Singletons {
     pub child_selections: HashMap<NodeId, ObjectId>,
     pub(crate) pending_text_selections: std::collections::HashSet<NodeId>,
     pub(crate) building_form_data: std::collections::HashSet<NodeId>,
+    pub(crate) firing_submission: std::collections::HashSet<NodeId>,
+    pub(crate) submission_counter: u64,
+    pub(crate) planned_submissions: HashMap<(NodeId, Option<crate::frames::FrameId>), u64>,
     pub subtle: Option<ObjectId>,
     pub local_storage: Option<ObjectId>,
     pub session_storage: Option<ObjectId>,

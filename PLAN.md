@@ -7,7 +7,7 @@ Source snapshot [7930f96](https://github.com/context-dot-dev/blood-browser/tree/
 The sprint runs from 13:48 UTC to 01:48 UTC. Keep the Rust engine independent. The target for a full release is 0.3.0. Reuse one mutable build tree for development and retire intermediate binaries once their results have been recorded.
 
 - [x] Verify local and remote main against the dev.135 evidence. Restore the pinned WPT suite and both reference browsers. Keep the archived controls intact.
-- [ ] Improve same-origin frames, navigation, script execution and event delivery. Keep cross-origin restrictions and verify the upstream recursion cases.
+- [x] Improve same-origin frames, navigation, script execution and event delivery. Keep cross-origin restrictions and verify the upstream recursion cases.
 - [ ] Cover more functional files in forms, CSSOM, Fetch, workers, canvas and layout. Track individual Chromium passes missed by Crowser.
 - [ ] Improve visual rendering in the largest gaps. Include the all-white reference checks.
 - [ ] Retest all 50,743 IDs with the final CPU-specific Rust binary. Report the previous and current comparison on matching files, including lost passes and crashes.
@@ -638,3 +638,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Support early same-origin frame script access, callbacks, constructors and proxy references. Keep the upstream smoke result open pending the full optimized run.
 
 - [x] Support URL fragment targets, focus, viewport history restoration and cross-window event listeners. Verify the four affected WPT groups and ordinary script clients.
+
+- [x] Implement queued script URLs, document replacement and form navigation ordering. Retest the full optimized depth suite.

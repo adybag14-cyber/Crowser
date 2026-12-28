@@ -588,6 +588,14 @@ impl web::WindowSessionStorageImpl for Web {
 /// Navigates to `url`: within the document when only the fragment differs,
 /// otherwise by asking the embedder to load it.
 pub(crate) fn navigate(cx: &mut Cx<'_>, url: Url, replace: bool) {
+    if url.scheme() == "javascript" {
+        crate::script_url::queue(cx.page, &url);
+        return;
+    }
+    crate::script_url::supersede(cx.page);
+    if let Some(frame) = cx.page.frames.id() {
+        crate::forms::supersede(cx.page, frame, &url);
+    }
     let current = cx.page.url.borrow().clone();
     let same_document = {
         let (mut a, mut b) = (url.clone(), current.clone());
@@ -669,6 +677,17 @@ fn navigate_location(cx: &mut Cx<'_>, this: ObjectId, url: Url, replace: bool) -
     {
         return Ok(());
     }
+    if url.scheme() == "javascript" {
+        if !tree.borrow().may_read(cx.page, frame) {
+            return Err(Exception::security(
+                "Navigation of this window is not allowed",
+            ));
+        }
+        cx.page
+            .frames
+            .navigate(frame, NavigationRequest::get(url, true));
+        return Ok(());
+    }
     if !cx
         .page
         .frames
@@ -680,6 +699,7 @@ fn navigate_location(cx: &mut Cx<'_>, this: ObjectId, url: Url, replace: bool) -
             "Navigation of this window is not allowed",
         ));
     }
+    crate::forms::supersede(cx.page, frame, &url);
     if epoch == 0
         && url.scheme() == "about"
         && url.path() == "blank"

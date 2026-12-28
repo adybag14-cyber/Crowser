@@ -8956,7 +8956,7 @@ fn area_and_inactive_document_links_do_not_navigate() {
         "--html",
         "<!doctype html><body>",
         "--script",
-        r#"(()=>{
+        r#"(async()=>{
         window.log=[];
         const area=document.createElement('area');
         area.href="javascript:log.push('area')";area.click();
@@ -8965,10 +8965,12 @@ fn area_and_inactive_document_links_do_not_navigate() {
         link.href="javascript:log.push('inactive')";link.click();
         const live=document.createElement("a");
         live.href="javascript:log.push('anchor')";live.click();
+        log.push("synchronous");
+        await new Promise(resolve=>setTimeout(resolve,0));
         return log;
     })()"#,
     ]);
-    assert_eq!(out, json!(["anchor"]));
+    assert_eq!(out, json!(["synchronous", "anchor"]));
 }
 
 #[test]
@@ -9179,4 +9181,82 @@ fn child_window_listeners_use_live_event_subclasses_and_can_be_removed() {
             "#twice"
         ])
     );
+}
+
+#[test]
+fn script_url_only_replaces_with_a_primitive_string_and_keeps_document_address() {
+    let out = json(&[
+        "eval",
+        "https://example.test/start",
+        "--html",
+        r#"<!doctype html>
+       <script>location.href="javascript:"+encodeURIComponent("'<title>New</title><b>rendered</b>'")</script>"#,
+        "--script",
+        r#"[location.href,document.title,document.body.textContent,history.length]"#,
+    ]);
+    assert_eq!(
+        out,
+        json!(["https://example.test/start", "New", "rendered", 1])
+    );
+    let out = json(&[
+        "eval",
+        "https://example.test/",
+        "--html",
+        r#"<!doctype html><title>Original</title>
+       <script>window.calls=[];location.href="javascript:window.calls.push(4);new String('replacement')";calls.push(1)</script>"#,
+        "--script",
+        r#"[document.title,calls]"#,
+    ]);
+    assert_eq!(out, json!(["Original", [1, 4]]));
+}
+
+#[test]
+fn script_url_frames_keep_their_origin_and_honor_sandbox() {
+    let out = json(&[
+        "eval",
+        "https://example.test/",
+        "--html",
+        r#"<!doctype html>
+      <script>window.records=[]</script>
+      <iframe id="plain" src="javascript:parent.records.push('frame');'%3Cb%3Eok%3C/b%3E'"></iframe>
+      <iframe sandbox src="javascript:parent.records.push('blocked')"></iframe>"#,
+        "--script",
+        r#"[records,plain.contentDocument?.body.textContent,plain.contentWindow.location.href]"#,
+    ]);
+    assert_eq!(out, json!([["frame"], "ok", "about:blank"]));
+}
+
+#[test]
+fn script_url_does_not_execute_under_restrictive_meta_policy() {
+    let out = json(&[
+        "eval",
+        "https://example.test/",
+        "--html",
+        r#"<!doctype html>
+      <meta http-equiv=Content-Security-Policy content="script-src 'self'">
+      <a href="javascript:window.seen=1">link</a>"#,
+        "--script",
+        r#"(async()=>{document.querySelector("a").click();await new Promise(r=>setTimeout(r,1));return typeof window.seen})()"#,
+    ]);
+    assert_eq!(out, json!("undefined"));
+}
+
+#[test]
+fn form_request_submit_is_non_reentrant_and_rechecks_the_input_type() {
+    let result = json(&[
+        "eval",
+        "https://forms.test/start",
+        "--html",
+        r#"<!doctype html>
+        <form id=f><input id=x name=q type=text value=a></form>
+        <script>
+         window.results=[];
+         f.onsubmit=e=>{e.preventDefault();results.push([e.submitter?.name,e.submitter?.value]);f.requestSubmit()};
+         x.onclick=()=>{x.type='submit';x.value='after'};
+         x.click();f.requestSubmit();
+        </script>"#,
+        "--script",
+        "results",
+    ]);
+    assert_eq!(result, json!([["q", "after"], [null, null]]));
 }

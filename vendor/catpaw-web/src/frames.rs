@@ -920,6 +920,9 @@ pub(crate) fn open_popup(
             if id == me {
                 crate::window::navigate(cx, url, false);
             } else if tree.borrow().may_target(me, id) {
+                if url.scheme() != "javascript" {
+                    crate::forms::supersede(cx.page, id, &url);
+                }
                 cx.page
                     .frames
                     .navigate(id, crate::NavigationRequest::get(url, false));

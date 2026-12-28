@@ -449,6 +449,35 @@ pub(crate) fn construct_data(
     result
 }
 
+/// A navigation chosen after a submit event supersedes older pending
+/// submissions to its own target. A script URL need not navigate at all.
+pub(crate) fn supersede(page: &crate::PageState, target: crate::frames::FrameId, url: &url::Url) {
+    // A same-document scroll does not compete for a document load.
+    // An initially blank frame may still resolve the link against its owner.
+    if url.fragment().is_some() {
+        let base = |value: &url::Url| {
+            let mut u = value.clone();
+            u.set_fragment(None);
+            u
+        };
+        let tree = page.frames.tree();
+        let active = tree.borrow().active_document(target);
+        let dest = base(url);
+        if active
+            .as_ref()
+            .is_some_and(|p| base(&p.url.borrow()) == dest)
+            || (active.is_none_or(|p| crate::frames::is_initial_blank(&p.url.borrow()))
+                && base(&page.url.borrow()) == dest)
+        {
+            return;
+        }
+    }
+    page.singletons
+        .borrow_mut()
+        .planned_submissions
+        .retain(|(_, destination), _| *destination != Some(target));
+}
+
 /// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#form-submission-algorithm>
 pub(crate) fn submit(cx: &mut Cx<'_>, form: NodeId, submitter: Option<NodeId>, how: Submission) {
     {
@@ -457,13 +486,36 @@ pub(crate) fn submit(cx: &mut Cx<'_>, form: NodeId, submitter: Option<NodeId>, h
             return;
         }
     }
+    if cx
+        .page
+        .singletons
+        .borrow()
+        .building_form_data
+        .contains(&form)
+    {
+        return;
+    }
     if how == Submission::Normal {
+        if !cx
+            .page
+            .singletons
+            .borrow_mut()
+            .firing_submission
+            .insert(form)
+        {
+            return;
+        }
         let no_validate = {
             let dom = cx.dom();
             dom.attr(form, "novalidate").is_some()
                 || submitter.is_some_and(|s| dom.attr(s, "formnovalidate").is_some())
         };
         if !no_validate && !validate(cx, form) {
+            cx.page
+                .singletons
+                .borrow_mut()
+                .firing_submission
+                .remove(&form);
             return;
         }
         let mut event = Event::new("submit", true, true, cx.page.clock.peek());
@@ -471,7 +523,13 @@ pub(crate) fn submit(cx: &mut Cx<'_>, form: NodeId, submitter: Option<NodeId>, h
         event.trusted = true;
         event.data = EventData::Submit { submitter };
         let event = cx.page.alloc(event);
-        if !events::dispatch(cx, EventTargetRef::Node(form), event) {
+        let proceed = events::dispatch(cx, EventTargetRef::Node(form), event);
+        cx.page
+            .singletons
+            .borrow_mut()
+            .firing_submission
+            .remove(&form);
+        if !proceed {
             return;
         }
         // A listener may have taken the form out of the document.
@@ -485,6 +543,10 @@ pub(crate) fn submit(cx: &mut Cx<'_>, form: NodeId, submitter: Option<NodeId>, h
         return;
     };
 
+    if !cx.dom().contains(form) || !cx.dom().is_connected(form) {
+        cx.unpin(form_data);
+        return;
+    }
     let method = submitter_attr(cx, form, submitter, "method")
         .map(|m| m.trim().to_ascii_lowercase())
         .unwrap_or_default();
@@ -532,7 +594,7 @@ pub(crate) fn submit(cx: &mut Cx<'_>, form: NodeId, submitter: Option<NodeId>, h
         .output_encoding();
     let target = submitter_attr(cx, form, submitter, "target").unwrap_or_default();
     let request = match (action.scheme(), method) {
-        ("javascript", _) => None,
+        ("javascript", _) => Some(NavigationRequest::get(action.clone(), true)),
         (_, "GET") => {
             let query = file_api::urlencoded_body(cx, form_data, encoding).unwrap_or_default();
             let mut url = action.clone();
@@ -562,41 +624,66 @@ pub(crate) fn submit(cx: &mut Cx<'_>, form: NodeId, submitter: Option<NodeId>, h
         }
     };
     cx.unpin(form_data);
-    if let Some(request) = request {
-        if !target.is_empty() {
-            let rel = cx.dom().attr(form, "rel").unwrap_or_default().to_owned();
-            let has = |key: &str| {
-                rel.split_ascii_whitespace()
-                    .any(|item| item.eq_ignore_ascii_case(key))
-            };
-            let features = if has("noreferrer") {
-                "noreferrer"
-            } else if has("noopener") || (target.eq_ignore_ascii_case("_blank") && !has("opener")) {
-                "noopener"
-            } else {
-                ""
-            };
-            match crate::frames::resolve_target(cx, &target, !features.is_empty()) {
-                Some(frame) if Some(frame) != cx.page.frames.id() => {
-                    cx.page.frames.navigate(frame, request);
-                    return;
-                }
-                None if request.method == "GET" => {
-                    crate::frames::open_popup(cx, Some(request.url), &target, features);
-                    return;
-                }
-                _ => {}
-            }
-        }
-        let mut request = request;
-        if cx.page.frames.parent().is_some()
-            && !cx.page.frames.completely_loaded()
-            && !cx.page.has_transient_activation()
-        {
-            request.replace = true;
-        }
-        *cx.page.navigation.borrow_mut() = Some(request);
+    let Some(mut request) = request else { return };
+    let rel = cx.dom().attr(form, "rel").unwrap_or_default().to_owned();
+    let has = |key: &str| {
+        rel.split_ascii_whitespace()
+            .any(|item| item.eq_ignore_ascii_case(key))
+    };
+    let features = if has("noreferrer") {
+        "noreferrer"
+    } else if has("noopener") || (target.eq_ignore_ascii_case("_blank") && !has("opener")) {
+        "noopener"
+    } else {
+        ""
+    };
+    let this = cx.page.frames.id();
+    let destination = if target.is_empty() {
+        this
+    } else {
+        crate::frames::resolve_target(cx, &target, !features.is_empty())
+    };
+    if destination == this
+        && cx.page.frames.parent().is_some()
+        && !cx.page.frames.completely_loaded()
+        && !cx.page.has_transient_activation()
+    {
+        request.replace = true;
     }
+    // Capture the URL, body and target while the submitter still has its
+    // submitted value. A default action supersedes an earlier plan from
+    // the same form's click handler. Independent explicit targets can run.
+    let key = (form, destination);
+    let generation = {
+        let mut state = cx.page.singletons.borrow_mut();
+        if how == Submission::Normal {
+            state.planned_submissions.retain(|(id, _), _| *id != form);
+        }
+        state.submission_counter = state.submission_counter.wrapping_add(1);
+        let generation = state.submission_counter;
+        state.planned_submissions.insert(key, generation);
+        generation
+    };
+    crate::event_loop::queue_task(cx.page, "form navigation", move |cx| {
+        {
+            let mut state = cx.page.singletons.borrow_mut();
+            if state.planned_submissions.get(&key) != Some(&generation) {
+                return;
+            }
+            state.planned_submissions.remove(&key);
+        }
+        if destination == this {
+            if request.url.scheme() == "javascript" {
+                crate::script_url::queue(cx.page, &request.url);
+            } else {
+                *cx.page.navigation.borrow_mut() = Some(request);
+            }
+        } else if let Some(frame) = destination {
+            cx.page.frames.navigate(frame, request);
+        } else if request.method == "GET" {
+            crate::frames::open_popup(cx, Some(request.url), &target, features);
+        }
+    });
 }
 
 /// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#resetting-a-form>

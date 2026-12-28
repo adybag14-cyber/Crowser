@@ -1115,6 +1115,18 @@ impl Page {
                 request.body.clone(),
             ),
         };
+        if let Some(html) = request.local_html.as_deref() {
+            if url != self.url()
+                || !request.replace
+                || request.traverse != 0
+                || self.boa.page().config.sandbox_scripts
+            {
+                return Ok(false);
+            }
+            let mut info = DocumentInfo::local(&url, html);
+            info.headers = self.document.headers.clone();
+            return self.install_top_document(info, html, method, target, true, referrer);
+        }
         let net = self.net.clone();
         // A file it brings is saved to disk as it arrives.
         let download = catpaw_net::DownloadRequest {
@@ -1176,16 +1188,34 @@ impl Page {
             }
             return Ok(false);
         }
+        self.install_top_document(
+            DocumentInfo::from_fetch(&fetched),
+            fetched.html(),
+            method,
+            target,
+            request.replace || request.reload,
+            referrer,
+        )
+    }
+
+    fn install_top_document(
+        &mut self,
+        info: DocumentInfo,
+        html: &str,
+        method: String,
+        target: Option<usize>,
+        replace: bool,
+        referrer: Option<Url>,
+    ) -> Result<bool, EngineError> {
         // The new document comes: what the old one held, had on its way
         // or kept open goes, and so does its layout.
         catpaw_web::agent::release_layout(self.boa.page());
         self.unhold(FrameId(0));
         let net = self.net.clone();
         self.retire(&net);
-        let info = DocumentInfo::from_fetch(&fetched);
         match target {
             Some(index) => self.session_index = index,
-            None if request.replace || request.reload => {
+            None if replace => {
                 self.session[self.session_index] = info.url.clone();
             }
             None => {
@@ -1221,7 +1251,7 @@ impl Page {
         let boa = load(
             &self.net,
             &info,
-            fetched.html(),
+            html,
             referrer.as_ref(),
             &self.options,
             &self.storage,
@@ -1548,6 +1578,22 @@ impl Page {
                 ),
             );
             fail(&parent_page);
+            return;
+        }
+        if let Some(script) = url
+            .as_ref()
+            .filter(|url| url.scheme() == "javascript" && srcdoc.is_none())
+        {
+            if self.frame(id).is_none() {
+                // The initial document inherits its creator, subject to the
+                // ordinary frame sandbox, nesting and origin checks.
+                self.open_frame(parent, id, element, None, None);
+            }
+            if !catpaw_web::script_url::queue_for_frame(&parent_page, id, script) {
+                if let Some(element) = element {
+                    frames::frame_failed(&parent_page, element);
+                }
+            }
             return;
         }
         let referrer = parent_page.url.borrow().clone();
@@ -2489,6 +2535,23 @@ impl Page {
         }
         // A navigation under way gives way to this one.
         self.drop_loads(|load| load.frame == id);
+        if let Some(html) = request.local_html {
+            if request.url == referrer
+                && request.replace
+                && !self.frames[index].boa.page().config.sandbox_scripts
+            {
+                let info = DocumentInfo::local(&referrer, &html);
+                self.finish_navigate_frame(
+                    id,
+                    request.method,
+                    info,
+                    html,
+                    referrer,
+                    Some((true, false, false)),
+                );
+            }
+            return;
+        }
         if request.url.scheme() == "data" {
             if let Some((info, text)) = data_document(&request.url) {
                 self.finish_navigate_frame(
@@ -2706,6 +2769,10 @@ impl Page {
                         self.open_frame(id, frame, None, Some(url), None)
                     }
                     FrameCommand::Navigate { frame, request } => {
+                        if request.url.scheme() == "javascript" {
+                            catpaw_web::script_url::queue_for_frame(&page, frame, &request.url);
+                            continue;
+                        }
                         if !self.tree.borrow().may_target(id, frame) {
                             continue;
                         }

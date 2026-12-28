@@ -161,13 +161,17 @@ pub(crate) fn click_with(
     let event = event.unwrap_or_else(|| crate::ui_events::synthetic_click(cx, trusted));
     let proceed = events::dispatch(cx, EventTargetRef::Node(el), event);
     if let Some(pre) = pre {
-        post_activate(cx, pre, proceed);
-        return;
+        let toggle = matches!(behavior_of(&cx.dom(), el), Some(Behavior::Toggle(_)));
+        post_activate(cx, pre, proceed && toggle);
+        if toggle {
+            return;
+        }
     }
     if !proceed {
         return;
     }
-    if let Some((control, behavior)) = target {
+    let updated = after_click(&cx.dom(), el, target);
+    if let Some((control, behavior)) = updated {
         run_behavior(cx, el, control, behavior, trusted);
     }
 }
@@ -200,16 +204,35 @@ pub(crate) fn dispatch_click(
     };
     let proceed = events::dispatch(cx, EventTargetRef::Node(el), event);
     if let Some(pre) = pre {
-        post_activate(cx, pre, proceed);
-        return proceed;
+        let toggle = matches!(behavior_of(&cx.dom(), el), Some(Behavior::Toggle(_)));
+        post_activate(cx, pre, proceed && toggle);
+        if toggle {
+            return proceed;
+        }
     }
-    if proceed && let Some((control, behavior)) = target {
+    let updated = after_click(&cx.dom(), el, target);
+    if proceed && let Some((control, behavior)) = updated {
         let disabled = is_disabled(&cx.dom(), control);
         if !disabled {
             run_behavior(cx, el, control, behavior, false);
         }
     }
     proceed
+}
+
+// Event listeners may change a form control's type before activation.
+fn after_click(
+    dom: &Dom,
+    el: NodeId,
+    original: Option<(NodeId, Behavior)>,
+) -> Option<(NodeId, Behavior)> {
+    let control = original.as_ref().map_or(el, |(control, _)| *control);
+    if dom.contains(control)
+        && (dom.is_html_element(control, "input") || dom.is_html_element(control, "button"))
+    {
+        return behavior_of(dom, control).map(|behavior| (control, behavior));
+    }
+    original
 }
 
 /// What activating `control` does, for a click aimed at `el`.
@@ -300,24 +323,11 @@ fn follow_link(cx: &mut Cx<'_>, link: NodeId) {
     let Ok(url) = base.join(href.trim()) else {
         return;
     };
-    if url.scheme() == "javascript" {
-        if cx.page.config.sandbox_scripts {
-            return;
-        }
-        // `javascript:` URLs run as a script; the value they produce is
-        // discarded (a page replaced with the result is rare enough).
-        // Everything after `javascript:` (a `?` or `#` in the script
-        // parses as a query or fragment).
-        let source = percent_decode(&url[url::Position::BeforePath..]);
-        if let Err(e) = cx.script.eval_script(&source, "javascript:", 1) {
-            cx.report_exception(&e);
-        }
-        return;
-    }
     // `download` saves the response instead (same-origin links only, as
     // browsers have it).
     let download = cx.dom().attr(link, "download").map(str::to_string);
     if let Some(name) = download
+        && url.scheme() != "javascript"
         && url.origin() == cx.page.url.borrow().origin()
     {
         *cx.page.navigation.borrow_mut() = Some(crate::NavigationRequest {
@@ -344,23 +354,4 @@ fn follow_link(cx: &mut Cx<'_>, link: NodeId) {
         return;
     }
     crate::window::navigate(cx, url, false);
-}
-
-fn percent_decode(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let Ok(v) = u8::from_str_radix(&input[i + 1..i + 3], 16)
-        {
-            out.push(v);
-            i += 3;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
