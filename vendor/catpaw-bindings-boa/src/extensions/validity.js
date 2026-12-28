@@ -48,6 +48,7 @@
     }
     function fromNumber(el, value) {
       const type=el.type;
+      if (Math.abs(value) === Infinity) throw new TypeError("Expected a finite number");
       if (!numbers.includes(type)) throw invalid();
       if (Number.isNaN(value)) { el.value="";return; }
       if (!Number.isFinite(value)) throw new TypeError("Expected a finite number");
@@ -57,11 +58,12 @@
         el.value=year<=0 ? "" : String(year).padStart(4,"0")+"-"+String(1+(n%12+12)%12).padStart(2,"0");
         return;
       }
+      if (type==="time") value = ((value % 86400000) + 86400000) % 86400000;
       const d=new Date(value);
       if (!Number.isFinite(d.getTime())){el.value="";return;}
       const iso=d.toISOString();
       const time=iso.slice(11,-1).replace(/\.000$/,"").replace(/(\.\d*?[1-9])0+$/,"$1").replace(/^(\d\d:\d\d):00$/,"$1");
-      if (type==="time") el.value=value<0||value>=86400000?"":time;
+      if (type==="time") el.value=time;
       else if(type==="week")el.value=isoWeek(d);
       else if(type==="date")el.value=iso.slice(0,10);
       else el.value=iso.slice(0,11)+time;

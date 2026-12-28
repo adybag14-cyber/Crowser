@@ -10627,3 +10627,89 @@ fn header_lookups_and_iteration_normalize_names_and_blob_responses_filter_invali
         json!(["A, B", true, [["x-field", "C"]], "", "text/plain"])
     );
 }
+
+#[test]
+fn input_cloning_cancellation_and_form_owner_changes_preserve_live_state() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><form id=f><input id=a type=radio name=g checked></form>
+    <input id=b type=radio name=g checked><input id=c type=checkbox>
+    <input id=t list=suggestions><datalist id=suggestions></datalist>"#,
+        "--script",
+        r#"
+    const log=[a.checked,b.checked,t.list===suggestions];
+    f.append(b);log.push(a.checked,b.checked);
+    c.indeterminate=true;c.checked=false;
+    c.onclick=e=>{log.push(c.checked,c.indeterminate);e.preventDefault()};
+    c.click();log.push(c.checked,c.indeterminate,c.matches(':indeterminate'));
+    t.value='edited';const copy=t.cloneNode(),clone=c.cloneNode();
+    copy.defaultValue='new';clone.defaultChecked=true;
+    log.push(copy.value,clone.checked,clone.indeterminate);
+    t.type='button';log.push(t.value,t.defaultValue,t.list);
+    t.type='time';t.valueAsNumber=-3600000;log.push(t.value);
+    log"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true, true, true, false, true, true, false, false, true, true, "edited", false, true,
+            "edited", "edited", null, "23:00"
+        ])
+    );
+}
+
+#[test]
+fn constraint_selectors_and_input_values_follow_live_attribute_changes() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>input:invalid{color:red}input:valid{color:green}</style>
+      <form id=f><input id=t pattern="[a-z]{2}" value="ABC"><input id=n type=number min=1 max=10 value=4></form>
+      <input id=c type=color><input id=r type=range step=.1 max=1><input id=e type=email multiple>"#,
+        "--script",
+        r#"const a=[getComputedStyle(t).color,f.matches(':invalid'),n.matches(':in-range')];
+      t.value="ok";a.push(getComputedStyle(t).color,f.matches(':valid'));
+      n.min="6";a.push(n.matches(':out-of-range'),f.querySelector(':invalid')===n);
+      c.type='text';r.value='.62';e.value='a@exämle.com, b@お.com';a.push(c.value,r.value,e.value);
+      a"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            "rgb(255, 0, 0)",
+            true,
+            true,
+            "rgb(0, 128, 0)",
+            true,
+            true,
+            true,
+            "",
+            "0.6",
+            "a@xn--exmle-hra.com,b@xn--t8j.com"
+        ])
+    );
+}
+
+#[test]
+fn selectedcontent_updates_in_tree_order_and_filters_active_descendants() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><select id=a><button><selectedcontent id=mirror></selectedcontent></button>
+    <option value=one>one</option><option value=two><b>two</b></option></select>
+    <select id=b><option id=other value=three>three</option></select>"#,
+        "--script",
+        r#"(async()=>{
+        const values=[mirror.textContent];a.value='two';values.push(mirror.innerHTML);
+        const script=document.createElement('script');script.type='text/plain';script.textContent='hidden';
+        a.options[1].firstChild.append(script);a.value='two';values.push(mirror.innerHTML);
+        a.moveBefore(other,null);values.push(a.value,mirror.textContent);
+        await Promise.resolve();values.push(mirror.textContent);return values;
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!(["one", "<b>two</b>", "<b>two</b>", "three", "two", "three"])
+    );
+}

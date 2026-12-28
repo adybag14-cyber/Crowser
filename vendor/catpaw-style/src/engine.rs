@@ -1292,19 +1292,50 @@ pub(crate) fn element_state(dom: &Dom, id: NodeId) -> ElementState {
         "button" | "input" | "select" | "textarea" | "optgroup" | "option" | "fieldset"
     ) || el.form_associated
     {
-        let disabled =
-            el.has_attr("disabled") || dom.disabled_by_fieldset(id) || dom.disabled_by_group(id);
+        let disabled = el.has_attr("disabled")
+            || dom.disabled_by_fieldset(id)
+            || dom.disabled_by_group(id)
+            || matches!(local, "option" | "optgroup")
+                && dom
+                    .option_owner(id)
+                    .is_some_and(|s| dom.attr(s, "disabled").is_some());
         state.insert(if disabled {
             ElementState::DISABLED
         } else {
             ElementState::ENABLED
         });
     }
+    if let Some(valid) = el.constraint_valid {
+        state.insert(if valid {
+            ElementState::VALID
+        } else {
+            ElementState::INVALID
+        });
+    }
+    if let Some(inside) = el.in_range {
+        state.insert(if inside {
+            ElementState::INRANGE
+        } else {
+            ElementState::OUTOFRANGE
+        });
+    }
+    if local == "progress" && !el.has_attr("value") {
+        state.insert(ElementState::INDETERMINATE);
+    }
+    if local == "option" && el.has_attr("selected") {
+        state.insert(ElementState::DEFAULT);
+    }
     if local == "input" {
         let ty = el
             .attr("type")
             .map(|t| t.to_ascii_lowercase())
             .unwrap_or_else(|| "text".to_string());
+        if matches!(ty.as_str(), "checkbox" | "radio") && el.has_attr("checked") {
+            state.insert(ElementState::DEFAULT);
+        }
+        if ty == "checkbox" && el.indeterminate {
+            state.insert(ElementState::INDETERMINATE);
+        }
         if matches!(ty.as_str(), "checkbox" | "radio")
             && el.checked.unwrap_or_else(|| el.has_attr("checked"))
         {

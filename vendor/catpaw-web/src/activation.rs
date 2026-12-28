@@ -89,6 +89,7 @@ fn is_disabled(dom: &Dom, el: NodeId) -> bool {
 struct PreActivation {
     control: NodeId,
     was: bool,
+    indeterminate: Option<bool>,
     /// The radio button of the group that was checked before.
     previous: Option<NodeId>,
 }
@@ -101,10 +102,19 @@ fn pre_activate(cx: &mut Cx<'_>, control: NodeId, kind: Toggle) -> PreActivation
         Toggle::Radio => element::checked_in_group(cx, control),
         Toggle::Checkbox => None,
     };
+    let indeterminate = if kind == Toggle::Checkbox {
+        cx.dom_mut()
+            .element_mut(control)
+            .map(|e| std::mem::take(&mut e.indeterminate))
+    } else {
+        None
+    };
     element::set_checked(cx, control, kind == Toggle::Radio || !was);
+    crate::validation::refresh(cx, control);
     PreActivation {
         control,
         was,
+        indeterminate,
         previous,
     }
 }
@@ -118,6 +128,12 @@ fn post_activate(cx: &mut Cx<'_>, pre: PreActivation, proceed: bool) {
             element::set_checked(cx, previous, true);
         }
         element::set_checked(cx, pre.control, pre.was);
+        crate::validation::refresh(cx, pre.control);
+        if let Some(value) = pre.indeterminate
+            && let Some(e) = cx.dom_mut().element_mut(pre.control)
+        {
+            e.indeterminate = value;
+        }
         return;
     }
     if !cx.dom().is_connected(pre.control) {

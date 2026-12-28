@@ -223,10 +223,28 @@ pub(crate) fn copy_associations(
     copy: NodeId,
     override_scope: Option<Scope>,
 ) {
+    copy_associations_inner(page, original, copy, override_scope, false)
+}
+
+pub(crate) fn selectedcontent_associations(page: &PageState, original: NodeId, copy: NodeId) {
+    copy_associations_inner(page, original, copy, None, true)
+}
+
+fn copy_associations_inner(
+    page: &PageState,
+    original: NodeId,
+    copy: NodeId,
+    override_scope: Option<Scope>,
+    selectedcontent: bool,
+) {
     let dom = page.dom.borrow();
     let mut pairs = vec![(original, copy)];
     while let Some((from, to)) = pairs.pop() {
-        pairs.extend(dom.children(from).zip(dom.children(to)));
+        pairs.extend(
+            dom.children(from)
+                .filter(|&n| !selectedcontent || !dom.excluded_from_selectedcontent(n))
+                .zip(dom.children(to)),
+        );
         if let (Some(a), Some(b)) = (dom.element(from), dom.element(to)) {
             if let (Some(old), Some(new)) = (a.shadow_root, b.shadow_root) {
                 pairs.push((old, new));

@@ -817,7 +817,7 @@ pub(crate) fn entry_list(
                     "checkbox" | "radio" if !is_checked(cx, control) => continue,
                     _ => {}
                 }
-                if type_ == "hidden" && name == "_charset_" {
+                if type_ == "hidden" && name.eq_ignore_ascii_case("_charset_") {
                     out.push((name, Entry::Text("UTF-8".to_string())));
                     continue;
                 }

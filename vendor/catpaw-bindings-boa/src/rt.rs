@@ -4360,6 +4360,20 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
         let iface = def.id;
         let emit = NativeFunction::from_copy_closure(move |_, args, ctx| {
             let node = node_from_js(arg(args, 0), iface, ctx)?;
+            if iface == I::HTMLInputElement && args.len() == 3 && arg(args, 1).is_null() {
+                let page = &runtime(ctx).page;
+                if !arg(args, 2).is_undefined()
+                    && let Some(e) = page.dom.borrow_mut().element_mut(node)
+                {
+                    e.indeterminate = arg(args, 2).to_boolean();
+                }
+                return Ok(page
+                    .dom
+                    .borrow()
+                    .element(node)
+                    .is_some_and(|e| e.indeterminate)
+                    .into());
+            }
             if args.len() == 1 {
                 let Some((a, b, direction)) =
                     catpaw_web::input::selection(&runtime(ctx).page, node)

@@ -557,15 +557,15 @@ impl TreeSink for Sink {
 /// `<select>`'s selected option and the select has a `<selectedcontent>`,
 /// the selectedcontent's children are replaced by clones of the option's.
 fn clone_option_into_selectedcontent(dom: &mut Dom, option: NodeId) {
-    let Some(select) = dom
-        .ancestors(option)
-        .find(|&a| dom.is_html_element(a, "select"))
-    else {
+    let Some(select) = dom.option_owner(option) else {
         return;
     };
+    if dom.attr(select, "multiple").is_some() {
+        return;
+    }
     let options: Vec<NodeId> = dom
         .descendants(select)
-        .filter(|&n| dom.is_html_element(n, "option"))
+        .filter(|&n| dom.is_html_element(n, "option") && dom.option_owner(n) == Some(select))
         .collect();
     let has_selected_attr = |o: NodeId| dom.element(o).is_some_and(|e| e.has_attr("selected"));
     let is_selected = has_selected_attr(option)
@@ -573,20 +573,26 @@ fn clone_option_into_selectedcontent(dom: &mut Dom, option: NodeId) {
     if !is_selected {
         return;
     }
-    let Some(selectedcontent) = dom
+    let targets = dom
         .descendants(select)
-        .find(|&n| dom.is_html_element(n, "selectedcontent"))
-    else {
-        return;
-    };
-    let old: Vec<NodeId> = dom.children(selectedcontent).collect();
-    for c in old {
-        dom.remove_subtree(c);
-    }
-    let kids: Vec<NodeId> = dom.children(option).collect();
-    for c in kids {
-        let clone = dom.clone_subtree(c);
-        dom.append_child(selectedcontent, clone);
+        .filter(|&n| {
+            dom.is_html_element(n, "selectedcontent")
+                && dom.selectedcontent_owner(n) == Some(select)
+        })
+        .collect::<Vec<_>>();
+    for selectedcontent in targets {
+        let old: Vec<_> = dom.children(selectedcontent).collect();
+        for c in old {
+            dom.detach(c);
+        }
+        let kids: Vec<_> = dom
+            .children(option)
+            .filter(|&c| !dom.excluded_from_selectedcontent(c))
+            .collect();
+        for c in kids {
+            let clone = dom.clone_for_selectedcontent(c);
+            dom.append_child(selectedcontent, clone);
+        }
     }
 }
 

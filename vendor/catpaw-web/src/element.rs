@@ -198,9 +198,69 @@ fn attribute_changed(
         {
             state.initial_selection = None;
         }
-        if let Some(owner) = cx.dom().option_owner(el) {
+        let owner = cx.dom().option_owner(el);
+        if let Some(owner) = owner {
             crate::forms::selectedness_reset(cx.page, owner);
+            crate::forms::update_content(cx, owner, false);
         }
+    }
+    if namespace.unwrap_or_default().is_empty() && cx.dom().is_html_element(el, "input") {
+        if local == "type" {
+            let to = input_type(&cx.dom(), el);
+            let from = type_keyword(old.as_deref());
+            if to != from {
+                change_input_type(cx, el, &from, &to);
+            }
+        }
+        if local == "form"
+            && let Some(input) = cx.dom_mut().element_mut(el)
+        {
+            input.form_owner = None;
+        }
+        if matches!(local, "type" | "form" | "name" | "checked") {
+            reconcile_radio(cx, el);
+        }
+    }
+    if local == "id"
+        && namespace.unwrap_or_default().is_empty()
+        && old != new
+        && cx.dom().is_html_element(el, "form")
+    {
+        let radios = {
+            let d = cx.dom();
+            d.descendants(d.root_of(el))
+                .filter(|&n| {
+                    d.is_html_element(n, "input")
+                        && d.attr(n, "form").is_some_and(|f| {
+                            !f.is_empty()
+                                && (Some(f) == old.as_deref() || Some(f) == new.as_deref())
+                        })
+                })
+                .collect::<Vec<_>>()
+        };
+        for n in radios.into_iter().rev() {
+            reconcile_radio(cx, n);
+        }
+    }
+    if namespace.unwrap_or_default().is_empty()
+        && matches!(
+            local,
+            "value"
+                | "type"
+                | "checked"
+                | "name"
+                | "required"
+                | "form"
+                | "min"
+                | "max"
+                | "step"
+                | "multiple"
+                | "pattern"
+                | "readonly"
+                | "disabled"
+        )
+    {
+        crate::validation::refresh(cx, el);
     }
     // An input that stops being a file input lets go of its files: made
     // one again, it has none chosen.
@@ -1333,12 +1393,14 @@ impl web::ElementImpl for Web {
     fn closest(cx: &mut Cx<'_>, this: NodeId, selectors: String) -> Fallible<Option<NodeId>> {
         node::check(cx, this)?;
         let parsed = node::parse_selectors(&selectors)?;
+        crate::validation::before_selector(cx, this, &selectors);
         Ok(catpaw_style::query::closest(&cx.dom(), this, &parsed))
     }
 
     fn matches(cx: &mut Cx<'_>, this: NodeId, selectors: String) -> Fallible<bool> {
         node::check(cx, this)?;
         let parsed = node::parse_selectors(&selectors)?;
+        crate::validation::before_selector(cx, this, &selectors);
         Ok(catpaw_style::query::matches(&cx.dom(), this, &parsed))
     }
 
@@ -1936,6 +1998,102 @@ fn type_keyword(value: Option<&str>) -> String {
         .unwrap_or_else(|| "text".to_string())
 }
 
+/// Changing a control's state can also switch between the dirty value,
+/// default attribute, default-on and file name modes.
+fn change_input_type(cx: &mut Cx<'_>, id: NodeId, from: &str, to: &str) {
+    let reflects = |ty: &str| {
+        matches!(
+            ty,
+            "hidden" | "checkbox" | "radio" | "submit" | "image" | "reset" | "button"
+        )
+    };
+    let selectable = |ty: &str| matches!(ty, "text" | "search" | "tel" | "url" | "password");
+    let stored = cx
+        .page
+        .form_state
+        .borrow()
+        .get(&id)
+        .and_then(|s| s.value.clone());
+    let current = stored
+        .clone()
+        .unwrap_or_else(|| cx.dom().attr(id, "value").unwrap_or_default().to_owned());
+    let dirty = !reflects(from) && from != "file";
+    let current = if dirty {
+        crate::validation::sanitize(&cx.dom(), id, from, current)
+    } else {
+        current
+    };
+    let next = if dirty && !reflects(to) && to != "file" && stored.is_some() {
+        Some(crate::validation::sanitize(
+            &cx.dom(),
+            id,
+            to,
+            current.clone(),
+        ))
+    } else {
+        None
+    };
+    if let Some(e) = cx.dom_mut().element_mut(id) {
+        e.value_empty = next.as_ref().map(|s| s.is_empty());
+        e.value_rtl = next
+            .as_ref()
+            .map(|s| catpaw_dom::language::first_strong(s).unwrap_or(false));
+    }
+    {
+        let mut all = cx.page.form_state.borrow_mut();
+        let state = all.entry(id).or_default();
+        state.value = next;
+        if !selectable(from) || !selectable(to) {
+            state.text_selection = None;
+        }
+    }
+    if dirty && reflects(to) && !current.is_empty() {
+        let _ = set_attr(cx, id, "value", current);
+    }
+}
+
+/// Re-run group exclusivity when the radio changes name, type, tree or
+/// form owner. The newly checked member takes precedence.
+pub(crate) fn reconcile_radio(cx: &Cx<'_>, id: NodeId) {
+    if !cx.dom().is_html_element(id, "input")
+        || input_type(&cx.dom(), id) != "radio"
+        || !is_checked(cx, id)
+    {
+        return;
+    }
+    let others = radio_group(&cx.dom(), id);
+    for other in others {
+        if is_checked(cx, other) {
+            set_checked(cx, other, false);
+        }
+    }
+}
+
+pub(crate) fn control_moved(cx: &Cx<'_>, root: NodeId) {
+    let nodes = {
+        let d = cx.dom();
+        d.traverse(root)
+            .filter(|&n| {
+                d.element(n).is_some_and(|e| {
+                    e.form_owner.is_some()
+                        || e.is_html()
+                            && &*e.name.local == "input"
+                            && e.attr("type")
+                                .is_some_and(|t| t.eq_ignore_ascii_case("radio"))
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    for n in nodes.into_iter().rev() {
+        if let Some(e) = cx.dom_mut().element_mut(n) {
+            e.form_owner = None;
+        }
+        if cx.dom().is_connected(n) || crate::forms::form_owner(&cx.dom(), n).is_some() {
+            reconcile_radio(cx, n);
+        }
+    }
+}
+
 /// The current checkedness of a checkbox or radio button.
 pub(crate) fn is_checked(cx: &Cx<'_>, el: NodeId) -> bool {
     let dirty = cx.page.form_state.borrow().get(&el).and_then(|s| s.checked);
@@ -1975,7 +2133,7 @@ fn radio_group(dom: &Dom, el: NodeId) -> Vec<NodeId> {
     let Some(name) = dom.attr(el, "name").filter(|n| !n.is_empty()) else {
         return Vec::new();
     };
-    let owner = |n: NodeId| dom.ancestors(n).find(|&a| dom.is_html_element(a, "form"));
+    let owner = |n: NodeId| crate::forms::form_owner(dom, n);
     let form = owner(el);
     let root = dom.root_of(el);
     dom.descendants(root)
@@ -2056,6 +2214,7 @@ impl web::HTMLInputElementImpl for Web {
     fn set_checked(cx: &mut Cx<'_>, this: NodeId, value: bool) -> Fallible<()> {
         node::check(cx, this)?;
         set_checked(cx, this, value);
+        crate::validation::refresh(cx, this);
         Ok(())
     }
 
@@ -2112,6 +2271,7 @@ impl web::HTMLInputElementImpl for Web {
                     .entry(this)
                     .or_default()
                     .value = Some(value);
+                crate::validation::refresh(cx, this);
                 Ok(())
             }
         }
@@ -2176,6 +2336,7 @@ impl web::HTMLTextAreaElementImpl for Web {
             .entry(this)
             .or_default()
             .value = Some(value);
+        crate::validation::refresh(cx, this);
         Ok(())
     }
 }

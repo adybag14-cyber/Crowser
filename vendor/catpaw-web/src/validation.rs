@@ -123,6 +123,38 @@ fn step_size(dom: &Dom, id: NodeId, kind: &str) -> Option<f64> {
 
 /// Compute the remainder in decimal units if they fit. Relative epsilon
 /// tests alone lose fractions of a step once the quotient exceeds 2^52.
+fn snap_to_step(value: f64, base: f64, step: f64) -> f64 {
+    // Work in decimal step units when they fit. Multiplying the nearest
+    // integer by 0.1 in binary can otherwise turn 0.6 into 0.6000000000000001.
+    let places = |number: f64| {
+        number
+            .to_string()
+            .split_once('.')
+            .map_or(0, |(_, digits)| digits.len())
+    };
+    let digits = places(base).max(places(step));
+    let count = ((value - base) / step + 0.5).floor();
+    let scale = 10f64.powi(digits.min(15) as i32);
+    if digits <= 15 && (value.abs() + base.abs() + step) * scale < 4_503_599_627_370_496. {
+        ((base * scale).round() + count * (step * scale).round()) / scale
+    } else {
+        base + count * step
+    }
+}
+
+fn ascii_email(value: &str) -> String {
+    let Some((local, host)) = value.rsplit_once('@') else {
+        return value.to_owned();
+    };
+    if !host.is_ascii()
+        && !host.contains(['%', '/', '\\', '@', ':'])
+        && let Ok(url::Host::Domain(name)) = url::Host::parse(host)
+    {
+        return format!("{local}@{name}");
+    }
+    value.to_owned()
+}
+
 fn mismatched(value: f64, base: f64, step: f64) -> bool {
     fn parts(value: f64) -> Option<(i128, u32)> {
         let rendered = value.to_string();
@@ -152,11 +184,15 @@ pub(crate) fn sanitize(dom: &Dom, id: NodeId, kind: &str, value: String) -> Stri
             if kind == "email" && dom.attr(id, "multiple").is_some() {
                 return clean
                     .split(',')
-                    .map(str::trim_ascii)
+                    .map(|value| ascii_email(value.trim_ascii()))
                     .collect::<Vec<_>>()
                     .join(",");
             }
-            clean.trim_ascii().to_string()
+            if kind == "email" {
+                ascii_email(clean.trim_ascii())
+            } else {
+                clean.trim_ascii().to_string()
+            }
         }
         "number" | "date" | "month" | "week" | "time" | "datetime-local" => {
             if numeric(kind, &value).is_none() {
@@ -186,7 +222,7 @@ pub(crate) fn sanitize(dom: &Dom, id: NodeId, kind: &str, value: String) -> Stri
                     .and_then(float)
                     .or_else(|| dom.attr(id, "value").and_then(float))
                     .unwrap_or(0.);
-                let snapped = base + ((v - base) / step + 0.5).floor() * step;
+                let snapped = snap_to_step(v, base, step);
                 let snapped = if snapped > high {
                     snapped - step
                 } else if snapped < low {
@@ -260,6 +296,93 @@ impl Validity {
     }
 }
 
+/// Mirror live state to the selector engine without synthetic attributes.
+pub(crate) fn refresh(cx: &mut Cx<'_>, id: NodeId) {
+    let range = {
+        let d = cx.dom();
+        let Some(e) = d.element(id) else { return };
+        if !e.is_html() || !matches!(&*e.name.local, "input" | "button" | "textarea" | "select") {
+            return;
+        }
+        let ty = d.attr(id, "type").unwrap_or_default().to_ascii_lowercase();
+        d.is_html_element(id, "input")
+            && (ty == "range"
+                || matches!(
+                    ty.as_str(),
+                    "number" | "date" | "time" | "month" | "week" | "datetime-local"
+                ) && ["min", "max"]
+                    .iter()
+                    .any(|attr| d.attr(id, attr).and_then(|s| numeric(&ty, s)).is_some()))
+    };
+    let Ok(v) = state(cx, id) else { return };
+    let valid = v.candidate.then_some(v.flags == 0);
+    let in_range = (range && v.candidate).then_some(v.flags & (UNDERFLOW | OVERFLOW) == 0);
+    let changed = cx
+        .dom()
+        .element(id)
+        .is_some_and(|e| e.constraint_valid != valid || e.in_range != in_range);
+    if changed && let Some(e) = cx.dom_mut().element_mut(id) {
+        e.constraint_valid = valid;
+        e.in_range = in_range;
+    }
+}
+
+/// Group membership, disabled fieldsets and detached subtrees can change
+/// without a write to a control. Update these dependencies for DOM queries.
+pub(crate) fn before_selector(cx: &mut Cx<'_>, node: NodeId, query: &str) {
+    if !query.contains(':') {
+        return;
+    }
+    let text = query.to_ascii_lowercase();
+    if ![":valid", ":invalid", ":in-range", ":out-of-range"]
+        .iter()
+        .any(|part| text.contains(part))
+    {
+        return;
+    }
+    let (controls, groups) = {
+        let d = cx.dom();
+        let mut controls = Vec::new();
+        let mut groups = Vec::new();
+        for id in d.traverse(d.root_of(node)) {
+            let Some(e) = d.element(id).filter(|e| e.is_html()) else {
+                continue;
+            };
+            match &*e.name.local {
+                "input" | "button" | "textarea" | "select" => controls.push(id),
+                "form" | "fieldset" => groups.push(id),
+                _ => {}
+            }
+        }
+        (controls, groups)
+    };
+    for id in controls {
+        refresh(cx, id);
+    }
+    for id in groups {
+        let valid = {
+            let d = cx.dom();
+            let invalid = |child: NodeId| {
+                d.element(child)
+                    .is_some_and(|e| e.constraint_valid == Some(false))
+            };
+            if d.is_html_element(id, "form") {
+                !forms::listed_controls(&d, id).into_iter().any(invalid)
+            } else {
+                !d.descendants(id)
+                    .any(|n| !d.is_html_element(n, "fieldset") && invalid(n))
+            }
+        };
+        let changed = cx
+            .dom()
+            .element(id)
+            .is_some_and(|e| e.constraint_valid != Some(valid));
+        if changed && let Some(e) = cx.dom_mut().element_mut(id) {
+            e.constraint_valid = Some(valid);
+        }
+    }
+}
+
 pub fn set_custom(cx: &mut Cx<'_>, id: NodeId, message: String) -> Fallible<()> {
     node::check(cx, id)?;
     cx.page
@@ -268,6 +391,7 @@ pub fn set_custom(cx: &mut Cx<'_>, id: NodeId, message: String) -> Fallible<()> 
         .entry(id)
         .or_default()
         .custom_validation = message.replace("\r\n", "\n").replace('\r', "\n");
+    refresh(cx, id);
     Ok(())
 }
 
@@ -332,7 +456,10 @@ pub fn state(cx: &mut Cx<'_>, id: NodeId) -> Fallible<Validity> {
             selected.is_empty()
                 || (single
                     && selected.len() == 1
-                    && d.parent(selected[0]) == Some(id)
+                    && !d
+                        .ancestors(selected[0])
+                        .take_while(|&n| n != id)
+                        .any(|n| d.is_html_element(n, "optgroup"))
                     && forms::options_of(&d, id).first() == selected.first()
                     && forms::option_value(&d, selected[0]).is_empty())
         }

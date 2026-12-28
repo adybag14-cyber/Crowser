@@ -393,6 +393,9 @@ pub(crate) fn insert(
     if !suppress_observers {
         mutation_observer::queue_child_list(cx.page, parent, &nodes, &[], previous, child);
     }
+    for &child in nodes.iter().rev() {
+        crate::element::control_moved(cx, child);
+    }
     scripting::nodes_inserted(cx, parent, &nodes);
 }
 
@@ -442,6 +445,7 @@ pub fn move_before(
     if let Some(f) = focused {
         crate::element::mark_focus(&mut cx.dom_mut(), f, false);
     }
+    crate::forms::leaving_options(cx, node);
     crate::traversal::before_removal(cx.page, node);
     {
         let mut dom = cx.dom_mut();
@@ -465,10 +469,20 @@ pub fn move_before(
     if let Some(f) = focused {
         crate::element::mark_focus(&mut cx.dom_mut(), f, true);
     }
+    crate::element::control_moved(cx, node);
     mutation_observer::queue_child_list(cx.page, parent, &[node], &[], left, reference);
     if connected {
         crate::custom_elements::subtree_moved(cx.page, node);
         crate::forms::options_changed(cx.page, &[node]);
+        let related = {
+            let d = cx.dom();
+            d.traverse(node)
+                .filter(|&n| {
+                    d.is_html_element(n, "option") || d.is_html_element(n, "selectedcontent")
+                })
+                .collect::<Vec<_>>()
+        };
+        crate::forms::connected_options(cx, &related, true);
         if crate::document::has_nameable(&cx.dom(), node) {
             cx.page.document_names.changed();
         }
@@ -510,6 +524,7 @@ pub(crate) fn remove(cx: &mut Cx<'_>, node: NodeId, suppress_observers: bool) {
     }
     {
         crate::traversal::before_removal(cx.page, node);
+        crate::forms::leaving_options(cx, node);
         crate::forms::options_changed(cx.page, &[node]);
         if cx.dom().is_connected(node) {
             let active = cx.page.document_state.borrow().focused.filter(|&f| {
@@ -541,6 +556,7 @@ pub(crate) fn remove(cx: &mut Cx<'_>, node: NodeId, suppress_observers: bool) {
         dom.detach(node);
         (parent, siblings.0, siblings.1)
     };
+    crate::element::control_moved(cx, node);
     crate::custom_elements::forms_detached(cx.page, node);
     crate::stylesheets::subtree_removed(cx.page, node);
     if cx.dom().is_html_element(node, "track") {
@@ -658,6 +674,52 @@ pub(crate) fn clone_node(cx: &Cx<'_>, node: NodeId, deep: bool) -> Fallible<Node
     clone_with_registry(cx, node, deep, None)
 }
 
+fn copy_control_values(cx: &Cx<'_>, source: NodeId, target: NodeId, deep: bool) {
+    let pairs = {
+        let d = cx.dom();
+        d.traverse(source)
+            .zip(d.traverse(target))
+            .take(if deep { usize::MAX } else { 1 })
+            .filter(|&(a, b)| {
+                ["input", "textarea", "option"]
+                    .iter()
+                    .any(|tag| d.is_html_element(a, tag) && d.is_html_element(b, tag))
+            })
+            .collect::<Vec<_>>()
+    };
+    for (a, b) in pairs {
+        let mut states = cx.page.form_state.borrow_mut();
+        if let Some(old) = states.get(&a).cloned() {
+            states.insert(
+                b,
+                crate::page::FormControlState {
+                    value: old.value,
+                    checked: old.checked,
+                    selected: old.selected,
+                    initial_selection: old.initial_selection,
+                    ..Default::default()
+                },
+            );
+        }
+        let mut d = cx.dom_mut();
+        let Some(old) = d.element(a) else { continue };
+        let values = (
+            old.checked,
+            old.indeterminate,
+            old.value_empty,
+            old.value_rtl,
+        );
+        if let Some(new) = d.element_mut(b) {
+            (
+                new.checked,
+                new.indeterminate,
+                new.value_empty,
+                new.value_rtl,
+            ) = values;
+        }
+    }
+}
+
 pub(crate) fn clone_with_registry(
     cx: &Cx<'_>,
     node: NodeId,
@@ -671,6 +733,7 @@ pub(crate) fn clone_with_registry(
     if deep {
         let copy = dom.clone_subtree(node);
         drop(dom);
+        copy_control_values(cx, node, copy, true);
         crate::custom_elements::copy_associations(cx.page, node, copy, registry);
         crate::custom_elements::subtree_created(cx.page, copy);
         return Ok(copy);
@@ -706,6 +769,7 @@ pub(crate) fn clone_with_registry(
     let document = dom.owner_document(node);
     dom.adopt_subtree(new, document);
     drop(dom);
+    copy_control_values(cx, node, new, false);
     crate::custom_elements::copy_associations(cx.page, node, new, registry);
     crate::custom_elements::subtree_created(cx.page, new);
     Ok(new)
@@ -1249,12 +1313,14 @@ impl web::ParentNodeImpl for Web {
     ) -> Fallible<Option<NodeId>> {
         check(cx, this)?;
         let parsed = parse_selectors(&selectors)?;
+        crate::validation::before_selector(cx, this, &selectors);
         Ok(catpaw_style::query::query_first(&cx.dom(), this, &parsed))
     }
 
     fn query_selector_all(cx: &mut Cx<'_>, this: NodeId, selectors: String) -> Fallible<ObjectId> {
         check(cx, this)?;
         let parsed = parse_selectors(&selectors)?;
+        crate::validation::before_selector(cx, this, &selectors);
         let items = catpaw_style::query::query_all(&cx.dom(), this, &parsed);
         Ok(collections::static_node_list(cx.page, items))
     }

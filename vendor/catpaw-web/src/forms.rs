@@ -22,15 +22,23 @@ fn is_html(dom: &Dom, el: NodeId, local: &str) -> bool {
 /// The form a control belongs to: the one its `form` attribute names, if
 /// that is a form in the same tree, else the nearest form ancestor.
 pub(crate) fn form_owner(dom: &Dom, control: NodeId) -> Option<NodeId> {
-    if let Some(id) = dom.attr(control, "form") {
+    if let Some(id) = dom.attr(control, "form")
+        && dom.is_connected(control)
+    {
         let root = dom.root_of(control);
-        if id.is_empty() || !dom.is_connected(control) {
+        if id.is_empty() {
             return None;
         }
         return dom
             .descendants(root)
             .find(|&n| dom.attr(n, "id") == Some(id))
             .filter(|&n| is_html(dom, n, "form"));
+    }
+    if let Some(owner) = dom.element(control).and_then(|e| e.form_owner)
+        && dom.contains(owner)
+        && dom.root_of(control) == dom.root_of(owner)
+    {
+        return Some(owner);
     }
     dom.ancestors(control).find(|&a| is_html(dom, a, "form"))
 }
@@ -184,7 +192,7 @@ fn set_selectedness(cx: &Cx<'_>, option: NodeId, value: bool) {
     // Script decided: the select shows what it was told, even nothing.
     let select = {
         let dom = cx.dom();
-        dom.ancestors(option).find(|&a| is_html(&dom, a, "select"))
+        dom.option_owner(option)
     };
     if let Some(select) = select {
         cx.page
@@ -230,7 +238,7 @@ pub(crate) fn select_option(cx: &Cx<'_>, option: NodeId, selected: bool) {
     }
     let others: Vec<NodeId> = {
         let dom = cx.dom();
-        let Some(select) = dom.ancestors(option).find(|&a| is_html(&dom, a, "select")) else {
+        let Some(select) = dom.option_owner(option) else {
             return;
         };
         if dom.attr(select, "multiple").is_some() {
@@ -283,6 +291,219 @@ pub(crate) fn displayed_options(page: &PageState, select: NodeId) -> Vec<NodeId>
         selected.drain(..selected.len() - 1);
     }
     selected
+}
+
+fn update_target(cx: &mut Cx<'_>, select: NodeId, target: NodeId, rebuild: bool) {
+    let multiple = cx.dom().attr(select, "multiple").is_some();
+    let selected = displayed_options(cx.page, select);
+    if multiple && !rebuild {
+        let copies = cx.dom().child_elements(target).collect::<Vec<_>>();
+        for item in copies {
+            let source = cx
+                .page
+                .form_state
+                .borrow()
+                .get(&item)
+                .and_then(|s| s.source_option);
+            if let Some(source) = source {
+                let active = selected.contains(&source);
+                cx.page
+                    .form_state
+                    .borrow_mut()
+                    .entry(item)
+                    .or_default()
+                    .initial_selection = Some(active);
+                if let Some(e) = cx.dom_mut().element_mut(item) {
+                    e.checked = Some(active);
+                }
+            }
+        }
+        return;
+    }
+    let options = if multiple {
+        options_of(&cx.dom(), select)
+    } else {
+        selected.clone()
+    };
+    let fragment = cx
+        .dom_mut()
+        .create_fragment(catpaw_dom::FragmentKind::Plain);
+    for option in options {
+        let dest = if multiple {
+            let Ok(copy) = node::clone_node(cx, option, false) else {
+                continue;
+            };
+            {
+                let mut state = cx.page.form_state.borrow_mut();
+                let entry = state.entry(copy).or_default();
+                entry.source_option = Some(option);
+                entry.selected = None;
+                entry.initial_selection = Some(selected.contains(&option));
+            }
+            let mut d = cx.dom_mut();
+            if let Some(e) = d.element_mut(copy) {
+                e.checked = Some(selected.contains(&option));
+            }
+            d.append_child(fragment, copy);
+            copy
+        } else {
+            fragment
+        };
+        let children = cx.dom().children(option).collect::<Vec<_>>();
+        for child in children {
+            if cx.dom().excluded_from_selectedcontent(child) {
+                continue;
+            }
+            let copy = cx.dom_mut().clone_for_selectedcontent(child);
+            crate::custom_elements::selectedcontent_associations(cx.page, child, copy);
+            crate::custom_elements::subtree_created(cx.page, copy);
+            let mut d = cx.dom_mut();
+            d.append_child(dest, copy);
+        }
+    }
+    node::replace_all(cx, Some(fragment), target);
+}
+
+pub(crate) fn update_content(cx: &mut Cx<'_>, select: NodeId, rebuild: bool) {
+    let targets = {
+        let d = cx.dom();
+        if !d.contains(select) {
+            return;
+        }
+        d.descendants(select)
+            .filter(|&n| {
+                d.is_html_element(n, "selectedcontent")
+                    && d.selectedcontent_owner(n) == Some(select)
+            })
+            .collect::<Vec<_>>()
+    };
+    if let Some(s) = cx.page.form_state.borrow_mut().get_mut(&select) {
+        s.selectedcontent_pending = false;
+    }
+    for target in targets {
+        update_target(cx, select, target, rebuild);
+    }
+    crate::validation::refresh(cx, select);
+}
+
+/// Insertion uses tree-ordered post-connection steps. Moves and removals
+/// queue a single update so listeners observe the old contents until the
+/// microtask checkpoint.
+pub(crate) fn connected_options(cx: &mut Cx<'_>, nodes: &[NodeId], defer: bool) {
+    if nodes.is_empty() {
+        return;
+    }
+    // Batch sibling options before rebuilding their shared display. A
+    // fragment can insert thousands of them in a single operation.
+    let mut targets = Vec::new();
+    let mut choices = std::collections::HashMap::new();
+    {
+        let d = cx.dom();
+        for &node in nodes {
+            if !d.contains(node) || !d.is_connected(node) {
+                continue;
+            }
+            let is_option = is_html(&d, node, "option");
+            let owner = if is_html(&d, node, "selectedcontent") {
+                d.selectedcontent_owner(node)
+            } else if is_option {
+                d.option_owner(node)
+            } else {
+                None
+            };
+            let Some(select) = owner else { continue };
+            let choice = choices.entry(select).or_insert_with(|| {
+                targets.push(select);
+                None
+            });
+            if is_option && option_selected(cx.page, node) && d.attr(select, "multiple").is_none() {
+                *choice = Some(node);
+            }
+        }
+    }
+    for select in targets {
+        if let Some(node) = choices[&select] {
+            let options = options_of(&cx.dom(), select);
+            for other in options {
+                if other != node && option_selected(cx.page, other) {
+                    let mut states = cx.page.form_state.borrow_mut();
+                    let state = states.entry(other).or_default();
+                    if state.selected.is_some() {
+                        state.selected = Some(false)
+                    } else {
+                        state.initial_selection = Some(false)
+                    }
+                }
+            }
+        }
+        if defer {
+            schedule_content(cx.page, select)
+        } else {
+            update_content(cx, select, true)
+        }
+    }
+}
+
+fn schedule_content(page: &PageState, select: NodeId) {
+    let d = page.dom.borrow();
+    if !d.descendants(select).any(|n| {
+        d.is_html_element(n, "selectedcontent") && d.selectedcontent_owner(n) == Some(select)
+    }) {
+        return;
+    }
+    drop(d);
+    {
+        let mut states = page.form_state.borrow_mut();
+        let state = states.entry(select).or_default();
+        if state.selectedcontent_pending {
+            return;
+        }
+        state.selectedcontent_pending = true;
+    }
+    page.queue_microtask(move |cx| {
+        let pending = cx
+            .page
+            .form_state
+            .borrow()
+            .get(&select)
+            .is_some_and(|s| s.selectedcontent_pending);
+        if pending {
+            update_content(cx, select, true);
+        }
+    });
+}
+
+pub(crate) fn leaving_options(cx: &Cx<'_>, root: NodeId) {
+    let options = {
+        let d = cx.dom();
+        if !d.is_element(root) {
+            return;
+        }
+        let Some(select) = d.ancestors(root).find(|&a| is_html(&d, a, "select")) else {
+            return;
+        };
+        let opts = d
+            .traverse(root)
+            .filter(|&n| is_html(&d, n, "option") && d.option_owner(n) == Some(select))
+            .collect::<Vec<_>>();
+        if opts.is_empty() {
+            return;
+        }
+        (select, opts)
+    };
+    let (select, items) = options;
+    let selected = displayed_options(cx.page, select);
+    for id in items {
+        if selected.contains(&id) && !option_selected(cx.page, id) {
+            cx.page
+                .form_state
+                .borrow_mut()
+                .entry(id)
+                .or_default()
+                .initial_selection = Some(true);
+        }
+    }
+    schedule_content(cx.page, select);
 }
 
 /// An option's value: its attribute, or its text.
@@ -987,6 +1208,7 @@ impl web::HTMLSelectElementImpl for Web {
             set_selectedness(cx, option, is_match);
             matched |= is_match;
         }
+        update_content(cx, this, false);
         Ok(())
     }
 
@@ -1006,6 +1228,7 @@ impl web::HTMLSelectElementImpl for Web {
         for (i, option) in options.into_iter().enumerate() {
             set_selectedness(cx, option, i as i32 == index);
         }
+        update_content(cx, this, false);
         Ok(())
     }
 
@@ -1140,6 +1363,10 @@ impl web::HTMLOptionElementImpl for Web {
     fn set_selected(cx: &mut Cx<'_>, this: NodeId, value: bool) -> Fallible<()> {
         node::check(cx, this)?;
         select_option(cx, this, value);
+        let owner = cx.dom().option_owner(this);
+        if let Some(select) = owner {
+            update_content(cx, select, false);
+        }
         Ok(())
     }
 
@@ -1181,7 +1408,7 @@ impl web::HTMLOptionElementImpl for Web {
     fn index(cx: &mut Cx<'_>, this: NodeId) -> Fallible<i32> {
         node::check(cx, this)?;
         let dom = cx.dom();
-        let Some(select) = dom.ancestors(this).find(|&a| is_html(&dom, a, "select")) else {
+        let Some(select) = dom.option_owner(this) else {
             return Ok(0);
         };
         Ok(options_of(&dom, select)
@@ -1193,7 +1420,7 @@ impl web::HTMLOptionElementImpl for Web {
     fn form(cx: &mut Cx<'_>, this: NodeId) -> Fallible<Option<NodeId>> {
         node::check(cx, this)?;
         let dom = cx.dom();
-        let select = dom.ancestors(this).find(|&a| is_html(&dom, a, "select"));
+        let select = dom.option_owner(this);
         Ok(select.and_then(|s| form_owner(&dom, s)))
     }
 }

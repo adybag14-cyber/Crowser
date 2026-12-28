@@ -438,6 +438,11 @@ impl Element for CatNode {
             }
             NonTSPseudoClass::AnyLink => state.intersects(ElementState::VISITED_OR_UNVISITED),
             NonTSPseudoClass::Checked => state.contains(ElementState::CHECKED),
+            NonTSPseudoClass::Valid => state.contains(ElementState::VALID),
+            NonTSPseudoClass::Invalid => state.contains(ElementState::INVALID),
+            NonTSPseudoClass::InRange => state.contains(ElementState::INRANGE),
+            NonTSPseudoClass::OutOfRange => state.contains(ElementState::OUTOFRANGE),
+            NonTSPseudoClass::Default => state.contains(ElementState::DEFAULT),
             NonTSPseudoClass::Disabled => state.contains(ElementState::DISABLED),
             NonTSPseudoClass::Enabled => state.contains(ElementState::ENABLED),
             NonTSPseudoClass::Focus => state.contains(ElementState::FOCUS),

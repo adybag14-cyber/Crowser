@@ -1037,7 +1037,8 @@ fn run_parser_script(cx: &mut Cx<'_>, el: NodeId) {
 
 /// Runs the parser, then lets the rest of the page react to the tree
 /// changes it made. Scripts do not run inside `run`.
-fn parse<R>(page: &PageState, run: impl FnOnce() -> R) -> R {
+fn parse<R>(cx: &mut Cx<'_>, run: impl FnOnce() -> R) -> R {
+    let page = cx.page;
     page.dom.borrow_mut().log_changes(true);
     let result = run();
     let changes = {
@@ -1077,6 +1078,14 @@ fn parse<R>(page: &PageState, run: impl FnOnce() -> R) -> R {
             page.document_names.changed();
         }
     }
+    for &node in inserted.iter().rev() {
+        if page.dom.borrow().is_html_element(node, "input") {
+            crate::element::reconcile_radio(cx, node);
+        }
+    }
+    for &node in &inserted {
+        crate::validation::refresh(cx, node);
+    }
     crate::custom_elements::parser_inserted(page, &inserted);
     mutation_observer::parser_changed(page, &changes);
     result
@@ -1086,7 +1095,7 @@ fn pump(cx: &mut Cx<'_>, stream: &HtmlStream) {
     loop {
         let script = {
             let _span = crate::profile::span("parse", || "html".to_string());
-            parse(cx.page, || stream.pump())
+            parse(cx, || stream.pump())
         };
         let Some(script) = script else { return };
         run_parser_script(cx, script);
@@ -1337,7 +1346,7 @@ pub fn load_document(cx: &mut Cx<'_>, html: &str) {
     crate::settle::with_initiator(page, crate::settle::Initiator::Parser, || {
         stream.push(html);
         pump(cx, &stream);
-        parse(page, || stream.finish());
+        parse(cx, || stream.finish());
     });
     *cx.page.scripts.parser.borrow_mut() = None;
     if cx.page.navigation.borrow().is_some() {
@@ -1456,7 +1465,7 @@ pub(crate) fn document_close(cx: &mut Cx<'_>) {
     let stream = cx.page.scripts.parser.borrow_mut().take();
     cx.page.scripts.script_created_parser.set(false);
     if let Some(stream) = stream {
-        parse(cx.page, || stream.finish());
+        parse(cx, || stream.finish());
         finish_parsing(cx);
     }
 }
@@ -1491,7 +1500,7 @@ pub(crate) fn document_write(cx: &mut Cx<'_>, text: &str) {
 }
 
 fn pump_inserted(cx: &mut Cx<'_>, stream: &HtmlStream, queue: WriteQueue) {
-    while let Some(script) = parse(cx.page, || stream.pump_write(&queue)) {
+    while let Some(script) = parse(cx, || stream.pump_write(&queue)) {
         let blocked = cx.page.scripts.parser_script_depth.get() > 0
             && cx.dom().element(script).is_some_and(|data| {
                 data.has_attr("src")
@@ -1592,7 +1601,10 @@ pub(crate) fn nodes_inserted(cx: &mut Cx<'_>, parent: NodeId, inserted: &[NodeId
                 if dom.is_html_element(n, "img") {
                     images.push(n);
                 }
-                if is_script(&dom, n) {
+                if is_script(&dom, n)
+                    || dom.is_html_element(n, "option")
+                    || dom.is_html_element(n, "selectedcontent")
+                {
                     scripts.push(n);
                 } else if dom.is_html_element(n, "link") || dom.is_html_element(n, "style") {
                     links.push(n);
@@ -1618,9 +1630,17 @@ pub(crate) fn nodes_inserted(cx: &mut Cx<'_>, parent: NodeId, inserted: &[NodeId
         }
         stylesheets::link_changed(cx.page, link, false);
     }
-    for script in scripts {
-        prepare(cx, script, false);
+    let mut options = Vec::new();
+    for item in scripts {
+        if is_script(&cx.dom(), item) {
+            crate::forms::connected_options(cx, &options, false);
+            options.clear();
+            prepare(cx, item, false);
+        } else {
+            options.push(item);
+        }
     }
+    crate::forms::connected_options(cx, &options, false);
 }
 
 /// Called after a character data node's data changed.

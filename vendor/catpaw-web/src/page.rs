@@ -557,6 +557,8 @@ pub struct FormControlState {
     /// selected on its behalf until the selectedness setting algorithm
     /// runs again (options change, `multiple`/`size` change).
     pub no_fallback: bool,
+    pub selectedcontent_pending: bool,
+    pub source_option: Option<NodeId>,
 }
 
 #[derive(Default, Debug)]

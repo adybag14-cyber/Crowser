@@ -73,6 +73,9 @@ pub struct ElementData {
     pub hovered: bool,
     pub pointer_active: bool,
     pub checked: Option<bool>,
+    pub indeterminate: bool,
+    pub constraint_valid: Option<bool>,
+    pub in_range: Option<bool>,
     pub value_empty: Option<bool>,
     /// Direction of the first strong character in a dirty text control.
     pub value_rtl: Option<bool>,
@@ -113,6 +116,9 @@ impl ElementData {
             hovered: false,
             pointer_active: false,
             checked: None,
+            indeterminate: false,
+            constraint_valid: None,
+            in_range: None,
             value_empty: None,
             value_rtl: None,
         }
@@ -567,13 +573,13 @@ impl Dom {
     /// Non-semantic wrappers do not interrupt the relationship between
     /// an option and its select or optgroup. A nested list does.
     pub fn option_owner(&self, option: NodeId) -> Option<NodeId> {
-        let mut group = false;
+        let mut group = self.is_html_element(option, "optgroup");
         for id in self.ancestors(option) {
             let Some(el) = self.element(id).filter(|e| e.is_html()) else {
                 continue;
             };
             match &*el.name.local {
-                "option" | "datalist" => return None,
+                "option" | "datalist" | "hr" | "selectedcontent" => return None,
                 "optgroup" if group => return None,
                 "optgroup" => group = true,
                 "select" => return Some(id),
@@ -581,6 +587,36 @@ impl Dom {
             }
         }
         None
+    }
+
+    /// A selectedcontent under an option, under another selectedcontent
+    /// or within two select elements does not participate in updates.
+    pub fn selectedcontent_owner(&self, target: NodeId) -> Option<NodeId> {
+        let mut owner = None;
+        for n in self.ancestors(target) {
+            let Some(e) = self.element(n).filter(|e| e.is_html()) else {
+                continue;
+            };
+            match &*e.name.local {
+                "select" if owner.is_none() => owner = Some(n),
+                "option" | "select" | "selectedcontent" => return None,
+                _ => {}
+            }
+        }
+        owner
+    }
+
+    pub fn excluded_from_selectedcontent(&self, id: NodeId) -> bool {
+        self.element(id).is_some_and(|e| {
+            if e.is_html() {
+                matches!(
+                    &*e.name.local,
+                    "script" | "frame" | "iframe" | "embed" | "object"
+                )
+            } else {
+                e.name.ns == crate::ns!(svg) && &*e.name.local == "script"
+            }
+        })
     }
 
     pub fn disabled_by_group(&self, option: NodeId) -> bool {
@@ -592,7 +628,7 @@ impl Dom {
                 continue;
             };
             match &*el.name.local {
-                "option" | "datalist" | "select" => return false,
+                "option" | "datalist" | "select" | "hr" => return false,
                 "optgroup" => return el.has_attr("disabled"),
                 _ => (),
             }
@@ -1456,6 +1492,16 @@ impl Dom {
     /// Deep clone without recursive stack growth. Link each copy before
     /// filling it so root updates cost constant time per ordinary node.
     pub fn clone_subtree(&mut self, id: NodeId) -> NodeId {
+        self.clone_tree(id, false)
+    }
+
+    /// The selected-label algorithm excludes active embedded subtrees,
+    /// including those under a clonable shadow root, before construction.
+    pub fn clone_for_selectedcontent(&mut self, id: NodeId) -> NodeId {
+        self.clone_tree(id, true)
+    }
+
+    fn clone_tree(&mut self, id: NodeId, selectedcontent: bool) -> NodeId {
         let result = self.clone_single(id);
         let mut work = vec![(id, result)];
         while let Some((source, copy)) = work.pop() {
@@ -1470,6 +1516,9 @@ impl Dom {
             let mut next = self.first_child(source);
             while let Some(child) = next {
                 next = self.next_sibling(child);
+                if selectedcontent && self.excluded_from_selectedcontent(child) {
+                    continue;
+                }
                 let new = self.clone_single(child);
                 self.append_child(copy, new);
                 if self.first_child(child).is_some()

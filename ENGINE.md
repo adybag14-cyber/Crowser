@@ -847,3 +847,9 @@ The HTTP Fetch path checks Cross-Origin-Resource-Policy on no-CORS responses bef
 ### Fetch response handling
 
 HTTP/1 request fields preserve the first authored spelling after combining duplicates. Header iteration and matching remain case-insensitive. Successful GET responses without compression, an explicit length, freshness metadata or a required digest can feed readable streams as their bodies arrive. A framing error can reject the reader after headers. Event streams keep their existing progressive path. For 421, buffered Fetch and XHR requests permit one attempt on a fresh connection using the same transport policy and the remaining deadline. Response, script and linked stylesheet integrity checks select the strongest supported SHA-2 algorithm and reject a mismatch before exposing the resource. Streaming uploads and all forms of preloading and metadata delivery remain incomplete.
+
+### Form controls and selected labels
+
+Control values, validation and selectedness follow live form ownership. Checked radios are grouped by actual owner, root and name. Input cloning preserves live value, checkedness, dirty flags and indeterminate state. State transitions between text, reflected and file controls preserve the distinctions between attributes and edited values. Radio and select owner changes and input constraint state are used for queries and restyling.
+
+Custom selects refresh selectedcontent in post-connection order or after a move or removal at a microtask checkpoint. Selected labels exclude active embedded subtrees before custom element construction. Multiple selection, cross-registry cloning, picker appearance, deeply nested owners and parser adoption remain partial.
