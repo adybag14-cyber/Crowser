@@ -304,6 +304,7 @@ pub struct Runtime {
     pub(crate) depth: Cell<u32>,
     /// Additional time limit for the current debugger expression.
     pub inspection_timeout: Cell<Option<std::time::Duration>>,
+    pub inspector_turn: Cell<bool>,
     /// A microtask checkpoint is running (they do not nest).
     pub(crate) in_checkpoint: Cell<bool>,
     /// Number of wrapped objects at which the next sweep happens.
@@ -430,6 +431,7 @@ impl Runtime {
                 .expect("symbol allocation cannot fail this early"),
             depth: Cell::new(0),
             inspection_timeout: Cell::new(None),
+            inspector_turn: Cell::new(false),
             in_checkpoint: Cell::new(false),
             sweep_at: Cell::new(4096),
             rejections: RefCell::new(Vec::new()),

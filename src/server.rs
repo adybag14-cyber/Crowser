@@ -661,7 +661,10 @@ pub fn serve(args: Vec<String>) -> Result<u8> {
                 .context("io: use a fresh data directory")?;
             write!(endpoint, "{}\n/devtools/browser/crowser\n", address.port())?;
         }
-        eprintln!("DevTools listening on ws://{address}/devtools/browser/crowser")
+        // A connecting client may parse each stderr chunk immediately.
+        // Format first so it cannot mistake a partial IPv4 address for a URL.
+        let ready = format!("DevTools listening on ws://{address}/devtools/browser/crowser\n");
+        std::io::stderr().lock().write_all(ready.as_bytes())?;
     }
     let state = Arc::new(State {
         opts,

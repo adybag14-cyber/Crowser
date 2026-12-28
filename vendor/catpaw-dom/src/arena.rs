@@ -379,6 +379,7 @@ pub struct Dom {
     fragment_target: Option<NodeId>,
     custom_states: std::collections::HashMap<NodeId, Vec<String>>,
     view_transitions: std::collections::HashMap<NodeId, Vec<String>>,
+    blocked_style_attrs: std::collections::HashSet<NodeId>,
     nodes: SlotMap<NodeId, Node>,
     manual_slots: std::collections::HashMap<NodeId, Vec<NodeId>>,
     pub(crate) disabled_shadow: std::collections::HashSet<String>,
@@ -417,6 +418,7 @@ impl Dom {
             fragment_target: None,
             custom_states: Default::default(),
             view_transitions: Default::default(),
+            blocked_style_attrs: Default::default(),
             manual_slots: Default::default(),
             disabled_shadow: Default::default(),
             changes: None,
@@ -748,6 +750,21 @@ impl Dom {
         let inert = self.create_document(DocumentData::default());
         self.template_document = Some(inert);
         inert
+    }
+
+    /// The attribute remains readable from the DOM even when a source
+    /// policy prevents it from participating in the cascade.
+    pub fn block_inline_style(&mut self, id: NodeId, blocked: bool) {
+        if if blocked {
+            self.blocked_style_attrs.insert(id)
+        } else {
+            self.blocked_style_attrs.remove(&id)
+        } {
+            self.log(Change::Data(id));
+        }
+    }
+    pub fn inline_style_allowed(&self, id: NodeId) -> bool {
+        !self.blocked_style_attrs.contains(&id)
     }
 
     /// The active transition and its types belong to the transition root.
@@ -1382,6 +1399,7 @@ impl Dom {
         while let Some(n) = stack.pop() {
             self.custom_states.remove(&n);
             self.view_transitions.remove(&n);
+            self.blocked_style_attrs.remove(&n);
             if let Some(node) = self.nodes.remove(n) {
                 let mut c = node.first_child;
                 while let Some(child) = c {

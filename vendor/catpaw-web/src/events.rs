@@ -289,6 +289,9 @@ fn activate_content_handler(cx: &mut Cx<'_>, owner: EventTargetRef, type_: &str)
         return;
     };
     let url = cx.page.url.borrow().to_string();
+    if !crate::csp::inline(cx.page, "script-src-attr", &source, None) {
+        return;
+    }
     let compiled = match cx.script.compile_function(&["event"], &source, &url) {
         Ok(callback) => Some(callback),
         Err(e) => {

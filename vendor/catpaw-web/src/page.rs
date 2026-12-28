@@ -115,6 +115,8 @@ pub struct PageConfig {
     pub block_popups: bool,
     /// Inherited policy from embedding elements and response sandbox directives.
     pub sandbox_scripts: bool,
+    /// DevTools override for this target, read before response processing.
+    pub ignore_source_policy: bool,
     pub sandbox_origin: bool,
     pub sandbox_domain: bool,
     /// A fixed time origin (Unix milliseconds) for repeatable runs.
@@ -183,6 +185,7 @@ impl Default for PageConfig {
             track_scripts: false,
             block_popups: false,
             sandbox_scripts: false,
+            ignore_source_policy: false,
             sandbox_origin: false,
             sandbox_domain: false,
             time_origin_unix_ms: None,

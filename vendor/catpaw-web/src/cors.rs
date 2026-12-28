@@ -64,6 +64,15 @@ pub struct Outgoing {
 }
 
 fn local_request(page: &PageState, out: &Outgoing) -> Option<crate::net::NetResult> {
+    if matches!(out.url.scheme(), "data" | "blob")
+        && matches!(
+            out.kind,
+            RequestKind::Xhr | RequestKind::Fetch | RequestKind::Beacon
+        )
+        && !crate::csp::external(page, "connect-src", &out.url, None)
+    {
+        return Some(Err("Blocked by Content Security Policy".into()));
+    }
     if out.url.scheme() == "blob" {
         if out.method != "GET" {
             return Some(Err("Blob URLs require GET".into()));

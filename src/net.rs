@@ -251,6 +251,7 @@ impl Session {
         opt.page.permissions.clone_from(&j.permissions);
         opt.page.controller_poll = j.observe_http;
         opt.page.track_scripts = j.observe_http && j.track_scripts;
+        opt.page.ignore_source_policy = j.observe_http && j.ignore_source_policy;
         opt.page.timezone_name = j.emulation["timezoneId"].as_str().map(str::to_owned);
         opt.page.locale_override = j.emulation["locale"].as_str().map(str::to_owned);
         opt.page

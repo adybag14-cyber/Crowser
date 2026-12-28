@@ -33,6 +33,7 @@ pub struct ScriptState {
     pub(crate) fragment_handled: Cell<bool>,
     pub(crate) script_url_sequence: Cell<u64>,
     pub(crate) script_url_blocked: Cell<bool>,
+    pub(crate) csp: crate::csp::State,
     /// The parser of the document being loaded or rewritten.
     parser: RefCell<Option<Rc<HtmlStream>>>,
     /// The active parser was created by `document.open()`.
@@ -87,7 +88,9 @@ pub fn response_metadata(page: &PageState, headers: &[(String, String)], source:
     }
     for (name, value) in headers {
         if name.eq_ignore_ascii_case("content-security-policy") {
-            crate::script_url::apply_policy(page, value);
+            crate::csp::install(page, value, false);
+        } else if name.eq_ignore_ascii_case("content-security-policy-report-only") {
+            crate::csp::install(page, value, true);
         }
         if name.eq_ignore_ascii_case("referrer-policy")
             && let Some(policy) = crate::referrer::from_header(value)
@@ -549,6 +552,17 @@ fn prepare(cx: &mut Cx<'_>, el: NodeId, parser_inserted: bool) {
         (src, kind, flags.0, flags.1)
     };
     let module = kind == ScriptKind::Module;
+    if src.is_none() && crate::csp::active(cx.page) {
+        let dom = cx.dom();
+        if !crate::csp::inline(
+            cx.page,
+            "script-src-elem",
+            &child_text_content(&dom, el),
+            dom.attr(el, "nonce"),
+        ) {
+            return;
+        }
+    }
 
     if kind == ScriptKind::ImportMap {
         if src.is_none() {
@@ -603,6 +617,12 @@ fn prepare(cx: &mut Cx<'_>, el: NodeId, parser_inserted: bool) {
         });
         return;
     };
+    if !crate::csp::external(cx.page, "script-src-elem", &url, cx.dom().attr(el, "nonce")) {
+        queue_task(cx.page, "script policy error", move |cx| {
+            fire_simple(cx, el, "error")
+        });
+        return;
+    }
     let mut request = NetRequest::get(url.clone(), RequestKind::Script);
     let policy = script_policy(cx.page, el);
     request.referrer = crate::referrer::determine(policy, &cx.page.url.borrow(), &url);
@@ -891,6 +911,8 @@ fn parse<R>(page: &PageState, run: impl FnOnce() -> R) -> R {
                     }
                 }
             }
+            crate::csp::meta(page, node);
+            crate::csp::style_attribute(page, node);
             crate::refresh::meta(page, node);
             stylesheets::link_changed(page, node, true);
             crate::frames::iframe_changed(page, node);
@@ -1148,7 +1170,13 @@ pub fn load_document(cx: &mut Cx<'_>, html: &str) {
         load_xml(cx, html, mime);
         return;
     }
-    if !cx.page.config.sandbox_scripts {
+    if !cx.page.config.sandbox_scripts
+        && !crate::csp::active(cx.page)
+        && !html
+            .as_bytes()
+            .windows(23)
+            .any(|word| word.eq_ignore_ascii_case(b"content-security-policy"))
+    {
         preload_scripts(cx.page, html);
     }
     let stream = new_stream(cx);
@@ -1372,6 +1400,19 @@ pub(crate) fn nodes_inserted(cx: &mut Cx<'_>, parent: NodeId, inserted: &[NodeId
     if cx.dom().is_html_element(parent, "picture") {
         crate::canvas::update_picture(cx.page, parent);
     }
+    if crate::csp::active(cx.page) {
+        let nodes = {
+            let dom = cx.dom();
+            inserted
+                .iter()
+                .flat_map(|&n| dom.traverse(n))
+                .filter(|&id| dom.attr(id, "style").is_some())
+                .collect::<Vec<_>>()
+        };
+        for node in nodes {
+            crate::csp::style_attribute(cx.page, node)
+        }
+    }
     let mut images = Vec::new();
     let (scripts, links, named): (Vec<NodeId>, Vec<NodeId>, bool) = {
         let dom = cx.dom();
@@ -1394,6 +1435,7 @@ pub(crate) fn nodes_inserted(cx: &mut Cx<'_>, parent: NodeId, inserted: &[NodeId
         }
         for &node in inserted {
             for n in dom.traverse(node) {
+                crate::csp::meta(cx.page, n);
                 crate::refresh::meta(cx.page, n);
                 if dom.is_html_element(n, "img") {
                     images.push(n);

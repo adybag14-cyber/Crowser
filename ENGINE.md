@@ -779,3 +779,9 @@ With automatic attachment enabled, a page session observes dedicated workers cre
 ### Request interception at the transport boundary
 
 CDP Fetch can pause asynchronous Fetch, XHR, linked CSS, asynchronous scripts, beacons and image loads. Request IDs refer to real pending continuations. Responses resume the original consumer with their status, headers and raw bytes. Valid non-CSS types remain blocked on standards-mode documents. Same-origin missing or malformed types may fall back to CSS when nosniff is absent. The controller can change outgoing data, continue a request through the page client, supply a response or fail it. URL changes for subresources stay within the original origin. Synchronous parser fetches, arbitrary cross-origin rewrites, response-stage interception and independent per-worker routing are incomplete.
+
+### Document source policy and local navigation
+
+The document enforces a subset of [Content Security Policy Level 3](https://www.w3.org/TR/CSP3/). HTTP policies and head metadata constrain scripts, inline handlers, style elements and attributes, string compilation, Fetch, XHR and WebSockets. Enforcing source lists intersect. Report-only response policies queue local violation events without blocking. Selected host and scheme expressions, inline nonces and hashes are supported. The inspector can explicitly override source policy for future loads in its own session. Sandbox and frame restrictions still apply. Full source expression matching, reporting endpoints, every destination, strict dynamic trust propagation, policy inheritance and the complete event interface remain open. Use trusted pages and isolated automation.
+
+Navigation to about:blank replaces the top realm without an HTTP request. The document inherits the requested fragment, clears prior markup and follows the normal session history commit path.

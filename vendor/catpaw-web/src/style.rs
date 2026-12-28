@@ -246,7 +246,10 @@ fn edit<R>(
     if changed {
         match target {
             Declaration::Inline(element) => {
-                element::set_attr(cx, element, "style", style.css_text())?
+                let previous = cx.page.scripts.csp.cssom_write.replace(true);
+                let result = element::set_attr(cx, element, "style", style.css_text());
+                cx.page.scripts.csp.cssom_write.set(previous);
+                result?
             }
             Declaration::Rule(rule) => crate::cssom::set_declarations(cx, rule, style.css_text())?,
             Declaration::Computed(..) => unreachable!(),

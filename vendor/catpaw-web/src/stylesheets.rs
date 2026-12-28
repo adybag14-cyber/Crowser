@@ -217,10 +217,27 @@ pub(crate) fn style_inserted(page: &PageState, el: NodeId) {
     } {
         return;
     }
+    let allowed = if crate::csp::active(page) {
+        let dom = page.dom.borrow();
+        crate::csp::style_element(
+            page,
+            el,
+            &child_text_content(&dom, el),
+            dom.attr(el, "nonce"),
+        )
+    } else {
+        true
+    };
     scripting::block_load(page);
     crate::event_loop::queue_task(page, "style loaded", move |cx| {
         if cx.dom().contains(el) {
-            events::fire(cx, EventTargetRef::Node(el), "load", false, false);
+            events::fire(
+                cx,
+                EventTargetRef::Node(el),
+                if allowed { "load" } else { "error" },
+                false,
+                false,
+            );
         }
         scripting::unblock_load(cx.page);
     });
@@ -270,6 +287,17 @@ pub(crate) fn link_changed(page: &PageState, el: NodeId, parser_inserted: bool) 
         return;
     };
 
+    if !crate::csp::external(
+        page,
+        "style-src-elem",
+        &url,
+        page.dom.borrow().attr(el, "nonce"),
+    ) {
+        crate::event_loop::queue_task(page, "stylesheet policy error", move |cx| {
+            events::fire(cx, EventTargetRef::Node(el), "error", false, false);
+        });
+        return;
+    }
     let blocks_scripts = parser_inserted
         && media_applies(page, media.as_deref())
         && !inactive_alternate(page, &page.dom.borrow(), el);
@@ -526,6 +554,9 @@ fn element_sheet(page: &PageState, dom: &Dom, node: NodeId) -> Option<(u64, Rc<s
                 return None;
             }
             let raw = child_text_content(dom, node);
+            if !crate::csp::style_element(page, node, &raw, dom.attr(node, "nonce")) {
+                return None;
+            }
             raw.trim()
                 .strip_prefix("<![CDATA[")
                 .and_then(|t| t.strip_suffix("]]>"))

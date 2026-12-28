@@ -10043,3 +10043,110 @@ fn observers_keep_an_embedded_targets_identity_and_measure_its_own_document() {
     ]);
     assert_eq!(out, json!([[true, 220, 40], [true, 8, 142]]));
 }
+
+#[test]
+fn stop_then_blank_navigation_discards_the_previous_realm() {
+    let result = json(&[
+        "eval",
+        "https://fixture.test/path",
+        "--html",
+        r#"<!doctype html><title>Previous</title><script>window.old=42;window.stop();location.href='about:blank#end'</script>"#,
+        "--script",
+        "[location.href,document.title,typeof old,document.body.childElementCount]",
+    ]);
+    assert_eq!(result, json!(["about:blank#end", "", "undefined", 0]));
+}
+
+#[test]
+fn document_source_lists_check_inline_scripts_events_styles_and_string_compilation() {
+    let result = json(&[
+        "eval",
+        "https://fixture.test/",
+        "--html",
+        r#"<!doctype html>
+        <script>
+          window.events=[];
+          document.addEventListener('securitypolicyviolation',e=>events.push(e.effectiveDirective+' '+e.blockedURI));
+        </script>
+        <meta http-equiv=Content-Security-Policy content="script-src 'nonce-ok' 'unsafe-inline';style-src 'nonce-css';connect-src 'none'">
+        <script>window.bad=1</script>
+        <script nonce=ok>
+          window.good=1;
+          try { eval('window.bad=2') } catch(e){ window.compile=e.name }
+          fetch('data:text/plain,body').then(()=>window.bad=3,()=>window.denied=true);
+        </script>
+        <style nonce=css>button{color:green}</style>
+        <style>button{color:blue}</style>
+        <button style="color:red" onclick="window.bad=4">Policy</button>"#,
+        "--script",
+        r#"(async()=>{
+          const b=document.querySelector('button');
+          b.click();
+          await new Promise(r=>setTimeout(r,1));
+          return [good,typeof bad,compile,denied,b.getAttribute('style'),getComputedStyle(b).color,[...new Set(events)].sort()];
+        })()"#,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            1,
+            "undefined",
+            "EvalError",
+            true,
+            "color:red",
+            "rgb(0, 128, 0)",
+            [
+                "connect-src data",
+                "script-src eval",
+                "script-src-attr inline",
+                "script-src-elem inline",
+                "style-src-attr inline",
+                "style-src-elem inline"
+            ]
+        ])
+    );
+}
+
+#[test]
+fn multiple_source_policies_intersect_and_attribute_cssom_writes_still_work() {
+    let result = json(&[
+        "eval",
+        "https://fixture.test/",
+        "--html",
+        r#"<!doctype html>
+        <meta http-equiv=Content-Security-Policy content="default-src 'none';script-src 'nonce-a' 'nonce-b'">
+        <meta http-equiv=Content-Security-Policy content="script-src 'nonce-a';script-src 'nonce-b'">
+        <script nonce=b>window.bad=1</script><script nonce=a>window.good=1</script>
+        <p>Text</p>"#,
+        "--script",
+        r#"(()=>{ const p=document.querySelector('p');
+            p.setAttribute("style","color:red");
+            const before=getComputedStyle(p).color;
+            p.style.color="lime";
+            return [good,typeof bad,before,getComputedStyle(p).color];
+        })()"#,
+    ]);
+    assert_eq!(
+        result,
+        json!([1, "undefined", "rgb(0, 0, 0)", "rgb(0, 255, 0)"])
+    );
+}
+
+#[test]
+fn click_listener_can_disable_a_changed_submitter() {
+    let result = json(&[
+        "eval",
+        "https://fixture.test/",
+        "--html",
+        "<form><input></form>",
+        "--script",
+        r#"(()=>{
+            let n=0,form=document.forms[0],field=form.querySelector("input");
+            form.onsubmit=e=>{e.preventDefault();n++};
+            field.onclick=()=>{field.type="submit";field.disabled=true};
+            field.click();
+            return [field.type,field.disabled,n];
+        })()"#,
+    ]);
+    assert_eq!(result, json!(["submit", true, 0]));
+}

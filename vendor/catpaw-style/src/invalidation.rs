@@ -181,9 +181,11 @@ impl StyleEngine {
                 };
             }
         }
-        if slot.attrs != el.attrs {
-            let style = el.attr("style");
-            if attr_of(&slot.attrs, "style") != style {
+        let style = el.attr("style").filter(|_| dom.inline_style_allowed(id));
+        if slot.attrs != el.attrs || slot.style_attribute.is_some() != style.is_some() {
+            if attr_of(&slot.attrs, "style") != style
+                || slot.style_attribute.is_some() != style.is_some()
+            {
                 slot.style_attribute = style.map(|css| {
                     let block =
                         parse_style_attribute(css, url_data, None, quirks, CssRuleType::Style);

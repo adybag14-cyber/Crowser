@@ -350,7 +350,17 @@ pub(crate) fn blob_response(
 }
 
 /// Fetches `request` on the calling thread.
+fn blocked_connect(page: &PageState, request: &NetRequest) -> bool {
+    matches!(
+        request.kind,
+        RequestKind::Xhr | RequestKind::Fetch | RequestKind::Beacon
+    ) && !crate::csp::external(page, "connect-src", &request.url, None)
+}
+
 pub fn fetch_blocking(page: &PageState, request: NetRequest) -> NetResult {
+    if blocked_connect(page, &request) {
+        return Err("Blocked by Content Security Policy".into());
+    }
     if let Some(result) = local_response(page, &request.url) {
         return result;
     }
@@ -379,6 +389,12 @@ pub fn start_request(
     request: NetRequest,
     callback: impl FnOnce(&mut Cx<'_>, NetResult) + 'static,
 ) -> Option<u64> {
+    if blocked_connect(page, &request) {
+        crate::event_loop::queue_task(page, "connection blocked", move |cx| {
+            callback(cx, Err("Blocked by Content Security Policy".into()))
+        });
+        return None;
+    }
     if let Some(result) = local_response(page, &request.url) {
         crate::event_loop::queue_task(page, "data URL", move |cx| callback(cx, result));
         return None;

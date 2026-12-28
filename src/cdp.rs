@@ -1274,6 +1274,9 @@ impl Connection {
             .unwrap_or(&self.b.current)
             .clone();
         self.b.config.track_scripts = self.track_code_on(&target);
+        self.b.config.ignore_source_policy = self
+            .enabled
+            .contains(&format!("{}:ignoreSourcePolicy", self.sid));
         if !self.intercepts.is_empty() && (m.starts_with("Fetch.") || m.starts_with("Page.")) {
             self.prepare_routes(&target);
         }
@@ -1281,6 +1284,7 @@ impl Connection {
         let command_result = self.command(m, &v["params"]);
         self.b.config.navigation_cancel = None;
         self.b.config.routes.clear();
+        self.b.config.ignore_source_policy = false;
         self.b.config.inspector_bindings.clear();
         match command_result {
             Ok(data) => {
@@ -1609,6 +1613,14 @@ impl Connection {
                     .entry(self.b.current.clone())
                     .or_insert_with(|| json!({}))["touches"] = touches.into();
                 self.apply_device()?;
+            }
+            "Page.setBypassCSP" => {
+                let name = format!("{}:ignoreSourcePolicy", self.sid);
+                if p["enabled"] == true {
+                    self.enabled.insert(name);
+                } else {
+                    self.enabled.remove(&name);
+                }
             }
             "Emulation.setScriptExecutionDisabled" => self.b.config.javascript = p["value"] != true,
             "Emulation.setDefaultBackgroundColorOverride" => {
@@ -2120,10 +2132,7 @@ impl Connection {
             | "Performance.disable"
             | "Accessibility.enable"
             | "Accessibility.disable"
-            | "Security.enable"
-            | "Page.setBypassCSP"
-                if !matches!(m, "Page.setBypassCSP") || p["enabled"] != true =>
-            {
+            | "Security.enable" => {
                 if m.ends_with(".enable") {
                     self.enabled.insert(format!("{}:{m}", self.sid));
                 } else if m.ends_with(".disable") {

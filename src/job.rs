@@ -40,6 +40,8 @@ pub struct Job {
     #[serde(skip)]
     pub track_scripts: bool,
     #[serde(skip)]
+    pub ignore_source_policy: bool,
+    #[serde(skip)]
     pub routes: Vec<(Option<String>, regex::Regex)>,
     #[serde(skip)]
     pub pause_for_auth: bool,
@@ -126,6 +128,7 @@ impl Default for Job {
             observe_http: false,
             inspector_bindings: Vec::new(),
             track_scripts: false,
+            ignore_source_policy: false,
             routes: Vec::new(),
             pause_for_auth: false,
             denied_response: None,

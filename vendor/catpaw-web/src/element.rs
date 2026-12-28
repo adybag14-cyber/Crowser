@@ -74,7 +74,11 @@ fn attribute_changed(
         crate::overlays::changed(cx, el, local, old.as_deref(), new.as_deref());
     }
     if namespace.unwrap_or_default().is_empty() && matches!(local, "http-equiv" | "content") {
+        crate::csp::meta(cx.page, el);
         crate::refresh::meta(cx.page, el);
+    }
+    if local == "style" && namespace.unwrap_or_default().is_empty() {
+        crate::csp::style_attribute(cx.page, el);
     }
     if local.starts_with("on") {
         events::content_handler_changed(cx.page, el, local);

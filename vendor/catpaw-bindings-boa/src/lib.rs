@@ -81,6 +81,27 @@ fn offset_time_zone(minutes: i32) -> Option<String> {
 }
 
 impl HostHooks for Hooks {
+    fn ensure_can_compile_strings(
+        &self,
+        _realm: boa_engine::realm::Realm,
+        _parameters: &[boa_engine::JsString],
+        _body: &boa_engine::JsString,
+        _direct: bool,
+        context: &mut Context,
+    ) -> boa_engine::JsResult<()> {
+        if let Some(rt) = rt::try_runtime(context)
+            && !rt.inspector_turn.get()
+            && !catpaw_web::csp::allow_compile(&rt.page)
+        {
+            return Err(boa_engine::JsNativeError::eval()
+                .with_message(
+                    "Refused to evaluate a string under the document's Content Security Policy",
+                )
+                .into());
+        }
+        Ok(())
+    }
+
     /// `Date` shows local time in the page's configured zone, never the
     /// host's: a run prints the same dates wherever it runs, and sites
     /// learn nothing of the machine's zone.
@@ -461,7 +482,10 @@ impl BoaPage {
             root: rt::root(evaluate.into()),
             kind: catpaw_js::CallbackKind::Function,
         };
-        self.with_cx(|cx| {
+        // This bridge evaluates a host command. Restore the page policy
+        // before a queued task, timer or promise continuation can run.
+        let previous = self.runtime.inspector_turn.replace(true);
+        let result = self.with_cx(|cx| {
             cx.script
                 .call(
                     &callback,
@@ -469,7 +493,9 @@ impl BoaPage {
                     &[Value::String(source.to_owned())],
                 )
                 .map_err(|e| cx.script.describe_exception(&e))
-        })
+        });
+        self.runtime.inspector_turn.set(previous);
+        result
     }
 
     /// Evaluates `source` and renders the result the way a console would.

@@ -171,7 +171,9 @@ pub(crate) fn click_with(
         return;
     }
     let updated = after_click(&cx.dom(), el, target);
-    if let Some((control, behavior)) = updated {
+    if let Some((control, behavior)) = updated
+        && !is_disabled(&cx.dom(), control)
+    {
         run_behavior(cx, el, control, behavior, trusted);
     }
 }

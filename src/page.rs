@@ -206,7 +206,21 @@ impl Session {
                 );
                 options.document_start = Some(platform.into());
             }
-            if !self.init.is_empty() {
+            if !self.init.is_empty() && j.observe_http {
+                // Controller scripts are not parser-created author nodes. Run
+                // them before the parser without altering the document bytes.
+                let mut source = options
+                    .document_start
+                    .as_deref()
+                    .unwrap_or_default()
+                    .to_owned();
+                for init in &self.init {
+                    source.push_str("\n;try{\n");
+                    source.push_str(init);
+                    source.push_str("\n}catch(error){console.error(error)}\n");
+                }
+                options.document_start = Some(source.into());
+            } else if !self.init.is_empty() {
                 let source = self.init.join("\n;\n").replace("</script", "<\\/script");
                 let pre = format!("<script>{source}\ndocument.currentScript?.remove()</script>");
                 let offset = html

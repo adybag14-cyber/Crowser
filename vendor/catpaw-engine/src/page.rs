@@ -1171,6 +1171,24 @@ impl Page {
                 request.body.clone(),
             ),
         };
+        // The initial empty document and explicit blank navigations never
+        // go through the HTTP transport. Still replace the realm, close
+        // outstanding requests and commit the requested history entry.
+        if url.scheme() == "about"
+            && url.path().eq_ignore_ascii_case("blank")
+            && method == "GET"
+            && request.download.is_none()
+            && request.local_html.is_none()
+        {
+            return self.install_top_document(
+                DocumentInfo::local(&url, ""),
+                "",
+                method,
+                target,
+                request.replace || request.reload,
+                referrer,
+            );
+        }
         // Resolve blob URLs in the source document's own object URL
         // registry, never at the network or on the host filesystem.
         if target.is_none()
@@ -3567,6 +3585,7 @@ impl Page {
             .scope_boa(scope)
             .ok_or("Execution context was destroyed.")?;
         let runtime = boa.runtime().clone();
+        let previous = runtime.inspector_turn.replace(true);
         let result = boa.with_cx(|cx| {
             let transform = cx
                 .script
@@ -3592,8 +3611,9 @@ impl Page {
                 .call(&cb, &Value::Undefined, &[value, Value::Bool(thrown)])
                 .map(Ok)
                 .map_err(|e| cx.script.describe_exception(&e))
-        })?;
-        match result {
+        });
+        runtime.inspector_turn.set(previous);
+        match result? {
             Ok(value) => {
                 let state = Rc::downgrade(boa.page());
                 let slot = Rc::new(RefCell::new(None));
