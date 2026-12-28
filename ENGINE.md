@@ -825,3 +825,7 @@ Grid sizing refreshes every dependent contribution before rerunning a track axis
 ### Content visibility and remembered sizes
 
 The layout engine can omit offscreen auto content with a one-viewport pre-render margin. Scroll targets, focus and top-layer descendants can make content relevant. A synchronous geometry query can temporarily lay out a skipped branch. The measured tree is kept separate from painting, hit testing and observers. Hidden descendants cannot receive focus through the usual focus method. A visibility change can deliver a ContentVisibilityAutoStateChangeEvent. During rendering the engine samples [last remembered sizes](https://drafts.csswg.org/css-sizing-4/#last-remembered) in logical axes, using them when content is skipped. Descendant animation suppression, selection relevance, nested scrollports and observer timing are incomplete.
+
+### Single CLI reads
+
+For eligible CLI HTML and metadata reads, the caller can return passive results without creating a separate JS thread. Rich pages reuse the already fetched response on a page stack. File reads, multiple inputs, custom proxies and short deadlines retain the original worker path. Active content still runs in the normal browser. A transport timeout covers the redirect chain.

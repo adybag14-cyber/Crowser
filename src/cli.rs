@@ -1,7 +1,7 @@
 use crate::{
     job::{COMMANDS, Job, failure},
     net::Session,
-    render::{Output, render},
+    render::{Output, ReadStart, begin_read, render, render_page},
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde_json::{Value as V, json};
@@ -334,13 +334,29 @@ pub fn run(args: Vec<String>) -> Result<u8> {
             let name = id.clone();
             let until = std::time::Instant::now() + std::time::Duration::from_millis(j.timeout_ms);
             let (tx, rx) = std::sync::mpsc::sync_channel(1);
-            let handle = std::thread::Builder::new()
-                .name(format!("page-{name}"))
-                .stack_size(crate::STACK)
-                .spawn(move || {
-                    let result = render(&mut sess, &j, &name);
+            let work = if many {
+                ReadStart::Page(None)
+            } else {
+                begin_read(&mut sess, &j, &name)
+            };
+            let handle = match work {
+                ReadStart::Finished(result) => {
                     let _ = tx.send((sess, result));
-                })?;
+                    None
+                }
+                ReadStart::Page(prepared) => Some(
+                    std::thread::Builder::new()
+                        .name(format!("page-{name}"))
+                        .stack_size(crate::STACK)
+                        .spawn(move || {
+                            let result = match prepared {
+                                Some(input) => render_page(&mut sess, &j, &name, *input),
+                                None => render(&mut sess, &j, &name),
+                            };
+                            let _ = tx.send((sess, result));
+                        })?,
+                ),
+            };
             results.push((id, until, rx, handle))
         }
         for (id, until, rx, handle) in results {
@@ -349,7 +365,9 @@ pub fn run(args: Vec<String>) -> Result<u8> {
             let (sess, result) =
                 match rx.recv_timeout(until.saturating_duration_since(std::time::Instant::now())) {
                     Ok(pair) => {
-                        let _ = handle.join();
+                        if let Some(handle) = handle {
+                            let _ = handle.join();
+                        }
                         pair
                     }
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => (

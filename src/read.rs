@@ -46,7 +46,8 @@ pub fn collapse(s: &str) -> String {
     s.split_ascii_whitespace().collect::<Vec<_>>().join(" ")
 }
 pub fn title(d: &Dom) -> String {
-    first(d, d.document(), "title")
+    d.descendants(d.document())
+        .find(|&node| d.is_html_element(node, "title"))
         .map(|n| collapse(&d.text_content(n)))
         .unwrap_or_default()
 }
@@ -112,7 +113,9 @@ impl<'a> Reader<'a> {
         folder: Option<&std::path::Path>,
     ) -> Result<Self> {
         let root = selected_root(dom, job)?;
-        let base = first(dom, dom.document(), "base[href]")
+        let base = dom
+            .descendants(dom.document())
+            .find(|&node| dom.is_html_element(node, "base") && dom.attr(node, "href").is_some())
             .and_then(|id| url.join(dom.attr(id, "href")?).ok())
             .unwrap_or_else(|| url.clone());
         // Avoid building a style tree on documents with only browser defaults.

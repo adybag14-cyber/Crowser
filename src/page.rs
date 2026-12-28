@@ -121,31 +121,7 @@ impl Session {
         let mut parsed = None;
         if needs_script && html.contains("type=") && !interactive && !j.wants("data") {
             let dom = parse_source(&html, &url, true);
-            needs_script = dom.descendants(dom.document()).any(|id| {
-                let Some(el) = dom.element(id) else {
-                    return false;
-                };
-                match read::tag(&dom, id) {
-                    "script" => {
-                        let mime = el
-                            .attr("type")
-                            .unwrap_or_default()
-                            .split(';')
-                            .next()
-                            .unwrap_or("")
-                            .trim()
-                            .to_ascii_lowercase();
-                        mime.is_empty()
-                            || mime == "module"
-                            || mime.contains("javascript")
-                            || mime.contains("ecmascript")
-                            || mime == "text/jscript"
-                            || mime == "text/livescript"
-                    }
-                    "iframe" | "frame" | "object" | "embed" => true,
-                    _ => el.attrs.iter().any(|a| a.local().starts_with("on")),
-                }
-            });
+            needs_script = active_elements(&dom);
             parsed = Some(dom)
         }
         let refresh = response_fields
@@ -476,6 +452,34 @@ fn prepare_scripts(
         sources,
     ))
 }
+pub(crate) fn active_elements(dom: &Dom) -> bool {
+    dom.descendants(dom.document()).any(|id| {
+        let Some(el) = dom.element(id) else {
+            return false;
+        };
+        match read::tag(dom, id) {
+            "script" => {
+                let mime = el
+                    .attr("type")
+                    .unwrap_or_default()
+                    .split(';')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
+                mime.is_empty()
+                    || mime == "module"
+                    || mime.contains("javascript")
+                    || mime.contains("ecmascript")
+                    || mime == "text/jscript"
+                    || mime == "text/livescript"
+            }
+            "iframe" | "frame" | "object" | "embed" => true,
+            _ => el.attrs.iter().any(|a| a.local().starts_with("on")),
+        }
+    })
+}
+
 fn has_active_markup(html: &str) -> bool {
     // A conservative scan keeps pages with event attributes on the active path.
     // False positives cost a realm, false negatives would change the result.

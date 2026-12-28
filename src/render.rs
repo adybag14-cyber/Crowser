@@ -66,13 +66,16 @@ impl Tab {
         Ok(data)
     }
 }
-pub fn render(session: &mut Session, j: &Job, id: &str) -> Result<Output> {
-    let start = Instant::now();
-    let prepared = session.prepare(j, false)?;
-    // A passive whole-document HTML job never observes node identity.
-    // Fetch, decoding, network policy, cookie storage and deadlines are
-    // shared with the tree-building path. A fallback uses the same bytes.
-    if j.kind == "html"
+/// A single HTML or metadata read can finish on the CLI thread if no
+/// page script, layout, selector or user callback can run. All other
+/// jobs keep the sized page stack and the outer worker deadline.
+pub(crate) enum ReadStart {
+    Finished(Result<Output>),
+    Page(Option<Box<crate::page::Prepared>>),
+}
+
+fn plain_read(session: &Session, j: &Job) -> bool {
+    matches!(j.kind.as_str(), "html" | "metadata")
         && j.selector.is_empty()
         && j.actions.is_empty()
         && j.wait_for.is_empty()
@@ -82,38 +85,133 @@ pub fn render(session: &mut Session, j: &Job, id: &str) -> Result<Output> {
         && j.block.is_empty()
         && j.block_hosts.is_empty()
         && session.init.is_empty()
-        && prepared.input.mime == "text/html"
-        && !prepared
-            .input
+        && !j.wants("data")
+}
+
+pub(crate) fn begin_read(session: &mut Session, j: &Job, id: &str) -> ReadStart {
+    if !plain_read(session, j)
+        || !j.proxy.is_empty()
+        || j.timeout_ms < 1000
+        || !(j.html.is_some() || j.url.starts_with("http://") || j.url.starts_with("https://"))
+    {
+        return ReadStart::Page(None);
+    }
+    let prepared = match session.prepare(j, false) {
+        Ok(ready) => ready,
+        Err(e) => return ReadStart::Finished(Err(e)),
+    };
+    match passive(session, j, id, &prepared) {
+        Ok(None) => ReadStart::Page(Some(Box::new(prepared))),
+        Ok(Some(output)) => ReadStart::Finished(Ok(output)),
+        Err(e) => ReadStart::Finished(Err(e)),
+    }
+}
+
+fn passive(
+    session: &mut Session,
+    j: &Job,
+    id: &str,
+    prepared: &crate::page::Prepared,
+) -> Result<Option<Output>> {
+    let input = &prepared.input;
+    if input.mime != "text/html"
+        || input
             .response_fields
             .iter()
             .any(|(k, _)| k.eq_ignore_ascii_case("refresh"))
-        && let Some((markup, title)) = crate::read::linear::serialize(&prepared.input.html)
     {
-        anyhow::ensure!(
-            prepared.start.elapsed().as_millis() < u128::from(j.timeout_ms),
-            "timeout: page exceeded deadline"
-        );
-        session.jar = prepared.options.net.cookies_json;
-        let loaded = Instant::now();
-        let envelope = if j.json || j.timings {
-            json!({"url":prepared.input.url.as_str(),"status":prepared.input.status,"title":crate::read::collapse(title)})
-        } else {
-            V::Null
-        };
-        return finish(
-            j,
-            id,
-            start,
-            loaded,
-            envelope,
-            Vec::new(),
-            Output {
-                mime: "text/html; charset=utf-8",
-                bytes: markup.into_bytes(),
-            },
-        );
+        return Ok(None);
     }
+    let wrap = j.json || j.timings;
+    let mut envelope = if wrap {
+        json!({"url":input.url.as_str(),"status":input.status})
+    } else {
+        V::Null
+    };
+    let out = if j.kind == "html" {
+        // A passive whole-document read does not need node identity.
+        let Some((markup, title)) = crate::read::linear::serialize(&input.html) else {
+            return Ok(None);
+        };
+        if wrap {
+            envelope["title"] = crate::read::collapse(title).into();
+        }
+        Output {
+            mime: "text/html; charset=utf-8",
+            bytes: markup.into_bytes(),
+        }
+    } else {
+        // Keep parser and metadata traversal on a small, bounded tree.
+        // Rich or deeply nested input goes to the regular page worker.
+        if input.html.len() > 32768
+            || input
+                .html
+                .as_bytes()
+                .iter()
+                .filter(|&&b| b == b'<')
+                .take(129)
+                .count()
+                > 128
+        {
+            return Ok(None);
+        }
+        let dom = crate::page::parse(&input.html, &input.url, j.javascript);
+        if crate::page::active_elements(&dom)
+            || dom.descendants(dom.document()).any(|n| {
+                dom.is_html_element(n, "meta")
+                    && dom
+                        .attr(n, "http-equiv")
+                        .is_some_and(|v| v.eq_ignore_ascii_case("refresh"))
+            })
+        {
+            return Ok(None);
+        }
+        let meta = Reader::styled(&dom, &input.url, j, Some(&prepared.options), None)?.metadata();
+        if wrap {
+            envelope["title"] = crate::read::title(&dom).into();
+            envelope["data"] = meta;
+            Output {
+                mime: "application/json",
+                bytes: Vec::new(),
+            }
+        } else {
+            Output::json(&meta)
+        }
+    };
+    anyhow::ensure!(
+        prepared.start.elapsed().as_millis() < u128::from(j.timeout_ms),
+        "timeout: page deadline exceeded"
+    );
+    session.jar = prepared.options.net.cookies_json.clone();
+    finish(
+        j,
+        id,
+        prepared.start,
+        Instant::now(),
+        envelope,
+        Vec::new(),
+        out,
+    )
+    .map(Some)
+}
+
+pub fn render(session: &mut Session, j: &Job, id: &str) -> Result<Output> {
+    let prepared = session.prepare(j, false)?;
+    if plain_read(session, j)
+        && let Some(output) = passive(session, j, id, &prepared)?
+    {
+        return Ok(output);
+    }
+    render_page(session, j, id, prepared)
+}
+
+pub(crate) fn render_page(
+    session: &mut Session,
+    j: &Job,
+    id: &str,
+    prepared: crate::page::Prepared,
+) -> Result<Output> {
+    let start = prepared.start;
     let mut tab = session.open_prepared(j, prepared)?;
     let loaded = Instant::now();
     let mut envelope = if j.json || j.timings {

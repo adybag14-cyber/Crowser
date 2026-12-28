@@ -694,3 +694,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Refresh grid sizing caches and verify self-relative placement on perpendicular axes. Keep controller-provided headers and JavaScript overrides scoped to the target.
 
 - [x] Implement forced measurement for skipped contents while preserving paint and hit testing. Exercise intrinsic sizing, visibility changes and focus across 124 functional checks and 152 visual references.
+
+- [x] Avoid extra thread setup for bounded passive reads and test one fetch per page, scripted fallback and deadline handling.

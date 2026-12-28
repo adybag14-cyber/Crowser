@@ -280,7 +280,11 @@ fn document_request(
                     }
                 }
             } else {
-                pending.await
+                // Bound the entire chain of document requests, including
+                // redirects. Per-hop timeouts alone would restart the clock.
+                tokio::time::timeout(opt.net.timeout, pending)
+                    .await
+                    .map_err(|_| anyhow!("timeout: page deadline exceeded"))?
             }
             .map_err(|e| {
                 if opt.net.inspection.is_some() {
