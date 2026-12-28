@@ -130,6 +130,7 @@ For the next two checkpoints keep the same three commands and concurrency counts
 | 466a5c8 | 0.3.0-dev.112 | independent112 | ind112 |
 | a4e483a | 0.3.0-dev.116 | independent116 | ind116 |
 | 6a9031c | 0.3.0-dev.133 | independent133 | ind133 |
+| 6942aa0 | 0.3.0-dev.135 | independent135 | ind135 |
 
 The dev.5 controller and streaming run uses additional workers to shorten the overall run. This changes scheduling pressure and can affect timeouts. The case list, per-file limits, flags, references and controls are unchanged. The 0.3.0-dev.4 build is used for the separate 360-case protocol matrix.
 
@@ -147,24 +148,24 @@ The subsequent e876c6f change to same-document traversal and modal dialogs was c
 
 The progress report compares the previous Rust result, current Rust result, Blood and Chromium by exact file ID. It verifies the control selection, Chromium binary, per-file outcome and subtest counts before counting gains and losses. Pass `--require-parity` to return a failing status if even one Chromium file pass is missing. A clean result on this selection would still require checking subtest identity and the rest of WPT before making a browser-wide claim.
 
-## Reproducing the native comparisons from dev.98 through dev.133
+## Reproducing the native comparisons from dev.98 through dev.135
 
-Use the source commit, binary name and output prefix from the table. Copy the corresponding native binary into the prepared private lab. These runs use 12 functional workers, eight visual workers and three crash workers. The following example compares dev.133 with dev.116, assuming the older reports and pinned controls are already present. Use fresh result paths. The shell waits for all three processes.
+Use the source commit, binary name and output prefix from the table. Copy the corresponding native binary into the prepared private lab. These runs use 12 functional workers, eight visual workers and three crash workers. The following example compares dev.135 with dev.133, assuming the older reports and pinned controls are already present. Use fresh result paths. The shell waits for all three processes.
 
 ~~~sh
 (
   cd "$TESTROOT" || exit 1
-  sudo ./isolate.sh independent133 testharness ind133-harness 12 & a=$!
-  sudo ./isolate.sh independent133 reftest ind133-ref 8 & b=$!
-  sudo ./isolate.sh independent133 crashtest ind133-crash 3 & c=$!
+  sudo ./isolate.sh independent135 testharness ind135-harness 12 & a=$!
+  sudo ./isolate.sh independent135 reftest ind135-ref 8 & b=$!
+  sudo ./isolate.sh independent135 crashtest ind135-crash 3 & c=$!
   status=0
   for worker in "$a" "$b" "$c"; do wait "$worker" || status=1; done
   exit "$status"
 ) || exit 1
-python3 tests/wpt/report.py "$TESTROOT" --secure-controls --version 0.3.0-dev.133 \
-  --binary independent133 --prefix ind133 --out bench/wpt/0.3.0-dev.133
-python3 tests/wpt/progress.py --version 0.3.0-dev.133 --previous 0.3.0-dev.116
-python3 tests/wpt/history.py --through 0.3.0-dev.133
+python3 tests/wpt/report.py "$TESTROOT" --secure-controls --version 0.3.0-dev.135 \
+  --binary independent135 --prefix ind135 --out bench/wpt/0.3.0-dev.135
+python3 tests/wpt/progress.py --version 0.3.0-dev.135 --previous 0.3.0-dev.133
+python3 tests/wpt/history.py --through 0.3.0-dev.135
 ~~~
 
 The [browser client matrix](../../bench/dev/CONTROLLER.md) uses the upstream automation clients and a separate set of 360 named cases. Directory diagnostics never replace cases in a full run.

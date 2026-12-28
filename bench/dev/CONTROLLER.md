@@ -1,5 +1,20 @@
 # Browser client compatibility
 
+## Dev.135
+
+The [native build at 6942aa0](https://github.com/adybag14-cyber/Crowser/commit/6942aa028377f062368e60b0ce3ef07164153718) passed **305 of 360** upstream automation cases. Blood 0.1.1 passed **345**. Every case name and Blood result matches the previous report. The upstream scripts matched the pinned checkout byte for byte.
+
+| Client | Cases | Dev.133 | Dev.135 | Blood | Both dev.135 and Blood |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Playwright | 163 | 127 | 126 | 156 | 122 |
+| Puppeteer | 157 | 139 | 139 | 157 | 139 |
+| Direct CDP | 40 | 40 | 40 | 32 | 32 |
+| Total | 360 | 306 | 305 | 345 | 293 |
+
+Only one case changed from dev.133. Playwright device emulation failed in the full run. It passed three consecutive focused reruns with the same native binary. These retries do not change the 360-case result. The [per-case inventory](0.3.0-dev.135-protocol.json) includes failures and client deadlines.
+
+The executable SHA-256 is `b0c99a0198a9afaeeabef4c536e7f4ae5f0787f674eb05302bb625b60bc4ad8f`. This matches the [complete dev.135 WPT run](../wpt/0.3.0-dev.135/README.md).
+
 ## Dev.133
 
 The [native build at 6a9031c](https://github.com/adybag14-cyber/Crowser/commit/6a9031c665643c378cfff9d2bda211fd287bdaa8) passed **306 of 360** upstream automation cases. Blood 0.1.1 passed **345**. Every case name and Blood result matches the previous report. The upstream scripts matched the pinned checkout byte for byte.

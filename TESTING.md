@@ -220,7 +220,7 @@ For a new timing run, use the dev.85 comparison and report commands above with t
 
 ## Dev.133 native verification
 
-The [WPT comparison](bench/wpt/0.3.0-dev.133/README.md), [automation results](bench/dev/0.3.0-dev.133-protocol.json) and [timing repeat](bench/dev/0.3.0-dev.133-repeat.md) use Linux x64 commit 6a9031c and executable SHA-256 `67f5b4f0d6bc45d25a3b0507b7a0145469d5da2880d9ddec3dbae85f51239095`. See the [WPT lab commands](tests/wpt/README.md#reproducing-the-native-comparisons-from-dev98-through-dev133) for the pinned selection and the matching build commands. Use fresh output paths when measuring. To check the stored results from the project root, run the following commands.
+The [WPT comparison](bench/wpt/0.3.0-dev.133/README.md), [automation results](bench/dev/0.3.0-dev.133-protocol.json) and [timing repeat](bench/dev/0.3.0-dev.133-repeat.md) use Linux x64 commit 6a9031c and executable SHA-256 `67f5b4f0d6bc45d25a3b0507b7a0145469d5da2880d9ddec3dbae85f51239095`. See the [WPT lab commands](tests/wpt/README.md#reproducing-the-native-comparisons-from-dev98-through-dev135) for the pinned selection and the matching build commands. Use fresh output paths when measuring. To check the stored results from the project root, run the following commands.
 
 ~~~sh
 python3 tests/wpt/test_goal.py
@@ -234,3 +234,9 @@ python3 tests/wpt/progress.py --check-only --require-parity
 The parity check fails until every Chromium pass on this selection is covered, including files that do not affect the net lead over Blood. All 1,682 crash checks reached capture within budget in this run. The separate upstream deep recursion checks remain open.
 
 The direct wire test now exercises failed and successful requests, restricted and released object handles, permission revocation, region and touch settings, and recovery from offline mode. The client integration uses the local WebSocket fixture to check text and binary traffic without another CDP command. It also covers clicks during self-posting message traffic and virtual clipboard isolation across Playwright contexts.
+
+## Dev.135 native verification
+
+Run the dev.133 verification commands above with version `0.3.0-dev.135`. The native WPT, client and timing executable has SHA-256 `b0c99a0198a9afaeeabef4c536e7f4ae5f0787f674eb05302bb625b60bc4ad8f`. It was compiled from 6942aa0 using the same Rust 1.99.0 toolchain and CPU-specific settings as dev.133.
+
+The dev.134 directory results remain available for diagnostics. That candidate failed the upstream depth test during native parsing. It was excluded from release and full WPT history. Dev.135 also checks nested dynamic scripts and regular expressions. The native and musl Linux x64 executables both passed 45/49 upstream smoke checks. All five depth modes completed without a timeout or stack overflow. The screenshot succeeded. Four checks still reported TypeError during cross-frame calls in CLI evaluation, HTTP, WebDriver and CDP.

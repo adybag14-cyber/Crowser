@@ -7,21 +7,23 @@ Source snapshot [7930f96](https://github.com/context-dot-dev/blood-browser/tree/
 | Scope | Source | Evidence |
 | --- | --- | --- |
 | First simultaneous lead | [dev.98](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.98) at 271616b | [Verified result](bench/wpt/0.3.0-dev.98/README.md) over Blood on both WPT totals. |
-| Latest full native run | [dev.133](https://github.com/adybag14-cyber/Crowser/commit/6a9031c665643c378cfff9d2bda211fd287bdaa8) at 6a9031c | [15,460 functional, 18,598 visual and 1,682 crash passes](bench/wpt/0.3.0-dev.133/README.md) on the same 50,743 IDs. |
+| Latest full native run | [dev.135](https://github.com/adybag14-cyber/Crowser/commit/6942aa028377f062368e60b0ce3ef07164153718) at 6942aa0 | [15,459 functional, 18,598 visual and 1,682 crash passes](bench/wpt/0.3.0-dev.135/README.md) on the same 50,743 IDs. |
 | Latest portable preview | [dev.133](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.133) | Ten [verified packages](packaging/README.md) from the same source. [Client tests](bench/dev/CONTROLLER.md) and [native timings](bench/dev/0.3.0-dev.133-repeat.md) are independent of WPT. |
 
 - [x] Beat Blood on functional and visual totals with an independent Rust executable. Recheck with `python tests/wpt/progress.py --require-blood-lead --check-only`.
-- [ ] Cover every file Chromium passes. Still missing 4,125 functional files and 5,811 visual references. All crash checks completed within budget. Use the [largest remaining groups](bench/wpt/PROGRESS.md#largest-remaining-groups) to choose the next work.
+- [ ] Cover every file Chromium passes. Still missing 4,125 functional files and 5,811 visual references. All crash checks completed in budget. Use the [largest remaining groups](bench/wpt/PROGRESS.md#largest-remaining-groups) to choose the next work.
 - [ ] Improve client automation and deep recursion handling. The [coverage notes](COVERAGE.md) separate extraction, smoke tests and library compatibility.
 
 ## Next work
 
-- [ ] Restore the five lost passes from dev.116. Investigate computed styles for pseudo-elements with arguments, opener policy on an iframe popup, link activation, rounded clips in nested transitions and absolutely positioned scroller children.
-- [ ] Cover more Chromium passes in navigation (156), embedded content (151), scripting (133) and forms (111).
+- [x] [Repeat the 13 changed functional files](bench/wpt/diagnostics/0.3.0-dev.135/README.md) against both native builds. Five of seven losses passed on the repeat. Keep the full-run results unchanged.
+- [ ] Investigate the variable media cue, cache freshness and worker fetch results. The two losses still failing on repeat also failed on dev.133 in isolation.
+- [ ] Cover more Chromium passes in navigation (156), embedded content (152), scripting (133) and forms (111).
 - [ ] Improve writing modes (276 missing Chromium visual passes), fragmentation (219) and multicolumn layouts (162). View transitions still miss 104 Chromium visual passes in the main directory group.
 - [x] Complete all 1,682 crash checks at the original deadlines. Check this again after changes to parsing or animation sampling.
-- [ ] Address the five deep recursion timeouts in the separate upstream smoke suite. Verify the next document can be opened safely.
-- [ ] Cover the remaining 54 automation cases. Priorities include frame navigation, popup ownership, uploads and cancellation.
+- [x] Clear all five depth timeouts and confirm continued access to the next page in the upstream suite.
+- [ ] Support the cross-frame callbacks in the four remaining upstream depth checks. Preserve document and origin isolation.
+- [ ] Cover the remaining 55 automation cases. Priorities include frame navigation, popup ownership, uploads and cancellation.
 - [ ] Improve fresh CLI startup. Repeat all 26 speed jobs and retain unranked PDF results until the outputs are comparable.
 
 ## Original port checklist
@@ -613,6 +615,6 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Publish dev.133 and verify the remote tag and all 11 uploaded assets.
 
 - [x] Dev.134. Account for recursive JSON and array processing in the runtime limit, restrict computed pseudo-element syntax and enforce link ownership. Test continued page use after a RangeError.
-- [ ] Verify dev.135 against the full WPT selection, recursion suite and client cases, then compare with the dev.133 preview.
+- [x] Verify dev.135 against the full WPT selection, recursion suite and client cases, then compare with the dev.133 preview.
 
 - [x] Reject dev.134 as a release candidate after the upstream depth suite reported a stack overflow. Add limits for nested dynamic code and regular expressions and test error recovery in dev.135.

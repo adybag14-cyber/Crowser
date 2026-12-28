@@ -114,8 +114,8 @@ def visual_sensitivity(current, blood):
 
 def main():
     p=argparse.ArgumentParser()
-    p.add_argument("--version",default="0.3.0-dev.133")
-    p.add_argument("--previous",default="0.3.0-dev.116")
+    p.add_argument("--version",default="0.3.0-dev.135")
+    p.add_argument("--previous",default="0.3.0-dev.133")
     p.add_argument("--require-parity",action="store_true",help="Exit unsuccessfully when a Chromium pass is missing")
     p.add_argument("--require-functional-lead", action="store_true",
                    help="Require a strict lead over Blood on all 21,686 functional files")
@@ -128,6 +128,9 @@ def main():
     before,latest,control=previous[0],current[0],blood[0]
     gaps=any(row["need"] for row in results.values())
     extra=[]
+    if args.version=="0.3.0-dev.135":
+        extra.append("- The 6942aa0 run used the same pinned files, controls, deadlines and worker counts as dev.133. Concurrent activity can affect timing.")
+        extra.append("- The browser limits nesting in dynamic scripts, regular expressions and recursive data traversal, distinguishes computed pseudo-elements from selector patterns and checks link ownership before navigation.")
     if args.version=="0.3.0-dev.133":
         extra.append("- The 6a9031c run used the same pinned files, controls, deadlines and worker counts as dev.116. Concurrent activity can affect timing.")
         extra.append("- The build adds named view transitions, transferred canvases, modern canvas colors, grid sizing, tree-dependent keyframes, module loading, controller support and parser improvements.")
@@ -250,18 +253,18 @@ def main():
             areas += [k for k in ["intersection-observer", "css/css-scroll-snap", "css/css-scroll-anchoring", "css/css-anchor-position", "css/cssom-view", "content-security-policy"] if k in this]
         if args.version in ("0.3.0-dev.26", "0.3.0-dev.33", "0.3.0-dev.40"):
             areas += [k for k in ["css/css-multicol", "css/css-break"] if k in this]
-        if args.version in ("0.3.0-dev.98", "0.3.0-dev.106", "0.3.0-dev.112", "0.3.0-dev.116", "0.3.0-dev.133"):
+        if args.version in ("0.3.0-dev.98", "0.3.0-dev.106", "0.3.0-dev.112", "0.3.0-dev.116", "0.3.0-dev.133", "0.3.0-dev.135"):
             areas += [k for k in ("css/css-images", "css/css-multicol", "css/css-break",
                                    "css/css-highlight-api", "css/css-pseudo", "css/css-position",
                                    "css/cssom-view", "css/cssom", "css/css-ui", "css/css-overflow",
                                    "css/css-anchor-position", "css/css-scroll-snap", "css/css-values",
                                    "dom/nodes", "dom/ranges", "css/motion") if k in this]
-        if args.version in ("0.3.0-dev.116", "0.3.0-dev.133"):
+        if args.version in ("0.3.0-dev.116", "0.3.0-dev.133", "0.3.0-dev.135"):
             areas += [k for k in ("css/css-text-decor", "css/css-ruby", "css/css-writing-modes", "css/css-text/white-space",
                                    "css/css-masking", "fetch/api/body", "fetch/api/headers", "fetch/api/request", "fetch/api/response") if k in this]
-        if args.version in ("0.3.0-dev.112", "0.3.0-dev.116", "0.3.0-dev.133"):
+        if args.version in ("0.3.0-dev.112", "0.3.0-dev.116", "0.3.0-dev.133", "0.3.0-dev.135"):
             areas += [k for k in ("shadow-dom", "selection", "html/editing") if k in this]
-        if args.version=="0.3.0-dev.133":
+        if args.version in ("0.3.0-dev.133","0.3.0-dev.135"):
             areas += [k for k in ("css/css-view-transitions", "css/css-values", "css/css-animations",
                                    "css/css-transitions", "css/css-grid", "html/canvas", "html/canvas/element",
                                    "html/canvas/offscreen", "html/semantics", "html/syntax", "fetch/metadata") if k in this]

@@ -6,6 +6,14 @@ Baseline source [7930f96](https://github.com/context-dot-dev/blood-browser/tree/
 
 The [engine guide](ENGINE.md) maps implemented features to source files and identifies which features shipped in each preview. The [WPT progress report](bench/wpt/PROGRESS.md) compares the complete selected files against Blood and Chromium. Its missing-pass counts exclude extra passes on different tests.
 
+### Dev.135
+
+The [dev.135 comparison](bench/wpt/0.3.0-dev.135/README.md) used the same 50,743 files as dev.133. It passed 15,459 functional files, 18,598 visual references and 1,682 crash checks. The lead over Blood was 576 functional and 830 visual files. On the 26,909 files where no browser passed with an all-white image, Crowser leads by 690. Counting only each engine’s nonwhite passes, Crowser leads by 531. Chromium still passes 4,125 functional files and 5,811 visual references that the independent Rust engine misses.
+
+Dev.135 adds checks for nested data and dynamic code, restricts computed view-transition selectors to named pseudo-elements and checks link activation against the current document. The full selection gained six functional files and lost seven compared with dev.133. All visual and crash outcomes stayed the same. Both builds repeated the [13 changes in isolation](bench/wpt/diagnostics/0.3.0-dev.135/README.md). Five of the seven lost files passed on the retry. The other two were media-track files that failed on both binaries when isolated.
+
+The [automation matrix](bench/dev/CONTROLLER.md) reached 305 of 360, compared with Blood at 345. Playwright passed 126 of 163 cases, Puppeteer passed 139 of 157 and direct CDP passed all 40. The native Linux x64 binary and portable musl x64 package each agreed with Blood on all 364 extraction inputs. Each browser matched 359 stored expectations. The native and musl Linux x64 executables both passed 45/49 upstream smoke checks. All five depth modes completed without a timeout or stack overflow. The screenshot succeeded. Four checks still reported TypeError during cross-frame calls in CLI evaluation, HTTP, WebDriver and CDP.
+
 ### [Dev.133 preview](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.133)
 
 The [native Linux x64 run at 6a9031c](bench/wpt/0.3.0-dev.133/README.md) passed 15,460 functional files and 18,598 visual references. Crowser led Blood by 577 and 830 respectively. All 1,682 crash checks finished within budget for both browsers. Counting nonwhite matches only, the visual lead was 531. Excluding every ID where any browser passed with an all-white image left a lead of 690. The comparison uses the pinned selection of 50,743 files. Crowser still misses 4,125 functional and 5,811 visual passes from the Chromium control.
