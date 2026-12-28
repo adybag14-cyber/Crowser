@@ -17,6 +17,8 @@ use std::{
 };
 use tungstenite::{Message, WebSocket};
 
+#[path = "cdp_coverage.rs"]
+mod coverage;
 #[path = "cdp_dom.rs"]
 mod dom_events;
 #[path = "cdp_download.rs"]
@@ -112,6 +114,7 @@ struct Connection {
     touch: HashMap<String, (f32, f32)>,
     offline: HashSet<String>,
     tracing: Option<Trace>,
+    coverage: coverage::Coverage,
     screencast: HashMap<String, V>,
     search: HashMap<String, Vec<usize>>,
 }
@@ -182,6 +185,7 @@ impl Connection {
             touch: HashMap::new(),
             offline: HashSet::new(),
             tracing: None,
+            coverage: Default::default(),
             screencast: HashMap::new(),
             search: HashMap::new(),
         })
@@ -229,6 +233,7 @@ impl Connection {
         sid
     }
     fn release_session(&mut self, sid: &str) {
+        self.coverage.release(sid);
         self.session_parents.remove(sid);
         self.runtimes.remove(sid);
         self.worlds.remove(sid);
@@ -967,6 +972,13 @@ impl Connection {
                 let children = self.children()?;
                 return Ok(json!({"frameTree":frame_tree(&top,&children)}));
             }
+            "Page.stopLoading" => {
+                let page = self.b.tab_mut()?.live()?;
+                page.input_in(page.current_frame(), |cx| {
+                    catpaw_web::net::stop(cx);
+                    Ok(())
+                })?;
+            }
             "Page.navigate" => {
                 let url = s("url");
                 ensure!(
@@ -1221,7 +1233,11 @@ impl Connection {
                     .map(|(_, name)| name.clone()),
             );
         }
+        let target = self.attached.get(&self.sid).unwrap_or(&self.b.current);
+        self.b.config.track_scripts = self.track_code_on(target);
+        self.b.config.navigation_cancel = self.interrupt.clone();
         let command_result = self.command(m, &v["params"]);
+        self.b.config.navigation_cancel = None;
         self.b.config.inspector_bindings.clear();
         match command_result {
             Ok(data) => {
@@ -1254,6 +1270,7 @@ impl Connection {
             )
         {
             let _ = self.sync_popups();
+            self.publish_coverage();
         }
         if tracked {
             self.chooser_events();
@@ -1355,6 +1372,13 @@ impl Connection {
         let s = |k: &str| p[k].as_str().unwrap_or_default();
         let mut j = self.b.config.clone();
         match m {
+            "CSS.startRuleUsageTracking"
+            | "CSS.stopRuleUsageTracking"
+            | "CSS.takeCoverageDelta"
+            | "CSS.getStyleSheetText" => return self.coverage_command(m, p),
+            _ if m.starts_with("Debugger.") || m.starts_with("Profiler.") => {
+                return self.coverage_command(m, p);
+            }
             "Browser.setDownloadBehavior" => self.set_download_behavior(p)?,
             "Tracing.start" => {
                 ensure!(self.tracing.is_none(), "Tracing is already active");

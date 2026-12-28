@@ -37,6 +37,11 @@ pub struct Job {
     pub observe_http: bool,
     #[serde(skip)]
     pub inspector_bindings: Vec<String>,
+    #[serde(skip)]
+    pub track_scripts: bool,
+    /// Controller-owned cancellation for an in-flight navigation.
+    #[serde(skip)]
+    pub navigation_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// Per-target overrides supplied only by an automation session.
     #[serde(skip)]
     pub emulation: V,
@@ -112,6 +117,8 @@ impl Default for Job {
             javascript: true,
             observe_http: false,
             inspector_bindings: Vec::new(),
+            track_scripts: false,
+            navigation_cancel: None,
             emulation: V::Null,
             permissions: None,
             dark: false,

@@ -23,6 +23,7 @@ use boa_engine::builtins::promise::{OperationType, Promise};
 use boa_engine::context::HostHooks;
 use boa_engine::context::time::{Clock, JsInstant};
 use boa_engine::job::PromiseJob;
+pub use boa_engine::vm::coverage::ScriptInfo;
 use boa_engine::{Context, JsObject, JsValue, Source, js_string};
 use catpaw_js::Value;
 use catpaw_js_boa::{Jobs, inspect};

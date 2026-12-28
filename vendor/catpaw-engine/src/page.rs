@@ -679,6 +679,9 @@ fn load(
     }
     scripting::response_metadata(&state, &info.headers, referrer);
     let mut boa = BoaPage::new(state).map_err(EngineError::Script)?;
+    if options.page.track_scripts {
+        boa.context().set_script_journal(true);
+    }
     for binding in &options.page.inspector_bindings {
         boa.add_inspector_binding(binding)
             .map_err(EngineError::Script)?;
@@ -1375,7 +1378,13 @@ impl Page {
         loop {
             let requested = self.boa.page().navigation.borrow_mut().take();
             match requested {
-                Some(request) if !request.reload && hops < self.options.max_navigations => {
+                Some(request)
+                    if hops < self.options.max_navigations
+                        && (!request.reload
+                            || (self.options.page.controller_poll
+                                && self.document.status != 0
+                                && matches!(request.url.scheme(), "http" | "https"))) =>
+                {
                     hops += 1;
                     match self.navigate(request) {
                         Ok(true) => {}
@@ -3354,6 +3363,15 @@ impl Page {
             .map_err(|e| e.to_string())?;
         self.options.page.locale_override = locale.map(str::to_owned);
         Ok(())
+    }
+
+    pub fn track_scripts(&mut self, enabled: bool) {
+        self.options.page.track_scripts = enabled;
+        self.current_boa().context().set_script_journal(enabled);
+    }
+
+    pub fn script_journal(&mut self) -> Vec<catpaw_bindings_boa::ScriptInfo> {
+        self.current_boa().context().script_journal().to_vec()
     }
 
     pub fn add_inspector_binding(&mut self, name: &str) -> Result<(), String> {

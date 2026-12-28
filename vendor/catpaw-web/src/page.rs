@@ -111,6 +111,7 @@ pub struct PageConfig {
     /// Retain a bounded set of console arguments for an attached inspector.
     pub inspector_console: bool,
     pub inspector_bindings: Vec<String>,
+    pub track_scripts: bool,
     pub block_popups: bool,
     /// Inherited policy from embedding elements and response sandbox directives.
     pub sandbox_scripts: bool,
@@ -179,6 +180,7 @@ impl Default for PageConfig {
             script_popups: false,
             inspector_console: false,
             inspector_bindings: Vec::new(),
+            track_scripts: false,
             block_popups: false,
             sandbox_scripts: false,
             sandbox_origin: false,

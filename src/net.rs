@@ -150,6 +150,7 @@ fn document_request(
     opt: &PageOptions,
     url: &Url,
     request: RequestOptions,
+    stop: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<(catpaw_net::Response, String)> {
     thread_local! {
         static IO:std::io::Result<tokio::runtime::Runtime>=tokio::runtime::Builder::new_current_thread().enable_all().build();
@@ -160,16 +161,31 @@ fn document_request(
             .map_err(|e| anyhow!("internal: starting document transport: {e}"))?;
         io.block_on(async {
             let client = catpaw_net::NetClient::new(opt.net.clone()).map_err(net_err)?;
-            let response = client
-                .request(Method::GET, url, request)
-                .await
-                .map_err(|e| {
-                    if opt.net.inspection.is_some() {
-                        anyhow!("{}: {e}", e.inspector_error())
-                    } else {
-                        net_err(e)
+            let pending = client.request(Method::GET, url, request);
+            // Keep one transport future across timeout checks. Dropping it
+            // cancels the outstanding read when the owning session closes.
+            let response = if let Some(stop) = stop {
+                let mut pending = std::pin::pin!(pending);
+                loop {
+                    if stop.load(std::sync::atomic::Ordering::Acquire) {
+                        anyhow::bail!("net::ERR_ABORTED");
                     }
-                })?;
+                    if let Ok(result) =
+                        tokio::time::timeout(Duration::from_millis(25), &mut pending).await
+                    {
+                        break result;
+                    }
+                }
+            } else {
+                pending.await
+            }
+            .map_err(|e| {
+                if opt.net.inspection.is_some() {
+                    anyhow!("{}: {e}", e.inspector_error())
+                } else {
+                    net_err(e)
+                }
+            })?;
             Ok((response, client.cookies().to_json()))
         })
     })
@@ -180,6 +196,7 @@ impl Session {
         opt.page.inspector_console = j.observe_http;
         opt.page.permissions.clone_from(&j.permissions);
         opt.page.controller_poll = j.observe_http;
+        opt.page.track_scripts = j.observe_http && j.track_scripts;
         opt.page.timezone_name = j.emulation["timezoneId"].as_str().map(str::to_owned);
         opt.page.locale_override = j.emulation["locale"].as_str().map(str::to_owned);
         opt.page
@@ -337,7 +354,8 @@ impl Session {
                                 .context("bad_request: invalid header value")?,
                         );
                     }
-                    let (resp, jar) = document_request(opt, &url, request)?;
+                    let (resp, jar) =
+                        document_request(opt, &url, request, j.navigation_cancel.as_deref())?;
                     self.jar = Some(jar);
                     opt.net.cookies_json = self.jar.clone();
                     status = resp.status.as_u16();

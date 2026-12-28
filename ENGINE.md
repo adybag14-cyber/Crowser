@@ -763,3 +763,7 @@ The CLI’s --outline option and CDP generateDocumentOutline build a bookmark tr
 ### Embedded viewport updates
 
 A size change updates the child’s viewport and stylesheet engine before the queued resize event. Capture and normal rendering do not consume that notification. Resize and intersection measurements can use the active document view retained in a parent, preserving the target’s wrapper identity. A standalone blank document has a unique script identity that its initial, unsandboxed descendants can inherit. It is never a storage key. A beforeunload dialog is offered to a closing controller session only with prior activation and an actual page request.
+
+### Controller code coverage and cancellation
+
+Script collection is off by default. In a tracked document, the bytecode compiler supplies function identities and UTF-16 spans. The VM records actual entries and the controller computes per-session deltas. The bounded journal covers classic scripts and named eval sources. It does not provide statement counts or full module coverage. CSS usage samples the active author sheets and checks matching selectors, including media groups, at controller turns. It can miss transient states and complex conditional rules. A pending document GET now responds to controller cancellation without resending the request.

@@ -537,6 +537,28 @@ fn element_sheet(page: &PageState, dom: &Dom, node: NodeId) -> Option<(u64, Rc<s
     }
 }
 
+/// Inspect current author sources without a second fetch or exposing
+/// cross-origin rules through any page-visible CSSOM accessor.
+pub fn inspector_stylesheets(page: &PageState) -> Vec<(u64, String, bool, Rc<str>)> {
+    let dom = page.dom.borrow();
+    dom.descendants(dom.document())
+        .filter_map(|node| {
+            let (key, text) = element_sheet(page, &dom, node)?;
+            let inline = dom.is_html_element(node, "style");
+            let url = if inline {
+                page.url.borrow().clone()
+            } else {
+                link_url(page, node)?
+            };
+            Some((key, url.to_string(), inline, text))
+        })
+        .collect()
+}
+
+pub fn inspector_media_matches(page: &PageState, query: &str) -> bool {
+    media_applies(page, Some(query))
+}
+
 /// The document's style sheets in tree order, then the ones it adopted:
 /// a key for each with its text.
 fn collect_sheets(

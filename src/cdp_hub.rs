@@ -22,6 +22,7 @@ pub(crate) struct Hub {
 }
 
 struct Executing {
+    group: String,
     target: String,
     client: u64,
     session: String,
@@ -238,6 +239,7 @@ fn run(mut options: Options, queue: mpsc::Receiver<Work>, busy: Busy) {
                 c.interrupt = Some(stop.clone());
                 *busy.lock().unwrap_or_else(|e| e.into_inner()) = Some(Executing {
                     target: scope.clone(),
+                    group: c.b.groups.get(&scope).cloned().unwrap_or_default(),
                     client: id,
                     dialog: None,
                     session: sid.into(),
@@ -331,7 +333,14 @@ impl Peer {
                 && active.session == value["sessionId"].as_str().unwrap_or("");
             let closing = match method {
                 "Target.closeTarget" => value["params"]["targetId"] == active.target,
-                "Page.close" | "Page.crash" | "Runtime.terminateExecution" => same_session,
+                "Target.disposeBrowserContext" => {
+                    active.client == self.id
+                        && !active.group.is_empty()
+                        && value["params"]["browserContextId"] == active.group
+                }
+                "Page.close" | "Page.crash" | "Page.stopLoading" | "Runtime.terminateExecution" => {
+                    same_session
+                }
                 _ => false,
             };
             if closing {

@@ -135,7 +135,17 @@ impl<'a> BoaHost<'a> {
                 None,
                 self.ctx,
             )?;
-            script.codeblock(self.ctx)?;
+            let block = script.codeblock(self.ctx)?;
+            if self
+                .rt
+                .page
+                .document_state
+                .borrow()
+                .current_script
+                .is_some()
+            {
+                self.ctx.record_script(&block, source, url);
+            }
             script
         };
         let _span = profile::span("run", || url.to_string());

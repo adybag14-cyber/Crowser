@@ -125,7 +125,7 @@ pub use stylesheets::highlights::text_highlights;
 pub use stylesheets::{
     add_effect, animation_info, apply_shadow_sheets, capture_animations,
     computed_value as computed_property, control_animation, copy_registrations, decode_css,
-    register_property,
+    inspector_media_matches, inspector_stylesheets, register_property,
 };
 
 /// The type every generated `XImpl` trait is implemented on.

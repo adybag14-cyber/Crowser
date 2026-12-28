@@ -48,6 +48,14 @@ pub struct SpannedSourceText {
 }
 
 impl SpannedSourceText {
+    pub(crate) fn offsets(&self) -> Option<(usize, usize)> {
+        self.span.map(|s| (s.start().pos(), s.end().pos()))
+    }
+
+    pub(crate) fn all_units(&self) -> Option<&[u16]> {
+        Some(self.source_text.inner()?.get_code_points_from_pos(boa_ast::LinearPosition::new(0)))
+    }
+
     pub(crate) fn new(source_text: SourceText, span: Option<LinearSpan>) -> Self {
         Self { source_text, span }
     }

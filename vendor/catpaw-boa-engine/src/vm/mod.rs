@@ -43,6 +43,8 @@ pub use {
 pub(crate) use code_block::GlobalFunctionBinding;
 
 mod call_frame;
+/// Function-level counters and debugger source metadata.
+pub mod coverage;
 mod code_block;
 mod completion_record;
 mod inline_cache;
@@ -61,6 +63,7 @@ mod tests;
 /// Virtual Machine.
 #[derive(Debug)]
 pub struct Vm {
+    journal: Option<Box<coverage::Journal>>,
     /// The call frame stack.
     ///
     /// The current frame is always the last element. A dummy frame is always
@@ -413,6 +416,7 @@ impl Vm {
         ));
         Self {
             frames,
+            journal: None,
             stack: Stack::new(1024),
             return_value: JsValue::undefined(),
             pending_exception: None,
@@ -585,6 +589,9 @@ impl Vm {
     }
 
     pub(crate) fn push_frame(&mut self, mut frame: CallFrame) {
+        if let Some(journal) = self.journal.as_mut() {
+            journal.enter(&frame.code_block);
+        }
         // Each function call starts with an implicit `undefined` return value.
         self.return_value = JsValue::undefined();
 

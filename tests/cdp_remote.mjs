@@ -434,9 +434,16 @@ try {
   }
   const downloadDir=await mkdtemp(join(tmpdir(),"crowser-download-"));
   try {
-    const downloadOrigin=createServer((_req,res)=>{
+    const jsSource="/* Π 🚀 */ function measure(n){return n+1} function inactive(){} measure(2); measure(3);";
+    const cssSource="/* 🚀 */ button{color:red} .unused{color:purple} @media print{button{display:none}}";
+    const downloadOrigin=createServer((req,res)=>{
+      if(req.url==="/source.js"){
+        res.setHeader("Content-Type","text/javascript");
+        res.end(jsSource);
+        return;
+      }
       res.setHeader("Content-Type","text/html");
-      res.end("<!doctype html><button aria-label='Select file'>Save</button>");
+      res.end(`<!doctype html><style>${cssSource}</style><script src="/source.js"></script><button aria-label='Select file'>Save</button>`);
     });
     downloadOrigin.listen(0,"127.0.0.1");
     await once(downloadOrigin,"listening");
@@ -447,6 +454,11 @@ try {
       const {targetId}=await send("Target.createTarget",{...context,url:"about:blank"});
       const {sessionId}=await send("Target.attachToTarget",{targetId,flatten:true});
       const direct=(method,params={})=>send(method,params,sessionId);
+      await direct("Debugger.enable");
+      await direct("Profiler.enable");
+      await direct("Profiler.startPreciseCoverage",{callCount:true});
+      await direct("CSS.enable");
+      await direct("CSS.startRuleUsageTracking");
       await direct("Tracing.start",{categories:"devtools.timeline,disabled-by-default-devtools.screenshot"});
       await direct("Page.navigate",{url});
       await direct("Tracing.end");
@@ -454,6 +466,25 @@ try {
       assert.ok(trace.some(e=>e.name==="ResourceFinish"&&e.args.data.requestId));
       const image=trace.find(e=>e.name==="Screenshot");
       assert.equal(Buffer.from(image.args.snapshot,"base64").readUInt16BE(),0xffd8);
+      const scriptEvent=notifications.find(e=>e.sessionId===sessionId && e.method==="Debugger.scriptParsed" && e.params.url===url+"source.js");
+      assert.ok(scriptEvent);
+      const scriptId=scriptEvent.params.scriptId;
+      assert.equal((await direct("Debugger.getScriptSource",{scriptId})).scriptSource,jsSource);
+      const measured=async()=>(await direct("Profiler.takePreciseCoverage")).result.find(s=>s.scriptId===scriptId).functions;
+      const before=await measured();
+      assert.deepEqual(before.map(f=>[f.functionName,f.ranges[0].count]),[["",1],["measure",2],["inactive",0]]);
+      const range=before[1].ranges[0];
+      assert.equal(jsSource.slice(range.startOffset,range.endOffset),"function measure(n){return n+1}");
+      await direct("Runtime.evaluate",{expression:"measure(7)"});
+      assert.deepEqual((await measured()).map(f=>f.ranges[0].count),[0,1,0]);
+      const coverage=(await direct("CSS.stopRuleUsageTracking")).ruleUsage;
+      assert.deepEqual(coverage.map(r=>[cssSource.slice(r.startOffset,r.endOffset),r.used]),
+        [["button{color:red}",true],[".unused{color:purple}",false]]);
+      await direct("Debugger.disable");
+      await direct("Profiler.stopPreciseCoverage");
+      await direct("Profiler.disable");
+      await direct("CSS.disable");
+      console.log("Compiled function ranges, incremental calls and matching CSS rules passed");
       const doc=(await direct("DOM.getDocument")).root;
       const aria=(await direct("Accessibility.queryAXTree",{nodeId:doc.nodeId,accessibleName:"Select file",role:"button"})).nodes;
       assert.equal(aria.length,1);
