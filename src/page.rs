@@ -49,11 +49,39 @@ pub fn parse(html: &str, url: &Url, js: bool) -> Dom {
     .dom
 }
 
+pub(crate) struct Prepared {
+    pub(crate) input: net::Input,
+    pub(crate) options: PageOptions,
+    pub(crate) start: Instant,
+    interactive: bool,
+}
+
 impl Session {
     pub fn open(&mut self, j: &Job, interactive: bool) -> Result<Tab> {
+        let prepared = self.prepare(j, interactive)?;
+        self.open_prepared(j, prepared)
+    }
+
+    pub(crate) fn prepare(&mut self, j: &Job, interactive: bool) -> Result<Prepared> {
         let start = Instant::now();
         let url = net::parse_url(&j.url)?;
         let mut options = self.options(j, &url)?;
+        let input = self.load(j, &mut options, url, interactive)?;
+        Ok(Prepared {
+            input,
+            options,
+            start,
+            interactive,
+        })
+    }
+
+    pub(crate) fn open_prepared(&mut self, j: &Job, prepared: Prepared) -> Result<Tab> {
+        let Prepared {
+            input,
+            mut options,
+            start,
+            interactive,
+        } = prepared;
         let net::Input {
             mut url,
             mut status,
@@ -64,7 +92,7 @@ impl Session {
             raw_source,
             headers,
             response_fields,
-        } = self.load(j, &mut options, url, interactive)?;
+        } = input;
         let source = interactive.then(|| raw_source.unwrap_or_else(|| html.clone()));
         let mut notes = Vec::new();
         let xml = mime.ends_with("+xml") || matches!(mime.as_str(), "text/xml" | "application/xml");

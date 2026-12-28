@@ -829,11 +829,16 @@ impl Connection {
                             .map(|i| i as u64 + 2)
                     })
                     .unwrap_or(1);
-                self.b
-                    .tab_mut()?
-                    .live()?
-                    .add_inspector_binding(name)
-                    .map_err(crate::page::script_error)?;
+                let page = self.b.tab_mut()?.live()?;
+                let world = context % 1000;
+                if world > 1 {
+                    let key = format!("{}:{}:{world}", self.client_scope, self.sid);
+                    page.bind_inspector_world(&key, name)
+                        .map_err(crate::page::script_error)?;
+                } else {
+                    page.add_inspector_binding(name)
+                        .map_err(crate::page::script_error)?;
+                }
                 self.bindings
                     .insert((self.sid.clone(), name.to_string()), context);
             }
@@ -1380,9 +1385,9 @@ impl Connection {
         ) {
             self.b.config.inspector_bindings.extend(
                 self.bindings
-                    .keys()
-                    .filter(|(session, _)| session == &self.sid)
-                    .map(|(_, name)| name.clone()),
+                    .iter()
+                    .filter(|((session, _), id)| session == &self.sid && **id == 1)
+                    .map(|((_, name), _)| name.clone()),
             );
         }
         let target = self

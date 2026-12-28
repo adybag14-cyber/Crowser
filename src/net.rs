@@ -475,8 +475,11 @@ impl Session {
                     "text/plain" | "text/markdown" | "application/json" | "text/csv"
                 )
             {
+                // A generated text document uses a UA presentation hint.
+                // Its line wrapping must not depend on author style permission.
+                content_type = mime;
                 format!(
-                    "<pre style=\"white-space:pre-wrap;overflow-wrap:anywhere\">{}</pre>",
+                    "<pre wrap>{}</pre>",
                     decoded
                         .replace('&', "&amp;")
                         .replace('<', "&lt;")

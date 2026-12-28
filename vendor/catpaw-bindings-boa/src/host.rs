@@ -432,6 +432,20 @@ impl ScriptHost for BoaHost<'_> {
     }
 
     fn eval_script(&mut self, source: &str, url: &str, line: u32) -> Fallible<Value> {
+        // Script elements execute in the document's main world, even
+        // when a debugger world created or appended the element.
+        if self
+            .rt
+            .page
+            .document_state
+            .borrow()
+            .current_script
+            .is_some()
+            && let Some(owner) = self.rt.main_world.borrow().upgrade()
+            && let Ok(mut ctx) = owner.try_borrow_mut()
+        {
+            return rt::with_cx(&mut ctx, |cx| cx.script.eval_script(source, url, line));
+        }
         self.enter();
         // Boa numbers lines from the start of the source: a script that
         // starts further down its document (an inline one) is padded so
@@ -470,6 +484,11 @@ impl ScriptHost for BoaHost<'_> {
     }
 
     fn eval_module(&mut self, source: &str, url: &str) -> Fallible<()> {
+        if let Some(owner) = self.rt.main_world.borrow().upgrade()
+            && let Ok(mut ctx) = owner.try_borrow_mut()
+        {
+            return rt::with_cx(&mut ctx, |cx| cx.script.eval_module(source, url));
+        }
         self.enter();
         let cached = self
             .ctx

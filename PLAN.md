@@ -686,3 +686,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Archive [the complete third checkpoint](bench/wpt/0.3.0-rc.3/README.md) and [fresh browser reruns](bench/wpt/0.3.0-rc.3/RECHECK.md). Recheck local backgrounds, generated order and contained fieldsets.
 
 - [x] Verify error arguments, print lifecycle, initial media seeks and pending tracks. Recover adjacent WebVTT cues and dispatch pause-on-exit during normal playback.
+
+- [x] Profile cold starts and HTML serialization. Verify passive document output, form script insertion from isolated worlds and text wrapping under a restrictive policy.

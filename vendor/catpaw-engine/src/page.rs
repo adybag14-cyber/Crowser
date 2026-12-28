@@ -3468,11 +3468,10 @@ impl Page {
             if self.inspector_worlds.len() >= 128 {
                 return Err("Too many active debugger worlds".into());
             }
-            let state = self.page_of(self.current).ok_or("Missing frame")?.clone();
-            let mut realm = BoaPage::isolated(state)?;
-            for binding in &self.options.page.inspector_bindings {
-                realm.add_inspector_binding(binding)?;
-            }
+            let realm = self
+                .boa_of(self.current)
+                .ok_or("Missing frame")?
+                .isolated()?;
             self.inspector_worlds.insert(key.clone(), realm);
         }
         self.selected_world = Some(key);
@@ -3561,6 +3560,15 @@ impl Page {
 
     pub fn script_journal(&mut self) -> Vec<catpaw_bindings_boa::ScriptInfo> {
         self.current_boa().context().script_journal().to_vec()
+    }
+
+    pub fn bind_inspector_world(&mut self, world: &str, name: &str) -> Result<(), String> {
+        self.select_inspector_world(Some(world))?;
+        let key = self.selected_world.take().ok_or("Missing world")?;
+        self.inspector_worlds
+            .get_mut(&key)
+            .ok_or("Missing world")?
+            .add_inspector_binding(name)
     }
 
     pub fn add_inspector_binding(&mut self, name: &str) -> Result<(), String> {

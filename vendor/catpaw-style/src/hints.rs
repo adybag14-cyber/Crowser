@@ -360,6 +360,12 @@ pub(crate) fn declarations(dom: &Dom, id: NodeId) -> String {
     }
     if tag == "pre" && attr("wrap").is_some() {
         out.push_str("white-space:pre-wrap;");
+        if matches!(
+            dom.document_data().content_type.as_deref(),
+            Some("text/plain" | "text/markdown" | "application/json" | "text/csv")
+        ) {
+            out.push_str("overflow-wrap:anywhere;");
+        }
     }
     out
 }

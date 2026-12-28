@@ -147,6 +147,13 @@ try {
     assert.deepEqual((await run("self.secret=30;const b=document.querySelector('button');b.setAttribute('title','isolated');[b.matches('button'),typeof b.own,secret]",{contextId,returnByValue:true})).result.value,[true,"undefined",30]);
     assert.equal((await main("secret")).result.value,23);
     assert.equal((await main("document.querySelector('button').title")).result.value,"isolated");
+    await send("Runtime.addBinding",{name:"isolatedNotice",executionContextId:contextId});
+    assert.equal((await main("typeof isolatedNotice")).result.value,"undefined");
+    assert.equal((await run("typeof isolatedNotice",{contextId})).result.value,"function");
+    await run("const s=document.createElement('script');s.textContent='self.installed=secret+1';document.head.append(s)",{contextId});
+    assert.equal((await main("installed")).result.value,24);
+    assert.equal((await run("typeof installed",{contextId})).result.value,"undefined");
+    await send("Runtime.removeBinding",{name:"isolatedNotice"});
     const handle=(await run("document.querySelector('button')",{uniqueContextId:isolated.uniqueId})).result;
     assert.equal((await send("Runtime.callFunctionOn",{objectId:handle.objectId,functionDeclaration:"function(){return this.matches('button')}"})).result.value,true);
     const id=(await send("DOM.describeNode",{objectId:handle.objectId})).node.backendNodeId;

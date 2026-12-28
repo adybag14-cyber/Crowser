@@ -10263,3 +10263,39 @@ fn webvtt_timing_lines_recover_after_broken_blocks_and_accept_form_feed() {
         json!([["", 1, 2, "A"], ["", 3, 4, "B"], ["third", 5, 6, "C"]])
     );
 }
+
+#[test]
+fn text_representations_wrap_without_author_style_permissions() {
+    let result = json(&[
+        "eval",
+        "data:text/plain,quoted%20%3Cb%3E%26%3C/b%3E",
+        "--script",
+        "[document.contentType,document.body.textContent,getComputedStyle(document.querySelector('pre')).whiteSpace]",
+    ]);
+    assert_eq!(result, json!(["text/plain", "quoted <b>&</b>", "pre-wrap"]));
+}
+
+#[test]
+fn passive_html_and_repaired_html_share_normalization_and_request_metadata() {
+    let url = "https://example.test/item";
+    for (source, markup) in [
+        (
+            "<title> A   B </title><p lang='fr'>ok</p>",
+            "<html><head><title> A   B </title></head><body><p lang=\"fr\">ok</p></body></html>",
+        ),
+        (
+            "<title> A   B </title><p>one<p>two &amp; three",
+            "<html><head><title> A   B </title></head><body><p>one</p><p>two &amp; three</p></body></html>",
+        ),
+        (
+            "<title> A   B </title><p>ok</p><script>document.querySelector('p').textContent='done'</script>",
+            "<html><head><title> A   B </title></head><body><p>done</p><script>document.querySelector('p').textContent='done'</script></body></html>",
+        ),
+    ] {
+        let output = json(&["html", url, "--html", source, "--json"]);
+        assert_eq!(output["content"], markup);
+        assert_eq!(output["title"], "A B");
+        assert_eq!(output["url"], url);
+        assert_eq!(output["notes"], json!([]));
+    }
+}

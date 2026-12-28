@@ -155,8 +155,13 @@ impl BoaPage {
 
     /// A fresh global and wrapper cache for a debugger world. The owning
     /// page retains its main window, channels and native microtask queue.
-    pub fn isolated(page: Rc<PageState>) -> Result<Self, String> {
-        Self::with_realm(page, Realm::Window, true)
+    pub fn isolated(&self) -> Result<Self, String> {
+        let isolated = Self::with_realm(self.page().clone(), Realm::Window, true)?;
+        isolated
+            .runtime
+            .main_world
+            .replace(Rc::downgrade(&self.context));
+        Ok(isolated)
     }
 
     /// Creates the realm of a dedicated worker whose state is `page`: the

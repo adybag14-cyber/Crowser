@@ -9,6 +9,7 @@ use url::Url;
 
 mod data;
 mod grid;
+pub(crate) mod linear;
 mod markup;
 
 pub fn first(d: &Dom, root: Id, css: &str) -> Option<Id> {

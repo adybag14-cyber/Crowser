@@ -68,7 +68,53 @@ impl Tab {
 }
 pub fn render(session: &mut Session, j: &Job, id: &str) -> Result<Output> {
     let start = Instant::now();
-    let mut tab = session.open(j, false)?;
+    let prepared = session.prepare(j, false)?;
+    // A passive whole-document HTML job never observes node identity.
+    // Fetch, decoding, network policy, cookie storage and deadlines are
+    // shared with the tree-building path. A fallback uses the same bytes.
+    if j.kind == "html"
+        && j.selector.is_empty()
+        && j.actions.is_empty()
+        && j.wait_for.is_empty()
+        && j.wait_function.is_empty()
+        && j.delay_ms == 0
+        && j.advance_ms == 0
+        && j.block.is_empty()
+        && j.block_hosts.is_empty()
+        && session.init.is_empty()
+        && prepared.input.mime == "text/html"
+        && !prepared
+            .input
+            .response_fields
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("refresh"))
+        && let Some((markup, title)) = crate::read::linear::serialize(&prepared.input.html)
+    {
+        anyhow::ensure!(
+            prepared.start.elapsed().as_millis() < u128::from(j.timeout_ms),
+            "timeout: page exceeded deadline"
+        );
+        session.jar = prepared.options.net.cookies_json;
+        let loaded = Instant::now();
+        let envelope = if j.json || j.timings {
+            json!({"url":prepared.input.url.as_str(),"status":prepared.input.status,"title":crate::read::collapse(title)})
+        } else {
+            V::Null
+        };
+        return finish(
+            j,
+            id,
+            start,
+            loaded,
+            envelope,
+            Vec::new(),
+            Output {
+                mime: "text/html; charset=utf-8",
+                bytes: markup.into_bytes(),
+            },
+        );
+    }
+    let mut tab = session.open_prepared(j, prepared)?;
     let loaded = Instant::now();
     let mut envelope = if j.json || j.timings {
         json!({"url":tab.url.as_str(),"status":tab.status,"title":tab.title()})
@@ -128,7 +174,19 @@ pub fn render(session: &mut Session, j: &Job, id: &str) -> Result<Output> {
         }
     };
     session.remember(&tab);
-    if !wrap {
+    finish(j, id, start, loaded, envelope, tab.notes, out)
+}
+
+fn finish(
+    j: &Job,
+    id: &str,
+    start: Instant,
+    loaded: Instant,
+    mut envelope: V,
+    notes: Vec<String>,
+    out: Output,
+) -> Result<Output> {
+    if !j.json && !j.timings {
         return Ok(out);
     }
     envelope["content_type"] = out.mime.into();
@@ -137,7 +195,7 @@ pub fn render(session: &mut Session, j: &Job, id: &str) -> Result<Output> {
     } else if out.mime != "application/json" {
         envelope["base64"] = STANDARD.encode(out.bytes).into()
     }
-    envelope["notes"] = json!(tab.notes);
+    envelope["notes"] = json!(notes);
     if j.timings {
         envelope["timings"] = json!({"load":loaded.duration_since(start).as_micros(),"output":loaded.elapsed().as_micros(),"total":start.elapsed().as_micros()})
     }
