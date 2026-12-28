@@ -9533,3 +9533,128 @@ fn a_buffered_fetch_pipe_uses_private_transport_records_and_public_iterator_resu
     ]);
     assert_eq!(out, json!([[20, 40, 60], true, 3]));
 }
+
+#[test]
+fn wrapped_flex_baselines_keep_the_physical_line_and_item_orders_distinct() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html>
+    <style>
+      article {display:grid;position:relative;grid-auto-flow:column;align-items:baseline;width:180px;line-height:0}
+      section {display:flex;width:75px; flex-flow:row-reverse wrap}
+      i {display:inline-block;width:var(--w);height:var(--w)}
+    </style>
+    <article><div id=probe><i style="--w:11px"></i></div><section>
+      <div><i style="--w:29px"></i></div><div><i style="--w:34px"></i></div>
+      <div><i style="--w:19px"></i></div><div><i style="--w:45px"></i></div>
+    </section></article>"#,
+        "--script",
+        r#"(()=>{
+       const node=document.querySelector("section"), row=node.parentNode, output=[];
+       for (const wrap of ["wrap","wrap-reverse"]) {
+         node.style.flexWrap=wrap;
+         for(const kind of ["first baseline","last baseline"]) {
+           row.style.alignItems=kind;
+           output.push(probe.offsetTop);
+         }
+       }
+       return output;
+    })()"#,
+    ]);
+    assert_eq!(out, json!([23, 42, 34, 63]));
+}
+
+#[test]
+fn an_outer_last_baseline_can_use_the_only_shared_baseline_in_a_nested_grid() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+      article, section {display:grid;grid-auto-flow:column;align-items:baseline;}
+      article {position:relative;align-items:last baseline;line-height:0}
+      section {grid-template-rows:50px;grid-auto-columns:40px}
+      section div:last-child {align-self:start}
+      i {display:inline-block;width:8px;height:var(--h)}
+    </style>
+    <article><div id=probe><i style="--h:7px"></i></div><section>
+      <div><i style="--h:10px"></i></div>
+      <div><i style="--h:31px"></i></div>
+      <div><i style="--h:16px"></i></div>
+    </section></article>"#,
+        "--script",
+        "probe.offsetTop",
+    ]);
+    assert_eq!(out, json!(24));
+}
+
+#[test]
+fn multicolumn_baseline_extrema_use_the_final_line_positions() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html>
+    <style>
+      main{position:relative;display:flex;align-items:baseline;font-size:12px;line-height:0}
+      section{columns:3;width:300px;column-gap:10px;padding:8px}
+      section div{break-before:column;break-inside:avoid}
+      i{display:inline-block;width:1em;height:1em}
+    </style><main><div id=probe><i></i></div><section>
+      <div style="font-size:16px"><i></i><br><i></i></div>
+      <div style="font-size:42px"><i></i><br><i></i></div>
+      <div style="font-size:20px"><i></i><br><i></i></div>
+    </section></main>"#,
+        "--script",
+        r#"(()=>{let a=probe.offsetTop; probe.parentNode.style.alignItems="last baseline";return [a,probe.offsetTop]})()"#,
+    ]);
+    assert_eq!(out, json!([12, 80]));
+}
+
+#[test]
+fn fieldset_legend_overlaps_the_start_border_and_reserves_room_for_content() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+        fieldset{margin:0;border:6px solid;padding:0;width:210px;position:relative;height:120px}
+        legend{height:36px;padding:0;width:40px}
+        div{height:100%}
+    </style><fieldset><div></div><legend>name</legend></fieldset>"#,
+        "--script",
+        r#"(()=>{
+       const field=document.querySelector("fieldset"), title=document.querySelector("legend"), body=document.querySelector("div");
+       return [field.offsetHeight,title.offsetTop,title.offsetWidth,body.offsetTop,body.offsetHeight];
+    })()"#,
+    ]);
+    assert_eq!(out, json!([132, -6, 40, 30, 90]));
+}
+
+#[test]
+fn scrolling_keeps_the_legend_stationary_and_preserves_layout_offsets() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+       fieldset{position:relative;overflow:scroll;height:200px;padding:0;border:2px solid;margin:0;line-height:20px}
+       legend{position:relative;top:2px}
+       div{height:400px}
+    </style><fieldset><legend align=cEnTeR>Name</legend><div>Body</div></fieldset>"#,
+        "--script",
+        r#"(()=>{
+       const field=document.querySelector("fieldset"),title=field.firstElementChild,body=field.lastElementChild;
+       const snapshot=()=>[field.scrollHeight,field.scrollTop,title.offsetTop,body.offsetTop,
+         title.getBoundingClientRect().y,body.getBoundingClientRect().y];
+       const before=snapshot();
+       field.scrollTop=500;
+       return [getComputedStyle(title).justifySelf,before,snapshot()];
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            "center",
+            [400, 0, 0, 18, 10, 28],
+            [400, 218, 0, 18, 10, -190]
+        ])
+    );
+}

@@ -10,6 +10,70 @@ fn in_flow(position: Positioning) -> bool {
     matches!(position, Positioning::Static | Positioning::Relative)
 }
 
+// CSS Box Alignment 3, §9.1. Each column and spanner contributes in
+// its actual position. In particular the last child in source order
+// need not provide the block-end-most baseline.
+fn fragmented_baseline(tree: &LayoutTree, id: BoxId, last: bool, depth: u8) -> Option<f32> {
+    let parts = tree.columns(id);
+    if parts.is_empty() {
+        return None;
+    }
+    let item = &tree.boxes[id];
+    let axes = Axes::of(&item.style);
+    let inset = item.layout.border.top + item.layout.padding.top;
+    let mut best: Option<f32> = None;
+    let mut add = |flow: f32| {
+        let pos = parts.partition_point(|part| part.source_start < flow);
+        let part = &parts[pos.saturating_sub(1)];
+        let shift = match axes {
+            Axes::Horizontal => part.dy,
+            Axes::VerticalLr => part.dx,
+            Axes::VerticalRl => -part.dx,
+        };
+        let value = inset + flow + shift;
+        best = Some(best.map_or(
+            value,
+            |old| if last { old.max(value) } else { old.min(value) },
+        ));
+    };
+    // A line cannot straddle a column break. Consider each line, since
+    // the highest and lowest lines can be in different columns.
+    let mut lines = |item_id: BoxId, origin: f32| {
+        let Some(layout) = tree.inline_layout(item_id) else {
+            return false;
+        };
+        for line in layout.lines() {
+            let m = line.metrics();
+            let y = if axes.vertical() {
+                (m.block_min_coord + m.block_max_coord) * 0.5
+            } else {
+                m.baseline
+            };
+            add(origin + y);
+        }
+        true
+    };
+    if !lines(id, 0.0) {
+        let mut nested = Vec::new();
+        for &child in &item.children {
+            let c = &tree.boxes[child];
+            if !in_flow(c.positioning) {
+                continue;
+            }
+            let top = c.layout.location.y - inset;
+            if !lines(child, top + c.layout.border.top + c.layout.padding.top)
+                && let Some(offset) = line_offset(tree, child, last, depth + 1)
+            {
+                nested.push(top + offset);
+            }
+        }
+        for value in nested {
+            add(value);
+        }
+    }
+    best
+}
+
 // Measured from the child's logical block start, including its border.
 fn line_offset(tree: &LayoutTree, id: BoxId, last: bool, depth: u8) -> Option<f32> {
     if depth > 64 {
@@ -17,6 +81,11 @@ fn line_offset(tree: &LayoutTree, id: BoxId, last: bool, depth: u8) -> Option<f3
     }
     let b = &tree.boxes[id];
     let axes = Axes::of(&b.style);
+    if b.style.get_column().is_multicol()
+        && let Some(value) = fragmented_baseline(tree, id, last, depth)
+    {
+        return Some(value);
+    }
     if let Some(lines) = tree.inline_layout(id) {
         let line = if last {
             lines.lines().last()
@@ -47,32 +116,50 @@ fn line_offset(tree: &LayoutTree, id: BoxId, last: bool, depth: u8) -> Option<f3
     let mut candidates = b
         .children
         .iter()
+        .skip(usize::from(b.has_legend))
         .copied()
         .filter(|&child| in_flow(tree.boxes[child].positioning));
+    // Prefer a shared baseline over the edge item's independent one.
+    // Either baseline group can supply the only shared baseline on a
+    // line, even when the enclosing group has the opposite preference.
+    let preference = |child: BoxId| {
+        let mut align = tree.boxes[child].style.get_position().align_self.0.value();
+        if align == AlignFlags::AUTO {
+            align = b.style.get_position().align_items.0.value();
+        }
+        match align {
+            AlignFlags::BASELINE => u8::from(last),
+            AlignFlags::LAST_BASELINE => u8::from(!last),
+            _ => 2,
+        }
+    };
     let child = if b.kind == BoxKind::Flex {
         let dir = b.style.get_position().flex_direction;
         let reverse = matches!(dir, Direction::RowReverse | Direction::ColumnReverse);
-        if last ^ reverse {
-            candidates.next_back()
-        } else {
-            candidates.next()
-        }
+        let column = matches!(dir, Direction::Column | Direction::ColumnReverse);
+        // Use final line membership instead of inferring a wrap from
+        // physical coordinates. Direction reversal changes the order of
+        // items on a line, independently of the order of the lines.
+        candidates
+            .enumerate()
+            .min_by_key(|&(index, item)| {
+                let line = tree.boxes[item].flex_line;
+                let line = if last { usize::MAX - line } else { line };
+                let edge = if last ^ reverse {
+                    usize::MAX - index
+                } else {
+                    index
+                };
+                (line, if column { 2 } else { preference(item) }, edge)
+            })
+            .map(|(_, id)| id)
     } else if b.kind == BoxKind::Grid {
         // Prefer items participating in the requested baseline group
         // in the first/last occupied row, then use grid order.
         let grid = tree.grid_tracks.get(&id)?;
         let mut rows = candidates.zip(&grid.items);
-        let preferred = if last {
-            AlignFlags::LAST_BASELINE
-        } else {
-            AlignFlags::BASELINE
-        };
         rows.by_ref()
             .min_by_key(|(item, place)| {
-                let mut align = tree.boxes[*item].style.get_position().align_self.0.value();
-                if align == AlignFlags::AUTO {
-                    align = b.style.get_position().align_items.0.value();
-                }
                 let row = if last {
                     u16::MAX - place.row_end
                 } else {
@@ -83,7 +170,7 @@ fn line_offset(tree: &LayoutTree, id: BoxId, last: bool, depth: u8) -> Option<f3
                 } else {
                     place.column_start
                 };
-                (row, align != preferred, col)
+                (row, preference(*item), col)
             })
             .map(|(item, _)| item)
     } else if last {
@@ -125,27 +212,12 @@ impl LayoutTree {
                 Direction::Column | Direction::ColumnReverse
             );
         if flex && pos.flex_wrap.intersects(Wrap::WRAP | Wrap::WRAP_REVERSE) {
-            // Only share across a single line. A reset on the main axis
-            // indicates the next child belongs to another flex line.
-            let reverse = matches!(
-                pos.flex_direction,
-                Direction::RowReverse | Direction::ColumnReverse
-            );
-            let mut previous = None;
-            for &child in &b.children {
-                let item = &self.boxes[child];
-                if !in_flow(item.positioning) {
-                    continue;
-                }
-                let at = if column {
-                    item.layout.location.y
-                } else {
-                    item.layout.location.x
-                };
-                if previous.is_some_and(|prev| if reverse { prev < at } else { prev > at }) {
-                    return;
-                }
-                previous = Some(at);
+            // Taffy has already aligned each line. Do not merge groups
+            // across independent lines on the final pass.
+            if b.children.iter().any(|&child| {
+                in_flow(self.boxes[child].positioning) && self.boxes[child].flex_line != 0
+            }) {
+                return;
             }
         }
         let grid = self.grid_tracks.get(&id).cloned();

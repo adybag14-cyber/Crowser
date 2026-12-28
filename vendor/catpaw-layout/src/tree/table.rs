@@ -47,59 +47,6 @@ fn starts(values: &[f32], gap: f32) -> Vec<f32> {
 }
 
 impl LayoutTree {
-    // The supplied dimensions of a cell are minimums in automatic table layout.
-    fn preferred_box(&self, id: BoxId, parent: Size<Option<f32>>) -> Size<Option<f32>> {
-        let style = self.style_of(id.to_taffy());
-        let mut sz = style.size().maybe_resolve(parent, resolve_calc_value);
-        if style.box_sizing() == BoxSizing::ContentBox {
-            let extra = (style
-                .padding()
-                .resolve_or_zero(parent.width, resolve_calc_value)
-                + style
-                    .border()
-                    .resolve_or_zero(parent.width, resolve_calc_value))
-            .sum_axes();
-            sz.width = sz.width.map(|v| v + extra.width);
-            sz.height = sz.height.map(|v| v + extra.height);
-        }
-        sz
-    }
-
-    fn measure_table_child(
-        &mut self,
-        id: BoxId,
-        width: Option<f32>,
-        parent: Option<f32>,
-        space: AvailableSpace,
-        mode: RunMode,
-    ) -> LayoutOutput {
-        self.compute_child_layout(
-            id.to_taffy(),
-            LayoutInput {
-                known_dimensions: Size {
-                    width,
-                    height: None,
-                },
-                parent_size: Size {
-                    width: parent,
-                    height: None,
-                },
-                available_space: Size {
-                    width: space,
-                    height: AvailableSpace::MaxContent,
-                },
-                known_dimensions_are_definite: Size {
-                    width: width.is_some(),
-                    height: false,
-                },
-                sizing_mode: SizingMode::InherentSize,
-                axis: RequestedAxis::Both,
-                run_mode: mode,
-                vertical_margins_are_collapsible: taffy::Line::FALSE,
-            },
-        )
-    }
-
     pub(super) fn compute_table(&mut self, id: BoxId, inputs: LayoutInput) -> LayoutOutput {
         let mut rows = Vec::<Row>::new();
         let mut columns = Vec::new();
@@ -310,7 +257,7 @@ impl LayoutTree {
                 }
             } else {
                 let lo = self
-                    .measure_table_child(
+                    .measure_intrinsic_child(
                         c.id,
                         None,
                         basis,
@@ -321,7 +268,7 @@ impl LayoutTree {
                     .width
                     .max(wanted.unwrap_or(0.));
                 let hi = self
-                    .measure_table_child(
+                    .measure_intrinsic_child(
                         c.id,
                         None,
                         basis,
@@ -344,7 +291,7 @@ impl LayoutTree {
         let mut min_width = min.iter().sum::<f32>() + extra_width;
         for &c in &captions {
             min_width = min_width.max(
-                self.measure_table_child(
+                self.measure_intrinsic_child(
                     c,
                     None,
                     basis,
@@ -394,7 +341,7 @@ impl LayoutTree {
         cells.sort_by_key(|c| c.rows);
         for c in &mut cells {
             let w = (xs[c.col + c.cols] - xs[c.col] - gx).max(0.);
-            let res = self.measure_table_child(
+            let res = self.measure_intrinsic_child(
                 c.id,
                 Some(w),
                 Some(inner),
@@ -430,7 +377,7 @@ impl LayoutTree {
         let mut height = (heights.iter().sum::<f32>() + extra_height).max(target);
         let mut top = pb.top + gy;
         for cap in captions {
-            let res = self.measure_table_child(
+            let res = self.measure_intrinsic_child(
                 cap,
                 Some(width),
                 Some(width),

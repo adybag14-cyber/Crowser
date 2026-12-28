@@ -267,6 +267,9 @@ pub(crate) fn declarations(dom: &Dom, id: NodeId) -> String {
     }
     if let Some(value) = attr("align") {
         let value = value.to_ascii_lowercase();
+        if tag == "legend" && matches!(value.as_str(), "left" | "center" | "right") {
+            let _ = write!(out, "justify-self:{value};");
+        }
         let value = if value == "middle" { "center" } else { &value };
         if tag == "table" || tag == "hr" || replaced {
             match value {

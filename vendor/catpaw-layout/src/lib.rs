@@ -166,6 +166,10 @@ pub struct LayoutBox {
     pub(crate) origin: (f32, f32),
     /// Displacement of the in-flow children assigned by table alignment.
     pub(crate) cell_offset: f32,
+    /// Logical line index assigned by the parent's final flex layout.
+    pub(crate) flex_line: usize,
+    /// First child is the rendered legend of this fieldset.
+    pub(crate) has_legend: bool,
     /// What the box and its subtree are laid out from, hashed: the same
     /// in two trees means the same layout for the same inputs.
     pub(crate) fingerprint: u64,

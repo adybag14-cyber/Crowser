@@ -1061,6 +1061,11 @@ impl Painter<'_> {
             }
         }
         self.clip = outer_clip;
+        // The rendered legend straddles the fieldset border. Its own
+        // overflow applies, independently of the fieldset contents.
+        if let Some(legend) = tree.rendered_legend(id) {
+            self.paint_box(legend);
+        }
         // A focused field, list or chooser shows a ring around it.
         if visible
             && let Some(node) = b.node
@@ -1212,7 +1217,9 @@ impl Painter<'_> {
             }
         }
         for child in tree.paint_order(id) {
-            if tree.columns(id).is_empty() || !tree.positioned_in_columns(id, child) {
+            if tree.rendered_legend(id) != Some(child)
+                && (tree.columns(id).is_empty() || !tree.positioned_in_columns(id, child))
+            {
                 self.paint_box(child);
             }
         }

@@ -2584,6 +2584,13 @@ fn final_layout_pass(
     #[cfg_attr(not(feature = "content_size"), allow(unused_mut))]
     let mut overflow_rect = Rect::ZERO;
 
+    for (index, line) in flex_lines.iter().enumerate() {
+        let visual_line = if constants.is_wrap_reverse { flex_lines.len() - 1 - index } else { index };
+        for item in line.items.iter() {
+            tree.set_flex_line(item.node, visual_line);
+        }
+    }
+
     if constants.is_wrap_reverse {
         for line in flex_lines.iter_mut().rev() {
             calculate_layout_line(

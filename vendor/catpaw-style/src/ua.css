@@ -50,6 +50,15 @@ header, hr, legend, listing, main, p, plaintext, pre, search, xmp, article,
 aside, h1, h2, h3, h4, h5, h6, hgroup, nav, section, dir, dd, dl, dt, menu, ol,
 ul, details, summary, fieldset, optgroup, option, frameset, frame { display: block; }
 
+fieldset {
+  margin-inline: 2px;
+  padding-inline: 0.75em;
+  padding-block: 0.35em 0.625em;
+  border: 2px groove;
+  min-inline-size: min-content;
+}
+legend { padding-inline: 2px; unicode-bidi: isolate; }
+
 li { display: list-item; }
 ol {list-style-type:decimal}
 ul, menu {list-style-type:disc}

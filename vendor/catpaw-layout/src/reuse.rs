@@ -223,6 +223,7 @@ impl Reuse {
             }
             new.layout = old.layout;
             new.cell_offset = old.cell_offset;
+            new.flex_line = old.flex_line;
             new.cache = old.cache.clone();
             stack.extend(
                 new.children

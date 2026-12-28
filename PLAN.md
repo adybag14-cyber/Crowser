@@ -648,3 +648,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Preserve HTTP and XHR field metadata, decoding, progress, status and event order. Verify in a loopback test and measure the header and timer cases.
 
 - [x] Support window.stop, keep native stream records private, and add separate reports for repeated and fixed controls.
+
+- [x] Preserve line membership, fragmented baselines and fieldset legend placement across layout and painting. Check scroll offsets against Chrome.

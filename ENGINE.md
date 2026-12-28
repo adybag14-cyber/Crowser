@@ -731,3 +731,7 @@ XHR resolves query strings in the document’s encoding, uses the original respo
 ### Stopping loads and reading stream bodies
 
 The window can stop foreground network work and its pending frame navigation. The networking task delivers the stopped request’s completion later. Reopening an XHR supersedes any pending abort. This command does not rewind already parsed markup or cancel background beacons. The private stream adapter uses the ponyfill’s internal read steps and the native transport resolves private records without an inherited prototype. Public readers still return ordinary JavaScript iterator results.
+
+### Baselines, legends and scroll offsets
+
+Taffy supplies each flex item’s actual line. The renderer uses the start or end line and that line’s shared baseline, with independent direction and wrap reversal. Multicolumn baselines are measured in the final column flow. A fieldset’s first eligible legend is measured at fit-content width above its inner layout. Its excess height comes out of a definite content area. Scrolling leaves the legend in place, and CSSOM offsets omit the offset parent’s scroll translation. Full legend border masking, intrinsic minimum sizes and some overflow cases remain incomplete.

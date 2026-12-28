@@ -203,6 +203,8 @@ impl Builder<'_> {
             origin: (0.0, 0.0),
             fingerprint: 0,
             cell_offset: 0.,
+            flex_line: 0,
+            has_legend: false,
             transplanted: false,
         });
         self.tree.node_box.insert(el, id);
@@ -225,6 +227,8 @@ impl Builder<'_> {
             origin: (0.0, 0.0),
             fingerprint: 0,
             cell_offset: 0.,
+            flex_line: 0,
+            has_legend: false,
             transplanted: false,
         })
     }
@@ -255,6 +259,21 @@ impl Builder<'_> {
             self.collect(container, child, &mut items);
         }
         self.collect_pseudo(container, el, Pseudo::After, &mut items);
+        if dom.is_html_element(el, "fieldset")
+            && let Some(at) = items.iter().position(|item| {
+                let FlowItem::Block(id) = item else {
+                    return false;
+                };
+                let b = &self.tree.boxes[*id];
+                b.node.is_some_and(|n| dom.is_html_element(n, "legend"))
+                    && matches!(b.positioning, Positioning::Static | Positioning::Relative)
+                    && !b.style.get_box().float.is_floating()
+            })
+        {
+            let legend = items.remove(at);
+            items.insert(0, legend);
+            self.tree.boxes[container].has_legend = true;
+        }
         self.attach(container, items);
     }
 
@@ -298,6 +317,8 @@ impl Builder<'_> {
             origin: (0.0, 0.0),
             fingerprint: 0,
             cell_offset: 0.,
+            flex_line: 0,
+            has_legend: false,
             transplanted: false,
         });
         let has_text = !text.text.trim().is_empty();

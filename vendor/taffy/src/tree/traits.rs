@@ -238,6 +238,11 @@ pub trait PrintTree: TraverseTree {
 #[cfg(feature = "flexbox")]
 /// Extends [`LayoutPartialTree`] with getters for the styles required for Flexbox layout
 pub trait LayoutFlexboxContainer: LayoutPartialTree {
+    /// Retain final line membership in logical cross-axis order for
+    /// baseline propagation into an enclosing formatting context.
+    fn set_flex_line(&mut self, _child: NodeId, _line: usize) {}
+
+
     /// The style type representing the Flexbox container's styles
     type FlexboxContainerStyle<'a>: FlexboxContainerStyle
     where

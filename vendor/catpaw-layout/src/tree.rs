@@ -3,6 +3,7 @@
 
 mod baseline;
 mod columns;
+mod fieldset;
 pub use columns::ColumnFragment;
 mod shapes;
 mod table;
@@ -333,6 +334,59 @@ impl LayoutTree {
         }
     }
 
+    // Resolve authored border-box dimensions against the parent.
+    fn preferred_box(&self, id: BoxId, parent: Size<Option<f32>>) -> Size<Option<f32>> {
+        let style = self.style_of(id.to_taffy());
+        let mut sz = style.size().maybe_resolve(parent, resolve_calc_value);
+        if style.box_sizing() == BoxSizing::ContentBox {
+            let extra = (style
+                .padding()
+                .resolve_or_zero(parent.width, resolve_calc_value)
+                + style
+                    .border()
+                    .resolve_or_zero(parent.width, resolve_calc_value))
+            .sum_axes();
+            sz.width = sz.width.map(|v| v + extra.width);
+            sz.height = sz.height.map(|v| v + extra.height);
+        }
+        sz
+    }
+
+    fn measure_intrinsic_child(
+        &mut self,
+        id: BoxId,
+        width: Option<f32>,
+        parent: Option<f32>,
+        space: AvailableSpace,
+        mode: RunMode,
+    ) -> LayoutOutput {
+        self.compute_child_layout(
+            id.to_taffy(),
+            LayoutInput {
+                known_dimensions: Size {
+                    width,
+                    height: None,
+                },
+                parent_size: Size {
+                    width: parent,
+                    height: None,
+                },
+                available_space: Size {
+                    width: space,
+                    height: AvailableSpace::MaxContent,
+                },
+                known_dimensions_are_definite: Size {
+                    width: width.is_some(),
+                    height: false,
+                },
+                sizing_mode: SizingMode::InherentSize,
+                axis: RequestedAxis::Both,
+                run_mode: mode,
+                vertical_margins_are_collapsible: taffy::Line::FALSE,
+            },
+        )
+    }
+
     fn dispatch_inner(
         &mut self,
         id: NodeId,
@@ -342,6 +396,9 @@ impl LayoutTree {
         let kind = self.boxes[BoxId::from_taffy(id)].kind;
         self.apply_size_containment(id, &mut inputs);
         let box_id = BoxId::from_taffy(id);
+        if self.boxes[box_id].has_legend && !self.boxes[box_id].children.is_empty() {
+            return self.compute_fieldset(box_id, inputs);
+        }
         if matches!(kind, BoxKind::Block | BoxKind::InlineRoot)
             && self.boxes[box_id].style.get_column().is_multicol()
             && let Some(result) = self.compute_columns(box_id, inputs)
@@ -1506,6 +1563,10 @@ impl LayoutBlockContainer for LayoutTree {
 }
 
 impl LayoutFlexboxContainer for LayoutTree {
+    fn set_flex_line(&mut self, node: NodeId, line: usize) {
+        self.boxes[BoxId::from_taffy(node)].flex_line = line;
+    }
+
     type FlexboxContainerStyle<'a>
         = TaffyStyloStyle<&'a ComputedValues>
     where

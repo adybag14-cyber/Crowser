@@ -98,12 +98,88 @@ pub(crate) fn place(tree: &mut LayoutTree) {
             } else {
                 0.
             };
-            stack.push((child, x - scroll.0, y + offset - scroll.1));
+            if tree.rendered_legend(id) == Some(child) {
+                stack.push((child, x, y + offset));
+            } else {
+                stack.push((child, x - scroll.0, y + offset - scroll.1));
+            }
         }
     }
 }
 
 impl LayoutTree {
+    pub fn rendered_legend(&self, id: BoxId) -> Option<BoxId> {
+        let b = &self.boxes[id];
+        if b.has_legend {
+            b.children.first().copied()
+        } else {
+            None
+        }
+    }
+
+    /// The legend occupies the start edge outside the scrolling area.
+    /// Return the extra space it takes up beyond the actual border.
+    pub fn legend_spill(&self, id: BoxId) -> (f32, f32) {
+        let Some(legend) = self.rendered_legend(id) else {
+            return (0., 0.);
+        };
+        let field = &self.boxes[id];
+        let layout = &self.boxes[legend].layout;
+        if field.style.writing_mode.is_vertical() {
+            let start = if stylo_taffy::Axes::of(&field.style) == stylo_taffy::Axes::VerticalLr {
+                field.layout.border.left
+            } else {
+                field.layout.border.right
+            };
+            (
+                (layout.size.width + layout.margin.left + layout.margin.right - start).max(0.),
+                0.,
+            )
+        } else {
+            (
+                0.,
+                (layout.size.height + layout.margin.top + layout.margin.bottom
+                    - field.layout.border.top)
+                    .max(0.),
+            )
+        }
+    }
+
+    /// Scrolling changes client rectangles but not an element's layout
+    /// offset relative to its offset parent.
+    pub fn offset_scroll(&self, node: NodeId, parent: Option<NodeId>) -> (f32, f32) {
+        if self.scroll_offsets.is_empty() {
+            return (0., 0.);
+        }
+        let mut delta = (0., 0.);
+        let mut child = self.node_box.get(node).copied();
+        let mut at = child.and_then(|id| self.boxes[id].parent);
+        if child.is_none() {
+            at = self.inline_owner.get(node).copied();
+        }
+        while let Some(id) = at {
+            if let Some(key) = self.boxes[id].node {
+                if self
+                    .rendered_legend(id)
+                    .is_none_or(|legend| Some(legend) != child)
+                    && let Some(&(x, y)) = self.scroll_offsets.get(&key)
+                {
+                    delta.0 += x;
+                    delta.1 += y;
+                }
+                if Some(key) == parent {
+                    break;
+                }
+            }
+            if self.boxes[id].positioning == Positioning::Fixed {
+                break;
+            }
+            child = Some(id);
+            at = self.boxes[id].parent;
+        }
+        delta
+    }
+
     /// Edges at which the sticky constraint actually displaced this box.
     pub fn stuck_edges(&self, id: BoxId) -> u8 {
         let b = &self.boxes[id];
@@ -1960,7 +2036,7 @@ impl LayoutTree {
         let mut children_bottom = f32::NEG_INFINITY;
         for child in &b.children {
             let c = &self.boxes[*child];
-            if c.positioning == Positioning::Fixed {
+            if c.positioning == Positioning::Fixed || self.rendered_legend(id) == Some(*child) {
                 continue;
             }
             let rel_x = c.origin.0 + scroll.0 - client.x;

@@ -24,6 +24,9 @@ pub struct ColumnFragment {
     pub rule_start: f32,
     pub rule_length: f32,
     capacity: f32,
+    /// Logical source coordinate before slicing, measured from the
+    /// unfragmented content box.
+    pub(super) source_start: f32,
 }
 
 #[derive(Default)]
@@ -865,6 +868,7 @@ impl LayoutTree {
                 block
             };
             slices.push(ColumnFragment {
+                source_start: start,
                 destination,
                 dx,
                 dy,

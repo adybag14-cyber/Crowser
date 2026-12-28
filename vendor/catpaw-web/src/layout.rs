@@ -525,7 +525,11 @@ pub(crate) fn scroll_size(page: &PageState, node: NodeId) -> (f32, f32) {
         match tree.box_of(node) {
             Some(id) => {
                 let m = tree.scroll_metrics(id);
-                (m.scroll_width, m.scroll_height)
+                let spill = tree.legend_spill(id);
+                (
+                    (m.scroll_width - spill.0).max(0.),
+                    (m.scroll_height - spill.1).max(0.),
+                )
             }
             None => (0.0, 0.0),
         }
@@ -1400,10 +1404,11 @@ pub(crate) fn offsets(page: &PageState, node: NodeId) -> Offsets {
                 (padding.x, padding.y)
             })
             .unwrap_or((0.0, 0.0));
+        let scroll = tree.offset_scroll(node, parent);
         Offsets {
             parent,
-            top: rect.y - origin_y,
-            left: rect.x - origin_x,
+            top: rect.y - origin_y + scroll.1,
+            left: rect.x - origin_x + scroll.0,
             width: bounds.width,
             height: bounds.height,
         }
