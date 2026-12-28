@@ -64,6 +64,7 @@ pub struct FrameTree {
     pub(crate) histories: HashMap<FrameId, crate::history::JointHistory>,
     /// The first decision for a tuple origin persists within a browsing context group.
     cluster_keys: HashMap<String, bool>,
+    agent_clusters: HashMap<(u64, String), u64>,
     /// How the dialogs of every frame in the tree are answered.
     pub dialog_policy: crate::page::DialogPolicy,
     pub(crate) storage: crate::storage::Namespace,
@@ -83,6 +84,7 @@ impl Default for FrameTree {
             closing: Default::default(),
             restricted: Default::default(),
             cluster_keys: Default::default(),
+            agent_clusters: Default::default(),
             histories: Default::default(),
             dialog_policy: Default::default(),
             storage: Default::default(),
@@ -419,6 +421,26 @@ impl FrameState {
             .entry(origin.to_owned())
             .or_insert(request);
         self.origin_keyed.set(keyed || (secure && isolated));
+        let group = tree.group(self.id().unwrap_or(FrameId(0)));
+        let key = if self.origin_keyed.get() {
+            format!("origin:{origin}")
+        } else if let Ok(url) = Url::parse(origin)
+            && let Some(host) = url.host_str()
+        {
+            let site = if url.domain().is_some() {
+                psl::domain_str(host).unwrap_or(host)
+            } else {
+                host
+            };
+            format!("site:{}://{site}", url.scheme())
+        } else {
+            format!("origin:{origin}")
+        };
+        let cluster = *tree
+            .agent_clusters
+            .entry((group, key))
+            .or_insert(page.epoch);
+        page.agent_cluster.set(cluster);
     }
     pub fn completely_loaded(&self) -> bool {
         self.loaded.get()
@@ -972,12 +994,13 @@ pub(crate) fn portable(
     {
         return Ok(MessageData::Value(data.clone()));
     }
-    // Only native ports have an ObjectId. The script host checks the full
-    // graph and all transfers, including any side effects of JS getters.
+    // Native EventTarget subclasses, including OffscreenCanvas, can
+    // also have ObjectIds. Only message ports belong in MessageEvent.ports.
+    // The script host validates the complete list again before transfer.
     let mut ports: Vec<_> = transfer
         .iter()
         .filter_map(|v| match v {
-            Value::Object(id) => Some(*id),
+            Value::Object(id) if crate::channels::transferable(cx.page, *id) => Some(*id),
             _ => None,
         })
         .collect();

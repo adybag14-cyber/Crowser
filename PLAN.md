@@ -583,3 +583,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Dev.120. Support typed console arguments, exception events and client bindings across navigation. Protect accessor properties from preview reads.
 
 - [x] Dev.121. Support independent old and new participant layers for view transitions. Record complete directory measurements and preserve errors.
+
+- [x] Dev.122. Move OffscreenCanvas and ImageBitmap values across workers and verify actual pixels, sender detachment, failed transfers and alias preservation.

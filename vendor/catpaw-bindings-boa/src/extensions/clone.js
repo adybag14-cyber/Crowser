@@ -1,4 +1,4 @@
-(DOMException, objectToString, errorConstructors, port, pipes, wasm) => {
+(DOMException, objectToString, errorConstructors, port, pipes, wasm, canvas) => {
   "use strict";
   // The structured clone algorithm for values that stay in this realm.
   const transfer = ArrayBuffer.prototype.transfer;
@@ -36,6 +36,10 @@
     function validate(item) {
       if (Object(item) !== item) throw new TypeError("A transferable must be an object");
       switch (tagOf(item)) {
+        case "OffscreenCanvas":
+        case "ImageBitmap":
+          if (canvas("validate",item)!==tagOf(item)) fail("Invalid canvas");
+          break;
         case "MessagePort":
           if (!port(item)) fail("A detached MessagePort");
           break;
@@ -63,6 +67,11 @@
     const links = [];
     for (const item of transfers) {
       switch (tagOf(item)) {
+        case "OffscreenCanvas":
+        case "ImageBitmap":
+          seen.set(item,canvas("move",item));
+          commit.push(()=>canvas("detach",item));
+          break;
         case "MessagePort": {
           const dest = port(item, null);
           ports.push(dest);
@@ -107,6 +116,8 @@
           return remember(new Date(input.getTime()));
         case "RegExp":
           return remember(new RegExp(input.source, input.flags));
+        case "ImageBitmap":
+          return remember(canvas("clone",input));
         case "DOMException":
           return remember(new DOMException(input.message, input.name));
         case "File":

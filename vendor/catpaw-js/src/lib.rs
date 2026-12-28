@@ -30,4 +30,6 @@ pub struct MessagePacket {
     /// Present only for packets containing compiled Wasm modules.
     /// Derived from the sending realm, never from the author object.
     pub module_origin: Option<String>,
+    /// OffscreenCanvas is transferable only inside one agent cluster.
+    pub canvas_cluster: Option<u64>,
 }

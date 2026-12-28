@@ -465,6 +465,20 @@ impl Canvases {
         Some((self.vector(&request.url)?, request.density))
     }
 
+    pub fn has_context(&self, node: NodeId) -> bool {
+        self.contexts.borrow().contains_key(&node)
+    }
+    pub fn origin_clean(&self, node: NodeId) -> bool {
+        self.bitmaps
+            .borrow()
+            .get(&node)
+            .is_none_or(|v| v.borrow().origin_clean)
+    }
+    pub fn taint(&self, node: NodeId) {
+        if let Some(bitmap) = self.bitmaps.borrow().get(&node) {
+            bitmap.borrow_mut().origin_clean = false;
+        }
+    }
     pub fn clear_pixels(&self, node: NodeId) {
         if let Some(bitmap) = self.bitmaps.borrow().get(&node) {
             bitmap.borrow_mut().clear_bitmap();

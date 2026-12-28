@@ -8512,3 +8512,96 @@ fn transition_filters_capture_hits_and_preserves_the_unshared_document() {
         [[255, 215, 0], [255, 0, 0], [0, 0, 255]]
     );
 }
+
+#[test]
+fn canvas_transfers_are_atomic_and_keep_bitmap_pixels() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><canvas></canvas>",
+        "--script",
+        r##"
+        (() => {
+          const failures=[];
+          const err=fn=>{try{fn();failures.push(false)}catch(e){failures.push(e.name)}};
+          const el=document.querySelector("canvas");
+          el.getContext("2d");
+          err(()=>el.transferControlToOffscreen());
+          const src=new OffscreenCanvas(8,4);
+          err(()=>structuredClone({src,fn(){}},{transfer:[src]}));
+          const copy=structuredClone([src,src],{transfer:[src]});
+          err(()=>src.getContext("2d"));
+          const c=copy[0], x=c.getContext('2d');
+          err(()=>structuredClone(c,{transfer:[c]}));
+          x.fillStyle="red";x.fillRect(0,0,8,4);
+          const image=c.transferToImageBitmap();
+          const saved=structuredClone(image);
+          const moved=structuredClone(image,{transfer:[image]});
+          saved.close();
+          x.drawImage(moved,0,0);
+          return [failures,src.width,copy[0]===copy[1],c.width,c.height,image.width,moved.width,...x.getImageData(0,0,1,1).data];
+        })()"##,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            [
+                "InvalidStateError",
+                "DataCloneError",
+                "InvalidStateError",
+                "InvalidStateError"
+            ],
+            0,
+            true,
+            8,
+            4,
+            0,
+            8,
+            255,
+            0,
+            0,
+            255
+        ])
+    );
+}
+
+#[test]
+fn offscreen_canvas_and_bitmap_cross_workers_without_leaking_private_ports() {
+    let out = json(&[
+        "eval",
+        "--wait-until",
+        "networkidle",
+        "--html",
+        "<!doctype html><canvas width=8 height=4></canvas>",
+        "--script",
+        r##"
+        (async()=>{
+          const source="onmessage=e=>{const c=e.data,ctx=c.getContext('2d');ctx.fillStyle='lime';ctx.fillRect(0,0,c.width,c.height);const img=c.transferToImageBitmap();postMessage([e.ports.length,img,img],[img]);}";
+          const worker=new Worker(URL.createObjectURL(new Blob([source],{type:'text/javascript'})));
+          const el=document.querySelector("canvas"), off=el.transferControlToOffscreen();
+          const received=new Promise((r,j)=>{worker.onmessage=e=>r(e);worker.onerror=j});
+          worker.postMessage(off,[off]);
+          const e=await received;
+          const [count,img,again]=e.data;
+          const ctx=new OffscreenCanvas(8,4).getContext('2d');
+          ctx.drawImage(img,0,0);
+          worker.terminate();
+          return [off.width,count,e.ports.length,img.width,img.height,img===again,...ctx.getImageData(0,0,1,1).data];
+        })()"##,
+    ]);
+    assert_eq!(out, json!([0, 0, 0, 8, 4, true, 0, 255, 0, 255]));
+}
+
+#[test]
+fn worker_draws_refresh_the_placeholder_canvas() {
+    let result = json(&[
+        "eval",
+        "--wait-until",
+        "networkidle",
+        "--html",
+        "<!doctype html><canvas width=6 height=4></canvas>",
+        "--script",
+        r##"(async()=>{const el=document.querySelector("canvas"),src=el.transferControlToOffscreen();const code="onmessage=e=>{const x=e.data.getContext('2d');x.fillStyle='red';x.fillRect(0,0,6,4);setTimeout(()=>postMessage('ready'),5)}";const worker=new Worker(URL.createObjectURL(new Blob([code],{type:"text/javascript"})));let done=new Promise((resolve,reject)=>{worker.onmessage=resolve;worker.onerror=reject});worker.postMessage(src,[src]);await done;await new Promise(resolve=>setTimeout(resolve,30));const dst=document.createElement("canvas").getContext("2d");dst.drawImage(el,0,0);worker.terminate();return [el.width,el.height,...dst.getImageData(0,0,1,1).data]})()"##,
+    ]);
+    assert_eq!(result, json!([6, 4, 255, 0, 0, 255]));
+}

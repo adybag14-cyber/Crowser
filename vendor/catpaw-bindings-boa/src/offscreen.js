@@ -1,11 +1,19 @@
 // Image sources and transfers use detached canvases in the requesting realm.
 // Pixel allocation and decoding happen in Rust. No document is required in a worker.
-(function(allocate, clearPixels) {
+(function(allocate, clearPixels, state) {
   "use strict";
   const backing = new WeakMap(), converted = new WeakSet(), transferred = new WeakSet();
   const renderers = new WeakMap(), contexts = new WeakSet(), frames = new WeakMap();
+  const detached = new WeakSet(), canvases = new WeakSet();
+  const sinks = new WeakMap(), queued = new WeakSet();
   const nativeContext = globalThis.HTMLCanvasElement?.prototype.getContext;
   const key = {};
+  const dimensions = new Map();
+  function resize(canvas,name,value) {
+    const setter=dimensions.get(name);
+    if(setter) setter.call(canvas,value);
+    else canvas[name]=value;
+  }
   const invalid = message => new DOMException(message, "InvalidStateError");
   function dimension(value) {
     const x = Math.trunc(+value);
@@ -23,11 +31,13 @@
     return c;
   }
   function element(obj) {
+    if(detached.has(obj)) throw invalid("Detached OffscreenCanvas");
     const c=backing.get(obj);
     if(!c) throw new TypeError("Illegal invocation");
     return c;
   }
   function source(value) {
+    if(detached.has(value)) throw invalid('Detached OffscreenCanvas');
     if(value instanceof ImageBitmap) {
       const canvas=frames.get(value);
       if(!canvas) throw invalid("Closed image bitmap");
@@ -40,7 +50,7 @@
   }
   function snapshot(value, rect, options) {
     const c=source(value);
-    const width=c.naturalWidth??c.width, height=c.naturalHeight??c.height;
+    const width=c.videoWidth??c.naturalWidth??c.width, height=c.videoHeight??c.naturalHeight??c.height;
     if(!width || !height) throw invalid("Empty image");
     let [x,y,sw,sh] = rect || [0,0,width,height];
     if(!sw||!sh) throw new RangeError("Empty crop");
@@ -86,6 +96,7 @@
       src=make(input.width,input.height);
       context(src).putImageData(input,0,0);
     } else if(!(frames.has(input)||backing.has(input)||input instanceof ImageBitmap ||
+               (globalThis.HTMLVideoElement && input instanceof HTMLVideoElement) ||
                (globalThis.HTMLCanvasElement && input instanceof HTMLCanvasElement) ||
                (globalThis.HTMLImageElement && input instanceof HTMLImageElement))) {
       throw new TypeError("Unsupported image source");
@@ -103,8 +114,8 @@
       if(bitmap==null){clearPixels(canvas);return;}
       if(!(bitmap instanceof ImageBitmap)) throw new TypeError("Expected an ImageBitmap");
       const src=source(bitmap);
-      canvas.width=src.width;
-      canvas.height=src.height;
+      resize(canvas,"width",src.width);
+      resize(canvas,"height",src.height);
       context(canvas).drawImage(src,0,0);
       bitmap.close();
     }
@@ -118,12 +129,14 @@
   class OffscreenCanvas extends EventTarget {
     constructor(width,height){
       super();
+      if (arguments.length<2) throw new TypeError("Expected width and height");
       backing.set(this,make(dimension(width),dimension(height)));
+      canvases.add(this);
     }
-    get width(){return element(this).width;}
-    get height(){return element(this).height;}
-    set width(w){const c=element(this);w=dimension(w);checkedSize(w,c.height);c.width=w;}
-    set height(h){const c=element(this);h=dimension(h);checkedSize(c.width,h);c.height=h;}
+    get width(){return detached.has(this)?0:element(this).width;}
+    get height(){return detached.has(this)?0:element(this).height;}
+    set width(w){const c=element(this);w=dimension(w);checkedSize(w,c.height);resize(c,"width",w);}
+    set height(h){const c=element(this);h=dimension(h);checkedSize(c.width,h);resize(c,"height",h);}
     getContext(kind,options){
       if(arguments.length===0) throw new TypeError("A context type is required");
       const c=element(this);
@@ -138,6 +151,7 @@
       contexts.add(c);
       Object.defineProperty(ctx,"canvas",{configurable:true,value:this});
       converted.add(ctx);
+      if(sinks.has(this)) connectPaint(this,c,ctx);
       return ctx;
     }
     transferToImageBitmap() {
@@ -147,7 +161,7 @@
       clearPixels(c);
       return bmp;
     }
-    convertToBlob(options={}){
+    async convertToBlob(options={}){
       const c=element(this);
       return new Promise((resolve,reject)=>{
         if(!c.width||!c.height)return reject(new DOMException("Empty bitmap","IndexSizeError"));
@@ -164,9 +178,18 @@
   }
   if(globalThis.HTMLCanvasElement) {
     const el=HTMLCanvasElement.prototype;
+    for(const name of ["width","height"]) {
+      const descriptor=Object.getOwnPropertyDescriptor(el,name);
+      if(!descriptor?.set || !descriptor.configurable) continue;
+      dimensions.set(name,descriptor.set);
+      Object.defineProperty(el,name,{...descriptor,set(value) {
+        if(transferred.has(this))throw invalid("The canvas is a placeholder");
+        descriptor.set.call(this,value);
+      }});
+    }
     Object.defineProperty(el,"transferControlToOffscreen",{
       configurable:true,writable:true,value:function(){
-        if(transferred.has(this)||contexts.has(this)||renderers.has(this))throw invalid("Already in use");
+        if(transferred.has(this)||contexts.has(this)||renderers.has(this)||state(this,"context"))throw invalid("Already in use");
         const canvas=new OffscreenCanvas(0,0);
         backing.set(canvas,this);
         transferred.add(this);
@@ -183,5 +206,98 @@
       return ctx;
     };
   }
-  return {OffscreenCanvas, ImageBitmap, createImageBitmap, ImageBitmapRenderingContext};
+  // A transferred placeholder can be painted by another event loop. Send
+  // one frame per microtask checkpoint over a private message port.
+  function connectPaint(owner,c,ctx) {
+    const post = () => {
+      if(queued.has(owner)) return;
+      queued.add(owner);
+      queueMicrotask(()=>{
+        queued.delete(owner);
+        const sink=sinks.get(owner);
+        if(!sink) return;
+        const w=c.width,h=c.height;
+        if(!w||!h||!state(c,"clean")) {
+          sink.postMessage([w,h,null,state(c,"clean")]);
+          return;
+        }
+        const pixels=ctx.getImageData(0,0,w,h).data.buffer;
+        sink.postMessage([w,h,pixels,true],[pixels]);
+      });
+    };
+    for(const name of ["fillRect","strokeRect","clearRect","drawImage","fill","stroke","putImageData","fillText","strokeText","reset"]) {
+      const original=ctx[name];
+      if(typeof original==="function") Object.defineProperty(ctx,name,{configurable:true,writable:true,value:function(...args) {
+        const result=original.apply(this,args);post();return result;
+      }});
+    }
+  }
+  const fail=()=>{throw new DOMException("Invalid canvas transfer","DataCloneError")};
+  function check(value){
+    if(canvases.has(value)){
+      if(detached.has(value))fail();
+      const c=backing.get(value);
+      if(contexts.has(c)||renderers.has(c)||state(c,"context"))throw invalid("Canvas has a rendering context");
+      return "OffscreenCanvas";
+    }
+    if(frames.has(value) && state(frames.get(value),"clean"))return "ImageBitmap";
+    fail();
+  }
+  function canvasTransfer(action,value,w,h,bytes,port){
+    if(action==="receive"){
+      checkedSize(w,h);
+      if(value==="OffscreenCanvas"){
+        const obj=new OffscreenCanvas(w,h);
+        if(port)sinks.set(obj,port);
+        return obj;
+      }
+      if(value!=="ImageBitmap" || !bytes || bytes.byteLength!==w*h*4)fail();
+      const c=make(w,h);
+      context(c).putImageData(new ImageData(new Uint8ClampedArray(bytes),w,h),0,0);
+      return new ImageBitmap(key,c);
+    }
+    if(action==="detach"){
+      if(canvases.has(value)){
+        detached.add(value);backing.delete(value);sinks.delete(value);
+      } else frames.delete(value);
+      return;
+    }
+    const kind=check(value);
+    const c=kind==="ImageBitmap"?frames.get(value):backing.get(value);
+    switch(action){
+      case "validate": return kind;
+      case "placeholder":return transferred.has(c)||sinks.has(value);
+      case "pack":return [c.width,c.height,kind==="ImageBitmap" ? context(c).getImageData(0,0,c.width,c.height).data.buffer:null];
+      case "clone":return snapshot(c,null,{});
+      case "move":{
+        if(kind==="ImageBitmap")return new ImageBitmap(key,c);
+        const copy=new OffscreenCanvas(0,0);
+        backing.set(copy,c);
+        if(sinks.has(value))sinks.set(copy,sinks.get(value));
+        return copy;
+      }
+      case "link":{
+        const link=new MessageChannel();
+        const prev=sinks.get(value);
+        const weak=new WeakRef(c);
+        return {ports:[link.port2],discard(){link.port1.close();link.port2.close();},start(){
+          link.port1.onmessage=({data})=>{
+            if(prev){prev.postMessage(data,data[2]?[data[2]]:[]);return;}
+            const dst=weak.deref();
+            if(!dst){link.port1.close();return;}
+            const [w,h,bytes,clean]=data;
+            checkedSize(w,h);
+            if(dst.width!==w)resize(dst,"width",w);
+            if(dst.height!==h)resize(dst,"height",h);
+            const ctx=context(dst);
+            if(!clean){clearPixels(dst);state(dst,"taint");}
+            else if(bytes)ctx.putImageData(new ImageData(new Uint8ClampedArray(bytes),w,h),0,0);
+            else clearPixels(dst);
+          };
+        }};
+      }
+    }
+    fail();
+  }
+  return {OffscreenCanvas, ImageBitmap, createImageBitmap, ImageBitmapRenderingContext, canvasTransfer};
 })

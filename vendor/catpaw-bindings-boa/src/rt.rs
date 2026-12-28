@@ -5553,6 +5553,26 @@ fn group_class(ctx: &mut Context, name: &'static str) -> JsResult<JsValue> {
     Ok(ctor)
 }
 
+/// Access the private canvas transfer slots without publishing a helper
+/// to page script. Loading the clone codec alone does not load canvas.
+pub(crate) fn canvas_codec(ctx: &mut Context) -> JsValue {
+    let helper = NativeFunction::from_copy_closure(|_, args, ctx| {
+        let rt = runtime(ctx);
+        if !rt.builtins.borrow().contains_key("canvasTransfer") {
+            ctx.global_object()
+                .get(js_string!("OffscreenCanvas"), ctx)?;
+        }
+        let transfer = rt
+            .builtins
+            .borrow()
+            .get("canvasTransfer")
+            .and_then(|v| v.as_callable())
+            .ok_or_else(|| type_error("Canvas transport unavailable"))?;
+        transfer.call(&JsValue::undefined(), args, ctx)
+    });
+    helper.to_js_function(ctx.realm()).into()
+}
+
 fn lazy_builtin(ctx: &mut Context, key: &'static str) {
     let getter = NativeFunction::from_copy_closure(move |_, _, ctx| {
         let rt = runtime(ctx);
@@ -5586,16 +5606,31 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
                     runtime(ctx).page.canvases.clear_pixels(id);
                     Ok(JsValue::undefined())
                 });
+                let state = NativeFunction::from_copy_closure(|_, args, ctx| {
+                    let node = node_from_js(arg(args, 0), I::HTMLCanvasElement, ctx)?;
+                    let rt = runtime(ctx);
+                    let canvases = &rt.page.canvases;
+                    match string_from_js(arg(args, 1), ctx)?.as_str() {
+                        "clean" => Ok(canvases.origin_clean(node).into()),
+                        "taint" => {
+                            canvases.taint(node);
+                            Ok(JsValue::undefined())
+                        }
+                        _ => Ok(canvases.has_context(node).into()),
+                    }
+                });
+                let state = function(ctx, state, "canvasState", 2, false);
                 let make = function(ctx, allocate, "makeCanvas", 0, false);
                 let clear = function(ctx, clear, "clearPixels", 1, false);
                 let api = extension_call(
                     ctx,
                     include_str!("offscreen.js"),
-                    &[make.into(), clear.into()],
+                    &[make.into(), clear.into(), state.into()],
                 )?
                 .as_object()
                 .ok_or_else(|| type_error("Canvas factory"))?;
                 for name in [
+                    "canvasTransfer",
                     "OffscreenCanvas",
                     "ImageBitmap",
                     "ImageBitmapRenderingContext",

@@ -2210,6 +2210,7 @@ impl Page {
         state.blob_urls = owner_page.blob_urls.clone();
         catpaw_web::channels::inherit_worker(&mut state, &owner_page);
         state.inherit_worker_storage(&owner_page);
+        state.agent_cluster.set(owner_page.agent_cluster.get());
         let state = Rc::new(state);
         let net = Rc::new(self.net.child());
         state.set_net(net.clone());

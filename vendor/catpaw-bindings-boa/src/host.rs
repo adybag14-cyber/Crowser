@@ -195,8 +195,12 @@ impl<'a> BoaHost<'a> {
                 "extensions/stream-transfer.js"
             )))?;
             let wasm = rt::wasm::clone_helper(self.ctx);
+            let canvas = rt::canvas_codec(self.ctx);
             let function = self
-                .prelude_call(|p| &p.make_cloner, &[factory, port.into(), pipes, wasm])?
+                .prelude_call(
+                    |p| &p.make_cloner,
+                    &[factory, port.into(), pipes, wasm, canvas],
+                )?
                 .as_object()
                 .ok_or_else(|| rt::type_error("Missing clone algorithm"))?;
             if let Some(prelude) = self.rt.prelude.borrow_mut().as_mut() {
@@ -241,10 +245,11 @@ impl<'a> BoaHost<'a> {
             "extensions/stream-transfer.js"
         )))?;
         let wasm = rt::wasm::clone_helper(self.ctx);
+        let canvas = rt::canvas_codec(self.ctx);
         let codec = self
             .prelude_call(
                 |p| &p.make_cloner,
-                &[factory, JsValue::undefined(), pipes, wasm],
+                &[factory, JsValue::undefined(), pipes, wasm, canvas],
             )?
             .as_object()
             .ok_or_else(|| rt::type_error("Message codec unavailable"))?;
@@ -642,10 +647,9 @@ impl ScriptHost for BoaHost<'_> {
             if !seen.insert(object.clone()) {
                 return Err(invalid());
             }
-            if let Value::Object(id) = item {
-                if !catpaw_web::channels::transferable(&self.rt.page, *id) {
-                    return Err(invalid());
-                }
+            if let Value::Object(id) = item
+                && catpaw_web::channels::transferable(&self.rt.page, *id)
+            {
                 ports.push(*id);
                 continue;
             }
@@ -755,11 +759,17 @@ impl ScriptHost for BoaHost<'_> {
             .map_err(|_| invalid())?
             .to_boolean();
         let module_origin = has_module.then(|| module_principal(&self.rt.page));
+        let canvas_cluster = encoded
+            .get(4u32, self.ctx)
+            .map_err(|_| invalid())?
+            .to_boolean()
+            .then(|| self.rt.page.agent_cluster.get());
         Ok((
             catpaw_js::MessagePacket {
                 text,
                 attachments,
                 module_origin,
+                canvas_cluster,
             },
             hidden,
         ))
@@ -770,6 +780,14 @@ impl ScriptHost for BoaHost<'_> {
         packet: catpaw_js::MessagePacket,
         ports: &[ObjectId],
     ) -> Fallible<Value> {
+        if packet
+            .canvas_cluster
+            .is_some_and(|cluster| cluster != self.rt.page.agent_cluster.get())
+        {
+            return Err(Exception::data_clone(
+                "OffscreenCanvas belongs to another agent cluster",
+            ));
+        }
         if packet
             .module_origin
             .is_some_and(|origin| origin != module_principal(&self.rt.page))

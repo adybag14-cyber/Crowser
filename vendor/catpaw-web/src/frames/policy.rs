@@ -124,7 +124,7 @@ impl FrameTree {
     pub fn same_group(&self, from: FrameId, to: FrameId) -> bool {
         self.group(from) == self.group(to)
     }
-    fn group(&self, frame: FrameId) -> u64 {
+    pub(super) fn group(&self, frame: FrameId) -> u64 {
         self.policy
             .groups
             .get(&self.top_of(frame))

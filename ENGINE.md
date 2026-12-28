@@ -637,3 +637,7 @@ Connected console messages retain bounded lists of arguments in the source realm
 ## 0.3.0-dev.121 development
 
 [View transitions](https://drafts.csswg.org/css-view-transitions-1/) now capture named subtrees and inline participants into isolated surfaces. Uncaptured content remains visible. A separate Stylo cascade resolves transition pseudos, classes, timing and author geometry. The compositor uses captured old pixels, live new pixels and per-group opacity and transforms, while honoring the document capture budget. Hit testing retargets visible pseudo-elements to the originating document element. Large scenes fall back to the viewport blend. Nested and scoped effects, 3D transforms, masks, offscreen overflow, live animation controls and cross-document transitions are partial.
+
+## 0.3.0-dev.122 development
+
+The [OffscreenCanvas](https://html.spec.whatwg.org/multipage/canvas.html#the-offscreencanvas-interface) transport validates brands, context ownership and the complete clone graph before detaching a sender. A transferred placeholder receives coalesced 2D updates over a private port. ImageBitmap transfers and copies preserve identity within the clone graph and reject closed or origin-unclean sources. Document cluster identity uses the browsing group and origin or schemeful site. Dedicated workers inherit their owner's cluster. Placeholder updates are partial for resizes and bitmap renderers. Cross-cluster, shared worker and WebGL coverage is incomplete.

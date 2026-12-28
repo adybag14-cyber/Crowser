@@ -359,6 +359,9 @@ pub struct PageState {
     /// Unique to this document among all the documents of the process:
     /// node keys of different documents can be equal, epochs cannot.
     pub epoch: u64,
+    /// Opaque documents start out alone. Documents with a tuple origin
+    /// and dedicated workers join a cluster as they are initialized.
+    pub agent_cluster: Cell<u64>,
     pub(crate) captures: RefCell<HashMap<NodeId, crate::view_transitions::Capture>>,
     pub dom: Rc<RefCell<Dom>>,
     pub config: PageConfig,
@@ -549,8 +552,10 @@ impl PageState {
         let mut dom = Dom::new();
         dom.document_data_mut().url = Some(url.clone());
         static NEXT_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let epoch = NEXT_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Self {
-            epoch: NEXT_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            epoch,
+            agent_cluster: Cell::new(epoch),
             dom: Rc::new(RefCell::new(dom)),
             config,
             clock: Rc::new(clock),

@@ -1,4 +1,4 @@
-(DOMException, objectToString, errors, unused, pipes, wasm) => {
+(DOMException, objectToString, errors, unused, pipes, wasm, canvas) => {
   "use strict";
   // Only the record graph and raw byte payloads cross an engine boundary.
   // Keep one record per object; references use indexes even for cycles.
@@ -13,9 +13,16 @@
     let hasModule = false;
     const handles = new Map();
     for (let i = 0; i < ports.length; ++i) handles.set(ports[i], i);
-    const endpoints = new Map();
+    const endpoints = new Map(), graphics = new Map();
     let nextPort = ports.length;
     for (const stream of streams) {
+      const tag=objectToString.call(stream).slice(8,-1);
+      if(tag==="OffscreenCanvas" || tag==="ImageBitmap") {
+        if(canvas("validate",stream)!==tag) fail();
+        const placeholder=tag==="OffscreenCanvas" && canvas("placeholder",stream);
+        graphics.set(stream,[tag,placeholder?nextPort++:null]);
+        continue;
+      }
       const name = pipes.kind(stream);
       if (name === "TransformStream" &&
           (streams.includes(stream.readable) || streams.includes(stream.writable))) fail();
@@ -85,6 +92,14 @@
           if (item.detached) fail();
           records.push([kind, bytes.push(item) - 1, item.resizable ? item.maxByteLength : null]);
           break;
+        case "OffscreenCanvas":
+        case "ImageBitmap": {
+          if(kind==="OffscreenCanvas" && !graphics.has(item)) fail();
+          if(canvas("validate",item)!==kind)fail();
+          const [width,height,buffer]=canvas("pack",item);
+          records.push([kind,width,height,buffer?bytes.push(buffer)-1:null,graphics.get(item)?.[1]??null]);
+          break;
+        }
         case "WebAssembly.Module":
           hasModule = true;
           records.push([kind, bytes.push(wasm(item,false)) - 1]);
@@ -103,21 +118,26 @@
     // transport never appears in the public MessageEvent.ports list.
     function commit() {
       for (const [stream, [name]] of endpoints) if (pipes.kind(stream) !== name) fail();
+      for(const [item,[kind]] of graphics) if(canvas('validate',item)!==kind) fail();
       const links = [], hidden = [];
       try {
-        for (const [stream, [name]] of endpoints) {
-          const link = pipes.prepare(stream, name);
+        for (const stream of streams) {
+          const g=graphics.get(stream);
+          if(g && g[1]===null)continue;
+          const link = g?canvas("link",stream):pipes.prepare(stream,endpoints.get(stream)[0]);
           links.push(link);
           hidden.push(...link.ports);
         }
         for (const link of links) link.start();
+        for (const item of graphics.keys()) canvas("detach",item);
         return hidden;
       } catch (error) {
         for (const link of links) link.discard();
         throw error;
       }
     }
-    return [[root, records], bytes, commit, hasModule];
+    const bound=Array.from(graphics.values()).some(([kind])=>kind==="OffscreenCanvas");
+    return [[root, records], bytes, commit, hasModule, bound];
   }
 
   function decode(packet, bytes, ports) {
@@ -163,6 +183,8 @@
           }
           break;
         }
+        case "ImageBitmap": case "OffscreenCanvas":
+          objects[i]=canvas("receive",kind,a,b,c===null?null:bytes[c],d===null?null:ports[d]);break;
         case "WebAssembly.Module": objects[i] = wasm(bytes[a],true); break;
         case "Blob": objects[i] = new Blob([bytes[a]], {type:b}); break;
         case "File": objects[i] = new File([bytes[a]], c, {type:b, lastModified:d}); break;
