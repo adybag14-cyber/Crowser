@@ -263,6 +263,25 @@ try {
   assert.equal((await send("Page.getFrameTree")).frameTree.frame.id,newTarget.id);
   assert.equal((await run("document.querySelector('p').textContent")).result.value,"stored");
   await deferredEvaluations();
+  await send("Emulation.setLocaleOverride",{locale:"de-DE"});
+  await send("Emulation.setTimezoneOverride",{timezoneId:"America/New_York"});
+  await send("Emulation.setTouchEmulationEnabled",{enabled:true,maxTouchPoints:4});
+  await send("Emulation.setDeviceMetricsOverride",{width:362,height:661,deviceScaleFactor:2,mobile:true});
+  const inspectDevice=`[innerWidth,innerHeight,devicePixelRatio,navigator.maxTouchPoints,
+    "ontouchstart" in window,Intl.DateTimeFormat().resolvedOptions().timeZone,
+    new Date(Date.UTC(2024,0,1)).getTimezoneOffset(),new Date(Date.UTC(2024,6,1)).getTimezoneOffset(),
+    (1234.5).toLocaleString()]`;
+  const expectDevice=[362,661,2,4,true,"America/New_York",300,240,"1.234,5"];
+  assert.deepEqual((await run(inspectDevice,{returnByValue:true})).result.value,expectDevice);
+  await assert.rejects(send("Emulation.setTimezoneOverride",{timezoneId:"Missing/Zone"}));
+  const devicePage="<script>window.atStart="+inspectDevice+"</script>";
+  await send("Page.navigate",{url:"data:text/html,"+encodeURIComponent(devicePage)});
+  assert.deepEqual((await run("atStart",{returnByValue:true})).result.value,expectDevice);
+  await send("Emulation.setTimezoneOverride",{timezoneId:""});
+  await send("Emulation.setLocaleOverride",{});
+  await send("Emulation.setTouchEmulationEnabled",{enabled:false});
+  assert.deepEqual((await run("[new Date(0).getTimezoneOffset(),navigator.maxTouchPoints,'ontouchstart' in window]",{returnByValue:true})).result.value,[0,0,false]);
+  console.log("Current and document-start locale, DST transitions and touch settings passed");
   await run("globalThis.counter=4;document.title='Modified'");
   ws.close();
   await connect(newTarget.webSocketDebuggerUrl);

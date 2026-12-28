@@ -70,9 +70,9 @@ pub(crate) enum FormatTimeZone {
 }
 
 impl FormatTimeZone {
-    pub(crate) fn to_time_zone_info(&self) -> TimeZoneInfo<Base> {
+    pub(crate) fn to_time_zone_info(&self, seconds: i32) -> TimeZoneInfo<Base> {
         match self {
-            Self::Identifier((tz, _)) => tz.without_offset(),
+            Self::Identifier((tz, _)) => tz.with_offset(UtcOffset::try_from_seconds(seconds).ok()),
             Self::UtcOffset(utc_offset) => TimeZone::UNKNOWN.with_offset(Some(*utc_offset)),
         }
     }
@@ -485,6 +485,21 @@ impl DateTimeFormat {
             let dtf = dtf_object.borrow();
             let dtf = dtf.data();
 
+            let time_zone_str = match &dtf.time_zone {
+                FormatTimeZone::UtcOffset(offset) => {
+                    // CatPaw: the sign of the whole offset, which the hours
+                    // lose when there are none (`-00:30`).
+                    let seconds = offset.to_seconds();
+                    let sign = if seconds < 0 { '-' } else { '+' };
+                    let seconds = seconds.unsigned_abs();
+                    format!("{sign}{:02}:{:02}", seconds / 3600, seconds % 3600 / 60)
+                }
+                FormatTimeZone::Identifier((_, id)) => context
+                    .timezone_provider()
+                    .identifier(*id)
+                    .map_err(|_| JsNativeError::range().with_message("unknown time zone"))?
+                    .into_owned(),
+            };
             let mut options = ObjectInitializer::new(context);
             options.property(
                 js_string!("locale"),
@@ -508,17 +523,6 @@ impl DateTimeFormat {
                 );
             }
 
-            let time_zone_str = match &dtf.time_zone {
-                FormatTimeZone::UtcOffset(offset) => {
-                    // CatPaw: the sign of the whole offset, which the hours
-                    // lose when there are none (`-00:30`).
-                    let seconds = offset.to_seconds();
-                    let sign = if seconds < 0 { '-' } else { '+' };
-                    let seconds = seconds.unsigned_abs();
-                    format!("{sign}{:02}:{:02}", seconds / 3600, seconds % 3600 / 60)
-                }
-                FormatTimeZone::Identifier((tz, _id)) => tz.to_string(),
-            };
             options.property(
                 js_string!("timeZone"),
                 js_string!(time_zone_str),
@@ -771,6 +775,12 @@ pub(crate) fn create_date_time_format(
         .ok();
     }
 
+    // An explicit hour12 wins over hourCycle. Keep the chosen value for
+    // both the formatter and resolvedOptions, including a locale hc key.
+    let requested_hours = hour_12.map(|ampm| {
+        if ampm { IcuHourCycle::H12 } else { IcuHourCycle::H23 }
+    }).or(preferences.hour_cycle).or(intl_options.preferences.hour_cycle);
+    intl_options.preferences.hour_cycle = requested_hours;
     if intl_options.preferences.hour_cycle.is_none() {
         intl_options.preferences.hour_cycle = IcuHourCycle::try_from(
             &Value::try_from_str("h12").expect("'h12' is a valid BCP 47 value"),
@@ -785,7 +795,6 @@ pub(crate) fn create_date_time_format(
     // 10. Set (deferred) dateTimeFormat.[[NumberingSystem]] to r.[[nu]].
     // 11. Let (deferred) resolvedLocaleData be r.[[LocaleData]].
 
-    // TODO: Handle hour12 and hc
     // 12. If hour12 is true, then
     // a. Let hc be resolvedLocaleData.[[hourCycle12]].
     // 13. Else if hour12 is false, then
@@ -946,9 +955,13 @@ pub(crate) fn create_date_time_format(
     // 33. If bestFormat has a field [[hour]], then
     // a. Set dateTimeFormat.[[HourCycle]] to hc.
     // 34. Return dateTimeFormat.
+    let mut formatting: DateTimeFormatterPreferences = resolved_locale.clone().into();
+    if let Some(cycle) = requested_hours {
+        formatting.hour_cycle = Some(cycle);
+    }
     let formatter = DateTimeFormatter::try_new_with_buffer_provider(
         context.intl_provider().erased_provider(),
-        resolved_locale.clone().into(),
+        formatting,
         fieldset,
     )
     .map_err(|e| JsNativeError::range().with_message(format!("failed to load formatter: {e}")))?;
@@ -1046,7 +1059,9 @@ fn with_formatted_timestamp<R>(
     let tz = x + f64::from(time_zone_offset_seconds * 1_000);
     let fields = ToLocalTime::from_local_epoch_milliseconds(tz)?;
     let dt = fields.to_formattable_datetime()?;
-    let tz_info = time_zone.to_time_zone_info();
+    // The formatter needs the offset at this instant to distinguish
+    // daylight and standard names, including half-hour transitions.
+    let tz_info = time_zone.to_time_zone_info(time_zone_offset_seconds);
     let tz_info_at_time = tz_info.at_date_time(dt);
     let zdt = ZonedDateTime {
         date: dt.date,

@@ -429,6 +429,7 @@ dependencies = [
  "catpaw-js-boa",
  "catpaw-web",
  "scoped-tls-hkt",
+ "timezone_provider",
  "url",
  "wasmi",
 ]
@@ -1005,7 +1006,7 @@ checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
 name = "crowser"
-version = "0.3.0-dev.126"
+version = "0.3.0-dev.127"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

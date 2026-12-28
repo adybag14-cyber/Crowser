@@ -3044,6 +3044,22 @@ impl Page {
         let _ = self.current_boa().context().replace_host_interrupt(value);
     }
 
+    pub fn set_time_zone(&mut self, name: Option<&str>) -> Result<(), String> {
+        self.current_boa().set_time_zone(name)?;
+        self.options.page.timezone_name = name.map(str::to_owned);
+        Ok(())
+    }
+
+    pub fn set_locale(&mut self, locale: Option<&str>) -> Result<(), String> {
+        let fallback = self.options.page.languages.first().cloned();
+        self.current_boa()
+            .context()
+            .set_default_locale(locale.or(fallback.as_deref()))
+            .map_err(|e| e.to_string())?;
+        self.options.page.locale_override = locale.map(str::to_owned);
+        Ok(())
+    }
+
     pub fn add_inspector_binding(&mut self, name: &str) -> Result<(), String> {
         self.current_boa().add_inspector_binding(name)?;
         if !self

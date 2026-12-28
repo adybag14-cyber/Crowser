@@ -97,7 +97,6 @@ struct Connection {
     dom_views: HashMap<(String, String), dom_events::View>,
     object_frames: HashMap<String, u32>,
     touch: HashMap<String, (f32, f32)>,
-    devices: HashMap<String, V>,
     offline: HashSet<String>,
     tracing: Option<Trace>,
     screencast: HashMap<String, V>,
@@ -163,7 +162,6 @@ impl Connection {
             dom_views: HashMap::new(),
             object_frames: HashMap::new(),
             touch: HashMap::new(),
-            devices: HashMap::new(),
             offline: HashSet::new(),
             tracing: None,
             screencast: HashMap::new(),
@@ -235,7 +233,7 @@ impl Connection {
     }
     fn close(&mut self, id: &str) -> Result<()> {
         self.b.close(id)?;
-        self.devices.remove(id);
+        self.b.devices.remove(id);
         self.touch.remove(id);
         self.offline.remove(id);
         let sessions: Vec<_> = self
@@ -1237,7 +1235,16 @@ impl Connection {
                 self.b.config.width = j.width;
                 self.b.config.height = j.height;
                 self.b.config.scale = j.scale;
-                self.devices.insert(self.b.current.clone(),json!({"width":j.width,"height":j.height,"scale":j.scale,"screenWidth":p["screenWidth"],"screenHeight":p["screenHeight"]}));
+                let overrides = self
+                    .b
+                    .devices
+                    .entry(self.b.current.clone())
+                    .or_insert_with(|| json!({}));
+                overrides["width"] = j.width.into();
+                overrides["height"] = j.height.into();
+                overrides["scale"] = j.scale.into();
+                overrides["screenWidth"] = p["screenWidth"].clone();
+                overrides["screenHeight"] = p["screenHeight"].clone();
                 self.apply_device()?;
             }
             "Emulation.setEmulatedMedia" => {
@@ -1258,7 +1265,8 @@ impl Connection {
                 } else {
                     0
                 };
-                self.devices
+                self.b
+                    .devices
                     .entry(self.b.current.clone())
                     .or_insert_with(|| json!({}))["touches"] = touches.into();
                 self.apply_device()?;
@@ -1268,10 +1276,37 @@ impl Connection {
                 self.b.config.transparent = p["color"]["a"].as_f64() == Some(0.)
             }
             "Network.setUserAgentOverride" | "Emulation.setUserAgentOverride" => {
-                self.b.config.user_agent = s("userAgent").into();
+                let device = self
+                    .b
+                    .devices
+                    .entry(self.b.current.clone())
+                    .or_insert_with(|| json!({}));
+                device["userAgent"] = if s("userAgent").is_empty() {
+                    self.b.config.user_agent.clone().into()
+                } else {
+                    p["userAgent"].clone()
+                };
                 if !s("acceptLanguage").is_empty() {
-                    self.b.config.language = s("acceptLanguage").into()
+                    device["acceptLanguage"] = p["acceptLanguage"].clone();
                 }
+                self.apply_device()?;
+            }
+            "Emulation.setLocaleOverride" | "Emulation.setTimezoneOverride" => {
+                let zone = m == "Emulation.setTimezoneOverride";
+                let key = if zone { "timezoneId" } else { "locale" };
+                let value = p[key].as_str().filter(|s| !s.is_empty());
+                let page = self.b.tab_mut()?.live()?;
+                if zone {
+                    page.set_time_zone(value)
+                } else {
+                    page.set_locale(value)
+                }
+                .map_err(crate::page::script_error)?;
+                self.b
+                    .devices
+                    .entry(self.b.current.clone())
+                    .or_insert_with(|| json!({}))[key] = json!(value);
+                self.apply_device()?;
             }
             "Network.setExtraHTTPHeaders" => {
                 self.b.config.headers = serde_json::from_value(p["headers"].clone())?
@@ -2033,6 +2068,7 @@ impl Connection {
     }
     fn apply_device(&mut self) -> Result<()> {
         let mut settings = self
+            .b
             .devices
             .get(&self.b.current)
             .cloned()

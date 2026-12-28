@@ -23,6 +23,7 @@ pub struct Browser {
     pub config: Job,
     pub contexts: BTreeMap<String, Session>,
     pub groups: HashMap<String, String>,
+    pub devices: HashMap<String, V>,
     pub serial: u64,
     history: HashMap<String, History>,
     refs: HashMap<String, (String, NodeId)>,
@@ -41,6 +42,7 @@ impl Browser {
             config: Job::default(),
             contexts: BTreeMap::from([(String::new(), default)]),
             groups: HashMap::new(),
+            devices: HashMap::new(),
             serial: 0,
             history: HashMap::new(),
             refs: HashMap::new(),
@@ -150,6 +152,7 @@ impl Browser {
             .context("no_such_element: unknown tab")?;
         self.history.remove(name);
         self.groups.remove(name);
+        self.devices.remove(name);
         self.invalidate(name);
         if name == self.current {
             self.current = self.tabs.keys().next().cloned().unwrap_or_default()
@@ -232,9 +235,19 @@ impl Browser {
         ensure!(!self.current.is_empty(), "no_such_element: no active tab");
         self.sync();
         let group = self.group();
+        let device = self.devices.get(&self.current).cloned().unwrap_or(V::Null);
         let j = Job {
             url: url.to_owned(),
             html,
+            user_agent: device["userAgent"]
+                .as_str()
+                .unwrap_or(&self.config.user_agent)
+                .to_owned(),
+            language: device["acceptLanguage"]
+                .as_str()
+                .unwrap_or(&self.config.language)
+                .to_owned(),
+            emulation: device,
             ..self.config.clone()
         };
         j.validate()?;

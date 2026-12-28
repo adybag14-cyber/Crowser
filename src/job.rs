@@ -37,6 +37,8 @@ pub struct Job {
     pub observe_http: bool,
     #[serde(skip)]
     pub inspector_bindings: Vec<String>,
+    /// Per-target overrides supplied only by an automation session.
+    pub emulation: V,
     pub dark: bool,
     pub links: bool,
     pub images: bool,
@@ -106,6 +108,7 @@ impl Default for Job {
             javascript: true,
             observe_http: false,
             inspector_bindings: Vec::new(),
+            emulation: V::Null,
             dark: false,
             links: true,
             images: true,

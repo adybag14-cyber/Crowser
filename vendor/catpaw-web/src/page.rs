@@ -129,6 +129,9 @@ pub struct PageConfig {
     /// time in it (`getTimezoneOffset()` is its negation). UTC unless set,
     /// whatever the host's zone, so that runs agree from host to host.
     pub timezone_offset_minutes: i32,
+    /// Named time zone and Intl locale supplied by the automation client.
+    pub timezone_name: Option<String>,
+    pub locale_override: Option<String>,
     /// How long one run of script (a task with its microtasks, or a script
     /// element) may take before it is stopped with an uncatchable error;
     /// `None` lets it run forever.
@@ -180,6 +183,8 @@ impl Default for PageConfig {
             random_seed: None,
             tab: 0,
             timezone_offset_minutes: 0,
+            timezone_name: None,
+            locale_override: None,
             script_budget: Some(std::time::Duration::from_secs(10)),
             load_document_embeds: true,
             load_images: false,

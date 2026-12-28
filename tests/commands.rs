@@ -8819,3 +8819,25 @@ fn json_module_suffix_requires_valid_mime_tokens() {
     ]);
     assert_eq!(out, json!([42, "TypeError", "TypeError", 42]));
 }
+
+#[test]
+fn intl_named_time_zones_keep_their_iana_identifiers() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"["Asia/Tokyo","America/New_York","Asia/Kathmandu"].map(timeZone=>{
+          const f=new Intl.DateTimeFormat("en-US",{timeZone,hour:"2-digit",hourCycle:"h23"});
+          return [f.resolvedOptions().timeZone, f.format(0), f.format(Date.UTC(2024,6,1))];
+        })"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            ["Asia/Tokyo", "09", "09"],
+            ["America/New_York", "19", "20"],
+            ["Asia/Kathmandu", "05", "05"]
+        ])
+    );
+}

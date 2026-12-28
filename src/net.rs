@@ -176,6 +176,8 @@ impl Session {
     pub fn options(&self, j: &Job, url: &Url) -> Result<PageOptions> {
         let mut opt = PageOptions::default();
         opt.page.inspector_console = j.observe_http;
+        opt.page.timezone_name = j.emulation["timezoneId"].as_str().map(str::to_owned);
+        opt.page.locale_override = j.emulation["locale"].as_str().map(str::to_owned);
         opt.page
             .inspector_bindings
             .clone_from(&j.inspector_bindings);

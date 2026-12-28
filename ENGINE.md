@@ -657,3 +657,7 @@ Following [CSS Grid item sizing](https://www.w3.org/TR/css-grid-1/#grid-item-siz
 ## 0.3.0-dev.126 development
 
 Typed imports use the [Fetch destination headers](https://fetch.spec.whatwg.org/#concept-fetch) and check [JSON media types](https://mimesniff.spec.whatwg.org/#json-mime-type). The module graph propagates the referring module URL, explicit referrer policies and credentials. Requests for image and media decoders carry their resource destination. Script evaluation distinguishes static import syntax errors from unsupported dynamic options, and classic scripts check the legacy target and event pair. Preload discovery, module graph concurrency, referrer policies for other loads and event ordering have remaining gaps.
+
+## 0.3.0-dev.127 development
+
+CDP timezone emulation uses the same bundled IANA data for Date and Intl. The automation realm adds the localized zone name to Date strings. Current and subsequent documents inherit touch settings, user agent and language overrides. Time zone transition disambiguation for local date construction and all browser region preferences remain incomplete.

@@ -27,6 +27,10 @@ use boa_engine::{Context, JsObject, JsValue, Source, js_string};
 use catpaw_js::Value;
 use catpaw_js_boa::{Jobs, inspect};
 use catpaw_web::{Cx, PageState};
+use timezone_provider::{
+    experimental_tzif::ZeroCompiledTzdbProvider,
+    provider::{TimeZoneId, TimeZoneProvider},
+};
 
 pub use crate::rt::Realm;
 
@@ -61,6 +65,7 @@ impl Clock for PageClock {
 struct Hooks {
     /// The page's time zone, as seconds east of UTC.
     utc_offset_seconds: i32,
+    zone: std::cell::RefCell<Option<(ZeroCompiledTzdbProvider<'static>, TimeZoneId)>>,
 }
 
 /// A time zone `minutes` east of UTC as `Intl` names it (`+05:30`); `None`
@@ -78,7 +83,15 @@ impl HostHooks for Hooks {
     /// `Date` shows local time in the page's configured zone, never the
     /// host's: a run prints the same dates wherever it runs, and sites
     /// learn nothing of the machine's zone.
-    fn local_timezone_offset_seconds(&self, _unix_time_seconds: i64) -> i32 {
+    fn local_timezone_offset_seconds(&self, unix_time_seconds: i64) -> i32 {
+        if let Some((provider, id)) = self.zone.borrow().as_ref()
+            && let Ok(offset) = provider.transition_nanoseconds_for_utc_epoch_nanoseconds(
+                *id,
+                i128::from(unix_time_seconds) * 1_000_000_000,
+            )
+        {
+            return offset.0 as i32;
+        }
         self.utc_offset_seconds
     }
 
@@ -102,6 +115,7 @@ impl HostHooks for Hooks {
 
 /// A Boa context set up as the script environment of one page.
 pub struct BoaPage {
+    hooks: Rc<Hooks>,
     context: Rc<std::cell::RefCell<Context>>,
     runtime: Rc<Runtime>,
 }
@@ -131,13 +145,14 @@ impl BoaPage {
                 catpaw_web::net::deliver(cx, Some(std::time::Duration::from_millis(50))) > 0
             })
         }));
-        let hooks = Hooks {
+        let hooks = Rc::new(Hooks {
             utc_offset_seconds: page.config.timezone_offset_minutes.saturating_mul(60),
-        };
+            zone: Default::default(),
+        });
         let mut context = Context::builder()
             .job_executor(jobs.clone())
             .clock(Rc::new(PageClock(page.clock.clone())))
-            .host_hooks(Rc::new(hooks))
+            .host_hooks(hooks.clone())
             .module_loader(Rc::new(modules::PageModuleLoader::new(page.clone())))
             .build()
             .map_err(|e| format!("failed to create a script context: {e}"))?;
@@ -154,6 +169,7 @@ impl BoaPage {
             .map(String::as_str)
             .find(|language| !language.trim().is_empty())
             .unwrap_or(FALLBACK_LOCALE);
+        let language = page.config.locale_override.as_deref().unwrap_or(language);
         if context.set_default_locale(Some(language)).is_err() {
             context
                 .set_default_locale(Some(FALLBACK_LOCALE))
@@ -232,7 +248,16 @@ impl BoaPage {
         if realm == Realm::Window {
             runtime.page.frames.publish_realm(&context);
         }
-        Ok(Self { context, runtime })
+        let zone = runtime.page.config.timezone_name.clone();
+        let mut page = Self {
+            context,
+            runtime,
+            hooks,
+        };
+        if let Some(zone) = zone {
+            page.set_time_zone(Some(&zone))?;
+        }
+        Ok(page)
     }
 
     pub fn install_service_globals(
@@ -378,6 +403,26 @@ impl BoaPage {
     /// The underlying engine context.
     pub fn context(&mut self) -> std::cell::RefMut<'_, Context> {
         self.context.borrow_mut()
+    }
+
+    /// Change both Date and Intl through the same bundled IANA rules.
+    pub fn set_time_zone(&mut self, zone: Option<&str>) -> Result<(), String> {
+        let named = if let Some(name) = zone {
+            let provider = ZeroCompiledTzdbProvider::default();
+            let id = provider
+                .get(name.as_bytes())
+                .map_err(|_| "Invalid timezone ID".to_owned())?;
+            Some((provider, id))
+        } else {
+            None
+        };
+        let offset = offset_time_zone(self.runtime.page.config.timezone_offset_minutes);
+        self.context
+            .borrow_mut()
+            .set_default_time_zone(zone.or(offset.as_deref()))
+            .map_err(|error| error.to_string())?;
+        self.hooks.zone.replace(named);
+        Ok(())
     }
 
     /// Runs `f` with the page context: the entry point for everything the

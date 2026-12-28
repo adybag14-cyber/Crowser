@@ -193,7 +193,10 @@ impl Session {
             // interactive emulation and explicit media overrides need the
             // dynamic device hook, which must run before document scripts.
             if interactive || j.dark || j.reduced_motion || j.print_media {
-                let device = json!({"dark":j.dark,"reduce":j.reduced_motion,"print":j.print_media,"width":j.width,"height":j.height,"scale":j.scale});
+                let mut device = json!({"dark":j.dark,"reduce":j.reduced_motion,"print":j.print_media,"width":j.width,"height":j.height,"scale":j.scale});
+                if let Some(settings) = j.emulation.as_object() {
+                    device.as_object_mut().unwrap().extend(settings.clone());
+                }
                 let platform = format!("{}\n__crowserDevice({device});", include_str!("web.js"));
                 options.document_start = Some(platform.into());
             }

@@ -53,6 +53,10 @@ version = "0.2.1"
 [dependencies.catpaw-web]
 version = "0.2.1"
 
+[dependencies.timezone_provider]
+version = "0.2.6"
+features = ["experimental_tzif"]
+
 [dependencies.url]
 version = "2.5"
 

@@ -593,3 +593,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Dev.125. Keep natural grid image sizes, apply explicit stretch constraints and protect form control layout.
 
 - [x] Dev.126. Check typed module requests on the wire, defer nested module execution and verify the full script and Fetch metadata directories.
+
+- [x] Dev.127. Preserve per-target device and regional settings across navigation and check summer and winter times and invalid-zone rejection.
