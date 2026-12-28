@@ -53,6 +53,7 @@ impl Painter<'_> {
             height,
             ratio,
             render,
+            ..
         } = image
         else {
             return;
@@ -312,7 +313,12 @@ impl Painter<'_> {
                 let matrix = Transform::from_translate(x, y).pre_scale(self.scale, self.scale);
                 path.add_path(&canvas::Path2d::from_svg(&data), matrix);
             }
-            Some(BasicShape::PathOrShape(_)) => return None,
+            Some(BasicShape::PathOrShape(GenericPathOrShapeFunction::Shape(commands))) => {
+                let data = catpaw_layout::svg::shape_path(commands, rect.width, rect.height);
+                let matrix = Transform::from_translate(x, y).pre_scale(self.scale, self.scale);
+                rule = fill(commands.fill);
+                path.add_path(&canvas::Path2d::from_svg(&data), matrix);
+            }
         }
         Some((path.finish(), rule))
     }

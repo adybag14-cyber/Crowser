@@ -10369,3 +10369,86 @@ fn auto_visibility_remembers_content_size_across_offscreen_scrolls() {
         ])
     );
 }
+
+#[test]
+fn backdrop_filters_sample_prior_pixels_inside_the_border_and_precede_children() {
+    let source = r#"<!doctype html><style>
+      body{margin:0;background:red}
+      #card{position:absolute;left:10px;top:10px;width:50px;height:50px;backdrop-filter:invert(1);border-radius:10px;}
+      #card i{display:block;width:20px;height:20px;background:green}
+      #blur{position:absolute;left:80px;top:10px;width:20px;height:30px;background:blue}
+      #blur div{height:100%;backdrop-filter:blur(12px)}
+    </style><div id=card><i></i></div><div id=blur><div></div></div>"#;
+    let bytes = run(&["screenshot", "--html", source, "--viewport", "120x80"]);
+    let image = image::load_from_memory(&bytes).unwrap().to_rgb8();
+    let pixel = |x, y| image.get_pixel(x, y).0;
+    assert_eq!(pixel(5, 5), [255, 0, 0]);
+    assert_eq!(pixel(20, 20), [0, 128, 0]);
+    assert_eq!(pixel(40, 40), [0, 255, 255]);
+    assert_eq!(pixel(59, 59), [255, 0, 0]);
+    assert_eq!(pixel(80, 12), [0, 0, 255]);
+    assert_eq!(pixel(99, 38), [0, 0, 255]);
+}
+
+#[test]
+fn css_shape_percentages_relative_lines_and_evenodd_have_shared_paint_and_hit_geometry() {
+    let html = r#"<!doctype html><style>
+    body{margin:0}#a{width:120px;height:80px;background:green;
+       clip-path:shape(evenodd from 0 0, hline to right, vline to bottom, hline to left, close,
+                       move to 25% 25%, line by 50% 0, vline by 50%, hline by -50%, close)}
+    </style><div id=a></div>"#;
+    let points = json(&[
+        "eval",
+        "--html",
+        html,
+        "--script",
+        "[[5,5],[60,40],[115,75]].map(([x,y])=>document.elementFromPoint(x,y)===a)",
+    ]);
+    assert_eq!(points, json!([true, false, true]));
+    let bytes = run(&["screenshot", "--html", html, "--viewport", "120x80"]);
+    let pixels = image::load_from_memory(&bytes).unwrap().to_rgb8();
+    assert_eq!(pixels.get_pixel(5, 5).0, [0, 128, 0]);
+    assert_eq!(pixels.get_pixel(60, 40).0, [255, 255, 255]);
+    assert_eq!(pixels.get_pixel(115, 75).0, [0, 128, 0]);
+}
+
+#[test]
+fn fragment_clips_masks_and_filters_sample_the_owning_element() {
+    let source = r##"<!doctype html><base href="https://other.invalid/assets/"><style>body{margin:0;background:white}
+    div{width:80px;height:40px;background:green}
+    #a{clip-path:url("#left")}
+    #b{mask-image:url("#right")}
+    #c{filter:url("#negative");background:red}
+    </style><div id=a></div><div id=b></div><div id=c></div>
+    <svg width=0 height=0><defs>
+    <clipPath id="left" clipPathUnits="objectBoundingBox"><rect width="0.5" height="1"/></clipPath>
+    <mask id="right"><rect x="40" width="40" height="40" fill="white"/></mask>
+    <filter id="negative" color-interpolation-filters="sRGB">
+      <feColorMatrix type="matrix" values="-1 0 0 0 1 0 -1 0 0 1 0 0 -1 0 1 0 0 0 1 0"/>
+    </filter></defs></svg>"##;
+    let bytes = run(&["screenshot", "--html", source, "--viewport", "100x130"]);
+    let pixels = image::load_from_memory(&bytes).unwrap().to_rgb8();
+    let p = |x, y| pixels.get_pixel(x, y).0;
+    assert_eq!(p(20, 20), [0, 128, 0]);
+    assert_eq!(p(60, 20), [255, 255, 255]);
+    assert_eq!(p(20, 60), [255, 255, 255]);
+    assert_eq!(p(60, 60), [0, 128, 0]);
+    assert_eq!(p(30, 100), [0, 255, 255]);
+}
+
+#[test]
+fn mask_uses_fragment_from_an_image_resource_and_preserves_unclipped_shadow() {
+    let source = r##"<!doctype html><style>body{margin:0;background:white}
+    #a{width:80px;height:40px;background:green;
+    mask-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Cdefs%3E%3Cmask id='m'%3E%3Crect width='40' height='40' fill='white'/%3E%3C/mask%3E%3C/defs%3E%3C/svg%3E#m")}
+    #b{position:absolute;left:20px;top:60px;background:green;
+    width:30px;height:30px;box-shadow:0 0 0 10px blue;
+    mask-image:image(black),image(black);mask-clip:border-box,no-clip;mask-composite:exclude}
+    </style><div id=a></div><div id=b></div>"##;
+    let bytes = run(&["screenshot", "--html", source, "--viewport", "100x120"]);
+    let pixels = image::load_from_memory(&bytes).unwrap().to_rgb8();
+    assert_eq!(pixels.get_pixel(20, 20).0, [0, 128, 0]);
+    assert_eq!(pixels.get_pixel(60, 20).0, [255, 255, 255]);
+    assert_eq!(pixels.get_pixel(15, 70).0, [0, 0, 255]);
+    assert_eq!(pixels.get_pixel(30, 70).0, [255, 255, 255]);
+}

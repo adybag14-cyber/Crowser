@@ -829,3 +829,7 @@ The layout engine can omit offscreen auto content with a one-viewport pre-render
 ### Single CLI reads
 
 For eligible CLI HTML and metadata reads, the caller can return passive results without creating a separate JS thread. Rich pages reuse the already fetched response on a page stack. File reads, multiple inputs, custom proxies and short deadlines retain the original worker path. Active content still runs in the normal browser. A transport timeout covers the redirect chain.
+
+### Composited masks, shadows and filters
+
+The painter samples already composited pixels within the backdrop root. It mirrors blur edges and composites filtered pixels behind the element’s own content. CSS shape() paths and their winding rule are shared by hit testing and painted clips. Outset and inset box shadows use distinct border and padding silhouettes and a bounded coverage blur. CSS image() accepts a solid fallback color. A local fragment is kept relative to the document even with a separate base URL. For vector resources the paint path uses bounded SVG definitions, disables recursive image retrieval, checks the URL after redirects and applies filters to the existing surface. Animated roots, projections, sliced inline masks and nested filter regions still have differences.

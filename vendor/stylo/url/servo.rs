@@ -92,12 +92,9 @@ impl CssUrl {
     /// Returns true if this URL looks like a fragment.
     /// See https://drafts.csswg.org/css-values/#local-urls
     ///
-    /// Since Servo currently stores resolved URLs, this is hard to implement. We
-    /// either need to change servo to lazily resolve (like Gecko), or note this
-    /// information in the tokenizer.
+    /// Check the original token before resolution against the base URL.
     pub fn is_fragment(&self) -> bool {
-        error!("Can't determine whether the url is a fragment.");
-        false
+        self.original.as_ref().is_some_and(|url| url.starts_with('#'))
     }
 
     /// Returns the resolved url if it was valid.
@@ -177,6 +174,11 @@ impl ToComputedValue for SpecifiedUrl {
     // If we can't resolve the URL from the specified one, we fall back to the original
     // but still return it as a ComputedUrl::Invalid
     fn to_computed_value(&self, _: &Context) -> Self::ComputedValue {
+        if let Some(ref url) = self.original {
+            if self.is_fragment() {
+                return ComputedUrl::Fragment(url.clone());
+            }
+        }
         match self.resolved {
             Some(ref url) => ComputedUrl::Valid(url.clone()),
             None => match self.original {
@@ -194,7 +196,7 @@ impl ToComputedValue for SpecifiedUrl {
                 original: None,
                 resolved: Some(url.clone()),
             },
-            ComputedUrl::Invalid(ref url) => CssUrlData {
+            ComputedUrl::Invalid(ref url) | ComputedUrl::Fragment(ref url) => CssUrlData {
                 original: Some(url.clone()),
                 resolved: None,
             },
@@ -206,6 +208,9 @@ impl ToComputedValue for SpecifiedUrl {
 /// The computed value of a CSS `url()`, resolved relative to the stylesheet URL.
 #[derive(Clone, Debug, Deserialize, MallocSizeOf, PartialEq, Serialize)]
 pub enum ComputedUrl {
+    /// A tree-scoped reference. Relative to the referencing element's tree,
+    /// even when the stylesheet or the document's base URL is external.
+    Fragment(#[ignore_malloc_size_of = "Arc"] Arc<String>),
     /// The `url()` was invalid or it wasn't specified by the user.
     Invalid(#[ignore_malloc_size_of = "Arc"] Arc<String>),
     /// The resolved `url()` relative to the stylesheet URL.
@@ -213,6 +218,15 @@ pub enum ComputedUrl {
 }
 
 impl ComputedUrl {
+    /// A potential SVG resource reference, excluding invalid URLs.
+    pub fn resource_reference(&self) -> Option<&str> {
+        match self {
+            Self::Valid(url) => Some(url.as_str()),
+            Self::Fragment(fragment) => Some(fragment.as_str()),
+            Self::Invalid(_) => None,
+        }
+    }
+
     /// Returns the resolved url if it was valid.
     pub fn url(&self) -> Option<&Arc<Url>> {
         match *self {
@@ -229,7 +243,7 @@ impl ToCss for ComputedUrl {
     {
         let string = match *self {
             ComputedUrl::Valid(ref url) => url.as_str(),
-            ComputedUrl::Invalid(ref invalid_string) => invalid_string,
+            ComputedUrl::Invalid(ref url) | ComputedUrl::Fragment(ref url) => url,
         };
 
         dest.write_str("url(")?;

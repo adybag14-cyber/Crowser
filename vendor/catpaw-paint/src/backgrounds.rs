@@ -468,7 +468,7 @@ impl Painter<'_> {
                 height.map(|v| v * self.scale / density),
                 *ratio,
             ),
-            None if matches!(image, Image::Gradient(_)) => (None, None, None),
+            None if matches!(image, Image::Gradient(_) | Image::Image(_)) => (None, None, None),
             None => return,
         };
         // CSS Images 3 §4.3. Natural dimensions and a natural aspect
@@ -535,6 +535,21 @@ impl Painter<'_> {
             (Some(BackgroundImage::Raster(pix)), _) => Some(pix),
             (Some(BackgroundImage::Vector { render, .. }), _) => {
                 render(w / self.scale, h / self.scale, px, py).map(Rc::new)
+            }
+            (_, Image::Image(color)) => {
+                let [r, g, b, a] =
+                    Rgba::from_style(&color.resolve_to_absolute(&style.clone_color())).0;
+                let mut pixel = Pixmap::new(1, 1).expect("single pixel");
+                pixel.fill(
+                    Color::from_rgba(
+                        r.clamp(0., 1.),
+                        g.clamp(0., 1.),
+                        b.clamp(0., 1.),
+                        a.clamp(0., 1.),
+                    )
+                    .unwrap_or(Color::TRANSPARENT),
+                );
+                Some(Rc::new(pixel))
             }
             (_, Image::Gradient(g)) => gradient_image(g, style, px, py, self.scale).map(Rc::new),
             _ => None,
@@ -674,17 +689,26 @@ impl Painter<'_> {
             }
             let origin = match *layer!(mask_origin) {
                 Origin::PaddingBox => padding,
-                Origin::ContentBox => content,
+                Origin::ContentBox | Origin::FillBox => content,
                 _ => border,
             };
             let area = match *layer!(mask_clip) {
+                BackgroundClip::NoClip => Rect::new(0., 0., width as f32, height as f32),
                 BackgroundClip::PaddingBox => padding,
-                BackgroundClip::ContentBox => content,
+                BackgroundClip::ContentBox | BackgroundClip::FillBox => content,
                 _ => border,
             };
             source.fill(tiny_skia::Color::TRANSPARENT);
-            std::mem::swap(&mut source, self.pixmap);
-            if !matches!(image, Image::None) {
+            let vector = if let Image::Url(url) = image {
+                url.resource_reference()
+                    .and_then(|u| self.svg_effect(u, "mask"))
+            } else {
+                None
+            };
+            if let Some(ref effect) = vector {
+                self.draw_fragment(&mut source, border, effect, "mask");
+            } else if !matches!(image, Image::None) {
+                std::mem::swap(&mut source, self.pixmap);
                 self.paint_image_layer(
                     style,
                     image,
@@ -695,9 +719,9 @@ impl Painter<'_> {
                     layer!(mask_position_x),
                     layer!(mask_position_y),
                 );
+                std::mem::swap(&mut source, self.pixmap);
             }
-            std::mem::swap(&mut source, self.pixmap);
-            let lum = matches!(*layer!(mask_mode), Mode::Luminance);
+            let lum = vector.is_none() && matches!(*layer!(mask_mode), Mode::Luminance);
             let op = *layer!(mask_composite);
             for (dest, pixel) in coverage.iter_mut().zip(source.data().chunks_exact(4)) {
                 let a = if lum {

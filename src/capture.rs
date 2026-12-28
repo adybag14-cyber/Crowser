@@ -235,20 +235,28 @@ pub fn paint(
             if !crate::fonts::resource_allowed(tab, &url) {
                 return None;
             }
-            let image = net::asset(&tab.options, j, &url, tab.folder.as_deref())
+            let mut resource = url.clone();
+            resource.set_fragment(None);
+            let image = net::asset_response(&tab.options, j, &resource, tab.folder.as_deref())
                 .ok()
-                .and_then(|bytes| {
-                    let (content, size) =
-                        if let Some(svg) = catpaw_web::svg_raster::background(&bytes) {
-                            (svg, bytes.len())
-                        } else {
-                            let pixels = bitmap(&bytes)?;
-                            let size = pixels.data().len();
-                            (
-                                catpaw_paint::BackgroundImage::Raster(std::rc::Rc::new(pixels)),
-                                size,
-                            )
-                        };
+                .filter(|asset| crate::fonts::resource_allowed(tab, &asset.url))
+                .and_then(|asset| {
+                    let bytes = asset.bytes;
+                    let (content, size) = if let Some(svg) =
+                        catpaw_web::svg_raster::background_resource(&bytes, url.fragment())
+                    {
+                        (
+                            svg,
+                            bytes.len() * if url.fragment().is_some() { 2 } else { 1 },
+                        )
+                    } else {
+                        let pixels = bitmap(&bytes)?;
+                        let size = pixels.data().len();
+                        (
+                            catpaw_paint::BackgroundImage::Raster(std::rc::Rc::new(pixels)),
+                            size,
+                        )
+                    };
                     let total = size.checked_add(background_size.get())?;
                     if total > 64 * 1024 * 1024 {
                         return None;
@@ -410,6 +418,7 @@ pub fn paint(
                 .map(|page| catpaw_web::text_highlights(page, &tree, d))
                 .unwrap_or_default();
             let content = catpaw_paint::Content {
+                fragment_effect: Some(catpaw_web::svg_raster::fragment_effect),
                 highlights: &highlights,
                 background: &background,
                 vector: &|id| vector_sources.get(&id).cloned(),

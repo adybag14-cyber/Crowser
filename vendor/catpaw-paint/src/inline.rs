@@ -6,6 +6,7 @@ use style::values::computed::{BorderStyle, image::Image};
 fn decorated(style: &ComputedValues) -> bool {
     let border = style.get_border();
     !background_color(style).is_transparent()
+        || !style.get_effects().box_shadow.0.is_empty()
         || style
             .get_background()
             .background_image
@@ -97,10 +98,11 @@ impl Painter<'_> {
             for (i, (_, rect)) in fragments.into_iter().enumerate() {
                 let (outer, padding) = tree.inline_edges(owner, node, rect, i == 0, i + 1 == len);
                 let outer = backgrounds::snap(self.to_output(outer, fixed));
+                let padding = backgrounds::snap(self.to_output(padding, fixed));
+                self.box_shadows(style, outer, padding, false);
                 if self.off_output(outer) {
                     continue;
                 }
-                let padding = backgrounds::snap(self.to_output(padding, fixed));
                 let content = backgrounds::snap(self.to_output(rect, fixed));
                 let corners = self.corners(style, outer).and_then(|radii| {
                     let mut shape = canvas::Path2d::default();
@@ -110,6 +112,7 @@ impl Painter<'_> {
                 self.with_corner_clip(corners, |painter| {
                     painter.fill_rect(outer, background_color(style));
                     painter.background_layers(style, outer, padding, content, None);
+                    painter.box_shadows(style, outer, padding, true);
                     painter.paint_borders(owner, outer, padding, style);
                 });
             }

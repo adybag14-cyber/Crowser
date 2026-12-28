@@ -308,12 +308,10 @@ fn clip_fragment(dom: &Dom, style: &style::properties::ComputedValues) -> Option
     else {
         return None;
     };
-    let url = url.url()?;
-    let doc = dom.url()?;
-    if url.as_str().split('#').next() != doc.as_str().split('#').next() {
+    let (base, fragment) = url.resource_reference()?.split_once('#')?;
+    if !base.is_empty() && Some(base) != dom.url()?.as_str().split('#').next() {
         return None;
     }
-    let fragment = url.fragment()?;
     (!fragment.is_empty()
         && fragment
             .chars()
@@ -326,6 +324,143 @@ fn find_clip(dom: &Dom, root: NodeId, name: &str) -> Option<NodeId> {
         dom.attr(node, "id") == Some(name)
             && dom.local_name(node).is_some_and(|n| &**n == "clipPath")
     })
+}
+
+/// Resolve CSS shape() into absolute path commands in local CSS pixels.
+/// Both the hit tester and rasterizer use the same endpoints. The SVG
+/// parsers then expand reflected Béziers and elliptical arcs.
+pub fn shape_path(
+    shape: &style::values::computed::basic_shape::Shape,
+    width: f32,
+    height: f32,
+) -> String {
+    use style::values::computed::basic_shape::{
+        AxisEndPoint, CommandEndPoint, ControlPoint, ShapeCommand as Command,
+    };
+    use style::values::computed::{LengthPercentage, Position};
+    use style::values::generics::basic_shape::{
+        AxisPosition, AxisPositionKeyword as Key, ControlReference,
+    };
+    let resolve = |v: &LengthPercentage, basis: f32| v.resolve(Length::new(basis)).px();
+    let position = |p: &Position| (resolve(&p.horizontal, width), resolve(&p.vertical, height));
+    let endpoint = |point: &CommandEndPoint, start: (f32, f32)| match point {
+        CommandEndPoint::ToPosition(pos) => position(pos),
+        CommandEndPoint::ByCoordinate(pair) => (
+            start.0 + resolve(&pair.x, width),
+            start.1 + resolve(&pair.y, height),
+        ),
+    };
+    let axis = |point: &AxisEndPoint, start: f32, extent: f32| match point {
+        AxisEndPoint::ToPosition(AxisPosition::LengthPercent(v)) => resolve(v, extent),
+        AxisEndPoint::ToPosition(AxisPosition::Keyword(keyword)) => match keyword {
+            Key::Center => extent * 0.5,
+            Key::Left | Key::Top | Key::XStart | Key::YStart => 0.,
+            Key::Right | Key::Bottom | Key::XEnd | Key::YEnd => extent,
+        },
+        AxisEndPoint::ByCoordinate(v) => start + resolve(v, extent),
+    };
+    let control = |point: &ControlPoint, start: (f32, f32), end: (f32, f32)| match point {
+        ControlPoint::Absolute(pos) => position(pos),
+        ControlPoint::Relative(control) => {
+            let (x, y) = match control.reference {
+                ControlReference::Origin => (0., 0.),
+                ControlReference::Start => start,
+                ControlReference::End => end,
+            };
+            (
+                x + resolve(&control.coord.x, width),
+                y + resolve(&control.coord.y, height),
+            )
+        }
+    };
+    let mut path = String::new();
+    let mut at = (0., 0.);
+    let mut origin = at;
+    for cmd in shape.commands() {
+        match cmd {
+            Command::Move { point } | Command::Line { point } | Command::SmoothQuad { point } => {
+                at = endpoint(point, at);
+                let op = match cmd {
+                    Command::Move { .. } => {
+                        origin = at;
+                        'M'
+                    }
+                    Command::SmoothQuad { .. } => 'T',
+                    _ => 'L',
+                };
+                let _ = write!(path, "{op}{} {} ", at.0, at.1);
+            }
+            Command::HLine { x } => {
+                at.0 = axis(x, at.0, width);
+                let _ = write!(path, "H{} ", at.0);
+            }
+            Command::VLine { y } => {
+                at.1 = axis(y, at.1, height);
+                let _ = write!(path, "V{} ", at.1);
+            }
+            Command::CubicCurve {
+                point,
+                control1,
+                control2,
+            } => {
+                let end = endpoint(point, at);
+                let (a, b) = control(control1, at, end);
+                let (c, d) = control(control2, at, end);
+                let _ = write!(path, "C{a} {b} {c} {d} {} {} ", end.0, end.1);
+                at = end;
+            }
+            Command::QuadCurve {
+                point,
+                control1: cp,
+            }
+            | Command::SmoothCubic {
+                point,
+                control2: cp,
+            } => {
+                let end = endpoint(point, at);
+                let (a, b) = control(cp, at, end);
+                let op = if matches!(cmd, Command::QuadCurve { .. }) {
+                    'Q'
+                } else {
+                    'S'
+                };
+                let _ = write!(path, "{op}{a} {b} {} {} ", end.0, end.1);
+                at = end;
+            }
+            Command::Arc {
+                point,
+                radii,
+                arc_sweep,
+                arc_size,
+                rotate,
+            } => {
+                at = endpoint(point, at);
+                let (rx, ry) = if let Some(y) = radii.ry.as_ref() {
+                    (resolve(&radii.rx, width), resolve(y, height))
+                } else {
+                    let r = resolve(
+                        &radii.rx,
+                        width.hypot(height) * std::f32::consts::FRAC_1_SQRT_2,
+                    );
+                    (r, r)
+                };
+                let _ = write!(
+                    path,
+                    "A{rx} {ry} {} {} {} {} {} ",
+                    rotate.degrees(),
+                    *arc_size as u8,
+                    *arc_sweep as u8,
+                    at.0,
+                    at.1
+                );
+            }
+            Command::Close => {
+                at = origin;
+                path.push_str("Z ");
+            }
+        }
+    }
+    path
 }
 
 /// Resolve CSS clip coordinates in the selected box's local coordinate space.
@@ -438,7 +573,11 @@ fn shape_contains(shape: &BasicShape, r: Rect, x: f32, y: f32) -> bool {
                     .ok()
                     .is_some_and(|path| contains(&path, p.fill))
         }
-        BasicShape::PathOrShape(_) => true,
+        BasicShape::PathOrShape(GenericPathOrShapeFunction::Shape(commands)) => {
+            BezPath::from_svg(&shape_path(commands, w, h))
+                .ok()
+                .is_some_and(|path| contains(&path, commands.fill))
+        }
     }
 }
 

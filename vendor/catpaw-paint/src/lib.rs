@@ -40,6 +40,9 @@ pub enum BackgroundImage {
         width: Option<f32>,
         height: Option<f32>,
         ratio: Option<f32>,
+        /// For a URL with an SVG fragment, retain the validated element
+        /// kind, child markup and whether the element has shape children.
+        fragment: Option<(String, Rc<str>, bool)>,
         render: Rc<dyn Fn(f32, f32, u32, u32) -> Option<Pixmap>>,
     },
 }
@@ -50,10 +53,12 @@ pub mod canvas;
 pub mod controls;
 mod decoration;
 mod effects;
+mod fragment_effects;
 mod gaps;
 mod geometry;
 mod inline;
 mod projection;
+mod shadows;
 
 pub use controls::{ControlFace, ControlFaces, Gauge};
 
@@ -106,10 +111,13 @@ impl TextHighlight {
     }
 }
 
+pub type FragmentEffect = fn(&[u8], &mut Pixmap, Transform, Option<&str>) -> bool;
+
 /// What the page knows that the tree does not: the bitmaps of replaced
 /// elements, what form controls hold, and which element has focus.
 #[derive(Clone, Copy)]
 pub struct Content<'a> {
+    pub fragment_effect: Option<FragmentEffect>,
     pub replaced: ReplacedContent<'a>,
     pub vector: &'a dyn Fn(NodeId) -> Option<(BackgroundImage, f32)>,
     pub background: &'a dyn Fn(&str) -> Option<BackgroundImage>,
@@ -124,6 +132,7 @@ impl<'a> Content<'a> {
         Self {
             replaced,
             vector: &|_| None,
+            fragment_effect: None,
             background: &|_| None,
             controls: &|_| None,
             focused: None,
@@ -276,6 +285,7 @@ fn paint_surface(
         font_boxes: HashMap::new(),
         replaced: content.replaced,
         vector: content.vector,
+        fragment_effect: content.fragment_effect,
         background: content.background,
         controls: content.controls,
         focused: content.focused,
@@ -350,6 +360,7 @@ struct Painter<'a> {
     font_boxes: HashMap<(u64, u32), Option<[f32; 4]>>,
     replaced: ReplacedContent<'a>,
     vector: &'a dyn Fn(NodeId) -> Option<(BackgroundImage, f32)>,
+    fragment_effect: Option<FragmentEffect>,
     background: &'a dyn Fn(&str) -> Option<BackgroundImage>,
     controls: ControlFaces<'a>,
     focused: Option<NodeId>,
@@ -709,6 +720,7 @@ impl Painter<'_> {
             || !tree.children(id).is_empty()
             || !tree.columns(id).is_empty()
             || !tree.table_edges(id).is_empty()
+            || !b.style.get_effects().box_shadow.0.is_empty()
             || tree.outside_marker(id).is_some()
             || !tree.paint_order(id).is_empty()
             || self.layer.is_some()
@@ -773,6 +785,69 @@ impl Painter<'_> {
         true
     }
 
+    /// Copy the already composited backdrop once, filter its transformed
+    /// border area, and return it to local coordinates. The element's own
+    /// decorations and children paint above it before the final group blend.
+    fn paint_backdrop(&self, id: BoxId, layer: &mut Pixmap, transform: Transform) {
+        let Some(inverse) = transform.invert() else {
+            return;
+        };
+        let b = self.tree.get(id);
+        if b.style.get_inherited_box().visibility != style::computed_values::visibility::T::Visible
+        {
+            return;
+        }
+        let rect = backgrounds::snap(self.to_output(
+            self.tree.border_box(id),
+            self.tree.fixed_ancestor(id).is_some(),
+        ));
+        let Some(bounds) = tiny_skia::Rect::from_xywh(rect.x, rect.y, rect.width, rect.height)
+        else {
+            return;
+        };
+        let shape = self
+            .rounded_box(id)
+            .unwrap_or_else(|| PathBuilder::from_rect(bounds));
+        let Some(transformed) = shape.clone().transform(transform) else {
+            return;
+        };
+        let bounds = transformed.bounds();
+        let left = bounds.left().floor().max(0.) as i32;
+        let top = bounds.top().floor().max(0.) as i32;
+        let right = bounds.right().ceil().min(layer.width() as f32) as i32;
+        let bottom = bounds.bottom().ceil().min(layer.height() as f32) as i32;
+        if right <= left || bottom <= top {
+            return;
+        }
+        let Some(mut sample) = Pixmap::new((right - left) as u32, (bottom - top) as u32) else {
+            return;
+        };
+        sample.draw_pixmap(
+            -left,
+            -top,
+            self.pixmap.as_ref(),
+            &Default::default(),
+            Transform::identity(),
+            None,
+        );
+        let local = Rect::new(0., 0., sample.width() as f32, sample.height() as f32);
+        self.filter_pixels(
+            &mut sample,
+            &b.style.get_effects().backdrop_filter.0,
+            local,
+            true,
+        );
+        let Some(mut clip) = Mask::new(layer.width(), layer.height()) else {
+            return;
+        };
+        clip.fill_path(&shape, FillRule::Winding, true, Transform::identity());
+        let paint = tiny_skia::PixmapPaint {
+            quality: tiny_skia::FilterQuality::Bilinear,
+            ..Default::default()
+        };
+        layer.draw_pixmap(left, top, sample.as_ref(), &paint, inverse, Some(&clip));
+    }
+
     fn paint_box(&mut self, id: BoxId) {
         let tree = self.tree;
         if tree.anchor_hidden(id) || self.captured_separately(id) {
@@ -808,8 +883,16 @@ impl Painter<'_> {
             Mix::Luminosity => BlendMode::Luminosity,
             Mix::PlusLighter => BlendMode::Plus,
         };
-        let isolate =
-            blend != BlendMode::SourceOver || b.style.clone_isolation() == Isolation::Isolate;
+        let isolate = blend != BlendMode::SourceOver
+            || b.style.clone_isolation() == Isolation::Isolate
+            || b.style
+                .get_box()
+                .will_change
+                .bits
+                .contains(style::values::specified::box_::WillChangeBits::BACKDROP_ROOT);
+        let backdrop = tree.root() != Some(id)
+            && b.node.is_some()
+            && !b.style.get_effects().backdrop_filter.0.is_empty();
         let filtered = b.node.is_some() && !b.style.get_effects().filter.0.is_empty();
         let masked = b.node.is_some()
             && b.style
@@ -818,6 +901,14 @@ impl Painter<'_> {
                 .0
                 .iter()
                 .any(|image| !matches!(image, style::values::computed::image::Image::None));
+        let clip_fragment = if let style::values::computed::basic_shape::ClipPath::Url(url) =
+            &b.style.get_svg().clip_path
+        {
+            url.resource_reference()
+                .and_then(|u| self.svg_effect(u, "clipPath"))
+        } else {
+            None
+        };
         let legacy = tree
             .legacy_clip(id)
             .map(|rect| self.to_output(rect, tree.fixed_ancestor(id).is_some()));
@@ -849,8 +940,10 @@ impl Painter<'_> {
             && projection.is_none()
             && alpha == 1.
             && !filtered
+            && !backdrop
             && !isolate
             && !masked
+            && clip_fragment.is_none()
             && legacy.is_none()
         {
             return self.paint_subtree(id);
@@ -859,7 +952,9 @@ impl Painter<'_> {
             && shape.is_none()
             && projection.is_none()
             && !filtered
+            && !backdrop
             && !masked
+            && clip_fragment.is_none()
             && legacy.is_none()
             && self.paint_opacity_leaf(id, alpha, blend)
         {
@@ -886,8 +981,10 @@ impl Painter<'_> {
             if shape.is_none()
                 && alpha == 1.
                 && !filtered
+                && !backdrop
                 && !isolate
                 && !masked
+                && clip_fragment.is_none()
                 && legacy.is_none()
                 && transform.is_translate()
                 && tree.fixed_ancestor(id).is_none()
@@ -906,26 +1003,37 @@ impl Painter<'_> {
         // transparent layer once so overlapping children do not double-blend.
         let (w, h) = (self.pixmap.width(), self.pixmap.height());
         let pixels = u64::from(w) * u64::from(h);
-        if self.layer_pixels + pixels * if projective.is_some() { 2 } else { 1 } > 32 * 1024 * 1024
+        if self.layer_pixels
+            + pixels
+                * if projective.is_some() || backdrop {
+                    2
+                } else {
+                    1
+                }
+            > 32 * 1024 * 1024
         {
             return self.paint_subtree(id);
         }
         let Some(mut layer) = Pixmap::new(w, h) else {
             return;
         };
+        if backdrop && projective.is_none() {
+            self.paint_backdrop(id, &mut layer, transform);
+        }
         let clip = self.clip.take();
         self.layer_pixels += pixels;
         std::mem::swap(&mut layer, self.pixmap);
         self.paint_subtree(id);
         std::mem::swap(&mut layer, self.pixmap);
         self.layer_pixels -= pixels;
+        let border = backgrounds::snap(
+            self.to_output(tree.border_box(id), tree.fixed_ancestor(id).is_some()),
+        );
         if filtered {
-            use style_traits::ToCss;
-            effects::apply(
-                &mut layer,
-                &b.style.get_effects().filter.to_css_string(),
-                self.scale,
-            );
+            self.filter_pixels(&mut layer, &b.style.get_effects().filter.0, border, false);
+        }
+        if let Some(effect) = clip_fragment {
+            self.clip_fragment(&mut layer, border, &effect);
         }
         if masked {
             self.apply_masks(id, &mut layer);
@@ -1004,6 +1112,9 @@ impl Painter<'_> {
         let fixed = tree.fixed_ancestor(id).is_some();
         let border_box = backgrounds::snap(self.to_output(tree.border_box(id), fixed));
         let padding_box = backgrounds::snap(self.to_output(tree.padding_box(id), fixed));
+        if visible && b.node.is_some() {
+            self.box_shadows(style, border_box, padding_box, false);
+        }
         // Backgrounds and borders stay within the border box.
         if visible && !self.off_output(border_box) {
             // Propagated to the canvas already.
@@ -1064,6 +1175,7 @@ impl Painter<'_> {
                 }
                 if b.node.is_some() || tree.is_backdrop(id) {
                     painter.background_layers(style, border_box, padding_box, content, scroll);
+                    painter.box_shadows(style, border_box, padding_box, true);
                 }
                 if !tree.has_collapsed_border(id) {
                     painter.paint_borders(id, border_box, padding_box, style);
@@ -2086,6 +2198,7 @@ mod tests {
         let content = Content {
             replaced: &|_| None,
             vector: &|_| None,
+            fragment_effect: None,
             background: &|_| None,
             controls: &controls,
             highlights: &[],

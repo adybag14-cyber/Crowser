@@ -24,11 +24,17 @@ pub(crate) fn paint_contained(style: &style::properties::ComputedValues) -> bool
 
 pub(crate) fn establishes_containing_block(style: &style::properties::ComputedValues) -> bool {
     transformed(style)
+        || style.get_box().will_change.bits.intersects(
+            style::values::specified::box_::WillChangeBits::FIXPOS_CB_NON_SVG
+                | style::values::specified::box_::WillChangeBits::TRANSFORM
+                | style::values::specified::box_::WillChangeBits::PERSPECTIVE,
+        )
         || !matches!(
             style.clone_perspective(),
             style::values::computed::Perspective::None
         )
         || !style.get_effects().filter.0.is_empty()
+        || !style.get_effects().backdrop_filter.0.is_empty()
         || paint_contained(style)
         || style
             .clone_contain()
@@ -674,6 +680,7 @@ impl LayoutTree {
         style.clone_transform_style() == style::values::computed::TransformStyle::Preserve3d
             && style.clone_opacity() == 1.
             && style.get_effects().filter.0.is_empty()
+            && style.get_effects().backdrop_filter.0.is_empty()
             && matches!(bx.overflow_x, Overflow::Visible | Overflow::Clip)
             && matches!(bx.overflow_y, Overflow::Visible | Overflow::Clip)
             && !paint_contained(style)
@@ -764,6 +771,7 @@ impl LayoutTree {
             || b.kind == BoxKind::InlineRoot
             || !effects.box_shadow.0.is_empty()
             || !effects.filter.0.is_empty()
+            || !effects.backdrop_filter.0.is_empty()
             || background
                 .background_color
                 .resolve_to_absolute(&style.clone_color())
@@ -813,6 +821,12 @@ impl LayoutTree {
             || b.style.clone_isolation() == style::computed_values::isolation::T::Isolate
             || b.style.clone_mix_blend_mode() != style::computed_values::mix_blend_mode::T::Normal
             || !b.style.get_effects().filter.0.is_empty()
+            || !b.style.get_effects().backdrop_filter.0.is_empty()
+            || b.style.get_box().will_change.bits.intersects(
+                style::values::specified::box_::WillChangeBits::BACKDROP_ROOT
+                    | style::values::specified::box_::WillChangeBits::STACKING_CONTEXT_UNCONDITIONAL
+                    | style::values::specified::box_::WillChangeBits::TRANSFORM,
+            )
             || !matches!(
                 b.style.get_svg().clip_path,
                 style::values::computed::basic_shape::ClipPath::None

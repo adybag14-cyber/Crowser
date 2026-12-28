@@ -696,3 +696,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Implement forced measurement for skipped contents while preserving paint and hit testing. Exercise intrinsic sizing, visibility changes and focus across 124 functional checks and 152 visual references.
 
 - [x] Avoid extra thread setup for bounded passive reads and test one fetch per page, scripted fallback and deadline handling.
+
+- [x] Draw box shadows, backdrop effects and CSS shape paths. Retest local fragment hit testing, reference filters and composited masks. Record both default and opt-in client runs.

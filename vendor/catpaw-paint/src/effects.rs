@@ -36,7 +36,45 @@ fn angle(s: &str) -> Option<f32> {
     None
 }
 
-fn blur(bitmap: &mut Pixmap, amount: f32) {
+/// Mirrored samples outside the border box avoid washing the edge into
+/// transparent black. A sliding sum keeps the cost linear in image size.
+fn mirror_line(
+    input: &[u8],
+    out: &mut [u8],
+    width: usize,
+    height: usize,
+    radius: usize,
+    vertical: bool,
+) {
+    let (lines, len, stride, step) = if vertical {
+        (width, height, 1, width)
+    } else {
+        (height, width, width, 1)
+    };
+    let radius = radius as isize;
+    let divisor = (2 * radius + 1) as u32;
+    let index = |p: isize| {
+        let i = p.rem_euclid(2 * len as isize) as usize;
+        if i < len { i } else { 2 * len - 1 - i }
+    };
+    let positions: Vec<_> = (-radius..len as isize + radius)
+        .map(|p| index(p) * step)
+        .collect();
+    for line in 0..lines {
+        let base = line * stride;
+        let mut sum: u32 = positions[..2 * radius as usize]
+            .iter()
+            .map(|i| input[base + i] as u32)
+            .sum();
+        for i in 0..len {
+            sum += input[base + positions[i + 2 * radius as usize]] as u32;
+            out[base + i * step] = ((sum + divisor / 2) / divisor) as u8;
+            sum -= input[base + positions[i]] as u32;
+        }
+    }
+}
+
+fn blur(bitmap: &mut Pixmap, amount: f32, mirror: bool) {
     if amount <= 0. {
         return;
     }
@@ -57,8 +95,13 @@ fn blur(bitmap: &mut Pixmap, amount: f32) {
         for pass in 0..3 {
             let radius = low + usize::from(pass < high);
             if radius > 0 {
-                crate::canvas::blur_line(&channel, &mut tmp, width, height, radius, false);
-                crate::canvas::blur_line(&tmp, &mut channel, width, height, radius, true);
+                let line = if mirror {
+                    mirror_line
+                } else {
+                    crate::canvas::blur_line
+                };
+                line(&channel, &mut tmp, width, height, radius, false);
+                line(&tmp, &mut channel, width, height, radius, true);
             }
         }
         for (n, p) in bitmap.data_mut().chunks_exact_mut(4).enumerate() {
@@ -183,7 +226,11 @@ fn color_filter(bitmap: &mut Pixmap, name: &str, amount: f32) {
     }
 }
 
-pub(crate) fn apply(bitmap: &mut Pixmap, mut list: &str, scale: f32) {
+pub(crate) fn apply(bitmap: &mut Pixmap, list: &str, scale: f32) {
+    apply_list(bitmap, list, scale, false)
+}
+
+pub(super) fn apply_list(bitmap: &mut Pixmap, mut list: &str, scale: f32, mirror: bool) {
     while let Some((name, rest)) = list.trim_start().split_once('(') {
         let mut depth = 1;
         let Some(end) = rest.find(|c| {
@@ -200,7 +247,7 @@ pub(crate) fn apply(bitmap: &mut Pixmap, mut list: &str, scale: f32) {
         list = &rest[end + 1..];
         let name = name.to_ascii_lowercase();
         match name.as_str() {
-            "blur" => blur(bitmap, distance(arg).unwrap_or(0.) * scale),
+            "blur" => blur(bitmap, distance(arg).unwrap_or(0.) * scale, mirror),
             "drop-shadow" => shadow(bitmap, arg, scale),
             "hue-rotate" => color_filter(bitmap, &name, angle(arg).unwrap_or(0.)),
             _ => {

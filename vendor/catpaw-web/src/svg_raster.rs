@@ -72,10 +72,98 @@ pub fn render(bytes: &[u8], size: Option<(u32, u32)>) -> Option<Pixmap> {
     Some(out)
 }
 
+/// Apply a same-document SVG effect. Resource references use the
+/// parsed local definitions only. Neither a filesystem nor a network
+/// resolver is installed on the SVG parser.
+pub fn fragment_effect(
+    markup: &[u8],
+    dest: &mut Pixmap,
+    ts: Transform,
+    filter: Option<&str>,
+) -> bool {
+    if markup.len() > 2 * 1024 * 1024
+        || u64::from(dest.width()) * u64::from(dest.height()) > 16_777_216
+    {
+        return false;
+    }
+    let opt = usvg::Options {
+        max_depth: 96,
+        font_family: "DejaVu Sans".into(),
+        ..Default::default()
+    };
+    let font = usvg::FontdbResolver::new(fonts);
+    let resources = usvg::Resolvers {
+        image_href: usvg::ImageHrefResolver {
+            resolve_string: Box::new(|_, _, _| None),
+            resolve_data: Box::new(|_, _, _, _| None),
+        },
+        font: &font,
+    };
+    let Ok(tree) = usvg::Tree::from_data(markup, &opt, &resources) else {
+        return false;
+    };
+    if let Some(name) = filter {
+        let Some(effect) = tree.filters().iter().find(|f| f.id() == name) else {
+            return false;
+        };
+        let region = effect.rect();
+        let (sx, sy) = ts.get_scale();
+        let extent = (region.width() * sx, region.height() * sy);
+        if !(extent.0 > 0. && extent.1 > 0. && extent.0 * extent.1 <= 16_777_216.) {
+            return false;
+        }
+        let transform = filtra::Transform::new(sx, sy, ts.tx, ts.ty);
+        let (width, height) = (dest.width(), dest.height());
+        let map = filtra::cpu::PixmapMut::from_data(dest.data_mut(), width, height);
+        filtra::apply(
+            effect,
+            map,
+            &mut filtra::cpu::BufferPool::new(0),
+            transform,
+            |root, area, bounds, data| {
+                let Some(mut out) = catpaw_paint::tiny_skia::PixmapMut::from_bytes(
+                    data,
+                    bounds.width(),
+                    bounds.height(),
+                ) else {
+                    return;
+                };
+                let offset = Transform::from_row(
+                    sx,
+                    0.,
+                    0.,
+                    sy,
+                    ts.tx + area.x * sx - bounds.x0 as f32,
+                    ts.ty + area.y * sy - bounds.y0 as f32,
+                );
+                for node in root.children() {
+                    if let Some(bbox) = node.abs_layer_bounding_box() {
+                        let _ = resvg::render_node(
+                            node,
+                            offset.pre_translate(bbox.x(), bbox.y()),
+                            &mut out,
+                        );
+                    }
+                }
+            },
+        );
+    } else {
+        resvg::render(&tree, ts, &mut dest.as_mut());
+    }
+    true
+}
+
 /// Parse intrinsic dimensions separately from the viewport that the CSS
 /// background sizing algorithm will select. A percentage is not an
 /// intrinsic length. With no viewBox the content uses viewport coordinates.
 pub fn background(bytes: &[u8]) -> Option<catpaw_paint::BackgroundImage> {
+    background_resource(bytes, None)
+}
+
+pub fn background_resource(
+    bytes: &[u8],
+    fragment: Option<&str>,
+) -> Option<catpaw_paint::BackgroundImage> {
     use std::rc::Rc;
     use svgtypes::{Length, LengthUnit, ViewBox};
     if bytes.len() > 8 * 1024 * 1024 {
@@ -87,6 +175,29 @@ pub fn background(bytes: &[u8]) -> Option<catpaw_paint::BackgroundImage> {
     if !root.has_tag_name("svg") {
         return None;
     }
+    let fragment = fragment.and_then(|id| {
+        if bytes.len() > 2 * 1024 * 1024
+            || id.is_empty()
+            || document.descendants().take(4097).count() > 4096
+        {
+            return None;
+        }
+        let node = root.descendants().find(|n| n.attribute("id") == Some(id))?;
+        let tag = node.tag_name();
+        if !matches!(tag.name(), "mask" | "filter" | "clipPath")
+            || tag
+                .namespace()
+                .is_some_and(|v| v != "http://www.w3.org/2000/svg")
+        {
+            return None;
+        }
+        let markup = text.get(root.first_child()?.range().start..root.last_child()?.range().end)?;
+        Some((
+            tag.name().to_owned(),
+            Rc::<str>::from(markup),
+            !node.children().any(|n| n.is_element()),
+        ))
+    });
     let length = |key| {
         let v: Length = root.attribute(key)?.trim().parse().ok()?;
         let unit = match v.unit {
@@ -130,6 +241,7 @@ pub fn background(bytes: &[u8]) -> Option<catpaw_paint::BackgroundImage> {
         width,
         height,
         ratio,
+        fragment,
         render: Rc::new(move |w, h, px, py| {
             if !w.is_finite() || !h.is_finite() || px == 0 || py == 0 {
                 return None;

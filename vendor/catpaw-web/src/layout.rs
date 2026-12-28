@@ -2034,6 +2034,7 @@ fn render_tree(
             scale: page.config.device_pixel_ratio as f32,
         };
         let content = catpaw_paint::Content {
+            fragment_effect: Some(crate::svg_raster::fragment_effect),
             highlights: &crate::text_highlights(page, tree, dom),
             replaced: &|node| {
                 embedded_viewport(page, node, remaining)
