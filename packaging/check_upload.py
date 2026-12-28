@@ -8,10 +8,12 @@ import subprocess
 
 def check(directory, version, revision, draft):
     tag = "v" + version
-    fields = "tagName,isDraft,targetCommitish,assets"
+    fields = "tagName,isDraft,isPrerelease,targetCommitish,assets"
     release = json.loads(subprocess.check_output(
         ["gh", "release", "view", tag, "--json", fields]
     ))
+    if release["isPrerelease"] != ("-" in version):
+        raise ValueError("Release channel differs from the version identifier")
     if (release["tagName"], release["targetCommitish"], release["isDraft"]) != (tag, revision, draft):
         raise ValueError("Unexpected tag, source or publication status")
     files = [p for p in directory.rglob("*") if p.name.endswith((".tar.gz", ".zip"))]
@@ -42,7 +44,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("directory", type=Path)
     parser.add_argument("revision")
-    parser.add_argument("--version", default="0.2.2")
+    parser.add_argument("--version", default="0.3.0")
     parser.add_argument("--draft", action="store_true")
     args = parser.parse_args()
     check(args.directory, args.version, args.revision, args.draft)

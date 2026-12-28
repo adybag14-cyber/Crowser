@@ -44,6 +44,17 @@ def machine(data, platform):
             assert b"/system/bin/linker64\0" in data
 
 
+def since_preview(version, number):
+    """Keep the checks introduced by each preview for later releases."""
+    core, _, suffix = version.partition("-")
+    release = tuple(map(int, core.split(".")))
+    if release != (0, 3, 0):
+        return release > (0, 3, 0)
+    if suffix.startswith("dev."):
+        return int(suffix[4:]) >= number
+    return suffix != "dev"
+
+
 def validate(file, platform, version, commit):
     win=platform.startswith("windows")
     stem="crowser-"+version+"-"+platform
@@ -67,15 +78,18 @@ def validate(file, platform, version, commit):
         if platform.startswith("linux-") and tuple(map(int,version.partition("-")[0].split(".")))>=(0,2,2):
             assert b"Microsoft Corporation" in read(stem+"/licenses/mimalloc.txt")
             assert b"libmimalloc-sys" in read(stem+"/THIRD-PARTY.txt")
-        if version.startswith("0.3.0-dev.") and int(version.rsplit(".",1)[-1])>=17:
+        if since_preview(version, 17):
             notices=read(stem+"/THIRD-PARTY.txt").splitlines()
             assert b"MIT" in read(stem+"/licenses/web-streams-polyfill.txt")
             for crate in (b"html5ever",b"xmlparser",b"taffy",b"catpaw-js"):
                 assert any(line.startswith(crate+b"-") and line[len(crate)+1:][:1].isdigit()
                            for line in notices), crate
-        if version.startswith("0.3.0-dev.") and int(version.rsplit(".",1)[-1])>=26:
+        if since_preview(version, 26):
             assert b"World Wide Web Consortium" in read(stem+"/licenses/w3c-counter-styles.txt")
             assert b"boa_string-0.22.0" in read(stem+"/THIRD-PARTY.txt")
+        if tuple(map(int, version.partition('-')[0].split('.'))) >= (0, 3, 0) and '-' not in version:
+            for dep in (b"hyper-1.13.1", b"filtra-0.1.1", b"stylo-0.22.0"):
+                assert dep in notices, dep
         info=json.loads(read(stem+"/BUILD.json"))
         assert (info["platform"],info["version"],info["target"])==(platform,version,PLATFORMS[platform])
         assert info["source"]==commit, (info["source"],commit)
@@ -98,7 +112,7 @@ def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("directory",type=Path)
     parser.add_argument("revision",help="full 40-character Git commit used for the build")
-    parser.add_argument("--version",default="0.2.2")
+    parser.add_argument("--version",default="0.3.0")
     parser.add_argument("--targets",nargs="+",choices=PLATFORMS,default=sorted(PLATFORMS))
     args=parser.parse_args()
     if not __debug__ or len(args.revision)!=40:

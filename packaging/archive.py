@@ -42,6 +42,17 @@ def notices(dest, metadata):
     (dest/"THIRD-PARTY.txt").write_text("\n\n".join(catalogue),encoding="utf8")
 
 
+def since_preview(version, number):
+    """Keep the checks introduced by each preview for later releases."""
+    core, _, suffix = version.partition("-")
+    release = tuple(map(int, core.split(".")))
+    if release != (0, 3, 0):
+        return release > (0, 3, 0)
+    if suffix.startswith("dev."):
+        return int(suffix[4:]) >= number
+    return suffix != "dev"
+
+
 def test(exe, version):
     assert run(str(exe),"version").strip() == "crowser " + version
     assert run(str(exe),"markdown","--html","<h1>Mint</h1>").strip() == "# Mint"
@@ -72,7 +83,7 @@ def test(exe, version):
     })()"""
     assert json.loads(run(str(exe),"eval","https://example.test/","--html",live,"--script",probe)) == [
         "ready",21,True,4]
-    if version.startswith("0.3.0-dev.") and int(version.rsplit(".",1)[-1])>=26:
+    if since_preview(version, 26):
         columns = """<!doctype html><style>
           main{width:110px;height:50px;columns:2;column-gap:10px;column-fill:auto}
           section{height:125px}
@@ -90,7 +101,7 @@ def test(exe, version):
         })()"""
         assert json.loads(run(str(exe),"eval","--html",columns,"--script",validate)) == [
             True,"Check",[[50,50],[50,50],[50,25]],5312,512]
-    if version.startswith("0.3.0-dev.") and int(version.rsplit(".",1)[-1])>=33:
+    if since_preview(version, 33):
         run(sys.executable, str(ROOT/"tests"/"frame_policy.py"), str(Path(exe).resolve()))
         grid = """<!doctype html><style>
             main{display:grid;width:270px;grid-template-columns:1fr 2fr}
@@ -100,7 +111,7 @@ def test(exe, version):
             <section id="port"><article></article><article></article></section>"""
         scroll = "port.scrollBy(0,3);[port.scrollTop,getComputedStyle(grid).gridTemplateColumns]"
         assert json.loads(run(str(exe),"eval","--html",grid,"--script",scroll)) == [60,"90px 180px"]
-    if version.startswith("0.3.0-dev.") and int(version.rsplit(".",1)[-1])>=40:
+    if since_preview(version, 40):
         root = """<!doctype html><main><template shadowrootmode="open" shadowrootcustomelementregistry>
                  <x-local></x-local></template></main>"""
         check = """const reg=new CustomElementRegistry();
@@ -112,6 +123,22 @@ def test(exe, version):
             [sr.querySelector('x-local') instanceof reg.get('x-local'),
              getComputedStyle(host).rowRuleWidth,host.offsetHeight,document.queryCommandSupported("bold")]"""
         assert json.loads(run(str(exe),"eval","--html",root,"--script",check)) == [True,"4px",30,True]
+    if tuple(map(int, version.partition('-')[0].split('.'))) >= (0, 3, 0) and '-' not in version:
+        content = """<!doctype html><style>
+            main{position:relative;width:200px}
+            header{width:30px;height:10px;anchor-name:--mark}
+            aside{width:20px;position:absolute;left:calc(anchor(--mark right) + 8px)}
+            </style><main><header></header><aside></aside></main>
+            <input type=checkbox id=box>"""
+        script = """(() => {
+            const box = document.getElementById("box");
+            box.indeterminate = true;
+            const image = new ImageData(1,1);
+            const copy = structuredClone([image, image.data]);
+            return [document.querySelector("aside").offsetLeft,
+                    box.cloneNode().indeterminate,copy[0].data===copy[1]];
+        })()"""
+        assert json.loads(run(str(exe),"eval","--html",content,"--script",script)) == [38, True, True]
     png = subprocess.check_output([str(exe),"screenshot","--html",doc,
                                    "--viewport","320x200"],timeout=60)
     assert png[:8] == b"\x89PNG\r\n\x1a\n"

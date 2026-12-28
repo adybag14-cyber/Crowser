@@ -708,3 +708,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Prepare native rc.7 with progressive response handling, preserved field case and integrity checks. Validate chunk timing and new connection retry behavior against a loopback server.
 
 - [x] Recover input state, checkedness and form ownership. Connect constraint selectors and editable selectedcontent. Recheck the focused control and registry groups.
+
+- [x] Preserve the preview smoke tests and notices for stable releases. Check the upload channel, metadata, architecture and hash inventory.
