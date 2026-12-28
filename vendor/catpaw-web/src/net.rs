@@ -483,6 +483,44 @@ impl std::future::Future for PendingResponse {
     }
 }
 
+pub(crate) const STOPPED: &str = "The window stopped loading";
+
+/// Stop outstanding foreground transfers now, report completion on the
+/// networking task source. Taking the callback first separates this
+/// generation from any new request issued before the task runs.
+pub fn stop(cx: &mut Cx<'_>) {
+    let page = cx.page;
+    page.navigation.borrow_mut().take();
+    page.frames.stop_navigation();
+    let Some(net) = page.net() else {
+        return;
+    };
+    let mut pending: Vec<_> = page
+        .net_started
+        .borrow()
+        .iter()
+        .filter_map(|(&token, info)| {
+            (!matches!(info.kind, RequestKind::Beacon | RequestKind::Document)).then_some(token)
+        })
+        .collect();
+    pending.sort_unstable();
+    for token in pending {
+        let Some(callback) = page.net_callbacks.borrow_mut().remove(&token) else {
+            continue;
+        };
+        page.net_started.borrow_mut().remove(&token);
+        net.abort(token);
+        crate::event_loop::queue_task(page, "stop loading", move |cx| {
+            callback(cx, Err(STOPPED.to_string()))
+        });
+    }
+    let readers: Vec<_> = page.body_readers.borrow().keys().copied().collect();
+    for token in readers {
+        net.abort(token);
+        crate::streams::feed_network(cx, BodyEvent::End(token, Some(STOPPED.to_string())));
+    }
+}
+
 /// Abandons a request started with [`start_request`].
 pub fn abort_request(page: &PageState, token: u64) {
     page.net_started.borrow_mut().remove(&token);

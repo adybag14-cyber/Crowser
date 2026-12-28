@@ -2845,6 +2845,12 @@ impl Page {
                             self.open_frame(id, frame, Some(element), Some(request.url), None);
                         }
                     }
+                    FrameCommand::Stop => {
+                        self.drop_loads(|load| {
+                            load.frame == id && matches!(load.purpose, LoadPurpose::Navigate(_))
+                        });
+                        self.unhold(id);
+                    }
                     FrameCommand::Close { frame } => self.close_frame(frame),
                     FrameCommand::PostMessage {
                         to,

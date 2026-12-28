@@ -305,6 +305,8 @@ impl FrameTree {
 /// Something the embedder is asked to do with frames.
 #[derive(Clone, Debug)]
 pub enum FrameCommand {
+    /// Abort the current context's outstanding navigation.
+    Stop,
     /// Open the frame `frame` for an `iframe` element, with the URL its
     /// `src` names, the markup of its `srcdoc`, or neither (`about:blank`).
     /// The page has already placed the frame in the tree; the embedder
@@ -844,6 +846,11 @@ impl FrameState {
             }
             self.push(FrameCommand::Navigate { frame, request });
         }
+    }
+
+    pub(crate) fn stop_navigation(&self) {
+        self.before_unload_sent.set(false);
+        self.push(FrameCommand::Stop);
     }
 
     fn push(&self, command: FrameCommand) {

@@ -549,6 +549,27 @@ impl ScriptHost for BoaHost<'_> {
         }
     }
 
+    fn resolve_stream_read(&mut self, promise: &PromiseRef, value: Value, done: bool) {
+        use boa_engine::{JsObject, js_string};
+        // The private reader must never assimilate Object.prototype.then.
+        let record = JsObject::with_null_proto();
+        let chunk = self.js_value(&value);
+        if record
+            .create_data_property_or_throw(js_string!("value"), chunk, self.ctx)
+            .is_err()
+            || record
+                .create_data_property_or_throw(js_string!("done"), done, self.ctx)
+                .is_err()
+        {
+            self.reject_promise(
+                promise,
+                Exception::type_error("Cannot create stream result"),
+            );
+            return;
+        }
+        self.resolve_promise(promise, Value::Opaque(rt::root(record.into())));
+    }
+
     fn reject_promise(&mut self, promise: &PromiseRef, error: Exception) {
         if let Some(functions) = rt::take_resolvers(promise) {
             let reason = rt::exception_to_js(error, self.ctx)

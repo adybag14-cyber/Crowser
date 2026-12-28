@@ -210,6 +210,7 @@ fn finish(cx: &mut Cx<'_>, this: ObjectId, generation: u32, result: Result<Reada
     }
     match result {
         Ok(readable) => succeed(cx, this, readable.response),
+        Err(reason) if reason == crate::net::STOPPED => fail(cx, this, "abort"),
         Err(reason) => {
             let url = xhr(cx, this, |x| x.url.as_ref().map(Url::to_string))
                 .ok()

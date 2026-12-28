@@ -63,7 +63,18 @@ SCRIPT = """(async () => {
     const replay=await fetch("/compressed2");
     const cutoff=await request("/late-1",5000,10);
     const cleared=await request("/late-2",180,0);
-    return [body,[replay.statusText,replay.headers.get("Content-Encoding"),(await replay.text()).length],
+    const events=[];
+    const x=new XMLHttpRequest(), y=new XMLHttpRequest();
+    x.open("GET","/late-3");y.open("GET","/late-4");
+    const stopped=new Promise(resolve=>{
+        x.onabort=()=>events.push(["abort",x.status]);
+        x.onloadend=()=>{events.push(["end",x.readyState]);resolve()};
+        y.onloadend=()=>events.push("stale");
+    });
+    x.send();y.send();window.stop();events.push(["stop",x.readyState]);
+    y.open("GET","/fresh");
+    await stopped;
+    return [events,body,[replay.statusText,replay.headers.get("Content-Encoding"),(await replay.text()).length],
             cutoff[0],cleared[0]];
 })()"""
 
@@ -79,7 +90,7 @@ def main():
             assert result.returncode == 0, (result.stdout[:320], result.stderr[:320])
             actual = json.loads(result.stdout)["data"]
             size = len(ENCODED)
-            expected = [[["load"], "Custom status", "gzip", str(size), len(MESSAGE), size, size],
+            expected = [[["stop", 1], ["abort", 0], ["end", 4]], [["load"], "Custom status", "gzip", str(size), len(MESSAGE), size, size],
                         ["Custom status", "gzip", len(MESSAGE)], ["timeout"], ["load"]]
             assert actual == expected, (actual, expected)
             assert sorted(http.fields) == [("x-WiRe-first", "a, b"), ("x-wire-second", "c")], http.fields

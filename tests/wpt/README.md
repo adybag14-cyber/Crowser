@@ -227,3 +227,24 @@ To report several complete directories for the same build, add one or more `--al
 ```sh
 python3 tests/wpt/directory.py /var/local/crowser-wpt independent46 native46-syntax html/syntax a98914356b3bbbf1376f8435b7b85a28a322d013 --baseline 0.3.0-dev.40 --profile release --also native46-websockets websockets testharness
 ```
+
+## Fresh control runs for 0.3.0
+
+Keep the historical controls for all release-to-release comparisons. For a separate fresh comparison, start in the prepared Linux lab with the pinned browsers, suite, certificates and runner. Use new output names for a new measurement. Run Blood to completion, followed by Chrome.
+
+```sh
+nice -n 12 ./isolate.sh blood-browser crashtest full030blood-crash 3
+nice -n 12 ./isolate.sh blood-browser testharness full030blood-harness 6
+nice -n 12 ./isolate.sh blood-browser reftest full030blood-ref 6
+bash "$CROWSER_SOURCE/tests/wpt/rerun-chrome.sh"
+```
+
+The Chrome helper takes cumulative prefixes in the runner’s deterministic hash order with a new browser process for each batch. It uses 450 crash IDs with two workers, 420 functional IDs with four workers and 245 reference IDs with four workers. The last batch of each group takes the remainder. After an interrupted browser, the runner resumes from the existing JSONL records. It never replaces a recorded result. A partial 876-file crash run with resource errors is excluded from this full rerun. Preserve both logs.
+
+After generating the 0.3.0 fixed-control report, run these commands at the repository root. The first command verifies the inventory and all three executable hashes before writing a fresh paired report. The last two verify the saved data without needing the browser lab. The parity gate fails for any missing Chrome pass, including cases where Crowser leads in total passes.
+
+```sh
+python3 tests/wpt/recheck.py --lab /var/local/crowser-wpt --version 0.3.0 --binary independent300
+python3 tests/wpt/recheck.py --check --require-blood-lead
+python3 tests/wpt/recheck.py --check --require-parity
+```

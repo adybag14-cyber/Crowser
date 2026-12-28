@@ -3649,6 +3649,23 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
                 .build(),
         );
     }
+    if def.id == I::Window {
+        define_op(
+            ctx,
+            member_holder,
+            &OpDef {
+                name: "stop",
+                length: 0,
+                func: |this, _, ctx| {
+                    if !this.is_null_or_undefined() && !is_window(this, ctx) {
+                        return Err(illegal_invocation());
+                    }
+                    with_cx(ctx, catpaw_web::net::stop);
+                    Ok(JsValue::undefined())
+                },
+            },
+        );
+    }
     if def.id == I::CatPawRemoteWindow {
         install_frame_properties(ctx, member_holder);
         define_attr(

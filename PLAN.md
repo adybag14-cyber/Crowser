@@ -646,3 +646,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Run the outgoing frame lifecycle, preserve document identity on load and unload and test event cancellation and visibility.
 
 - [x] Preserve HTTP and XHR field metadata, decoding, progress, status and event order. Verify in a loopback test and measure the header and timer cases.
+
+- [x] Support window.stop, keep native stream records private, and add separate reports for repeated and fixed controls.

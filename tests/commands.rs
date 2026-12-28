@@ -9486,3 +9486,50 @@ fn overriding_a_mime_type_changes_the_charset_only_if_it_supplies_a_new_one() {
     ]);
     assert_eq!(out, json!(["Âð", "Âð", "��", "��"]));
 }
+
+#[test]
+fn internal_body_reads_do_not_consult_inherited_promise_hooks() {
+    let out = json(&[
+        "eval",
+        "https://example.test/",
+        "--html",
+        "<body>",
+        "--script",
+        r#"(async()=>{
+      const payload=new Uint8Array([65,66]);
+      const r=new Response(new ReadableStream({start(c){c.enqueue(payload);c.close()}}));
+      let called=false;
+      Object.prototype.then=resolve=>{
+          called=true;delete Object.prototype.then;resolve({done:true})
+      };
+      try {
+        const value=await r.text();
+        return [value,called,r.bodyUsed];
+      } finally {delete Object.prototype.then;}
+    })()"#,
+    ]);
+    assert_eq!(out, json!(["AB", false, true]));
+}
+
+#[test]
+fn a_buffered_fetch_pipe_uses_private_transport_records_and_public_iterator_results() {
+    let out = json(&[
+        "eval",
+        "https://example.test/",
+        "--html",
+        "<body>",
+        "--script",
+        r#"(async()=>{
+      const r=new Response(new Uint8Array([20,40,60])), bytes=[];
+      const sink=new WritableStream({write(x){bytes.push(...x)}});
+      Object.prototype.then=accept=>{
+          delete Object.prototype.then;
+          accept({value:new Uint8Array([7]),done:false});
+      };
+      try {await r.body.pipeTo(sink)} finally { delete Object.prototype.then; }
+      const result=await new Response('abc').body.getReader().read();
+      return [bytes,Object.getPrototypeOf(result)===Object.prototype,result.value.byteLength];
+    })()"#,
+    ]);
+    assert_eq!(out, json!([[20, 40, 60], true, 3]));
+}

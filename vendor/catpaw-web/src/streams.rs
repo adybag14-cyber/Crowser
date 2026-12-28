@@ -114,13 +114,6 @@ impl Strategy {
     }
 }
 
-fn read_result(value: Value, done: bool) -> Value {
-    Value::Record(vec![
-        ("value".to_string(), value),
-        ("done".to_string(), Value::Bool(done)),
-    ])
-}
-
 fn resolved(cx: &mut Cx<'_>, value: Value) -> PromiseRef {
     let promise = cx.script.new_promise();
     cx.script.resolve_promise(&promise, value);
@@ -429,7 +422,7 @@ fn close_stream(cx: &mut Cx<'_>, stream_id: ObjectId) {
     cx.script.resolve_promise(&closed, Value::Undefined);
     for request in requests {
         cx.script
-            .resolve_promise(&request, read_result(Value::Undefined, true));
+            .resolve_stream_read(&request, Value::Undefined, true);
     }
 }
 
@@ -511,8 +504,7 @@ fn enqueue_readable(cx: &mut Cx<'_>, controller_id: ObjectId, chunk: Value) -> F
                 .flatten()
         });
     if let Some(request) = waiting {
-        cx.script
-            .resolve_promise(&request, read_result(chunk, false));
+        cx.script.resolve_stream_read(&request, chunk, false);
     } else {
         let strategy = controller(cx, controller_id, |c| c.strategy.clone())?;
         let size = match strategy.measure(cx, &chunk) {
@@ -545,7 +537,7 @@ fn read_into(cx: &mut Cx<'_>, stream_id: ObjectId, reader_id: ObjectId, request:
     match state {
         ReadableState::Closed => {
             cx.script
-                .resolve_promise(&request, read_result(Value::Undefined, true));
+                .resolve_stream_read(&request, Value::Undefined, true);
         }
         ReadableState::Errored(reason) => {
             cx.script.reject_promise(&request, Exception::Value(reason));
@@ -566,8 +558,7 @@ fn read_into(cx: &mut Cx<'_>, stream_id: ObjectId, reader_id: ObjectId, request:
                     } else {
                         pull_if_needed(cx, controller_id);
                     }
-                    cx.script
-                        .resolve_promise(&request, read_result(chunk, false));
+                    cx.script.resolve_stream_read(&request, chunk, false);
                 }
                 None => {
                     let _ = reader(cx, reader_id, |r| r.read_requests.push_back(request));

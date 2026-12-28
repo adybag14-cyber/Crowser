@@ -4,7 +4,18 @@
   // stable, and read the backing stream only when the consumer requests it.
   const exposed = new WeakMap();
   const backing = new WeakMap();
-  const { ReadableStream } = api;
+  const { ReadableStream, readForFetch } = api;
+  const NativePromise = Promise;
+  // Internal Fetch reads must not treat an inherited "then" on a public
+  // iteration result as a substitute for the actual stream chunk.
+  function bodyRead(reader) {
+    return new NativePromise((resolve, reject) => readForFetch(reader, {
+      __proto__: null,
+      _chunkSteps(value) { resolve({ __proto__: null, value, done: false }); },
+      _closeSteps() { resolve({ __proto__: null, done: true }); },
+      _errorSteps: reject
+    }));
+  }
   // The ponyfill uses a fallback async iterator prototype when dynamic
   // compilation is unavailable. Chain it to this realm's actual intrinsic.
   const iterator = Object.getPrototypeOf(new ReadableStream().values());
@@ -58,7 +69,7 @@
         // change the result, so keep the pending read on the JS side until
         // data or EOF arrives. The public stream still exposes empty chunks.
         for (;;) {
-          const result = await reader.read();
+          const result = await bodyRead(reader);
           if (result.done) return controller.close();
           if (!(result.value instanceof Uint8Array)) throw new TypeError("Body chunks must be Uint8Array values");
           if (result.value.byteLength) return controller.enqueue(result.value);

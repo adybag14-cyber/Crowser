@@ -727,3 +727,7 @@ When replacing a document, the scheduler notifies its descendants before tearing
 ### XMLHttpRequest and HTTP metadata
 
 XHR resolves query strings in the document’s encoding, uses the original response charset when a MIME override omits one and reschedules active timers against the original send time. A synchronous request dispatches final load and loadend events. The HTTP client reports the server’s HTTP/1 status text and an empty HTTP/2 reason. The web interfaces preserve transferred lengths and content encoding alongside decoded bodies. HTTP/1 keeps the first spelling supplied by an XHR caller for combined fields. The wire integration check exercises these behaviors and mutates active timeouts against a loopback server.
+
+### Stopping loads and reading stream bodies
+
+The window can stop foreground network work and its pending frame navigation. The networking task delivers the stopped request’s completion later. Reopening an XHR supersedes any pending abort. This command does not rewind already parsed markup or cancel background beacons. The private stream adapter uses the ponyfill’s internal read steps and the native transport resolves private records without an inherited prototype. Public readers still return ordinary JavaScript iterator results.

@@ -98,6 +98,17 @@ pub trait ScriptHost {
 
     fn new_promise(&mut self) -> PromiseRef;
     fn resolve_promise(&mut self, promise: &PromiseRef, value: Value);
+    /// Resolve a private transport read. The public stream adapter creates
+    /// its own iterator result when script reads a chunk.
+    fn resolve_stream_read(&mut self, promise: &PromiseRef, value: Value, done: bool) {
+        self.resolve_promise(
+            promise,
+            Value::Record(vec![
+                ("value".into(), value),
+                ("done".into(), Value::Bool(done)),
+            ]),
+        );
+    }
     fn reject_promise(&mut self, promise: &PromiseRef, error: Exception);
 
     /// The script value an exception is thrown as: the `DOMException` or
