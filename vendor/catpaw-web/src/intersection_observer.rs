@@ -225,8 +225,17 @@ fn root_bounds_of(
     scroll_margin: Margins,
 ) -> Option<Rect> {
     let (base, scrolls) = match root {
-        Root::Element(element) => layout::with_layout(page, |tree, _| {
+        Root::Element(element) => layout::with_layout(page, |tree, dom| {
             let id = tree.box_of(element)?;
+            if !tree.clips_overflow(id)
+                && let Some(mut bounds) = tree.bounding_rect(dom, element)
+            {
+                if tree.fixed_ancestor(id).is_none() {
+                    let (x, y) = layout::window_scroll(page);
+                    bounds = bounds.translate(-x, -y);
+                }
+                return Some((Rect::from_layout(bounds), false));
+            }
             let rect = if tree.clips_overflow(id) {
                 tree.padding_box(id)
             } else {
@@ -353,11 +362,21 @@ fn observe(
         return hidden();
     };
     layout::with_layout(page, |tree, dom| {
-        let Some(mut bounds) = tree.bounding_rect(dom, target) else {
+        let graphic_target = tree.box_of(target).is_none() && tree.svg_owner(target).is_some();
+        let bounds = if graphic_target {
+            tree.svg_intersection_bounds(target)
+        } else {
+            tree.bounding_rect(dom, target)
+        };
+        let Some(mut bounds) = bounds else {
             return hidden();
         };
         let principal = tree.box_of(target);
-        let Some(owner) = principal.or_else(|| tree.inline_container(target)) else {
+        let graphic = tree.svg_owner(target);
+        let Some(owner) = principal
+            .or(graphic)
+            .or_else(|| tree.inline_container(target))
+        else {
             return hidden();
         };
         if tree.fixed_ancestor(owner).is_none() {
@@ -370,6 +389,21 @@ fn observe(
             _ => None,
         };
         let mut visible = Some(bounding);
+        if graphic_target {
+            for clip in tree.svg_intersection_clips(dom, target) {
+                let rect = viewport_rect(page, tree, owner, clip);
+                visible = visible.and_then(|r| r.intersection(&rect));
+            }
+        }
+        if let Some(id) = principal
+            && let Some(clip) = tree.intersection_clip(id)
+        {
+            visible = if clip.width <= 0. || clip.height <= 0. {
+                None
+            } else {
+                bounding.intersection(&viewport_rect(page, tree, id, clip))
+            };
+        }
         let mut current = if principal.is_some() {
             tree.layout_parent(owner)
         } else {
@@ -380,6 +414,17 @@ fn observe(
         while let Some(id) = current {
             if stop == Some(id) {
                 break;
+            }
+            if let Some(clip) = tree.intersection_clip(id) {
+                visible = if clip.width <= 0. || clip.height <= 0. {
+                    None
+                } else {
+                    let mut r = viewport_rect(page, tree, id, clip);
+                    if tree.is_scroll_container(id) {
+                        r = r.expand(scroll_margin, r);
+                    }
+                    visible.and_then(|v| v.intersection(&r))
+                };
             }
             if tree.clips_overflow(id) && tree.root() != Some(id) {
                 let mut clip = viewport_rect(page, tree, id, tree.padding_box(id));
@@ -549,6 +594,9 @@ pub(crate) fn update(cx: &mut Cx<'_>) {
                     hidden()
                 }
             });
+            // The threshold gates isIntersecting, not the reported ratio.
+            // Touching edges still intersect at the default threshold of 0.
+            observation.is_intersecting &= observation.ratio >= thresholds[0];
             if track && observation.is_intersecting {
                 let r = observation.intersection;
                 observation.visible = crate::visibility::visible(

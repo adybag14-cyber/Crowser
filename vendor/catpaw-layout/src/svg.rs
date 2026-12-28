@@ -28,11 +28,26 @@ fn length(v: &str, base: f32, em: f32) -> Option<f32> {
     result.is_finite().then_some(result)
 }
 
-fn geometry(element: &ElementData, view: Rect, em: f32) -> Option<Rect> {
+fn viewport_length(raw: &str, screen: super::Viewport) -> Option<f32> {
+    let value = raw.trim().to_ascii_lowercase();
+    let split = value.find(|c: char| c.is_ascii_alphabetic())?;
+    let (number, unit) = value.split_at(split);
+    let size = match unit {
+        "vw" | "svw" | "lvw" | "dvw" => screen.width,
+        "vh" | "svh" | "lvh" | "dvh" => screen.height,
+        "vmin" | "svmin" | "lvmin" | "dvmin" => screen.width.min(screen.height),
+        "vmax" | "svmax" | "lvmax" | "dvmax" => screen.width.max(screen.height),
+        _ => return None,
+    };
+    let result = number.parse::<f32>().ok()? * size / 100.;
+    result.is_finite().then_some(result)
+}
+
+fn geometry(element: &ElementData, view: Rect, em: f32, screen: super::Viewport) -> Option<Rect> {
     let attr = |name: &str, base| {
         element
             .attr(name)
-            .and_then(|s| length(s, base, em))
+            .and_then(|s| length(s, base, em).or_else(|| viewport_length(s, screen)))
             .unwrap_or(0.)
     };
     let x = |name| attr(name, view.width);
@@ -99,6 +114,7 @@ fn local_transform(
     id: NodeId,
     view: Rect,
     style: &style::properties::ComputedValues,
+    screen: super::Viewport,
 ) -> Option<Matrix> {
     if !query::transformed(style) {
         return Some(Matrix::identity());
@@ -110,9 +126,9 @@ fn local_transform(
     let reference = match style.clone_transform_box() {
         TransformBox::ViewBox => view,
         kind => {
-            let mut rect = geometry(element, view, em).or_else(|| {
+            let mut rect = geometry(element, view, em, screen).or_else(|| {
                 dom.children(id)
-                    .filter_map(|child| geometry(dom.element(child)?, view, em))
+                    .filter_map(|child| geometry(dom.element(child)?, view, em, screen))
                     .reduce(|a, b| a.union(&b))
             })?;
             if matches!(
@@ -146,7 +162,14 @@ fn local_transform(
 
 /// Paint the SVG root as replaced content. The CSS box already owns its
 /// transform. Descendant presentation attributes participate in the cascade.
-pub fn image(dom: &Dom, styles: &StyleEngine, root: NodeId, width: f32, height: f32) -> String {
+pub fn image(
+    dom: &Dom,
+    styles: &StyleEngine,
+    root: NodeId,
+    width: f32,
+    height: f32,
+    screen: super::Viewport,
+) -> String {
     let view = dom.element(root).map_or(Rect::default(), |e| {
         viewport(e, Rect::new(0., 0., width, height))
     });
@@ -157,6 +180,15 @@ pub fn image(dom: &Dom, styles: &StyleEngine, root: NodeId, width: f32, height: 
         }
         let style = styles.primary_style(id)?;
         let mut css = String::new();
+        if id != root {
+            for attr in [
+                "x", "y", "width", "height", "cx", "cy", "r", "rx", "ry", "x1", "y1", "x2", "y2",
+            ] {
+                if let Some(px) = element.attr(attr).and_then(|v| viewport_length(v, screen)) {
+                    let _ = write!(css, "{attr}:{px}px;");
+                }
+            }
+        }
         let stroke_width = stroke_width(&style, view);
         let stroke = style.clone_stroke();
         if matches!(
@@ -226,7 +258,7 @@ pub fn image(dom: &Dom, styles: &StyleEngine, root: NodeId, width: f32, height: 
         if id == root {
             return Some("transform:matrix(1,0,0,1,0,0);transform-origin:0 0".into());
         }
-        let m = local_transform(dom, id, view, &style)?;
+        let m = local_transform(dom, id, view, &style, screen)?;
         let mut v = [m.m11, m.m12, m.m21, m.m22, m.m31, m.m32];
         if !v.iter().all(|x| x.is_finite()) {
             return None;
@@ -743,7 +775,15 @@ fn clip_contains(
                 .get(&id)
                 .is_some_and(|paths| paths.iter().any(|g| g.winding(p) != 0));
         }
-        let Some(bounds) = geometry(el, viewport, 16.) else {
+        let Some(bounds) = geometry(
+            el,
+            viewport,
+            16.,
+            super::Viewport {
+                width: viewport.width,
+                height: viewport.height,
+            },
+        ) else {
             return false;
         };
         if !bounds.contains(x, y) {
@@ -837,6 +877,123 @@ fn view_map(element: &ElementData, v: Rect, r: Rect) -> Matrix {
 }
 
 impl LayoutTree {
+    /// SVG graphics without CSS boxes take their viewport and scrolling
+    /// ancestry from the replaced root which owns the graphics scene.
+    pub fn svg_owner(&self, id: NodeId) -> Option<super::BoxId> {
+        self.graphics.get(&id).map(|item| item.owner)
+    }
+
+    /// Bounds of the CSS clip for rectangular intersection calculations.
+    /// A negative extent here is an empty clip, not an edge intersection.
+    pub fn intersection_clip(&self, id: super::BoxId) -> Option<Rect> {
+        let clip = &self.get(id).style.get_svg().clip_path;
+        let area = |b: &ShapeGeometryBox| match b {
+            ShapeGeometryBox::ShapeBox(ShapeBox::ContentBox) | ShapeGeometryBox::FillBox => {
+                self.content_box(id)
+            }
+            ShapeGeometryBox::ShapeBox(ShapeBox::PaddingBox) => self.padding_box(id),
+            ShapeGeometryBox::ShapeBox(ShapeBox::MarginBox) => self.margin_box(id),
+            _ => self.border_box(id),
+        };
+        match clip {
+            ClipPath::Box(b) => Some(area(b)),
+            ClipPath::Shape(shape, b) => {
+                let r = area(b);
+                let BasicShape::Rect(inset) = &**shape else {
+                    return None;
+                };
+                let w = Length::new(r.width);
+                let h = Length::new(r.height);
+                let l = inset.rect.3.resolve(w).px();
+                let t = inset.rect.0.resolve(h).px();
+                let right = inset.rect.1.resolve(w).px();
+                let bottom = inset.rect.2.resolve(h).px();
+                Some(Rect::new(
+                    r.x + l,
+                    r.y + t,
+                    r.width - l - right,
+                    r.height - t - bottom,
+                ))
+            }
+            _ => None,
+        }
+    }
+
+    /// A nested SVG inside foreignObject establishes a CSS viewport in
+    /// the parent's local coordinates. Its viewBox can have another size.
+    pub fn svg_resize_bounds(&self, dom: &Dom, id: NodeId) -> Option<Rect> {
+        if let Some(el) = dom.element(id)
+            && &*el.name.local == "svg"
+            && let Some(parent) = dom.parent(id)
+            && dom
+                .local_name(parent)
+                .is_some_and(|tag| &**tag == "foreignObject")
+            && let Some(group) = self.graphics.get(&parent)
+        {
+            return geometry(el, group.bounds, 16., self.viewport);
+        }
+        self.svg_bounds(id, false)
+    }
+
+    /// IntersectionObserver includes the painted stroke in the target's
+    /// extent. getBoundingClientRect continues to use the geometry box.
+    pub fn svg_intersection_bounds(&self, id: NodeId) -> Option<Rect> {
+        let item = self.graphics.get(&id)?;
+        let origin = self.content_box(item.owner);
+        let bounds = map_rect(item.transform, item.stroke_box).translate(origin.x, origin.y);
+        self.fragment_rects(item.owner, bounds, false)
+            .into_iter()
+            .reduce(|a, b| a.union(&b))
+    }
+
+    pub fn svg_intersection_clips(&self, dom: &Dom, id: NodeId) -> Vec<Rect> {
+        let transform = |el: &ElementData| {
+            el.attr("transform")
+                .and_then(|s| s.parse::<svgtypes::Transform>().ok())
+                .map(|t| {
+                    Matrix::new(
+                        t.a as f32, t.b as f32, t.c as f32, t.d as f32, t.e as f32, t.f as f32,
+                    )
+                })
+                .unwrap_or_else(Matrix::identity)
+        };
+        let mut clips = Vec::new();
+        for n in std::iter::once(id).chain(dom.ancestors(id)) {
+            let Some(graphic) = self.graphics.get(&n) else {
+                break;
+            };
+            let Some(clip) = graphic.clip else { continue };
+            let Some(el) = dom.element(clip) else {
+                continue;
+            };
+            let object = el.attr("clipPathUnits") == Some("objectBoundingBox");
+            let view = if object {
+                Rect::new(0., 0., 1., 1.)
+            } else {
+                graphic.viewport
+            };
+            let mut local = transform(el);
+            if object {
+                let b = graphic.bounds;
+                local = local.then(&Matrix::new(b.width, 0., 0., b.height, b.x, b.y));
+            }
+            let global = local.then(&graphic.transform);
+            let bounds = dom
+                .child_elements(clip)
+                .filter_map(|child| {
+                    let shape = dom.element(child)?;
+                    let bounds = geometry(shape, view, 16., self.viewport)?;
+                    Some(map_rect(transform(shape).then(&global), bounds))
+                })
+                .reduce(|a, b| a.union(&b));
+            if let Some(bounds) = bounds {
+                let origin = self.content_box(graphic.owner);
+                clips.push(bounds.translate(origin.x, origin.y));
+            }
+        }
+        clips
+    }
+
     pub fn svg_bounds(&self, id: NodeId, stroke: bool) -> Option<Rect> {
         let item = self.graphics.get(&id)?;
         let mut r = item.bounds;
@@ -1227,9 +1384,10 @@ impl LayoutTree {
                 let mut view = group.viewport;
                 let mut transform = group.transform;
                 let em = style.clone_font_size().used_size().px();
-                let local = local_transform(dom, id, view, &style).unwrap_or_else(Matrix::identity);
+                let local = local_transform(dom, id, view, &style, self.viewport)
+                    .unwrap_or_else(Matrix::identity);
                 transform = local.then(&transform);
-                let mut box_bounds = geometry(el, view, em);
+                let mut box_bounds = geometry(el, view, em, self.viewport);
                 if matches!(name, "rect" | "image" | "foreignObject")
                     && let Some(bounds) = &mut box_bounds
                 {
@@ -1281,7 +1439,8 @@ impl LayoutTree {
                                 && let Some(path) = dom
                                     .descendants(root)
                                     .find(|&p| dom.attr(p, "id") == Some(link))
-                                && let Some(bounds) = geometry(dom.element(path).unwrap(), view, em)
+                                && let Some(bounds) =
+                                    geometry(dom.element(path).unwrap(), view, em, self.viewport)
                             {
                                 x = bounds.x;
                                 y = bounds.y;

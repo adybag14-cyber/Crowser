@@ -10713,3 +10713,118 @@ fn selectedcontent_updates_in_tree_order_and_filters_active_descendants() {
         json!(["one", "<b>two</b>", "<b>two</b>", "three", "two", "three"])
     );
 }
+
+#[test]
+fn legacy_event_initializers_and_unforgeable_attributes_respect_dispatch() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><div id=t></div>",
+        "--script",
+        r#"
+    const own=e=>Object.getOwnPropertyDescriptor(e,'isTrusted');
+    const a=new Event('x'),b=new KeyboardEvent('keydown',{key:'A'});
+    const results=[own(a).get===own(b).get,own(a).configurable,own(a).enumerable,a.timeStamp>0];
+    t.addEventListener('keydown',e=>{e.initKeyboardEvent('other',true,false,null,'B',2,'Alt',true);results.push(e.type,e.key,e.repeat)});
+    t.dispatchEvent(b);
+    const c=document.createEvent('CompositionEvent');
+    try {t.dispatchEvent(c)}catch(e){results.push(e.name)}
+    c.initCompositionEvent('compose',false,false,window,'a');
+    results.push(c instanceof CompositionEvent,c instanceof UIEvent,c.data);
+    const s=t.attachShadow({mode:'open'});s.innerHTML='<span></span>';
+    s.firstChild.addEventListener('focus',e=>results.push(window.event===undefined));
+    s.firstChild.dispatchEvent(new Event('focus'));results"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true,
+            false,
+            true,
+            true,
+            "keydown",
+            "A",
+            false,
+            "InvalidStateError",
+            true,
+            true,
+            "a",
+            true
+        ])
+    );
+}
+
+#[test]
+fn focus_endpoints_are_retargeted_and_mouse_offsets_follow_the_padding_box() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><div id=h></div><input id=b><div id=t style="position:absolute;left:40px;top:30px;border:4px solid"></div>"#,
+        "--script",
+        r#"
+      const shadow=h.attachShadow({mode:'closed'});shadow.innerHTML='<input><input>';
+      const focus=[];let offset;
+      document.addEventListener('focus',e=>focus.push([e.target.id,e.relatedTarget?.id||'',e instanceof FocusEvent]),true);
+      shadow.firstChild.focus();shadow.lastChild.focus();b.focus();
+      const event=new MouseEvent('click',{clientX:50,clientY:60});
+      t.addEventListener('click',e=>offset=[e.offsetX,e.offsetY]);t.dispatchEvent(event);
+      [focus,offset,event.offsetX]"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([[["h", "", true], ["b", "h", true]], [6, 26], 50])
+    );
+}
+
+#[test]
+fn observers_track_svg_coordinates_thresholds_zoom_and_logical_axes() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>body{margin:0}
+      #box{width:60px;height:30px;padding:5px;border:2px solid;writing-mode:vertical-rl;zoom:2}
+      #clipped{position:fixed;left:-50px;top:0;width:100px;height:20px}</style>
+      <div id=box></div><div id=clipped></div>
+      <svg width="200" height="100" viewBox="0 0 100 50"><rect id=shape x="4" y="3" width="40" height="20"/></svg>"#,
+        "--script",
+        r#"(async()=>{
+        const resize=e=>new Promise(resolve=>{let o=new ResizeObserver(([entry])=>{
+          const s=entry.contentBoxSize; o.disconnect();
+          resolve([s===entry.contentBoxSize,Object.isFrozen(s),s[0].inlineSize,s[0].blockSize,
+            entry.contentRect.width,entry.contentRect.left,entry.devicePixelContentBoxSize[0].inlineSize])
+          });o.observe(e)});
+        const hit=e=>new Promise(resolve=>{let o=new IntersectionObserver(([a])=>{
+          o.disconnect();resolve([a.isIntersecting,a.intersectionRatio,a.boundingClientRect.width])
+        },{threshold:.75});o.observe(e)});
+        return Promise.all([resize(box),resize(shape),hit(clipped),hit(shape)]);
+      })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            [true, true, 30, 60, 60, 5, 60],
+            [true, true, 40, 20, 40, 0, 40],
+            [false, 0.5, 100],
+            [true, 1, 80]
+        ])
+    );
+}
+
+#[test]
+fn svg_attribute_mutations_refresh_intersection_geometry_in_viewport_units() {
+    let out = json(&[
+        "eval",
+        "--viewport",
+        "300x200",
+        "--html",
+        r#"<!doctype html><svg width=120 height=2000><rect id=t x=0 y="100vh" width=100 height=100 fill="blue"></rect></svg>"#,
+        "--script",
+        r#"(async()=>{
+          let result=[];
+          const obs=new IntersectionObserver(([a])=>result.push([a.boundingClientRect.y,a.isIntersecting]));
+          obs.observe(t);const tick=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+          await tick();t.setAttribute("y","0");await tick();obs.disconnect();return result
+        })()"#,
+    ]);
+    assert_eq!(out, json!([[208, false], [8, true]]));
+}

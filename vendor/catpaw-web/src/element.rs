@@ -798,6 +798,16 @@ pub(crate) fn mark_focus(dom: &mut Dom, node: NodeId, active: bool) {
     }
 }
 
+pub fn current_css_zoom(page: &crate::PageState, node: NodeId) -> f64 {
+    layout::with_layout(page, |tree, _| {
+        let style = tree
+            .box_of(node)
+            .map(|id| &tree.get(id).style)
+            .or_else(|| tree.inline_style(node));
+        style.map_or(1., |style| f64::from(style.effective_zoom.zoom(1.)))
+    })
+}
+
 pub(crate) fn move_focus(cx: &mut Cx<'_>, to: Option<NodeId>) {
     let from = cx.page.document_state.borrow().focused;
     if from == to {
@@ -811,13 +821,34 @@ pub(crate) fn move_focus(cx: &mut Cx<'_>, to: Option<NodeId>) {
     }
     cx.page.document_state.borrow_mut().focused = to;
     layout::focus_changed(cx.page);
+    let fire = |cx: &mut Cx<'_>, node, kind: &str, bubbles, other: Option<NodeId>| {
+        let event = crate::ui_events::make(
+            cx,
+            web::InterfaceId::FocusEvent,
+            kind.to_owned(),
+            (bubbles, false, true),
+            crate::ui_events::UiEvent {
+                has_view: true,
+                related_target: other.map(EventTargetRef::Node),
+                ..Default::default()
+            },
+        );
+        let _ = cx
+            .page
+            .with::<events::Event, _>(event, |e| e.trusted = true);
+        cx.pin(event);
+        events::dispatch(cx, EventTargetRef::Node(node), event);
+        cx.unpin(event);
+    };
     if let Some(old) = from.filter(|&n| cx.dom().contains(n)) {
-        events::fire(cx, EventTargetRef::Node(old), "blur", false, false);
-        events::fire(cx, EventTargetRef::Node(old), "focusout", true, false);
+        fire(cx, old, "blur", false, to);
+        fire(cx, old, "focusout", true, to);
     }
-    if let Some(new) = to {
-        events::fire(cx, EventTargetRef::Node(new), "focus", false, false);
-        events::fire(cx, EventTargetRef::Node(new), "focusin", true, false);
+    if let Some(new) =
+        to.filter(|&n| cx.dom().contains(n) && cx.page.document_state.borrow().focused == Some(n))
+    {
+        fire(cx, new, "focus", false, from);
+        fire(cx, new, "focusin", true, from);
     }
 }
 

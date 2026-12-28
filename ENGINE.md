@@ -853,3 +853,9 @@ HTTP/1 request fields preserve the first authored spelling after combining dupli
 Control values, validation and selectedness follow live form ownership. Checked radios are grouped by actual owner, root and name. Input cloning preserves live value, checkedness, dirty flags and indeterminate state. State transitions between text, reflected and file controls preserve the distinctions between attributes and edited values. Radio and select owner changes and input constraint state are used for queries and restyling.
 
 Custom selects refresh selectedcontent in post-connection order or after a move or removal at a microtask checkpoint. Selected labels exclude active embedded subtrees before custom element construction. Multiple selection, cross-registry cloning, picker appearance, deeply nested owners and parser adoption remain partial.
+
+### Event dispatch and observer delivery
+
+Each Event wrapper has an own non-configurable isTrusted getter shared by its realm. Focus events retarget both endpoints across shadow boundaries. Browser-dispatched motion events use prefixed listener fallback. Composition and legacy event interfaces support script construction or createEvent where applicable. Creating motion and orientation events does not expose hardware sensors. Physical controllers and gamepad sampling are unavailable.
+
+Observers track SVG descendants through the owning viewport. Geometry is rebuilt after changes to graphic attributes. Intersection calculations include rectangular clipping, projected SVG strokes and simple vector clip bounds. Resize measurements separate physical and logical CSS sizes from zoomed device pixels. Intersection thresholds follow the measured Chrome behavior. Some scroll margins, animated clip transitions, nested-frame visibility and fragmented resize entries still differ.

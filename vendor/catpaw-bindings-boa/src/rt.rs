@@ -273,6 +273,7 @@ pub(crate) fn exception_constants(ctx: &mut Context, rt: &Runtime) -> JsResult<(
 pub struct Runtime {
     pub page: Rc<PageState>,
     print_function: RefCell<Option<JsObject>>,
+    trusted_getter: RefCell<Option<JsObject>>,
     pub jobs: Rc<Jobs>,
     pub(crate) context: RefCell<std::rc::Weak<RefCell<Context>>>,
     pub(crate) main_world: RefCell<std::rc::Weak<RefCell<Context>>>,
@@ -430,6 +431,7 @@ impl Runtime {
         }
         Rc::new(Self {
             print_function: Default::default(),
+            trusted_getter: RefCell::new(None),
             page,
             jobs,
             context: Default::default(),
@@ -708,7 +710,32 @@ impl Runtime {
                     .or(proto);
             }
         }
+        if matches!(iface, I::Event | I::UIEvent)
+            && let Some(Some(class)) = self
+                .page
+                .try_with::<catpaw_web::events::Event, _>(id, |e| e.legacy_class)
+        {
+            let ctor = extra_event_class(ctx, class)?
+                .as_object()
+                .ok_or_else(illegal_invocation)?;
+            proto = ctor
+                .get(js_string!("prototype"), ctx)?
+                .as_object()
+                .or(proto);
+        }
         let target = JsObject::from_proto_and_data(proto, ObjectWrapper { id, iface });
+        if iface.is_a(I::Event)
+            && let Some(get) = self.trusted_getter.borrow().clone()
+        {
+            target.insert_property(
+                js_string!("isTrusted"),
+                PropertyDescriptor::builder()
+                    .get(get)
+                    .enumerable(true)
+                    .configurable(false)
+                    .build(),
+            );
+        }
         if iface == I::Location {
             let read = NativeFunction::from_copy_closure(|this, _, ctx| {
                 let id = this_object(this, I::Location, ctx)?;
@@ -2788,7 +2815,60 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
             );
         }
     }
+    if def.id == I::Element {
+        define_attr(
+            ctx,
+            member_holder,
+            &AttrDef {
+                name: "currentCSSZoom",
+                setter: None,
+                getter: |this, _, ctx| {
+                    let node = node_from_js(this, I::Element, ctx)?;
+                    Ok(JsValue::from(catpaw_web::element::current_css_zoom(
+                        &runtime(ctx).page,
+                        node,
+                    )))
+                },
+            },
+        );
+    }
     for attr in def.attrs {
+        if def.id == I::ResizeObserverEntry && attr.name.ends_with("BoxSize") {
+            let name = attr.name;
+            let get = attr.getter;
+            let read = NativeFunction::from_copy_closure(move |this, args, ctx| {
+                if let Some(array) = cached(this, name, ctx) {
+                    return Ok(array);
+                }
+                let value = get(this, args, ctx)?;
+                if let Some(array) = value.as_object() {
+                    array.set_integrity_level(boa_engine::object::IntegrityLevel::Frozen, ctx)?;
+                }
+                cache(this, name, &value, ctx);
+                Ok(value)
+            });
+            member_holder.insert_property(
+                JsString::from(name),
+                PropertyDescriptor::builder()
+                    .get(function(ctx, read, &format!("get {name}"), 0, false))
+                    .enumerable(true)
+                    .configurable(true)
+                    .build(),
+            );
+            continue;
+        }
+        if def.id == I::Event && attr.name == "isTrusted" {
+            // The unforgeable getter is shared by all instances in this
+            // realm, and belongs to each wrapper rather than its prototype.
+            *rt.trusted_getter.borrow_mut() = Some(function(
+                ctx,
+                NativeFunction::from_fn_ptr(attr.getter),
+                "get isTrusted",
+                0,
+                false,
+            ));
+            continue;
+        }
         if def.id == I::ImageData && attr.name == "data" {
             member_holder.insert_property(
                 js_string!("data"),
@@ -3353,6 +3433,67 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
                     });
                     ret(result, ctx)
                 }),
+            },
+        );
+    }
+    if def.id == I::KeyboardEvent {
+        define_op(
+            ctx,
+            member_holder,
+            &OpDef {
+                name: "initKeyboardEvent",
+                length: 1,
+                func: |this, args, ctx| {
+                    require_args(args, 1, "initKeyboardEvent")?;
+                    let id = this_object(this, I::KeyboardEvent, ctx)?;
+                    let name = string_from_js(&args[0], ctx)?;
+                    let mut init =
+                        catpaw_web::generated::MouseEventInit::from_js(&JsValue::undefined(), ctx)?;
+                    init.bubbles = arg(args, 1).to_boolean();
+                    init.cancelable = arg(args, 2).to_boolean();
+                    if !arg(args, 3).is_null_or_undefined() {
+                        init.view = Some(window_from_js(&args[3], ctx)?);
+                    }
+                    let key = if arg(args, 4).is_undefined() {
+                        String::new()
+                    } else {
+                        string_from_js(&args[4], ctx)?
+                    };
+                    let location = arg(args, 5).to_u32(ctx)?;
+                    let modifiers = if arg(args, 6).is_undefined() {
+                        String::new()
+                    } else {
+                        string_from_js(&args[6], ctx)?
+                    };
+                    let repeat = arg(args, 7).to_boolean();
+                    let result = with_cx(ctx, |cx| {
+                        catpaw_web::initialize_ui(cx, id, name, init, false)?;
+                        use catpaw_web::events::{Event, EventData};
+                        cx.page.with::<Event, _>(id, |e| {
+                            if e.dispatching {
+                                return;
+                            }
+                            if let EventData::Ui(data) = &mut e.data {
+                                data.key = Default::default();
+                                data.key.key = key;
+                                data.key.location = location;
+                                data.key.repeat = repeat;
+                                data.modifiers = Default::default();
+                                for part in modifiers.split_ascii_whitespace() {
+                                    match part {
+                                        "Control" => data.modifiers.ctrl = true,
+                                        "Alt" => data.modifiers.alt = true,
+                                        "Shift" => data.modifiers.shift = true,
+                                        "Meta" => data.modifiers.meta = true,
+                                        "AltGraph" => data.modifiers.alt_graph = true,
+                                        _ => {}
+                                    }
+                                }
+                            }
+                        })
+                    });
+                    ret(result, ctx)
+                },
             },
         );
     }
@@ -5910,6 +6051,50 @@ fn transfer_class(ctx: &mut Context, key: &'static str) -> JsResult<JsValue> {
     Ok(rt.builtins.borrow().get(key).cloned().unwrap_or_default())
 }
 
+const EXTRA_EVENTS: &[&str] = &[
+    "CompositionEvent",
+    "TextEvent",
+    "DeviceMotionEvent",
+    "DeviceOrientationEvent",
+    "GamepadEvent",
+];
+
+fn extra_event_class(ctx: &mut Context, key: &'static str) -> JsResult<JsValue> {
+    let rt = runtime(ctx);
+    if let Some(value) = rt.builtins.borrow().get(key).cloned() {
+        return Ok(value);
+    }
+    rt.ensure(I::UIEvent, ctx)?;
+    let constructor = |id: I| {
+        rt.constructors.borrow()[id as usize]
+            .clone()
+            .ok_or_else(illegal_invocation)
+    };
+    let base = constructor(I::Event)?;
+    let ui = constructor(I::UIEvent)?;
+    let active = NativeFunction::from_copy_closure(|_, args, ctx| {
+        let id = object_from_js(arg(args, 0), I::Event, ctx)?;
+        Ok(runtime(ctx)
+            .page
+            .try_with::<catpaw_web::events::Event, _>(id, |e| e.dispatching)
+            .unwrap_or(false)
+            .into())
+    });
+    let active = function(ctx, active, "dispatching", 1, false);
+    let classes = extension_call(
+        ctx,
+        include_str!("extensions/extra-events.js"),
+        &[base.into(), ui.into(), active.into()],
+    )?
+    .as_object()
+    .ok_or_else(illegal_invocation)?;
+    for &name in EXTRA_EVENTS {
+        let value = classes.get(JsString::from(name), ctx)?;
+        rt.builtins.borrow_mut().insert(name, value);
+    }
+    Ok(rt.builtins.borrow().get(key).cloned().unwrap_or_default())
+}
+
 fn lifecycle_class(ctx: &mut Context, key: &'static str) -> JsResult<JsValue> {
     let rt = runtime(ctx);
     if let Some(cached) = rt.builtins.borrow().get(key).cloned() {
@@ -6069,6 +6254,7 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
             "DataTransferItem" | "DataTransferItemList" => return transfer_class(ctx, key),
             "ToggleEvent" | "CommandEvent" => return overlay_api::event_class(ctx, key),
             "CustomStateSet" | "ElementInternals" => return internals_api::builtin(ctx, key),
+            key if EXTRA_EVENTS.contains(&key) => return extra_event_class(ctx, key),
             key if CSS_GROUPS.contains(&key) => return group_class(ctx, key),
             "Origin" => {
                 let read = function(
@@ -6303,7 +6489,12 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
         }
     }
     if rt.realm.get() == Realm::Window {
-        for &name in CSS_GROUPS.iter().chain(TRACK_TYPES).chain(BAR_PROPERTIES) {
+        for &name in CSS_GROUPS
+            .iter()
+            .chain(TRACK_TYPES)
+            .chain(BAR_PROPERTIES)
+            .chain(EXTRA_EVENTS)
+        {
             lazy_builtin(ctx, name);
         }
     }

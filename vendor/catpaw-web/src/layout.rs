@@ -367,6 +367,7 @@ pub(crate) fn update_layout(page: &PageState, engine: &mut StyleEngine, dom: &Do
 /// Whether an element is shown in the tree, or would be now.
 fn shown(tree: &LayoutTree, engine: &StyleEngine, dom: &Dom, el: NodeId) -> bool {
     tree.box_of(el).is_some()
+        || tree.svg_owner(el).is_some()
         || tree.inline_style(el).is_some()
         || (dom.contains(el) && dom.is_connected(el) && !engine.is_display_none(dom, el))
 }
@@ -417,8 +418,9 @@ fn layout_affected(tree: &LayoutTree, engine: &StyleEngine, dom: &Dom, since: u6
                     // without changing a computed CSS property on this cell.
                     let table_track =
                         matches!(el.name.local.as_ref(), "td" | "th" | "col" | "colgroup");
-                    ((catpaw_layout::is_replaced(dom, node) || table_track)
-                        && shown(tree, engine, dom, node))
+                    tree.svg_owner(node).is_some()
+                        || ((catpaw_layout::is_replaced(dom, node) || table_track)
+                            && shown(tree, engine, dom, node))
                         || (slotting && renders_content(node))
                 }
                 // A document's URL or quirks mode (the latter restyles

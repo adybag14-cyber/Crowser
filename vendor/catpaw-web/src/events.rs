@@ -108,6 +108,7 @@ pub enum EventData {
 /// The state behind every event interface (`Event`, `CustomEvent`, ...).
 pub struct Event {
     pub iface: InterfaceId,
+    pub legacy_class: Option<&'static str>,
     pub type_: String,
     pub bubbles: bool,
     pub cancelable: bool,
@@ -150,6 +151,7 @@ impl Event {
     pub fn new(type_: impl Into<String>, bubbles: bool, cancelable: bool, time_stamp: f64) -> Self {
         Self {
             iface: InterfaceId::Event,
+            legacy_class: None,
             type_: type_.into(),
             bubbles,
             cancelable,
@@ -235,6 +237,28 @@ fn is_body_like(page: &PageState, target: EventTargetRef) -> bool {
     dom.is_html_element(n, "body") || dom.is_html_element(n, "frameset")
 }
 
+// The HTML handler attributes are ASCII lowercase. The legacy DOM
+// animation event names are case sensitive.
+fn handler_type(name: &str) -> &str {
+    match name {
+        "webkitanimationstart" => "webkitAnimationStart",
+        "webkitanimationiteration" => "webkitAnimationIteration",
+        "webkitanimationend" => "webkitAnimationEnd",
+        "webkittransitionend" => "webkitTransitionEnd",
+        _ => name,
+    }
+}
+
+fn prefixed(name: &str) -> Option<&'static str> {
+    match name {
+        "animationstart" => Some("webkitAnimationStart"),
+        "animationiteration" => Some("webkitAnimationIteration"),
+        "animationend" => Some("webkitAnimationEnd"),
+        "transitionend" => Some("webkitTransitionEnd"),
+        _ => None,
+    }
+}
+
 /// Where the handler for `type_` set on `target` actually lives.
 fn handler_owner(page: &PageState, target: EventTargetRef, type_: &str) -> EventTargetRef {
     if WINDOW_FORWARDED.contains(&type_) && is_body_like(page, target) {
@@ -250,7 +274,7 @@ fn content_handler_source(page: &PageState, owner: EventTargetRef, type_: &str) 
         return None;
     }
     let dom = page.dom.borrow();
-    let name = format!("on{type_}");
+    let name = format!("on{}", type_.to_ascii_lowercase());
     match owner {
         EventTargetRef::Node(n) => dom.attr(n, &name).map(str::to_string),
         EventTargetRef::Window if WINDOW_FORWARDED.contains(&type_) => {
@@ -325,6 +349,7 @@ pub(crate) fn content_handler_changed(page: &PageState, node: catpaw_dom::NodeId
     let Some(type_) = attr.strip_prefix("on") else {
         return;
     };
+    let type_ = handler_type(type_);
     crate::css_events::observe(page, type_);
     let owner = handler_owner(page, EventTargetRef::Node(node), type_);
     if let Some(list) = page.listeners.borrow_mut().get_mut(&owner) {
@@ -344,6 +369,7 @@ pub fn event_handler(
     target: EventTargetRef,
     type_: &str,
 ) -> Fallible<Option<Callback>> {
+    let type_ = handler_type(type_);
     let owner = handler_owner(cx.page, target, type_);
     activate_content_handler(cx, owner, type_);
     let listeners = cx.page.listeners.borrow();
@@ -362,6 +388,7 @@ pub fn set_event_handler(
     type_: &str,
     handler: Option<Callback>,
 ) -> Fallible<()> {
+    let type_ = handler_type(type_);
     let owner = handler_owner(cx.page, target, type_);
     crate::channels::handler_set(cx.page, target, type_);
     if handler.is_some() {
@@ -575,6 +602,24 @@ fn invoke(
     if !capture {
         activate_content_handler(cx, current, type_);
     }
+    if let Some(legacy) = prefixed(type_)
+        && !has_listeners(cx.page, current, type_)
+        && cx.page.try_with::<Event, _>(event, |e| e.trusted) == Some(true)
+    {
+        if !capture {
+            activate_content_handler(cx, current, legacy);
+        }
+        if has_listeners(cx.page, current, legacy) {
+            let _ = cx
+                .page
+                .with::<Event, _>(event, |e| e.type_ = legacy.to_owned());
+            invoke(cx, current, event, legacy, phase, capture);
+            let _ = cx
+                .page
+                .with::<Event, _>(event, |e| e.type_ = type_.to_owned());
+            return;
+        }
+    }
     let listeners: Vec<Listener> = cx
         .page
         .listeners
@@ -604,7 +649,19 @@ fn invoke(
             }
         }
 
-        let previous = cx.page.current_event.replace(Some(event));
+        // A listener inside a shadow tree must not expose its event
+        // through the legacy Window slot. Keep an outer invocation live.
+        let previous = cx.page.current_event.get();
+        let hidden = match current {
+            EventTargetRef::Node(id) => {
+                let d = cx.dom();
+                d.contains(id) && d.shadow_host(d.root_of(id)).is_some()
+            }
+            _ => false,
+        };
+        if !hidden {
+            cx.page.current_event.set(Some(event));
+        }
         let _ = cx
             .page
             .with::<Event, _>(event, |e| e.in_passive_listener = listener.passive);
@@ -622,8 +679,6 @@ fn invoke(
         let _ = cx
             .page
             .with::<Event, _>(event, |e| e.in_passive_listener = false);
-        cx.page.current_event.set(previous);
-
         match result {
             Ok(Value::Bool(true)) if error_args.is_some() => {
                 let _ = cx.page.with::<Event, _>(event, Event::cancel);
@@ -656,6 +711,7 @@ fn invoke(
             Ok(_) => {}
             Err(e) => cx.report_exception(&e),
         }
+        cx.page.current_event.set(previous);
         let stop = cx
             .page
             .with::<Event, _>(event, |e| e.stop_immediate)
@@ -716,26 +772,58 @@ pub fn dispatch(cx: &mut Cx<'_>, target: EventTargetRef, event: ObjectId) -> boo
             });
         }
     }
+    // Snapshot both endpoints before listeners can move either node.
+    // Ancestors seeing the same adjusted endpoints do not get a
+    // transition which took place entirely within a shadow tree.
+    let related = cx
+        .page
+        .try_with::<Event, _>(event, |e| match &e.data {
+            EventData::Ui(state) => state.related_target,
+            _ => None,
+        })
+        .flatten();
+    let adjusted = if let Some(EventTargetRef::Node(other)) = related {
+        let d = cx.dom();
+        let mut items = Vec::new();
+        for &(current, seen) in &path {
+            let observer = match current {
+                EventTargetRef::Node(n) => Some(n),
+                _ => None,
+            };
+            let adjusted = EventTargetRef::Node(d.retarget(other, observer));
+            if seen == adjusted && related != Some(target) {
+                break;
+            }
+            items.push(adjusted);
+        }
+        path.truncate(items.len());
+        items
+    } else {
+        Vec::new()
+    };
+    let set_endpoint = |e: &mut Event, index: usize, seen| {
+        e.target = Some(legacy_target.unwrap_or(seen));
+        if let Some(other) = adjusted.get(index)
+            && let EventData::Ui(state) = &mut e.data
+        {
+            state.related_target = Some(*other);
+        }
+    };
     let _ = cx
         .page
         .with::<Event, _>(event, |e| e.path = path.iter().map(|(t, _)| *t).collect());
     cx.pin(event);
     // A target inside a shadow tree is not told of afterwards.
-    let in_shadow = match target {
-        EventTargetRef::Node(node) => {
-            let dom = cx.dom();
-            matches!(
-                dom.kind(dom.root_of(node)),
-                NodeKind::DocumentFragment(FragmentKind::ShadowRoot { .. })
-            )
-        }
-        _ => false,
-    };
+    let in_shadow = path.last().is_none_or(|&(_,seen)|{
+        let d=cx.dom();
+        let hidden=|target|matches!(target,EventTargetRef::Node(id) if d.contains(id) && d.shadow_host(d.root_of(id)).is_some());
+        hidden(seen)||adjusted.last().is_some_and(|&other|hidden(other))
+    });
 
     // Capture: outermost to innermost. The target itself only runs its
     // capturing listeners here. At each step the target is the one seen
     // from there.
-    for &(current, seen) in path.iter().rev() {
+    for (i, &(current, seen)) in path.iter().enumerate().rev() {
         let phase = if seen == current {
             PHASE_AT_TARGET
         } else {
@@ -743,7 +831,7 @@ pub fn dispatch(cx: &mut Cx<'_>, target: EventTargetRef, event: ObjectId) -> boo
         };
         let _ = cx
             .page
-            .with::<Event, _>(event, |e| e.target = Some(legacy_target.unwrap_or(seen)));
+            .with::<Event, _>(event, |e| set_endpoint(e, i, seen));
         invoke(cx, current, event, &type_, phase, true);
     }
     // Bubble: innermost to outermost.
@@ -761,7 +849,7 @@ pub fn dispatch(cx: &mut Cx<'_>, target: EventTargetRef, event: ObjectId) -> boo
         };
         let _ = cx
             .page
-            .with::<Event, _>(event, |e| e.target = Some(legacy_target.unwrap_or(seen)));
+            .with::<Event, _>(event, |e| set_endpoint(e, i, seen));
         invoke(cx, current, event, &type_, phase, false);
     }
 
@@ -773,6 +861,9 @@ pub fn dispatch(cx: &mut Cx<'_>, target: EventTargetRef, event: ObjectId) -> boo
             e.path.clear();
             if in_shadow {
                 e.target = None;
+                if let EventData::Ui(state) = &mut e.data {
+                    state.related_target = None;
+                }
             }
             e.dispatching = false;
             e.stop_propagation = false;
@@ -1040,7 +1131,7 @@ impl web::EventImpl for Web {
             type_,
             event_init_dict.bubbles,
             event_init_dict.cancelable,
-            cx.page.clock.peek(),
+            cx.page.clock.now(),
         );
         event.composed = event_init_dict.composed;
         Ok(cx.page.alloc(event))
@@ -1066,8 +1157,25 @@ pub(crate) fn initialize(e: &mut Event, type_: String, bubbles: bool, cancelable
 
 /// An uninitialized event, as `document.createEvent` returns.
 pub(crate) fn uninitialized_event(page: &PageState, iface: InterfaceId) -> ObjectId {
-    let mut event = Event::new("", false, false, page.clock.peek());
+    let mut event = Event::new("", false, false, page.clock.now());
     event.iface = iface;
+    event.data = match iface {
+        InterfaceId::StorageEvent => EventData::Storage {
+            key: None,
+            old_value: None,
+            new_value: None,
+            url: String::new(),
+            storage_area: None,
+        },
+        InterfaceId::MessageEvent => EventData::Message {
+            data: Value::Null,
+            origin: String::new(),
+            last_event_id: String::new(),
+            source: None,
+            ports: Vec::new(),
+        },
+        _ => EventData::None,
+    };
     if iface.is_a(InterfaceId::UIEvent) {
         event.data = EventData::Ui(Box::default());
     }
@@ -1091,7 +1199,11 @@ impl web::CustomEventImpl for Web {
         get(cx, this, |e| {
             if !e.dispatching {
                 initialize(e, type_, bubbles, cancelable);
-                e.detail = detail;
+                e.detail = if matches!(detail, Value::Undefined) {
+                    Value::Null
+                } else {
+                    detail
+                };
             }
         })
     }

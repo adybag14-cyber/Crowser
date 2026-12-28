@@ -42,7 +42,8 @@ pub(crate) fn observe(page: &PageState, name: &str) {
             crate::layout::watch_visibility(page);
             return;
         }
-        "animationiteration" => page.motion.iterations.set(true),
+        "animationiteration" | "webkitAnimationIteration" => page.motion.iterations.set(true),
+        "webkitAnimationStart" | "webkitAnimationEnd" | "webkitTransitionEnd" => {}
         "animationstart" | "animationend" | "animationcancel" | "transitionrun"
         | "transitionstart" | "transitionend" | "transitioncancel" => {}
         _ => return,

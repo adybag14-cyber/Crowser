@@ -20,8 +20,8 @@ struct Target {
     node: NodeId,
     box_: web::ResizeObserverBoxOptions,
     /// The size last reported for the watched box, `(inline, block)`.
-    /// Starts out at zero, so a first observation of anything with a size
-    /// is reported.
+    /// A negative initial value distinguishes a first empty box from a
+    /// repeated observation of an empty box.
     last: (f32, f32),
 }
 
@@ -37,6 +37,7 @@ struct Sizes {
     /// Padding-edge offsets and content size, the entry's `contentRect`.
     content_x: f32,
     content_y: f32,
+    physical: (f32, f32),
     content: (f32, f32),
     border: (f32, f32),
     device: (f32, f32),
@@ -82,30 +83,59 @@ fn measure(page: &PageState, node: NodeId) -> Sizes {
     if !page.dom.borrow().contains(node) {
         return Sizes::default();
     }
-    if let Some(result) =
-        layout::with_frame_layout(page, node, |_, tree, _, child| box_sizes(page, tree, child))
-    {
+    if let Some(result) = layout::with_frame_layout(page, node, |_, tree, dom, child| {
+        box_sizes(page, tree, dom, child)
+    }) {
         return result;
     }
     if !page.dom.borrow().is_connected(node) {
         return Sizes::default();
     }
-    layout::with_layout(page, |tree, _| box_sizes(page, tree, node))
+    layout::with_layout(page, |tree, dom| box_sizes(page, tree, dom, node))
 }
 
-fn box_sizes(page: &PageState, tree: &catpaw_layout::LayoutTree, node: NodeId) -> Sizes {
+fn box_sizes(
+    page: &PageState,
+    tree: &catpaw_layout::LayoutTree,
+    dom: &catpaw_dom::Dom,
+    node: NodeId,
+) -> Sizes {
+    let dpr = page.config.device_pixel_ratio as f32;
     let Some(id) = tree.box_of(node) else {
+        if let Some(r) = tree.svg_resize_bounds(dom, node) {
+            let dpr = tree
+                .svg_owner(node)
+                .map_or(dpr, |owner| tree.get(owner).style.effective_zoom.zoom(dpr));
+            return Sizes {
+                content_x: 0.,
+                content_y: 0.,
+                physical: (r.width, r.height),
+                content: (r.width, r.height),
+                border: (r.width, r.height),
+                device: ((r.width * dpr).round(), (r.height * dpr).round()),
+            };
+        }
         return Sizes::default();
+    };
+    let item = tree.get(id);
+    let zoom = item.style.effective_zoom;
+    let logical = |w, h| {
+        if item.style.writing_mode.is_vertical() {
+            (h, w)
+        } else {
+            (w, h)
+        }
     };
     let border = tree.border_box(id);
     let content = tree.content_box(id);
-    let dpr = page.config.device_pixel_ratio as f32;
+    let (w, h) = (zoom.unzoom(content.width), zoom.unzoom(content.height));
     Sizes {
-        content_x: content.x - border.x,
-        content_y: content.y - border.y,
-        content: (content.width, content.height),
-        border: (border.width, border.height),
-        device: (
+        content_x: zoom.unzoom(content.x - tree.padding_box(id).x),
+        content_y: zoom.unzoom(content.y - tree.padding_box(id).y),
+        physical: (w, h),
+        content: logical(w, h),
+        border: logical(zoom.unzoom(border.width), zoom.unzoom(border.height)),
+        device: logical(
             (content.width * dpr).round(),
             (content.height * dpr).round(),
         ),
@@ -116,70 +146,132 @@ fn box_sizes(page: &PageState, tree: &catpaw_layout::LayoutTree, node: NodeId) -
 /// callbacks.
 pub(crate) fn update(cx: &mut Cx<'_>) {
     let page = cx.page;
-    let observers = page.resize.observing.borrow().clone();
-    if observers.is_empty() {
+    if page.resize.observing.borrow().is_empty() {
         return;
     }
     layout::remember_before_observers(page);
-    page.resize.seen.set(Some(layout::geometry_version(page)));
-    for observer in observers {
-        let (callback, entries) = {
-            // Measured with the object arena free: a layout can touch
-            // other objects (adopted style sheets).
-            let Some((callback, nodes)) = page.try_with::<ResizeObserverObject, _>(observer, |o| {
-                let nodes: Vec<NodeId> = o.targets.iter().map(|t| t.node).collect();
-                (o.callback.clone(), nodes)
-            }) else {
-                continue;
-            };
-            let measured: Vec<(usize, Sizes)> = nodes
-                .iter()
-                .enumerate()
-                .filter(|(_, node)| {
-                    !layout::with_layout(page, |tree, dom| {
-                        dom.contains(**node) && tree.skipped_ancestor(dom, **node, false).is_some()
+    let mut delivered_depth = 0usize;
+    let mut rounds = 0usize;
+    loop {
+        let observers = page.resize.observing.borrow().clone();
+        let mut shallowest = usize::MAX;
+        let mut skipped = false;
+        let mut batches = Vec::new();
+        page.resize.seen.set(Some(layout::geometry_version(page)));
+        // Freeze every entry before invoking the first callback. A resize
+        // caused by a callback belongs to another delivery round.
+        for observer in observers {
+            let (callback, entries) = {
+                // Measured with the object arena free: a layout can touch
+                // other objects (adopted style sheets).
+                let Some((callback, nodes)) =
+                    page.try_with::<ResizeObserverObject, _>(observer, |o| {
+                        let nodes: Vec<NodeId> = o.targets.iter().map(|t| t.node).collect();
+                        (o.callback.clone(), nodes)
                     })
-                })
-                .map(|(i, node)| (i, measure(page, *node)))
-                .collect();
-            let mut changed = Vec::new();
-            page.try_with::<ResizeObserverObject, _>(observer, |o| {
-                for (index, sizes) in measured {
-                    let Some(target) = o.targets.get_mut(index) else {
-                        continue;
-                    };
-                    let watched = match target.box_ {
-                        web::ResizeObserverBoxOptions::BorderBox => sizes.border,
-                        web::ResizeObserverBoxOptions::ContentBox => sizes.content,
-                        web::ResizeObserverBoxOptions::DevicePixelContentBox => sizes.device,
-                    };
-                    if watched == target.last {
-                        continue;
+                else {
+                    continue;
+                };
+                let measured: Vec<(usize, Sizes, usize)> = nodes
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, node)| {
+                        !layout::with_layout(page, |tree, dom| {
+                            dom.contains(**node)
+                                && tree.skipped_ancestor(dom, **node, false).is_some()
+                        })
+                    })
+                    .map(|(i, node)| {
+                        let d = page.dom.borrow();
+                        let depth = if d.contains(*node) {
+                            std::iter::successors(Some(*node), |&n| d.flat_parent(n))
+                                .take(d.len() + 1)
+                                .count()
+                        } else {
+                            1
+                        };
+                        drop(d);
+                        (i, measure(page, *node), depth)
+                    })
+                    .collect();
+                let mut changed = Vec::new();
+                page.try_with::<ResizeObserverObject, _>(observer, |o| {
+                    for (index, sizes, depth) in measured {
+                        let Some(target) = o.targets.get_mut(index) else {
+                            continue;
+                        };
+                        let watched = match target.box_ {
+                            web::ResizeObserverBoxOptions::BorderBox => sizes.border,
+                            web::ResizeObserverBoxOptions::ContentBox => sizes.content,
+                            web::ResizeObserverBoxOptions::DevicePixelContentBox => sizes.device,
+                        };
+                        if watched == target.last {
+                            continue;
+                        }
+                        if depth <= delivered_depth {
+                            skipped = true;
+                            continue;
+                        }
+                        shallowest = shallowest.min(depth);
+                        target.last = watched;
+                        changed.push((target.node, sizes));
                     }
-                    target.last = watched;
-                    changed.push((target.node, sizes));
-                }
-            });
-            // Allocated once the observer is no longer borrowed.
-            let entries: Vec<ObjectId> = changed
-                .into_iter()
-                .map(|(target, sizes)| page.alloc(ResizeObserverEntryObject { target, sizes }))
-                .collect();
-            (callback, entries)
-        };
-        if entries.is_empty() {
-            continue;
+                });
+                // Allocated once the observer is no longer borrowed.
+                let entries: Vec<ObjectId> = changed
+                    .into_iter()
+                    .map(|(target, sizes)| page.alloc(ResizeObserverEntryObject { target, sizes }))
+                    .collect();
+                (callback, entries)
+            };
+            if entries.is_empty() {
+                continue;
+            }
+            for entry in &entries {
+                cx.pin(*entry);
+            }
+            cx.pin(observer);
+            batches.push((observer, callback, entries));
         }
-        for entry in &entries {
-            cx.pin(*entry);
+        if batches.is_empty() {
+            if skipped {
+                use crate::events::{Event, EventData};
+                let mut error = Event::new("error", false, true, page.clock.peek());
+                error.iface = InterfaceId::ErrorEvent;
+                error.trusted = true;
+                error.data = EventData::Error {
+                    message: "ResizeObserver loop completed with undelivered notifications.".into(),
+                    filename: String::new(),
+                    lineno: 0,
+                    colno: 0,
+                    error: Value::Null,
+                };
+                let id = page.alloc(error);
+                cx.pin(id);
+                crate::events::dispatch(cx, catpaw_js::EventTargetRef::Window, id);
+                cx.unpin(id);
+                event_loop::request_frame(page);
+            }
+            break;
         }
-        let list = Value::Array(entries.iter().copied().map(Value::Object).collect());
-        let this = Value::Object(observer);
-        if let Err(e) = cx.script.call(&callback, &this, &[list, this.clone()]) {
-            cx.report_exception(&e);
+        for (observer, callback, entries) in batches {
+            let list = Value::Array(entries.iter().copied().map(Value::Object).collect());
+            let this = Value::Object(observer);
+            if let Err(e) = cx.script.call(&callback, &this, &[list, this.clone()]) {
+                cx.report_exception(&e);
+            }
+            for entry in entries {
+                cx.unpin(entry);
+            }
+            cx.unpin(observer);
         }
-        for entry in entries {
-            cx.unpin(entry);
+        delivered_depth = shallowest;
+        rounds += 1;
+        // Continue a pathological sequence of progressively deeper additions
+        // on the next rendering opportunity.
+        if rounds >= 128 {
+            event_loop::request_frame(page);
+            break;
         }
     }
 }
@@ -232,7 +324,7 @@ impl web::ResizeObserverImpl for Web {
             o.targets.push(Target {
                 node: target,
                 box_: options.box_,
-                last: (0.0, 0.0),
+                last: (-1.0, -1.0),
             });
         })?;
         sync_observing(cx, this)
@@ -272,8 +364,8 @@ impl web::ResizeObserverEntryImpl for Web {
             iface: InterfaceId::DOMRectReadOnly,
             x: f64::from(sizes.content_x),
             y: f64::from(sizes.content_y),
-            width: f64::from(sizes.content.0),
-            height: f64::from(sizes.content.1),
+            width: f64::from(sizes.physical.0),
+            height: f64::from(sizes.physical.1),
         }))
     }
 

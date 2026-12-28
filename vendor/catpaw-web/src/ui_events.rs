@@ -196,15 +196,28 @@ fn page_point(cx: &Cx<'_>, this: ObjectId) -> Fallible<(f64, f64)> {
     ))
 }
 
-/// <https://drafts.csswg.org/cssom-view/#dom-mouseevent-offsetx>: while the
-/// event is dispatched, the point relative to its target (taken as the
-/// client point: boxes have no offsets here yet); otherwise the page point.
+/// During dispatch the point is relative to the padding edge of
+/// the adjusted target. Outside dispatch it is in page coordinates.
 fn offset_point(cx: &Cx<'_>, this: ObjectId) -> Fallible<(f64, f64)> {
-    let dispatching = cx.page.with::<Event, _>(this, |e| e.dispatching)?;
-    if dispatching {
-        return ui(cx, this, |s| (f64::from(s.client.0), f64::from(s.client.1)));
+    let (dispatching, target) = cx
+        .page
+        .with::<Event, _>(this, |e| (e.dispatching, e.target))?;
+    if !dispatching {
+        return page_point(cx, this);
     }
-    page_point(cx, this)
+    let (x, y) = ui(cx, this, |s| (f64::from(s.client.0), f64::from(s.client.1)))?;
+    if let Some(EventTargetRef::Node(node)) = target
+        && cx.dom().contains(node)
+        && cx.dom().is_element(node)
+    {
+        let border = layout::bounding_client_rect(cx.page, node);
+        let padding = layout::client_box(cx.page, node);
+        return Ok((
+            x - f64::from(border.x + padding.x),
+            y - f64::from(border.y + padding.y),
+        ));
+    }
+    Ok((x, y))
 }
 
 fn modifiers_from(ctrl: bool, shift: bool, alt: bool, meta: bool, rest: [bool; 10]) -> Modifiers {

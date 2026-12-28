@@ -666,6 +666,22 @@ impl web::DocumentImpl for Web {
                 event.data = events::EventData::BeforeUnload(String::new());
                 return Ok(cx.page.alloc(event));
             }
+            "compositionevent" | "textevent" | "devicemotionevent" | "deviceorientationevent" => {
+                let (class, base) = match interface.to_ascii_lowercase().as_str() {
+                    "compositionevent" => ("CompositionEvent", InterfaceId::UIEvent),
+                    "textevent" => ("TextEvent", InterfaceId::UIEvent),
+                    "devicemotionevent" => ("DeviceMotionEvent", InterfaceId::Event),
+                    _ => ("DeviceOrientationEvent", InterfaceId::Event),
+                };
+                let id = events::uninitialized_event(cx.page, base);
+                cx.page
+                    .with::<events::Event, _>(id, |e| e.legacy_class = Some(class))?;
+                return Ok(id);
+            }
+            "dragevent" => InterfaceId::DragEvent,
+            "focusevent" => InterfaceId::FocusEvent,
+            "messageevent" => InterfaceId::MessageEvent,
+            "storageevent" => InterfaceId::StorageEvent,
             "customevent" => InterfaceId::CustomEvent,
             "uievent" | "uievents" => InterfaceId::UIEvent,
             "mouseevent" | "mouseevents" => InterfaceId::MouseEvent,

@@ -6,6 +6,7 @@
 
 @namespace svg url(http://www.w3.org/2000/svg);
 svg|*:not(svg|svg), svg|* > svg|svg { transform-origin: 0 0; }
+svg|svg:not(:root) { overflow: hidden; }
 
 [hidden]:not([hidden=until-found i]):not(embed) { display: none; }
 area, base, basefont, datalist, head, link, meta, noembed, noframes, param, rp,

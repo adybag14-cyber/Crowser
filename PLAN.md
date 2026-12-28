@@ -710,3 +710,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Recover input state, checkedness and form ownership. Connect constraint selectors and editable selectedcontent. Recheck the focused control and registry groups.
 
 - [x] Preserve the preview smoke tests and notices for stable releases. Check the upload channel, metadata, architecture and hash inventory.
+
+- [x] Handle shadow-adjusted events and live SVG, intersection and resize observations. Check repeated size object identity and depth-limited notification delivery.
