@@ -1546,8 +1546,11 @@ impl ElementAnimationSet {
             && (allow_discrete || !property_declaration_id.is_discrete_animatable())
             && (allow_discrete || from.interpolable_with(&to));
 
-        let mut existing_transition = self.transitions.iter_mut().find(|transition| {
-            transition.property_animation.property_id() == *property_declaration_id
+        // Cancellation keeps the old slot for script handles until cleanup.
+        // A later style change must target the latest live transition.
+        let mut existing_transition = self.transitions.iter_mut().rfind(|transition| {
+            transition.state != AnimationState::Canceled
+                && transition.property_animation.property_id() == *property_declaration_id
         });
 
         // Step 1:

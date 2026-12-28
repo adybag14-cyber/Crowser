@@ -8841,3 +8841,31 @@ fn intl_named_time_zones_keep_their_iana_identifiers() {
         ])
     );
 }
+
+#[test]
+fn interrupted_transition_keeps_only_the_latest_effect_and_can_seek() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>button{color:blue;background-color:color-mix(in srgb,currentColor 20%,transparent);transition:background-color 60s linear}.light{background-color:color-mix(in srgb,currentColor 35%,transparent)}.dark{background-color:color-mix(in srgb,currentColor 50%,transparent)}</style><button>Menu</button>"#,
+        "--script",
+        r#"(()=>{
+            const b=document.querySelector("button");
+            const read=()=>getComputedStyle(b).backgroundColor;
+            const alpha=()=>Number.parseFloat(read().split("/")[1]);
+            const first=alpha();
+            for(let i=0;i<200;i++){
+                b.className=i%2?"dark":"light";
+                read();
+            }
+            const list=b.getAnimations(), a=list[0];
+            const start=alpha();
+            a.pause();
+            a.currentTime=30000;
+            const middle=alpha();
+            a.currentTime=60000;
+            return [list.length,first,start,middle,alpha(),a.transitionProperty];
+        })()"#,
+    ]);
+    assert_eq!(result, json!([1, 0.2, 0.2, 0.35, 0.5, "background-color"]));
+}

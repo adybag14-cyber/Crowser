@@ -677,3 +677,7 @@ Browser and page controllers poll active sockets between commands. Network obser
 ## 0.3.0-dev.131 development
 
 CDP pages continue processing tasks, timers, frame callbacks and network traffic while waiting for commands. Their clocks advance with elapsed time between commands unless an explicit time origin was supplied. The controller yields between short turns for input and outstanding debugger evaluations. Noninteractive CLI and WPT jobs keep their existing clock and event loop limits.
+
+## 0.3.0-dev.132 development
+
+Repeated CSS transition changes replace the current live effect for each property. Interpolation at an exact endpoint keeps the currentColor expression without recursively adding ineffective mix layers. Interpolation at intermediate progress still evaluates the mix. Serialization and interpolation across wider color spaces remain partial.

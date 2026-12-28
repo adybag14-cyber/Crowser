@@ -68,6 +68,18 @@ impl Animate for Color {
     fn animate(&self, other: &Self, procedure: Procedure) -> Result<Self, ()> {
         let (left_weight, right_weight) = procedure.weights();
 
+        // A mix depending on currentColor cannot be resolved until paint.
+        // On repeated interruptions in one animation sample, preserve the
+        // exact endpoint instead of nesting a new zero-weight branch.
+        if let Procedure::Interpolate { progress } = procedure {
+            if progress == 0. && matches!(self, Self::ColorMix(_) | Self::CurrentColor) {
+                return Ok(self.clone());
+            }
+            if progress == 1. && matches!(other, Self::ColorMix(_) | Self::CurrentColor) {
+                return Ok(other.clone());
+            }
+        }
+
         Ok(Self::from_color_mix(ColorMix {
             interpolation: ColorInterpolationMethod::srgb(),
             items: OwnedSlice::from_slice(&[
