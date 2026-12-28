@@ -14,6 +14,8 @@ The sprint runs from 13:48 UTC to 01:48 UTC. Keep the Rust engine independent. T
 - [ ] Verify the full client matrix, extraction corpus and original smoke suites. Run 100 and 1,000 alternating timing pairs for each browser job.
 - [ ] Verify Windows, macOS, Linux glibc, Linux musl and Android CLI on both x64 and ARM64. Publish one full release with the verified archives and SHA256SUMS. Keep the operating system and user tool caches intact.
 
+The [third interim test run](bench/wpt/0.3.0-rc.3/README.md) added 307 functional passes and 214 visual passes on balance. [Fresh control results](bench/wpt/0.3.0-rc.3/RECHECK.md) still show 3,846 functional and 5,596 visual Chrome passes missing. One crash check also failed. This checkpoint predates the blank-navigation fix and subsequent inspector changes.
+
 ## Current checkpoints
 
 | Scope | Source | Evidence |
@@ -680,3 +682,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Isolate debugger globals and node wrappers, restore event identity across worlds and verify renderer disposal and reload.
 
 - [x] Keep a modal script suspended during navigation and evaluation in a second tab. Validate prompt results and both tabs’ retained state.
+
+- [x] Archive [the complete third checkpoint](bench/wpt/0.3.0-rc.3/README.md) and [fresh browser reruns](bench/wpt/0.3.0-rc.3/RECHECK.md). Recheck local backgrounds, generated order and contained fieldsets.

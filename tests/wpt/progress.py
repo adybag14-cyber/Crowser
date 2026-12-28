@@ -128,6 +128,10 @@ def main():
     before,latest,control=previous[0],current[0],blood[0]
     gaps=any(row["need"] for row in results.values())
     extra=[]
+    if args.version=="0.3.0-rc.3":
+        extra.append("- This is an intermediate native checkpoint at 1b2e9c7, using the same ID list, deadlines and controls as dev.135. Concurrent development activity can affect timeouts.")
+        extra.append("- The run includes form data, frame, XHR, flex fragmentation, baseline, paint order and gap improvements. Later policy, controller and layout work is outside this snapshot.")
+        extra.append("- See [fresh controls](RECHECK.md) for the complete Blood and Chrome reruns. The result above retains the archived controls.")
     if args.version=="0.3.0-dev.135":
         extra.append("- The 6942aa0 run used the same pinned files, controls, deadlines and worker counts as dev.133. Concurrent activity can affect timing.")
         extra.append("- The browser limits nesting in dynamic scripts, regular expressions and recursive data traversal, distinguishes computed pseudo-elements from selector patterns and checks link ownership before navigation.")

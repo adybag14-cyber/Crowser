@@ -11,6 +11,26 @@ use style::values::specified::background::{BackgroundClip, BackgroundRepeatKeywo
 use style::values::specified::position::{HorizontalPositionKeyword, VerticalPositionKeyword};
 use tiny_skia::{Color, GradientStop, LinearGradient, Point, SpreadMode};
 
+/// Translate a painting or positioning rectangle into the scroller's
+/// overflow area. Painting is clipped to the visible padding box.
+pub(super) fn local_rect(rect: Rect, port: Rect, scroll: Rect, clip: bool) -> Rect {
+    let left = scroll.x + rect.x - port.x;
+    let top = scroll.y + rect.y - port.y;
+    let right = scroll.right() + rect.right() - port.right();
+    let bottom = scroll.bottom() + rect.bottom() - port.bottom();
+    let (x, y, r, b) = if clip {
+        (
+            left.max(port.x),
+            top.max(port.y),
+            right.min(port.right()),
+            bottom.min(port.bottom()),
+        )
+    } else {
+        (left, top, right, bottom)
+    };
+    Rect::new(x, y, (r - x).max(0.), (b - y).max(0.))
+}
+
 pub(super) fn snap(r: Rect) -> Rect {
     let (x, y) = (r.x.round(), r.y.round());
     Rect::new(
@@ -348,6 +368,7 @@ impl Painter<'_> {
         border: Rect,
         padding: Rect,
         content: Rect,
+        scrolled: Option<Rect>,
     ) {
         let bg = style.get_background();
         for (i, image) in bg.background_image.0.iter().enumerate().rev() {
@@ -368,6 +389,18 @@ impl Painter<'_> {
                 BackgroundClip::PaddingBox => padding,
                 BackgroundClip::ContentBox => content,
                 _ => border,
+            };
+            let (origin, area) = if let Some(scroll) = scrolled
+                && matches!(
+                    *layer!(background_attachment),
+                    style::computed_values::background_attachment::single_value::T::Local
+                ) {
+                (
+                    local_rect(origin, padding, scroll, false),
+                    local_rect(area, padding, scroll, true),
+                )
+            } else {
+                (origin, area)
             };
             self.paint_image_layer(
                 style,

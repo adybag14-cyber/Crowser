@@ -16,6 +16,26 @@ impl LayoutTree {
             .resolve_or_zero(inputs.parent_size.width, resolve_calc_value);
         let inset = border + padding;
         let edges = inset.sum_axes();
+        let extra = if parent.box_sizing() == BoxSizing::ContentBox {
+            edges.height
+        } else {
+            0.
+        };
+        let max_height = parent
+            .max_size()
+            .height
+            .maybe_resolve(inputs.parent_size.height, resolve_calc_value)
+            .map(|n| n + extra);
+        let min_height = parent
+            .min_size()
+            .height
+            .maybe_resolve(inputs.parent_size.height, resolve_calc_value)
+            .map(|n| n + extra);
+        let style = &self.boxes[id].style;
+        use style::values::computed::{Contain, ContainerType, ContentVisibility};
+        let contained = style.clone_contain().contains(Contain::BLOCK_SIZE)
+            || style.clone_container_type().contains(ContainerType::SIZE)
+            || style.clone_content_visibility() == ContentVisibility::Hidden;
         let preferred = self.preferred_box(id, inputs.parent_size);
         let outer = inputs.known_dimensions.width.or(preferred.width);
         let width = outer
@@ -91,7 +111,19 @@ impl LayoutTree {
                 .width
                 .max(edges.width + result.size.width + margin.left + margin.right);
         }
-        output.size.height += spill;
+        // The anonymous content box excludes the rendered legend. Clamp
+        // the combined border box only once. With block-size containment
+        // the legend can overflow but cannot enlarge that box.
+        let floor = edges.height + if contained { 0. } else { spill };
+        let combined = if contained {
+            height.unwrap_or(output.size.height)
+        } else {
+            output.size.height + spill
+        };
+        output.size.height = combined
+            .min(max_height.unwrap_or(f32::INFINITY))
+            .max(min_height.unwrap_or(0.))
+            .max(floor);
         output.scrollable_overflow_rect.bottom += spill;
         output.baselines.first = output.baselines.first.map(|y| y + spill);
         output.baselines.last = output.baselines.last.map(|y| y + spill);

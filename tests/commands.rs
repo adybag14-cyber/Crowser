@@ -10150,3 +10150,35 @@ fn click_listener_can_disable_a_changed_submitter() {
     ]);
     assert_eq!(result, json!(["submit", true, 0]));
 }
+
+#[test]
+fn contained_fieldsets_keep_legend_overflow_out_of_the_block_size() {
+    let result = json(&[
+        "eval",
+        "https://fixture.test/",
+        "--html",
+        r#"<!doctype html>
+      <style>fieldset{border:0;padding:0;contain:size;display:inline-block} legend{height:32px}</style>
+      <fieldset><legend>Wide legend</legend></fieldset><fieldset style="height:6px"><legend>Name</legend></fieldset>"#,
+        "--script",
+        "Array.from(document.querySelectorAll('fieldset'),el=>[el.offsetHeight,el.firstElementChild.offsetHeight])",
+    ]);
+    assert_eq!(result, json!([[0, 32], [6, 32]]));
+}
+
+#[test]
+fn generated_flex_items_sort_with_dom_items_and_anonymous_text() {
+    let result = json(&[
+        "eval",
+        "https://fixture.test/",
+        "--html",
+        r#"<!doctype html>
+      <style>body{margin:0}section{display:flex}
+      section::before,section::after{content:'x';width:30px}section::before{order:3}section::after{order:-2}
+      div{width:50px}</style>
+      <section><div></div><div style="order:-1"></div></section>"#,
+        "--script",
+        "Array.from(document.querySelectorAll('div'),el=>el.offsetLeft)",
+    ]);
+    assert_eq!(result, json!([80, 30]));
+}

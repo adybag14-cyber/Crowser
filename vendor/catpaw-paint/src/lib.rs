@@ -1022,9 +1022,23 @@ impl Painter<'_> {
                 None
             };
             let content = backgrounds::snap(self.to_output(tree.content_box(id), fixed));
+            use style::computed_values::background_attachment::single_value::T as Attachment;
+            let bg = style.get_background();
+            let scroll = if bg
+                .background_attachment
+                .0
+                .iter()
+                .any(|a| *a == Attachment::Local)
+                && tree.is_scroll_container(id)
+            {
+                Some(backgrounds::snap(
+                    self.to_output(tree.local_background_area(id), fixed),
+                ))
+            } else {
+                None
+            };
             self.with_corner_clip(corners, |painter| {
                 if !is_root && !is_body {
-                    let bg = style.get_background();
                     use style::values::specified::background::BackgroundClip;
                     let area = match bg.background_clip.0.get(
                         (bg.background_image.0.len().max(1) - 1)
@@ -1034,10 +1048,22 @@ impl Painter<'_> {
                         Some(BackgroundClip::ContentBox) => content,
                         _ => border_box,
                     };
+                    let last = bg.background_image.0.len().saturating_sub(1);
+                    let area = if let Some(scroll) = scroll
+                        && bg
+                            .background_attachment
+                            .0
+                            .get(last % bg.background_attachment.0.len().max(1))
+                            == Some(&Attachment::Local)
+                    {
+                        backgrounds::local_rect(area, padding_box, scroll, true)
+                    } else {
+                        area
+                    };
                     painter.fill_rect(area, background_color(style));
                 }
                 if b.node.is_some() || tree.is_backdrop(id) {
-                    painter.background_layers(style, border_box, padding_box, content);
+                    painter.background_layers(style, border_box, padding_box, content, scroll);
                 }
                 if !tree.has_collapsed_border(id) {
                     painter.paint_borders(id, border_box, padding_box, style);

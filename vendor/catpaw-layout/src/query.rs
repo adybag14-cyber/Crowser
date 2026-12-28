@@ -2039,6 +2039,33 @@ impl LayoutTree {
         }
     }
 
+    /// Scrolled padding area for backgrounds attached to the contents.
+    pub fn local_background_area(&self, id: BoxId) -> Rect {
+        let metrics = self.scroll_metrics(id);
+        let (x, y) = self.boxes[id]
+            .node
+            .and_then(|n| self.scroll_offsets.get(&n).copied())
+            .unwrap_or_default();
+        let [rx, ry] = self.scroll_reversed(id);
+        let client = metrics.client;
+        let left = if rx {
+            client.right() - metrics.scroll_width
+        } else {
+            client.x
+        };
+        let top = if ry {
+            client.bottom() - metrics.scroll_height
+        } else {
+            client.y
+        };
+        Rect::new(
+            left - x,
+            top - y,
+            metrics.scroll_width,
+            metrics.scroll_height,
+        )
+    }
+
     /// The scroll geometry of a box: its padding box and how far its
     /// content reaches.
     pub fn scroll_metrics(&self, id: BoxId) -> ScrollMetrics {

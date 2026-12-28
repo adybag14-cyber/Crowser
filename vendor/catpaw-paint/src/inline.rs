@@ -109,7 +109,7 @@ impl Painter<'_> {
                 });
                 self.with_corner_clip(corners, |painter| {
                     painter.fill_rect(outer, background_color(style));
-                    painter.background_layers(style, outer, padding, content);
+                    painter.background_layers(style, outer, padding, content, None);
                     painter.paint_borders(owner, outer, padding, style);
                 });
             }

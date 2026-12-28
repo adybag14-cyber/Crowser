@@ -367,6 +367,10 @@ impl Builder<'_> {
         };
         let display = text.style.get_box().display;
         let block_level = display.outside() == DisplayOutside::Block
+            || matches!(
+                self.tree.boxes[container].kind,
+                BoxKind::Flex | BoxKind::Grid
+            )
             || text.style.get_box().float.is_floating()
             || matches!(
                 Self::positioning(&text.style),
@@ -746,14 +750,9 @@ impl Builder<'_> {
         if item_container {
             let start = usize::from(self.tree.boxes[container].has_legend).min(children.len());
             let values = &self.tree.boxes;
-            let key = |id: &BoxId| {
-                let b = &values[*id];
-                if b.node.is_none() {
-                    0
-                } else {
-                    b.style.clone_order()
-                }
-            };
+            // Generated boxes have no DOM node either. Their computed
+            // order still applies. Anonymous text boxes use the initial value.
+            let key = |id: &BoxId| values[*id].style.clone_order();
             if children[start..].iter().any(|id| key(id) != 0) {
                 children[start..].sort_by_key(key);
                 self.tree.paint_ranks.insert(container, 0);

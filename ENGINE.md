@@ -797,3 +797,7 @@ Named inspector worlds have their own Boa globals and wrappers over the selected
 ### Dialogs and independent tabs
 
 The in-process scheduler can temporarily lend an independent tab to a second command loop on the same thread while a dialog holds the first renderer. Navigation, inspection and input on an attached sibling can proceed while the first page’s script remains suspended. This is restricted to independent tabs on the same flattened connection. Nested dialogs, paused routing and multiple concurrent controllers remain limited.
+
+### Scrolled background geometry and generated item order
+
+Local backgrounds follow the [scrollable background area](https://drafts.csswg.org/css-backgrounds-3/#the-background-attachment). Their positioning geometry uses the scrollable extent, including reverse axes. Their paint is clipped at the scrollport. Generated flex and grid boxes take their computed order. A fieldset’s legend may overflow a size-contained box. Maximal block sizes constrain the combined fieldset and legend once.

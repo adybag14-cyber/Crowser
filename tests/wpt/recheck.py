@@ -132,8 +132,9 @@ def markdown(version, counts):
         "",
         "The first Chrome crash run stopped after 876 rows with resource errors. It was kept for diagnosis. "
         "The complete rerun uses fresh browser processes in deterministic batches. A batch that loses its browser "
-        "retains all recorded outcomes, including failures, and resumes with the unrun IDs. No failed ID gets "
-        "a replacement score. The [runner instructions](../../../tests/wpt/README.md) describe the order and batch sizes.",
+        "retains all recorded outcomes, including failures, and resumes with the unrun IDs. The complete run "
+        "resumed after 1,536 crash checks and 20,159 visual references. No failed ID gets a replacement score. "
+        "The [runner instructions](../../../tests/wpt/README.md) describe the order and batch sizes.",
         "",
         "A Chrome pass missed by Crowser is a file that passed in Chrome and failed in Crowser. Files where "
         "only Crowser passed do not reduce that count. Differences between reruns include timeout and scheduling variation.",
