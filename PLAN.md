@@ -7,19 +7,21 @@ Source snapshot [7930f96](https://github.com/context-dot-dev/blood-browser/tree/
 | Scope | Source | Evidence |
 | --- | --- | --- |
 | First simultaneous lead | [dev.98](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.98) at 271616b | [Verified result](bench/wpt/0.3.0-dev.98/README.md) over Blood on both WPT totals. |
-| Latest full native run | [dev.116](https://github.com/adybag14-cyber/Crowser/commit/a4e483af2fa46c23bf52056adf5a6089447031e4) at a4e483a | [15,350 functional, 18,443 visual and 1,680 crash passes](bench/wpt/0.3.0-dev.116/README.md) on the same 50,743 IDs. |
+| Latest full native run | [dev.133](https://github.com/adybag14-cyber/Crowser/commit/6a9031c665643c378cfff9d2bda211fd287bdaa8) at 6a9031c | [15,460 functional, 18,598 visual and 1,682 crash passes](bench/wpt/0.3.0-dev.133/README.md) on the same 50,743 IDs. |
 | Latest portable preview | [dev.116](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.116) | Ten [verified packages](packaging/README.md) from the same source. [Client tests](bench/dev/CONTROLLER.md) and [native timings](bench/dev/0.3.0-dev.116-repeat.md) are independent of WPT. |
 
 - [x] Beat Blood on functional and visual totals with an independent Rust executable. Recheck with `python tests/wpt/progress.py --require-blood-lead --check-only`.
-- [ ] Cover every file Chromium passes. Still missing 4,214 functional files, 5,943 visual references and 2 crash checks. Use the [largest remaining groups](bench/wpt/PROGRESS.md#largest-remaining-groups) to choose the next work.
+- [ ] Cover every file Chromium passes. Still missing 4,125 functional files and 5,811 visual references. All crash checks completed within budget. Use the [largest remaining groups](bench/wpt/PROGRESS.md#largest-remaining-groups) to choose the next work.
 - [ ] Improve client automation and deep recursion handling. The [coverage notes](COVERAGE.md) separate extraction, smoke tests and library compatibility.
 
 ## Next work
 
-- [ ] Reproduce missing Chromium passes in navigation and history (157), embedded content (154) and script elements (152). Track support separately for main frames, nested frames and workers.
-- [ ] Work through writing modes (276 missing Chromium visual passes), fragmentation (219) and view transitions (203). Preserve the 398 new visual passes from dev.116. Check all 62 lost visual references, especially ruby positioning and decoration endpoints.
-- [ ] Diagnose the two missed crash-check deadlines and the five extreme recursion smoke timeouts. Keep the original limits and verify navigation to a new page after a script is stopped.
-- [ ] Cover the remaining 94 automation cases. Recheck Puppeteer's selector timeout exception on its own and in the matrix.
+- [ ] Restore the five lost passes from dev.116. Investigate computed styles for pseudo-elements with arguments, opener policy on an iframe popup, link activation, rounded clips in nested transitions and absolutely positioned scroller children.
+- [ ] Cover more Chromium passes in navigation (156), embedded content (151), scripting (133) and forms (111).
+- [ ] Improve writing modes (276 missing Chromium visual passes), fragmentation (219) and multicolumn layouts (162). View transitions still miss 104 Chromium visual passes in the main directory group.
+- [x] Complete all 1,682 crash checks at the original deadlines. Check this again after changes to parsing or animation sampling.
+- [ ] Address the five deep recursion timeouts in the separate upstream smoke suite. Verify the next document can be opened safely.
+- [ ] Cover the remaining 54 automation cases. Priorities include frame navigation, popup ownership, uploads and cancellation.
 - [ ] Improve fresh CLI startup. Repeat all 26 speed jobs and retain unranked PDF results until the outputs are comparable.
 
 ## Original port checklist
@@ -607,4 +609,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Dev.132. Fix repeated color transition interruptions, preserve the single active effect and check intermediate samples.
 
 - [x] Dev.133. Eliminate repeated attribute cloning in HTML formatting and check reconstruction when order differs.
-- [ ] Verify the dev.133 release build on the unchanged 50,743 files and 360 client cases. Compare extraction and timings, build ten portable archives and validate the release assets.
+- [x] Verify dev.133 on 50,743 WPT IDs, 360 client cases and 364 extraction inputs. Complete both timing runs and check the ten portable archives.
+- [ ] Publish the preview and verify the remote tag and all 11 uploaded assets.

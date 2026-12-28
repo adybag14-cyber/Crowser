@@ -10,34 +10,34 @@ The port implements eleven page commands and the surrounding automation protocol
 
 ### Web Platform Tests
 
-[The complete native run at a4e483a](bench/wpt/0.3.0-dev.116/README.md) covers the same 50,743 files as the Blood control. **Crowser leads Blood by 467 functional files and 675 visual references.** Chromium passes 4,214 functional and 5,943 visual files that this build misses.
+[The complete native run at 6a9031c](bench/wpt/0.3.0-dev.133/README.md) covers the same 50,743 files as the Blood control. **Crowser leads Blood by 577 functional files and 830 visual references.** Chromium passes 4,125 functional and 5,811 visual files that this build misses.
 
-| Group | Files | Crowser 0.3.0-dev.112 | Crowser 0.3.0-dev.116 | Blood 0.1.1 | Chromium |
+| Group | Files | Crowser 0.3.0-dev.116 | Crowser 0.3.0-dev.133 | Blood 0.1.1 | Chromium |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Functional | 21,686 | 15,289 | 15,350 | 14,883 | 18,710 |
-| Visual | 27,375 | 18,107 | 18,443 | 17,768 | 23,543 |
-| Crash checks | 1,682 | 1,680 | 1,680 | 1,682 | 1,641 |
+| Functional | 21,686 | 15,350 | 15,460 | 14,883 | 18,710 |
+| Visual | 27,375 | 18,443 | 18,598 | 17,768 | 23,543 |
+| Crash checks | 1,682 | 1,680 | 1,682 | 1,682 | 1,641 |
 
-Each functional file needs an OK harness status and every reported subtest passing. Crowser passed 2,653 functional files Blood missed. Blood passed 2,186 that Crowser missed. Since [466a5c8](bench/wpt/0.3.0-dev.112/README.md), Crowser gained 69 functional files and lost 8. It gained 398 visual references and lost 62.
+Each functional file needs an OK harness status and every reported subtest passing. Crowser passed 2,704 functional files Blood missed. Blood passed 2,127 that Crowser missed. Since [a4e483a](bench/wpt/0.3.0-dev.116/README.md), Crowser gained 113 functional files and lost 3. It gained 157 visual references and lost 2.
 
-The visual count includes 438 fully white matches. Each browser renders its own reference image. These scores apply to the pinned selection on Linux x64. On the 26,909 files where no browser passed with an all-white image, Crowser leads by 535. Counting only each engine’s nonwhite passes, Crowser leads by 376. The [dev.116 portable build](https://github.com/adybag14-cyber/Crowser/actions/runs/52182910587) uses the same source with generic CPU targets.
+The visual count includes 438 fully white matches. Each browser renders its own reference image. These scores apply to the pinned selection on Linux x64. On the 26,909 files where no browser passed with an all-white image, Crowser leads by 690. Counting only each engine’s nonwhite passes, Crowser leads by 531. The [dev.133 portable build](https://github.com/adybag14-cyber/Crowser/actions/runs/52206926175) uses the same source with generic CPU targets.
 
 [Results by version and feature](bench/wpt/PROGRESS.md) include gained and lost passes, fully white images and per-file outcomes. A crash check asks only whether capture finished within budget. The [earlier releases](bench/wpt/README.md) use the same controls.
 
 ### Browser clients
 
-In the [native dev.116 client comparison](bench/dev/CONTROLLER.md), Crowser passed **266 of 360** upstream cases. That includes 105 of 163 Playwright cases, 121 of 157 Puppeteer cases and all 40 direct CDP cases. Blood passed 345 overall. These tests are separate from WPT.
+In the [native dev.133 client comparison](bench/dev/CONTROLLER.md), Crowser passed **306 of 360** upstream automation cases. That includes 127 of 163 Playwright cases, 139 of 157 Puppeteer cases and 40 of 40 direct CDP cases. Blood passed 345 overall. These tests are separate from WPT.
 
 ### Native Linux performance
 
-The [1,000-pair dev.116 repeat](bench/dev/0.3.0-dev.116-repeat.md) recorded **22 Crowser wins, 1 Blood win and 1 inconclusive result** in 24 comparable jobs. The [100-pair trial](bench/dev/0.3.0-dev.116.md) recorded 19 Crowser wins, 0 Blood wins and 5 inconclusive results. The native executable matches the [dev.116 WPT build](bench/wpt/0.3.0-dev.116/README.md). Both PDF jobs produced different documents and remain unranked.
+The [1,000-pair dev.133 repeat](bench/dev/0.3.0-dev.133-repeat.md) recorded **22 Crowser wins, 1 Blood win and 1 inconclusive result** in 24 comparable jobs. The [100-pair trial](bench/dev/0.3.0-dev.133.md) recorded 17 Crowser wins, 0 Blood wins and 7 inconclusive results. The native executable matches the [dev.133 WPT build](bench/wpt/0.3.0-dev.133/README.md). Both PDF jobs produced different documents and remain unranked.
 
 | Fresh-process CLI job | Blood median | Crowser median | 95% interval for Blood / Crowser | Result |
 | --- | ---: | ---: | ---: | --- |
-| HTML, 100 paragraphs | 5.578 ms | 5.693 ms | 0.944 to 1.008 | Unclear |
-| Fetch HTML over loopback | 7.932 ms | 8.286 ms | 0.937 to 0.980 | Blood |
+| HTML, 100 paragraphs | 5.294 ms | 5.429 ms | 0.942 to 1.006 | Unclear |
+| Fetch HTML over loopback | 7.135 ms | 7.505 ms | 0.930 to 0.972 | Blood |
 
-An interval that includes 1 is inconclusive. Timings apply to these inputs on the test machine using the requested native compiler settings. Crowser won all 12 comparable HTTP jobs and ten fresh-process jobs. The [dev.98 repeat](bench/dev/0.3.0-dev.98-repeat.md) recorded 23 wins and one inconclusive result, following a separate [100-pair trial](bench/dev/0.3.0-dev.98.md). Each run pairs Crowser with Blood on the same machine. The two Rust builds were timed at different times.
+Crowser won all 12 comparable HTTP jobs and ten CLI jobs in the repeat. An interval that includes 1 is inconclusive. Timings apply to these inputs on the test machine using the requested native compiler settings. The [dev.116 repeat](bench/dev/0.3.0-dev.116-repeat.md) recorded 22 Crowser wins, one Blood win and one inconclusive result. Separate timings for each Rust build may reflect different system loads.
 
 ## Downloads
 

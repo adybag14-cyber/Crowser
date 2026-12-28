@@ -217,3 +217,20 @@ python3 tests/wpt/progress.py --check-only --require-parity
 ~~~
 
 For a new timing run, use the dev.85 comparison and report commands above with the matching version string in place of `0.3.0-dev.85`. Dev.98 and dev.116 were each measured with 100 and 1,000 pairs per job and four warmups. Both retained the same Blood control and all 26 jobs. Start from unused output paths in a scratch checkout. Timings for the portable archives would require separate results.
+
+## Dev.133 native verification
+
+The [WPT comparison](bench/wpt/0.3.0-dev.133/README.md), [automation results](bench/dev/0.3.0-dev.133-protocol.json) and [timing repeat](bench/dev/0.3.0-dev.133-repeat.md) use Linux x64 commit 6a9031c and executable SHA-256 `67f5b4f0d6bc45d25a3b0507b7a0145469d5da2880d9ddec3dbae85f51239095`. See the [WPT lab commands](tests/wpt/README.md#reproducing-the-native-comparisons-from-dev98-through-dev133) for the pinned selection and the matching build commands. Use fresh output paths when measuring. To check the stored results from the project root, run the following commands.
+
+~~~sh
+python3 tests/wpt/test_goal.py
+python3 tests/wpt/progress.py --check-only --require-functional-lead
+python3 tests/wpt/progress.py --check-only --require-blood-lead
+python3 bench/dev/report.py 0.3.0-dev.133
+python3 bench/dev/report.py 0.3.0-dev.133 --repeat
+python3 tests/wpt/progress.py --check-only --require-parity
+~~~
+
+The parity check fails until every Chromium pass on this selection is covered, including files that do not affect the net lead over Blood. All 1,682 crash checks reached capture within budget in this run. The separate upstream deep recursion checks remain open.
+
+The direct wire test now exercises failed and successful requests, restricted and released object handles, permission revocation, region and touch settings, and recovery from offline mode. The client integration uses the local WebSocket fixture to check text and binary traffic without another CDP command. It also covers clicks during self-posting message traffic and virtual clipboard isolation across Playwright contexts.

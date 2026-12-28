@@ -1,5 +1,20 @@
 # Browser client compatibility
 
+## Dev.133
+
+The [native build at 6a9031c](https://github.com/adybag14-cyber/Crowser/commit/6a9031c665643c378cfff9d2bda211fd287bdaa8) passed **306 of 360** upstream automation cases. Blood 0.1.1 passed **345**. Every case name and Blood result matches the previous report. The upstream scripts matched the pinned checkout byte for byte.
+
+| Client | Cases | Dev.116 | Dev.133 | Blood | Both dev.133 and Blood |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Playwright | 163 | 105 | 127 | 156 | 123 |
+| Puppeteer | 157 | 121 | 139 | 157 | 139 |
+| Direct CDP | 40 | 40 | 40 | 32 | 32 |
+| Total | 360 | 266 | 306 | 345 | 294 |
+
+Relative to dev.116, 40 cases started passing and 0 stopped passing. New passes include selector and request waits, redirects, HTTP events, response bodies, offline mode, WebSocket frames, console arguments, binding callbacks, cookie isolation, virtual permissions and device settings. The two upstream clients still miss cases involving child frames, popups, uploads and navigation timeouts. The [per-case inventory](0.3.0-dev.133-protocol.json) includes failures and client deadlines.
+
+The executable SHA-256 is `67f5b4f0d6bc45d25a3b0507b7a0145469d5da2880d9ddec3dbae85f51239095`. This matches the [complete dev.133 WPT run](../wpt/0.3.0-dev.133/README.md).
+
 ## Dev.116
 
 The [native build at a4e483a](https://github.com/adybag14-cyber/Crowser/commit/a4e483af2fa46c23bf52056adf5a6089447031e4) passed **266 of 360** upstream automation cases. Blood 0.1.1 passed **345**. Every case name and Blood result matches the previous report. The upstream scripts matched the pinned checkout byte for byte.
