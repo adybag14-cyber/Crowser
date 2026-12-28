@@ -301,6 +301,23 @@ impl ScriptHost for BoaHost<'_> {
     }
 
     fn call(&mut self, callback: &Callback, this: &Value, args: &[Value]) -> Fallible<Value> {
+        // Input enters the document through its main realm. A listener
+        // registered in an isolated world must receive the same wrappers
+        // that world uses for this, event.target and the composed path.
+        if self.rt.page.config.inspector_console
+            && let Some(weak) = rt::callback_owner(&callback.root)
+        {
+            let Some(owner) = weak.upgrade() else {
+                return Ok(Value::Undefined);
+            };
+            if !std::rc::Rc::ptr_eq(&owner, &self.rt)
+                && std::rc::Rc::ptr_eq(&owner.page, &self.rt.page)
+                && let Some(context) = owner.context.borrow().upgrade()
+                && let Ok(mut ctx) = context.try_borrow_mut()
+            {
+                return rt::with_cx(&mut ctx, |cx| cx.script.call(callback, this, args));
+            }
+        }
         let target = rt::rooted(&callback.root);
         let mut this_js = self.js_value(this);
         let args_js: Vec<JsValue> = args.iter().map(|a| self.js_value(a)).collect();
@@ -375,7 +392,7 @@ impl ScriptHost for BoaHost<'_> {
     fn as_callback(&mut self, value: &Value) -> Option<Callback> {
         let target = self.js_value(value);
         target.is_callable().then(|| Callback {
-            root: rt::root(target),
+            root: rt::callback_root(target, self.ctx),
             kind: CallbackKind::Function,
         })
     }

@@ -135,6 +135,33 @@ try {
   const world=notifications.filter(e=>e.method==="Runtime.executionContextCreated")
     .map(e=>e.params.context).findLast(c=>c.auxData.frameId===sub.id && c.auxData.isDefault);
   assert.ok(world);
+  {
+    const params={frameId:sub.id,worldName:"inspector-tools"};
+    const {executionContextId:contextId}=await send("Page.createIsolatedWorld",params);
+    assert.equal((await send("Page.createIsolatedWorld",params)).executionContextId,contextId);
+    const isolated=notifications.filter(e=>e.method==="Runtime.executionContextCreated")
+      .map(e=>e.params.context).findLast(c=>c.id===contextId);
+    assert.equal(isolated.name,params.worldName);
+    const main=expression=>run(expression,{uniqueContextId:world.uniqueId});
+    await main("window.secret=23;Element.prototype.matches=()=>false;document.querySelector('button').own=7");
+    assert.deepEqual((await run("self.secret=30;const b=document.querySelector('button');b.setAttribute('title','isolated');[b.matches('button'),typeof b.own,secret]",{contextId,returnByValue:true})).result.value,[true,"undefined",30]);
+    assert.equal((await main("secret")).result.value,23);
+    assert.equal((await main("document.querySelector('button').title")).result.value,"isolated");
+    const handle=(await run("document.querySelector('button')",{uniqueContextId:isolated.uniqueId})).result;
+    assert.equal((await send("Runtime.callFunctionOn",{objectId:handle.objectId,functionDeclaration:"function(){return this.matches('button')}"})).result.value,true);
+    const id=(await send("DOM.describeNode",{objectId:handle.objectId})).node.backendNodeId;
+    const alias=(await send("DOM.resolveNode",{backendNodeId:id,executionContextId:contextId})).object.objectId;
+    const same=await send("Runtime.callFunctionOn",{objectId:alias,functionDeclaration:"function(other){return this===other}",arguments:[{objectId:handle.objectId}]});
+    assert.equal(same.result.value,true);
+    assert.equal((await run("Promise.resolve(secret+1)",{contextId,awaitPromise:true})).result.value,31);
+    await run("b.addEventListener('click',function(e){self.inWorld=this===b && e.target===b && e.composedPath()[0]===b})",{contextId});
+    await main("document.querySelector('button').click()");
+    assert.equal((await run("inWorld",{contextId})).result.value,true);
+    assert.equal((await main("typeof window.inWorld")).result.value,"undefined");
+    await send("Runtime.releaseObject",{objectId:alias});
+    await assert.rejects(send("Runtime.getProperties",{objectId:alias}),/object/);
+    console.log("Isolated global, prototype, node expando, shared DOM and world handle tests passed");
+  }
   const targetButton=(await run("document.querySelector('button')",{uniqueContextId:world.uniqueId})).result;
   const descriptor=(await send("DOM.describeNode",{objectId:targetButton.objectId})).node;
   const resolved=(await send("DOM.resolveNode",{backendNodeId:descriptor.backendNodeId,executionContextId:world.id})).object;
@@ -652,6 +679,24 @@ try {
     await assert.rejects(child("Runtime.evaluate",{expression:"v"}),/Session/);
     await send("Target.closeTarget",{targetId});
     console.log("Worker attachment, console, separate globals, handles, promises and termination passed");
+  }
+  {
+    const {targetId}=await send("Target.createTarget",{url:"about:blank"});
+    const {sessionId}=await send("Target.attachToTarget",{targetId,flatten:true});
+    const target=(method,params)=>send(method,params,sessionId);
+    await target("Inspector.enable");
+    await target("Runtime.evaluate",{expression:"self.before=17"});
+    const pending=assert.rejects(target("Runtime.evaluate",{expression:"new Promise(()=>{})",awaitPromise:true}),/destroyed|crash/);
+    await assert.rejects(target("Page.navigate",{url:"crowser://crash"}),/crashed/);
+    await pending;
+    assert.ok(notifications.some(e=>e.sessionId===sessionId&&e.method==="Inspector.targetCrashed"));
+    await assert.rejects(target("Runtime.evaluate",{expression:"1"}),/crashed/);
+    assert.equal((await send("Target.getTargets")).targetInfos.some(t=>t.targetId===targetId),true);
+    await target("Page.reload");
+    assert.ok(notifications.some(e=>e.sessionId===sessionId&&e.method==="Inspector.targetReloadedAfterCrash"));
+    assert.equal((await target("Runtime.evaluate",{expression:"typeof before"})).result.value,"undefined");
+    await send("Target.closeTarget",{targetId});
+    console.log("Renderer disposal, pending command invalidation and same-target recovery passed");
   }
   const {targetId:kept}=await send("Target.createTarget",{url:"about:blank"});
   const {browserContextId}=await send("Target.createBrowserContext",{disposeOnDetach:true});

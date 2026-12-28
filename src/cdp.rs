@@ -73,6 +73,7 @@ struct Paused {
 /// The original expression is never evaluated again while waiting.
 struct RemoteWait {
     task: catpaw_engine::page::Inspection,
+    world: usize,
     client: u64,
     target: String,
     session: String,
@@ -113,6 +114,9 @@ struct Connection {
     whitespace: HashSet<String>,
     dom_views: HashMap<(String, String), dom_events::View>,
     object_frames: HashMap<String, u32>,
+    object_worlds: HashMap<String, usize>,
+    active_world: usize,
+    client_scope: u64,
     scopes: frame_scopes::FrameScopes,
     downloads: HashMap<String, download::Destination>,
     close_prompt: HashMap<String, String>,
@@ -183,6 +187,12 @@ impl Connection {
             whitespace: HashSet::new(),
             dom_views: HashMap::new(),
             object_frames: HashMap::new(),
+            object_worlds: HashMap::new(),
+            active_world: 0,
+            client_scope: {
+                static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            },
             scopes: Default::default(),
             downloads: HashMap::new(),
             close_prompt: HashMap::new(),
@@ -242,7 +252,14 @@ impl Connection {
         self.coverage.release(sid);
         self.session_parents.remove(sid);
         self.runtimes.remove(sid);
-        self.worlds.remove(sid);
+        if self.worlds.remove(sid).is_some() {
+            let prefix = format!("{}:{sid}:", self.client_scope);
+            for tab in self.b.tabs.values_mut() {
+                if let crate::page::Content::Live(page) = &mut tab.content {
+                    page.release_inspector_worlds(&prefix);
+                }
+            }
+        }
         self.intercepts.remove(sid);
         self.release_routes(sid);
         self.resources.release(sid);
@@ -259,6 +276,32 @@ impl Connection {
                 .is_none_or(|(session, _)| session != sid)
         });
     }
+    fn crash_page(&mut self) -> Result<V> {
+        let target = self.b.current.clone();
+        ensure!(!self.b.crashed.contains(&target), "Page crashed");
+        let popups = self
+            .b
+            .popups
+            .iter()
+            .filter(|(_, w)| w.tab == target)
+            .map(|(id, _)| id.clone())
+            .collect::<Vec<_>>();
+        for id in popups {
+            self.close(&id)?;
+        }
+        self.b.discard_renderer()?;
+        self.reset_scopes();
+        let listeners = self.interested(&["inspector", "page"]);
+        for sid in listeners {
+            self.send(&sid, "Inspector.targetCrashed", json!({}));
+        }
+        self.root(
+            "Target.targetCrashed",
+            json!({"targetId":target,"status":"crashed","errorCode":1}),
+        );
+        bail!("Page crashed")
+    }
+
     fn close(&mut self, id: &str) -> Result<()> {
         self.close_prompt.remove(id);
         let related = self
@@ -304,7 +347,7 @@ impl Connection {
     fn context(&mut self, world: &str, id: usize) -> Result<()> {
         let data = json!({"context":{"id":id,"origin":self.target_url()?.origin().ascii_serialization(),"name":world,"uniqueId":self.b.id("execution-"),"auxData":{"isDefault":id==1,"type":if id==1{"default"}else{"isolated"},"frameId":self.b.current}}});
         if let Some(unique) = data["context"]["uniqueId"].as_str() {
-            self.bind_world(unique, self.b.root_frame());
+            self.bind_world(unique, self.b.root_frame(), id);
         }
         self.event("Runtime.executionContextCreated", data);
         Ok(())
@@ -468,7 +511,7 @@ impl Connection {
             .unwrap_or_else(|| worker.map_or(tab.url.as_str(), |w| w.url.as_str()))
             .to_owned();
         let mapper = format!(
-            "(value,thrown)=>Promise.resolve((globalThis.__crowserRemote ??= (0,eval)({}))({},{},{},value,thrown)).then(r=>JSON.stringify(r))",
+            "(globalThis.__crowserRemote ??= (0,eval)({})).encode({},{},{})",
             quote(include_str!("cdp_remote.js")),
             quote(src),
             quote(&id),
@@ -492,12 +535,21 @@ impl Connection {
             || ScopeId::Frame(page.current_frame()),
             |w| ScopeId::Worker(w.key),
         );
+        if self.active_world > 1 {
+            let name = format!("{}:{}:{}", self.client_scope, self.sid, self.active_world);
+            page.select_inspector_world(Some(&name))
+                .map_err(crate::page::script_error)?;
+        }
         page.inspect_scope_interrupt(scope, self.interrupt.clone());
         let result =
             page.begin_scope_inspection(scope, src, &url, &mapper, &limits, timeout, |text| {
                 json!({"type":"string","value":text}).to_string()
             });
         page.inspect_scope_interrupt(scope, None);
+        if self.active_world > 1 {
+            page.select_inspector_world(None)
+                .map_err(crate::page::script_error)?;
+        }
         page.follow_navigations()
             .map_err(crate::page::script_error)?;
         tab.url = page.url();
@@ -508,6 +560,7 @@ impl Connection {
                 ensure!(self.evaluations.len() < 64, "Too many pending evaluations");
                 self.deferred = Some(RemoteWait {
                     task,
+                    world: self.active_world,
                     client: 0,
                     target,
                     session: self.sid.clone(),
@@ -520,13 +573,14 @@ impl Connection {
             Ok(InspectionResult::Pending(_)) => Err("the promise did not settle".to_string()),
             Err(e) => Err(e),
         };
-        self.finish_remote(result, scope, options["inspect"] == true)
+        self.finish_remote(result, scope, self.active_world, options["inspect"] == true)
     }
 
     fn finish_remote(
         &mut self,
         result: Result<String, String>,
         scope: ScopeId,
+        world: usize,
         inspect: bool,
     ) -> Result<V> {
         let obj: V = match result {
@@ -545,11 +599,16 @@ impl Connection {
             "Could not find object with given id"
         );
         if let ScopeId::Frame(catpaw_engine::FrameId(frame)) = scope
-            && frame != 0
+            && (frame != 0 || world > 1)
         {
             let mut save = |remote: &V| {
                 if let Some(key) = remote["objectId"].as_str() {
-                    self.object_frames.insert(key.to_owned(), frame);
+                    if frame != 0 {
+                        self.object_frames.insert(key.to_owned(), frame);
+                    }
+                    if world > 1 {
+                        self.object_worlds.insert(key.to_owned(), world);
+                    }
                 }
             };
             save(&obj);
@@ -609,7 +668,7 @@ impl Connection {
             let wait = self.evaluations.remove(i);
             let mut response = wait.command;
             match result.and_then(|text| {
-                self.finish_remote(Ok(text), wait.task.scope(), false)
+                self.finish_remote(Ok(text), wait.task.scope(), wait.world, false)
                     .map_err(|e| e.to_string())
             }) {
                 Ok(data) => response["result"] = data,
@@ -623,6 +682,37 @@ impl Connection {
     fn object(id: &str) -> String {
         format!("globalThis.__crowserObjects[{}]", quote(id))
     }
+    fn request_world(&self, p: &V) -> Result<usize> {
+        let named = p["uniqueContextId"]
+            .as_str()
+            .and_then(|id| self.scopes.unique.get(id))
+            .map(|entry| entry.3);
+        let object = p["objectId"]
+            .as_str()
+            .or(p["promiseObjectId"].as_str())
+            .and_then(|id| self.object_worlds.get(id).copied());
+        let world = p["executionContextId"]
+            .as_u64()
+            .or(p["contextId"].as_u64())
+            .map(|id| (id % 1000) as usize)
+            .or(named)
+            .or(object)
+            .unwrap_or(1);
+        if world > 1 {
+            ensure!(
+                self.worlds
+                    .get(&self.sid)
+                    .is_some_and(|names| world <= names.len() + 1),
+                "Unknown execution context"
+            );
+        }
+        ensure!(
+            object.is_none_or(|index| index == world),
+            "Object belongs to another execution context"
+        );
+        Ok(world)
+    }
+
     fn runtime(&mut self, method: &str, p: &V) -> Result<V> {
         let s = |k: &str| p[k].as_str().unwrap_or_default();
         let by_value =
@@ -687,8 +777,9 @@ impl Connection {
             "Runtime.releaseObject" => {
                 let key = p["objectId"].as_str().context("Missing objectId")?;
                 self.object_frames.remove(key);
+                self.object_worlds.remove(key);
                 let expression = format!("delete globalThis.__crowserObjects?.[{}]", quote(key));
-                if self.workers.sessions.contains_key(&self.sid) {
+                if self.active_world > 1 || self.workers.sessions.contains_key(&self.sid) {
                     self.remote(&expression, true, false)?;
                 } else {
                     self.b.tab_mut()?.eval(&expression)?;
@@ -699,11 +790,12 @@ impl Connection {
                 let expression = format!(
                     "(()=>{{const table=globalThis.__crowserObjectGroups,ids=table?.[{group}];if(!ids)return []; for(const id of ids)delete globalThis.__crowserObjects[id];delete table[{group}];return [...ids]}})()"
                 );
-                let removed = if self.workers.sessions.contains_key(&self.sid) {
-                    self.remote(&expression, true, false)?["result"]["value"].take()
-                } else {
-                    self.b.tab_mut()?.eval(&expression)?
-                };
+                let removed =
+                    if self.active_world > 1 || self.workers.sessions.contains_key(&self.sid) {
+                        self.remote(&expression, true, false)?["result"]["value"].take()
+                    } else {
+                        self.b.tab_mut()?.eval(&expression)?
+                    };
                 for key in removed
                     .as_array()
                     .into_iter()
@@ -711,6 +803,7 @@ impl Connection {
                     .filter_map(V::as_str)
                 {
                     self.object_frames.remove(key);
+                    self.object_worlds.remove(key);
                 }
             }
             "Runtime.addBinding" => {
@@ -781,6 +874,17 @@ impl Connection {
         }
         if let Some(id) = self.attached.get(&self.sid) {
             self.b.switch(id)?
+        }
+        if self.b.crashed.contains(&self.b.current)
+            && !m.starts_with("Browser.")
+            && !m.starts_with("Target.")
+            && !m.starts_with("Inspector.")
+            && !matches!(
+                m,
+                "Page.reload" | "Page.navigate" | "Page.close" | "Page.enable" | "Page.disable"
+            )
+        {
+            bail!("Page crashed")
         }
         match m {
             "Browser.getVersion" => {
@@ -1016,6 +1120,14 @@ impl Connection {
                 if !s("frameId").is_empty() && s("frameId") != self.b.current {
                     return self.navigate_child(s("frameId"), url);
                 }
+                if matches!(
+                    url,
+                    "crowser://crash" | "crowser://crash/" | "chrome://crash" | "chrome://crash/"
+                ) {
+                    // Internal debug URLs are accepted only from a controller.
+                    // Page-authored URLs never enter this path.
+                    return self.crash_page();
+                }
                 let old = self.b.config.headers.clone();
                 if !s("referrer").is_empty() {
                     self.b
@@ -1147,10 +1259,13 @@ impl Connection {
                         .map(|id| self.unique_frame(id))
                         .transpose()?)
                     .unwrap_or_default();
+                let world = self.request_world(p)?;
                 if id != 0 {
                     self.switch_frame(id)?
                 }
+                self.active_world = world;
                 let answer = self.runtime(m, p);
+                self.active_world = 0;
                 if id != 0 {
                     let root = self.b.root_frame();
                     self.b.tab_mut()?.live()?.select_inspector_frame(root)?;
@@ -1281,7 +1396,14 @@ impl Connection {
             self.prepare_routes(&target);
         }
         self.b.config.navigation_cancel = self.interrupt.clone();
+        let recovering = self.b.crashed.contains(&target);
         let command_result = self.command(m, &v["params"]);
+        if recovering
+            && matches!(m, "Page.reload" | "Page.navigate")
+            && !self.b.crashed.contains(&target)
+        {
+            self.event("Inspector.targetReloadedAfterCrash", json!({}));
+        }
         self.b.config.navigation_cancel = None;
         self.b.config.routes.clear();
         self.b.config.ignore_source_policy = false;
@@ -2100,20 +2222,7 @@ impl Connection {
                     self.enabled.remove(&key);
                 }
             }
-            "Page.crash" => {
-                let target = self.b.current.clone();
-                // Terminate only the requested page and its realm. The
-                // browser controller remains alive for the other targets.
-                for sid in self.interested(&["inspector"]) {
-                    self.send(&sid, "Inspector.targetCrashed", json!({}));
-                }
-                self.root(
-                    "Target.targetCrashed",
-                    json!({"targetId":target,"status":"crashed","errorCode":1}),
-                );
-                self.close(&target)?;
-                return Ok(json!({}));
-            }
+            "Page.crash" => return self.crash_page(),
             "Emulation.setEmitTouchEventsForMouse"
             | "Audits.enable"
             | "Audits.disable"
@@ -2149,15 +2258,15 @@ impl Connection {
     }
     fn node_id(&mut self, p: &V) -> Result<usize> {
         if let Some(object) = p["objectId"].as_str() {
-            if self
-                .b
-                .tab_mut()?
-                .eval(&format!("{}===document", Self::object(object)))?
-                == true
-            {
-                return Ok(1);
-            }
-            let value=self.b.tab_mut()?.eval(&format!("(node=>{{const w=document.createTreeWalker(document);let i=1;while(w.nextNode()){{i++;if(w.currentNode===node)return i}}return null}})({})",Self::object(object)))?;
+            let source = format!(
+                "(node=>{{if(node===document)return 1;const w=document.createTreeWalker(document);let i=1;while(w.nextNode()){{i++;if(w.currentNode===node)return i}}return null}})({})",
+                Self::object(object)
+            );
+            let value = if self.active_world > 1 {
+                self.remote(&source, true, false)?["result"]["value"].take()
+            } else {
+                self.b.tab_mut()?.eval(&source)?
+            };
             return value.as_u64().map(|n| n as usize).context("detached node");
         }
         Ok(p["nodeId"]
@@ -2765,7 +2874,7 @@ impl Connection {
             .unwrap_or_default();
         let id = index * 1000 + world;
         let unique = self.b.id("frame-exec-");
-        self.bind_world(&unique, catpaw_engine::FrameId(index as u32));
+        self.bind_world(&unique, catpaw_engine::FrameId(index as u32), world);
         self.event("Runtime.executionContextCreated",json!({"context":{"id":id,"uniqueId":unique,"origin":child["securityOrigin"],"name":name,"auxData":{"frameId":child["id"],"isDefault":world==1,"type":if world==1{"default"}else{"isolated"}}}}));
         id
     }

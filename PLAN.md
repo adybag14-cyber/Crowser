@@ -676,3 +676,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Enforce document policies on common script, style and connection paths. Fix blank navigations after cancellation and disabled submitters.
 
 - [x] Route controlled iframe and stylesheet requests through service workers with network fallback, client identity and unregister coverage.
+
+- [x] Isolate debugger globals and node wrappers, restore event identity across worlds and verify renderer disposal and reload.

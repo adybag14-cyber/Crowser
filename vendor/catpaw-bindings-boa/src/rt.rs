@@ -273,6 +273,7 @@ pub(crate) fn exception_constants(ctx: &mut Context, rt: &Runtime) -> JsResult<(
 pub struct Runtime {
     pub page: Rc<PageState>,
     pub jobs: Rc<Jobs>,
+    pub(crate) context: RefCell<std::rc::Weak<RefCell<Context>>>,
     defs: Vec<Option<&'static InterfaceDef>>,
     protos: RefCell<Vec<Option<JsObject>>>,
     constructors: RefCell<Vec<Option<JsObject>>>,
@@ -319,6 +320,7 @@ thread_local! {
     /// Script values rooted on behalf of Rust (`catpaw_js::Rooted`). Shared
     /// by the pages of a thread, like the id counter that keys it.
     static ROOTS: RefCell<HashMap<u64, JsValue>> = RefCell::new(HashMap::new());
+    static CALLBACK_REALMS:RefCell<HashMap<u64,std::rc::Weak<Runtime>>>=RefCell::new(HashMap::new());
     static RESOLVERS: RefCell<HashMap<u64, ResolvingFunctions>> = RefCell::new(HashMap::new());
     static UNDEFINED: &'static JsValue = Box::leak(Box::new(JsValue::undefined()));
 }
@@ -343,6 +345,21 @@ pub fn root(value: JsValue) -> Rooted {
     Rooted::new(id)
 }
 
+/// Bind the callback to its registering realm when several debugger
+/// worlds can observe the same native object. Never retain a closed realm.
+pub(crate) fn callback_root(v: JsValue, ctx: &Context) -> Rooted {
+    let key = root(v);
+    if let Some(rt) = try_runtime(ctx)
+        && rt.page.config.inspector_console
+    {
+        CALLBACK_REALMS.with(|m| m.borrow_mut().insert(key.id(), Rc::downgrade(&rt)));
+    }
+    key
+}
+pub(crate) fn callback_owner(key: &Rooted) -> Option<std::rc::Weak<Runtime>> {
+    CALLBACK_REALMS.with(|m| m.borrow().get(&key.id()).cloned())
+}
+
 /// The value behind a root.
 pub fn rooted(root: &Rooted) -> JsValue {
     ROOTS.with(|r| r.borrow().get(&root.id()).cloned().unwrap_or_default())
@@ -358,6 +375,14 @@ pub fn release_roots() {
         let mut roots = r.borrow_mut();
         for id in &released {
             roots.remove(id);
+        }
+    });
+    CALLBACK_REALMS.with(|m| {
+        let mut map = m.borrow_mut();
+        if !map.is_empty() {
+            for id in &released {
+                map.remove(id);
+            }
         }
     });
     RESOLVERS.with(|r| {
@@ -403,6 +428,7 @@ impl Runtime {
         Rc::new(Self {
             page,
             jobs,
+            context: Default::default(),
             defs,
             protos: RefCell::new(vec![None; I::COUNT]),
             constructors: RefCell::new(vec![None; I::COUNT]),
@@ -1404,7 +1430,7 @@ pub fn callback_from_js(v: &JsValue, kind: CallbackKind, _ctx: &mut Context) -> 
         _ => {}
     }
     Ok(Callback {
-        root: root(v.clone()),
+        root: callback_root(v.clone(), _ctx),
         kind,
     })
 }
@@ -1413,7 +1439,7 @@ pub fn callback_from_js(v: &JsValue, kind: CallbackKind, _ctx: &mut Context) -> 
 /// means "no handler".
 pub fn event_handler_from_js(v: &JsValue, _ctx: &mut Context) -> JsResult<Option<Callback>> {
     Ok(v.is_object().then(|| Callback {
-        root: root(v.clone()),
+        root: callback_root(v.clone(), _ctx),
         kind: CallbackKind::Function,
     }))
 }

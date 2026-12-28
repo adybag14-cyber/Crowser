@@ -10,7 +10,7 @@ pub(super) struct FrameScopes {
     children: HashMap<(String, String), Vec<V>>,
     nodes: HashMap<u32, (String, FrameId, u64, catpaw_dom::NodeId)>,
     reverse: HashMap<(String, FrameId, u64, catpaw_dom::NodeId), u32>,
-    pub(super) unique: HashMap<String, (String, FrameId, u64)>,
+    pub(super) unique: HashMap<String, (String, FrameId, u64, usize)>,
     focus: HashMap<String, FrameId>,
 }
 
@@ -80,7 +80,7 @@ impl Connection {
             .retain(|(target, key, _, _), _| target != &self.b.current || *key != frame);
         self.scopes
             .unique
-            .retain(|_, (target, key, _)| target != &self.b.current || *key != frame);
+            .retain(|_, (target, key, _, _)| target != &self.b.current || *key != frame);
         if self.keyboard_scope() == frame {
             self.scopes.focus.remove(&self.b.current);
         }
@@ -202,14 +202,15 @@ impl Connection {
         }
     }
 
-    pub(super) fn bind_world(&mut self, unique: &str, id: FrameId) {
+    pub(super) fn bind_world(&mut self, unique: &str, id: FrameId, world: usize) {
         if let Ok(tab) = self.b.tab()
             && let crate::page::Content::Live(page) = &tab.content
             && let Some(epoch) = page.document_epoch(id)
         {
-            self.scopes
-                .unique
-                .insert(unique.to_owned(), (self.b.current.clone(), id, epoch));
+            self.scopes.unique.insert(
+                unique.to_owned(),
+                (self.b.current.clone(), id, epoch, world),
+            );
         }
     }
 
@@ -222,7 +223,7 @@ impl Connection {
             .retain(|(target, _, _, _), _| target != &self.b.current);
         self.scopes
             .unique
-            .retain(|_, (target, _, _)| target != &self.b.current);
+            .retain(|_, (target, _, _, _)| target != &self.b.current);
         self.scopes.focus.remove(&self.b.current);
     }
 
@@ -242,7 +243,7 @@ impl Connection {
     }
 
     pub(super) fn unique_frame(&self, key: &str) -> Result<u32> {
-        let (target, id, epoch) = self
+        let (target, id, epoch, _) = self
             .scopes
             .unique
             .get(key)
@@ -323,7 +324,9 @@ impl Connection {
         if frame.0 != 0 {
             self.switch_frame(frame.0)?;
         }
+        self.active_world = self.request_world(&args)?;
         let result = self.page_command(m, &args);
+        self.active_world = 0;
         if frame.0 != 0 {
             let root = self.b.root_frame();
             self.b.tab_mut()?.live()?.select_inspector_frame(root)?;

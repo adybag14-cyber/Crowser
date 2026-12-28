@@ -789,3 +789,7 @@ Navigation to about:blank replaces the top realm without an HTTP request. The do
 ### Service-worker resource delivery
 
 A claimed registration can answer same-origin in-scope iframe GETs and linked CSS, including cross-origin stylesheet requests from a controlled page. Navigations carry a reserved resulting client identifier. Subresources keep the requesting client. Unhandled requests fall back to the page transport. Responses are processed through frame policy and stylesheet loading as appropriate. Registration persistence, full client enumeration, service redirects and cross-document restart are incomplete.
+
+### Debugger worlds and renderer disposal
+
+Named inspector worlds have their own Boa globals and wrappers over the selected frame’s DOM. An attribute mutation is visible to other worlds. JavaScript properties on the node wrapper and changes to built-in prototypes stay local to the world. Input listeners run with their registering wrappers. The controller’s Page.crash and internal debug URL discard the page realm, invalidate pending evaluations and retain a reloadable target. They operate on Crowser’s in-process renderer and leave the controller running. Full world-specific preload timing, bindings and multi-session lifecycle are incomplete.

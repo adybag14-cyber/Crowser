@@ -422,6 +422,8 @@ pub struct Page {
     next_worker: u32,
     /// The frame actions and evaluations address.
     current: FrameId,
+    inspector_worlds: HashMap<(FrameId, String), BoaPage>,
+    selected_world: Option<(FrameId, String)>,
     net: Rc<EngineNet>,
     document: DocumentInfo,
     /// The documents loaded on the way here, oldest first.
@@ -791,6 +793,8 @@ impl Page {
             workers: Vec::new(),
             next_worker: 1,
             current: FrameId(0),
+            inspector_worlds: Default::default(),
+            selected_world: None,
             net,
             document: info.clone(),
             navigations: vec![info.url.clone()],
@@ -1346,6 +1350,7 @@ impl Page {
             self.close_frame(id);
         }
         self.drop_loads(|load| load.tracker == FrameId(0));
+        self.inspector_worlds.retain(|(owner, _), _| owner.0 != 0);
         self.drop_workers_of(ScopeId::Frame(FrameId(0)));
         if self.frame(self.current).is_none_or(|f| f.element.is_some()) {
             self.current = FrameId(0);
@@ -2336,6 +2341,7 @@ impl Page {
         // The documents on their way for it, or for frames inside it, go.
         self.drop_loads(|load| load.frame == id || load.tracker == id);
         self.tree.borrow_mut().remove(id);
+        self.inspector_worlds.retain(|(owner, _), _| *owner != id);
         self.drop_workers_of(ScopeId::Frame(id));
         self.unhold(id);
         if let Some(index) = self.frames.iter().position(|f| f.id == id) {
@@ -2955,6 +2961,7 @@ impl Page {
         let net = Rc::new(self.net.child());
         let old = std::mem::replace(&mut self.frames[index].net, net.clone());
         self.retire(&old);
+        self.inspector_worlds.retain(|(owner, _), _| *owner != id);
         self.drop_workers_of(ScopeId::Frame(id));
         self.frames[index].boa = blank;
         match load(
@@ -3152,6 +3159,15 @@ impl Page {
             return idle_report();
         };
         let report = boa.with_cx(|cx| event_loop::run(cx, limits));
+        if let ScopeId::Frame(frame) = scope
+            && !self.inspector_worlds.is_empty()
+        {
+            for ((owner, _), world) in &mut self.inspector_worlds {
+                if *owner == frame {
+                    world.with_cx(|cx| cx.checkpoint());
+                }
+            }
+        }
         let (used, total) = match scope {
             ScopeId::Frame(FrameId(0)) => (&mut self.top_virtual_used, &mut self.report),
             ScopeId::Frame(id) => match self.frame_mut(id) {
@@ -3444,6 +3460,39 @@ impl Page {
         self.await_value(value, limits)
     }
 
+    pub fn select_inspector_world(&mut self, name: Option<&str>) -> Result<(), String> {
+        self.selected_world = None;
+        let Some(name) = name else { return Ok(()) };
+        let key = (self.current, name.to_owned());
+        if !self.inspector_worlds.contains_key(&key) {
+            if self.inspector_worlds.len() >= 128 {
+                return Err("Too many active debugger worlds".into());
+            }
+            let state = self.page_of(self.current).ok_or("Missing frame")?.clone();
+            let mut realm = BoaPage::isolated(state)?;
+            for binding in &self.options.page.inspector_bindings {
+                realm.add_inspector_binding(binding)?;
+            }
+            self.inspector_worlds.insert(key.clone(), realm);
+        }
+        self.selected_world = Some(key);
+        Ok(())
+    }
+
+    pub fn release_inspector_worlds(&mut self, prefix: &str) {
+        self.inspector_worlds
+            .retain(|(_, name), _| !name.starts_with(prefix));
+    }
+
+    fn inspection_boa(&mut self, scope: ScopeId) -> Option<&mut BoaPage> {
+        if let Some(key) = &self.selected_world
+            && scope == ScopeId::Frame(key.0)
+        {
+            return self.inspector_worlds.get_mut(key);
+        }
+        self.scope_boa(scope)
+    }
+
     /// Attach or remove the controller's cooperative cancellation flag.
     /// Only the selected frame can observe this handle.
     pub fn inspect_interrupt(
@@ -3458,7 +3507,7 @@ impl Page {
         scope: ScopeId,
         value: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     ) {
-        if let Some(boa) = self.scope_boa(scope) {
+        if let Some(boa) = self.inspection_boa(scope) {
             let _ = boa.context().replace_host_interrupt(value);
         }
     }
@@ -3659,7 +3708,7 @@ impl Page {
         encode_text: fn(String) -> String,
     ) -> Result<InspectionResult, String> {
         let boa = self
-            .scope_boa(scope)
+            .inspection_boa(scope)
             .ok_or("Execution context was destroyed.")?;
         let runtime = boa.runtime().clone();
         let previous = runtime.inspector_turn.replace(true);

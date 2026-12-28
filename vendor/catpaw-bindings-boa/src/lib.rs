@@ -137,6 +137,7 @@ impl HostHooks for Hooks {
 
 /// A Boa context set up as the script environment of one page.
 pub struct BoaPage {
+    isolated: bool,
     hooks: Rc<Hooks>,
     context: Rc<std::cell::RefCell<Context>>,
     runtime: Rc<Runtime>,
@@ -149,18 +150,26 @@ impl BoaPage {
     /// defaults to its first language, and in a seeded run (`random_seed`)
     /// `Math.random` and `crypto` draw from sequences of the realm's own.
     pub fn new(page: Rc<PageState>) -> Result<Self, String> {
-        Self::with_realm(page, Realm::Window)
+        Self::with_realm(page, Realm::Window, false)
+    }
+
+    /// A fresh global and wrapper cache for a debugger world. The owning
+    /// page retains its main window, channels and native microtask queue.
+    pub fn isolated(page: Rc<PageState>) -> Result<Self, String> {
+        Self::with_realm(page, Realm::Window, true)
     }
 
     /// Creates the realm of a dedicated worker whose state is `page`: the
     /// global object becomes its `DedicatedWorkerGlobalScope`, with the
     /// worker interfaces.
     pub fn new_worker(page: Rc<PageState>) -> Result<Self, String> {
-        Self::with_realm(page, Realm::Worker)
+        Self::with_realm(page, Realm::Worker, false)
     }
 
-    fn with_realm(page: Rc<PageState>, realm: Realm) -> Result<Self, String> {
-        catpaw_web::channels::attach(&page);
+    fn with_realm(page: Rc<PageState>, realm: Realm, isolated: bool) -> Result<Self, String> {
+        if !isolated {
+            catpaw_web::channels::attach(&page);
+        }
         let jobs = Jobs::new();
         jobs.set_idle(Box::new(|ctx| {
             rt::with_cx(ctx, |cx| {
@@ -212,13 +221,15 @@ impl BoaPage {
             .set_random_seed(seed.map(|seed| seed.rotate_left(17)));
 
         // Microtasks the page queues itself run in order with script's.
-        let queue = jobs.clone();
-        page.set_microtask_queue(move |task| {
-            queue.enqueue_microtask(PromiseJob::new(move |ctx| {
-                rt::with_cx(ctx, task);
-                Ok(JsValue::undefined())
-            }));
-        });
+        if !isolated {
+            let queue = jobs.clone();
+            page.set_microtask_queue(move |task| {
+                queue.enqueue_microtask(PromiseJob::new(move |ctx| {
+                    rt::with_cx(ctx, task);
+                    Ok(JsValue::undefined())
+                }));
+            });
+        }
         let runtime = Runtime::new(page, jobs);
         runtime.attach(&mut context);
         rt::install(&mut context, &runtime, realm)
@@ -265,13 +276,17 @@ impl BoaPage {
                 )
                 .unwrap_or(false)
         );
-        catpaw_web::crypto::seed_realm(&runtime.page, seed);
+        if !isolated {
+            catpaw_web::crypto::seed_realm(&runtime.page, seed);
+        }
         let context = Rc::new(std::cell::RefCell::new(context));
-        if realm == Realm::Window {
+        runtime.context.replace(Rc::downgrade(&context));
+        if !isolated && realm == Realm::Window {
             runtime.page.frames.publish_realm(&context);
         }
         let zone = runtime.page.config.timezone_name.clone();
         let mut page = Self {
+            isolated,
             context,
             runtime,
             hooks,
@@ -518,6 +533,8 @@ impl Drop for BoaPage {
     fn drop(&mut self) {
         // Roots released by the page's teardown are dropped with it.
         rt::release_roots();
-        catpaw_web::crypto::forget_realm(&self.runtime.page);
+        if !self.isolated {
+            catpaw_web::crypto::forget_realm(&self.runtime.page);
+        }
     }
 }

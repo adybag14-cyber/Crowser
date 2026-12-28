@@ -34,6 +34,7 @@ pub struct Browser {
     pub groups: HashMap<String, String>,
     pub devices: HashMap<String, V>,
     pub serial: u64,
+    pub(crate) crashed: std::collections::HashSet<String>,
     history: HashMap<String, History>,
     refs: HashMap<String, (String, NodeId)>,
     reverse: HashMap<(String, NodeId), String>,
@@ -54,6 +55,7 @@ impl Browser {
             groups: HashMap::new(),
             devices: HashMap::new(),
             serial: 0,
+            crashed: Default::default(),
             history: HashMap::new(),
             refs: HashMap::new(),
             reverse: HashMap::new(),
@@ -128,6 +130,7 @@ impl Browser {
             self.sync();
             self.current = name.to_owned();
             if previous != self.owner_id()
+                && !self.crashed.contains(name)
                 && let Some(jar) = self.contexts[&self.group()].jar.clone()
             {
                 let cookies = self.tab_mut()?.live()?.net().client().cookies();
@@ -180,6 +183,24 @@ impl Browser {
         self.refs.retain(|_, (id, _)| id != name);
         self.reverse.retain(|(id, _), _| id != name)
     }
+    /// Discard a renderer in response to an explicit controller command.
+    /// Keep the tab and history so the same target can be reloaded.
+    pub(crate) fn discard_renderer(&mut self) -> Result<()> {
+        let id = self.current.clone();
+        ensure!(
+            self.tabs.contains_key(&id),
+            "No independent renderer for this target"
+        );
+        self.sync();
+        self.invalidate(&id);
+        let tab = self.tab_mut()?;
+        tab.content = crate::page::Content::Static(Box::default());
+        tab.source = None;
+        tab.pending_images.clear();
+        self.crashed.insert(id);
+        Ok(())
+    }
+
     pub fn close(&mut self, name: &str) -> Result<()> {
         if name == self.current {
             self.sync()
@@ -196,6 +217,7 @@ impl Browser {
                 .remove(name)
                 .context("no_such_element: unknown tab")?;
         }
+        self.crashed.remove(name);
         self.history.remove(name);
         self.groups.remove(name);
         self.devices.remove(name);
@@ -349,6 +371,7 @@ impl Browser {
             .open(&j, true)?;
         let id = self.current.clone();
         self.invalidate(&id);
+        self.crashed.remove(&id);
         self.tabs.insert(id, tab);
         Ok(())
     }

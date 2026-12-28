@@ -1,6 +1,11 @@
 // Describe values in their owning realm. Property inspection uses descriptors
 // so that asking for a getter does not call the getter.
-((source, id, options, completion, thrown) => {
+(() => {
+  // Capture native promise and JSON operations before evaluating page code.
+  const Promise=globalThis.Promise, resolve=Promise.resolve.bind(Promise);
+  const JSON={parse:globalThis.JSON.parse, stringify:globalThis.JSON.stringify};
+  const map=Function.call.bind(Array.prototype.map);
+  const describe=(source, id, options, completion, thrown) => {
   const objects = globalThis.__crowserObjects ??= Object.create(null);
   const groups = globalThis.__crowserObjectGroups ??= Object.create(null);
   const group = options.objectGroup;
@@ -96,7 +101,7 @@
     return {result,internalProperties};
   }
   if (options.inspect) return inspect();
-  if (options.console && !thrown) return completion.map(reference);
+  if (options.console && !thrown) return map(completion,reference);
 
   function exception(error) {
     const description = String(error);
@@ -121,8 +126,12 @@
     if (thrown) return exception(completion);
     const value = completion;
     if (!options.wait) return wrap(value, options.byValue);
-    return Promise.resolve(value).then(v=>wrap(v, options.byValue),exception);
+    return resolve(value).then(v=>wrap(v, options.byValue),exception);
   } catch(error) {
     return exception(error);
   }
-})
+  };
+  describe.encode=(source,id,options)=>(value,thrown)=>
+    resolve(describe(source,id,options,value,thrown)).then(result=>JSON.stringify(result));
+  return describe;
+})()
