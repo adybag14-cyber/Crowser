@@ -880,7 +880,14 @@ impl LayoutTree {
                     top,
                     z,
                     layer,
-                    if layer { u64::from(n.to_taffy()) } else { 0 },
+                    if layer {
+                        self.paint_ranks
+                            .get(*n)
+                            .copied()
+                            .unwrap_or_else(|| u64::from(n.to_taffy()))
+                    } else {
+                        0
+                    },
                 )
             });
         }
@@ -1111,6 +1118,33 @@ impl LayoutTree {
                     }
                 }
                 prev = dom.prev_sibling(el);
+            }
+            // The static rectangle belongs to the fragment in which
+            // the hypothetical normal-flow box would have been placed.
+            // An exact end boundary stays on the preceding fragment.
+            let mut content = content;
+            if let Some(part) = self
+                .columns(parent)
+                .iter()
+                .find(|part| {
+                    let end = if mode.is_vertical() {
+                        part.source_start + part.destination.width
+                    } else {
+                        part.destination.bottom() - part.dy
+                    };
+                    block <= end + 0.001
+                })
+                .or_else(|| self.columns(parent).last())
+            {
+                if mode.is_vertical() {
+                    content.x += part.dx;
+                    content.y += part.destination.y;
+                    content.height = part.destination.height;
+                } else {
+                    content.x += part.destination.x;
+                    content.y += part.dy;
+                    content.width = part.destination.width;
+                }
             }
             // A block-level static position spans the containing content
             // box on its inline axis, even if both insets are auto.

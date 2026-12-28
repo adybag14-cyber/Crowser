@@ -91,6 +91,71 @@ pub(crate) fn build(
     let root_box = builder.make_box(root, style, None);
     builder.tree.root = Some(root_box);
     builder.fill(root_box, root);
+    if !builder.tree.paint_ranks.is_empty() {
+        // A descendant promoted to the enclosing stacking context keeps
+        // its flex/grid item's order. Ordinary positioned siblings use
+        // creation order, as they are attached after the in-flow boxes.
+        // Positioned descendants can be attached to an ancestor for
+        // sizing. Retain their actual parent in this traversal only.
+        let mut attach = std::collections::HashMap::<BoxId, Vec<BoxId>>::new();
+        let mut moved = std::collections::HashSet::new();
+        for (id, b) in &builder.tree.boxes {
+            if matches!(b.positioning, Positioning::Absolute | Positioning::Fixed)
+                && let Some(parent) = b
+                    .node
+                    .and_then(|n| dom.parent_element(n))
+                    .and_then(|n| builder.tree.box_of(n))
+                && Some(parent) != b.parent
+                && parent != id
+            {
+                attach.entry(parent).or_default().push(id);
+                moved.insert(id);
+            }
+        }
+        let mut next = 0;
+        let mut todo = vec![root_box];
+        while let Some(node) = todo.pop() {
+            let layout = &builder.tree.boxes[node];
+            let ordered = builder.tree.paint_ranks.get(node).is_some();
+            next += 1;
+            builder.tree.paint_ranks.insert(node, next);
+            let mut children = layout.children.clone();
+            if !moved.is_empty() {
+                children.retain(|child| !moved.contains(child));
+            }
+            if let Some(extras) = attach.remove(&node) {
+                children.extend(extras);
+            }
+            if !ordered
+                && children.iter().any(|c| {
+                    matches!(
+                        builder.tree.boxes[*c].positioning,
+                        Positioning::Absolute | Positioning::Fixed
+                    )
+                })
+            {
+                children.sort_by_key(|id| u64::from(id.to_taffy()));
+            } else if ordered {
+                children.sort_by_key(|id| {
+                    let child = &builder.tree.boxes[*id];
+                    (
+                        if child.node.is_none()
+                            || matches!(
+                                child.positioning,
+                                Positioning::Fixed | Positioning::Absolute
+                            )
+                        {
+                            0
+                        } else {
+                            child.style.clone_order()
+                        },
+                        u64::from(id.to_taffy()),
+                    )
+                });
+            }
+            todo.extend(children.into_iter().rev());
+        }
+    }
 
     // A backdrop is a sibling immediately below its originating element.
     // Use the ordinary viewport layout path for authored insets and sizes.
@@ -666,6 +731,24 @@ impl Builder<'_> {
             }
         }
         self.flush_run(container, &mut run, &mut children);
+        // CSS order is stable for equal values and affects layout, not
+        // the DOM or keyboard focus sequence. Anonymous items use zero.
+        if item_container {
+            let start = usize::from(self.tree.boxes[container].has_legend).min(children.len());
+            let values = &self.tree.boxes;
+            let key = |id: &BoxId| {
+                let b = &values[*id];
+                if b.node.is_none() {
+                    0
+                } else {
+                    b.style.clone_order()
+                }
+            };
+            if children[start..].iter().any(|id| key(id) != 0) {
+                children[start..].sort_by_key(key);
+                self.tree.paint_ranks.insert(container, 0);
+            }
+        }
         // Out-of-flow boxes attached while the children were built stay
         // after the in-flow ones.
         let container_box = &mut self.tree.boxes[container];

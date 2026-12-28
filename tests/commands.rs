@@ -9658,3 +9658,145 @@ fn scrolling_keeps_the_legend_stationary_and_preserves_layout_offsets() {
         ])
     );
 }
+
+#[test]
+fn positioned_children_use_the_static_column_including_exact_boundaries() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html>
+      <style>
+      section{position:relative;columns:3;column-fill:auto;column-gap:8px;height:80px;width:166px}
+      i{position:absolute;width:8px;height:9px}
+      </style><section><div></div><i></i></section>"#,
+        "--script",
+        r#"(()=>{
+         let item=document.querySelector("i");
+         return [44,80,81,132,160,175].map(n=>{
+             item.previousElementSibling.style.height=n+"px";
+             return [item.offsetLeft,item.offsetTop];
+         });
+      })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([[0, 44], [0, 80], [58, 1], [58, 52], [58, 80], [116, 15]])
+    );
+}
+
+#[test]
+fn a_last_child_forced_break_propagates_to_its_flex_row() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html>
+       <main style="columns:2;column-gap:0;width:100px;height:90px;column-fill:auto">
+       <section style="display:flex;flex-wrap:wrap">
+       <div style="height:68px;width:29px"><div style="break-after:column"></div></div>
+       <div style="width:21px"></div><div id=last style="height:90px;width:50px"></div>
+       </section></main>"#,
+        "--script",
+        r#"(()=>{
+           const r=last.getBoundingClientRect(),p=document.querySelector('main').getBoundingClientRect();
+           return [r.x-p.x,r.y-p.y,r.height];
+       })()"#,
+    ]);
+    assert_eq!(out, json!([50, 0, 90]));
+}
+
+#[test]
+fn order_changes_flex_and_grid_placement_without_reordering_the_dom() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html>
+      <style>main{display:flex;position:relative;width:120px;grid-auto-flow:column;grid-auto-columns:30px}
+        i{width:30px;height:20px}#a{order:2}#c{order:-1}
+      </style><main><i id=a></i><i id=b></i><i id=c></i><i id=d></i></main>"#,
+        "--script",
+        r#"(()=>{
+          const m=a.parentNode, offsets=()=>Array.from(m.children,k=>k.offsetLeft),first=offsets();
+          m.style.display="grid";const second=offsets();b.style.order="-3";
+          return [first,second,offsets(),m.firstElementChild.id,m.lastElementChild.id];
+      })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([[90, 30, 0, 60], [90, 30, 0, 60], [90, 0, 30, 60], "a", "d"])
+    );
+}
+
+#[test]
+fn promoted_descendants_follow_modified_paint_order_for_hit_testing() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+        main{display:grid}div{grid-area:1/1;width:90px;height:90px}i{display:block;position:relative;width:60px;height:60px}
+      </style><main><div id=a style="order:1"><i id=front></i></div><div><i id=back></i></div></main>"#,
+        "--script",
+        "(()=>{const hit=()=>document.elementFromPoint(20,20).id,one=hit();a.style.order='-1';return [one,hit()]})()",
+    ]);
+    assert_eq!(out, json!(["front", "back"]));
+}
+
+#[test]
+fn a_fragmented_flex_gap_stops_at_the_column_boundary() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html>
+       <style>
+        main{columns:3;column-fill:auto;column-gap:0;width:180px;height:80px}
+        section{display:flex;flex-direction:column;row-gap:15px}
+        i{height:80px}
+       </style>
+       <main><section><i></i><i></i><i></i></section></main>"#,
+        "--script",
+        r#"(()=>{
+         const origin=document.querySelector('main').getBoundingClientRect();
+         return Array.from(document.querySelectorAll("i"),e=>{
+           const r=e.getBoundingClientRect();return [r.x-origin.x,r.y-origin.y,r.width,r.height];
+         });
+       })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([[0, 0, 60, 80], [60, 0, 60, 80], [120, 0, 60, 80]])
+    );
+}
+
+#[test]
+fn flex_fragmentation_does_not_push_a_neighbor_past_a_fixed_height_item() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html>
+       <style>main{columns:2;column-fill:auto;column-gap:0;width:120px;height:80px}
+       section{display:flex;flex-direction:column}i{width:60px;display:inline-block}</style>
+       <main><section><div style="height:92px;line-height:0"><i style="height:60px"></i><i style="height:32px"></i></div>
+       <div id=next style="height:68px"></div></section></main>"#,
+        "--script",
+        r#"(()=>{
+         const r=next.getBoundingClientRect(),p=document.querySelector("main").getBoundingClientRect();
+         return [r.x-p.x,r.y-p.y,r.width,r.height];
+       })()"#,
+    ]);
+    assert_eq!(out, json!([60, 12, 60, 68]));
+}
+
+#[test]
+fn absolutely_positioned_descendants_keep_their_flex_items_paint_order() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+      main{display:flex;position:relative;width:80px;height:80px}
+      i{position:absolute;inset:0}
+    </style><main><div style="order:3" id=a><i id=front></i></div>
+    <div style="order:2"><i id=back></i></div></main>"#,
+        "--script",
+        "(()=>{const hit=()=>document.elementFromPoint(20,20).id,one=hit();a.style.order='1';return [one,hit()]})()",
+    ]);
+    assert_eq!(out, json!(["front", "back"]));
+}

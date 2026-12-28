@@ -227,6 +227,8 @@ pub struct LayoutTree {
     /// A viewport-positioned box can still be part of a nested paint
     /// group. Its layout parent and coordinates remain unchanged.
     pub(crate) viewport_layers: HashMap<BoxId, Vec<BoxId>>,
+    /// Order-modified traversal ranks for promoted stacking descendants.
+    paint_ranks: SecondaryMap<BoxId, u64>,
     pub(crate) top_layer: Vec<BoxId>,
     backdrop_owners: HashMap<BoxId, NodeId>,
     perspective_parents: HashMap<BoxId, BoxId>,
@@ -319,6 +321,7 @@ impl LayoutTree {
             root: None,
             oof_root: Vec::new(),
             viewport_layers: HashMap::new(),
+            paint_ranks: SecondaryMap::new(),
             top_layer: Vec::new(),
             backdrop_owners: HashMap::new(),
             perspective_parents: HashMap::new(),

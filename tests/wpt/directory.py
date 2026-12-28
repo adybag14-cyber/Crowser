@@ -35,7 +35,7 @@ def main():
     trial = args.lab / args.binary
     sha = hashlib.sha256(trial.read_bytes()).hexdigest()
     version = subprocess.check_output([str(trial), "version"], text=True).strip().split()[-1]
-    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+-dev\.[0-9]+", version):
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+-(?:dev|rc)\.[0-9]+", version):
         raise ValueError("Unexpected browser version")
     old = read(args.baseline)
     blood = read("blood-0.1.1")

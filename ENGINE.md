@@ -735,3 +735,7 @@ The window can stop foreground network work and its pending frame navigation. Th
 ### Baselines, legends and scroll offsets
 
 Taffy supplies each flex item’s actual line. The renderer uses the start or end line and that line’s shared baseline, with independent direction and wrap reversal. Multicolumn baselines are measured in the final column flow. A fieldset’s first eligible legend is measured at fit-content width above its inner layout. Its excess height comes out of a definite content area. Scrolling leaves the legend in place, and CSSOM offsets omit the offset parent’s scroll translation. Full legend border masking, intrinsic minimum sizes and some overflow cases remain incomplete.
+
+### Ordered layout and flex fragmentation
+
+Flex and grid item placement follows stable CSS order. Promoted paint layers inherit the traversal order of their formatting context, including positioned descendants attached elsewhere for layout. DOM order remains intact. A hypothetical position at a column boundary stays in the preceding fragment. A definite horizontal multicolumn flow can fragment each parallel flex line separately. Adjacent lines no longer inherit displacement from a neighboring column. Nested formatting contexts use the general break collector. Automatic balancing and vertical fragmentation still need further work.

@@ -1,6 +1,9 @@
 //! Lay out a continuous content flow at column width, then find a set
 //! of column boundaries. Geometry, hit testing and paint use the same
 //! translations. All rectangles are relative to the content box.
+#[path = "parallel.rs"]
+mod parallel;
+
 use super::*;
 use crate::{Positioning, Rect};
 use style::computed_values::{column_fill, column_wrap};
@@ -26,7 +29,7 @@ pub struct ColumnFragment {
     capacity: f32,
     /// Logical source coordinate before slicing, measured from the
     /// unfragmented content box.
-    pub(super) source_start: f32,
+    pub(crate) source_start: f32,
 }
 
 #[derive(Default)]
@@ -170,6 +173,10 @@ impl LayoutTree {
     /// its content to the fragmentainer edge. Reflect the extra space
     /// in both box geometry and line positions before painting.
     pub(crate) fn expand_fragments(&mut self) {
+        let containers: Vec<_> = self.column_fragments.keys().copied().collect();
+        for id in containers {
+            self.fragment_flex(id);
+        }
         for (&container, parts) in &mut self.column_fragments {
             if parts.len() < 2 || parts.iter().any(|p| p.vertical || p.row != 0) {
                 continue;
@@ -354,6 +361,65 @@ impl LayoutTree {
         bottom
     }
 
+    /// A forced break on the first or last in-flow child propagates
+    /// through the edge of its parent. Parallel flex lines break as a
+    /// unit on the row axis, even if the declaring item is shorter.
+    fn forced_boundary(&self, root: BoxId, mut node: BoxId, start: bool, mut top: f32) -> f32 {
+        let mut edge = if start {
+            top
+        } else {
+            top + self.boxes[node].layout.size.height
+        };
+        while let Some(parent) = self.boxes[node].parent {
+            if parent == root {
+                break;
+            }
+            let b = &self.boxes[parent];
+            if !self.columns(parent).is_empty() || self.clips_overflow(parent) {
+                break;
+            }
+            top -= self.boxes[node].layout.location.y;
+            let mut flow = b.children.iter().copied().filter(|&id| {
+                !matches!(
+                    self.boxes[id].positioning,
+                    Positioning::Fixed | Positioning::Absolute
+                )
+            });
+            if b.kind == BoxKind::Flex
+                && matches!(
+                    b.style.get_position().flex_direction,
+                    style::computed_values::flex_direction::T::Row
+                        | style::computed_values::flex_direction::T::RowReverse
+                )
+            {
+                let line = self.boxes[node].flex_line;
+                for id in flow {
+                    let item = &self.boxes[id];
+                    if item.flex_line != line {
+                        continue;
+                    }
+                    let y = top + item.layout.location.y;
+                    edge = if start {
+                        edge.min(y - item.layout.margin.top)
+                    } else {
+                        edge.max(y + item.layout.size.height + item.layout.margin.bottom)
+                    };
+                }
+                break;
+            }
+            if (if start { flow.next() } else { flow.next_back() }) != Some(node) {
+                break;
+            }
+            edge = if start {
+                top
+            } else {
+                top + b.layout.size.height
+            };
+            node = parent;
+        }
+        edge
+    }
+
     fn column_breaks(&self, id: BoxId, offset: f32) -> Breaks {
         let mut result = Breaks::default();
         let mut nodes = vec![(id, -offset)];
@@ -365,11 +431,16 @@ impl LayoutTree {
                     continue;
                 }
                 let force = |v| matches!(v, BreakBetween::Column | BreakBetween::Always);
-                if force(b.style.clone_break_before()) && top > EPS {
-                    result.forced.push(top);
-                }
-                if force(b.style.clone_break_after()) && bottom > EPS {
-                    result.forced.push(bottom);
+                for (start, value) in [
+                    (true, b.style.clone_break_before()),
+                    (false, b.style.clone_break_after()),
+                ] {
+                    if force(value) {
+                        let edge = self.forced_boundary(id, node, start, top);
+                        if edge > EPS {
+                            result.forced.push(edge);
+                        }
+                    }
                 }
                 let decoration = b.layout.border + b.layout.padding;
                 let first = decoration.top;
@@ -454,6 +525,20 @@ impl LayoutTree {
                     && (keep || avoid(item.style.clone_break_before()))
                 {
                     result.protected.push((prev_start, hi));
+                    // If a box is taller than one column, keep at least
+                    // its leading edge with the previous item. The rest
+                    // can still fragment internally.
+                    if lo > prev_start + EPS
+                        && hi > lo + EPS
+                        && (b.kind != BoxKind::Flex
+                            || matches!(
+                                b.style.get_position().flex_direction,
+                                style::computed_values::flex_direction::T::Column
+                                    | style::computed_values::flex_direction::T::ColumnReverse
+                            ))
+                    {
+                        result.protected.push((prev_start, hi.min(lo + 1.0)));
+                    }
                 }
                 if node != id
                     && b.children.len() == 1
