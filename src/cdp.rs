@@ -32,6 +32,8 @@ mod fetch;
 mod frame_scopes;
 #[path = "cdp_hub.rs"]
 mod hub;
+#[path = "cdp_modal.rs"]
+mod modal;
 #[path = "cdp_network.rs"]
 mod network;
 #[path = "cdp_popups.rs"]

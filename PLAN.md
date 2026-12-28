@@ -678,3 +678,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Route controlled iframe and stylesheet requests through service workers with network fallback, client identity and unregister coverage.
 
 - [x] Isolate debugger globals and node wrappers, restore event identity across worlds and verify renderer disposal and reload.
+
+- [x] Keep a modal script suspended during navigation and evaluation in a second tab. Validate prompt results and both tabs’ retained state.

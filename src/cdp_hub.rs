@@ -109,6 +109,8 @@ impl Hub {
 }
 
 fn run(mut options: Options, queue: mpsc::Receiver<Work>, busy: Busy) {
+    let queue = std::rc::Rc::new(queue);
+    let backlog = std::rc::Rc::new(std::cell::RefCell::new(std::collections::VecDeque::new()));
     let mut clients: HashMap<u64, Client> = HashMap::new();
     let mut browser = None;
     let startup = options.no_first_page;
@@ -152,7 +154,10 @@ fn run(mut options: Options, queue: mpsc::Receiver<Work>, busy: Busy) {
                 }
             }
         }
-        let item = if let Some(deadline) = deadline {
+        let next = backlog.borrow_mut().pop_front();
+        let item = if let Some(work) = next {
+            work
+        } else if let Some(deadline) = deadline {
             match queue.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
             {
                 Ok(item) => item,
@@ -277,7 +282,21 @@ fn run(mut options: Options, queue: mpsc::Receiver<Work>, busy: Busy) {
                 } else {
                     None
                 };
+                let siblings = dialog_page
+                    .as_ref()
+                    .and_then(|_| {
+                        super::modal::Siblings::park(
+                            c,
+                            &options,
+                            &scope,
+                            message["method"].as_str().unwrap_or(""),
+                        )
+                    })
+                    .map(|side| std::rc::Rc::new(std::cell::RefCell::new(side)));
                 if let Some(page) = &dialog_page {
+                    let siblings = siblings.clone();
+                    let backlog = backlog.clone();
+                    let queue = queue.clone();
                     let answers = client.answers.clone();
                     let busy = busy.clone();
                     let sid = sid.to_string();
@@ -305,7 +324,42 @@ fn run(mut options: Options, queue: mpsc::Receiver<Work>, busy: Busy) {
                             "type":kind,"message":text,"defaultPrompt":default,"hasBrowserHandler":true}),
                             );
                             let (accept, response) = if shown {
-                                recv.recv_timeout(timeout).unwrap_or_default()
+                                if let Some(siblings) = &siblings {
+                                    let start = std::time::Instant::now();
+                                    loop {
+                                        let left = timeout.saturating_sub(start.elapsed());
+                                        if left.is_zero() {
+                                            break (false, None);
+                                        }
+                                        match recv.recv_timeout(left.min(Duration::from_millis(4)))
+                                        {
+                                            Ok(answer) => break answer,
+                                            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                                                break (false, None);
+                                            }
+                                            Err(mpsc::RecvTimeoutError::Timeout) => {}
+                                        }
+                                        let mut side = siblings.borrow_mut();
+                                        side.poll(&answers);
+                                        if backlog.borrow().len() >= 128 {
+                                            continue;
+                                        }
+                                        match queue.try_recv() {
+                                            Ok(Work::Command(client, v))
+                                                if client == id && side.accepts(&v) =>
+                                            {
+                                                side.command(v, &answers);
+                                            }
+                                            Ok(work) => backlog.borrow_mut().push_back(work),
+                                            Err(mpsc::TryRecvError::Empty) => {}
+                                            Err(mpsc::TryRecvError::Disconnected) => {
+                                                break (false, None);
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    recv.recv_timeout(timeout).unwrap_or_default()
+                                }
                             } else {
                                 (false, None)
                             };
@@ -332,6 +386,12 @@ fn run(mut options: Options, queue: mpsc::Receiver<Work>, busy: Busy) {
                 let complete = c.evaluations.len() == outstanding;
                 if let Some(page) = dialog_page {
                     page.dialog_callback.borrow_mut().take();
+                }
+                if let Some(side) = siblings {
+                    std::rc::Rc::into_inner(side)
+                        .expect("dialog callback released")
+                        .into_inner()
+                        .restore(c);
                 }
                 *busy.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 c.interrupt = None;

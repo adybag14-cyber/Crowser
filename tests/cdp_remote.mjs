@@ -698,6 +698,40 @@ try {
     await send("Target.closeTarget",{targetId});
     console.log("Renderer disposal, pending command invalidation and same-target recovery passed");
   }
+  {
+    const context=await send("Target.createBrowserContext");
+    try {
+      const open=async()=>{
+        const {targetId}=await send("Target.createTarget",{...context,url:"about:blank"});
+        const {sessionId}=await send("Target.attachToTarget",{targetId,flatten:true});
+        await send("Page.enable",{},sessionId);
+        await send("Runtime.enable",{},sessionId);
+        return (method,params)=>send(method,params,sessionId);
+      };
+      const a=await open(),b=await open();
+      const opening=new Promise(done=>{onDialog=done});
+      let finished=false;
+      const result=a("Runtime.evaluate",{expression:"self.answer=prompt('Continue?', 'ok');answer"})
+        .then(r=>{finished=true;return r.result.value});
+      assert.equal((await opening).message,"Continue?");
+      onDialog=null;
+      const second=await b("Page.navigate",{url:"data:text/html,<title>Sibling</title>"});
+      assert.equal(second.errorText,undefined);
+      assert.equal((await b("Runtime.evaluate",{expression:"self.held=7;document.title"})).result.value,"Sibling");
+      const deferred=b("Runtime.evaluate",{expression:"new Promise(f=>self.ready=f)",awaitPromise:true});
+      await b("Runtime.evaluate",{expression:"ready(23)"});
+      assert.equal((await deferred).result.value,23);
+      assert.equal(finished,false);
+      await a("Page.handleJavaScriptDialog",{accept:true,promptText:"continue"});
+      assert.equal(await result,"continue");
+      assert.equal((await b("Runtime.evaluate",{expression:"held"})).result.value,7);
+      assert.equal((await a("Runtime.evaluate",{expression:"answer"})).result.value,"continue");
+      console.log("A dialog pauses only its owning page while another tab navigates and settles promises");
+    }finally{
+      onDialog=null;
+      await send("Target.disposeBrowserContext",context);
+    }
+  }
   const {targetId:kept}=await send("Target.createTarget",{url:"about:blank"});
   const {browserContextId}=await send("Target.createBrowserContext",{disposeOnDetach:true});
   const {targetId:transient}=await send("Target.createTarget",{url:"about:blank",browserContextId});

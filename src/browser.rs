@@ -179,6 +179,51 @@ impl Browser {
         }
         Ok(self.current.clone())
     }
+    /// Move the actual tab and its history, never clone or recreate the
+    /// document. This is only used to keep unrelated tabs responsive while
+    /// the owning controller is inside a synchronous modal callback.
+    pub(crate) fn lend_tab(&mut self, name: &str, dest: &mut Browser) {
+        if let Some(tab) = self.tabs.remove(name) {
+            dest.tabs.insert(name.into(), tab);
+        }
+        if let Some(history) = self.history.remove(name) {
+            dest.history.insert(name.into(), history);
+        }
+        if let Some(device) = self.devices.remove(name) {
+            dest.devices.insert(name.into(), device);
+        }
+        if let Some(group) = self.groups.get(name) {
+            dest.groups.insert(name.into(), group.clone());
+            if let Some(ctx) = self.contexts.get(group) {
+                dest.contexts
+                    .entry(group.clone())
+                    .or_insert_with(|| ctx.clone());
+            }
+        }
+    }
+
+    pub(crate) fn restore_tabs(&mut self, mut other: Browser, processed: bool) {
+        if processed {
+            other.sync();
+            for id in other.tabs.keys() {
+                self.invalidate(id)
+            }
+            // Commits in a different context must not overwrite the modal
+            // page's unfinished document state.
+            for (group, ctx) in other.contexts {
+                if group != self.group() {
+                    self.contexts.insert(group, ctx);
+                }
+            }
+            self.serial = self.serial.max(other.serial);
+        }
+        self.tabs.append(&mut other.tabs);
+        self.history.extend(other.history);
+        self.devices.extend(other.devices);
+        self.groups.extend(other.groups);
+        self.popups.append(&mut other.popups);
+    }
+
     fn invalidate(&mut self, name: &str) {
         self.refs.retain(|_, (id, _)| id != name);
         self.reverse.retain(|(id, _), _| id != name)

@@ -793,3 +793,7 @@ A claimed registration can answer same-origin in-scope iframe GETs and linked CS
 ### Debugger worlds and renderer disposal
 
 Named inspector worlds have their own Boa globals and wrappers over the selected frame’s DOM. An attribute mutation is visible to other worlds. JavaScript properties on the node wrapper and changes to built-in prototypes stay local to the world. Input listeners run with their registering wrappers. The controller’s Page.crash and internal debug URL discard the page realm, invalidate pending evaluations and retain a reloadable target. They operate on Crowser’s in-process renderer and leave the controller running. Full world-specific preload timing, bindings and multi-session lifecycle are incomplete.
+
+### Dialogs and independent tabs
+
+The in-process scheduler can temporarily lend an independent tab to a second command loop on the same thread while a dialog holds the first renderer. Navigation, inspection and input on an attached sibling can proceed while the first page’s script remains suspended. This is restricted to independent tabs on the same flattened connection. Nested dialogs, paused routing and multiple concurrent controllers remain limited.
