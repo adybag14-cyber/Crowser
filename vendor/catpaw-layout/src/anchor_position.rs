@@ -8,9 +8,10 @@ use std::collections::HashMap;
 use style::Atom;
 use style::logical_geometry::WritingMode;
 use style::values::DashedIdent;
+use style::values::computed::position::AnchorSide;
 use style::values::computed::{Inset, Length, LengthPercentage, Margin, MaxSize, Size};
 use style::values::generics::NonNegative;
-use style::values::generics::length::{AnchorSizeKeyword as Dimension, GenericAnchorSizeFunction};
+use style::values::generics::length::AnchorSizeKeyword as Dimension;
 use style::values::generics::position::{AnchorSideKeyword as Side, GenericAnchorSide};
 use style::values::specified::position::{
     PositionAnchorKeyword, PositionAreaAxis, PositionAreaTrack,
@@ -26,24 +27,30 @@ struct Track {
     start: f32,
     end: f32,
     center: f32,
+    extent: f32,
     kind: PositionAreaTrack,
 }
 impl Track {
     fn new(kind: Option<PositionAreaTrack>, start: f32, end: f32, extent: f32) -> Self {
         use PositionAreaTrack::*;
         let kind = kind.unwrap_or(Center);
+        // The outer grid lines expand to include anchors outside the
+        // containing block. Neither side track may acquire negative size.
+        let low = start.min(0.);
+        let high = end.max(extent);
         let (a, b) = match kind {
-            Start => (0., start),
-            End => (end, extent),
+            Start => (low, start),
+            End => (end, high),
             Center => (start, end),
-            SpanStart => (0., end),
-            SpanEnd => (start, extent),
-            SpanAll => (0., extent),
+            SpanStart => (low, end),
+            SpanEnd => (start, high),
+            SpanAll => (low, high),
         };
         Self {
             start: a,
             end: b.max(a),
             center: (start + end) / 2.,
+            extent,
             kind,
         }
     }
@@ -68,27 +75,45 @@ impl Track {
         let b = resolve(after);
         let low = self.start + a;
         let high = self.end - b - size;
-        let coord = match (before.is_auto(), after.is_auto()) {
-            (true, false) => high,
-            (false, true) => low,
-            _ => {
-                let start = if reverse { high } else { low };
-                let end = if reverse { low } else { high };
-                match align.value() {
-                    A::START | A::FLEX_START | A::SELF_START => start,
-                    A::END | A::FLEX_END | A::SELF_END => end,
-                    A::LEFT => low,
-                    A::RIGHT => high,
-                    A::CENTER => (low + high) / 2.,
-                    A::ANCHOR_CENTER => self.center - size / 2.,
-                    _ => match self.kind {
-                        Start | SpanStart => high,
-                        End | SpanEnd => low,
-                        Center | SpanAll => self.center - size / 2.,
-                    },
+        let start = if reverse { high } else { low };
+        let end = if reverse { low } else { high };
+        let single = before.is_auto() != after.is_auto();
+        let normal = matches!(align.value(), A::AUTO | A::NORMAL);
+        let mut coord = match align.value() {
+            A::START | A::FLEX_START | A::SELF_START | A::STRETCH => start,
+            A::END | A::FLEX_END | A::SELF_END => end,
+            A::LEFT => low,
+            A::RIGHT => high,
+            A::CENTER => (low + high) / 2.,
+            A::ANCHOR_CENTER => self.center - size / 2.,
+            _ if single => {
+                if before.is_auto() {
+                    high
+                } else {
+                    low
                 }
             }
+            _ => match self.kind {
+                Start | SpanStart => high,
+                End | SpanEnd => low,
+                Center => (low + high) / 2.,
+                SpanAll => self.center - size / 2.,
+            },
         };
+        if align.value() == A::ANCHOR_CENTER && !align.contains(A::UNSAFE) && low <= high {
+            coord = coord.clamp(low, high);
+        }
+        if align.contains(A::SAFE) && high < low {
+            coord = start;
+        } else if !align.intersects(A::SAFE | A::UNSAFE) && !(single && normal) {
+            // Default overflow alignment can shift a box back inside the
+            // original containing block without changing its used insets.
+            let first = low.min(0.);
+            let last = high.max(self.extent - size);
+            if first <= last {
+                coord = coord.clamp(first, last);
+            }
+        }
         (coord, [a, b])
     }
 }
@@ -220,6 +245,15 @@ impl Resolver<'_> {
             let mut allowed = true;
             while let Some(a) = at {
                 let ancestor = self.tree.get(a);
+                // A common positioned ancestor does not make its in-flow
+                // descendants later positioned siblings of the query box.
+                if a != self.id
+                    && ancestor
+                        .node
+                        .is_some_and(|n| self.dom.ancestors(self.node).any(|d| d == n))
+                {
+                    break;
+                }
                 if a == self.id
                     || (index >= self.index
                         && matches!(
@@ -250,9 +284,9 @@ impl Resolver<'_> {
         None
     }
 
-    fn dimension<T>(&self, func: &GenericAnchorSizeFunction<T>, x: bool) -> Option<f32> {
-        let r = self.target(Some(&func.target_element.value))?;
-        let horizontal = match func.size {
+    fn dimension(&self, target: &DashedIdent, size: Dimension, x: bool) -> Option<f32> {
+        let r = self.target(Some(target))?;
+        let horizontal = match size {
             Dimension::Width => true,
             Dimension::Height => false,
             Dimension::None => x,
@@ -264,98 +298,142 @@ impl Resolver<'_> {
         Some(if horizontal { r.width } else { r.height })
     }
 
-    fn inset(&self, value: &Inset, x: bool, end: bool) -> Option<Inset> {
-        let (target, degree, fallback) = match value {
-            Inset::AnchorFunction(f) => {
-                let fraction = match f.side {
-                    GenericAnchorSide::Percentage(p) => {
-                        Some(if reverse(self.mode, x) { 1. - p.0 } else { p.0 })
-                    }
-                    GenericAnchorSide::Keyword(k) => match k {
-                        Side::Left if x => Some(0.),
-                        Side::Top if !x => Some(0.),
-                        Side::Right if x => Some(1.),
-                        Side::Bottom if !x => Some(1.),
-                        Side::Center => Some(0.5),
-                        Side::Inside => Some(if end { 1. } else { 0. }),
-                        Side::Outside => Some(if end { 0. } else { 1. }),
-                        Side::Start | Side::End => {
-                            Some(if reverse(self.mode, x) == (k == Side::Start) {
-                                1.
-                            } else {
-                                0.
-                            })
-                        }
-                        Side::SelfStart | Side::SelfEnd => {
-                            Some(if reverse(self.own, x) == (k == Side::SelfStart) {
-                                1.
-                            } else {
-                                0.
-                            })
-                        }
-                        _ => None,
-                    },
-                };
-                (
-                    self.target(Some(&f.target_element.value)),
-                    fraction,
-                    &f.fallback,
-                )
+    fn anchor_offset(
+        &self,
+        name: &DashedIdent,
+        side: AnchorSide,
+        x: bool,
+        end: bool,
+    ) -> Option<f32> {
+        let r = self.target(Some(name))?;
+        let fraction = match side {
+            GenericAnchorSide::Percentage(p) => {
+                Some(if reverse(self.mode, x) { 1. - p.0 } else { p.0 })
             }
-            Inset::AnchorSizeFunction(f) => {
-                return Some(
-                    self.dimension(f, x)
-                        .map(|n| Inset::LengthPercentage(px(n)))
-                        .or_else(|| f.fallback.as_ref().cloned())
-                        .unwrap_or(Inset::Auto),
-                );
+            GenericAnchorSide::Keyword(k) => match k {
+                Side::Left if x => Some(0.),
+                Side::Top if !x => Some(0.),
+                Side::Right if x => Some(1.),
+                Side::Bottom if !x => Some(1.),
+                Side::Center => Some(0.5),
+                Side::Inside => Some(if end { 1. } else { 0. }),
+                Side::Outside => Some(if end { 0. } else { 1. }),
+                Side::Start | Side::End => Some(if reverse(self.mode, x) == (k == Side::Start) {
+                    1.
+                } else {
+                    0.
+                }),
+                Side::SelfStart | Side::SelfEnd => {
+                    Some(if reverse(self.own, x) == (k == Side::SelfStart) {
+                        1.
+                    } else {
+                        0.
+                    })
+                }
+                _ => None,
+            },
+        }?;
+        let (point, extent) = if x {
+            (r.x + r.width * fraction, self.containing.width)
+        } else {
+            (r.y + r.height * fraction, self.containing.height)
+        };
+        Some(if end { extent - point } else { point })
+    }
+
+    fn math(&self, lp: &LengthPercentage, x: bool, end: bool) -> Option<LengthPercentage> {
+        lp.substitute_anchors(
+            &|name, side| self.anchor_offset(name, side, x, end).map(Length::new),
+            &|name, size| self.dimension(name, size, x).map(Length::new),
+        )
+    }
+
+    fn inset(&self, value: &Inset, x: bool, end: bool) -> Option<Inset> {
+        let fallback = |v: &Inset| self.inset(v, x, end).unwrap_or_else(|| v.clone());
+        let result = match value {
+            Inset::AnchorFunction(f) => self
+                .anchor_offset(&f.target_element.value, f.side.clone(), x, end)
+                .map(|n| Inset::LengthPercentage(px(n)))
+                .or_else(|| f.fallback.as_ref().map(fallback)),
+            Inset::AnchorSizeFunction(f) => self
+                .dimension(&f.target_element.value, f.size, x)
+                .map(|n| Inset::LengthPercentage(px(n)))
+                .or_else(|| f.fallback.as_ref().map(fallback)),
+            Inset::AnchorContainingCalcFunction(lp) => {
+                self.math(lp, x, end).map(Inset::LengthPercentage)
             }
             _ => return None,
         };
-        Some(if let (Some(r), Some(p)) = (target, degree) {
-            let (point, extent) = if x {
-                (r.x + r.width * p, self.containing.width)
-            } else {
-                (r.y + r.height * p, self.containing.height)
-            };
-            Inset::LengthPercentage(px(if end { extent - point } else { point }))
-        } else {
-            fallback.as_ref().cloned().unwrap_or(Inset::Auto)
-        })
+        Some(result.unwrap_or(Inset::Auto))
     }
 
     fn size(&self, value: &Size, x: bool) -> Option<Size> {
+        if let Size::AnchorContainingCalcFunction(lp) = value {
+            return Some(
+                self.math(&lp.0, x, false)
+                    .map(NonNegative)
+                    .map(Size::LengthPercentage)
+                    .unwrap_or(Size::Auto),
+            );
+        }
         let Size::AnchorSizeFunction(f) = value else {
             return None;
         };
         Some(
-            self.dimension(f, x)
+            self.dimension(&f.target_element.value, f.size, x)
                 .map(|n| Size::LengthPercentage(NonNegative(px(n))))
-                .or_else(|| f.fallback.as_ref().cloned())
+                .or_else(|| {
+                    f.fallback
+                        .as_ref()
+                        .map(|v| self.size(v, x).unwrap_or_else(|| v.clone()))
+                })
                 .unwrap_or(Size::Auto),
         )
     }
 
     fn maximum(&self, value: &MaxSize, x: bool) -> Option<MaxSize> {
+        if let MaxSize::AnchorContainingCalcFunction(lp) = value {
+            return Some(
+                self.math(&lp.0, x, false)
+                    .map(NonNegative)
+                    .map(MaxSize::LengthPercentage)
+                    .unwrap_or(MaxSize::None),
+            );
+        }
         let MaxSize::AnchorSizeFunction(f) = value else {
             return None;
         };
         Some(
-            self.dimension(f, x)
+            self.dimension(&f.target_element.value, f.size, x)
                 .map(|n| MaxSize::LengthPercentage(NonNegative(px(n))))
-                .or_else(|| f.fallback.as_ref().cloned())
+                .or_else(|| {
+                    f.fallback
+                        .as_ref()
+                        .map(|v| self.maximum(v, x).unwrap_or_else(|| v.clone()))
+                })
                 .unwrap_or(MaxSize::None),
         )
     }
 
     fn margin(&self, value: &Margin, x: bool) -> Option<Margin> {
+        if let Margin::AnchorContainingCalcFunction(lp) = value {
+            return Some(
+                self.math(lp, x, false)
+                    .map(Margin::LengthPercentage)
+                    .unwrap_or(Margin::LengthPercentage(px(0.))),
+            );
+        }
         let Margin::AnchorSizeFunction(f) = value else {
             return None;
         };
         Some(
-            self.dimension(f, x)
+            self.dimension(&f.target_element.value, f.size, x)
                 .map(|n| Margin::LengthPercentage(px(n)))
-                .or_else(|| f.fallback.as_ref().cloned())
+                .or_else(|| {
+                    f.fallback
+                        .as_ref()
+                        .map(|v| self.margin(v, x).unwrap_or_else(|| v.clone()))
+                })
                 .unwrap_or(Margin::LengthPercentage(px(0.))),
         )
     }
@@ -489,6 +567,77 @@ impl LayoutTree {
 
     /// Resolve against physical coordinates once in-flow layout has settled.
     /// Never modify Stylo's shared declaration or a different element's style.
+    // Anchor positioning uses the in-flow padding extent of the scroll
+    // container. The anchored box and other out-of-flow children cannot
+    // contribute to their own available size. Exclude relative shifts and
+    // transforms, which affect painting but not this extent.
+    fn scrollable_anchor_area(&self, parent: BoxId, client: Rect) -> Rect {
+        let b = self.get(parent);
+        let padding = b.layout.padding;
+        let border = b.layout.border;
+        let [rx, ry] = self.scroll_reversed(parent);
+        let mut width = client.width;
+        let mut height = client.height;
+        let displacement = |start: &Inset, end: &Inset, basis: f32| {
+            let resolve = |v: &Inset| match v {
+                Inset::LengthPercentage(lp) => Some(lp.resolve(Length::new(basis)).px()),
+                _ => None,
+            };
+            resolve(start).unwrap_or_else(|| -resolve(end).unwrap_or(0.))
+        };
+        for &child in self.children(parent) {
+            let c = self.get(child);
+            if matches!(c.positioning, Positioning::Absolute | Positioning::Fixed) {
+                continue;
+            }
+            let l = c.layout;
+            let mut x = l.location.x - border.left;
+            let mut y = l.location.y - border.top;
+            if c.positioning == Positioning::Relative {
+                let p = c.style.get_position();
+                x -= displacement(
+                    &p.left,
+                    &p.right,
+                    client.width - padding.left - padding.right,
+                );
+                y -= displacement(
+                    &p.top,
+                    &p.bottom,
+                    client.height - padding.top - padding.bottom,
+                );
+            }
+            width = width.max(if rx {
+                client.width - x + l.margin.left + padding.left
+            } else {
+                x + l.size.width + l.margin.right + padding.right
+            });
+            height = height.max(if ry {
+                client.height - y + l.margin.top + padding.top
+            } else {
+                y + l.size.height + l.margin.bottom + padding.bottom
+            });
+        }
+        if let Some(text) = &b.inline {
+            let (w, h) = if b.style.writing_mode.is_vertical() {
+                (text.height, text.layout.full_width())
+            } else {
+                (text.layout.full_width(), text.height)
+            };
+            width = width.max(w + padding.left + padding.right);
+            height = height.max(h + padding.top + padding.bottom);
+        }
+        Rect::new(
+            if rx { client.right() - width } else { client.x },
+            if ry {
+                client.bottom() - height
+            } else {
+                client.y
+            },
+            width,
+            height,
+        )
+    }
+
     pub(crate) fn resolve_position_anchors(
         &mut self,
         dom: &Dom,
@@ -547,6 +696,9 @@ impl LayoutTree {
             }
             use style::values::specified::position::PositionTryOrder as Order;
             let mode = self.get(parent.unwrap_or(root)).style.writing_mode;
+            let scroll_area = parent
+                .filter(|&p| self.is_scroll_container(p))
+                .map(|p| self.scrollable_anchor_area(p, containing));
             let previous = self.boxes[id].layout;
             let original = self.boxes[id].style.clone();
             let pos = original.get_position();
@@ -570,7 +722,23 @@ impl LayoutTree {
                     mode,
                     own: candidate.writing_mode,
                 };
-                let reference = resolver.target_box(None);
+                let mut resolver = resolver;
+                let regular = containing;
+                let mut reference = resolver.target_box(None);
+                let mut size = size;
+                let containing = if let (Some(scroll), Some((target, r))) = (scroll_area, reference)
+                {
+                    size.width += scroll.width - regular.width;
+                    size.height += scroll.height - regular.height;
+                    resolver.containing = scroll;
+                    reference = Some((
+                        target,
+                        r.translate(regular.x - scroll.x, regular.y - scroll.y),
+                    ));
+                    scroll
+                } else {
+                    regular
+                };
                 let area = reference
                     .filter(|_| !candidate.get_position().position_area.is_none())
                     .map(|(_, r)| {
@@ -584,7 +752,6 @@ impl LayoutTree {
                     });
                 // An explicit anchor() inset is relative to the selected
                 // area, not to the unmodified containing block.
-                let mut resolver = resolver;
                 if let Some(a) = area {
                     resolver.containing = Rect::new(
                         containing.x + a.horizontal.start,
@@ -599,6 +766,63 @@ impl LayoutTree {
                 let static_y = pos.top.is_auto() && pos.bottom.is_auto();
                 tree.boxes[id].style = resolved.clone();
                 tree.boxes[id].cache.clear();
+                use style::values::specified::align::AlignFlags as A;
+                let (jx, jy) = if mode.is_vertical() {
+                    (pos.align_self.0, pos.justify_self.0)
+                } else {
+                    (pos.justify_self.0, pos.align_self.0)
+                };
+                let center_x = reference.is_some() && jx.value() == A::ANCHOR_CENTER;
+                let center_y = reference.is_some() && jy.value() == A::ANCHOR_CENTER;
+                if area.is_some() || center_x || center_y {
+                    // The selected area makes auto insets and margins
+                    // definite zeroes. Feed the inset pair to the sizing
+                    // algorithm on stretched axes, preserving auto on
+                    // fit-content axes and for default alignment below.
+
+                    let mut sizing = resolved.clone();
+                    let used = Arc::make_mut(&mut sizing);
+                    let m = resolved.get_margin();
+                    let margins = used.mutate_margin();
+                    if (area.is_some() || center_x) && m.margin_left.is_auto() {
+                        margins.set_margin_left(Margin::LengthPercentage(px(0.)));
+                    }
+                    if (area.is_some() || center_x) && m.margin_right.is_auto() {
+                        margins.set_margin_right(Margin::LengthPercentage(px(0.)));
+                    }
+                    if (area.is_some() || center_y) && m.margin_top.is_auto() {
+                        margins.set_margin_top(Margin::LengthPercentage(px(0.)));
+                    }
+                    if (area.is_some() || center_y) && m.margin_bottom.is_auto() {
+                        margins.set_margin_bottom(Margin::LengthPercentage(px(0.)));
+                    }
+                    let axes = used.mutate_position();
+                    // Zero auto insets for anchor-center constrain the
+                    // available space without stretching an auto-sized box.
+                    if center_x && matches!(pos.width, Size::Auto) {
+                        axes.set_width(Size::FitContent);
+                    }
+                    if center_y && matches!(pos.height, Size::Auto) {
+                        axes.set_height(Size::FitContent);
+                    }
+                    if (area.is_some() && jx.value() == A::STRETCH) || center_x {
+                        if pos.left.is_auto() {
+                            axes.set_left(Inset::LengthPercentage(px(0.)));
+                        }
+                        if pos.right.is_auto() {
+                            axes.set_right(Inset::LengthPercentage(px(0.)));
+                        }
+                    }
+                    if (area.is_some() && jy.value() == A::STRETCH) || center_y {
+                        if pos.top.is_auto() {
+                            axes.set_top(Inset::LengthPercentage(px(0.)));
+                        }
+                        if pos.bottom.is_auto() {
+                            axes.set_bottom(Inset::LengthPercentage(px(0.)));
+                        }
+                    }
+                    tree.boxes[id].style = sizing;
+                }
                 if let Some(area) = area {
                     let track = taffy::Size {
                         width: area.horizontal.size(),
@@ -607,11 +831,6 @@ impl LayoutTree {
                     tree.layout_absolute_child(id, track, taffy::Rect::zero(), taffy::Rect::zero());
                     let l = &mut tree.boxes[id].layout;
                     let margin = l.margin;
-                    let (jx, jy) = if mode.is_vertical() {
-                        (pos.align_self.0, pos.justify_self.0)
-                    } else {
-                        (pos.justify_self.0, pos.align_self.0)
-                    };
                     let (x, [left, right]) = area.horizontal.offset(
                         &pos.left,
                         &pos.right,
@@ -628,6 +847,7 @@ impl LayoutTree {
                     );
                     l.location.x = border.left + x + margin.left;
                     l.location.y = border.top + y + margin.top;
+                    tree.boxes[id].style = resolved.clone();
                     tree.area_insets.insert(id, [top, right, bottom, left]);
                 } else {
                     tree.layout_absolute_child(id, size, border, pb);
@@ -638,26 +858,55 @@ impl LayoutTree {
                         tree.boxes[id].layout.location.y = previous.location.y;
                     }
                     if let Some((_, a)) = reference {
-                        use style::values::specified::align::AlignFlags as A;
                         let l = &mut tree.boxes[id].layout;
-                        let (x, y) = if mode.is_vertical() {
-                            (pos.align_self.0, pos.justify_self.0)
-                        } else {
-                            (pos.justify_self.0, pos.align_self.0)
-                        };
-                        if x.value() == A::ANCHOR_CENTER {
+                        if center_x {
+                            let track = Track::new(
+                                Some(PositionAreaTrack::SpanAll),
+                                a.x,
+                                a.right(),
+                                containing.width,
+                            );
                             l.location.x = border.left
-                                + a.x
-                                + (a.width - l.size.width + l.margin.left - l.margin.right) * 0.5;
+                                + l.margin.left
+                                + track
+                                    .offset(
+                                        &pos.left,
+                                        &pos.right,
+                                        jx,
+                                        l.size.width + l.margin.left + l.margin.right,
+                                        reverse(mode, true),
+                                    )
+                                    .0;
                         }
-                        if y.value() == A::ANCHOR_CENTER {
+                        if center_y {
+                            let track = Track::new(
+                                Some(PositionAreaTrack::SpanAll),
+                                a.y,
+                                a.bottom(),
+                                containing.height,
+                            );
                             l.location.y = border.top
-                                + a.y
-                                + (a.height - l.size.height + l.margin.top - l.margin.bottom) * 0.5;
+                                + l.margin.top
+                                + track
+                                    .offset(
+                                        &pos.top,
+                                        &pos.bottom,
+                                        jy,
+                                        l.size.height + l.margin.top + l.margin.bottom,
+                                        reverse(mode, false),
+                                    )
+                                    .0;
                         }
                     }
                 }
-                (reference, area)
+                let l = &mut tree.boxes[id].layout;
+                if !static_x || area.is_some() || center_x {
+                    l.location.x += containing.x - regular.x;
+                }
+                if !static_y || area.is_some() || center_y {
+                    l.location.y += containing.y - regular.y;
+                }
+                (reference, area, containing)
             };
             let parent_node = parent.and_then(|p| self.boxes[p].node);
             let option = |slot: usize| {
@@ -687,14 +936,14 @@ impl LayoutTree {
                 .filter(|i| *i != keep)
                 .filter_map(|i| Some((i, option(i)?)));
             for (slot, candidate) in std::iter::once((keep, winner.clone())).chain(remaining) {
-                let (reference, area) = layout(self, &candidate);
+                let (reference, area, bounds) = layout(self, &candidate);
                 anchor = reference;
                 last = candidate.clone();
                 let b = &self.boxes[id];
                 let rect = b.layout;
                 let margin = rect.margin;
-                let x = rect.location.x - border.left - margin.left;
-                let y = rect.location.y - border.top - margin.top;
+                let x = rect.location.x - border.left - margin.left + containing.x - bounds.x;
+                let y = rect.location.y - border.top - margin.top + containing.y - bounds.y;
                 let w = rect.size.width + margin.left + margin.right;
                 let h = rect.size.height + margin.top + margin.bottom;
                 let p = b.style.get_position();
@@ -702,18 +951,17 @@ impl LayoutTree {
                     Inset::LengthPercentage(n) => n.resolve(Length::new(base)).px(),
                     _ => 0.,
                 };
-                let (available_x, available_y) = area
-                    .map_or((containing.width, containing.height), |a| {
-                        (a.horizontal.size(), a.vertical.size())
-                    });
+                let (available_x, available_y) = area.map_or((bounds.width, bounds.height), |a| {
+                    (a.horizontal.size(), a.vertical.size())
+                });
                 let width =
                     available_x - inset(&p.left, available_x) - inset(&p.right, available_x);
                 let height =
                     available_y - inset(&p.top, available_y) - inset(&p.bottom, available_y);
                 if x < -0.001
                     || y < -0.001
-                    || x + w > containing.width + 0.001
-                    || y + h > containing.height + 0.001
+                    || x + w > bounds.width + 0.001
+                    || y + h > bounds.height + 0.001
                     || w > width + 0.001
                     || h > height + 0.001
                 {
@@ -801,15 +1049,28 @@ pub(super) fn has_references(b: &crate::LayoutBox) -> bool {
         || p.position_visibility
             .contains(style::values::computed::PositionVisibility::NO_OVERFLOW)
         || !p.position_try_fallbacks.value.0.is_empty()
-        || [&p.left, &p.right, &p.top, &p.bottom]
-            .iter()
-            .any(|v| matches!(v, Inset::AnchorFunction(_) | Inset::AnchorSizeFunction(_)))
+        || [&p.left, &p.right, &p.top, &p.bottom].iter().any(|v| {
+            matches!(
+                v,
+                Inset::AnchorFunction(_)
+                    | Inset::AnchorSizeFunction(_)
+                    | Inset::AnchorContainingCalcFunction(_)
+            )
+        })
         || [&p.width, &p.height, &p.min_width, &p.min_height]
             .iter()
-            .any(|v| matches!(v, Size::AnchorSizeFunction(_)))
-        || [&p.max_width, &p.max_height]
-            .iter()
-            .any(|v| matches!(v, MaxSize::AnchorSizeFunction(_)))
+            .any(|v| {
+                matches!(
+                    v,
+                    Size::AnchorSizeFunction(_) | Size::AnchorContainingCalcFunction(_)
+                )
+            })
+        || [&p.max_width, &p.max_height].iter().any(|v| {
+            matches!(
+                v,
+                MaxSize::AnchorSizeFunction(_) | MaxSize::AnchorContainingCalcFunction(_)
+            )
+        })
         || [
             &m.margin_top,
             &m.margin_bottom,
@@ -817,5 +1078,10 @@ pub(super) fn has_references(b: &crate::LayoutBox) -> bool {
             &m.margin_right,
         ]
         .iter()
-        .any(|v| matches!(v, Margin::AnchorSizeFunction(_)))
+        .any(|v| {
+            matches!(
+                v,
+                Margin::AnchorSizeFunction(_) | Margin::AnchorContainingCalcFunction(_)
+            )
+        })
 }

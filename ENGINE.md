@@ -833,3 +833,9 @@ For eligible CLI HTML and metadata reads, the caller can return passive results 
 ### Composited masks, shadows and filters
 
 The painter samples already composited pixels within the backdrop root. It mirrors blur edges and composites filtered pixels behind the element’s own content. CSS shape() paths and their winding rule are shared by hit testing and painted clips. Outset and inset box shadows use distinct border and padding silhouettes and a bounded coverage blur. CSS image() accepts a solid fallback color. A local fragment is kept relative to the document even with a separate base URL. For vector resources the paint path uses bounded SVG definitions, disables recursive image retrieval, checks the URL after redirects and applies filters to the existing surface. Animated roots, projections, sliced inline masks and nested filter regions still have differences.
+
+### Anchor positioning and highlights
+
+The layout engine resolves CSS math trees against laid-out anchors and handles their fallbacks before computing used lengths. Position areas include external anchor extents. Sizing uses the effective containing block and the relevant scrollable padding area. The CSSOM exposes CSSPositionTryRule and its editable descriptor block. Cross-tree anchor scoping, some vertical fit-content sizing, animation interpolation and fragmented containing blocks remain partial.
+
+Text runs preserve the DOM owner of a collapsed space across span boundaries. Ranges in one highlight are united before alpha compositing. Highlight decorations use the decorating style and actual glyph metrics including underline thickness and offsets. Selection colors, joined ligatures and overlapping highlights with inherited colors still have differences.

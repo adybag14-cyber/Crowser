@@ -71,16 +71,22 @@ pub(crate) fn computed_style(cx: &Cx<'_>, element: NodeId, pseudo: Option<&str>)
 /// What a declaration object is a view of.
 pub struct RuleStyle {
     rule: ObjectId,
+    descriptors: bool,
 }
 platform_object!(
     RuleStyle,
-    |_s| web::InterfaceId::CSSStyleProperties,
+    |s| if s.descriptors {
+        web::InterfaceId::CSSStyleDeclaration
+    } else {
+        web::InterfaceId::CSSStyleProperties
+    },
     pinned = |s| vec![s.rule]
 );
 
 pub fn rule_style(cx: &mut Cx<'_>, rule: ObjectId) -> ObjectId {
     cx.pin(rule);
-    cx.page.alloc(RuleStyle { rule })
+    let descriptors = crate::cssom::rule_name(cx.page, rule) == Some("CSSPositionTryRule");
+    cx.page.alloc(RuleStyle { rule, descriptors })
 }
 
 pub fn declaration_parent(cx: &Cx<'_>, this: ObjectId) -> Option<ObjectId> {

@@ -40,106 +40,111 @@ impl Painter<'_> {
         } else {
             Some(node)
         };
+        let mut decorate =
+            |n, style: &style::properties::ComputedValues, span: Option<(f32, f32)>| {
+                let text = style.get_text();
+                let lines = text.text_decoration_line;
+                if !lines.is_empty() {
+                    let color = Rgba::from_style(
+                        &text
+                            .text_decoration_color
+                            .resolve_to_absolute(&style.clone_color()),
+                    );
+                    let size = style.clone_font_size().used_size().px();
+                    let basis = Length::new(size);
+                    let (start, length) =
+                        span.unwrap_or_else(|| self.decoration_span(id, n, style, run, line));
+                    let (dx, dy) =
+                        tree.inline_offset(self.dom, id, n, line, metrics.ascent, metrics.descent);
+                    let origin = (origin.0 + dx * scale, origin.1 + dy * scale);
+                    let offset = match &style.get_inherited_text().text_underline_offset {
+                        LengthPercentageOrAuto::LengthPercentage(v) => v.resolve(basis).px(),
+                        LengthPercentageOrAuto::Auto => (size / 12.).max(1.),
+                    };
+                    for kind in [Line::UNDERLINE, Line::OVERLINE, Line::LINE_THROUGH] {
+                        if !lines.contains(kind) || color.is_transparent() {
+                            continue;
+                        }
+                        let thickness = match &text.text_decoration_thickness {
+                            Thickness::LengthPercentage(length) => length.resolve(basis).px(),
+                            Thickness::FromFont => {
+                                let t = if kind == Line::LINE_THROUGH {
+                                    metrics.strikethrough_size
+                                } else {
+                                    metrics.underline_size
+                                };
+                                if t > 0. && t <= size { t } else { size / 14. }
+                            }
+                            Thickness::Auto => size / 14.,
+                        }
+                        .max(1. / scale);
+                        let pattern = style.clone_text_decoration_style();
+                        let weight = if pattern == Pattern::Double {
+                            thickness * 3.
+                        } else {
+                            thickness
+                        };
+                        let rect = if mode.is_vertical() {
+                            let middle = (line.block_min_coord + line.block_max_coord) * 0.5;
+                            let x = if mode.is_vertical_rl() {
+                                tree.content_box(id).width - middle
+                            } else {
+                                middle
+                            };
+                            let y = if mode.is_sideways_lr() {
+                                tree.content_box(id).height - start - length
+                            } else {
+                                start
+                            };
+                            let side = if kind == Line::LINE_THROUGH {
+                                x - weight * 0.5
+                            } else if kind == Line::OVERLINE {
+                                x + size * 0.5
+                            } else {
+                                x - size * 0.5 - offset - weight
+                            };
+                            Rect::new(
+                                origin.0 + side * scale,
+                                origin.1 + y * scale,
+                                weight * scale,
+                                length * scale,
+                            )
+                        } else {
+                            let y = if kind == Line::OVERLINE {
+                                run.baseline() - metrics.ascent - weight
+                            } else if kind == Line::UNDERLINE {
+                                run.baseline() + offset
+                            } else {
+                                run.baseline() - metrics.strikethrough_offset - weight * 0.5
+                            };
+                            Rect::new(
+                                origin.0 + start * scale,
+                                origin.1 + y * scale,
+                                length * scale,
+                                weight * scale,
+                            )
+                        };
+                        if !self.off_output(rect) {
+                            decorations.push(Decoration {
+                                line: kind,
+                                rect,
+                                pattern,
+                                color,
+                                vertical: mode.is_vertical(),
+                                skip: style.get_inherited_text().text_decoration_skip_ink
+                                    != TextDecorationSkipInk::None,
+                            });
+                        }
+                    }
+                }
+            };
         for n in std::iter::successors(first, |&p| self.dom.parent_element(p)) {
             let owner = tree.box_of(n);
             let style = owner
                 .map(|b| &tree.get(b).style)
                 .or_else(|| tree.inline_style(n));
             let Some(style) = style else { continue };
-            let text = style.get_text();
-            let lines = text.text_decoration_line;
-            if !lines.is_empty() {
-                let color = Rgba::from_style(
-                    &text
-                        .text_decoration_color
-                        .resolve_to_absolute(&style.clone_color()),
-                );
-                let size = style.clone_font_size().used_size().px();
-                let basis = Length::new(size);
-                let (start, length) = self.decoration_span(id, n, style, run, line);
-                let (dx, dy) =
-                    tree.inline_offset(self.dom, id, n, line, metrics.ascent, metrics.descent);
-                let origin = (origin.0 + dx * scale, origin.1 + dy * scale);
-                let offset = match &style.get_inherited_text().text_underline_offset {
-                    LengthPercentageOrAuto::LengthPercentage(v) => v.resolve(basis).px(),
-                    LengthPercentageOrAuto::Auto => (size / 12.).max(1.),
-                };
-                for kind in [Line::UNDERLINE, Line::OVERLINE, Line::LINE_THROUGH] {
-                    if !lines.contains(kind) || color.is_transparent() {
-                        continue;
-                    }
-                    let thickness = match &text.text_decoration_thickness {
-                        Thickness::LengthPercentage(length) => length.resolve(basis).px(),
-                        Thickness::FromFont => {
-                            let t = if kind == Line::LINE_THROUGH {
-                                metrics.strikethrough_size
-                            } else {
-                                metrics.underline_size
-                            };
-                            if t > 0. && t <= size { t } else { size / 14. }
-                        }
-                        Thickness::Auto => size / 14.,
-                    }
-                    .max(1. / scale);
-                    let pattern = style.clone_text_decoration_style();
-                    let weight = if pattern == Pattern::Double {
-                        thickness * 3.
-                    } else {
-                        thickness
-                    };
-                    let rect = if mode.is_vertical() {
-                        let middle = (line.block_min_coord + line.block_max_coord) * 0.5;
-                        let x = if mode.is_vertical_rl() {
-                            tree.content_box(id).width - middle
-                        } else {
-                            middle
-                        };
-                        let y = if mode.is_sideways_lr() {
-                            tree.content_box(id).height - start - length
-                        } else {
-                            start
-                        };
-                        let side = if kind == Line::LINE_THROUGH {
-                            x - weight * 0.5
-                        } else if kind == Line::OVERLINE {
-                            x + size * 0.5
-                        } else {
-                            x - size * 0.5 - offset - weight
-                        };
-                        Rect::new(
-                            origin.0 + side * scale,
-                            origin.1 + y * scale,
-                            weight * scale,
-                            length * scale,
-                        )
-                    } else {
-                        let y = if kind == Line::OVERLINE {
-                            run.baseline() - metrics.ascent - weight
-                        } else if kind == Line::UNDERLINE {
-                            run.baseline() + offset
-                        } else {
-                            run.baseline() - metrics.strikethrough_offset - weight * 0.5
-                        };
-                        Rect::new(
-                            origin.0 + start * scale,
-                            origin.1 + y * scale,
-                            length * scale,
-                            weight * scale,
-                        )
-                    };
-                    if !self.off_output(rect) {
-                        decorations.push(Decoration {
-                            line: kind,
-                            rect,
-                            pattern,
-                            color,
-                            vertical: mode.is_vertical(),
-                            skip: style.get_inherited_text().text_decoration_skip_ink
-                                != TextDecorationSkipInk::None,
-                        });
-                    }
-                }
-            }
+            decorate(n, style, None);
             if let Some(c) = owner {
                 let b = tree.get(c);
                 if b.style.get_box().float.is_floating()
@@ -152,6 +157,36 @@ impl Painter<'_> {
                 {
                     break;
                 }
+            }
+        }
+        // Compute thickness, offset, line position, glyph skipping and
+        // pattern with the same metrics as an ordinary decorated run.
+        if !self.highlights.is_empty() {
+            let bounds = tree.run_rect(self.dom, id, line, run);
+            for mark in self
+                .highlights
+                .iter()
+                .filter(|m| m.owner == id && m.node == node)
+            {
+                let Some(style) = &mark.decoration else {
+                    continue;
+                };
+                let r = mark.rect;
+                let left = bounds.x.max(r.x);
+                let right = bounds.right().min(r.right());
+                let top = bounds.y.max(r.y);
+                let bottom = bounds.bottom().min(r.bottom());
+                if right <= left || bottom <= top {
+                    continue;
+                }
+                let (delta, width) = if mode.is_sideways_lr() {
+                    (bounds.bottom() - bottom, bottom - top)
+                } else if mode.is_vertical() {
+                    (top - bounds.y, bottom - top)
+                } else {
+                    (left - bounds.x, right - left)
+                };
+                decorate(node, style, Some((run.offset() + delta, width)));
             }
         }
         decorations

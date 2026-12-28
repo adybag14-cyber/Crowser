@@ -5648,6 +5648,8 @@ fn read_origin(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsV
 const CSS_GROUPS: &[&str] = &[
     "CSSKeyframesRule",
     "CSSPropertyRule",
+    "CSSPositionTryRule",
+    "CSSPositionTryDescriptors",
     "CSSKeyframeRule",
     "CSSCounterStyleRule",
     "CSSConditionRule",
@@ -5724,6 +5726,10 @@ fn group_class(ctx: &mut Context, name: &'static str) -> JsResult<JsValue> {
     let rule = rt.constructors.borrow()[I::CSSRule as usize]
         .clone()
         .ok_or_else(illegal_invocation)?;
+    rt.ensure(I::CSSStyleDeclaration, ctx)?;
+    let declaration = rt.constructors.borrow()[I::CSSStyleDeclaration as usize]
+        .clone()
+        .ok_or_else(illegal_invocation)?;
     let classes = extension_call(
         ctx,
         include_str!("extensions/css-rules.js"),
@@ -5735,6 +5741,7 @@ fn group_class(ctx: &mut Context, name: &'static str) -> JsResult<JsValue> {
             counter.into(),
             keyframe.into(),
             property.into(),
+            declaration.into(),
         ],
     )?
     .as_object()

@@ -389,6 +389,7 @@ impl InlineContext {
             ws: ws_mode(&root_style),
             prev_space: true,
             pending_space: false,
+            space_source: None,
         };
         for item in items {
             state.push_item(item);
@@ -396,15 +397,26 @@ impl InlineContext {
         let mut ops = state.ops;
         // A closing edge can flush a pending collapsible space, but it
         // must not make that space visible at the end of a line.
-        if state.prev_space
-            && ops.text.ends_with(' ')
-            && let Some(index) = ops.items.iter().rposition(|op| matches!(op, Op::Text(_)))
-            && ops.items[index + 1..]
+        if state.prev_space && ops.text.ends_with(' ') {
+            // A whitespace-only source that never got flushed has a
+            // zero-length span. The first run ending at the final byte
+            // owns it, and an atomic item may follow that run.
+            let end = ops.text.len();
+            if let Some(index) = ops
+                .items
                 .iter()
-                .all(|op| !matches!(op, Op::InlineBox(_)))
-        {
-            ops.text.pop();
-            ops.items[index] = Op::Text(ops.text.len());
+                .position(|op| matches!(op, Op::Text(n) if *n == end))
+                && !ops.items[index + 1..]
+                    .iter()
+                    .any(|op| matches!(op, Op::InlineBox(_)))
+            {
+                ops.text.pop();
+                for op in &mut ops.items[index..] {
+                    if let Op::Text(limit) = op {
+                        *limit = ops.text.len();
+                    }
+                }
+            }
         }
         tree.inline_styles = inline_styles;
         // The atomic boxes go into the record as the elements they are.
@@ -466,9 +478,10 @@ struct Pusher<'a> {
     /// The text so far ends in white space (or nothing yet): collapsible
     /// white space coming next is dropped.
     prev_space: bool,
-    /// A collapsible space was seen and not yet pushed; it goes in before
-    /// the next text or inline box, in that item's style.
+    /// Delay trailing white space until a following visible item confirms
+    /// that it survives. Keep the source run for styling and DOM ranges.
     pending_space: bool,
+    space_source: Option<(usize, usize)>,
 }
 
 /// How a run of text treats its white space.
@@ -623,6 +636,7 @@ impl Pusher<'_> {
                         self.ops.items.len(),
                         self.ops.text.len(),
                         self.pending_space,
+                        self.space_source,
                     );
                     self.flush_space();
                     start
@@ -642,6 +656,7 @@ impl Pusher<'_> {
                     // A forced break: spaces before it are dropped, as are
                     // those after it.
                     self.pending_space = false;
+                    self.space_source = None;
                     self.ops.push_text("\n");
                     let clear = stylo_taffy::convert::clear(style.clone_clear());
                     if clear != taffy::Clear::None {
@@ -659,7 +674,7 @@ impl Pusher<'_> {
                     self.flush_space();
                     self.ops.items.push(Op::Edge(style.clone(), false));
                 }
-                if let Some((ops, bytes, space)) = boundary {
+                if let Some((ops, bytes, space, source)) = boundary {
                     // An empty directional span cannot create a line box.
                     // Restore any pending collapsible space outside it.
                     if self.ops.text.len() == bytes + usize::from(space) + open.len()
@@ -669,7 +684,13 @@ impl Pusher<'_> {
                     {
                         self.ops.items.truncate(ops);
                         self.ops.text.truncate(bytes);
-                        self.pending_space |= space;
+                        self.pending_space = space;
+                        self.space_source = source;
+                        if let Some((i, boundary)) = source
+                            && i < ops
+                        {
+                            self.ops.items[i] = Op::Text(boundary);
+                        }
                     } else {
                         self.ops.push_text(close);
                         self.ops.pop();
@@ -778,6 +799,19 @@ impl Pusher<'_> {
                 self.prev_space = transformed.ends_with('\n');
             }
             Ws::Collapse | Ws::PreserveBreaks => {
+                if self.pending_space {
+                    match transformed
+                        .chars()
+                        .find(|&c| !is_collapsible(c) || self.ws == Ws::PreserveBreaks && c == '\n')
+                    {
+                        Some('\n') => {
+                            self.pending_space = false;
+                            self.space_source = None;
+                        }
+                        Some(_) => self.flush_space(),
+                        None => return,
+                    }
+                }
                 // Written straight into the record.
                 let start = self.ops.text.len();
                 let out = &mut self.ops.text;
@@ -801,15 +835,31 @@ impl Pusher<'_> {
                     }
                 }
                 self.ops.end_text(start);
+                if self.pending_space {
+                    let end = self.ops.text.len();
+                    if end == start {
+                        // A whitespace-only node can own the surviving space.
+                        self.ops.items.push(Op::Text(end));
+                    }
+                    self.space_source = Some((self.ops.items.len() - 1, end));
+                }
             }
         }
     }
 
-    /// Pushes the space that is waiting, in the current style.
+    /// Extend the originating span, even after intervening span boundaries.
     fn flush_space(&mut self) {
         if self.pending_space {
             self.pending_space = false;
-            self.ops.push_text(" ");
+            if let Some((index, end)) = self.space_source.take()
+                && self.ops.text.len() == end
+                && let Some(Op::Text(limit)) = self.ops.items.get_mut(index)
+            {
+                self.ops.text.push(' ');
+                *limit = end + 1;
+            } else {
+                self.ops.push_text(" ");
+            }
         }
     }
 }

@@ -70,7 +70,9 @@ impl RuleEntry {
             out.push_str("\n  ");
             child.write(out);
         }
-        if !children.is_empty() || rule.selector_text.is_none() {
+        if head.starts_with("@position-try ") {
+            out.push(' ');
+        } else if !children.is_empty() || rule.selector_text.is_none() {
             out.push('\n');
         } else if rule.declarations.as_deref().is_some_and(|s| !s.is_empty()) {
             out.push(' ');
@@ -322,7 +324,12 @@ fn rule_object(cx: &mut Cx<'_>, sheet_id: ObjectId, entry: Rc<RuleEntry>) -> Obj
     }
     let rule = entry.rule.borrow();
     let kind = rule.kind;
-    let group = rule.header.is_some() && !matches!(rule.kind, 7 | 8);
+    let group = rule.header.is_some()
+        && !matches!(rule.kind, 7 | 8)
+        && !rule
+            .header
+            .as_deref()
+            .is_some_and(|h| h.starts_with("@position-try "));
     drop(rule);
     cx.pin(sheet_id);
     let id = cx.page.alloc(RuleObject {
@@ -390,6 +397,7 @@ pub fn rule_name(page: &PageState, id: ObjectId) -> Option<&'static str> {
             return Some("CSSCounterStyleRule");
         }
         match data.header.as_deref()?.split_whitespace().next()? {
+            "@position-try" => Some("CSSPositionTryRule"),
             "@media" => Some("CSSMediaRule"),
             "@supports" => Some("CSSSupportsRule"),
             "@container" => Some("CSSContainerRule"),
@@ -437,6 +445,19 @@ pub fn keyframe_operation(
     use catpaw_js::Value;
     let (id, entry) = rule_entry(cx, this)?;
     let kind = entry.rule.borrow().kind;
+    if let Some(name) = entry
+        .rule
+        .borrow()
+        .header
+        .as_deref()
+        .and_then(|h| h.strip_prefix("@position-try "))
+    {
+        return match op {
+            "try-name" => Ok(Value::String(name.to_owned())),
+            "try-style" => Ok(Value::Object(crate::rule_style(cx, this))),
+            _ => Err(Exception::type_error("Invalid position try rule receiver")),
+        };
+    }
     match (kind, op) {
         (7, "rules") => return group_rules(cx, this).map(Value::Object),
         (8, "style") => return Ok(Value::Object(crate::rule_style(cx, this))),
@@ -576,6 +597,22 @@ pub(crate) fn declarations(cx: &Cx<'_>, this: ObjectId) -> Fallible<String> {
 
 pub(crate) fn set_declarations(cx: &Cx<'_>, this: ObjectId, text: String) -> Fallible<()> {
     let (_, entry) = rule_entry(cx, this)?;
+    let restricted = entry
+        .rule
+        .borrow()
+        .header
+        .as_deref()
+        .is_some_and(|h| h.starts_with("@position-try "));
+    let text = if restricted {
+        // Parse edits in the at-rule's descriptor context. This applies the
+        // same allowed property set to cssText and individual writes.
+        cssom::parse_rule(&format!("@position-try --style {{ {text} }}"), None)
+            .ok()
+            .and_then(|rule| rule.declarations)
+            .unwrap_or_default()
+    } else {
+        text
+    };
     entry.rule.borrow_mut().declarations = Some(text);
     changed(cx.page);
     Ok(())

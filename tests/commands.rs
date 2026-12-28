@@ -7803,9 +7803,9 @@ fn overflowing_anchor_visibility_suppresses_ink_and_hit_testing_but_keeps_layout
         "--html",
         source,
         "--script",
-        "let y=t.offsetTop,hidden=document.elementFromPoint(45,90)===t;t.style.positionVisibility='always';[y,hidden,document.elementFromPoint(45,90)===t]",
+        "let y=t.offsetTop,hidden=document.elementFromPoint(45,90)===t;t.style.positionVisibility='always';let hit=document.elementFromPoint(45,90)===t,shifted=t.offsetTop;t.style.alignSelf='unsafe start';[y,hidden,hit,shifted,t.offsetTop]",
     ]);
-    assert_eq!(out, json!([80, false, true]));
+    assert_eq!(out, json!([40, false, true, 40, 80]));
     let bytes = run(&["screenshot", "--html", source, "--viewport", "180x150"]);
     assert_eq!(
         image::load_from_memory(&bytes)
@@ -10451,4 +10451,136 @@ fn mask_uses_fragment_from_an_image_resource_and_preserves_unclipped_shadow() {
     assert_eq!(pixels.get_pixel(60, 20).0, [255, 255, 255]);
     assert_eq!(pixels.get_pixel(15, 70).0, [0, 0, 255]);
     assert_eq!(pixels.get_pixel(30, 70).0, [255, 255, 255]);
+}
+
+#[test]
+fn anchor_math_keeps_percentages_fallbacks_and_prior_box_dimensions() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+    main{position:relative;width:400px;height:200px}
+    section{position:absolute;top:0;height:20px;anchor-name:--item;
+      left:calc(anchor(--item right, 0px) + 5%);width:calc(anchor-size(--item width, 30px) + 10px)}
+    aside{position:absolute;position-anchor:--item;left:calc(anchor(left) + anchor-size(width) / 2);
+      top:calc(anchor(--missing bottom, anchor(bottom)) + 8px);width:20px;height:20px}
+    </style><main><section></section><section></section><section></section><aside></aside></main>"#,
+        "--script",
+        "Array.from(document.querySelector('main').children,e=>[e.offsetLeft,e.offsetTop,e.offsetWidth])",
+    ]);
+    assert_eq!(
+        out,
+        json!([[20, 0, 40], [80, 0, 50], [150, 0, 60], [180, 28, 20]])
+    );
+}
+
+#[test]
+fn positioned_container_has_in_flow_anchor_and_stretched_areas() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+    main{position:absolute;width:400px;height:400px;border:2px solid}
+    section{position:absolute;position-anchor:--mark;place-self:stretch}
+    aside{margin:150px 0 0 100px;width:150px;height:75px;anchor-name:--mark}
+    </style><main><section id=t></section><aside></aside></main>"#,
+        "--script",
+        r#"['span-all','center','bottom right'].map(a=>{t.style.positionArea=a;return [t.offsetLeft,t.offsetTop,t.offsetWidth,t.offsetHeight]})"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([[0, 0, 400, 400], [100, 150, 150, 75], [250, 225, 150, 175]])
+    );
+}
+
+#[test]
+fn position_try_cssom_restricts_descriptor_mutations_and_keeps_sheet_identity() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+    @position-try --near { left: 10px; top: 25px; color: red; }
+    section { position:absolute;width:60px;height:60px;left:3000px;position-try:--near }
+    </style><section id=t></section>"#,
+        "--script",
+        r#"
+    const r=document.styleSheets[0].cssRules[0],s=r.style;
+    const s2=new CSSStyleSheet();s2.replaceSync(r.cssText);
+    const a=[r instanceof CSSPositionTryRule,r.name,s instanceof CSSPositionTryDescriptors,
+      s instanceof CSSStyleDeclaration,s===r.style,s.parentRule===r,s.length,s.color,s.left,t.offsetLeft];
+    s.left='55px';s.positionArea='center';s.setProperty('display','none');
+    a.push(s.left,t.offsetLeft,s['position-area'],s.getPropertyValue('display'),s2.cssRules[0].style.left);
+    r.style='right:12px; background:blue';
+    a.push(s.length,s.right,s.left);a
+    "#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true, "--near", true, true, true, true, 2, null, "10px", 10, "55px", 55, "center", "",
+            "10px", 1, "12px", ""
+        ])
+    );
+}
+
+#[test]
+fn collapsed_space_keeps_its_range_and_highlight_owner_across_inline_boundaries() {
+    let source = r#"<!doctype html><style>body{margin:0;font:20px/30px monospace;}
+    ::highlight(mark){background-color:rgba(0,0,255,.5);text-decoration:underline green 3px;text-underline-offset:5px}
+    </style><body><span id=a>A </span><span id=b>BC</span><script>
+    const r=new Range();r.setStart(a.firstChild,0);r.setEnd(b.firstChild,1);
+    const s=new Range();s.selectNodeContents(a);
+    CSS.highlights.set('mark',new Highlight(r,s));
+    </script>"#;
+    let out = json(&[
+        "eval",
+        "--html",
+        source,
+        "--script",
+        "let t=new Range();t.setStart(a.firstChild,1);t.setEnd(a.firstChild,2);[t.getBoundingClientRect().width>10,a.offsetWidth,b.offsetLeft]",
+    ]);
+    assert_eq!(out, json!([true, 24, 24]));
+    let bytes = run(&["screenshot", "--html", source, "--viewport", "100x65"]);
+    let img = image::load_from_memory(&bytes).unwrap().to_rgb8();
+    let [r, g, b] = img.get_pixel(18, 12).0;
+    assert!((125..=130).contains(&r) && g == r && b == 255);
+    assert!(
+        img.enumerate_pixels()
+            .any(|(x, y, p)| x == 18 && y > 20 && p.0 == [0, 128, 0])
+    );
+}
+
+#[test]
+fn scrollable_anchor_padding_extent_excludes_relative_shift_and_out_of_flow_items() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+    main{position:relative;width:80px;height:80px;padding:10px;overflow:hidden;border:3px solid}
+    aside{position:relative;left:20px;top:40px;min-width:180px;min-height:180px}
+    div{anchor-name:--item;width:20px;height:20px}
+    section{position:absolute;place-self:stretch;inset:0}
+    </style><main><aside><div></div></aside><section id=t></section></main>"#,
+        "--script",
+        r#"['--invalid','--item','--other'].map(a=>{t.style.positionAnchor=a;return [t.offsetTop,t.offsetLeft,t.offsetWidth,t.offsetHeight]})"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([[0, 0, 100, 100], [0, 0, 200, 200], [0, 0, 100, 100]])
+    );
+}
+
+#[test]
+fn fixed_anchor_center_shrink_wraps_intrinsic_contents() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>body{margin:0}
+    header{anchor-name:--a;margin-left:60px;width:40px;height:20px}
+    section{position:fixed;position-anchor:--a;justify-self:anchor-center;top:anchor(bottom)}
+    </style><header></header><section id=t><div style="width:30px;height:20px"></div></section>"#,
+        "--script",
+        "[t.offsetWidth,t.offsetLeft,t.offsetTop]",
+    ]);
+    assert_eq!(out, json!([30, 65, 20]));
 }

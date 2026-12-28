@@ -1,4 +1,4 @@
-(Grouping, condition, media, Rule, counter, keyframe, property) => {
+(Grouping, condition, media, Rule, counter, keyframe, property, Declaration) => {
   class CSSPropertyRule extends Rule {
     get name() { return property(this, "name"); }
     get syntax() { return property(this, "syntax"); }
@@ -6,6 +6,41 @@
     get initialValue() { return property(this, "initialValue"); }
   }
   const lists = new WeakMap(), styles = new WeakMap();
+  class CSSPositionTryDescriptors extends Declaration {}
+  const properties = ["top", "right", "bottom", "left", "margin", "inset",
+    "place-self", "align-self", "justify-self", "position-anchor", "position-area"];
+  for (const side of ["top", "right", "bottom", "left"]) properties.push("margin-" + side);
+  for (const axis of ["block", "inline"]) {
+    for (const prop of ["margin", "inset"]) {
+      const key = prop + "-" + axis;
+      properties.push(key, key + "-start", key + "-end");
+    }
+  }
+  for (const size of ["width", "height", "block-size", "inline-size"]) {
+    properties.push(size, "min-" + size, "max-" + size);
+  }
+  for (const css of properties) {
+    const camel = css.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+    for (const key of new Set([css, camel])) {
+      Object.defineProperty(CSSPositionTryDescriptors.prototype, key, {
+        configurable: true, enumerable: true,
+        get() { return this.getPropertyValue(css); },
+        set(value) { this.setProperty(css, value == null ? "" : String(value)); },
+      });
+    }
+  }
+  class CSSPositionTryRule extends Rule {
+    get name() { return keyframe(this, "try-name"); }
+    get style() {
+      if (!styles.has(this)) {
+        const declarations = keyframe(this, "try-style");
+        Object.setPrototypeOf(declarations, CSSPositionTryDescriptors.prototype);
+        styles.set(this, declarations);
+      }
+      return styles.get(this);
+    }
+    set style(value) { this.style.cssText = String(value); }
+  }
   class CSSKeyframesRule extends Rule {
     get name() { return keyframe(this, "name"); }
     set name(value) { keyframe(this, "name", String(value)); }
@@ -70,7 +105,7 @@
     get end() { return condition(this, true); }
   }
   class CSSStartingStyleRule extends Grouping {}
-  const classes = { CSSPropertyRule, CSSKeyframesRule, CSSKeyframeRule, CSSCounterStyleRule, CSSConditionRule, CSSMediaRule, CSSSupportsRule, CSSContainerRule,
+  const classes = { CSSPositionTryRule, CSSPositionTryDescriptors, CSSPropertyRule, CSSKeyframesRule, CSSKeyframeRule, CSSCounterStyleRule, CSSConditionRule, CSSMediaRule, CSSSupportsRule, CSSContainerRule,
     CSSLayerBlockRule, CSSScopeRule, CSSStartingStyleRule };
   for (const [name, ctor] of Object.entries(classes)) {
     Object.defineProperty(ctor.prototype, Symbol.toStringTag, {value:name, configurable:true});

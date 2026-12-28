@@ -144,10 +144,21 @@ pub(crate) fn computed(page: &PageState, node: NodeId, name: &str, property: &st
 pub fn text_highlights(page: &PageState, tree: &LayoutTree, dom: &Dom) -> Vec<TextHighlight> {
     let mut output = Vec::new();
     let mut append = |name: Option<&str>, ids: &[catpaw_js::ObjectId]| {
-        let parts = ids
+        let mut parts = ids
             .iter()
             .flat_map(|id| crate::range::highlight_parts(page, *id))
             .collect::<Vec<_>>();
+        // A single highlight is a union, including when the same range is
+        // registered twice or disjoint DOM ranges touch a common glyph.
+        parts.sort_unstable_by_key(|&(node, lo, hi)| (node, lo, hi));
+        parts.dedup_by(|later, earlier| {
+            if earlier.0 == later.0 && earlier.2 >= later.1 {
+                earlier.2 = earlier.2.max(later.2);
+                true
+            } else {
+                false
+            }
+        });
         if parts.is_empty() {
             return;
         }
@@ -164,7 +175,7 @@ pub fn text_highlights(page: &PageState, tree: &LayoutTree, dom: &Dom) -> Vec<Te
             }
             for (owner, rect) in tree.text_range_ink(dom, node, lo, hi) {
                 if rect.width > 0. && rect.height > 0. {
-                    output.push(TextHighlight::new(owner, node, rect, style.as_deref()));
+                    output.push(TextHighlight::new(owner, node, rect, style.clone()));
                 }
             }
         }

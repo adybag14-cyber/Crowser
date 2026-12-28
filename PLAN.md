@@ -698,3 +698,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Avoid extra thread setup for bounded passive reads and test one fetch per page, scripted fallback and deadline handling.
 
 - [x] Draw box shadows, backdrop effects and CSS shape paths. Retest local fragment hit testing, reference filters and composited masks. Record both default and opt-in client runs.
+
+- [x] Resolve anchor math and rule edits, handle placement in scrollers and measure highlights with the selected text run’s metrics. Compare the adjusted overflow behavior directly with Chrome.

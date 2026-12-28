@@ -229,6 +229,51 @@ impl LengthPercentage {
         Self::new_calc(CalcNode::Sum(new_list.into()), clamping_mode)
     }
 
+    /// Replace anchor references in computed math while preserving percentages,
+    /// numeric clamping and the rest of the expression until layout.
+    #[cfg(feature = "servo")]
+    pub fn substitute_anchors(
+        &self,
+        position: &dyn Fn(&crate::values::DashedIdent, AnchorSide) -> Option<Length>,
+        size: &dyn Fn(&crate::values::DashedIdent, crate::values::generics::length::AnchorSizeKeyword) -> Option<Length>,
+    ) -> Option<Self> {
+        fn substitute(
+            node: &mut CalcNode,
+            position: &dyn Fn(&crate::values::DashedIdent, AnchorSide) -> Option<Length>,
+            size: &dyn Fn(&crate::values::DashedIdent, crate::values::generics::length::AnchorSizeKeyword) -> Option<Length>,
+            depth: u8,
+        ) -> Result<(), ()> {
+            if depth == 0 {
+                return Err(());
+            }
+            node.map_node(|item| {
+                let (resolved, fallback) = match item {
+                    CalcNode::Anchor(f) => (
+                        position(&f.target_element.value, (&f.side).into()),
+                        f.fallback.as_ref(),
+                    ),
+                    CalcNode::AnchorSize(f) => (
+                        size(&f.target_element.value, f.size),
+                        f.fallback.as_ref(),
+                    ),
+                    _ => return Ok(None),
+                };
+                if let Some(value) = resolved {
+                    return Ok(Some(CalcNode::Leaf(ComputedLeaf::Length(value))));
+                }
+                let mut alternate = fallback.ok_or(())?.node.clone();
+                substitute(&mut alternate, position, size, depth - 1)?;
+                Ok(Some(alternate))
+            })
+        }
+        let Unpacked::Calc(calc) = self.unpack() else {
+            return Some(self.clone());
+        };
+        let mut node = calc.node.clone();
+        substitute(&mut node, position, size, 32).ok()?;
+        Some(Self::new_calc(node, calc.clamping_mode))
+    }
+
     /// Constructs a `calc()` value.
     #[inline]
     pub fn new_calc(mut node: CalcNode, clamping_mode: AllowedNumericType) -> Self {

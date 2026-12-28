@@ -86,19 +86,18 @@ pub struct TextHighlight {
     pub rect: Rect,
     foreground: Rgba,
     background: Rgba,
-    underline: bool,
+    decoration: Option<style::servo_arc::Arc<ComputedValues>>,
 }
 impl TextHighlight {
-    pub fn new(owner: BoxId, node: NodeId, rect: Rect, style: Option<&ComputedValues>) -> Self {
-        let (foreground, background, underline) = match style {
-            Some(s) => (
-                text_color(s),
-                background_color(s),
-                s.get_text()
-                    .text_decoration_line
-                    .contains(TextDecorationLine::UNDERLINE),
-            ),
-            None => (Rgba([1., 1., 1., 1.]), Rgba([0.2, 0.4, 0.8, 1.]), false),
+    pub fn new(
+        owner: BoxId,
+        node: NodeId,
+        rect: Rect,
+        style: Option<style::servo_arc::Arc<ComputedValues>>,
+    ) -> Self {
+        let (foreground, background) = match style.as_deref() {
+            Some(s) => (text_color(s), background_color(s)),
+            None => (Rgba([1., 1., 1., 1.]), Rgba([0.2, 0.4, 0.8, 1.])),
         };
         Self {
             owner,
@@ -106,7 +105,7 @@ impl TextHighlight {
             rect,
             foreground,
             background,
-            underline,
+            decoration: style.filter(|s| !s.get_text().text_decoration_line.is_empty()),
         }
     }
 }
@@ -1577,18 +1576,6 @@ impl Painter<'_> {
             if !mark.background.is_transparent() {
                 self.fill_rect(backgrounds::snap(area), mark.background);
             }
-            if mark.underline && !vertical {
-                let weight = (area.height / 16.).max(1.);
-                self.fill_rect(
-                    backgrounds::snap(Rect::new(
-                        area.x,
-                        area.bottom() - 2. * weight,
-                        area.width,
-                        weight,
-                    )),
-                    mark.foreground,
-                );
-            }
         }
         for line in layout.lines() {
             for item in line.items() {
@@ -1620,9 +1607,10 @@ impl Painter<'_> {
                 let style = tree
                     .glyph_style(run.style().brush)
                     .map_or(root_style, |s| &**s);
-                let decorations = if style.flags.contains(
-                    style::computed_value_flags::ComputedValueFlags::HAS_TEXT_DECORATION_LINES,
-                ) {
+                let decorations = if !highlights.is_empty()
+                    || style.flags.contains(
+                        style::computed_value_flags::ComputedValueFlags::HAS_TEXT_DECORATION_LINES,
+                    ) {
                     self.text_decorations(
                         id,
                         &run,

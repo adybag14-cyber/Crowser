@@ -119,6 +119,14 @@ fn rule_view(rule: &CssRule, guard: &style::shared_lock::SharedRwLockReadGuard) 
             selector_text = Some(selector.clone());
             Some(selector)
         }
+        CssRule::PositionTry(rule) => {
+            let rule = rule.read_with(guard);
+            let mut out = style_traits::CssStringWriter::new();
+            let _ = rule.block.read_with(guard).to_css(&mut out);
+            declarations = Some(out.to_string());
+            let name = style_traits::ToCss::to_css_string(&rule.name);
+            Some(format!("@position-try {name}"))
+        }
         CssRule::Media(_)
         | CssRule::Supports(_)
         | CssRule::Container(_)
