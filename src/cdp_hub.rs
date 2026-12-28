@@ -114,7 +114,7 @@ fn run(mut options: Options, queue: mpsc::Receiver<Work>, busy: Busy) {
     loop {
         let mut deadline = None;
         if let Some(shared) = browser.as_mut() {
-            let (active, batches) = super::network::poll_sockets(shared);
+            let (active, batches) = super::network::poll_controller(shared);
             if active {
                 deadline = Some(std::time::Instant::now() + Duration::from_millis(10));
             }

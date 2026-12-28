@@ -428,6 +428,11 @@ impl Connection {
             options
         );
         let mut limits = tab.options.limits.clone();
+        // Yield to other commands once a short foreground turn has run.
+        // Outstanding promises continue from the controller's background turns.
+        if defer {
+            limits.max_steps = limits.max_steps.min(32);
+        }
         let timeout = options["timeout"]
             .as_f64()
             .filter(|v| v.is_finite() && *v > 0.)

@@ -19,6 +19,9 @@ pub struct Clock {
     origin_unix_ms: f64,
     /// Virtual mode: milliseconds since the time origin.
     virtual_now: Cell<f64>,
+    // An interactive clock also runs between commands. Rebase after a
+    // virtual jump so that neither clock can undo the other's progress.
+    wall_anchor: Cell<Option<(Instant, f64)>>,
 }
 
 impl Clock {
@@ -38,6 +41,13 @@ impl Clock {
             start: Instant::now(),
             origin_unix_ms,
             virtual_now: Cell::new(0.0),
+            wall_anchor: Cell::new(None),
+        }
+    }
+
+    pub(crate) fn follow_wall_time(&self) {
+        if self.virtual_time {
+            self.wall_anchor.set(Some((self.start, 0.)));
         }
     }
 
@@ -49,7 +59,7 @@ impl Clock {
     /// virtual clock advances it by a tick.
     pub fn now(&self) -> f64 {
         if self.virtual_time {
-            let t = self.virtual_now.get() + VIRTUAL_READ_TICK_MS;
+            let t = self.peek() + VIRTUAL_READ_TICK_MS;
             self.virtual_now.set(t);
             t
         } else {
@@ -61,7 +71,11 @@ impl Clock {
     /// event loop's own bookkeeping).
     pub fn peek(&self) -> f64 {
         if self.virtual_time {
-            self.virtual_now.get()
+            let value = self.virtual_now.get();
+            if let Some((start, base)) = self.wall_anchor.get() {
+                return value.max(base + start.elapsed().as_secs_f64() * 1000.);
+            }
+            value
         } else {
             self.start.elapsed().as_secs_f64() * 1000.0
         }
@@ -80,8 +94,11 @@ impl Clock {
     /// Moves a virtual clock forward to `t` (milliseconds since the time
     /// origin). Does nothing in real mode or if `t` is in the past.
     pub fn advance_to(&self, t: f64) {
-        if self.virtual_time && t > self.virtual_now.get() {
+        if self.virtual_time && t > self.peek() {
             self.virtual_now.set(t);
+            if self.wall_anchor.get().is_some() {
+                self.wall_anchor.set(Some((Instant::now(), t)));
+            }
         }
     }
 }

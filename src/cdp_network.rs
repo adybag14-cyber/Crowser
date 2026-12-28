@@ -239,7 +239,7 @@ pub(super) struct SocketBatch {
 
 /// A browser may have several attached clients. Drain each transport once
 /// and distribute its records only to sessions observing that target.
-pub(super) fn poll_sockets(browser: &mut crate::browser::Browser) -> (bool, Vec<SocketBatch>) {
+pub(super) fn poll_controller(browser: &mut crate::browser::Browser) -> (bool, Vec<SocketBatch>) {
     let mut active = false;
     let mut batches = Vec::new();
     for (target, tab) in &mut browser.tabs {
@@ -249,7 +249,7 @@ pub(super) fn poll_sockets(browser: &mut crate::browser::Browser) -> (bool, Vec<
         let crate::page::Content::Live(page) = &mut tab.content else {
             continue;
         };
-        active |= page.poll_open_sockets();
+        active |= page.poll_controller();
         let records = log.take_sockets();
         if !records.is_empty() {
             batches.push(SocketBatch {

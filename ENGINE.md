@@ -673,3 +673,7 @@ Attached CDP clients can grant, set and reset geolocation and clipboard permissi
 ## 0.3.0-dev.130 development
 
 Browser and page controllers poll active sockets between commands. Network observers receive creation, selected handshake headers, status, text and binary frames, errors and closure. The inspector retains at most 128 entries or 4 MiB per page and skips payloads larger than 1 MiB. Observations represent application messages after fragmentation handling. Nested target sessions receive their own detach events. CLI and WPT socket idle handling is unchanged.
+
+## 0.3.0-dev.131 development
+
+CDP pages continue processing tasks, timers, frame callbacks and network traffic while waiting for commands. Their clocks advance with elapsed time between commands unless an explicit time origin was supplied. The controller yields between short turns for input and outstanding debugger evaluations. Noninteractive CLI and WPT jobs keep their existing clock and event loop limits.

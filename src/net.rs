@@ -179,13 +179,16 @@ impl Session {
         let mut opt = PageOptions::default();
         opt.page.inspector_console = j.observe_http;
         opt.page.permissions.clone_from(&j.permissions);
-        opt.page.background_socket_poll = j.observe_http;
+        opt.page.controller_poll = j.observe_http;
         opt.page.timezone_name = j.emulation["timezoneId"].as_str().map(str::to_owned);
         opt.page.locale_override = j.emulation["locale"].as_str().map(str::to_owned);
         opt.page
             .inspector_bindings
             .clone_from(&j.inspector_bindings);
         if j.observe_http {
+            // An interactive page can resume on the next controller turn.
+            // Bound a single turn so self-posting scripts cannot monopolize it.
+            opt.limits.max_steps = 256;
             opt.net
                 .inspection
                 .get_or_insert_default()

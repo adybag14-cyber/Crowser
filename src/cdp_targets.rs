@@ -148,7 +148,7 @@ impl Targets {
                 let mut clients = BTreeMap::<u64, Reply>::new();
                 let mut observing = std::collections::BTreeSet::new();
                 while alive.load(Ordering::Acquire) {
-                    let (active, batches) = super::network::poll_sockets(&mut page.b);
+                    let (active, batches) = super::network::poll_controller(&mut page.b);
                     let messages = page.socket_messages(&batches, Some(&page.b.current));
                     if !messages.is_empty() {
                         for client in observing.iter().filter_map(|id| clients.get(id)) {

@@ -85,6 +85,24 @@ async function browserTest(name) {
         }
         await cdp.detach();
         console.log("Idle CDP socket, handshake, text and binary frames passed");
+        const before=await page.evaluate(()=>{
+          const c = window.busyChannel = new MessageChannel();
+          window.turns=0;
+          window.painted=false;
+          c.port1.onmessage=()=>{turns++;c.port2.postMessage(null)};
+          c.port2.postMessage(null);
+          requestAnimationFrame(()=>window.painted=true);
+          return performance.now();
+        });
+        await page.waitForTimeout(80);
+        await page.waitForFunction(()=>turns>0 && painted);
+        await page.click("#go");
+        assert.ok(await page.evaluate(()=>{
+          busyChannel.port1.close();busyChannel.port2.close();
+          return performance.now();
+        }) >= before + 50);
+        assert.equal(await page.textContent("h1"),"Done");
+        console.log("Controller clock, frames and click while a message queue is busy passed");
         await page.route('**/intercept',r=>r.fulfill({status:201,contentType:'text/html',body:'<title>Routed</title><h1>From interceptor</h1>'}));
       } else {
         await page.setRequestInterception(true);

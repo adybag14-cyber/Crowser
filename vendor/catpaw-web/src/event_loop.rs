@@ -486,7 +486,23 @@ pub fn run(cx: &mut Cx<'_>, limits: &LoopLimits) -> LoopReport {
             continue;
         }
 
-        let task = cx.page.tasks.borrow_mut().pop_front();
+        // A channel can continuously repost itself. Let due timers and
+        // rendering work run even while the task queue stays nonempty.
+        let yield_to_clock = cx.page.config.controller_poll && steps.is_multiple_of(16) && {
+            let now = cx.page.clock.peek();
+            cx.page
+                .timers
+                .borrow()
+                .next_deadline()
+                .is_some_and(|t| t <= now)
+                || (cx.page.raf.borrow().deadline.is_some_and(|t| t <= now)
+                    && !crate::view_transitions::holding(cx.page))
+        };
+        let task = if yield_to_clock {
+            None
+        } else {
+            cx.page.tasks.borrow_mut().pop_front()
+        };
         if let Some(task) = task {
             run_task(cx, task);
             steps += 1;
@@ -589,7 +605,7 @@ pub fn run(cx: &mut Cx<'_>, limits: &LoopLimits) -> LoopReport {
             steps_at_silence = steps;
             socket_silence = Duration::ZERO;
         }
-        if !cx.page.config.background_socket_poll
+        if !cx.page.config.controller_poll
             && net::open_sockets(cx.page) > 0
             && socket_silence < SOCKET_GRACE
         {
@@ -659,6 +675,11 @@ pub fn run(cx: &mut Cx<'_>, limits: &LoopLimits) -> LoopReport {
         inflight_requests: net::inflight(cx.page),
         pending: policy.map(|policy| settle::report(cx.page, policy)),
     }
+}
+
+/// Work that should wake an attached interactive controller.
+pub fn controller_pending(page: &PageState) -> bool {
+    page.config.controller_poll && (!page.tasks.borrow().is_empty() || !nothing_left(page))
 }
 
 /// Whether the page has nothing at all left to do.

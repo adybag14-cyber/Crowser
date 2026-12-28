@@ -134,8 +134,8 @@ pub struct PageConfig {
     pub locale_override: Option<String>,
     /// Controller-only virtual permissions. Never linked to platform services.
     pub permissions: Option<crate::permissions::PagePermissions>,
-    /// A controller drives idle sockets between commands.
-    pub background_socket_poll: bool,
+    /// An interactive controller drives background work between commands.
+    pub controller_poll: bool,
     /// How long one run of script (a task with its microtasks, or a script
     /// element) may take before it is stopped with an uncatchable error;
     /// `None` lets it run forever.
@@ -190,7 +190,7 @@ impl Default for PageConfig {
             timezone_name: None,
             locale_override: None,
             permissions: None,
-            background_socket_poll: false,
+            controller_poll: false,
             script_budget: Some(std::time::Duration::from_secs(10)),
             load_document_embeds: true,
             load_images: false,
@@ -560,6 +560,9 @@ impl PageState {
             Some(origin) => Clock::with_origin(config.virtual_time, origin),
             None => Clock::new(config.virtual_time),
         };
+        if config.controller_poll && config.time_origin_unix_ms.is_none() {
+            clock.follow_wall_time();
+        }
         let mut dom = Dom::new();
         dom.document_data_mut().url = Some(url.clone());
         static NEXT_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);

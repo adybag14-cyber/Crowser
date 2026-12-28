@@ -3044,23 +3044,26 @@ impl Page {
         let _ = self.current_boa().context().replace_host_interrupt(value);
     }
 
-    /// Keep a controller's open sockets moving between commands without
-    /// advancing virtual timers or waiting for an idle connection to close.
-    pub fn poll_open_sockets(&mut self) -> bool {
-        let mut active = false;
-        for boa in std::iter::once(&mut self.boa)
-            .chain(self.frames.iter_mut().map(|f| &mut f.boa))
-            .chain(self.workers.iter_mut().map(|w| &mut w.boa))
-        {
-            if !catpaw_web::net::has_sockets(boa.page()) {
-                continue;
-            }
-            boa.with_cx(|cx| {
-                catpaw_web::net::deliver(cx, Some(std::time::Duration::ZERO));
-            });
-            active |= catpaw_web::net::has_sockets(boa.page());
+    /// Run one short turn for live pages, frames and workers. Between
+    /// commands the virtual clock can follow real time but may not skip ahead.
+    pub fn poll_controller(&mut self) -> bool {
+        if !self.controller_pending() {
+            return false;
         }
-        active
+        self.settle(&LoopLimits {
+            max_steps: 64,
+            virtual_ms: 0.,
+            wall: std::time::Duration::from_millis(3),
+            settle: None,
+        });
+        self.controller_pending()
+    }
+
+    fn controller_pending(&self) -> bool {
+        std::iter::once(&self.boa)
+            .chain(self.frames.iter().map(|f| &f.boa))
+            .chain(self.workers.iter().map(|w| &w.boa))
+            .any(|boa| catpaw_web::event_loop::controller_pending(boa.page()))
     }
 
     pub fn position_changed(&mut self) -> Result<(), String> {
