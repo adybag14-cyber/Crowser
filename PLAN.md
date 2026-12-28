@@ -587,3 +587,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Dev.122. Move OffscreenCanvas and ImageBitmap values across workers and verify actual pixels, sender detachment, failed transfers and alias preservation.
 
 - [x] Dev.123. Preserve modern canvas colors and handle unresolved colors and empty vectors without a panic or an incorrect load failure.
+
+- [x] Dev.124. Recompute tree-dependent keyframes without losing script control of CSS animations.

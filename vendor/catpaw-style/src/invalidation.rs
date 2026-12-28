@@ -301,6 +301,11 @@ impl StyleEngine {
             self.restyle_subtree(dom, parent);
             self.restyle_later_siblings(dom, parent);
         }
+        if flags.contains(ElementSelectorFlags::MAY_HAVE_TREE_COUNTING_FUNCTION)
+            && !self.animations.sets.read().is_empty()
+        {
+            self.refresh_keyframes = true;
+        }
         let all = ElementSelectorFlags::HAS_SLOW_SELECTOR
             | ElementSelectorFlags::HAS_SLOW_SELECTOR_LATER_SIBLINGS
             | ElementSelectorFlags::HAS_SLOW_SELECTOR_NTH_OF

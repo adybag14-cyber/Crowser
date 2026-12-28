@@ -645,3 +645,7 @@ The [OffscreenCanvas](https://html.spec.whatwg.org/multipage/canvas.html#the-off
 ## 0.3.0-dev.123 development
 
 Canvas 2D retains modern CSS color values across save and restore, resolves relative colors and currentColor, uses the canvas color scheme for light-dark(), and interpolates modern gradient stops in Oklab. A missing dependency leaves the drawing style unchanged. A loaded zero-size SVG can decode without providing pixels. Direct drawing from an SVG image element and full color-managed wide-gamut output remain incomplete.
+
+## 0.3.0-dev.124 development
+
+Sibling insertions and removals refresh CSS keyframes in trees marked by sibling-count() or sibling-index(). Script play and pause controls retain precedence through recalculation and captures, following [CSS Animations 2](https://drafts.csswg.org/css-animations-2/#fans). Seeking alone keeps CSS playback controls active. Dynamic timelines and effect replacement remain incomplete.

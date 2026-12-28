@@ -179,6 +179,9 @@ pub struct StyleEngine {
     pub(crate) styled: bool,
     /// Restyle hints or snapshots wait for a traversal.
     pub(crate) pending: bool,
+    /// A sibling-index() or sibling-count() used by an active keyframe
+    /// may change even when the animation declarations stay identical.
+    pub(crate) refresh_keyframes: bool,
     /// The elements whose snapshots wait for the traversal.
     pub(crate) snapshotted: Vec<NodeId>,
     /// What changed for layout.
@@ -294,6 +297,7 @@ impl StyleEngine {
             synced: None,
             styled: false,
             pending: false,
+            refresh_keyframes: false,
             snapshotted: Vec::new(),
             restyled: Restyled::default(),
             counts: (0, 0),
@@ -988,6 +992,11 @@ impl StyleEngine {
     /// style data is styled, the others as their restyle hints, snapshots
     /// and dirty bits say. Returns the elements whose style changed.
     fn traverse(&mut self, dom: &Dom, root: NodeId) -> Vec<NodeId> {
+        let traversal_flags = if std::mem::take(&mut self.refresh_keyframes) {
+            TraversalFlags::ForCSSRuleChanges
+        } else {
+            TraversalFlags::empty()
+        };
         let Self {
             table,
             stylist,
@@ -1016,7 +1025,7 @@ impl StyleEngine {
                 options: GLOBAL_STYLE_DATA.options.clone(),
                 guards,
                 current_time_for_animations: *animation_time,
-                traversal_flags: TraversalFlags::empty(),
+                traversal_flags,
                 snapshot_map: snapshots,
                 animations: animations.clone(),
                 registered_speculative_painters: &NoPainters,

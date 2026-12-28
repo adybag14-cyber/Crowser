@@ -561,6 +561,8 @@ impl ComputedKeyframe {
 pub struct Animation {
     /// Identity of an Element.animate effect, independent of CSS names.
     pub script_id: Option<u32>,
+    /// Script playback controls supersede changes to animation-play-state.
+    pub override_play_state: bool,
     /// Add the final keyframe once for each completed iteration.
     pub accumulate_iterations: bool,
     /// The name of this animation as defined by the style.
@@ -655,6 +657,7 @@ impl Animation {
         };
         let mut value = Self {
             script_id: Some(id),
+            override_play_state: false,
             accumulate_iterations: false,
             name: Atom::from(""),
             properties_changed: frames.properties_changed.clone(),
@@ -848,7 +851,18 @@ impl Animation {
         let old_state = self.state.clone();
         let old_iteration_state = self.iteration_state.clone();
 
+        // CSS Animations 2, section 2. A keyframe refresh must not resume
+        // an animation paused from script, or pause one played from script.
+        let controlled = self.override_play_state;
         *self = other.clone();
+        if controlled {
+            self.override_play_state = true;
+            self.state = if matches!(old_state, Paused(_)) {
+                Paused(0.)
+            } else {
+                Pending
+            };
+        }
         self.current_direction = old_direction;
 
         if self.delay != old_delay {
@@ -899,6 +913,10 @@ impl Animation {
                 (
                     &mut KeyframesIterationState::Finite(ref mut iters, _),
                     KeyframesIterationState::Finite(old_iters, _),
+                ) => *iters = old_iters,
+                (
+                    &mut KeyframesIterationState::Infinite(ref mut iters),
+                    KeyframesIterationState::Infinite(old_iters),
                 ) => *iters = old_iters,
                 _ => {},
             }
@@ -2015,6 +2033,7 @@ pub fn maybe_start_animations<E>(
 
         let mut new_animation = Animation {
             script_id: None,
+            override_play_state: false,
             accumulate_iterations: false,
             name: name.clone(),
             properties_changed: keyframe_animation.properties_changed.clone(),

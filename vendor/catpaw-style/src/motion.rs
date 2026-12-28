@@ -25,7 +25,14 @@ pub struct AnimationInfo {
     pub paused_at: Option<f64>,
 }
 
+pub struct AnimationControl {
+    pub elapsed: Option<f64>,
+    pub paused: bool,
+    pub override_play_state: bool,
+}
+
 struct ClockState {
+    override_play_state: bool,
     scripted: Option<style::animation::Animation>,
     start: f64,
     state: AnimationState,
@@ -244,9 +251,13 @@ impl StyleEngine {
         element: NodeId,
         slot: usize,
         transition: bool,
-        elapsed: Option<f64>,
-        paused: bool,
+        control: AnimationControl,
     ) -> bool {
+        let AnimationControl {
+            elapsed,
+            paused,
+            override_play_state,
+        } = control;
         let now = self.animation_time;
         let mut sets = self.animations.sets.write();
         let Some((_, set)) = sets
@@ -275,6 +286,7 @@ impl StyleEngine {
                 return false;
             };
             if let Some(ms) = elapsed {
+                a.override_play_state |= override_play_state;
                 a.seek(now, ms / 1000., paused);
             } else {
                 a.state = AnimationState::Canceled;
@@ -301,6 +313,7 @@ impl StyleEngine {
                         set.animations
                             .iter()
                             .map(|a| ClockState {
+                                override_play_state: a.override_play_state,
                                 start: a.started_at,
                                 state: a.state.clone(),
                                 iteration: a.iteration_state.clone(),
@@ -326,6 +339,7 @@ impl StyleEngine {
                     .iter_mut()
                     .zip(states.iter().filter(|s| s.scripted.is_none()))
                 {
+                    a.override_play_state = state.override_play_state;
                     a.started_at = state.start;
                     a.state = state.state.clone();
                     a.iteration_state = state.iteration.clone();

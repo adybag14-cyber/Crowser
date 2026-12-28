@@ -679,10 +679,16 @@ pub fn control_animation(
     transition: bool,
     time: Option<f64>,
     paused: bool,
+    override_play_state: bool,
 ) -> bool {
     with_engine(page, |engine, dom| {
         restyle(engine, dom);
-        let changed = engine.control_animation(dom, node, slot, transition, time, paused);
+        let control = catpaw_style::AnimationControl {
+            elapsed: time,
+            paused,
+            override_play_state,
+        };
+        let changed = engine.control_animation(dom, node, slot, transition, control);
         if changed {
             crate::layout::animation_tick(page);
         }

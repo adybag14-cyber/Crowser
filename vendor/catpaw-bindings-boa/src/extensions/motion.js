@@ -46,10 +46,10 @@
     return s;
   }
   function limit(s){return Math.max(0,s.delay+s.duration*s.iterations);}
-  function send(a,value,hold){
+  function send(a,value,hold,overridePlayState=false){
     const s=state(a);
     if(value!==null && !Number.isFinite(value)) throw new TypeError("Expected finite time");
-    update(s.target,s.slot,s.transition,value,hold);
+    update(s.target,s.slot,s.transition,value,hold,overridePlayState);
     s.idle=value===null;
     s.hold=hold?value:null;
     s.start=clock()-(value??0);
@@ -109,7 +109,7 @@
     get startTime(){const s=state(this);return s.hold!==null||s.idle?null:s.start;}
     set startTime(value){
       if (value===null) this.pause();
-      else send(this, clock()-Number(value),false);
+      else send(this, clock()-Number(value),false,state(this).hold!==null);
     }
     get currentTime(){
       const s=state(this);
@@ -144,13 +144,13 @@
       }
       return s.finished;
     }
-    pause(){send(this,this.currentTime??0,true);}
+    pause(){send(this,this.currentTime??0,true,true);}
     play(){
       const s=state(this);
       const restart=this.playState==="finished"||s.idle;
       const wasPaused=s.hold!==null;
       if(restart) s.finished=null;
-      send(this,restart?0:this.currentTime,false);
+      send(this,restart?0:this.currentTime,false,true);
       if(wasPaused && s.tick) queueMicrotask(s.tick);
     }
     finish(){

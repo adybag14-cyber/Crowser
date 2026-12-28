@@ -8671,3 +8671,56 @@ fn zero_sized_svg_loads_but_has_no_pattern() {
     ]);
     assert_eq!(out, json!(["load", true, 0, 7, true]));
 }
+
+#[test]
+fn tree_dependent_animation_recomputes_without_restarting() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html>
+<style>
+@keyframes slide { from { top: calc(100px * sibling-index()); } to { top:0px; } }
+#target { animation:slide 1000s step-end; position:absolute; top:13px; }
+</style><section><i></i><div id="target"></div></section>"#,
+        "--script",
+        r#"(()=>{
+          const el=document.getElementById('target'), prev=el.previousElementSibling;
+          const top=()=>getComputedStyle(el).top;
+          const values=[top()], a=el.getAnimations()[0];
+          a.pause(); a.currentTime=1234;
+          prev.remove();
+          values.push(top(),el.getAnimations()[0]===a,a.currentTime);
+          el.before(prev);
+          values.push(top(),a.playState,a.currentTime);
+          return values;
+        })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!(["200px", "100px", true, 1234, "200px", "paused", 1234])
+    );
+}
+
+#[test]
+fn script_playback_controls_override_css_but_a_seek_alone_does_not() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html>
+<style>@keyframes fade {from {opacity:0} to {opacity:1}}
+i { animation:fade 1000s linear; }</style><i></i><i></i>"#,
+        "--script",
+        r#"(()=>{
+      const [a,b]=document.querySelectorAll("i");
+      const x=a.getAnimations()[0], y=b.getAnimations()[0];
+      const states=()=>[a,b].map(e=>e.getAnimations()[0].playState);
+      x.pause(); y.currentTime=500;
+      a.style.animationDuration="200s"; b.style.animationPlayState="paused";
+      const result=[states()];
+      x.play(); a.style.animationPlayState="paused"; b.style.animationPlayState="running";
+      result.push(states());
+      return result;
+    })()"#,
+    ]);
+    assert_eq!(out, json!([["paused", "paused"], ["running", "running"]]));
+}

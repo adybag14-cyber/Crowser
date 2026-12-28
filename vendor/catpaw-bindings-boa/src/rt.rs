@@ -5066,6 +5066,7 @@ fn motion_api(ctx: &mut Context) -> JsResult<JsObject> {
             arg(args, 2).to_boolean(),
             time,
             arg(args, 4).to_boolean(),
+            arg(args, 5).to_boolean(),
         )
         .into())
     });
