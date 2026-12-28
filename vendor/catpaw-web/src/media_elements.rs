@@ -601,7 +601,12 @@ fn fetch_selected(cx: &mut Cx<'_>, attempt: Attempt, url: url::Url, source: Opti
     if let Some(response) = crate::net::local_response(cx.page, &url) {
         finish(cx, response.map(|r| (r.body, true)));
     } else {
-        crate::cors::fetch_resource(cx.page, url, cross, policy, finish);
+        let destination = if cx.dom().is_html_element(id, "audio") {
+            "audio"
+        } else {
+            "video"
+        };
+        crate::cors::fetch_resource(cx.page, url, cross, destination, policy, finish);
     }
 }
 

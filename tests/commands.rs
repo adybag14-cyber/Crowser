@@ -8780,3 +8780,42 @@ fn grid_form_controls_without_a_natural_ratio_stretch_normally() {
     ]);
     assert_eq!(out, json!([[300, 300], [300, 300]]));
 }
+
+#[test]
+fn classic_scripts_validate_language_type_and_legacy_event_target() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html>
+    <script>window.log=[]</script>
+    <script type=" ">log.push(1)</script>
+    <script type="">log.push(2)</script>
+    <script for="document" event="onload">log.push(3)</script>
+    <script for="window" event="onload()">log.push(4)</script>
+    <script for="WINDOW" event=" OnLoAd ">log.push(5)</script>
+    <script for="window" event="onclick">log.push(6)</script>
+    <script type=" text/javascript " language="vbscript">log.push(7)</script>"#,
+        "--script",
+        "log",
+    ]);
+    assert_eq!(out, json!([2, 4, 5, 7]));
+}
+
+#[test]
+fn json_module_suffix_requires_valid_mime_tokens() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(async()=>{
+        const results=[];
+        for(const mime of ["application/vendor+json","text/json/json+json","text/bad name+json","TEXT/JSON"]) {
+          try {results.push((await import("data:"+mime+",42",{with:{type:"json"}})).default)}
+          catch(e) {results.push(e.name)}
+        }
+        return results;
+    })()"#,
+    ]);
+    assert_eq!(out, json!([42, "TypeError", "TypeError", 42]));
+}

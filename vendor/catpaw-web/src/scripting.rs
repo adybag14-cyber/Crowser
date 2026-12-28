@@ -19,7 +19,7 @@ use url::Url;
 use crate::element::child_text_content;
 use crate::event_loop::queue_task;
 use crate::events;
-use crate::generated::DocumentReadyState;
+use crate::generated::{DocumentReadyState, ReferrerPolicy};
 use crate::mutation_observer;
 use crate::navigation_timing;
 use crate::net::{self, NetRequest, NetResult, RequestKind};
@@ -42,6 +42,8 @@ pub struct ScriptState {
     /// target has been parsed it stays satisfied even if later removed.
     render_links: RefCell<Option<Vec<NodeId>>>,
     credentials: RefCell<std::collections::HashMap<String, bool>>,
+    module_policies: RefCell<std::collections::HashMap<String, ReferrerPolicy>>,
+    document_policy: Cell<Option<ReferrerPolicy>>,
     /// How many external or module scripts are running: while positive,
     /// `document.open()` (and `document.write()` without an insertion
     /// point) does nothing rather than wipe the document (the HTML
@@ -81,6 +83,11 @@ pub fn response_metadata(page: &PageState, headers: &[(String, String)], source:
         .unwrap_or_default();
     }
     for (name, value) in headers {
+        if name.eq_ignore_ascii_case("referrer-policy")
+            && let Some(policy) = crate::referrer::from_header(value)
+        {
+            page.scripts.document_policy.set(Some(policy));
+        }
         if name.eq_ignore_ascii_case("refresh") {
             crate::refresh::process(page, value);
         }
@@ -137,10 +144,14 @@ pub const JAVASCRIPT_MIME_TYPES: &[&str] = &[
     "text/x-javascript",
 ];
 
+fn html_trim(text: &str) -> &str {
+    text.trim_matches([' ', '\n', '\t', '\r', '\x0c'])
+}
+
 fn classify(type_attr: Option<&str>, language_attr: Option<&str>) -> ScriptKind {
     let ty = match (type_attr, language_attr) {
-        (Some(t), _) if t.trim().is_empty() => "text/javascript".to_string(),
-        (Some(t), _) => t.trim().to_ascii_lowercase(),
+        (Some(""), _) => "text/javascript".to_string(),
+        (Some(t), _) => html_trim(t).to_ascii_lowercase(),
         (None, Some(l)) if !l.is_empty() => format!("text/{}", l.to_ascii_lowercase()),
         _ => "text/javascript".to_string(),
     };
@@ -317,11 +328,31 @@ fn execute_module(cx: &mut Cx<'_>, element: NodeId, source: &str, url: &str) -> 
         .credentials
         .borrow_mut()
         .insert(url.to_string(), include);
+    // An inline graph has the document URL but its own fetch options.
+    let inline = cx.dom().attr(element, "src").is_none();
+    let previous_policy = if inline {
+        let policy = script_policy(cx.page, element);
+        cx.page
+            .scripts
+            .module_policies
+            .borrow_mut()
+            .insert(url.to_owned(), policy)
+    } else {
+        None
+    };
     // `document.currentScript` is null while a module runs.
     let previous = cx.page.document_state.borrow_mut().current_script.take();
     let counter = &cx.page.scripts.ignore_destructive_writes;
     counter.set(counter.get() + 1);
     let result = cx.script.eval_module(source, url);
+    if inline {
+        let mut policies = cx.page.scripts.module_policies.borrow_mut();
+        if let Some(policy) = previous_policy {
+            policies.insert(url.to_owned(), policy);
+        } else {
+            policies.remove(url);
+        }
+    }
     let counter = &cx.page.scripts.ignore_destructive_writes;
     counter.set(counter.get() - 1);
     cx.page.document_state.borrow_mut().current_script = previous;
@@ -387,6 +418,15 @@ fn execute_fetched(
             fire_simple(cx, el, "error");
         }
         Ok(response) if response.is_success() && module => {
+            let policy = response
+                .header("referrer-policy")
+                .and_then(crate::referrer::from_header)
+                .unwrap_or_else(|| module_policy(cx.page, url));
+            cx.page
+                .scripts
+                .module_policies
+                .borrow_mut()
+                .insert(response.url.to_string(), policy);
             // Module scripts are always UTF-8.
             let source = String::from_utf8_lossy(&response.body);
             let source = source.strip_prefix('\u{FEFF}').unwrap_or(&source);
@@ -484,7 +524,22 @@ fn prepare(cx: &mut Cx<'_>, el: NodeId, parser_inserted: bool) {
         if kind == ScriptKind::Data || (kind == ScriptKind::Classic && nomodule) {
             return;
         }
+        let legacy_handler = !svg
+            && kind == ScriptKind::Classic
+            && data
+                .attr("for")
+                .zip(data.attr("event"))
+                .is_some_and(|(target, event)| {
+                    !html_trim(target).eq_ignore_ascii_case("window")
+                        || !matches!(
+                            html_trim(event).to_ascii_lowercase().as_str(),
+                            "onload" | "onload()"
+                        )
+                });
         dom.set_script_already_started(el, true);
+        if legacy_handler {
+            return;
+        }
         (src, kind, flags.0, flags.1)
     };
     let module = kind == ScriptKind::Module;
@@ -543,7 +598,15 @@ fn prepare(cx: &mut Cx<'_>, el: NodeId, parser_inserted: bool) {
         return;
     };
     let mut request = NetRequest::get(url.clone(), RequestKind::Script);
-    request.referrer = crate::referrer::for_document(cx.page, &url);
+    let policy = script_policy(cx.page, el);
+    request.referrer = crate::referrer::determine(policy, &cx.page.url.borrow(), &url);
+    if module {
+        cx.page
+            .scripts
+            .module_policies
+            .borrow_mut()
+            .insert(url.to_string(), policy);
+    }
 
     if parser_inserted && !module && !is_async && !is_defer {
         // The parser waits for the script, but the window can still paint
@@ -601,24 +664,28 @@ fn prepare(cx: &mut Cx<'_>, el: NodeId, parser_inserted: bool) {
         });
         start_script(cx.page, request, module, include, move |cx, outcome| {
             *slot.borrow_mut() = Some(outcome);
-            loop {
-                let item = {
-                    let mut ordered = cx.page.scripts.ordered.borrow_mut();
-                    let Some(front) = ordered.front() else {
-                        break;
+            // A response can arrive while the current module graph is
+            // being linked. A later task can run its own dependency jobs.
+            queue_task(cx.page, "ordered scripts", |cx| {
+                loop {
+                    let item = {
+                        let mut ordered = cx.page.scripts.ordered.borrow_mut();
+                        let Some(front) = ordered.front() else {
+                            break;
+                        };
+                        let Pending::Fetch(ready) = &front.pending else {
+                            break;
+                        };
+                        let Some(result) = ready.borrow_mut().take() else {
+                            break;
+                        };
+                        (ordered.pop_front().expect("ready head"), result)
                     };
-                    let Pending::Fetch(ready) = &front.pending else {
-                        break;
-                    };
-                    let Some(result) = ready.borrow_mut().take() else {
-                        break;
-                    };
-                    (ordered.pop_front().expect("ready head"), result)
-                };
-                let (entry, result) = item;
-                execute_fetched(cx, entry.element, &entry.url, result, false, entry.module);
-                unblock_load(cx.page);
-            }
+                    let (entry, result) = item;
+                    execute_fetched(cx, entry.element, &entry.url, result, false, entry.module);
+                    unblock_load(cx.page);
+                }
+            });
         });
         return;
     }
@@ -626,13 +693,73 @@ fn prepare(cx: &mut Cx<'_>, el: NodeId, parser_inserted: bool) {
     // Unordered scripts run as soon as their own fetch completes.
     block_load(cx.page);
     start_script(cx.page, request, module, include, move |cx, outcome| {
-        execute_fetched(cx, el, &url, outcome, false, module);
-        unblock_load(cx.page);
+        let execute = move |cx: &mut Cx<'_>| {
+            execute_fetched(cx, el, &url, outcome, false, module);
+            unblock_load(cx.page);
+        };
+        if module {
+            // The asynchronous job executor may itself be pumping the
+            // network. Do not fire load before that executor can run.
+            queue_task(cx.page, "external module", execute);
+        } else {
+            execute(cx);
+        }
     });
+}
+
+fn script_policy(page: &PageState, el: NodeId) -> ReferrerPolicy {
+    page.dom
+        .borrow()
+        .attr(el, "referrerpolicy")
+        .and_then(|value| crate::referrer::from_token(&value.to_ascii_lowercase()))
+        .or(page.scripts.document_policy.get())
+        .unwrap_or(ReferrerPolicy::Empty)
+}
+
+pub(crate) fn module_policy(page: &PageState, url: &Url) -> ReferrerPolicy {
+    page.scripts
+        .module_policies
+        .borrow()
+        .get(url.as_str())
+        .copied()
+        .or(page.scripts.document_policy.get())
+        .unwrap_or(ReferrerPolicy::Empty)
+}
+
+/// A fetched module can supply the policy for its descendants.
+pub fn module_response_policy(page: &PageState, url: &Url, value: &str) {
+    if let Some(policy) = crate::referrer::from_header(value) {
+        page.scripts
+            .module_policies
+            .borrow_mut()
+            .insert(url.to_string(), policy);
+    }
+}
+
+/// Avoid speculative requests with different policy, credentials or source.
+pub fn may_prefetch_module(page: &PageState, base: &Url) -> bool {
+    module_policy(page, base) == ReferrerPolicy::Empty && *page.url.borrow() == *base
+}
+
+/// JSON module MIME types must be valid HTTP tokens on both sides of the slash.
+pub fn json_mime(essence: &str) -> bool {
+    essence.split_once('/').is_some_and(|(kind, subtype)| {
+        crate::cors::is_header_name(kind)
+            && crate::cors::is_header_name(subtype)
+            && (matches!(essence, "application/json" | "text/json") || subtype.ends_with("+json"))
+    })
 }
 
 /// Propagate the root module's credentials setting through its graph.
 pub fn module_credentials(page: &PageState, base: &Url, target: &Url) -> bool {
+    if base != target {
+        let policy = module_policy(page, base);
+        page.scripts
+            .module_policies
+            .borrow_mut()
+            .entry(target.to_string())
+            .or_insert(policy);
+    }
     let mut credentials = page.scripts.credentials.borrow_mut();
     let include = credentials.get(base.as_str()).copied().unwrap_or(false);
     *credentials.entry(target.to_string()).or_insert(include)
@@ -651,7 +778,16 @@ fn start_script(
             .borrow_mut()
             .entry(request.url.to_string())
             .or_insert(include);
-        crate::cors::fetch_module(page, request.url, include, done);
+        let policy = module_policy(page, &request.url);
+        crate::cors::fetch_module(
+            page,
+            request.url,
+            include,
+            "script",
+            request.referrer,
+            policy,
+            done,
+        );
     } else {
         net::start_request(page, request, done);
     }
@@ -915,7 +1051,11 @@ fn preload_scripts(page: &PageState, html: &str) {
         rest = &rest[end + 1..];
         // Module requests and their redirects need the origin/credentials
         // policy chosen for the script at preparation time.
-        if tag_attribute(tag, "type").is_some_and(|v| v.trim().eq_ignore_ascii_case("module")) {
+        if tag_attribute(tag, "referrerpolicy").is_some()
+            || page.scripts.document_policy.get().is_some()
+            || classify(tag_attribute(tag, "type"), tag_attribute(tag, "language"))
+                != ScriptKind::Classic
+        {
             continue;
         }
         let Some(src) = tag_attribute(tag, "src") else {

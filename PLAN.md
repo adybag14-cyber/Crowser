@@ -591,3 +591,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Dev.124. Recompute tree-dependent keyframes without losing script control of CSS animations.
 
 - [x] Dev.125. Keep natural grid image sizes, apply explicit stretch constraints and protect form control layout.
+
+- [x] Dev.126. Check typed module requests on the wire, defer nested module execution and verify the full script and Fetch metadata directories.

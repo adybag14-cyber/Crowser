@@ -378,40 +378,47 @@ fn select_image(page: &PageState, node: NodeId, resuming: bool) {
             .attr(node, "referrerpolicy")
             .and_then(crate::referrer::from_header)
             .unwrap_or(web::ReferrerPolicy::Empty);
-        crate::cors::fetch_resource(page, url, cross_origin, policy, move |cx, result| {
-            let cache = &cx.page.canvases;
-            if let Ok((bytes, clean)) = result
-                && cache.image_serial(node) == serial
-                && cache.image_bytes.get() < 64 * 1024 * 1024
-            {
-                let Some(pix) = decode_image(&bytes) else {
-                    cache.record_empty_vector(node, serial, &bytes, clean);
-                    finish(cx, &selected);
-                    return;
-                };
-                let total = cache.image_bytes.get() + pix.data().len();
-                if total <= 64 * 1024 * 1024
-                    && let Some(entry) = cache.requests.borrow_mut().get_mut(&node)
+        crate::cors::fetch_resource(
+            page,
+            url,
+            cross_origin,
+            "image",
+            policy,
+            move |cx, result| {
+                let cache = &cx.page.canvases;
+                if let Ok((bytes, clean)) = result
+                    && cache.image_serial(node) == serial
+                    && cache.image_bytes.get() < 64 * 1024 * 1024
                 {
-                    entry.origin_clean = clean;
-                    let pixels = std::sync::Arc::new(pix);
-                    entry.pixels = Some(pixels.clone());
-                    cache.available.borrow_mut().insert(
-                        (selected.clone(), cross_origin),
-                        AvailableImage { pixels, clean },
-                    );
-                    cache.image_bytes.set(total);
-                    if clean
-                        && total + bytes.len() <= 64 * 1024 * 1024
-                        && let Some(vector) = crate::svg_raster::background(&bytes)
+                    let Some(pix) = decode_image(&bytes) else {
+                        cache.record_empty_vector(node, serial, &bytes, clean);
+                        finish(cx, &selected);
+                        return;
+                    };
+                    let total = cache.image_bytes.get() + pix.data().len();
+                    if total <= 64 * 1024 * 1024
+                        && let Some(entry) = cache.requests.borrow_mut().get_mut(&node)
                     {
-                        cache.vectors.borrow_mut().insert(selected.clone(), vector);
-                        cache.image_bytes.set(total + bytes.len());
+                        entry.origin_clean = clean;
+                        let pixels = std::sync::Arc::new(pix);
+                        entry.pixels = Some(pixels.clone());
+                        cache.available.borrow_mut().insert(
+                            (selected.clone(), cross_origin),
+                            AvailableImage { pixels, clean },
+                        );
+                        cache.image_bytes.set(total);
+                        if clean
+                            && total + bytes.len() <= 64 * 1024 * 1024
+                            && let Some(vector) = crate::svg_raster::background(&bytes)
+                        {
+                            cache.vectors.borrow_mut().insert(selected.clone(), vector);
+                            cache.image_bytes.set(total + bytes.len());
+                        }
                     }
                 }
-            }
-            finish(cx, &selected);
-        });
+                finish(cx, &selected);
+            },
+        );
     } else {
         let req = crate::net::NetRequest::get(url.clone(), crate::net::RequestKind::Other);
         crate::net::start_request(page, req, move |cx, result| {

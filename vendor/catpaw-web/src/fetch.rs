@@ -1229,6 +1229,7 @@ impl Web {
             }
         }
         let out = Outgoing {
+            destination: "empty",
             force_preflight: false,
             blob: request.blob,
             method: request.method,

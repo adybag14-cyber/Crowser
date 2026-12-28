@@ -43,6 +43,8 @@ pub enum Redirect {
 pub struct Outgoing {
     /// XHR upload listeners request a preflight even for a simple method.
     pub(crate) force_preflight: bool,
+    /// Browser-selected destination, independent of author headers.
+    pub(crate) destination: &'static str,
     pub(crate) blob: Option<crate::file_api::BlobEntry>,
     pub method: String,
     pub url: Url,
@@ -378,6 +380,7 @@ pub(crate) struct Preflight {
 struct Transfer {
     // Only the internal resource decoder may consume opaque bytes.
     decoder: bool,
+    destination: &'static str,
     force_preflight: bool,
     cache: RequestCache,
     chain: u64,
@@ -428,6 +431,7 @@ impl Transfer {
             cache: RequestCache::Default,
             chain: NEXT_CHAIN.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             decoder: false,
+            destination: out.destination,
             force_preflight: out.force_preflight,
             page_origin: if page.config.sandbox_origin {
                 Origin::new_opaque()
@@ -633,7 +637,7 @@ impl Transfer {
         };
         headers.push(("sec-fetch-site".into(), site.into()));
         headers.push(("sec-fetch-mode".into(), mode.into()));
-        headers.push(("sec-fetch-dest".into(), "empty".into()));
+        headers.push(("sec-fetch-dest".into(), self.destination.into()));
     }
 
     /// The request for the current URL, and the preflight that must
@@ -649,6 +653,20 @@ impl Transfer {
             headers.push(("origin".to_string(), origin));
         }
         self.fetch_metadata(&mut headers, false);
+        // These browser headers are added after author header validation.
+        let accept = match self.destination {
+            "json" => Some("application/json,*/*;q=0.5"),
+            "style" => Some("text/css,*/*;q=0.1"),
+            "image" => Some("image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5"),
+            _ => None,
+        };
+        if let Some(value) = accept
+            && !headers
+                .iter()
+                .any(|(key, _)| key.eq_ignore_ascii_case("accept"))
+        {
+            headers.push(("accept".into(), value.into()));
+        }
         let request = NetRequest {
             method: self.method.clone(),
             url: url.clone(),
@@ -965,6 +983,9 @@ pub(crate) fn fetch_module(
     page: &PageState,
     url: Url,
     include: bool,
+    destination: &'static str,
+    referrer: Option<Url>,
+    referrer_policy: ReferrerPolicy,
     done: impl FnOnce(&mut Cx<'_>, crate::net::NetResult) + 'static,
 ) {
     let out = Outgoing {
@@ -981,8 +1002,9 @@ pub(crate) fn fetch_module(
             Credentials::SameOrigin
         },
         redirect: Redirect::Follow,
-        referrer: Some(page.url.borrow().clone()),
-        referrer_policy: ReferrerPolicy::Empty,
+        destination,
+        referrer,
+        referrer_policy,
         kind: RequestKind::Script,
         site: None,
     };
@@ -998,6 +1020,7 @@ pub(crate) fn fetch_resource(
     page: &PageState,
     url: Url,
     cross_origin: Option<bool>,
+    destination: &'static str,
     referrer_policy: ReferrerPolicy,
     done: impl FnOnce(&mut Cx<'_>, Result<(Vec<u8>, bool), String>) + 'static,
 ) {
@@ -1021,6 +1044,7 @@ pub(crate) fn fetch_resource(
         headers: vec![],
         body: None,
         redirect: Redirect::Follow,
+        destination,
         kind: RequestKind::Other,
         site: None,
     };

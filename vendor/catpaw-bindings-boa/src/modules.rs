@@ -56,10 +56,7 @@ impl ModuleType {
             Self::JavaScript => {
                 catpaw_web::scripting::JAVASCRIPT_MIME_TYPES.contains(&essence.as_str())
             }
-            Self::Json => {
-                matches!(essence.as_str(), "application/json" | "text/json")
-                    || (essence.contains('/') && essence.ends_with("+json"))
-            }
+            Self::Json => catpaw_web::scripting::json_mime(&essence),
             Self::Css => essence == "text/css",
         }
     }
@@ -258,6 +255,9 @@ impl PageModuleLoader {
     /// statically, so that they are on their way while the engine asks
     /// for them one by one.
     pub fn prefetch_imports(&self, url: &Url, source: &str) {
+        if !catpaw_web::scripting::may_prefetch_module(&self.page, url) {
+            return;
+        }
         let mut prefetched = self.prefetched.borrow_mut();
         for specifier in static_imports(source) {
             if prefetched.len() >= MAX_PREFETCHED {
@@ -285,13 +285,19 @@ impl PageModuleLoader {
     /// Fetches a module's source. Awaited inside the engine's job
     /// executor, which brings responses in while the imports of a module
     /// are all on their way.
-    async fn fetch(&self, url: &Url, kind: ModuleType) -> JsResult<String> {
+    async fn fetch(&self, base: &Url, url: &Url, kind: ModuleType) -> JsResult<String> {
+        let destination = match kind {
+            ModuleType::Json => "json",
+            ModuleType::Css => "style",
+            ModuleType::JavaScript => "script",
+        };
         let mut request = self.request(url);
+        request.referrer = Some(base.clone());
         request.credentials = catpaw_web::scripting::module_credentials(&self.page, url, url);
         let snapshot = self.blobs.borrow_mut().remove(&(url.to_string(), kind));
         let response = match snapshot {
             Some(result) => result,
-            None => catpaw_web::net::fetch_pending(&self.page, request).await,
+            None => catpaw_web::net::fetch_pending(&self.page, request, destination).await,
         }
         .map_err(|reason| load_error(format!("Failed to fetch module {url}: {reason}")))?;
         if !response.is_success() {
@@ -306,6 +312,9 @@ impl PageModuleLoader {
                 "Invalid {kind:?} module MIME type at {url}: {mime}"
             )));
         }
+        if let Some(value) = response.header("referrer-policy") {
+            catpaw_web::scripting::module_response_policy(&self.page, url, value);
+        }
         // Modules are always UTF-8.
         let text = String::from_utf8_lossy(&response.body);
         Ok(text.strip_prefix('\u{FEFF}').unwrap_or(&text).to_string())
@@ -316,11 +325,12 @@ impl PageModuleLoader {
     /// Fetches, parses and keeps the module at `url`.
     async fn load_fresh(
         &self,
+        base: &Url,
         url: &Url,
         kind: ModuleType,
         context: &RefCell<&mut Context>,
     ) -> JsResult<Module> {
-        let text = self.fetch(url, kind).await.map_err(|e| {
+        let text = self.fetch(base, url, kind).await.map_err(|e| {
             self.remember_error((url.to_string(), kind), e, true, &mut context.borrow_mut())
         })?;
         let module = match kind {
@@ -413,6 +423,17 @@ impl ModuleLoader for PageModuleLoader {
         request: ModuleRequest,
         context: &RefCell<&mut Context>,
     ) -> JsResult<Module> {
+        // Dynamic import validates options in prepare_dynamic_import.
+        // An unsupported static attribute is a syntax error before resolution.
+        if request
+            .attributes()
+            .iter()
+            .any(|a| a.key().to_std_string_lossy() != "type")
+        {
+            return Err(JsNativeError::syntax()
+                .with_message("Unsupported import attribute")
+                .into());
+        }
         let specifier = request.specifier().to_std_string_lossy();
         // Scripts and modules are compiled with their URL as their path.
         let base = referrer
@@ -427,6 +448,9 @@ impl ModuleLoader for PageModuleLoader {
         })?;
 
         let kind = ModuleType::requested(&request)?;
+        if kind == ModuleType::Css && self.page.workers.role().is_some() {
+            return Err(load_error("CSS modules require a document".into()));
+        }
         catpaw_web::scripting::module_credentials(&self.page, &base, &url);
         let key = (url.to_string(), kind);
         if let Some(error) = self.errors.borrow().get(&key) {
@@ -455,16 +479,19 @@ impl ModuleLoader for PageModuleLoader {
             Ok(mine) => mine,
             Err(theirs) => return LoadResult(theirs).await,
         };
-        let result = self.load_fresh(&url, kind, context).await.map_err(|error| {
-            if error
-                .as_opaque()
-                .is_some_and(|value| self.fetch_failed(value))
-            {
-                error
-            } else {
-                self.remember_error(key.clone(), error, false, &mut context.borrow_mut())
-            }
-        });
+        let result = self
+            .load_fresh(&base, &url, kind, context)
+            .await
+            .map_err(|error| {
+                if error
+                    .as_opaque()
+                    .is_some_and(|value| self.fetch_failed(value))
+                {
+                    error
+                } else {
+                    self.remember_error(key.clone(), error, false, &mut context.borrow_mut())
+                }
+            });
         self.loading.borrow_mut().remove(&key);
         *slot.borrow_mut() = Some(result.clone());
         result

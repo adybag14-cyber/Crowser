@@ -653,3 +653,7 @@ Sibling insertions and removals refresh CSS keyframes in trees marked by sibling
 ## 0.3.0-dev.125 development
 
 Following [CSS Grid item sizing](https://www.w3.org/TR/css-grid-1/#grid-item-sizing), a grid item with an intrinsic image ratio can retain its natural dimensions when alignment is normal. A single stretched axis can supply the other dimension. Two stretch constraints can override the ratio. Form controls with no natural ratio remain stretchable. Baseline alignment, orthogonal items and subgrid still have gaps.
+
+## 0.3.0-dev.126 development
+
+Typed imports use the [Fetch destination headers](https://fetch.spec.whatwg.org/#concept-fetch) and check [JSON media types](https://mimesniff.spec.whatwg.org/#json-mime-type). The module graph propagates the referring module URL, explicit referrer policies and credentials. Requests for image and media decoders carry their resource destination. Script evaluation distinguishes static import syntax errors from unsupported dynamic options, and classic scripts check the legacy target and event pair. Preload discovery, module graph concurrency, referrer policies for other loads and event ordering have remaining gaps.

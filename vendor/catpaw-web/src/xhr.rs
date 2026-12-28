@@ -643,6 +643,7 @@ impl web::XMLHttpRequestImpl for Web {
                         .is_some_and(|list| !list.is_empty())
             });
         let out = Outgoing {
+            destination: "empty",
             force_preflight,
             blob,
             method,

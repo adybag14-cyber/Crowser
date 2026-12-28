@@ -438,7 +438,11 @@ fn track(
 /// waits inside the engine (a module's import): the event loop delivers
 /// the response, and the future sees it when it is polled next. It never
 /// wakes anyone: whoever polls it, polls again.
-pub fn fetch_pending(page: &PageState, request: NetRequest) -> PendingResponse {
+pub fn fetch_pending(
+    page: &PageState,
+    request: NetRequest,
+    destination: &'static str,
+) -> PendingResponse {
     let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
     if let Some(result) = local_response(page, &request.url) {
         *slot.borrow_mut() = Some(result);
@@ -446,10 +450,14 @@ pub fn fetch_pending(page: &PageState, request: NetRequest) -> PendingResponse {
         *slot.borrow_mut() = Some(Err("no network available".to_string()));
     } else {
         let filled = slot.clone();
+        let policy = crate::scripting::module_policy(page, &request.url);
         crate::cors::fetch_module(
             page,
             request.url,
             request.credentials,
+            destination,
+            request.referrer,
+            policy,
             move |_cx, result| {
                 *filled.borrow_mut() = Some(result);
             },
