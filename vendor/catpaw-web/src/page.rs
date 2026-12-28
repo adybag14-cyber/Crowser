@@ -319,6 +319,7 @@ pub struct DocumentState {
     pub charset: String,
     pub content_type: String,
     pub focused: Option<NodeId>,
+    pub(crate) synthetic_clicks: Vec<NodeId>,
     /// Fallback cookie store when no network host is attached.
     pub cookies: IndexMap<String, String>,
     pub scroll_x: f64,
@@ -334,6 +335,7 @@ impl Default for DocumentState {
             charset: "UTF-8".to_string(),
             content_type: "text/html".to_string(),
             focused: None,
+            synthetic_clicks: Vec::new(),
             cookies: IndexMap::new(),
             scroll_x: 0.0,
             scroll_y: 0.0,

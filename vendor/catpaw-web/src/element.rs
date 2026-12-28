@@ -79,6 +79,7 @@ fn attribute_changed(
     if namespace.unwrap_or_default().is_empty() && matches!(local, "http-equiv" | "content") {
         crate::csp::meta(cx.page, el);
         crate::refresh::meta(cx.page, el);
+        crate::scripting::language_meta(cx.page, el);
     }
     if local == "style" && namespace.unwrap_or_default().is_empty() {
         crate::csp::style_attribute(cx.page, el);
@@ -620,91 +621,176 @@ const BLOCK_TAGS: &[&str] = &[
 
 const UNRENDERED_TAGS: &[&str] = &["script", "style", "template", "noscript", "head", "title"];
 
-/// An approximation of `innerText` using the current skipped subtrees: text with
-/// collapsed whitespace, line breaks at `<br>` and around block-level
-/// elements, and nothing from elements that never render.
-fn rendered_text(dom: &Dom, root: NodeId, tree: Option<&catpaw_layout::LayoutTree>) -> String {
+/// Required block breaks collapse with adjacent block breaks and disappear
+/// at either edge. A rendered line feed or a br is real text, even at an edge.
+#[derive(Default)]
+struct RenderedText {
+    text: String,
+    breaks: usize,
+    space: bool,
+}
+
+impl RenderedText {
+    fn block(&mut self, count: usize) {
+        self.space = false;
+        if !self.text.is_empty() {
+            self.breaks = self.breaks.max(count);
+        }
+    }
+
+    fn push(&mut self, ch: char) {
+        self.text.extend(std::iter::repeat_n('\n', self.breaks));
+        self.breaks = 0;
+        if std::mem::take(&mut self.space)
+            && ch != '\n'
+            && !self.text.is_empty()
+            && !self.text.ends_with(['\n', '\t'])
+        {
+            self.text.push(' ');
+        }
+        self.text.push(ch);
+    }
+
+    fn run(&mut self, text: &str, white: &str, transform: &str) {
+        let preserve = matches!(white, "preserve" | "break-spaces");
+        let lines = preserve || white == "preserve-breaks";
+        let mut start = self.space
+            || self.breaks > 0
+            || self.text.is_empty()
+            || self.text.ends_with([' ', '\n', '\t']);
+        for ch in text.chars() {
+            if lines && ch == '\n' {
+                self.push(ch);
+                start = true;
+            } else if matches!(ch, ' ' | '\t' | '\n' | '\r') {
+                if preserve {
+                    self.push(ch);
+                } else {
+                    self.space = true;
+                }
+                start = true;
+            } else {
+                match transform {
+                    "uppercase" => {
+                        for upper in ch.to_uppercase() {
+                            self.push(upper);
+                        }
+                    }
+                    "lowercase" => {
+                        for lower in ch.to_lowercase() {
+                            self.push(lower);
+                        }
+                    }
+                    "capitalize" if start => {
+                        for upper in ch.to_uppercase() {
+                            self.push(upper);
+                        }
+                    }
+                    _ => self.push(ch),
+                }
+                if ch.is_alphanumeric() {
+                    start = false;
+                }
+            }
+        }
+    }
+}
+
+fn rendered_text(
+    dom: &Dom,
+    root: NodeId,
+    mut rendering: Option<(&catpaw_layout::LayoutTree, &mut catpaw_style::StyleEngine)>,
+) -> String {
     fn walk(
         dom: &Dom,
         node: NodeId,
-        preformatted: bool,
-        out: &mut String,
-        tree: Option<&catpaw_layout::LayoutTree>,
-        hard_break: &mut usize,
+        root: NodeId,
+        rendering: &mut Option<(&catpaw_layout::LayoutTree, &mut catpaw_style::StyleEngine)>,
+        out: &mut RenderedText,
     ) {
+        let Some(el) = dom.element(node) else { return };
+        let tag = &*el.name.local;
+        let style = rendering
+            .as_mut()
+            .and_then(|(_, engine)| engine.computed_style(dom, node, None));
+        let get = |name: &str| style.as_ref().map(|s| s.get(name)).unwrap_or_default();
+        let display = get("display");
+        if display == "none"
+            || (style.is_none()
+                && el.is_html()
+                && (UNRENDERED_TAGS.contains(&tag) || el.has_attr("hidden")))
+        {
+            if node == root {
+                out.text = dom.text_content(node);
+            }
+            return;
+        }
+        let visible = !matches!(get("visibility").as_str(), "hidden" | "collapse");
+        if node != root && el.is_html() && tag == "br" {
+            if visible {
+                out.push('\n');
+            }
+            return;
+        }
+        let block = node != root
+            && (matches!(
+                display.as_str(),
+                "block"
+                    | "flow-root"
+                    | "flex"
+                    | "grid"
+                    | "list-item"
+                    | "table"
+                    | "table-row"
+                    | "table-caption"
+            ) || (display.is_empty() && el.is_html() && BLOCK_TAGS.contains(&tag)));
+        let count = if el.is_html() && tag == "p" { 2 } else { 1 };
+        if block {
+            out.block(count);
+        }
+        let mut white = get("white-space-collapse");
+        if white.is_empty() && el.is_html() && matches!(tag, "pre" | "textarea") {
+            white = "preserve".into();
+        }
+        let transform = get("text-transform");
         for child in dom.children(node) {
             match dom.kind(child) {
-                NodeKind::Text(text) => {
-                    if preformatted {
-                        out.push_str(text);
-                        continue;
-                    }
-                    for c in text.chars() {
-                        if c.is_whitespace() {
-                            if !out.is_empty() && !out.ends_with([' ', '\n']) {
-                                out.push(' ');
-                            }
-                        } else {
-                            out.push(c);
-                        }
-                    }
-                }
-                NodeKind::Element(el) => {
-                    if tree.is_some_and(|t| t.skips_contents(child)) {
-                        continue;
-                    }
-                    let local = &*el.name.local;
-                    if el.is_html() && (UNRENDERED_TAGS.contains(&local) || el.has_attr("hidden")) {
-                        continue;
-                    }
-                    if el.is_html() && local == "br" {
-                        while out.ends_with(' ') {
-                            out.pop();
-                        }
-                        out.push('\n');
-                        *hard_break = out.len();
-                        continue;
-                    }
-                    let block = el.is_html() && BLOCK_TAGS.contains(&local);
-                    let paragraph = el.is_html() && local == "p";
-                    if block {
-                        break_line(out, paragraph);
-                    }
-                    let pre = preformatted || (el.is_html() && matches!(local, "pre" | "textarea"));
-                    walk(dom, child, pre, out, tree, hard_break);
-                    if block {
-                        break_line(out, paragraph);
-                    }
+                NodeKind::Text(text) if visible => out.run(text, &white, &transform),
+                NodeKind::Element(_)
+                    if !rendering
+                        .as_ref()
+                        .is_some_and(|(tree, _)| tree.skips_contents(child)) =>
+                {
+                    walk(dom, child, root, rendering, out);
                 }
                 _ => {}
             }
         }
-    }
-
-    /// Ends the current line (and, for paragraphs, leaves a blank one).
-    fn break_line(out: &mut String, blank: bool) {
-        while out.ends_with(' ') {
-            out.pop();
+        if display == "table-cell"
+            && dom
+                .next_sibling(node)
+                .is_some_and(|n| dom.is_html_element(n, "td") || dom.is_html_element(n, "th"))
+        {
+            out.space = false;
+            out.push('\t');
         }
-        if out.is_empty() {
-            return;
-        }
-        let wanted = if blank { 2 } else { 1 };
-        let have = out.chars().rev().take_while(|&c| c == '\n').count();
-        for _ in have..wanted {
-            out.push('\n');
+        if block {
+            out.block(count);
         }
     }
-
-    let mut out = String::new();
-    let preformatted = dom
-        .element(root)
-        .is_some_and(|e| e.is_html() && matches!(&*e.name.local, "pre" | "textarea"));
-    let mut last_break = 0;
-    walk(dom, root, preformatted, &mut out, tree, &mut last_break);
-    let length = out.trim_end_matches(['\n', ' ']).len().max(last_break);
-    out.truncate(length);
-    out
+    let mut out = RenderedText::default();
+    if let Some((_, engine)) = rendering.as_mut() {
+        for ancestor in dom.ancestors(root) {
+            if engine
+                .computed_style(dom, ancestor, None)
+                .is_some_and(|s| s.get("display") == "none")
+            {
+                return dom.text_content(root);
+            }
+        }
+    }
+    walk(dom, root, root, &mut rendering, &mut out);
+    out.text
 }
 
 /// The fragment `innerText`/`outerText` setters insert: text with `<br>`
@@ -1640,7 +1726,24 @@ impl web::HTMLElementImpl for Web {
 
     fn click(cx: &mut Cx<'_>, this: NodeId) -> Fallible<()> {
         node::check(cx, this)?;
+        // Activation is reentrant across elements. Only another synthetic
+        // click on an element already being activated is suppressed.
+        if cx
+            .page
+            .document_state
+            .borrow()
+            .synthetic_clicks
+            .contains(&this)
+        {
+            return Ok(());
+        }
+        cx.page
+            .document_state
+            .borrow_mut()
+            .synthetic_clicks
+            .push(this);
         crate::activation::click(cx, this, false);
+        cx.page.document_state.borrow_mut().synthetic_clicks.pop();
         Ok(())
     }
 
@@ -1649,11 +1752,11 @@ impl web::HTMLElementImpl for Web {
         if !cx.dom().is_connected(this) {
             return Ok(cx.dom().text_content(this));
         }
-        Ok(layout::with_layout(cx.page, |tree, dom| {
+        Ok(layout::with_styled_layout(cx.page, |tree, dom, engine| {
             if tree.skipped_ancestor(dom, this, true).is_some() {
                 String::new()
             } else {
-                rendered_text(dom, this, Some(tree))
+                rendered_text(dom, this, Some((tree, engine)))
             }
         }))
     }
@@ -1683,8 +1786,45 @@ impl web::HTMLElementImpl for Web {
             let empty = dom.create_text("");
             dom.append_child(fragment, empty);
         }
-        node::replace(cx, this, fragment, parent).map(drop)
+        // Merge at the two insertion boundaries only. Calling normalize()
+        // would affect unrelated sibling text nodes and their live ranges.
+        let first = cx.dom().first_child(fragment);
+        let last = cx.dom().last_child(fragment);
+        node::replace(cx, this, fragment, parent)?;
+        if let Some(last) = last {
+            merge_following_text(cx, last)?;
+        }
+        if let Some(previous) = first.and_then(|n| cx.dom().prev_sibling(n)) {
+            merge_following_text(cx, previous)?;
+        }
+        Ok(())
     }
+}
+
+fn merge_following_text(cx: &mut Cx<'_>, left: NodeId) -> Fallible<()> {
+    let (right, parent, index, mut data, tail) = {
+        let dom = cx.dom();
+        let (Some(right), Some(parent)) = (dom.next_sibling(left), dom.parent(left)) else {
+            return Ok(());
+        };
+        let (Some(a), Some(b)) = (dom.node(left).as_text(), dom.node(right).as_text()) else {
+            return Ok(());
+        };
+        if dom.node(left).cdata || dom.node(right).cdata {
+            return Ok(());
+        }
+        let index = dom
+            .children(parent)
+            .position(|n| n == right)
+            .unwrap_or_default() as u32;
+        (right, parent, index, a.to_owned(), b.to_owned())
+    };
+    let offset = node::utf16_len(&data);
+    data.push_str(&tail);
+    node::set_char_data_span(cx, left, data, offset, 0)?;
+    crate::range::merge_text(cx.page, parent, index, right, left, offset);
+    node::remove(cx, right, false);
+    Ok(())
 }
 
 impl web::HTMLOrSVGOrMathMLElementImpl for Web {
@@ -1849,7 +1989,11 @@ fn dataset_element(cx: &Cx<'_>, this: ObjectId) -> Fallible<NodeId> {
 impl web::DOMStringMapImpl for Web {
     fn named_get(cx: &mut Cx<'_>, this: ObjectId, name: &str) -> Fallible<Option<String>> {
         let el = dataset_element(cx, this)?;
-        Ok(get_attr(cx, el, &dataset_attr(name)))
+        let attr = dataset_attr(name);
+        if dataset_key(&attr).as_deref() != Some(name) {
+            return Ok(None);
+        }
+        Ok(get_attr(cx, el, &attr))
     }
 
     fn named_properties(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<Vec<String>> {

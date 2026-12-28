@@ -1312,6 +1312,7 @@ impl web::ParentNodeImpl for Web {
         selectors: String,
     ) -> Fallible<Option<NodeId>> {
         check(cx, this)?;
+        crate::frames::refresh_query(cx.page, this);
         let parsed = parse_selectors(&selectors)?;
         crate::validation::before_selector(cx, this, &selectors);
         Ok(catpaw_style::query::query_first(&cx.dom(), this, &parsed))
@@ -1319,6 +1320,7 @@ impl web::ParentNodeImpl for Web {
 
     fn query_selector_all(cx: &mut Cx<'_>, this: NodeId, selectors: String) -> Fallible<ObjectId> {
         check(cx, this)?;
+        crate::frames::refresh_query(cx.page, this);
         let parsed = parse_selectors(&selectors)?;
         crate::validation::before_selector(cx, this, &selectors);
         let items = catpaw_style::query::query_all(&cx.dom(), this, &parsed);
@@ -1397,6 +1399,7 @@ impl web::NonElementParentNodeImpl for Web {
         element_id: String,
     ) -> Fallible<Option<NodeId>> {
         check(cx, this)?;
+        crate::frames::refresh_query(cx.page, this);
         let dom = cx.dom();
         if this != dom.document() {
             return Ok(dom

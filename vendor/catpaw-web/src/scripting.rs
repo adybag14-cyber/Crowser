@@ -82,8 +82,41 @@ pub struct ScriptState {
     import_map: RefCell<Vec<(String, String)>>,
 }
 
+fn single_language(value: &str) -> Option<&str> {
+    let value = value.trim_ascii();
+    (!value.is_empty() && !value.contains(',') && !value.bytes().any(|b| b.is_ascii_whitespace()))
+        .then_some(value)
+}
+
+pub(crate) fn language_meta(page: &PageState, node: NodeId) {
+    let language = {
+        let dom = page.dom.borrow();
+        if !dom.is_html_element(node, "meta")
+            || !dom
+                .attr(node, "http-equiv")
+                .is_some_and(|s| s.eq_ignore_ascii_case("content-language"))
+            || dom.root_of(node) != dom.document()
+        {
+            return;
+        }
+        dom.attr(node, "content")
+            .and_then(single_language)
+            .map(str::to_owned)
+    };
+    if let Some(language) = language {
+        page.dom.borrow_mut().set_default_language(language);
+    }
+}
+
 /// Apply HTTP policy before parsing the first token of the document.
 pub fn response_metadata(page: &PageState, headers: &[(String, String)], source: Option<&Url>) {
+    if let Some((_, value)) = headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-language"))
+        && let Some(tag) = single_language(value)
+    {
+        page.dom.borrow_mut().set_default_language(tag.to_owned());
+    }
     if let Some(source) = source {
         let target = page.url.borrow();
         let destination = if target.scheme() == "about" {
@@ -1231,6 +1264,7 @@ fn parse<R>(cx: &mut Cx<'_>, run: impl FnOnce() -> R) -> R {
             crate::csp::meta(page, node);
             crate::csp::style_attribute(page, node);
             crate::refresh::meta(page, node);
+            language_meta(page, node);
             crate::referrer::meta(page, node);
             stylesheets::link_changed(page, node, true);
             crate::frames::iframe_changed(page, node);
@@ -1749,6 +1783,7 @@ pub(crate) fn nodes_inserted(cx: &mut Cx<'_>, parent: NodeId, inserted: &[NodeId
         }
     }
     let mut images = Vec::new();
+    let mut languages = Vec::new();
     let (scripts, links, named): (Vec<NodeId>, Vec<NodeId>, bool) = {
         let dom = cx.dom();
         if !dom.is_connected(parent) {
@@ -1773,6 +1808,9 @@ pub(crate) fn nodes_inserted(cx: &mut Cx<'_>, parent: NodeId, inserted: &[NodeId
                 crate::csp::meta(cx.page, n);
                 crate::refresh::meta(cx.page, n);
                 crate::referrer::meta(cx.page, n);
+                if dom.is_html_element(n, "meta") {
+                    languages.push(n);
+                }
                 if dom.is_html_element(n, "img") {
                     images.push(n);
                 }
@@ -1790,6 +1828,9 @@ pub(crate) fn nodes_inserted(cx: &mut Cx<'_>, parent: NodeId, inserted: &[NodeId
         }
         (scripts, links, named)
     };
+    for node in languages {
+        language_meta(cx.page, node);
+    }
     if named {
         cx.page.document_names.changed();
     }

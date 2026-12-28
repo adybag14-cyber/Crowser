@@ -11060,3 +11060,100 @@ fn canvas_options_observe_reentrant_context_selection_and_focus_paint_preserves_
     ]);
     assert_eq!(out, json!([1, true, true, false, true, 11, 0.5, false]));
 }
+
+#[test]
+fn rendered_text_observes_the_cascade_and_preserves_authored_breaks() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<main translate=no><div id=a> x <i> y </i><span hidden>b</span><br> z </div><p id=b></p></main>"#,
+        "--script",
+        r#"
+        const el=document.getElementById('a'),p=document.getElementById('b');
+        const result=[el.innerText,el.translate];
+        el.translate=true;result.push(el.translate,el.getAttribute('translate'));
+        el.setAttribute('translate','unknown');result.push(el.translate);
+        el.style.textTransform='uppercase';result.push(el.innerText);
+        p.style.whiteSpace='pre-wrap';p.textContent='  one\t two\n';
+        result.push(p.innerText);
+        const marker=document.createElement('q');
+        el.replaceChildren('a','b',marker,'d','e');
+        marker.outerText='c';
+        result.push(Array.from(el.childNodes,n=>n.data));
+        result"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            "x y\nz",
+            false,
+            true,
+            "yes",
+            false,
+            "X Y\nZ",
+            "  one\t two\n",
+            ["a", "bcd", "e"]
+        ])
+    );
+}
+
+#[test]
+fn document_language_fallback_and_recursive_clicks_are_scoped() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><meta http-equiv=Content-Language content=ja><button>A</button><button lang=en>B</button>"#,
+        "--script",
+        r#"const [a,b]=document.querySelectorAll("button"),events=[];
+            a.onclick=()=>{events.push('a');if(events.length<5)b.click()};
+            b.onclick=()=>{events.push('b');if(events.length<5)a.click()};
+            a.click();a.click();
+            [a.matches(':lang(ja)'),b.matches(':lang(ja)'),b.matches(':lang(en)'),a.lang,events]"#,
+    ]);
+    assert_eq!(out, json!([true, false, true, "", ["a", "b", "a", "b"]]));
+}
+
+#[test]
+fn mathml_has_its_own_namespace_and_live_style_and_dataset_objects() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><math><mi data-key=1>x</mi></math>",
+        "--script",
+        r#"const m=document.querySelector("mi"),d=m.dataset;
+        d.key="2";m.tabIndex=3;m.style.color="red";
+        const other=document.createElementNS("urn:other","mi");
+        [m instanceof MathMLElement,m instanceof Element,m instanceof HTMLElement,
+          d===m.dataset,d instanceof DOMStringMap,m.getAttribute("data-key"),m.tabIndex,
+          m.style.color,typeof other.dataset,other instanceof MathMLElement]"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true,
+            true,
+            false,
+            true,
+            true,
+            "2",
+            3,
+            "red",
+            "undefined",
+            false
+        ])
+    );
+}
+
+#[test]
+fn automatic_direction_rechecks_current_form_control_type() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<input dir=auto value="اختبر">"#,
+        "--script",
+        r#"const i=document.querySelector("input"),rtl=()=>i.matches(":dir(rtl)");
+        const states=[rtl()];i.type="number";states.push(rtl());i.type="radio";i.value="א";
+        states.push(rtl());i.type="button";states.push(rtl());states"#,
+    ]);
+    assert_eq!(out, json!([true, false, false, true]));
+}

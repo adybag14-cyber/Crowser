@@ -388,6 +388,9 @@ impl BoaPage {
             } else {
                 let doc = catpaw_web::frames::import_document(&rt.page, &source.borrow(), url);
                 rt.page.frames.register_view(owner, doc);
+                rt.page
+                    .frames
+                    .register_mirror(doc, &rt.page.dom.borrow(), &source);
             }
         }
     }

@@ -93,7 +93,7 @@ The [original portable builds](https://github.com/adybag14-cyber/Crowser/actions
 - The native Linux build passed 16 Rust command tests, formatting, Clippy, HTTP service recovery, MCP framing, agent scripts, automation and the Selenium and BiDi examples. The dependency build still reports a rustls deprecation warning.
 - The two programs again emitted identical bytes on all **364** upstream extraction inputs. Each matched **359** component expectations.
 - The packaged Windows x64 build passed the Python automation and Node client checks. The static Linux x64 binary passed service recovery, the Python automation checks and Selenium with BiDi on Ubuntu 20.04.
-- The [local engine patches](vendor/README.md) support 2D offscreen canvas in workers, lazy creation of JS interfaces, PEM trust anchors and same-origin frame snapshots. A snapshot does not track future changes in a child realm.
+- The [local engine patches](vendor/README.md) support 2D offscreen canvas in workers, lazy creation of JS interfaces, PEM trust anchors and same-origin frame snapshots. In 0.3.0, reads of an active same-origin frame and selector queries can refresh the mirrored light DOM after edits in a child realm. Cross-realm DOM access remains incomplete.
 - The [WPT lab](tests/wpt/README.md) pairs functional, reference rendering and crash checks against a separate Chromium process. A pass on a crash test says nothing about the resulting pixels or the accuracy of its DOM.
 
 ## Earlier 0.1.0 release checks

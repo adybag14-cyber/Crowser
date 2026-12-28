@@ -370,6 +370,7 @@ pub struct FrameState {
     /// Readable documents are nodes in the parent's arena. A null value
     /// records that the embedding engine denied access on navigation.
     views: RefCell<HashMap<NodeId, Option<NodeId>>>,
+    mirrors: RefCell<HashMap<NodeId, DocumentMirror>>,
     input: RefCell<HashMap<NodeId, DocumentInput>>,
     written: RefCell<HashSet<NodeId>>,
     /// The remote window object made for each frame, so that
@@ -658,6 +659,7 @@ impl FrameState {
     pub fn clear_view(&self, element: NodeId) {
         if let Some(Some(doc)) = self.views.borrow_mut().remove(&element) {
             self.input.borrow_mut().remove(&doc);
+            self.mirrors.borrow_mut().remove(&doc);
         }
         self.written.borrow_mut().remove(&element);
     }
@@ -687,6 +689,27 @@ impl FrameState {
         }
         self.clear_view(element);
         None
+    }
+
+    pub fn register_mirror(
+        &self,
+        doc: NodeId,
+        target: &catpaw_dom::Dom,
+        source: &Rc<RefCell<catpaw_dom::Dom>>,
+    ) {
+        let dom = source.borrow();
+        let nodes = dom
+            .traverse(dom.document())
+            .zip(target.traverse(doc))
+            .collect();
+        self.mirrors.borrow_mut().insert(
+            doc,
+            DocumentMirror {
+                source: Rc::downgrade(source),
+                version: dom.version(),
+                nodes,
+            },
+        );
     }
 
     pub fn register_view(&self, element: NodeId, doc: NodeId) {
@@ -1637,6 +1660,9 @@ pub(crate) fn copy_contents(
                     node
                 }
                 NodeKind::Document(_) | NodeKind::DocumentFragment(_) => continue,
+                NodeKind::Text(text) if source.node(child).cdata => {
+                    target.create_cdata(text.clone())
+                }
                 other => target.create(other.clone()),
             };
             if Some(child) == selected {
@@ -1651,6 +1677,157 @@ pub(crate) fn copy_contents(
 
 /// Resolve the same-origin child document. The initial empty document is
 /// available synchronously, before the embedder has run its first task.
+/// Only the origin-checked, active source may update this view. Never
+/// transfer script objects or execute scripts while reflecting mutations.
+struct DocumentMirror {
+    source: std::rc::Weak<RefCell<catpaw_dom::Dom>>,
+    version: u64,
+    nodes: HashMap<NodeId, NodeId>,
+}
+
+impl DocumentMirror {
+    fn refresh(&mut self, page: &PageState, doc: NodeId, active: &PageState) {
+        use catpaw_dom::{Change, ElementData, NodeKind};
+        if !self.source.ptr_eq(&Rc::downgrade(&active.dom)) {
+            return;
+        }
+        let Ok(source) = active.dom.try_borrow() else {
+            return;
+        };
+        if self.version == source.version() {
+            return;
+        }
+        let Ok(mut target) = page.dom.try_borrow_mut() else {
+            return;
+        };
+        if !target.contains(doc) {
+            return;
+        }
+        let mut moved = HashSet::new();
+        let mut changed = HashSet::new();
+        let journal = source.changes_since(self.version);
+        for change in journal.unwrap_or_default() {
+            match *change {
+                Change::Inserted { node, .. }
+                | Change::Removed { node, .. }
+                | Change::Freed(node) => {
+                    moved.insert(node);
+                }
+                Change::Data(node) => {
+                    changed.insert(node);
+                }
+            }
+        }
+        self.version = source.version();
+        let root = source.document();
+        // Never modify an adopted copy after it has left the view. Nodes
+        // removed by the child remain valid for any retained JS wrappers.
+        if !moved.is_empty() || journal.is_none() {
+            self.nodes.retain(|&original, local| {
+                if original == root {
+                    return true;
+                }
+                if !target.contains(*local) || target.owner_document(*local) != doc {
+                    return false;
+                }
+                if (journal.is_none() || moved.contains(&original))
+                    && (!source.contains(original) || source.root_of(original) != root)
+                {
+                    if target.root_of(*local) == doc {
+                        target.detach(*local);
+                    }
+                    return false;
+                }
+                source.contains(original)
+            });
+        }
+        // Preorder ensures an inserted subtree's parent is known first.
+        for original in source.descendants(root) {
+            let existing = self.nodes.get(&original).copied();
+            let Some(parent) = source
+                .parent(original)
+                .and_then(|n| self.nodes.get(&n))
+                .copied()
+            else {
+                continue;
+            };
+            if !target.contains(parent) || target.root_of(parent) != doc {
+                continue;
+            }
+            let local = if let Some(node) = existing {
+                if !target.contains(node)
+                    || target.owner_document(node) != doc
+                    || target.root_of(node) != doc
+                {
+                    continue;
+                }
+                if journal.is_none() || changed.contains(&original) {
+                    match source.kind(original) {
+                        NodeKind::Element(el) => {
+                            if let Some(copy) = target.element_mut(node) {
+                                copy.attrs.clone_from(&el.attrs);
+                            }
+                        }
+                        NodeKind::Text(_) | NodeKind::Comment(_) => {
+                            target.node_mut(node).kind = source.kind(original).clone()
+                        }
+                        _ => {}
+                    }
+                }
+                node
+            } else {
+                let node = match source.kind(original) {
+                    NodeKind::Element(el) => {
+                        let copy = ElementData::new(el.name.clone(), el.attrs.clone());
+                        let node = target.create(NodeKind::Element(copy));
+                        if el.is_html() && &*el.name.local == "script" {
+                            target.set_script_already_started(node, true);
+                        }
+                        node
+                    }
+                    NodeKind::Document(_) | NodeKind::DocumentFragment(_) => continue,
+                    NodeKind::Text(text) if source.node(original).cdata => {
+                        target.create_cdata(text.clone())
+                    }
+                    kind => target.create(kind.clone()),
+                };
+                target.adopt_subtree(node, doc);
+                self.nodes.insert(original, node);
+                node
+            };
+            if existing.is_none() || journal.is_none() || moved.contains(&original) {
+                let before = match source
+                    .prev_sibling(original)
+                    .and_then(|n| self.nodes.get(&n))
+                    .copied()
+                {
+                    Some(prev) if target.contains(prev) && target.parent(prev) == Some(parent) => {
+                        target.next_sibling(prev)
+                    }
+                    Some(_) => None,
+                    None => target.first_child(parent),
+                };
+                if before != Some(local)
+                    && parent != local
+                    && (existing.is_none() || !target.ancestors(parent).any(|n| n == local))
+                {
+                    target.insert_before(parent, local, before);
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn refresh_query(page: &PageState, node: NodeId) {
+    if page.frames.mirrors.borrow().is_empty() {
+        return;
+    }
+    let owner = page.dom.borrow().owner_document(node);
+    if let Some(element) = page.frames.document_owner(owner) {
+        child_document(page, element);
+    }
+}
+
 pub(crate) fn child_document(page: &PageState, element: NodeId) -> Option<NodeId> {
     let frames = &page.frames;
     let frame = frames.child_of(element)?;
@@ -1679,8 +1856,14 @@ pub(crate) fn child_document(page: &PageState, element: NodeId) -> Option<NodeId
     }
     let view = frames.views.borrow().get(&element).copied();
     if let Some(doc) = view {
-        if doc.is_some() {
-            return doc;
+        if let Some(doc) = doc {
+            if let Some(peer) = peer.as_ref()
+                && tree.borrow().may_read(page, frame)
+                && let Some(mirror) = frames.mirrors.borrow_mut().get_mut(&doc)
+            {
+                mirror.refresh(page, doc, peer);
+            }
+            return Some(doc);
         }
         if !tree.borrow().may_read(page, frame) || frames.domain.borrow().is_none() {
             return None;

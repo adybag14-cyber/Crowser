@@ -585,10 +585,16 @@ impl Runtime {
             }
             catpaw_web::interface_for_node(&dom, id)
         };
-        let target = JsObject::from_proto_and_data(
-            self.wrapper_proto(iface, ctx),
-            NodeWrapper { id, iface },
-        );
+        let mut proto = self.wrapper_proto(iface, ctx);
+        if iface == I::Element
+            && is_math_element(self, id)
+            && let Ok(class) = math_element_class(ctx)
+            && let Some(class) = class.as_object()
+            && let Ok(value) = class.get(js_string!("prototype"), ctx)
+        {
+            proto = value.as_object().or(proto);
+        }
+        let target = JsObject::from_proto_and_data(proto, NodeWrapper { id, iface });
         // A document is a legacy platform object: its named elements are
         // its properties (`document.forms`, `document.myForm`).
         let wrapper = if self.exotic(iface).is_some() {
@@ -3764,6 +3770,48 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
             ctx,
             member_holder,
             &AttrDef {
+                name: "translate",
+                getter: |this, _, ctx| {
+                    let node = this_node(this, I::HTMLElement, ctx)?;
+                    let rt = runtime(ctx);
+                    let dom = rt.page.dom.borrow();
+                    let mut at = Some(node);
+                    while let Some(n) = at {
+                        if let Some(el) = dom.element(n)
+                            && el.is_html()
+                            && let Some(value) = el.attr("translate")
+                        {
+                            if value.eq_ignore_ascii_case("no") {
+                                return Ok(false.into());
+                            }
+                            if value.is_empty() || value.eq_ignore_ascii_case("yes") {
+                                return Ok(true.into());
+                            }
+                        }
+                        at = dom.parent_element(n);
+                    }
+                    Ok(true.into())
+                },
+                setter: Some(|this, args, ctx| {
+                    let node = this_node(this, I::HTMLElement, ctx)?;
+                    let attr = if arg(args, 0).to_boolean() {
+                        "yes"
+                    } else {
+                        "no"
+                    };
+                    with_ce_reactions(ctx, |ctx| {
+                        let result = with_cx(ctx, |cx| {
+                            catpaw_web::reflect::set_string(cx, node, "translate", attr.into())
+                        });
+                        ret(result, ctx)
+                    })
+                }),
+            },
+        );
+        define_attr(
+            ctx,
+            member_holder,
+            &AttrDef {
                 name: "htmlCustomElementRegistry",
                 getter: |this, _, ctx| {
                     let id = this_node(this, I::HTMLElement, ctx)?;
@@ -6291,6 +6339,86 @@ const BAR_PROPERTIES: &[&str] = &[
     "toolbar",
 ];
 
+fn is_math_element(rt: &Runtime, id: NodeId) -> bool {
+    rt.page
+        .dom
+        .borrow()
+        .element(id)
+        .is_some_and(|el| &*el.name.ns == "http://www.w3.org/1998/Math/MathML")
+}
+
+/// The shared Web IDL mixins also apply to foreign-content MathML. Keep
+/// the intrinsic class separate from a script assignment to window.MathMLElement.
+fn math_element_class(ctx: &mut Context) -> JsResult<JsValue> {
+    let rt = runtime(ctx);
+    const KEY: &str = "intrinsic:MathMLElement";
+    if let Some(class) = rt.builtins.borrow().get(KEY).cloned() {
+        return Ok(class);
+    }
+    rt.ensure(I::Element, ctx)?;
+    let base = rt.constructors.borrow()[I::Element as usize]
+        .clone()
+        .ok_or_else(illegal_invocation)?;
+    let call = NativeFunction::from_copy_closure(|_, args, ctx| {
+        use catpaw_web::{Web, generated as web};
+        let owner = arg(args, 0);
+        let id = this_node(owner, I::Element, ctx)?;
+        if !is_math_element(&runtime(ctx), id) {
+            return Err(illegal_invocation());
+        }
+        let op = string_from_js(arg(args, 1), ctx)?;
+        match op.as_str() {
+            "dataset" | "style" => {
+                let name = if op == "dataset" { "dataset" } else { "style" };
+                if let Some(value) = cached(owner, name, ctx) {
+                    return Ok(value);
+                }
+                let value = if name == "dataset" {
+                    let result = with_cx(ctx, |cx| {
+                        <Web as web::HTMLOrSVGOrMathMLElementImpl>::dataset(cx, id)
+                    });
+                    ret(result, ctx)?
+                } else {
+                    let result = with_cx(ctx, |cx| {
+                        <Web as web::ElementCSSInlineStyleImpl>::style(cx, id)
+                    });
+                    ret(result, ctx)?
+                };
+                cache(owner, name, &value, ctx);
+                Ok(value)
+            }
+            "focus" => {
+                let options = web::FocusOptions::from_js(arg(args, 2), ctx)?;
+                let result = with_cx(ctx, |cx| {
+                    <Web as web::HTMLOrSVGOrMathMLElementImpl>::focus(cx, id, options)
+                });
+                ret(result, ctx)
+            }
+            "blur" => {
+                let result = with_cx(ctx, |cx| {
+                    <Web as web::HTMLOrSVGOrMathMLElementImpl>::blur(cx, id)
+                });
+                ret(result, ctx)
+            }
+            "tabIndex" => {
+                let result = with_cx(ctx, |cx| {
+                    catpaw_web::reflect::get_long(cx, id, "tabindex", -1, "none")
+                });
+                ret(result, ctx)
+            }
+            _ => Err(illegal_invocation()),
+        }
+    });
+    let call = function(ctx, call, "mathElement", 2, false);
+    let class = extension_call(
+        ctx,
+        include_str!("extensions/math-element.js"),
+        &[base.into(), call.into()],
+    )?;
+    rt.builtins.borrow_mut().insert(KEY, class.clone());
+    Ok(class)
+}
+
 fn lazy_builtin(ctx: &mut Context, key: &'static str) {
     let getter = NativeFunction::from_copy_closure(move |_, _, ctx| {
         let rt = runtime(ctx);
@@ -6300,6 +6428,7 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
             return Ok(value);
         }
         let value = match key {
+            "MathMLElement" => math_element_class(ctx)?,
             key if BAR_PROPERTIES.contains(&key) => {
                 let read = NativeFunction::from_copy_closure(|_, _, ctx| {
                     Ok(runtime(ctx).page.frames.bars_visible().into())
@@ -6702,6 +6831,7 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
     if rt.realm.get() == Realm::Window {
         lazy_builtin(ctx, "ValidityState");
         lazy_builtin(ctx, "DOMStringList");
+        lazy_builtin(ctx, "MathMLElement");
     }
     lazy_builtin(ctx, "Origin");
     lazy_builtin(ctx, "EventSource");

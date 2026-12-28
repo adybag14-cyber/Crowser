@@ -9,12 +9,12 @@ Crowser is an independent Rust port of [Blood Browser](https://github.com/contex
 Crowser offers eleven page commands, a local HTTP service and automation interfaces. It uses the Rust CatPaw components, including Boa for JavaScript and Stylo for CSS. The [engine guide](ENGINE.md) explains the architecture and the differences between extraction tests and browser conformance. See [capabilities and limits](COVERAGE.md), [test instructions](TESTING.md), [plan](PLAN.md) and [work log](WORKLOG.md).
 
 - **Page rendering** includes CSS anchor positioning, backdrop filters, box shadows, SVG clips and masks, custom highlights, and view transitions.
-- **Browser APIs** include editable form controls, workers, text modules, timed text tracks, progressive Fetch responses and resize and intersection observers.
+- **Browser APIs** include editable form controls, workers, text modules, timed text tracks, progressive Fetch responses, wide-gamut canvas pixels and resize and intersection observers.
 - **Automation** supports independent target settings, isolated script worlds, file input with explicit local access, network interception, downloads, coverage and tracing. Crowser reports its own product name.
 
 ### Web Platform Tests
 
-The last full comparison before the release build is [0.3.0-rc.7 at 499fef5](bench/wpt/0.3.0-rc.7/README.md). The [fresh controls](bench/wpt/0.3.0-rc.7/RECHECK.md) use the same 50,743 IDs on Linux x64. The final release includes further changes to forms, events, observers, navigation and module loading. The [live results on main](https://github.com/adybag14-cyber/Crowser#web-platform-tests) identify the measured source and binary.
+The last full comparison before the release build is [0.3.0-rc.7 at 499fef5](bench/wpt/0.3.0-rc.7/README.md). The [fresh controls](bench/wpt/0.3.0-rc.7/RECHECK.md) use the same 50,743 IDs on Linux x64. The final release includes further changes to forms, events, observers, navigation, canvas, rendered text, frames and module loading. The [live results on main](https://github.com/adybag14-cyber/Crowser#web-platform-tests) identify the measured source and binary.
 
 | Group | Files | Crowser rc.7 | Blood 0.1.1 | Chrome 151 | Chrome passes missed |
 | --- | ---: | ---: | ---: | ---: | ---: |

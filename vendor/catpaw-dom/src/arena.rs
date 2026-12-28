@@ -383,6 +383,9 @@ pub struct Dom {
     /// document across its template fragments.
     template_document: Option<NodeId>,
     fragment_target: Option<NodeId>,
+    /// Fallback language for the browsing document if no lang or xml:lang
+    /// is present. This is metadata, never an attribute on the root node.
+    pub(crate) default_language: Option<String>,
     custom_states: std::collections::HashMap<NodeId, Vec<String>>,
     view_transitions: std::collections::HashMap<NodeId, Vec<String>>,
     blocked_style_attrs: std::collections::HashSet<NodeId>,
@@ -422,6 +425,7 @@ impl Dom {
             top_layer: Vec::new(),
             template_document: None,
             fragment_target: None,
+            default_language: None,
             custom_states: Default::default(),
             view_transitions: Default::default(),
             blocked_style_attrs: Default::default(),
@@ -437,6 +441,14 @@ impl Dom {
         self.fragment_target == Some(id)
             && self.contains(id)
             && self.owner_document(id) == self.document
+    }
+
+    pub fn set_default_language(&mut self, language: String) {
+        if self.default_language.as_ref() == Some(&language) {
+            return;
+        }
+        self.default_language = Some(language);
+        self.log(Change::Data(self.document));
     }
 
     pub fn set_fragment_target(&mut self, target: Option<NodeId>) {

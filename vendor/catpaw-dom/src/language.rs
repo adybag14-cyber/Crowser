@@ -31,7 +31,11 @@ pub fn language(dom: &Dom, element: NodeId, skip_self: bool) -> Option<&str> {
         }
         at = inherited_from(dom, n);
     }
-    None
+    if dom.owner_document(element) == dom.document() {
+        dom.default_language.as_deref()
+    } else {
+        None
+    }
 }
 
 pub fn first_strong(text: &str) -> Option<bool> {
@@ -60,6 +64,29 @@ fn explicit(dom: &Dom, node: NodeId) -> Option<&'static str> {
 
 fn automatic(dom: &Dom, element: NodeId) -> Option<bool> {
     if let Some(el) = dom.element(element) {
+        // Only textual and button-like input states participate via their
+        // value. Recheck the current type even when a dirty value was cached.
+        if dom.is_html_element(element, "input")
+            && let Some(kind) = el.attr("type")
+            && [
+                "date",
+                "month",
+                "week",
+                "time",
+                "datetime-local",
+                "number",
+                "range",
+                "color",
+                "checkbox",
+                "radio",
+                "file",
+                "image",
+            ]
+            .iter()
+            .any(|ty| kind.eq_ignore_ascii_case(ty))
+        {
+            return Some(false);
+        }
         if (dom.is_html_element(element, "textarea") || dom.is_html_element(element, "input"))
             && let Some(rtl) = el.value_rtl
         {

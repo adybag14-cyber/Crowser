@@ -720,3 +720,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Check navigation transitions on two loopback origins and compare scoped registry, clone, import and select behavior with matching WPT files.
 
 - [x] Check extended canvas colors, focus rings, transfer semantics and non-ASCII line breaking against the same WPT IDs and selected direct Chrome probes.
+
+- [x] Freeze 0.3.0 after checking the rendered text rules, live frame differences on two origins, client integrations, Rust tests and the release notices.

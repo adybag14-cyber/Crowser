@@ -105,10 +105,18 @@ pub(crate) fn invalidate_resources(page: &PageState) {
 /// a computed style, a rendered part of the tree or of its text, what
 /// sizes a replaced element, a scroll position.
 pub(crate) fn with_layout<R>(page: &PageState, f: impl FnOnce(&LayoutTree, &Dom) -> R) -> R {
+    with_styled_layout(page, |tree, dom, _| f(tree, dom))
+}
+
+/// Inspect a single consistent layout and cascade without nested restyles.
+pub(crate) fn with_styled_layout<R>(
+    page: &PageState,
+    f: impl FnOnce(&LayoutTree, &Dom, &mut StyleEngine) -> R,
+) -> R {
     stylesheets::with_engine(page, |engine, dom| {
         update_layout(page, engine, dom);
         let tree = page.layouts.tree.borrow();
-        f(tree.as_ref().expect("layout was just built"), dom)
+        f(tree.as_ref().expect("layout was just built"), dom, engine)
     })
 }
 
