@@ -17,6 +17,24 @@ python3 tests/automation.py "$CROWSER"
 
 The Rust tests launch the compiled binary and check DOM changes, timers, forms, metadata, nested extraction, link resolution, Markdown, CSV, screenshots, PDF structure, batch order and failure codes. The Python script uses loopback fixtures, a test-only bearer token and a simulated compatible API endpoint. It needs no model account.
 
+## 0.3.0 release verification
+
+Use the same native Linux x64 executable for WPT, extraction, the controller matrix and timing. Record its checksum before running the tests. These additional integration suites serve their own local documents.
+
+```sh
+sha256sum "$CROWSER"
+for suite in frame_policy frame_sandbox frame_order popup_groups document_refresh navigation_transitions \
+    module_fetch module_preload resource_policy worker_imports stylesheet_origins cors_redirects \
+    fetch_response http_cache http_wire cli_reads canvas_origins parser_render text_tracks \
+    event_source live_events service_workers encoding automation
+do
+    python3 -B "tests/$suite.py" "$CROWSER" || exit 1
+done
+node tests/cdp_remote.mjs "$CROWSER"
+```
+
+Use [the WPT lab](tests/wpt/README.md) to recreate the anchored manifest, origin setup and controls. Run the client matrix once with the default options and separately with `--allow-local-files` in a disposable environment. Keep the two results distinct. The CLI and HTTP repeat uses 100 and 1,000 measurement pairs per job after four warmups. The persistent browser comparison uses 12 warmups and 300 rounds in balanced order. Portable builds use the same release profile with generic CPU targets. See the [archive checks](packaging/README.md).
+
 ## Client libraries
 
 The following setup keeps Node modules and the Python environment outside the repository. Use Python 3.12 and Node 24. No Chrome or driver download is needed.

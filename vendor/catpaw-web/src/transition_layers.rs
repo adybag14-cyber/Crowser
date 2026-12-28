@@ -15,7 +15,7 @@ struct Participant {
     rect: Rect,
 }
 
-fn participants(page: &PageState, root: NodeId) -> Vec<Participant> {
+fn participants(page: &PageState, root: NodeId, cross_document: bool) -> Vec<Participant> {
     let mut list = stylesheets::with_engine(page, |engine, dom| {
         let mut nodes = Vec::new();
         for node in std::iter::once(root).chain(dom.descendants(root)) {
@@ -29,6 +29,9 @@ fn participants(page: &PageState, root: NodeId) -> Vec<Participant> {
             if matches!(name.as_str(), "" | "none")
                 || matches!(style.get("display").as_str(), "none" | "contents")
             {
+                continue;
+            }
+            if cross_document && name == "match-element" {
                 continue;
             }
             let name = if name == "match-element" {
@@ -294,6 +297,7 @@ struct Group {
 }
 
 pub(super) struct Scene {
+    cross_document: bool,
     old: Vec<(Participant, Pixmap)>,
     named: HashSet<NodeId>,
     groups: Vec<Group>,
@@ -306,19 +310,35 @@ impl Scene {
     }
 
     pub fn capture(page: &PageState, root: NodeId, remaining: usize, cost: usize) -> Option<Self> {
-        let list = participants(page, root);
+        Self::snapshot(page, root, remaining, cost, false)
+    }
+
+    pub fn snapshot(
+        page: &PageState,
+        root: NodeId,
+        remaining: usize,
+        cost: usize,
+        cross_document: bool,
+    ) -> Option<Self> {
+        let list = participants(page, root, cross_document);
         if list.len() > 32 || cost.checked_mul(list.len() + 2)? > remaining {
             return None;
         }
         let named = list.iter().filter_map(|p| p.owner).collect();
         let old = list
             .into_iter()
-            .map(|p| {
+            .map(|mut p| {
                 let pixels = layout::render_part(page, p.owner, &named);
+                // A document cannot retain or look up the previous
+                // document's node identities.
+                if cross_document {
+                    p.owner = None;
+                }
                 (p, pixels)
             })
             .collect();
         Some(Self {
+            cross_document,
             old,
             named: HashSet::new(),
             groups: vec![],
@@ -329,7 +349,7 @@ impl Scene {
     /// A negative duration indicates a paused effect. It stays active until
     /// resumed, replaced or skipped instead of expiring on the normal timer.
     pub fn play(&mut self, page: &PageState, root: NodeId) -> Option<f64> {
-        let current = participants(page, root);
+        let current = participants(page, root, self.cross_document);
         if current.len() > 32 {
             return None;
         }

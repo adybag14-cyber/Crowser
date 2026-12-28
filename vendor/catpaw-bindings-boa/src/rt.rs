@@ -3743,6 +3743,32 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
             );
         }
     }
+    if def.id == I::HTMLElement {
+        define_attr(
+            ctx,
+            member_holder,
+            &AttrDef {
+                name: "htmlCustomElementRegistry",
+                getter: |this, _, ctx| {
+                    let id = this_node(this, I::HTMLElement, ctx)?;
+                    let result = with_cx(ctx, |cx| {
+                        catpaw_web::reflect::get_string(cx, id, "customelementregistry")
+                    });
+                    ret(result, ctx)
+                },
+                setter: Some(|this, args, ctx| {
+                    let id = this_node(this, I::HTMLElement, ctx)?;
+                    let value = string_from_js(arg(args, 0), ctx)?;
+                    with_ce_reactions(ctx, |ctx| {
+                        let result = with_cx(ctx, |cx| {
+                            catpaw_web::reflect::set_string(cx, id, "customelementregistry", value)
+                        });
+                        ret(result, ctx)
+                    })
+                }),
+            },
+        );
+    }
     if matches!(def.id, I::Document | I::Element | I::ShadowRoot) {
         define_attr(
             ctx,
@@ -3755,6 +3781,17 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
                     let r = with_cx(ctx, |cx| {
                         catpaw_web::custom_elements::registry_for_node(cx, node)
                     });
+                    if matches!(r, Ok(None))
+                        && let Some(window) = with_cx(ctx, |cx| {
+                            catpaw_web::custom_elements::registry_window(cx, node)
+                        })
+                    {
+                        let remote = window
+                            .into_js(ctx)?
+                            .as_object()
+                            .ok_or_else(illegal_invocation)?;
+                        return remote.get(js_string!("customElements"), ctx);
+                    }
                     ret(r, ctx)
                 },
             },
@@ -5313,6 +5350,14 @@ fn highlight_api(ctx: &mut Context) -> JsResult<JsObject> {
     Ok(api)
 }
 
+pub(crate) fn view_call(ctx: &mut Context, key: &str, args: &[JsValue]) -> JsResult<JsValue> {
+    view_api(ctx)?
+        .get(JsString::from(key), ctx)?
+        .as_callable()
+        .ok_or_else(illegal_invocation)?
+        .call(&JsValue::undefined(), args, ctx)
+}
+
 fn view_api(ctx: &mut Context) -> JsResult<JsObject> {
     let rt = runtime(ctx);
     if let Some(api) = rt.view_api.borrow().clone() {
@@ -5321,6 +5366,20 @@ fn view_api(ctx: &mut Context) -> JsResult<JsObject> {
     let host = NativeFunction::from_copy_closure(|_, args, ctx| {
         use catpaw_web::view_transitions;
         let op = string_from_js(arg(args, 0), ctx)?;
+        if op == "activation" {
+            let source = runtime(ctx).page.navigation_source.borrow().clone();
+            let Some((previous, kind)) = source else {
+                return Ok(JsValue::null());
+            };
+            return Ok(JsArray::from_iter(
+                [
+                    JsValue::from(JsString::from(previous.as_str())),
+                    JsValue::from(JsString::from(kind)),
+                ],
+                ctx,
+            )
+            .into());
+        }
         let root = node_from_js(arg(args, 1), I::Element, ctx)?;
         let page = &runtime(ctx).page;
         match op.as_str() {
@@ -5853,6 +5912,7 @@ fn read_origin(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsV
 const CSS_GROUPS: &[&str] = &[
     "CSSKeyframesRule",
     "CSSPropertyRule",
+    "CSSViewTransitionRule",
     "CSSPositionTryRule",
     "CSSPositionTryDescriptors",
     "CSSKeyframeRule",
@@ -6391,9 +6451,11 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
             "Highlight" | "HighlightRegistry" => {
                 highlight_api(ctx)?.get(JsString::from(key), ctx)?
             }
-            "ViewTransition" | "ViewTransitionTypeSet" => {
-                view_api(ctx)?.get(JsString::from(key), ctx)?
-            }
+            "PageSwapEvent"
+            | "PageRevealEvent"
+            | "navigation"
+            | "ViewTransition"
+            | "ViewTransitionTypeSet" => view_api(ctx)?.get(JsString::from(key), ctx)?,
             "Animation" | "CSSAnimation" | "CSSTransition" | "AnimationEvent"
             | "TransitionEvent" => motion_api(ctx)?.get(JsString::from(key), ctx)?,
             key if TRACK_TYPES.contains(&key) => tracks_api(ctx)?.get(JsString::from(key), ctx)?,
@@ -6508,6 +6570,9 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
     lazy_builtin(ctx, "PageTransitionEvent");
     if realm == Realm::Window {
         lazy_builtin(ctx, "ContentVisibilityAutoStateChangeEvent");
+        lazy_builtin(ctx, "PageSwapEvent");
+        lazy_builtin(ctx, "PageRevealEvent");
+        lazy_builtin(ctx, "navigation");
     }
     lazy_builtin(ctx, "DataTransferItem");
     lazy_builtin(ctx, "DataTransferItemList");

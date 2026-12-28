@@ -1,4 +1,8 @@
 (Grouping, condition, media, Rule, counter, keyframe, property, Declaration) => {
+  class CSSViewTransitionRule extends Rule {
+    get navigation() { return keyframe(this, "navigation"); }
+    get types() { return Object.freeze(keyframe(this, "types")); }
+  }
   class CSSPropertyRule extends Rule {
     get name() { return property(this, "name"); }
     get syntax() { return property(this, "syntax"); }
@@ -105,7 +109,7 @@
     get end() { return condition(this, true); }
   }
   class CSSStartingStyleRule extends Grouping {}
-  const classes = { CSSPositionTryRule, CSSPositionTryDescriptors, CSSPropertyRule, CSSKeyframesRule, CSSKeyframeRule, CSSCounterStyleRule, CSSConditionRule, CSSMediaRule, CSSSupportsRule, CSSContainerRule,
+  const classes = { CSSViewTransitionRule, CSSPositionTryRule, CSSPositionTryDescriptors, CSSPropertyRule, CSSKeyframesRule, CSSKeyframeRule, CSSCounterStyleRule, CSSConditionRule, CSSMediaRule, CSSSupportsRule, CSSContainerRule,
     CSSLayerBlockRule, CSSScopeRule, CSSStartingStyleRule };
   for (const [name, ctor] of Object.entries(classes)) {
     Object.defineProperty(ctor.prototype, Symbol.toStringTag, {value:name, configurable:true});

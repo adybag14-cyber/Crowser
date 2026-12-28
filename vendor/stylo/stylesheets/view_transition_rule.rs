@@ -46,6 +46,12 @@ impl ViewTransitionRule {
             }
         }
 
+        // The -ua- prefix is reserved for user-agent transition types.
+        if rule.descriptors.types.as_ref().is_some_and(|types| {
+            types.value.iter().any(|name| name.0.to_string().starts_with("-ua-"))
+        }) {
+            rule.descriptors.types = None;
+        }
         rule
     }
 }

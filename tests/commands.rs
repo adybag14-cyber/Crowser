@@ -10846,3 +10846,52 @@ fn text_imports_keep_bytes_as_utf8_data_without_running_script() {
     ]);
     assert_eq!(out, json!([true, "self.mal=42;\n雪", "undefined", ""]));
 }
+
+#[test]
+fn navigation_event_constructors_and_transition_rule_preserve_descriptors() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>@view-transition { navigation:auto; types: next reverse; }</style><body>"#,
+        "--script",
+        r#"const rule=document.styleSheets[0].cssRules[0];
+      const e=new PageSwapEvent("swap",{activation:navigation.activation});
+      const r=new PageRevealEvent("reveal");
+      [rule instanceof CSSViewTransitionRule,rule.navigation,rule.types,e instanceof Event,e.activation===navigation.activation,
+        e.viewTransition,r.viewTransition,r.type]"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true,
+            "auto",
+            ["next", "reverse"],
+            true,
+            true,
+            null,
+            null,
+            "reveal"
+        ])
+    );
+}
+
+#[test]
+fn parser_registry_choice_survives_mutation_and_clone_but_import_uses_document_default() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><div id=host customelementregistry=local>
+      <span id=move><demo-panel></demo-panel></span></div><div id=other></div>"#,
+        "--script",
+        r#"let count=0;customElements.define('demo-panel',class extends HTMLElement{constructor(){super();++count}});
+      const before=[host.htmlCustomElementRegistry,host.customElementRegistry,move.customElementRegistry,count];
+      other.append(move);other.htmlCustomElementRegistry='late';
+      const copy=move.cloneNode(true),loaded=document.importNode(move,true);
+      before.concat([other.customElementRegistry===customElements,move.customElementRegistry,copy.firstChild.customElementRegistry,
+        loaded.firstChild.customElementRegistry===customElements,count])"#,
+    ]);
+    assert_eq!(
+        out,
+        json!(["local", null, null, 0, true, null, null, true, 1])
+    );
+}

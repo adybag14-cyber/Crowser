@@ -865,3 +865,9 @@ Observers track SVG descendants through the owning viewport. Geometry is rebuilt
 A module preload starts a CORS request under its link policy. A matching module can join the pending load or read the completed response, without evaluating the script on preload. The preloader limits retained records and response bytes. Inline scripts use their base URL without taking an external module’s identity. UTF-8 text modules export strings. Worker startup network and initial parse failures signal the worker object separately from runtime exceptions.
 
 Repeated short inspector expressions can reuse compiled bytecode within their own realm. Declarations and template literals use fresh compilation. Each call evaluates against current state and creates fresh results. JSON output for by-value objects is encoded in a single pass. Outstanding protocol commands check socket input without a second blocking wait.
+
+### Cross-document transitions and scoped element creation
+
+Opted-in same-origin documents exchange a bounded snapshot at navigation. Pages receive pageswap and pagereveal with activation data. A skip, an origin change along the redirect chain or a missing opt-in cancels the visual transition. CSSViewTransitionRule exposes navigation and types. This covers ordinary navigation, with limitations for history restoration, prerender and Navigation API interception.
+
+The HTML and XML parsers honor explicit null custom element registries. Descendants, subsequent moves and cloning preserve associations. Import selects a destination registry. Template reflection and same-origin access use the relevant realm. Initial about:blank frame timing and upgrade reactions in scoped registries remain incomplete.

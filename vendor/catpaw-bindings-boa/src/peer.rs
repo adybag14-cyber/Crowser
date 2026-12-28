@@ -353,6 +353,28 @@ fn read_property(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<J
     })
 }
 
+fn has_property(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let binding = bound_target(args)?;
+    let cell = bound_context(ctx, &binding.key)?;
+    let key = arg(args, 1);
+    if let Some(symbol) = key.as_symbol() {
+        if symbol != JsSymbol::iterator() {
+            return Ok(false.into());
+        }
+        return read_property(&JsValue::undefined(), args, ctx).map(|v| (!v.is_undefined()).into());
+    }
+    let name = property_key(key, ctx)?;
+    borrow_context(&cell, |peer| {
+        let object = runtime(peer)
+            .peers
+            .original(&binding.key)
+            .ok_or_else(gone)?;
+        let result = suspend(ctx, || object.has_property(name, peer).map_err(failed))?;
+        bound_context(ctx, &binding.key)?;
+        Ok(result.into())
+    })
+}
+
 fn peer_keys(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let binding = bound_target(args)?;
     let cell = bound_context(ctx, &binding.key)?;
@@ -655,6 +677,7 @@ fn transfer_property(from: &mut Context, to: &mut Context, value: &JsValue) -> J
         };
         JsProxy::builder(target)
             .get(read_property)
+            .has(has_property)
             .set(write_property)
             .own_keys(peer_keys)
             .get_own_property_descriptor(peer_descriptor)

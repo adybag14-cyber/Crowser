@@ -716,3 +716,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Handle shadow-adjusted events and live SVG, intersection and resize observations. Check repeated size object identity and depth-limited notification delivery.
 
 - [x] Check referrer policies and module preload reuse on two origins. Validate repeated DevTools evaluations, including identity, single-pass getters and new lexical bindings.
+
+- [x] Check navigation transitions on two loopback origins and compare scoped registry, clone, import and select behavior with matching WPT files.

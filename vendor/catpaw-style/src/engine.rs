@@ -650,6 +650,22 @@ impl StyleEngine {
         })
     }
 
+    /// Effective document-level opt-in after media, origin and layer
+    /// filtering. No matching rule means no cross-document animation.
+    pub fn navigation_transition_types(&self) -> Option<Vec<String>> {
+        let rule = self.stylist.last_view_transition_rule()?;
+        let desc = &rule.descriptors;
+        if desc.navigation != Some(style::stylesheets::NavigationType::Auto) {
+            return None;
+        }
+        Some(
+            desc.types
+                .as_ref()
+                .map(|list| list.value.iter().map(|v| v.0.to_string()).collect())
+                .unwrap_or_default(),
+        )
+    }
+
     /// Re-cascade a position fallback in the originating element's
     /// scope. The primary style stays untouched for other candidates.
     pub fn position_try_style(

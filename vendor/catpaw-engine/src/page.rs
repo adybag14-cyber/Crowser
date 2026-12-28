@@ -105,6 +105,7 @@ pub struct DocumentInfo {
     pub encoding: &'static str,
     pub body_bytes: usize,
     pub redirects: usize,
+    cross_origin_redirect: bool,
     pub cloudflare_challenge: bool,
 }
 
@@ -128,6 +129,10 @@ impl DocumentInfo {
             encoding: doc.decoded.encoding,
             body_bytes: response.body.len(),
             redirects: response.redirect_chain.len(),
+            cross_origin_redirect: response
+                .redirect_chain
+                .iter()
+                .any(|v| v.origin() != response.url.origin()),
             cloudflare_challenge: response.is_cloudflare_challenge(),
         }
     }
@@ -141,6 +146,7 @@ impl DocumentInfo {
             encoding: "UTF-8",
             body_bytes: html.len(),
             redirects: 0,
+            cross_origin_redirect: false,
             cloudflare_challenge: false,
         }
     }
@@ -529,6 +535,7 @@ enum LoadPurpose {
 
 /// Where a document goes in the frame tree.
 struct Placement {
+    incoming: Option<catpaw_web::view_transitions::NavigationSnapshot>,
     frame: FrameId,
     sandboxed_storage: bool,
     sandboxed_scripts: bool,
@@ -634,6 +641,7 @@ fn load(
         .borrow_mut()
         .attach_storage(state, placement.frame, opaque, storage);
     state.set_net(net.clone());
+    catpaw_web::view_transitions::accept_navigation(&state, placement.incoming);
     state.frames.place(placement.frame, placement.tree);
     state.frames.assign_cluster(&state, &info.headers);
     if !state.config.sandbox_origin && !state.config.sandbox_scripts {
@@ -651,6 +659,7 @@ fn load(
                     .borrow()
                     .frame_referrer(frame, &parent.url.borrow(), &url);
                 let placement = Placement {
+                    incoming: None,
                     frame,
                     viewport: element
                         .map(|element| frames::frame_viewport(parent, element))
@@ -732,6 +741,7 @@ fn idle_report() -> LoopReport {
 
 fn top_placement(tree: &Rc<RefCell<FrameTree>>, history: (u32, u32)) -> Placement {
     Placement {
+        incoming: None,
         frame: FrameId(0),
         sandboxed_storage: false,
         sandboxed_scripts: false,
@@ -1315,7 +1325,16 @@ impl Page {
         replace: bool,
         referrer: Option<Url>,
     ) -> Result<bool, EngineError> {
-        self.unload_document_tree(FrameId(0));
+        let mode = if target.is_some() {
+            "traverse"
+        } else if replace && info.url == *self.boa.page().url.borrow() {
+            "reload"
+        } else if replace {
+            "replace"
+        } else {
+            "push"
+        };
+        let incoming = self.unload_document_tree(FrameId(0), &info, mode);
         // The new document comes: what the old one held, had on its way
         // or kept open goes, and so does its layout.
         catpaw_web::agent::release_layout(self.boa.page());
@@ -1365,7 +1384,10 @@ impl Page {
             referrer.as_ref(),
             &self.options,
             &self.storage,
-            top_placement(&self.tree, history),
+            Placement {
+                incoming,
+                ..top_placement(&self.tree, history)
+            },
         )?;
         self.boa = boa;
         self.top_virtual_used = 0.0;
@@ -2224,6 +2246,7 @@ impl Page {
             return;
         }
         let placement = Placement {
+            incoming: None,
             frame: id,
             sandboxed_scripts: parent_page.config.sandbox_scripts
                 || element.is_some_and(|n| {
@@ -2693,7 +2716,12 @@ impl Page {
     /// of its current one.
     /// Prompt the whole outgoing subtree before unloading the first
     /// document. Popups have distinct histories and outlive the opener.
-    fn unload_document_tree(&mut self, root: FrameId) {
+    fn unload_document_tree(
+        &mut self,
+        root: FrameId,
+        info: &DocumentInfo,
+        mode: &'static str,
+    ) -> Option<catpaw_web::view_transitions::NavigationSnapshot> {
         let mut outgoing = vec![root];
         let mut i = 0;
         while i < outgoing.len() {
@@ -2711,6 +2739,16 @@ impl Page {
                 boa.with_cx(frames::before_unload);
             }
         }
+        let eligible = !info.cross_origin_redirect
+            && info.status != 0
+            && !info.headers.iter().any(|(k, v)| {
+                k.eq_ignore_ascii_case("content-security-policy")
+                    && v.split(';')
+                        .any(|s| s.trim_start().to_ascii_lowercase().starts_with("sandbox"))
+            });
+        let incoming = self.boa_of(root).and_then(|boa| {
+            boa.with_cx(|cx| catpaw_web::view_transitions::swap(cx, &info.url, mode, eligible))
+        });
         for id in outgoing {
             if let Some(boa) = self.boa_of(id) {
                 boa.with_cx(frames::unload);
@@ -2737,6 +2775,7 @@ impl Page {
                 }
             }
         }
+        incoming
     }
 
     fn navigate_frame(&mut self, id: FrameId, request: NavigationRequest) {
@@ -2875,10 +2914,19 @@ impl Page {
         let Some(parent_page) = self.page_of(context).cloned() else {
             return;
         };
-        self.unload_document_tree(id);
-        let frame = &self.frames[index];
         let (replace, traversing, reload) =
-            disposition.unwrap_or((!frame.load_reported, false, false));
+            disposition.unwrap_or((!self.frames[index].load_reported, false, false));
+        let mode = if traversing {
+            "traverse"
+        } else if reload {
+            "reload"
+        } else if replace {
+            "replace"
+        } else {
+            "push"
+        };
+        let incoming = self.unload_document_tree(id, &info, mode);
+        let frame = &self.frames[index];
         let saved_scroll = if reload && info.url == *frame.boa.page().url.borrow() {
             catpaw_web::history::reload_scroll(frame.boa.page())
         } else {
@@ -2917,6 +2965,7 @@ impl Page {
         }
         let depth = self.frames[index].depth;
         let placement = Placement {
+            incoming,
             frame: id,
             sandboxed_scripts: parent_page.config.sandbox_scripts
                 || element.is_some_and(|n| {

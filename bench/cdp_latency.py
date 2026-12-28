@@ -72,7 +72,7 @@ def render(data, version):
         "Each operation had 12 warmups and 300 measured rounds. All six browser orders were used equally. "
         "Navigation used a fresh loopback URL, waited for load and verified the title, paragraph count and last "
         "paragraph. The other operations refreshed their fixture every 24 rounds outside the timed section. "
-        "Each evaluation includes compiling the supplied expression. PNG checks compare the complete image "
+        "The timer includes the evaluation request, any compilation and the reply. Engines can reuse bytecode. Crowser caches up to eight short expressions per realm and evaluates each request against the live page. PNG checks compare the complete image "
         "against the expected 640 × 480 color blocks after timing stops.", "",
         f"The lab ran the CPU-native Rust binary, Blood Browser 0.1.1 and Chrome for Testing headless shell "
         f"{meta['chromium']} under Linux x86-64 on {data['cpu']} with Node {data['node']}. The run used "

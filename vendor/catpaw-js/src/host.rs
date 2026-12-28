@@ -41,6 +41,11 @@ pub trait ScriptHost {
     /// the scripting backend can enter that document now.
     fn notify_before_unload(&mut self, _target: ObjectId) {}
 
+    /// Build or complete a navigation transition in the current realm.
+    fn navigation_lifecycle(&mut self, _step: &str, _args: &[Value]) -> Fallible<Value> {
+        Ok(Value::Undefined)
+    }
+
     /// Invokes a callback. For callback interfaces the `handleEvent` method
     /// is looked up now. A thrown exception comes back as `Err`.
     fn call(&mut self, callback: &Callback, this: &Value, args: &[Value]) -> Fallible<Value>;

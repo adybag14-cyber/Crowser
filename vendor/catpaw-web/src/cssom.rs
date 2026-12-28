@@ -384,6 +384,9 @@ pub fn condition_text(cx: &Cx<'_>, this: ObjectId) -> Fallible<String> {
 pub fn rule_name(page: &PageState, id: ObjectId) -> Option<&'static str> {
     page.try_with::<RuleObject, _>(id, |r| {
         let data = r.entry.rule.borrow();
+        if data.view_transition.is_some() {
+            return Some("CSSViewTransitionRule");
+        }
         if data.property.is_some() {
             return Some("CSSPropertyRule");
         }
@@ -445,6 +448,17 @@ pub fn keyframe_operation(
     use catpaw_js::Value;
     let (id, entry) = rule_entry(cx, this)?;
     let kind = entry.rule.borrow().kind;
+    if let Some(data) = entry.rule.borrow().view_transition.as_ref() {
+        return match op {
+            "navigation" => Ok(Value::String(data.0.clone())),
+            "types" => Ok(Value::Array(
+                data.1.iter().cloned().map(Value::String).collect(),
+            )),
+            _ => Err(Exception::type_error(
+                "Invalid view transition rule receiver",
+            )),
+        };
+    }
     if let Some(name) = entry
         .rule
         .borrow()

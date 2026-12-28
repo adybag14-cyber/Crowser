@@ -2,48 +2,39 @@
 
 Crowser is an independent Rust port of [Blood Browser](https://github.com/context-dot-dev/blood-browser) for extracting, automating and capturing web pages. The CLI, HTTP service and automation endpoints run in one native program. Chromium and Blood are separate test controls. Neither is required at runtime.
 
-[Portable preview 0.3.0-dev.135](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.135) · [Stable 0.2.2](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.2.2) · [Build](#build) · [Read a page](#read-a-page) · [Capture](#capture) · [Automate](#automate)
+[Download 0.3.0](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0) · [Build](#build) · [Read a page](#read-a-page) · [Capture](#capture) · [Automate](#automate) · [Test results](https://github.com/adybag14-cyber/Crowser/tree/main/bench)
 
-## Progress on the independent engine
+## Crowser 0.3.0
 
-The port implements eleven page commands and the surrounding automation protocols. It uses Rust browser components from CatPaw, including Boa for JavaScript and Stylo for CSS. The original Blood VM and renderer have different behaviour. The [engine guide](ENGINE.md) explains why matching all 364 extraction inputs did not transfer to full web compatibility. See [capabilities and gaps](COVERAGE.md), [tests](TESTING.md), [the plan](PLAN.md) and [the work log](WORKLOG.md).
+Crowser offers eleven page commands, a local HTTP service and automation interfaces. It uses the Rust CatPaw components, including Boa for JavaScript and Stylo for CSS. The [engine guide](ENGINE.md) explains the architecture and the differences between extraction tests and browser conformance. See [capabilities and limits](COVERAGE.md), [test instructions](TESTING.md), [plan](PLAN.md) and [work log](WORKLOG.md).
+
+- **Page rendering** includes CSS anchor positioning, backdrop filters, box shadows, SVG clips and masks, custom highlights, and view transitions.
+- **Browser APIs** include editable form controls, workers, text modules, timed text tracks, progressive Fetch responses and resize and intersection observers.
+- **Automation** supports independent target settings, isolated script worlds, file input with explicit local access, network interception, downloads, coverage and tracing. Crowser reports its own product name.
 
 ### Web Platform Tests
 
-[The complete native run at 6942aa0](bench/wpt/0.3.0-dev.135/README.md) covers the same 50,743 files as the Blood control. **Crowser leads Blood by 576 functional files and 830 visual references.** Chromium passes 4,125 functional and 5,811 visual files that this build misses.
+The last full comparison before the release build is [0.3.0-rc.7 at 499fef5](bench/wpt/0.3.0-rc.7/README.md). The [fresh controls](bench/wpt/0.3.0-rc.7/RECHECK.md) use the same 50,743 IDs on Linux x64. The final release includes further changes to forms, events, observers, navigation and module loading. The [live results on main](https://github.com/adybag14-cyber/Crowser#web-platform-tests) identify the measured source and binary.
 
-| Group | Files | Crowser 0.3.0-dev.133 | Crowser 0.3.0-dev.135 | Blood 0.1.1 | Chromium |
+| Group | Files | Crowser rc.7 | Blood 0.1.1 | Chrome 151 | Chrome passes missed |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Functional | 21,686 | 15,460 | 15,459 | 14,883 | 18,710 |
-| Visual | 27,375 | 18,598 | 18,598 | 17,768 | 23,543 |
-| Crash checks | 1,682 | 1,682 | 1,682 | 1,682 | 1,641 |
+| Functional | 21,686 | 16,024 | 14,866 | 18,723 | 3,602 |
+| Visual | 27,375 | 19,150 | 17,768 | 23,530 | 5,287 |
+| Crash checks | 1,682 | 1,682 | 1,682 | 1,639 | 0 |
 
-Each functional file needs an OK harness status and every reported subtest passing. Crowser passed 2,706 functional files Blood missed. Blood passed 2,130 that Crowser missed. Compared with [dev.133](bench/wpt/0.3.0-dev.133/README.md), Crowser gained six functional files and lost seven. Every visual and crash result stayed the same. In [isolated reruns](bench/wpt/diagnostics/0.3.0-dev.135/README.md), five of the seven losses passed. The table keeps the original outcomes.
-
-The visual count includes 438 fully white matches. Each browser renders its own reference image. These scores apply to the pinned selection on Linux x64. On the 26,909 files where no browser passed with an all-white image, Crowser leads by 690. Counting only each engine’s nonwhite passes, Crowser leads by 531. The [dev.135 portable build](https://github.com/adybag14-cyber/Crowser/actions/runs/52216855226) uses the same source with generic CPU targets.
-
-[Results by version and feature](bench/wpt/PROGRESS.md) include gained and lost passes, fully white images and per-file outcomes. A crash check asks only whether capture finished within budget. The [earlier releases](bench/wpt/README.md) use the same controls.
+A functional pass requires a successful harness and all reported subtests passing. Each engine renders both sides of its own visual comparisons. Crash checks require capture to finish within budget. The [method](tests/wpt/README.md) explains the exclusions, time limits and all-white image audit. Chromium parity remains open.
 
 ### Browser clients
 
-In the [native dev.135 client comparison](bench/dev/CONTROLLER.md), Crowser passed **305 of 360** upstream automation cases. That includes 126 of 163 Playwright cases, 139 of 157 Puppeteer cases and 40 of 40 direct CDP cases. Blood passed 345 overall. These tests are separate from WPT.
+Before release, rc.7 passed 356 of 360 upstream client cases under the default policy. Three cases need an explicit `--allow-local-files` opt-in, and one Puppeteer assertion checks for a Chrome-branded product. The [controller report](https://github.com/adybag14-cyber/Crowser/blob/main/bench/dev/CONTROLLER.md) keeps the default and file-enabled results separate.
 
 ### Native Linux performance
 
-The [1,000-pair dev.135 repeat](bench/dev/0.3.0-dev.135-repeat.md) recorded **22 Crowser wins, 1 Blood win and 1 inconclusive result** in 24 comparable jobs. The [100-pair trial](bench/dev/0.3.0-dev.135.md) recorded 19 Crowser wins, 0 Blood wins and 5 inconclusive results. The native executable matches the [dev.135 WPT build](bench/wpt/0.3.0-dev.135/README.md). Both PDF jobs produced different documents and remain unranked.
-
-| Fresh-process CLI job | Blood median | Crowser median | 95% interval for Blood / Crowser | Result |
-| --- | ---: | ---: | ---: | --- |
-| HTML, 100 paragraphs | 5.639 ms | 5.641 ms | 0.970 to 1.022 | Unclear |
-| Fetch HTML over loopback | 7.128 ms | 7.323 ms | 0.947 to 0.997 | Blood |
-
-Crowser won all 12 comparable HTTP jobs and ten CLI jobs in the repeat. An interval that includes 1 is inconclusive. Timings apply to these inputs on the test machine using the requested native compiler settings. The [dev.133 repeat](bench/dev/0.3.0-dev.133-repeat.md) recorded 22 Crowser wins, one Blood win and one inconclusive result. Separate timings for each Rust build may reflect different system loads.
+The [benchmark directory](https://github.com/adybag14-cyber/Crowser/tree/main/bench/dev) contains reports and individual samples. The fixed CLI and HTTP comparisons cover 24 comparable jobs. Two more jobs validate PDF structure and remain unranked because the outputs differ. A separate DevTools test measures eight operations over persistent connections to all three browsers.
 
 ## Downloads
 
-Use the browser with trusted input in an isolated environment. The dev.17 preview has an incomplete cross-origin redirect check. Dev.26 fixes that redirect check but lacks enforcement for frame-ancestors and X-Frame-Options. Use dev.33 or later for these embedding checks.
-
-[Preview 0.3.0-dev.135](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.135) and [stable 0.2.2](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.2.2) provide Windows, macOS, Linux glibc, Linux musl and Android CLI packages for x64 and ARM64. Verify SHA256SUMS before unpacking. The [packaging notes](packaging/README.md) link the verification jobs and detail platform limits. The preview packages [6942aa0](https://github.com/adybag14-cyber/Crowser/commit/6942aa028377f062368e60b0ce3ef07164153718) with limits on dynamic code and data nesting, fixes for view-transition style queries and more accurate link activation. It includes the recent controller, worker canvas, animation, grid and module changes. Native checks passed on Windows, Linux and macOS on both architectures. Android CLI binaries passed both API 28 Bionic checks.
+[Choose an archive](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0) for Windows, macOS, Linux glibc, Linux musl or Android on either x64 or ARM64. Android packages provide a command-line program. Verify the archive against `SHA256SUMS` before extracting it. The [packaging notes](packaging/README.md) give the commands, build flags and platform limits. Use trusted inputs in an isolated environment. Read the [boundaries](#boundaries) before enabling remote control.
 
 Run `crowser version` or `.\crowser.exe version` from the unpacked directory.
 

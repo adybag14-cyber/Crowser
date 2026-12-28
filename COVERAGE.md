@@ -6,6 +6,18 @@ Baseline source [7930f96](https://github.com/context-dot-dev/blood-browser/tree/
 
 The [engine guide](ENGINE.md) maps implemented features to source files and identifies which features shipped in each preview. The [WPT progress report](bench/wpt/PROGRESS.md) compares the complete selected files against Blood and Chromium. Its missing-pass counts exclude extra passes on different tests.
 
+### 0.3.0
+
+The [last pre-release comparison](bench/wpt/0.3.0-rc.7/RECHECK.md) measures an earlier checkpoint from this development cycle. The [release results on main](https://github.com/adybag14-cyber/Crowser/tree/main/bench/wpt) include the binary hash for each complete run.
+
+| Area | Implemented in this cycle | Important limits |
+| --- | --- | --- |
+| DOM and layout | Stateful input cloning, form ownership, selected content, focus retargeting and observer delivery | Mixed writing modes, fragmented boxes and scoped custom elements still differ |
+| Painting | SVG effects, backdrop filtering, clip shapes, shadows and text highlights | Animated effects, more complex nested SVG and glyph selection can render differently |
+| Network and scripts | CORS and resource-policy checks, integrity metadata, worker errors, modulepreload and typed modules | Incomplete embedder policy, upload streaming, speculative loading and script scheduling |
+| Automation | Independent settings per tab, isolated globals, drag and drop, worker targets and coverage | Limited debugging domains, persistent profiles and remote file access |
+| Navigation | Same-origin transition snapshots with swap and reveal events | Partial history activation information and no back-forward page cache |
+
 ### [Dev.135 preview](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.135)
 
 The [dev.135 comparison](bench/wpt/0.3.0-dev.135/README.md) used the same 50,743 files as dev.133. It passed 15,459 functional files, 18,598 visual references and 1,682 crash checks. The lead over Blood was 576 functional and 830 visual files. On the 26,909 files where no browser passed with an all-white image, Crowser leads by 690. Counting only each engine’s nonwhite passes, Crowser leads by 531. Chromium still passes 4,125 functional files and 5,811 visual references that the independent Rust engine misses.
@@ -130,7 +142,7 @@ Crowser also passed these checks.
 ## Important gaps
 
 - **Engine behaviour.** There is no complete port of Blood’s WebGL, WebAssembly, WebCrypto, codec, font-shaping, accessibility or extension implementations. Headless playback has local WAV and H.264 frame checks. Device audio, streamed media and high-fidelity graphics remain incomplete. Framework-heavy applications, deep recursion and documents relying on precise loading order may behave differently.
-- **Isolation.** HTTP jobs use child processes. CLI batches, CDP, WebDriver and MCP sessions use threads. Browser contexts, frames and isolated-world identifiers are not a security boundary. The page object store for CDP shares the page realm. A native failure can end an automation server. Use a separate process or disposable environment for untrusted workloads.
+- **Isolation.** HTTP jobs use child processes. CLI batches, CDP, WebDriver and MCP sessions use threads. Browser contexts, frames and isolated-world identifiers are not a security boundary. Isolated CDP contexts have separate JavaScript globals while sharing the document, host process and resource limits. A native failure can end an automation server. Use a separate process or disposable environment for untrusted workloads.
 - **Networking and timing.** Resource blocking covers selected document and resource paths. It is not an origin firewall. Custom headers and block lists are not uniformly propagated to script-created requests. Wait modes use a bounded event loop with virtual time. Cache behaviour, HAR workflows, downloads, full request interception and TLS controls differ. Cross-origin or authenticated traffic should be tested on controlled fixtures.
 - **Automation.** Advanced frame targeting, popups, multi-client sharing, persisted profiles, remote debugging pipes, trace/coverage, detailed network events, virtual devices, permissions and full BiDi subscriptions are incomplete. A few enable and emulation calls are accepted for connection compatibility without the full domain behind them. Unsupported methods can return protocol errors.
 - **Agent.** Hosted provider support was not verified with live accounts. There is no original streaming UI, secret injection, full origin allowlist, paid search provider integration, attachment processing or automatic login workflow. Use only trusted models, endpoints and scripts. Saving files requires a supplied directory and new leaf filename.

@@ -220,6 +220,8 @@ const WINDOW_FORWARDED: &[&str] = &[
     "online",
     "pagehide",
     "pageshow",
+    "pageswap",
+    "pagereveal",
     "popstate",
     "rejectionhandled",
     "resize",

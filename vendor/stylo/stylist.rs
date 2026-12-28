@@ -2454,6 +2454,7 @@ impl ExtraStyleData {
         self.font_palette_values.clear();
         self.counter_styles.clear();
         self.position_try_rules.clear();
+        self.view_transitions.clear();
         self.pages.clear();
     }
 }

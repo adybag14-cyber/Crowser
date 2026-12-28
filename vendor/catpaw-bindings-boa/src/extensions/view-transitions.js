@@ -183,5 +183,85 @@
     later(() => run(s, callback), 0);
     return transition;
   }
-  return {ViewTransition, ViewTransitionTypeSet, start, active};
+  const pageEvents = new WeakMap();
+  function eventState(event) {
+    const value = pageEvents.get(event);
+    if (!value) throw new TypeError("Illegal invocation");
+    return value;
+  }
+  function initPageEvent(event, init, swap) {
+    const transition = init?.viewTransition ?? null;
+    if (transition !== null && !data.has(transition)) throw new TypeError("Expected a ViewTransition");
+    pageEvents.set(event, {transition, activation: swap ? init?.activation ?? null : null});
+  }
+  class PageSwapEvent extends Event {
+    constructor(type, init = {}) {
+      if (!arguments.length) throw new TypeError("Missing event type");
+      super(type, init);
+      initPageEvent(this, init, true);
+    }
+    get viewTransition() { return eventState(this).transition; }
+    get activation() { return eventState(this).activation; }
+    get [Symbol.toStringTag]() { return "PageSwapEvent"; }
+  }
+  class PageRevealEvent extends Event {
+    constructor(type, init = {}) {
+      if (!arguments.length) throw new TypeError("Missing event type");
+      super(type, init);
+      initPageEvent(this, init, false);
+    }
+    get viewTransition() { return eventState(this).transition; }
+    get [Symbol.toStringTag]() { return "PageRevealEvent"; }
+  }
+  const current = Object.freeze({get url() {return location.href;}, sameDocument:true,
+    getState(){return structuredClone(history.state);} });
+  const navigation = new EventTarget();
+  const source = host("activation");
+  const prior = source ? Object.freeze({url:source[0],sameDocument:false}) : null;
+  Object.defineProperties(navigation, {
+    currentEntry:{get(){return current;},enumerable:true},
+    activation:{value:Object.freeze({entry:current,from:prior,navigationType:source?.[1] ?? "push"}),enumerable:true},
+    [Symbol.toStringTag]:{value:"Navigation"}
+  });
+  function navigationEvent(kind, types, next, mode) {
+    const outgoing = kind === "pageswap";
+    let transition = null;
+    if (types !== null) {
+      const root=document.documentElement;
+      const previous=byRoot.get(root);
+      if (previous) skip(previous,reason("AbortError"));
+      transition = new ViewTransition(secret);
+      const s = {root,transition,document:true,ready:Promise.withResolvers(),
+        update:Promise.withResolvers(),finished:Promise.withResolvers(),pending:0};
+      data.set(transition,s);
+      s.types=new ViewTransitionTypeSet(secret,s);
+      for(const name of types) Set.prototype.add.call(s.types,name);
+      byRoot.set(root,s);
+      publish(s.types);
+    }
+    const activation=next==null?null:Object.freeze({
+      from:current,entry:Object.freeze({url:next,sameDocument:false}),
+      navigationType:mode
+    });
+    return outgoing ? new PageSwapEvent(kind,{viewTransition:transition,activation})
+                    : new PageRevealEvent(kind,{viewTransition:transition});
+  }
+  function completeNavigation(event, outgoing) {
+    const transition=eventState(event).transition;
+    if (!transition) return false;
+    const s=state(transition);
+    s.updated=true;
+    s.update.resolve();
+    if (s.done) { finish(s); return false; }
+    if (!valid(s)) { skip(s,reason("InvalidStateError")); return false; }
+    if (outgoing) return true;
+    const duration=host("play",s.root,250);
+    s.ready.resolve();
+    const end=()=>{s.ended=true;finish(s);};
+    if (duration>0) s.end=later(end,duration);
+    else requestAnimationFrame(()=>{s.end=later(end,0);});
+    return true;
+  }
+  return {ViewTransition, ViewTransitionTypeSet, start, active, navigation, PageSwapEvent,
+    PageRevealEvent, navigationEvent, completeNavigation};
 }

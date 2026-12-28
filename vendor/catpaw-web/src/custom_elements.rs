@@ -183,6 +183,23 @@ pub fn registry_for_node(cx: &mut Cx<'_>, node: NodeId) -> Fallible<Option<Objec
     }
 }
 
+/// A same-origin iframe document has a registry in the frame's
+/// JavaScript realm. Only obtain its window through the live frame map.
+pub fn registry_window(cx: &mut Cx<'_>, node: NodeId) -> Option<catpaw_js::WindowRef> {
+    let doc = {
+        let d = cx.dom();
+        if !d.contains(node) {
+            return None;
+        }
+        let doc = d.owner_document(node);
+        if doc == d.document() || association(cx.page, &d, node) != Scope::Null {
+            return None;
+        }
+        doc
+    };
+    crate::frames::document_window(cx, doc)
+}
+
 /// Parser-created nodes inherit the context's registry before upgrades.
 pub(crate) fn associate_fragment(page: &PageState, root: NodeId, context: NodeId) {
     let in_template = page.dom.borrow().is_html_element(context, "template");
@@ -205,7 +222,15 @@ pub(crate) fn associate_fragment(page: &PageState, root: NodeId, context: NodeId
                 continue;
             };
             if Some(dom.owner_document(node)) != dom.template_document() || scope != Scope::Null {
-                remember(page, node, scope);
+                remember(
+                    page,
+                    node,
+                    if element.defer_registry {
+                        Scope::Null
+                    } else {
+                        scope
+                    },
+                );
             }
             if let Some(shadow) = element.shadow_root {
                 pending.push((shadow, association(page, &dom, shadow)));
@@ -272,7 +297,17 @@ fn copy_associations_inner(
         {
             continue;
         }
-        remember(page, to, selected);
+        // Importing applies the destination registry even when the
+        // source had an explicit parser-deferred marker. An ordinary
+        // clone retains that marker and its null registry.
+        if selected == Scope::Global && scope == Scope::Null && override_scope.is_some() {
+            page.custom_elements
+                .associations
+                .borrow_mut()
+                .insert(to, selected);
+        } else {
+            remember(page, to, selected);
+        }
     }
 }
 
@@ -730,6 +765,25 @@ pub(crate) fn subtree_removed(page: &PageState, node: NodeId) {
 
 /// Called after `node` was adopted into another document.
 pub(crate) fn subtree_adopted(page: &PageState, node: NodeId, old: NodeId, new: NodeId) {
+    if old != new {
+        let d = page.dom.borrow();
+        let mut assigned = page.custom_elements.associations.borrow_mut();
+        for n in d.shadow_including_tree(node) {
+            if !d.is_element(n) && d.shadow_host(n).is_none() {
+                continue;
+            }
+            if matches!(assigned.get(&n), Some(Scope::Scoped(_))) {
+                continue;
+            }
+            // Adoption preserves a scoped registry, but global and
+            // null cases follow the destination's associated window.
+            if new != d.document() {
+                assigned.insert(n, Scope::Null);
+            } else if d.element(n).is_some_and(|e| e.defer_registry) || assigned.contains_key(&n) {
+                assigned.insert(n, Scope::Global);
+            }
+        }
+    }
     if page.custom_elements.definitions.borrow().is_empty() {
         return;
     }

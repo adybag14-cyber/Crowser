@@ -382,6 +382,15 @@ impl ScriptHost for BoaHost<'_> {
         out
     }
 
+    fn navigation_lifecycle(&mut self, step: &str, args: &[Value]) -> Fallible<Value> {
+        let params = args.iter().map(|v| self.js_value(v)).collect::<Vec<_>>();
+        self.enter();
+        let result = rt::view_call(self.ctx, step, &params);
+        let value = self.finish(result);
+        self.leave();
+        value
+    }
+
     fn same_callback(&mut self, a: &Callback, b: &Callback) -> bool {
         rt::rooted(&a.root).strict_equals(&rt::rooted(&b.root))
     }

@@ -50,6 +50,7 @@ pub struct Rule {
     pub children: Vec<Rule>,
     counter: Option<Box<CounterRule>>,
     pub property: Option<Box<PropertyDescriptors>>,
+    pub view_transition: Option<Box<(String, Vec<String>)>>,
 }
 
 /// `CSSRule.STYLE_RULE`.
@@ -184,6 +185,7 @@ fn rule_view(rule: &CssRule, guard: &style::shared_lock::SharedRwLockReadGuard) 
                     children: Vec::new(),
                     counter: None,
                     property: None,
+                    view_transition: None,
                 }
             })
             .collect();
@@ -203,6 +205,23 @@ fn rule_view(rule: &CssRule, guard: &style::shared_lock::SharedRwLockReadGuard) 
     };
     Rule {
         kind: rule_type(rule),
+        view_transition: match rule {
+            CssRule::ViewTransition(r) => {
+                let navigation = r
+                    .descriptors
+                    .navigation
+                    .map(|n| style_traits::ToCss::to_css_string(&n))
+                    .unwrap_or_default();
+                let types = r
+                    .descriptors
+                    .types
+                    .as_ref()
+                    .map(|t| t.value.iter().map(|name| name.0.to_string()).collect())
+                    .unwrap_or_default();
+                Some(Box::new((navigation, types)))
+            }
+            _ => None,
+        },
         scope: match rule {
             CssRule::Scope(r) => Some(Box::new((
                 r.bounds.start.as_ref().map(cssparser::ToCss::to_css_string),

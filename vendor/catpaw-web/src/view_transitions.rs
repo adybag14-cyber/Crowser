@@ -19,6 +19,200 @@ pub(crate) struct Capture {
     scene: Option<Scene>,
 }
 
+/// Only the old viewport can cross a navigation. Never transfer DOM
+/// handles or a JS value from the discarded document into its successor.
+pub struct NavigationSnapshot {
+    origin: url::Origin,
+    previous: String,
+    mode: &'static str,
+    old: Option<(Pixmap, Option<Scene>)>,
+}
+
+fn opt_in(page: &PageState) -> Option<Vec<String>> {
+    if page.config.sandbox_origin || page.config.sandbox_scripts || page.frames.hidden() {
+        return None;
+    }
+    // Avoid constructing a style engine for a page with no author sheets.
+    if page.styles.adopted.borrow().is_empty() {
+        let d = page.dom.borrow();
+        if !d
+            .descendants(d.document())
+            .any(|n| d.is_html_element(n, "style") || d.is_html_element(n, "link"))
+        {
+            return None;
+        }
+    }
+    stylesheets::with_styles(page, |engine, _| engine.navigation_transition_types())
+}
+
+fn navigation_event(
+    cx: &mut crate::page::Cx<'_>,
+    outgoing: bool,
+    types: Option<Vec<String>>,
+    target: Option<&url::Url>,
+    mode: &str,
+) -> bool {
+    use crate::events;
+    use catpaw_js::{EventTargetRef, Value};
+    let name = if outgoing { "pageswap" } else { "pagereveal" };
+    if types.is_none() && !events::has_listeners(cx.page, EventTargetRef::Window, name) {
+        let d = cx.dom();
+        let attr = if outgoing {
+            "onpageswap"
+        } else {
+            "onpagereveal"
+        };
+        if !d
+            .child_elements(d.document())
+            .flat_map(|html| d.child_elements(html))
+            .any(|n| {
+                (d.is_html_element(n, "body") || d.is_html_element(n, "frameset"))
+                    && d.attr(n, attr).is_some()
+            })
+        {
+            return false;
+        }
+    }
+    let args = [
+        Value::String(name.into()),
+        types.map_or(Value::Null, |v| {
+            Value::Array(v.into_iter().map(Value::String).collect())
+        }),
+        target.map_or(Value::Null, |url| Value::String(url.to_string())),
+        Value::String(mode.into()),
+    ];
+    let Ok(Value::Object(id)) = cx.script.navigation_lifecycle("navigationEvent", &args) else {
+        return false;
+    };
+    cx.pin(id);
+    let _ = cx
+        .page
+        .with::<events::Event, _>(id, |event| event.trusted = true);
+    events::dispatch(cx, EventTargetRef::Window, id);
+    let transition = cx.script.navigation_lifecycle(
+        "completeNavigation",
+        &[Value::Object(id), Value::Bool(outgoing)],
+    );
+    cx.unpin(id);
+    matches!(transition, Ok(Value::Bool(true)))
+}
+
+/// Called after beforeunload, before pagehide. The handler can still
+/// change what will be captured or call skipTransition.
+pub fn swap(
+    cx: &mut crate::page::Cx<'_>,
+    target: &url::Url,
+    mode: &'static str,
+    eligible: bool,
+) -> Option<NavigationSnapshot> {
+    let current = cx.page.url.borrow().clone();
+    let origin = current.origin();
+    let same = eligible
+        && origin.is_tuple()
+        && origin == target.origin()
+        && !cx.page.config.sandbox_origin
+        && matches!(current.scheme(), "http" | "https")
+        && matches!(target.scheme(), "http" | "https");
+    let types = if same && mode != "reload" {
+        opt_in(cx.page)
+    } else {
+        None
+    };
+    let animate = navigation_event(cx, true, types, same.then_some(target), mode);
+    if !same {
+        return None;
+    }
+    let old = if animate {
+        let view = layout::viewport(cx.page);
+        let scale = cx.page.config.device_pixel_ratio as f32;
+        let size = view.width * view.height * scale * scale;
+        let used: usize = cx
+            .page
+            .captures
+            .borrow()
+            .values()
+            .map(|c| c.old.data().len() + c.scene.as_ref().map_or(0, Scene::bytes))
+            .sum();
+        let budget = (64usize * 1024 * 1024).saturating_sub(used);
+        (size > 0. && size * 4. <= budget as f32).then(|| {
+            let old = layout::render_surface(cx.page, false);
+            let root = {
+                let d = cx.dom();
+                d.child_elements(d.document()).next()
+            };
+            let cost = old.data().len();
+            let scene = root.and_then(|root| {
+                Scene::snapshot(cx.page, root, budget.saturating_sub(cost), cost, true)
+            });
+            (old, scene)
+        })
+    } else {
+        None
+    };
+    Some(NavigationSnapshot {
+        origin,
+        previous: current.to_string(),
+        mode,
+        old,
+    })
+}
+
+pub fn accept_navigation(page: &PageState, swap: Option<NavigationSnapshot>) {
+    if let Some(snapshot) = swap
+        && !page.config.sandbox_origin
+        && !page.config.sandbox_scripts
+        && snapshot.origin == page.url.borrow().origin()
+    {
+        page.navigation_source
+            .replace(Some((snapshot.previous.clone(), snapshot.mode)));
+        page.incoming_view.replace(Some(snapshot));
+    }
+}
+
+pub(crate) fn reveal(cx: &mut crate::page::Cx<'_>) {
+    if cx.page.revealed.replace(true) {
+        return;
+    }
+    let page = cx.page;
+    let old = page.incoming_view.take().and_then(|s| s.old);
+    let root = {
+        let d = page.dom.borrow();
+        d.child_elements(d.document()).next()
+    };
+    let mut animate = None;
+    if let (Some((old, scene)), Some(root)) = (old, root)
+        && let Some(types) = opt_in(page)
+    {
+        let view = layout::viewport(page);
+        let scale = page.config.device_pixel_ratio as f32;
+        if (view.width * scale).round() as u32 == old.width()
+            && (view.height * scale).round() as u32 == old.height()
+            && !page.captures.borrow().contains_key(&root)
+        {
+            let bounds = Rect::new(0., 0., view.width, view.height);
+            page.captures.borrow_mut().insert(
+                root,
+                Capture {
+                    old,
+                    bounds,
+                    started: None,
+                    duration: 0.,
+                    document: true,
+                    scene,
+                },
+            );
+            animate = Some(types);
+        }
+    }
+    let installed = animate.is_some();
+    if !navigation_event(cx, false, animate, None, "")
+        && installed
+        && let Some(root) = root
+    {
+        clear(page, root);
+    }
+}
+
 pub(crate) fn computed(page: &PageState, root: NodeId, target: &Target, property: &str) -> String {
     let bounds = page.captures.borrow().get(&root).and_then(|c| {
         if target.kind == Kind::Root {

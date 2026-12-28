@@ -117,12 +117,12 @@ pub fn is_valid_custom_element_name(name: &str) -> bool {
     if !first.is_ascii_lowercase() || !name.contains('-') || RESERVED.contains(&name) {
         return false;
     }
+    // The first character is already an ASCII lower alpha, so the
+    // remaining valid element-local-name rule excludes only these
+    // delimiters. Custom element names additionally forbid ASCII capitals.
     chars.all(|c| {
-        matches!(c, '-' | '.' | '_' | '0'..='9' | 'a'..='z' | '\u{B7}')
-            || matches!(c as u32,
-                0xC0..=0xD6 | 0xD8..=0xF6 | 0xF8..=0x37D | 0x37F..=0x1FFF | 0x200C..=0x200D
-                | 0x203F..=0x2040 | 0x2070..=0x218F | 0x2C00..=0x2FEF | 0x3001..=0xD7FF
-                | 0xF900..=0xFDCF | 0xFDF0..=0xFFFD | 0x10000..=0xEFFFF)
+        !c.is_ascii_uppercase()
+            && !matches!(c, '\0' | '\t' | '\n' | '\x0c' | '\r' | ' ' | '/' | '>')
     })
 }
 
@@ -288,6 +288,9 @@ impl TreeSink for Sink {
         self.with(|dom| {
             let mut data = ElementData::new(name, convert_attrs(attrs));
             data.script_force_async = false;
+            // This is a parser operation. A later setAttribute only
+            // changes reflection, not the associated registry.
+            data.defer_registry = data.is_html() && data.has_attr("customelementregistry");
             data.mathml_annotation_xml_integration_point =
                 flags.mathml_annotation_xml_integration_point;
             let id = dom.create(NodeKind::Element(data));
