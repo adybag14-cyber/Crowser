@@ -434,8 +434,10 @@ impl<T: Deref<Target = ComputedValues>> taffy::FlexboxContainerStyle for TaffySt
 
     #[inline]
     fn justify_content(&self) -> Option<taffy::JustifyContent> {
-        convert::content_alignment(
+        convert::justify_content(
             self.0.get_position().justify_content,
+            self.0.get_position().flex_direction,
+            self.0.clone_direction(),
             self.0.clone_display(),
         )
     }
@@ -783,8 +785,10 @@ impl<T: Deref<Target = ComputedValues>> taffy::GridContainerStyle for TaffyStylo
 
     #[inline]
     fn justify_content(&self) -> Option<taffy::JustifyContent> {
-        convert::content_alignment(
+        convert::justify_content(
             self.0.get_position().justify_content,
+            stylo::FlexDirection::Row,
+            self.0.clone_direction(),
             self.0.clone_display(),
         )
     }
@@ -812,6 +816,25 @@ impl<T: Deref<Target = ComputedValues>> taffy::GridContainerStyle for TaffyStylo
 // GridItemStyle impl
 #[cfg(feature = "grid")]
 impl<T: Deref<Target = ComputedValues>> taffy::GridItemStyle for TaffyStyloStyle<T> {
+    fn projected_start(&self, inline: bool) -> taffy::Direction {
+        let mode = self.0.writing_mode;
+        let horizontal = inline != self.1.vertical();
+        let reversed = if horizontal {
+            if mode.is_vertical() {
+                mode.is_vertical_rl()
+            } else {
+                !mode.is_bidi_ltr()
+            }
+        } else {
+            mode.is_vertical() && !mode.is_inline_tb()
+        } ^ (!inline && self.1 == Axes::VerticalRl);
+        if reversed {
+            taffy::Direction::Rtl
+        } else {
+            taffy::Direction::Ltr
+        }
+    }
+
     #[inline]
     fn grid_row(&self) -> taffy::Line<taffy::GridPlacement<Atom>> {
         let position_styles = self.0.get_position();

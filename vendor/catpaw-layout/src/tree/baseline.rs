@@ -93,9 +93,15 @@ fn line_offset(tree: &LayoutTree, id: BoxId, last: bool, depth: u8) -> Option<f3
             lines.lines().next()
         }?;
         let m = line.metrics();
-        let y = if axes.vertical() {
+        let container = b.parent.map(|p| &tree.boxes[p]);
+        let central = container
+            .filter(|p| p.kind == BoxKind::Grid)
+            .map_or(axes.vertical(), |_| b.style.writing_mode.is_text_vertical());
+        let y = if central {
             let half = m.line_height * 0.5;
             if last { lines.height() - half } else { half }
+        } else if axes == Axes::VerticalLr && !b.style.writing_mode.is_sideways_lr() {
+            m.block_min_coord + m.block_max_coord - m.baseline
         } else {
             m.baseline
         };
@@ -296,8 +302,30 @@ impl LayoutTree {
                         child_axes != axes
                     };
                 let at_end = last ^ wrap_reversed ^ if parallel { reversed } else { inline && rtl };
-                let center = child_axes.vertical();
-                let synthesized = if center { size * 0.5 } else { size };
+                // CSS Align §9.1. Synthesize against the border edges in
+                // the alignment context's dominant baseline. The line-under
+                // edge of a vertical-lr alphabetic line is its left edge.
+                let center = if flex {
+                    child_axes.vertical()
+                } else if c.inline.is_some() && child_axes.vertical() {
+                    c.style.writing_mode.is_text_vertical()
+                } else {
+                    b.style.writing_mode.is_text_vertical()
+                };
+                let under_at_start = if parallel {
+                    child_axes == Axes::VerticalLr && !c.style.writing_mode.is_sideways_lr()
+                } else if inline {
+                    !axes.vertical()
+                } else {
+                    axes == Axes::VerticalLr && !b.style.writing_mode.is_sideways_lr()
+                };
+                let synthesized = if center {
+                    size * 0.5
+                } else if !flex && under_at_start {
+                    0.
+                } else {
+                    size
+                };
                 let mut baseline = if parallel {
                     line_offset(self, child, last, 0).unwrap_or(synthesized)
                 } else {

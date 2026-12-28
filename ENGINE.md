@@ -817,3 +817,7 @@ Whole-document HTML reads can serialize a bounded subset of balanced, passive HT
 An allowed file document can apply a local CSS resource within its canonical parent folder. The controller still requires explicit local-file permission. File responses expose content type and last modification time. A stylesheet that crossed origins without CORS permission can be displayed but its rules cannot be read or modified. Origin checks include HTTP redirect history. The first non-alternate named set establishes a preferred title, and empty stylesheet titles return null. Full stylesheet-set selection and CORS handling for every redirect are incomplete.
 
 The debugger keeps one serialization callback per realm. It passes command options and the script URL as data and releases the root with the realm. No pending request shares the last evaluated promise. The [CDP timing driver](bench/cdp_latency.mjs) exercises three separate browser processes with a single client.
+
+### Grid sizing and controller isolation
+
+Grid sizing refreshes every dependent contribution before rerunning a track axis. Self-relative alignment projects the child’s writing mode onto each axis. Alphabetic and central line metrics use the [CSS baseline synthesis rules](https://drafts.csswg.org/css-align-3/#baseline-rules) for the cases implemented. The controller stores extra HTTP headers, script execution and display options with their target. Closing a tab removes its settings. The wire suite exercises two tabs in the same browsing context.

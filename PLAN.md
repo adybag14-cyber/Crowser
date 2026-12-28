@@ -690,3 +690,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Profile cold starts and HTML serialization. Verify passive document output, form script insertion from isolated worlds and text wrapping under a restrictive policy.
 
 - [x] Add a common three-browser CDP timing harness. Keep default and file-enabled automation results separate and enforce stylesheet origin checks.
+
+- [x] Refresh grid sizing caches and verify self-relative placement on perpendicular axes. Keep controller-provided headers and JavaScript overrides scoped to the target.

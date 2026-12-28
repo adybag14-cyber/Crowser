@@ -271,6 +271,13 @@ pub trait GridContainerStyle: CoreStyle {
 
 /// The set of styles required for a CSS Grid item (child of a CSS Grid container)
 pub trait GridItemStyle: CoreStyle {
+    /// The item's start edge projected onto each container axis. In a
+    /// horizontal-only embedding the second axis always points downwards.
+    fn projected_start(&self, inline: bool) -> super::Direction {
+        if inline { self.direction() } else { super::Direction::Ltr }
+    }
+
+
     /// Defines which row in the grid the item should start and end at
     #[inline(always)]
     fn grid_row(&self) -> Line<GridPlacement<Self::CustomIdent>> {

@@ -25,6 +25,47 @@ pub(crate) struct Auxiliary {
     pub parent: String,
 }
 
+/// Settings which the controller may override for one target. Swapping
+/// only these fields keeps the server's capabilities outside the page.
+pub(crate) struct Overrides {
+    width: u32,
+    height: u32,
+    scale: f32,
+    dark: bool,
+    print_media: bool,
+    reduced_motion: bool,
+    transparent: bool,
+    javascript: bool,
+    headers: BTreeMap<String, String>,
+}
+impl Overrides {
+    pub(crate) fn for_job(job: &Job) -> Self {
+        Self {
+            width: job.width,
+            height: job.height,
+            scale: job.scale,
+            dark: job.dark,
+            print_media: job.print_media,
+            reduced_motion: job.reduced_motion,
+            transparent: job.transparent,
+            javascript: job.javascript,
+            headers: job.headers.clone(),
+        }
+    }
+    pub(crate) fn swap(&mut self, job: &mut Job) {
+        use std::mem::swap;
+        swap(&mut self.width, &mut job.width);
+        swap(&mut self.height, &mut job.height);
+        swap(&mut self.scale, &mut job.scale);
+        swap(&mut self.dark, &mut job.dark);
+        swap(&mut self.print_media, &mut job.print_media);
+        swap(&mut self.reduced_motion, &mut job.reduced_motion);
+        swap(&mut self.transparent, &mut job.transparent);
+        swap(&mut self.javascript, &mut job.javascript);
+        swap(&mut self.headers, &mut job.headers);
+    }
+}
+
 pub struct Browser {
     pub(crate) popups: BTreeMap<String, Auxiliary>,
     pub tabs: BTreeMap<String, Tab>,
@@ -33,6 +74,7 @@ pub struct Browser {
     pub contexts: BTreeMap<String, Session>,
     pub groups: HashMap<String, String>,
     pub devices: HashMap<String, V>,
+    pub(crate) overrides: HashMap<String, Overrides>,
     pub serial: u64,
     pub(crate) crashed: std::collections::HashSet<String>,
     history: HashMap<String, History>,
@@ -54,6 +96,7 @@ impl Browser {
             contexts: BTreeMap::from([(String::new(), default)]),
             groups: HashMap::new(),
             devices: HashMap::new(),
+            overrides: HashMap::new(),
             serial: 0,
             crashed: Default::default(),
             history: HashMap::new(),
@@ -189,6 +232,9 @@ impl Browser {
         if let Some(history) = self.history.remove(name) {
             dest.history.insert(name.into(), history);
         }
+        if let Some(settings) = self.overrides.remove(name) {
+            dest.overrides.insert(name.into(), settings);
+        }
         if let Some(device) = self.devices.remove(name) {
             dest.devices.insert(name.into(), device);
         }
@@ -220,6 +266,7 @@ impl Browser {
         self.tabs.append(&mut other.tabs);
         self.history.extend(other.history);
         self.devices.extend(other.devices);
+        self.overrides.extend(other.overrides);
         self.groups.extend(other.groups);
         self.popups.append(&mut other.popups);
     }
@@ -262,6 +309,7 @@ impl Browser {
                 .remove(name)
                 .context("no_such_element: unknown tab")?;
         }
+        self.overrides.remove(name);
         self.crashed.remove(name);
         self.history.remove(name);
         self.groups.remove(name);

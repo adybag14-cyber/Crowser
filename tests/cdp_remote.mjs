@@ -739,6 +739,43 @@ try {
       await send("Target.disposeBrowserContext",context);
     }
   }
+  {
+    const context=await send("Target.createBrowserContext");
+    const headers=[];
+    const site=createServer((req,res)=>{
+      headers.push(req.headers["x-scope"]??"none");
+      res.writeHead(200,{"Content-Type":"text/html"});
+      res.end("<!doctype html><script>self.author=1</script>");
+    });
+    site.listen(0,"127.0.0.1");await once(site,"listening");
+    try{
+      const url="http://127.0.0.1:"+site.address().port+"/";
+      const open=async()=>{
+        const {targetId}=await send("Target.createTarget",{...context,url:"about:blank"});
+        const {sessionId}=await send("Target.attachToTarget",{targetId,flatten:true});
+        return (method,params)=>send(method,params,sessionId);
+      };
+      const a=await open();
+      await a("Emulation.setScriptExecutionDisabled",{value:true});
+      await a("Network.setExtraHTTPHeaders",{headers:{"X-Scope":"only-a"}});
+      await a("Emulation.setDeviceMetricsOverride",{width:412,height:672,deviceScaleFactor:1,mobile:false});
+      const b=await open();
+      const read=async cmd=>{
+        await cmd("Page.navigate",{url});
+        return (await cmd("Runtime.evaluate",{expression:"[typeof author,innerWidth]",returnByValue:true})).result.value;
+      };
+      assert.deepEqual(await read(a),["undefined",412]);
+      const normal=await read(b);
+      assert.equal(normal[0],"number");
+      assert.notEqual(normal[1],412);
+      assert.deepEqual(await read(a),["undefined",412]);
+      assert.deepEqual(headers,["only-a","none","only-a"]);
+      console.log("Script, device and header overrides stay with their target");
+    }finally{
+      site.close();site.closeAllConnections();
+      await send("Target.disposeBrowserContext",context);
+    }
+  }
   const {targetId:kept}=await send("Target.createTarget",{url:"about:blank"});
   const {browserContextId}=await send("Target.createBrowserContext",{disposeOnDetach:true});
   const {targetId:transient}=await send("Target.createTarget",{url:"about:blank",browserContextId});

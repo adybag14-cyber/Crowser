@@ -107,19 +107,17 @@ pub(super) fn align_and_position_item(
     let aspect_ratio = style.aspect_ratio();
     // Form controls use replaced layout too, but have no natural ratio.
     let replaced = style.is_compressible_replaced() && aspect_ratio.is_some();
-    // Resolve writing-mode-relative self-start/self-end keywords against the item's own
-    // direction. The horizontal axis is the inline axis (Taffy only supports horizontal-tb);
-    // the vertical (block) axis resolves them to plain start/end.
-    let item_direction = style.direction();
-    let justify_self = style.justify_self().map(|align| align.resolve_self_relative(item_direction, direction, true));
-    let align_self = style.align_self().map(|align| align.resolve_self_relative(item_direction, direction, false));
+    // Logical track coordinates have already absorbed the container's
+    // block direction. Resolve the child's own edges in those coordinates.
+    let inline_start = style.projected_start(true);
+    let block_start = style.projected_start(false);
+    let inline = |align: AlignItems| align.resolve_self_relative(inline_start, direction, true);
+    let block = |align: AlignItems| align.resolve_self_relative(block_start, Direction::Ltr, true);
+    let justify_self = style.justify_self().map(inline);
+    let align_self = style.align_self().map(block);
     let container_alignment_styles = InBothAbsAxis {
-        horizontal: container_alignment_styles
-            .horizontal
-            .map(|align| align.resolve_self_relative(item_direction, direction, true)),
-        vertical: container_alignment_styles
-            .vertical
-            .map(|align| align.resolve_self_relative(item_direction, direction, false)),
+        horizontal: container_alignment_styles.horizontal.map(inline),
+        vertical: container_alignment_styles.vertical.map(block),
     };
 
     let position = style.position();

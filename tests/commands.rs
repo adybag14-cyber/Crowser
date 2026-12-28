@@ -10299,3 +10299,37 @@ fn passive_html_and_repaired_html_share_normalization_and_request_metadata() {
         assert_eq!(output["notes"], json!([]));
     }
 }
+
+#[test]
+fn grid_self_edges_follow_the_item_writing_mode_and_rtl_tracks_keep_physical_alignment() {
+    let result = json(&[
+        "eval",
+        "https://fixture.test/",
+        "--html",
+        r#"<!doctype html>
+    <style>
+    body{margin:0}section {display:grid;position:relative; grid:120px / 100px; width:200px}
+    section.rtl{direction:rtl;justify-content:left}
+    div{width:20px;height:40px;writing-mode:vertical-rl;align-self:self-end;justify-self:self-end}
+    </style><section><div></div></section><section class=rtl><div></div></section>"#,
+        "--script",
+        "Array.from(document.querySelectorAll('div'),e=>[e.offsetLeft,e.offsetTop])",
+    ]);
+    assert_eq!(result, json!([[0, 80], [0, 0]]));
+}
+
+#[test]
+fn baseline_groups_for_vertical_items_use_their_under_edge() {
+    let result = json(&[
+        "eval",
+        "https://fixture.test/",
+        "--html",
+        r#"<!doctype html>
+    <style>main { display:grid; grid:30px 30px / 100px;position:relative; justify-items:baseline }
+    div { width:20px;writing-mode:vertical-rl } div + div{width:50px;margin:0 10px}
+    </style><main><div></div><div></div></main>"#,
+        "--script",
+        "Array.from(document.querySelectorAll('div'),e=>e.offsetLeft)",
+    ]);
+    assert_eq!(result, json!([40, 40]));
+}

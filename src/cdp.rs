@@ -1323,6 +1323,51 @@ impl Connection {
         }
     }
     fn handle(&mut self, v: V) -> Vec<V> {
+        let method = v["method"].as_str().unwrap_or("");
+        // The browser actor is shared by independent sessions. Do not let
+        // disabling scripts or setting HTTP headers in one target change
+        // the defaults for a new page, including during early returns.
+        if method.starts_with("Target.") || method == "Browser.getVersion" {
+            return self.handle_command(v);
+        }
+        let sid = v["sessionId"].as_str().unwrap_or("");
+        let target = self
+            .session_page(sid)
+            .or_else(|| sid.is_empty().then_some(&self.b.current))
+            .cloned();
+        let Some(target) =
+            target.filter(|id| self.b.tabs.contains_key(id) || self.b.popups.contains_key(id))
+        else {
+            return self.handle_command(v);
+        };
+        if matches!(
+            method,
+            "Emulation.setDeviceMetricsOverride"
+                | "Emulation.clearDeviceMetricsOverride"
+                | "Emulation.setEmulatedMedia"
+                | "Emulation.setScriptExecutionDisabled"
+                | "Emulation.setDefaultBackgroundColorOverride"
+                | "Network.setExtraHTTPHeaders"
+                | "Browser.setWindowBounds"
+        ) {
+            self.b
+                .overrides
+                .entry(target.clone())
+                .or_insert_with(|| crate::browser::Overrides::for_job(&self.b.config));
+        }
+        let Some(mut settings) = self.b.overrides.remove(&target) else {
+            return self.handle_command(v);
+        };
+        settings.swap(&mut self.b.config);
+        let events = self.handle_command(v);
+        settings.swap(&mut self.b.config);
+        if self.b.tabs.contains_key(&target) || self.b.popups.contains_key(&target) {
+            self.b.overrides.insert(target, settings);
+        }
+        events
+    }
+
+    fn handle_command(&mut self, v: V) -> Vec<V> {
         self.sid = v["sessionId"].as_str().unwrap_or("").to_owned();
         let m = v["method"].as_str().unwrap_or("");
         if self.trace {

@@ -406,6 +406,9 @@ pub fn compute_grid_layout<Tree: LayoutGridContainer>(
     //   - The grid container's width was initially indefinite and there are any columns with percentage track sizing functions
     //   - Any grid item crossing an intrinsically sized track's min content contribution width has changed
     // TODO: Only rerun sizing for tracks that actually require it rather than for all tracks if any need it.
+    // Recompute every dependent item before a second pass. Short-circuiting
+    // on the first changed contribution leaves later caches tied to the old
+    // opposite-axis size, especially when an item's writing mode is orthogonal.
     let mut rerun_column_sizing;
     let mut intrinsic_column_contribution_changed = false;
 
@@ -416,7 +419,7 @@ pub fn compute_grid_layout<Tree: LayoutGridContainer>(
 
     if !rerun_column_sizing {
         intrinsic_column_contribution_changed =
-            items.iter_mut().filter(|item| item.crosses_intrinsic_column).any(|item| {
+            items.iter_mut().filter(|item| item.crosses_intrinsic_column).fold(false, |changed, item| {
                 let grid_area_size = item.grid_area_size(
                     AbstractAxis::Inline,
                     &columns,
@@ -436,7 +439,7 @@ pub fn compute_grid_layout<Tree: LayoutGridContainer>(
                 item.max_content_contribution_cache.width = None;
                 item.minimum_contribution_cache.width = None;
 
-                has_changed
+                changed || has_changed
             });
         rerun_column_sizing = intrinsic_column_contribution_changed;
     } else {
@@ -480,7 +483,7 @@ pub fn compute_grid_layout<Tree: LayoutGridContainer>(
 
         if !rerun_row_sizing {
             intrinsic_row_contribution_changed =
-                items.iter_mut().filter(|item| item.crosses_intrinsic_column).any(|item| {
+                items.iter_mut().filter(|item| item.crosses_intrinsic_row).fold(false, |changed, item| {
                     let grid_area_size = item.grid_area_size(
                         AbstractAxis::Block,
                         &rows,
@@ -500,7 +503,7 @@ pub fn compute_grid_layout<Tree: LayoutGridContainer>(
                     item.max_content_contribution_cache.height = None;
                     item.minimum_contribution_cache.height = None;
 
-                    has_changed
+                    changed || has_changed
                 });
             rerun_row_sizing = intrinsic_row_contribution_changed;
         } else {
