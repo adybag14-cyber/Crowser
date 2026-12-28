@@ -190,6 +190,7 @@ impl<B: Brush> LayoutContext<B> {
         self.info.clear();
         self.bidi.clear();
         self.paragraph_level = None;
+        self.analysis_data_sources = AnalysisDataSources::new();
     }
 }
 

@@ -718,3 +718,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Check referrer policies and module preload reuse on two origins. Validate repeated DevTools evaluations, including identity, single-pass getters and new lexical bindings.
 
 - [x] Check navigation transitions on two loopback origins and compare scoped registry, clone, import and select behavior with matching WPT files.
+
+- [x] Check extended canvas colors, focus rings, transfer semantics and non-ASCII line breaking against the same WPT IDs and selected direct Chrome probes.

@@ -408,7 +408,18 @@ impl Drop for Inspection {
     }
 }
 
+/// Completion values with no object identity, accessors or promise jobs.
+/// Keep them out of the JS mapper when a controller requests a direct value.
+pub enum InspectionPrimitive {
+    Undefined,
+    Null,
+    Bool(bool),
+    Number(f64),
+    String(String),
+}
+
 pub enum InspectionResult {
+    Primitive(InspectionPrimitive),
     Ready(String),
     Pending(Inspection),
 }
@@ -3721,6 +3732,7 @@ impl Page {
     ) -> Result<String, String> {
         match self.begin_inspection(source, url, mapper, limits, timeout, encode_text)? {
             InspectionResult::Ready(value) => Ok(value),
+            InspectionResult::Primitive(_) => Err("unexpected direct completion".into()),
             InspectionResult::Pending(_) => Err("the promise did not settle".into()),
         }
     }
@@ -3744,8 +3756,14 @@ impl Page {
             None,
             limits,
             timeout,
-            encode_text,
+            false,
         )
+        .map(|result| match result {
+            InspectionResult::Primitive(InspectionPrimitive::String(text)) => {
+                InspectionResult::Ready(encode_text(text))
+            }
+            other => other,
+        })
     }
 
     /// Worker inspectors share the page scheduler, but have their own heap,
@@ -3760,7 +3778,7 @@ impl Page {
         controller: Option<(&str, &str)>,
         limits: &LoopLimits,
         timeout: Option<std::time::Duration>,
-        encode_text: fn(String) -> String,
+        direct_values: bool,
     ) -> Result<InspectionResult, String> {
         let boa = self
             .inspection_boa(scope)
@@ -3800,9 +3818,21 @@ impl Page {
             let raw = cx.script.eval_script(source, url, 1);
             runtime.inspection_timeout.set(saved);
             let (value, thrown) = match raw {
-                // A string already crossed the JS boundary. Encode it in the
-                // host instead of making another copy in the JS serializer.
-                Ok(Value::String(text)) => return Ok(Err(text)),
+                // Property inspection also evaluates an empty script. Its
+                // undefined completion is *not* a Runtime.evaluate result.
+                Ok(Value::String(text)) if direct_values || controller.is_none() => {
+                    return Ok(Err(InspectionPrimitive::String(text)));
+                }
+                Ok(Value::Undefined) if direct_values => {
+                    return Ok(Err(InspectionPrimitive::Undefined));
+                }
+                Ok(Value::Null) if direct_values => return Ok(Err(InspectionPrimitive::Null)),
+                Ok(Value::Bool(v)) if direct_values => {
+                    return Ok(Err(InspectionPrimitive::Bool(v)));
+                }
+                Ok(Value::Number(v)) if direct_values => {
+                    return Ok(Err(InspectionPrimitive::Number(v)));
+                }
                 Ok(value) => (value, false),
                 Err(catpaw_js::Exception::Thrown(root)) => (Value::Opaque(root), true),
                 Err(catpaw_js::Exception::Value(v)) => (v, true),
@@ -3866,9 +3896,9 @@ impl Page {
                     None => Ok(InspectionResult::Pending(inspection)),
                 }
             }
-            Err(text) => {
+            Err(value) => {
                 self.settle(limits);
-                Ok(InspectionResult::Ready(encode_text(text)))
+                Ok(InspectionResult::Primitive(value))
             }
         }
     }

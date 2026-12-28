@@ -10,9 +10,12 @@ use catpaw_js::{Callback, Exception, Fallible, ObjectId, Uint8ArrayData, Value};
 use catpaw_paint::canvas::{self, Canvas2d, Path2d, Style, TextAlign, TextBaseline};
 use catpaw_paint::tiny_skia::{LineCap, LineJoin, Pixmap, Transform};
 
-use crate::generated::{self as web};
+use crate::generated::{
+    self as web, ImageDataPixelFormat as Format, PredefinedColorSpace as Space,
+};
 use crate::page::{Cx, PageState};
 use crate::{Web, event_loop, node, platform_object};
+use catpaw_paint::canvas::ColorSpace;
 
 const DEFAULT_WIDTH: u32 = 300;
 const DEFAULT_HEIGHT: u32 = 150;
@@ -512,6 +515,23 @@ impl Canvases {
     pub fn has_context(&self, node: NodeId) -> bool {
         self.contexts.borrow().contains_key(&node)
     }
+    pub fn float_canvas(&self, node: NodeId) -> bool {
+        self.bitmaps
+            .borrow()
+            .get(&node)
+            .is_some_and(|bitmap| bitmap.borrow().float16)
+    }
+    pub fn snapshot_space(&self, node: NodeId) -> Space {
+        self.bitmaps
+            .borrow()
+            .get(&node)
+            .map_or(Space::Srgb, |v| match v.borrow().raster_space {
+                ColorSpace::DisplayP3 => Space::DisplayP3,
+                ColorSpace::DisplayP3Linear => Space::DisplayP3Linear,
+                ColorSpace::SrgbLinear => Space::SrgbLinear,
+                _ => Space::Srgb,
+            })
+    }
     pub fn origin_clean(&self, node: NodeId) -> bool {
         self.bitmaps
             .borrow()
@@ -555,7 +575,7 @@ impl Canvases {
         self.bitmaps
             .borrow()
             .get(&node)
-            .map(|c| c.borrow().pixmap().clone())
+            .map(|c| c.borrow().snapshot_in(ColorSpace::Srgb).into_owned())
     }
 }
 
@@ -578,12 +598,14 @@ pub struct ContextObject {
     /// Those objects as `save()` stacked them.
     style_stack: RefCell<Vec<SavedStyles>>,
     smoothing: Cell<(bool, web::ImageSmoothingQuality)>,
+    color_space: Space,
     will_read_frequently: bool,
     direction: Cell<web::CanvasDirection>,
 }
 platform_object!(ContextObject, CanvasRenderingContext2D);
 
 pub struct GradientObject {
+    space: ColorSpace,
     style: RefCell<Style>,
     modern: Cell<bool>,
     interpolated: RefCell<Option<Style>>,
@@ -607,6 +629,8 @@ pub struct TextMetricsObject {
 platform_object!(TextMetricsObject, TextMetrics);
 
 pub struct ImageDataObject {
+    color_space: Space,
+    format: Format,
     width: u32,
     height: u32,
     data: Vec<u8>,
@@ -710,6 +734,37 @@ fn with_canvas<R>(cx: &Cx<'_>, this: ObjectId, f: impl FnOnce(&mut Canvas2d) -> 
     Ok(f(&mut canvas))
 }
 
+fn paint_space(space: Space) -> ColorSpace {
+    match space {
+        Space::Srgb => ColorSpace::Srgb,
+        Space::SrgbLinear => ColorSpace::SrgbLinear,
+        Space::DisplayP3 => ColorSpace::DisplayP3,
+        Space::DisplayP3Linear => ColorSpace::DisplayP3Linear,
+    }
+}
+
+pub fn context_color(cx: &Cx<'_>, this: ObjectId) -> Fallible<Space> {
+    cx.page.with::<ContextObject, _>(this, |c| c.color_space)
+}
+
+pub fn image_format(cx: &Cx<'_>, this: ObjectId) -> Fallible<Format> {
+    cx.page.with::<ImageDataObject, _>(this, |d| d.format)
+}
+
+pub fn context_format(cx: &Cx<'_>, this: ObjectId) -> Fallible<Format> {
+    ctx(cx, this, |c| {
+        if c.bitmap.borrow().float16 {
+            Format::RgbaFloat16
+        } else {
+            Format::RgbaUnorm8
+        }
+    })
+}
+
+fn raster_space(cx: &Cx<'_>, this: ObjectId) -> Fallible<ColorSpace> {
+    ctx(cx, this, |c| c.bitmap.borrow().raster_space)
+}
+
 pub fn read_frequently(cx: &Cx<'_>, this: ObjectId) -> Fallible<bool> {
     cx.page
         .with::<ContextObject, _>(this, |c| c.will_read_frequently)
@@ -757,7 +812,7 @@ fn resolve_style(
     cx: &Cx<'_>,
     this: ObjectId,
     value: &web::StringOrCanvasGradientOrCanvasPattern,
-) -> Option<(Style, StyleObject)> {
+) -> Option<(Style, StyleObject, Option<[f32; 4]>)> {
     if let web::StringOrCanvasGradientOrCanvasPattern::String(text) = value {
         let base = if text.to_ascii_lowercase().contains("currentcolor") {
             let node = ctx(cx, this, |c| c.canvas).ok()?;
@@ -787,13 +842,15 @@ fn resolve_style(
         } else {
             false
         };
-        let (color, serialized) = canvas::drawing_color(text, base.as_deref(), dark)?;
+        let (color, serialized, components) =
+            canvas::drawing_color_in(text, base.as_deref(), dark, raster_space(cx, this).ok()?)?;
         return Some((
             Style::Color(color),
             serialized.map(web::StringOrCanvasGradientOrCanvasPattern::String),
+            Some(components),
         ));
     }
-    style_from(cx, value).map(|style| (style, Some(value.clone())))
+    style_from(cx, value).map(|style| (style, Some(value.clone()), None))
 }
 
 fn style_from(cx: &Cx<'_>, value: &web::StringOrCanvasGradientOrCanvasPattern) -> Option<Style> {
@@ -819,9 +876,16 @@ fn style_from(cx: &Cx<'_>, value: &web::StringOrCanvasGradientOrCanvasPattern) -
 
 fn canvas_source(
     cx: &mut Cx<'_>,
+    this: ObjectId,
     image: &web::HTMLImageElementOrSVGImageElementOrHTMLVideoElementOrHTMLCanvasElement,
-) -> Fallible<Option<(Pixmap, bool)>> {
+) -> Fallible<Option<(Pixmap, bool, Option<canvas::FloatImage>)>> {
     use web::HTMLImageElementOrSVGImageElementOrHTMLVideoElementOrHTMLCanvasElement as Source;
+    let dest = raster_space(cx, this)?;
+    let wide = context_format(cx, this)? == Format::RgbaFloat16;
+    let in_dest = |(mut image, clean)| {
+        canvas::convert_pixmap(&mut image, ColorSpace::Srgb, dest);
+        (image, clean, None)
+    };
     match image {
         Source::HTMLCanvasElement(el) => {
             node::check(cx, *el)?;
@@ -833,11 +897,19 @@ fn canvas_source(
             let bitmap = bitmap_of(cx.page, *el);
             readable(&bitmap.borrow())?;
             let bitmap = bitmap.borrow();
-            Ok(Some((bitmap.pixmap().clone(), bitmap.origin_clean)))
+            Ok(Some((
+                bitmap.snapshot_in(dest).into_owned(),
+                bitmap.origin_clean,
+                if wide {
+                    bitmap.float_snapshot(dest)
+                } else {
+                    None
+                },
+            )))
         }
         Source::HTMLVideoElement(el) => {
             node::check(cx, *el)?;
-            Ok(crate::media_elements::video_frame(cx.page, *el))
+            Ok(crate::media_elements::video_frame(cx.page, *el).map(in_dest))
         }
         Source::HTMLImageElement(el) => {
             node::check(cx, *el)?;
@@ -859,7 +931,7 @@ fn canvas_source(
                     "The source image could not be decoded",
                 ));
             }
-            Ok(source.map(|p| (p.as_ref().clone(), clean)))
+            Ok(source.map(|p| in_dest((p.as_ref().clone(), clean))))
         }
         _ => Ok(None),
     }
@@ -910,8 +982,20 @@ impl web::HTMLCanvasElementImpl for Web {
                 cx.script.get_property(&options, "willReadFrequently"),
                 Ok(Value::Bool(true))
             );
+        let mut color_space = Space::Srgb;
+        let mut wide = false;
+        if !matches!(options, Value::Undefined | Value::Null) {
+            if let Value::String(space) = cx.script.get_property(&options, "colorSpace")? {
+                color_space = Space::parse(&space)
+                    .ok_or_else(|| Exception::type_error("Invalid canvas color space"))?;
+            }
+            wide = matches!(cx.script.get_property(&options, "colorType")?, Value::String(ty) if ty == "float16");
+        }
+        bitmap.borrow_mut().raster_space = paint_space(color_space);
+        bitmap.borrow_mut().float16 = wide;
         let id = cx.page.alloc(ContextObject {
             canvas: this,
+            color_space,
             will_read_frequently,
             bitmap,
             fill_object: RefCell::new(None),
@@ -982,7 +1066,7 @@ fn serialize_canvas(
         };
         // JPEG has no alpha. Premultiplied RGB is already composited on black.
         let rgb: Vec<u8> = bitmap
-            .pixmap()
+            .snapshot_in(ColorSpace::Srgb)
             .data()
             .chunks_exact(4)
             .flat_map(|p| [p[0], p[1], p[2]])
@@ -1233,7 +1317,7 @@ impl web::CanvasFillStrokeStylesImpl for Web {
         this: ObjectId,
         value: web::StringOrCanvasGradientOrCanvasPattern,
     ) -> Fallible<()> {
-        let Some((style, object)) = resolve_style(cx, this, &value) else {
+        let Some((style, object, components)) = resolve_style(cx, this, &value) else {
             return Ok(());
         };
         if let web::StringOrCanvasGradientOrCanvasPattern::CanvasPattern(id) = &value
@@ -1243,7 +1327,9 @@ impl web::CanvasFillStrokeStylesImpl for Web {
         }
         ctx(cx, this, |c| {
             *c.stroke_object.borrow_mut() = object;
-            c.bitmap.borrow_mut().state_mut().stroke = style;
+            let mut canvas = c.bitmap.borrow_mut();
+            canvas.state_mut().stroke = style;
+            canvas.state_mut().float_stroke = components;
         })
     }
 
@@ -1259,7 +1345,7 @@ impl web::CanvasFillStrokeStylesImpl for Web {
         this: ObjectId,
         value: web::StringOrCanvasGradientOrCanvasPattern,
     ) -> Fallible<()> {
-        let Some((style, object)) = resolve_style(cx, this, &value) else {
+        let Some((style, object, components)) = resolve_style(cx, this, &value) else {
             return Ok(());
         };
         if let web::StringOrCanvasGradientOrCanvasPattern::CanvasPattern(id) = &value
@@ -1269,7 +1355,9 @@ impl web::CanvasFillStrokeStylesImpl for Web {
         }
         ctx(cx, this, |c| {
             *c.fill_object.borrow_mut() = object;
-            c.bitmap.borrow_mut().state_mut().fill = style;
+            let mut canvas = c.bitmap.borrow_mut();
+            canvas.state_mut().fill = style;
+            canvas.state_mut().float_fill = components;
         })
     }
 
@@ -1288,6 +1376,7 @@ impl web::CanvasFillStrokeStylesImpl for Web {
             ));
         }
         Ok(cx.page.alloc(GradientObject {
+            space: raster_space(cx, this)?,
             modern: Cell::new(false),
             interpolated: RefCell::new(None),
             style: RefCell::new(Style::Linear {
@@ -1323,6 +1412,7 @@ impl web::CanvasFillStrokeStylesImpl for Web {
             ));
         }
         Ok(cx.page.alloc(GradientObject {
+            space: raster_space(cx, this)?,
             modern: Cell::new(false),
             interpolated: RefCell::new(None),
             style: RefCell::new(Style::Radial {
@@ -1346,6 +1436,7 @@ impl web::CanvasFillStrokeStylesImpl for Web {
     ) -> Fallible<ObjectId> {
         ctx(cx, this, |_| ())?;
         Ok(cx.page.alloc(GradientObject {
+            space: raster_space(cx, this)?,
             modern: Cell::new(false),
             interpolated: RefCell::new(None),
             style: RefCell::new(Style::Conic {
@@ -1364,7 +1455,7 @@ impl web::CanvasFillStrokeStylesImpl for Web {
         repetition: String,
     ) -> Fallible<Option<ObjectId>> {
         ctx(cx, this, |_| ())?;
-        let Some((pixels, origin_clean)) = canvas_source(cx, &image)? else {
+        let Some((pixels, origin_clean, precise)) = canvas_source(cx, this, &image)? else {
             return Ok(None);
         };
         let (repeat_x, repeat_y) = match repetition.as_str() {
@@ -1376,6 +1467,7 @@ impl web::CanvasFillStrokeStylesImpl for Web {
         };
         let style = Style::Pattern {
             image: std::sync::Arc::new(pixels),
+            precise: precise.map(std::sync::Arc::new),
             matrix: Rc::new(Cell::new(Transform::identity())),
             repeat_x,
             repeat_y,
@@ -1395,10 +1487,12 @@ impl web::CanvasGradientImpl for Web {
                 "the offset must be between 0 and 1",
             ));
         }
-        let (color, serialized) = canvas::drawing_color(&color, None, false)
+        let space = cx.page.with::<GradientObject, _>(this, |g| g.space)?;
+        let (color, serialized, _) = canvas::drawing_color_in(&color, None, false, space)
             .ok_or_else(|| Exception::dom("SyntaxError", format!("'{color}' is not a color")))?;
         cx.page.with::<GradientObject, _>(this, |g| {
-            g.modern.set(g.modern.get() || serialized.is_some());
+            g.modern
+                .set(g.modern.get() || (serialized.is_some() && space == ColorSpace::Srgb));
             g.interpolated.borrow_mut().take();
             let mut style = g.style.borrow_mut();
             let stops = match &mut *style {
@@ -1468,11 +1562,11 @@ impl web::CanvasShadowStylesImpl for Web {
         with_canvas(cx, this, |c| canvas::serialize_color(c.state().shadow.3))
     }
     fn set_shadow_color(cx: &mut Cx<'_>, this: ObjectId, value: String) -> Fallible<()> {
-        with_canvas(cx, this, |c| {
-            if let Some(color) = canvas::parse_color(&value) {
-                c.state_mut().shadow.3 = color
-            }
-        })
+        let style = web::StringOrCanvasGradientOrCanvasPattern::String(value);
+        if let Some((Style::Color(color), _, _)) = resolve_style(cx, this, &style) {
+            with_canvas(cx, this, |c| c.state_mut().shadow.3 = color)?;
+        }
+        Ok(())
     }
 }
 
@@ -1481,6 +1575,12 @@ impl web::CanvasFiltersImpl for Web {
         with_canvas(cx, this, |c| c.state().filter.clone())
     }
     fn set_filter(cx: &mut Cx<'_>, this: ObjectId, value: String) -> Fallible<()> {
+        if matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "inherit" | "initial" | "unset" | "revert" | "revert-layer"
+        ) {
+            return Ok(());
+        }
         if value == "none" || catpaw_style::supports::supports_declaration("filter", &value) {
             with_canvas(cx, this, |c| c.state_mut().filter = value)?;
         }
@@ -1509,6 +1609,47 @@ impl web::CanvasRectImpl for Web {
 
 fn even_odd(rule: web::CanvasFillRule) -> bool {
     matches!(rule, web::CanvasFillRule::Evenodd)
+}
+
+/// Draw a high-contrast keyboard focus indicator only for a currently
+/// focused fallback descendant. Do not modify the path or saved style stack.
+pub fn draw_focus(
+    cx: &Cx<'_>,
+    this: ObjectId,
+    path: Option<ObjectId>,
+    element: NodeId,
+) -> Fallible<()> {
+    node::check(cx, element)?;
+    let canvas = ctx(cx, this, |c| c.canvas)?;
+    if cx.page.document_state.borrow().focused != Some(element)
+        || !cx.dom().is_connected(element)
+        || element == canvas
+        || !cx.dom().ancestors(element).any(|n| n == canvas)
+    {
+        return Ok(());
+    }
+    let path = path.map(|p| path_of(cx, p)).transpose()?;
+    with_canvas(cx, this, |bitmap| {
+        let saved = bitmap.state().clone();
+        for (width, rgb) in [(4., [255, 255, 255]), (2., [24, 86, 211])] {
+            let state = bitmap.state_mut();
+            state.line_width = width;
+            state.line_join = LineJoin::Round;
+            state.dash.clear();
+            state.global_alpha = 1.;
+            state.blend = catpaw_paint::tiny_skia::BlendMode::SourceOver;
+            state.shadow.3 = catpaw_paint::tiny_skia::Color::TRANSPARENT;
+            state.filter = "none".into();
+            let color = catpaw_paint::tiny_skia::Color::from_rgba8(rgb[0], rgb[1], rgb[2], 255);
+            state.stroke = Style::Color(color);
+            state.float_stroke = Some([color.red(), color.green(), color.blue(), 1.]);
+            match &path {
+                Some(path) => bitmap.stroke_path(path),
+                None => bitmap.stroke_current(),
+            }
+        }
+        *bitmap.state_mut() = saved;
+    })
 }
 
 impl web::CanvasDrawPathImpl for Web {
@@ -1640,13 +1781,24 @@ impl web::CanvasDrawImageImpl for Web {
         dx: f64,
         dy: f64,
     ) -> Fallible<()> {
-        let Some((source, origin_clean)) = canvas_source(cx, &image)? else {
+        let Some((source, origin_clean, precise)) = canvas_source(cx, this, &image)? else {
             return Ok(());
         };
         let (w, h) = (source.width() as f32, source.height() as f32);
         with_canvas(cx, this, |c| {
             c.origin_clean &= origin_clean;
-            c.draw_image(&source, 0.0, 0.0, w, h, f(dx), f(dy), w, h)
+            c.draw_image(
+                &source,
+                precise.as_ref(),
+                0.0,
+                0.0,
+                w,
+                h,
+                f(dx),
+                f(dy),
+                w,
+                h,
+            )
         })
     }
     fn draw_image_overload2(
@@ -1658,13 +1810,24 @@ impl web::CanvasDrawImageImpl for Web {
         dw: f64,
         dh: f64,
     ) -> Fallible<()> {
-        let Some((source, origin_clean)) = canvas_source(cx, &image)? else {
+        let Some((source, origin_clean, precise)) = canvas_source(cx, this, &image)? else {
             return Ok(());
         };
         let (w, h) = (source.width() as f32, source.height() as f32);
         with_canvas(cx, this, |c| {
             c.origin_clean &= origin_clean;
-            c.draw_image(&source, 0.0, 0.0, w, h, f(dx), f(dy), f(dw), f(dh))
+            c.draw_image(
+                &source,
+                precise.as_ref(),
+                0.0,
+                0.0,
+                w,
+                h,
+                f(dx),
+                f(dy),
+                f(dw),
+                f(dh),
+            )
         })
     }
     #[allow(clippy::too_many_arguments)]
@@ -1681,13 +1844,14 @@ impl web::CanvasDrawImageImpl for Web {
         dw: f64,
         dh: f64,
     ) -> Fallible<()> {
-        let Some((source, origin_clean)) = canvas_source(cx, &image)? else {
+        let Some((source, origin_clean, precise)) = canvas_source(cx, this, &image)? else {
             return Ok(());
         };
         with_canvas(cx, this, |c| {
             c.origin_clean &= origin_clean;
             c.draw_image(
                 &source,
+                precise.as_ref(),
                 f(sx),
                 f(sy),
                 f(sw),
@@ -1704,14 +1868,53 @@ impl web::CanvasDrawImageImpl for Web {
 fn pixel_count(w: u32, h: u32) -> Fallible<usize> {
     let count = u64::from(w) * u64::from(h);
     if count > 16_777_216 {
-        return Err(Exception::dom(
-            "IndexSizeError",
-            "Image exceeds the allocation limit",
-        ));
+        return Err(Exception::range_error("Image exceeds the allocation limit"));
     }
     Ok(count as usize)
 }
-fn new_image_data(cx: &Cx<'_>, width: u32, height: u32, data: Vec<u8>) -> Fallible<ObjectId> {
+fn stride(format: Format) -> usize {
+    match format {
+        Format::RgbaUnorm8 => 4,
+        Format::RgbaFloat16 => 8,
+    }
+}
+
+// ImageData contains straight RGBA with native-endian Float16Array elements.
+// Quantize only at a unorm8 boundary. Neither transfer function affects alpha.
+fn convert_image_data(
+    bytes: Vec<u8>,
+    from: (ColorSpace, Format),
+    to: (ColorSpace, Format),
+) -> Vec<u8> {
+    use float16::f16;
+    if from == to {
+        return bytes;
+    }
+    let mut out = Vec::with_capacity(bytes.len() / stride(from.1) * stride(to.1));
+    for pixel in bytes.chunks_exact(stride(from.1)) {
+        let component = |i: usize| match from.1 {
+            Format::RgbaUnorm8 => f32::from(pixel[i]) / 255.,
+            Format::RgbaFloat16 => f16::from_ne_bytes([pixel[i * 2], pixel[i * 2 + 1]]).to_f32(),
+        };
+        let [r, g, b] = canvas::convert_rgb(std::array::from_fn(component), from.0, to.0);
+        for channel in [r, g, b, component(3)] {
+            match to.1 {
+                Format::RgbaUnorm8 => out.push((channel.clamp(0., 1.) * 255.).round() as u8),
+                Format::RgbaFloat16 => out.extend_from_slice(&f16::from_f32(channel).to_ne_bytes()),
+            }
+        }
+    }
+    out
+}
+
+fn new_image_data(
+    cx: &Cx<'_>,
+    width: u32,
+    height: u32,
+    data: Vec<u8>,
+    color_space: Space,
+    format: Format,
+) -> Fallible<ObjectId> {
     if width == 0 || height == 0 {
         return Err(Exception::dom(
             "IndexSizeError",
@@ -1719,25 +1922,37 @@ fn new_image_data(cx: &Cx<'_>, width: u32, height: u32, data: Vec<u8>) -> Fallib
         ));
     }
     Ok(cx.page.alloc(ImageDataObject {
+        color_space,
+        format,
         width,
         height,
         data,
     }))
 }
 
-/// The bytes of an `ImageData` as script sees them now: its `data`
-/// array, which script may have written to, else what it was made with.
-fn image_data_bytes(cx: &mut Cx<'_>, image_data: ObjectId) -> Fallible<(u32, u32, Vec<u8>)> {
-    let (width, height, own) = cx
-        .page
-        .with::<ImageDataObject, _>(image_data, |d| (d.width, d.height, d.data.clone()))?;
-    let live = cx
+/// Read the live view so edits and detachment are visible. Never substitute
+/// a stale copy of pixels after a buffer was transferred to another realm.
+fn image_data_bytes(
+    cx: &mut Cx<'_>,
+    this: ObjectId,
+    image_data: ObjectId,
+) -> Fallible<(u32, u32, Vec<u8>)> {
+    let (width, height, len, space, format) =
+        cx.page.with::<ImageDataObject, _>(image_data, |d| {
+            (d.width, d.height, d.data.len(), d.color_space, d.format)
+        })?;
+    let data = cx.script.get_property(&Value::Object(image_data), "data")?;
+    let bytes = cx
         .script
-        .get_property(&Value::Object(image_data), "data")
-        .ok()
-        .and_then(|v| cx.script.buffer_bytes(&v))
-        .filter(|b| b.len() == own.len());
-    Ok((width, height, live.unwrap_or(own)))
+        .buffer_bytes(&data)
+        .filter(|b| b.len() == len)
+        .ok_or_else(|| Exception::invalid_state("Detached ImageData"))?;
+    let data = convert_image_data(
+        bytes,
+        (paint_space(space), format),
+        (raster_space(cx, this)?, context_format(cx, this)?),
+    );
+    Ok((width, height, data))
 }
 
 impl web::CanvasImageDataImpl for Web {
@@ -1746,11 +1961,18 @@ impl web::CanvasImageDataImpl for Web {
         this: ObjectId,
         sw: i32,
         sh: i32,
-        _settings: web::ImageDataSettings,
+        settings: web::ImageDataSettings,
     ) -> Fallible<ObjectId> {
-        ctx(cx, this, |_| ())?;
+        let space = settings.color_space.unwrap_or(context_color(cx, this)?);
         let (w, h) = (sw.unsigned_abs(), sh.unsigned_abs());
-        new_image_data(cx, w, h, vec![0; pixel_count(w, h)? * 4])
+        new_image_data(
+            cx,
+            w,
+            h,
+            vec![0; pixel_count(w, h)? * stride(settings.pixel_format)],
+            space,
+            settings.pixel_format,
+        )
     }
     fn create_image_data_overload2(
         cx: &mut Cx<'_>,
@@ -1758,10 +1980,17 @@ impl web::CanvasImageDataImpl for Web {
         image_data: ObjectId,
     ) -> Fallible<ObjectId> {
         ctx(cx, this, |_| ())?;
-        let (w, h) = cx
-            .page
-            .with::<ImageDataObject, _>(image_data, |d| (d.width, d.height))?;
-        new_image_data(cx, w, h, vec![0; pixel_count(w, h)? * 4])
+        let (w, h, space, format) = cx.page.with::<ImageDataObject, _>(image_data, |d| {
+            (d.width, d.height, d.color_space, d.format)
+        })?;
+        new_image_data(
+            cx,
+            w,
+            h,
+            vec![0; pixel_count(w, h)? * stride(format)],
+            space,
+            format,
+        )
     }
     fn get_image_data(
         cx: &mut Cx<'_>,
@@ -1770,7 +1999,7 @@ impl web::CanvasImageDataImpl for Web {
         sy: i32,
         sw: i32,
         sh: i32,
-        _settings: web::ImageDataSettings,
+        settings: web::ImageDataSettings,
     ) -> Fallible<ObjectId> {
         let (x, w) = if sw < 0 {
             (sx.saturating_add(sw), sw.unsigned_abs())
@@ -1789,10 +2018,19 @@ impl web::CanvasImageDataImpl for Web {
             ));
         }
         pixel_count(w, h)?;
-        let data = with_canvas(cx, this, |c| {
-            allow_readback(c).map(|_| c.image_data(x, y, w, h))
+        let (data, format) = with_canvas(cx, this, |c| {
+            allow_readback(c).map(|_| match c.half_data(x, y, w, h) {
+                Some(raw) => (raw, Format::RgbaFloat16),
+                None => (c.image_data(x, y, w, h), Format::RgbaUnorm8),
+            })
         })??;
-        new_image_data(cx, w, h, data)
+        let space = settings.color_space.unwrap_or(context_color(cx, this)?);
+        let data = convert_image_data(
+            data,
+            (raster_space(cx, this)?, format),
+            (paint_space(space), settings.pixel_format),
+        );
+        new_image_data(cx, w, h, data, space, settings.pixel_format)
     }
     fn put_image_data(
         cx: &mut Cx<'_>,
@@ -1802,8 +2040,8 @@ impl web::CanvasImageDataImpl for Web {
         dy: i32,
     ) -> Fallible<()> {
         ctx(cx, this, |c| readable(&c.bitmap.borrow()))??;
-        let (w, h, data) = image_data_bytes(cx, image_data)?;
-        with_canvas(cx, this, |c| c.put_image_data(&data, w, h, dx, dy))
+        let (w, h, data) = image_data_bytes(cx, this, image_data)?;
+        with_canvas(cx, this, |c| c.write_pixels(&data, w, h, dx, dy))
     }
     #[allow(clippy::too_many_arguments)]
     fn put_image_data_overload2(
@@ -1818,7 +2056,7 @@ impl web::CanvasImageDataImpl for Web {
         dirty_height: i32,
     ) -> Fallible<()> {
         ctx(cx, this, |c| readable(&c.bitmap.borrow()))??;
-        let (w, h, data) = image_data_bytes(cx, image_data)?;
+        let (w, h, data) = image_data_bytes(cx, this, image_data)?;
         // Intersect endpoints, not the clamped origin plus the original
         // extent. Widen first so even i32::MIN is a valid negative extent.
         let axis = |origin: i32, extent: i32, limit: u32| {
@@ -1833,13 +2071,14 @@ impl web::CanvasImageDataImpl for Web {
             return Ok(());
         }
         let (cw, ch) = ((x1 - x0) as u32, (y1 - y0) as u32);
-        let mut part = Vec::with_capacity((cw * ch * 4) as usize);
+        let size = stride(context_format(cx, this)?) as u32;
+        let mut part = Vec::with_capacity((cw * ch * size) as usize);
         for row in y0..y1 {
-            let start = ((row as u32 * w + x0 as u32) * 4) as usize;
-            part.extend_from_slice(&data[start..start + (cw * 4) as usize]);
+            let start = ((row as u32 * w + x0 as u32) * size) as usize;
+            part.extend_from_slice(&data[start..start + (cw * size) as usize]);
         }
         with_canvas(cx, this, |c| {
-            c.put_image_data(&part, cw, ch, dx.saturating_add(x0), dy.saturating_add(y0))
+            c.write_pixels(&part, cw, ch, dx.saturating_add(x0), dy.saturating_add(y0))
         })
     }
 }
@@ -2392,31 +2631,38 @@ impl web::ImageDataImpl for Web {
             .with::<ImageDataObject, _>(this, |d| Uint8ArrayData(d.data.clone()))
     }
     fn color_space(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<web::PredefinedColorSpace> {
-        cx.page
-            .with::<ImageDataObject, _>(this, |_| web::PredefinedColorSpace::Srgb)
+        cx.page.with::<ImageDataObject, _>(this, |d| d.color_space)
     }
     fn constructor(
         cx: &mut Cx<'_>,
         sw: u32,
         sh: u32,
-        _settings: web::ImageDataSettings,
+        settings: web::ImageDataSettings,
     ) -> Fallible<ObjectId> {
-        new_image_data(cx, sw, sh, vec![0; pixel_count(sw, sh)? * 4])
+        new_image_data(
+            cx,
+            sw,
+            sh,
+            vec![0; pixel_count(sw, sh)? * stride(settings.pixel_format)],
+            settings.color_space.unwrap_or(Space::Srgb),
+            settings.pixel_format,
+        )
     }
     fn constructor_overload2(
         cx: &mut Cx<'_>,
         data: Vec<u8>,
         sw: u32,
         sh: Option<u32>,
-        _settings: web::ImageDataSettings,
+        settings: web::ImageDataSettings,
     ) -> Fallible<ObjectId> {
-        if !data.len().is_multiple_of(4) || data.is_empty() {
+        let size = stride(settings.pixel_format);
+        if !data.len().is_multiple_of(size) || data.is_empty() {
             return Err(Exception::dom(
                 "InvalidStateError",
                 "the data length must be a non-zero multiple of 4",
             ));
         }
-        let pixels = (data.len() / 4) as u32;
+        let pixels = (data.len() / size) as u32;
         if sw == 0 || !pixels.is_multiple_of(sw) {
             return Err(Exception::dom(
                 "IndexSizeError",
@@ -2432,6 +2678,14 @@ impl web::ImageDataImpl for Web {
                 "the height does not match the data",
             ));
         }
-        new_image_data(cx, sw, height, data)
+        pixel_count(sw, height)?;
+        new_image_data(
+            cx,
+            sw,
+            height,
+            data,
+            settings.color_space.unwrap_or(Space::Srgb),
+            settings.pixel_format,
+        )
     }
 }

@@ -85,6 +85,9 @@ features = [
 [dependencies.encoding_rs]
 version = "0.8"
 
+[dependencies.float16]
+version = "0.1.7"
+
 [dependencies.getrandom]
 version = "0.3"
 

@@ -25,11 +25,28 @@ use icu_segmenter::{
 };
 use parley_data::Properties;
 
-pub(crate) struct AnalysisDataSources;
+pub(crate) struct AnalysisDataSources {
+    paragraph: Option<[LineSegmenterBorrowed<'static>; 3]>,
+}
 
 impl AnalysisDataSources {
     pub(crate) fn new() -> Self {
-        Self
+        Self { paragraph: None }
+    }
+
+    pub(crate) fn set_line_options(&mut self, options: LineBreakOptions<'_>) {
+        self.paragraph = Some(
+            [
+                LineBreakWordOption::Normal,
+                LineBreakWordOption::BreakAll,
+                LineBreakWordOption::KeepAll,
+            ]
+            .map(|word| {
+                let mut opt = options;
+                opt.word_option = Some(word);
+                line_segmenter_impl(opt)
+            }),
+        );
     }
 
     #[inline(always)]
@@ -56,6 +73,13 @@ impl AnalysisDataSources {
 
     #[inline(always)]
     fn line_segmenter(&self, word_break_strength: WordBreak) -> LineSegmenterBorrowed<'static> {
+        if let Some(ref segmenters) = self.paragraph {
+            return segmenters[match word_break_strength {
+                WordBreak::Normal => 0,
+                WordBreak::BreakAll => 1,
+                WordBreak::KeepAll => 2,
+            }];
+        }
         match word_break_strength {
             WordBreak::Normal => {
                 let mut opt = LineBreakOptions::default();

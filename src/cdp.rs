@@ -18,6 +18,36 @@ use std::{
 };
 use tungstenite::{Message, WebSocket};
 
+fn primitive_result(value: catpaw_engine::page::InspectionPrimitive) -> V {
+    use catpaw_engine::page::InspectionPrimitive as P;
+    match value {
+        P::Undefined => json!({"type":"undefined"}),
+        P::Null => json!({"type":"object","subtype":"null","value":null,"description":"null"}),
+        P::String(text) => json!({"type":"string","value":text}),
+        P::Bool(flag) => json!({"type":"boolean","value":flag}),
+        P::Number(number) => {
+            let special = if number.is_nan() {
+                Some("NaN")
+            } else if number == f64::INFINITY {
+                Some("Infinity")
+            } else if number == f64::NEG_INFINITY {
+                Some("-Infinity")
+            } else if number == 0.0 && number.is_sign_negative() {
+                Some("-0")
+            } else {
+                None
+            };
+            if let Some(text) = special {
+                json!({"type":"number","unserializableValue":text,"description":text})
+            } else if number.fract() == 0.0 && number.abs() <= 9_007_199_254_740_991.0 {
+                json!({"type":"number","value":number as i64})
+            } else {
+                json!({"type":"number","value":number})
+            }
+        }
+    }
+}
+
 #[path = "cdp_auth.rs"]
 mod auth;
 #[path = "cdp_coverage.rs"]
@@ -546,7 +576,7 @@ impl Connection {
             Some((&id, &encoded)),
             &limits,
             timeout,
-            |text| json!({"type":"string","value":text}).to_string(),
+            options["inspect"] != true && options["console"] != true,
         );
         page.inspect_scope_interrupt(scope, None);
         if self.active_world > 1 {
@@ -558,6 +588,9 @@ impl Connection {
         tab.url = page.url();
         use catpaw_engine::page::InspectionResult;
         let result = match result {
+            Ok(InspectionResult::Primitive(value)) => {
+                return Ok(json!({"result":primitive_result(value)}));
+            }
             Ok(InspectionResult::Ready(value)) => Ok(value),
             Ok(InspectionResult::Pending(task)) if defer => {
                 ensure!(self.evaluations.len() < 64, "Too many pending evaluations");

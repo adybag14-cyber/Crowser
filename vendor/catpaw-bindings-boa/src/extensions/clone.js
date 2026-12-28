@@ -119,7 +119,7 @@
         case "ImageData": {
           const pixels = canvas("pixels", input);
           if (!pixels || detached.call(pixels[0].buffer)) fail("Invalid ImageData");
-          return remember(canvas("image", clone(pixels[0]), pixels[1], pixels[2]));
+          return remember(canvas("image", clone(pixels[0]), pixels[1], pixels[2], {colorSpace:pixels[3],pixelFormat:pixels[4]}));
         }
         case "ImageBitmap":
           return remember(canvas("clone",input));

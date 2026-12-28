@@ -69,11 +69,74 @@ pub(crate) fn colorize(target: &mut Pixmap, color: Color, sigma: f32) {
 impl Canvas2d {
     pub(super) fn composite(
         &mut self,
+        samples: Option<Samples<'_>>,
         mut paint: Paint<'_>,
         matrix: Transform,
         mask: Option<Arc<Mask>>,
         mut draw: impl FnMut(&mut Pixmap, &Paint<'_>, Transform, Option<&Mask>),
     ) {
+        if self.float16 {
+            // Use the same geometry and clip for both color planes. More
+            // complex shader, filter and compositing operations resolve to
+            // the standard raster, so a stale high precision copy cannot leak.
+            if let Some(source) = samples
+                && self.layers.is_empty()
+                && (self.state.shadow.3.alpha() == 0.
+                    || (self.state.shadow.2 == 0. && matches!(source, Samples::Solid(_))))
+                && (self.state.filter.is_empty() || self.state.filter == "none")
+                && matches!(
+                    paint.blend_mode,
+                    BlendMode::SourceOver
+                        | BlendMode::DestinationOver
+                        | BlendMode::Plus
+                        | BlendMode::Multiply
+                        | BlendMode::Source
+                )
+                && let Some(mut coverage) = Pixmap::new(self.width(), self.height())
+            {
+                let mut ink = Paint {
+                    anti_alias: paint.anti_alias,
+                    ..Default::default()
+                };
+                ink.set_color(Color::WHITE);
+                if paint.blend_mode == BlendMode::Source {
+                    let opaque = !self.state.alpha;
+                    for (i, pixel) in self.float_pixels().iter_mut().enumerate() {
+                        if mask.as_ref().is_none_or(|clip| clip.data()[i] != 0) {
+                            *pixel = [float16::f16::ZERO; 4];
+                            if opaque {
+                                pixel[3] = float16::f16::ONE;
+                            }
+                        }
+                    }
+                }
+                let (dx, dy, _, shadow) = self.state.shadow;
+                if let Samples::Solid(value) = source
+                    && shadow.alpha() > 0.
+                    && (dx != 0. || dy != 0.)
+                {
+                    let offset = matrix.post_translate(dx, dy);
+                    draw(&mut coverage, &ink, offset, mask.as_deref());
+                    let rgba = [
+                        shadow.red(),
+                        shadow.green(),
+                        shadow.blue(),
+                        shadow.alpha() * value[3],
+                    ];
+                    self.composite_half(
+                        &coverage,
+                        Samples::Solid(rgba),
+                        paint.blend_mode,
+                        self.state.global_alpha,
+                    );
+                    coverage.fill(Color::TRANSPARENT);
+                }
+                draw(&mut coverage, &ink, matrix, mask.as_deref());
+                self.composite_half(&coverage, source, paint.blend_mode, self.state.global_alpha);
+            } else {
+                self.half = None;
+            }
+        }
         if self.state.filter.is_empty() || self.state.filter == "none" {
             return self.compose_source(paint, matrix, mask, draw);
         }

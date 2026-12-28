@@ -10895,3 +10895,168 @@ fn parser_registry_choice_survives_mutation_and_clone_but_import_uses_document_d
         json!(["local", null, null, 0, true, null, null, true, 1])
     );
 }
+
+#[test]
+fn canvas_color_conversion_distinguishes_display_gamut_and_pixel_storage() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<canvas width=3 height=2></canvas>",
+        "--script",
+        r#"const c=document.querySelector('canvas').getContext('2d',{colorSpace:'display-p3'});
+        const opts={colorSpace:'srgb',pixelFormat:'rgba-float16'};
+        const f=new ImageData(new Float16Array([1,0,0,1]),1,1,opts);
+        c.putImageData(f,0,0);
+        const r=c.getImageData(0,0,1,1), read=c.getImageData(0,0,1,1,opts);
+        c.fillStyle="color(display-p3 1 0 0)";c.fillRect(1,0,1,1);
+        const [red,green,blue,alpha]=c.getImageData(1,0,1,1,opts).data;
+        const copy=c.createImageData(f), failures=[];
+        for(const a of [()=>new ImageData(new Float16Array(4),1),()=>new ImageData(new Uint8ClampedArray(4),1,1,opts),
+                        ()=>{structuredClone(f.data.buffer,{transfer:[f.data.buffer]});c.putImageData(f,0,0)}]){
+          try{a()}catch(e){failures.push(e.name)}
+        }
+        [c.getContextAttributes().colorSpace,r.colorSpace,...r.data,read.data instanceof Float16Array,
+          Math.abs(read.data[0]-1)<.01,red>1.08,green<-.2,blue<-.14,alpha,copy.colorSpace,
+          copy.pixelFormat,copy.data.length,...failures]"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            "display-p3",
+            "display-p3",
+            234,
+            51,
+            35,
+            255,
+            true,
+            true,
+            true,
+            true,
+            true,
+            1,
+            "srgb",
+            "rgba-float16",
+            4,
+            "InvalidStateError",
+            "InvalidStateError",
+            "InvalidStateError"
+        ])
+    );
+}
+
+#[test]
+fn cloned_half_float_image_data_and_transferred_p3_bitmap_keep_their_color_space() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(async()=>{
+            const settings={colorSpace:'display-p3',pixelFormat:'rgba-float16'};
+            const input=new ImageData(new Float16Array([1,0,0,1]),1,1,settings);
+            const bitmap=await createImageBitmap(input);
+            const local=structuredClone(input);
+            const channel=new MessageChannel();
+            const next=new Promise(resolve=>channel.port1.onmessage=e=>resolve(e.data));
+            channel.port2.postMessage([input,bitmap],[bitmap]);
+            const [image,b]=await next;
+            const c=new OffscreenCanvas(1,1).getContext('2d',settings);
+            c.drawImage(b,0,0);
+            return [local.pixelFormat,local.colorSpace,image.pixelFormat,image.colorSpace,
+              image.data instanceof Float16Array,bitmap.width,b.width,...c.getImageData(0,0,1,1).data]
+        })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            "rgba-float16",
+            "display-p3",
+            "rgba-float16",
+            "display-p3",
+            true,
+            0,
+            1,
+            255,
+            0,
+            0,
+            255
+        ])
+    );
+}
+
+#[test]
+fn line_break_strictness_reflows_japanese_text_when_the_style_changes() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>div{font:20px/1 monospace;width:6.1ch}span{color:red}</style><div lang="ja">abcdefぁx<span>z</span></div>"#,
+        "--script",
+        r#"const p=document.querySelector("div");
+        const offsets=['strict','loose','normal','strict'].map(rule=>{
+            p.style.lineBreak=rule;
+            return p.lastElementChild.getBoundingClientRect().left-p.getBoundingClientRect().left
+        });
+        [offsets[1]>offsets[0],offsets[2]===offsets[1],offsets[0]===offsets[3]]"#,
+    ]);
+    assert_eq!(out, json!([true, true, true]));
+}
+
+#[test]
+fn floating_canvas_retains_extended_range_through_cropping_draw_and_transfer() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(async()=>{
+           const options={colorSpace:"srgb",pixelFormat:"rgba-float16",colorType:"float16"};
+           const canvas=new OffscreenCanvas(3,2), c=canvas.getContext("2d",options);
+           const raw=new Float16Array([1,2,-1,1,.5,.75,.125,1]);
+           const image=new ImageData(raw,2,1,options);
+           c.putImageData(image,0,0,1,0,1,1);
+           const crop=c.getImageData(0,0,2,1,options).data;
+           const bitmap=await createImageBitmap(image);
+           const port=new MessageChannel();
+           const done=new Promise(resolve=>port.port1.onmessage=e=>resolve(e.data));
+           port.port2.postMessage(bitmap,[bitmap]);
+           c.drawImage(await done,0,1);
+           const copy=c.getImageData(0,1,1,1,options).data;
+           c.clearRect(0,1,1,1);
+           const rest=c.getImageData(0,1,2,1,options).data;
+           canvas.width=1;
+           return [c.getContextAttributes().colorType,...crop,...copy,...rest,...c.getImageData(0,0,1,1,options).data]
+        })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            "float16", 0, 0, 0, 0, 0.5, 0.75, 0.125, 1, 1, 2, -1, 1, 0, 0, 0, 0, 0.5, 0.75, 0.125,
+            1, 0, 0, 0, 0
+        ])
+    );
+}
+
+#[test]
+fn canvas_options_observe_reentrant_context_selection_and_focus_paint_preserves_state() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<canvas width=50 height=30><button>Focus</button></canvas><input>"#,
+        "--script",
+        r#"const el=document.querySelector('canvas'),button=document.querySelector('button');
+        const second=document.createElement('canvas'),result=[];
+        let n=0,inner;
+        const outer=second.getContext('2d',{get alpha(){n++;inner=second.getContext('bitmaprenderer');return false}});
+        result.push(n,outer===null,inner===second.getContext('bitmaprenderer'));
+        const c=el.getContext("2d"),path=new Path2D();
+        path.rect(5,5,20,20);c.lineWidth=11;c.globalAlpha=.5;
+        const painted=()=>c.getImageData(0,0,50,30).data.some(v=>v>0);
+        c.drawFocusIfNeeded(path,button);result.push(painted());
+        button.focus();c.drawFocusIfNeeded(path,button);result.push(painted(),c.lineWidth,c.globalAlpha);
+        c.clearRect(0,0,50,30);
+        const input=document.querySelector('input');input.focus();c.drawFocusIfNeeded(path,input);
+        result.push(painted());
+        result"#,
+    ]);
+    assert_eq!(out, json!([1, true, true, false, true, 11, 0.5, false]));
+}

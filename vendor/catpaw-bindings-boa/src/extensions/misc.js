@@ -22,24 +22,9 @@
     proto.getContext = function getContext(type, ...rest) {
       if(!arguments.length) throw new TypeError("A context type is required");
       type = `${type}`;
-      if (type === "2d") {
-        // Web IDL converts dictionary members in lexicographic order.
-        // Evaluate getters once and propagate conversion exceptions.
-        const options = rest[0] ?? {};
-        const alpha = options.alpha;
-        const space = options.colorSpace;
-        const colorSpace = space === undefined ? "srgb" : `${space}`;
-        if (colorSpace !== "srgb" && colorSpace !== "display-p3")
-          throw new TypeError("Invalid canvas color space");
-        const components = options.colorType;
-        const colorType = components === undefined ? "unorm8" : `${components}`;
-        if (colorType !== "unorm8" && colorType !== "float16")
-          throw new TypeError("Invalid canvas color type");
-        const converted = { alpha: alpha === undefined || !!alpha, colorSpace, colorType,
-          desynchronized: !!options.desynchronized, willReadFrequently: !!options.willReadFrequently };
-        return get.call(this, type, converted);
-      }
-      if(type==="bitmaprenderer"){
+      if (type==="bitmaprenderer" || rest[0]!=null || proto.getContext!==getContext) {
+        // The options getters can create a renderer or transfer the canvas.
+        // Install the mode-aware entry point before running any of them.
         void globalThis.ImageBitmapRenderingContext;
         if(proto.getContext !== getContext) return proto.getContext.call(this,type,...rest);
       }

@@ -95,15 +95,15 @@
         case "ImageData": {
           const pixels = canvas("pixels", item);
           if (!pixels || pixels[0].buffer.detached) fail();
-          records.push([kind, ref(pixels[0]), pixels[1], pixels[2]]);
+          records.push([kind, ref(pixels[0]), pixels[1], pixels[2], pixels[3], pixels[4]]);
           break;
         }
         case "OffscreenCanvas":
         case "ImageBitmap": {
           if(kind==="OffscreenCanvas" && !graphics.has(item)) fail();
           if(canvas("validate",item)!==kind)fail();
-          const [width,height,buffer]=canvas("pack",item);
-          records.push([kind,width,height,buffer?bytes.push(buffer)-1:null,graphics.get(item)?.[1]??null]);
+          const [width,height,buffer,space,wide]=canvas("pack",item);
+          records.push([kind,width,height,buffer?bytes.push(buffer)-1:null,graphics.get(item)?.[1]??null,space,wide]);
           break;
         }
         case "WebAssembly.Module":
@@ -190,7 +190,7 @@
           break;
         }
         case "ImageBitmap": case "OffscreenCanvas":
-          objects[i]=canvas("receive",kind,a,b,c===null?null:bytes[c],d===null?null:ports[d]);break;
+          objects[i]=canvas("receive",kind,a,b,c===null?null:bytes[c],d===null?null:ports[d],records[i][5],records[i][6]);break;
         case "WebAssembly.Module": objects[i] = wasm(bytes[a],true); break;
         case "Blob": objects[i] = new Blob([bytes[a]], {type:b}); break;
         case "File": objects[i] = new File([bytes[a]], c, {type:b, lastModified:d}); break;
@@ -208,8 +208,8 @@
     // ImageData owns a typed array that can also appear elsewhere in
     // the graph. Reuse that view after the backing buffers are decoded.
     for (let i = 0; i < records.length; i++) {
-      const [kind, view, width, height] = records[i];
-      if (kind === "ImageData") objects[i] = canvas("image", deref(view), width, height);
+      const [kind, view, width, height, colorSpace, pixelFormat] = records[i];
+      if (kind === "ImageData") objects[i] = canvas("image", deref(view), width, height, {colorSpace,pixelFormat});
     }
     for (let i = 0; i < records.length; i++) {
       const [kind, entries, , cause, hasCause, stack] = records[i], result = objects[i];

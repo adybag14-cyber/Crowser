@@ -244,6 +244,15 @@ impl<'b, B: Brush> TreeBuilder<'b, B> {
             .set_white_space_mode(white_space_collapse);
     }
 
+    /// Select ICU line-breaking rules for this paragraph. Word breaking
+    /// still follows the style at each text run.
+    pub fn set_line_break_options(
+        &mut self,
+        options: icu_segmenter::options::LineBreakOptions<'_>,
+    ) {
+        self.lcx.analysis_data_sources.set_line_options(options);
+    }
+
     /// Supply a paragraph direction or infer it from the text.
     pub fn set_paragraph_rtl(&mut self, rtl: Option<bool>) {
         self.lcx.paragraph_level = rtl.map(u8::from);

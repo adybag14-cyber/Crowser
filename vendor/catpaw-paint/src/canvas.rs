@@ -2,8 +2,12 @@
 //! pixels behind `CanvasRenderingContext2D`. The Web API layer maps calls
 //! onto this; nothing here knows about the DOM.
 
+pub use style::color::ColorSpace;
 mod composite;
+mod float;
 pub(crate) use composite::{blur_line, colorize};
+pub use float::FloatImage;
+use float::Samples;
 mod gradients;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -34,10 +38,28 @@ pub fn parse_color(css: &str) -> Option<Color> {
 /// Keep the normalized CSS representation for a modern color, alongside
 /// the sRGB raster value. Hex serialization is only for legacy syntax.
 pub fn drawing_color(css: &str, base: Option<&str>, dark: bool) -> Option<(Color, Option<String>)> {
+    drawing_color_in(css, base, dark, ColorSpace::Srgb).map(|(color, text, _)| (color, text))
+}
+
+pub fn drawing_color_in(
+    css: &str,
+    base: Option<&str>,
+    dark: bool,
+    space: ColorSpace,
+) -> Option<(Color, Option<String>, [f32; 4])> {
     use style_traits::ToCss;
     let absolute = catpaw_style::supports::canvas_color_with_base(css, base, dark)?;
-    let text = (!absolute.is_legacy_syntax()).then(|| absolute.to_css_string());
-    let [r, g, b, a] = crate::Rgba::from_style(&absolute).0;
+    let text = if !absolute.is_legacy_syntax() {
+        Some(absolute.to_css_string())
+    } else if space != ColorSpace::Srgb {
+        let [r, g, b, a] = crate::Rgba::from_style(&absolute)
+            .0
+            .map(|v| v.clamp(0., 1.));
+        Some(serialize_color(Color::from_rgba(r, g, b, a)?))
+    } else {
+        None
+    };
+    let [r, g, b, a] = *absolute.to_color_space(space).raw_components();
     Some((
         Color::from_rgba(
             r.clamp(0., 1.),
@@ -46,7 +68,38 @@ pub fn drawing_color(css: &str, base: Option<&str>, dark: bool) -> Option<(Color
             a.clamp(0., 1.),
         )?,
         text,
+        [r, g, b, a],
     ))
+}
+
+/// Convert unpremultiplied channels. Keep out-of-range components until
+/// the destination format is known, since floating-point ImageData can
+/// represent colors outside the destination gamut.
+pub fn convert_rgb(rgb: [f32; 3], from: ColorSpace, to: ColorSpace) -> [f32; 3] {
+    if from == to {
+        return rgb;
+    }
+    let color =
+        style::color::AbsoluteColor::new(from, rgb[0], rgb[1], rgb[2], 1.).to_color_space(to);
+    let [r, g, b, _] = *color.raw_components();
+    [r, g, b]
+}
+
+/// tiny-skia stores premultiplied channels. Convert in straight color
+/// space and restore the original alpha before returning to the renderer.
+pub fn convert_pixmap(image: &mut Pixmap, from: ColorSpace, to: ColorSpace) {
+    if from == to {
+        return;
+    }
+    for pixel in image.data_mut().chunks_exact_mut(4) {
+        let a = f32::from(pixel[3]);
+        if a == 0. {
+            continue;
+        }
+        let rgb = std::array::from_fn(|i| f32::from(pixel[i]) / a);
+        let converted = convert_rgb(rgb, from, to).map(|v| (v.clamp(0., 1.) * a).round() as u8);
+        pixel[..3].copy_from_slice(&converted);
+    }
 }
 
 /// A color as `fillStyle` reports it: `#rrggbb`, or `rgba(r, g, b, a)`
@@ -75,6 +128,7 @@ pub enum Style {
     /// A snapshot of the source with the pattern object's live transform.
     Pattern {
         image: Arc<Pixmap>,
+        precise: Option<Arc<FloatImage>>,
         matrix: std::rc::Rc<std::cell::Cell<Transform>>,
         repeat_x: bool,
         repeat_y: bool,
@@ -425,6 +479,8 @@ pub struct State {
     pub transform: Transform,
     pub fill: Style,
     pub stroke: Style,
+    pub float_fill: Option<[f32; 4]>,
+    pub float_stroke: Option<[f32; 4]>,
     pub line_width: f32,
     pub line_cap: LineCap,
     pub line_join: LineJoin,
@@ -458,6 +514,8 @@ impl Default for State {
             transform: Transform::identity(),
             fill: Style::Color(Color::BLACK),
             stroke: Style::Color(Color::BLACK),
+            float_fill: Some([0., 0., 0., 1.]),
+            float_stroke: Some([0., 0., 0., 1.]),
             line_width: 1.0,
             line_cap: LineCap::Butt,
             line_join: LineJoin::Miter,
@@ -898,6 +956,9 @@ pub struct Canvas2d {
     /// Pixel access is a property of the bitmap, independent of the
     /// drawing state stack. Resizing creates a fresh, clean bitmap.
     pub origin_clean: bool,
+    pub raster_space: ColorSpace,
+    pub float16: bool,
+    half: Option<Vec<[float16::f16; 4]>>,
     pixmap: Pixmap,
     state: State,
     stack: Vec<State>,
@@ -921,6 +982,9 @@ impl Canvas2d {
         let (width, height) = bounded_size(width, height);
         Self {
             origin_clean: true,
+            raster_space: ColorSpace::Srgb,
+            float16: false,
+            half: None,
             pixmap: Pixmap::new(width.max(1), height.max(1)).expect("a non-empty pixmap"),
             state: State::default(),
             stack: Vec::new(),
@@ -995,6 +1059,7 @@ impl Canvas2d {
             ..Default::default()
         };
         self.composite(
+            None,
             paint,
             Transform::identity(),
             self.state.clip.clone(),
@@ -1033,6 +1098,7 @@ impl Canvas2d {
     /// size change, or `reset()`).
     pub fn reset(&mut self, width: u32, height: u32) {
         self.origin_clean = true;
+        self.half = None;
         let (width, height) = bounded_size(width, height);
         self.pixmap = Pixmap::new(width, height).expect("a non-empty pixmap");
         let alpha = self.state.alpha;
@@ -1114,6 +1180,7 @@ impl Canvas2d {
             matrix,
             repeat_x,
             repeat_y,
+            ..
         } = style
         else {
             return self.state.clip.clone();
@@ -1302,9 +1369,13 @@ impl Canvas2d {
         let paint = self.paint_for(&style, texture.as_ref());
         let transform = self.state.transform;
         let mask = self.pattern_clip(&style);
-        self.composite(paint, transform, mask, |pix, paint, t, clip| {
-            pix.fill_path(&path, paint, rule, t, clip)
-        });
+        self.composite(
+            Samples::from_style(&style, self.state.float_fill, transform.is_identity()),
+            paint,
+            transform,
+            mask,
+            |pix, paint, t, clip| pix.fill_path(&path, paint, rule, t, clip),
+        );
     }
 
     pub fn stroke_path(&mut self, path: &Path2d) {
@@ -1320,9 +1391,13 @@ impl Canvas2d {
         let stroke = self.stroke();
         let transform = self.state.transform;
         let mask = self.pattern_clip(&style);
-        self.composite(paint, transform, mask, |pix, paint, t, clip| {
-            pix.stroke_path(&path, paint, &stroke, t, clip)
-        });
+        self.composite(
+            Samples::from_style(&style, self.state.float_stroke, transform.is_identity()),
+            paint,
+            transform,
+            mask,
+            |pix, paint, t, clip| pix.stroke_path(&path, paint, &stroke, t, clip),
+        );
     }
 
     /// Fills the current path.
@@ -1380,6 +1455,16 @@ impl Canvas2d {
         paint.anti_alias = false;
         let transform = self.state.transform;
         let mask = self.state.clip.clone();
+        if self.half.is_some() {
+            if let Some(mut coverage) = Pixmap::new(self.width(), self.height()) {
+                let mut ink = paint.clone();
+                ink.set_color(Color::WHITE);
+                coverage.fill_path(&path, &ink, FillRule::Winding, transform, mask.as_deref());
+                self.composite_half(&coverage, Samples::Solid([0.; 4]), BlendMode::Source, 1.);
+            } else {
+                self.half = None;
+            }
+        }
         self.pixmap
             .fill_path(&path, &paint, FillRule::Winding, transform, mask.as_deref());
     }
@@ -1677,16 +1762,27 @@ impl Canvas2d {
             glyphs.push((path, glyph.x, glyph.y));
         }
         if !glyphs.is_empty() {
-            self.composite(paint, base, mask, |pix, paint, base, clip| {
-                for (path, x, y) in &glyphs {
-                    let transform = base.pre_concat(Transform::from_translate(*x, *y));
-                    if stroke {
-                        pix.stroke_path(path, paint, &stroke_style, transform, clip);
-                    } else {
-                        pix.fill_path(path, paint, FillRule::Winding, transform, clip);
+            let sample = if stroke {
+                self.state.float_stroke
+            } else {
+                self.state.float_fill
+            };
+            self.composite(
+                Samples::from_style(&style, sample, base.is_identity()),
+                paint,
+                base,
+                mask,
+                |pix, paint, base, clip| {
+                    for (path, x, y) in &glyphs {
+                        let transform = base.pre_concat(Transform::from_translate(*x, *y));
+                        if stroke {
+                            pix.stroke_path(path, paint, &stroke_style, transform, clip);
+                        } else {
+                            pix.fill_path(path, paint, FillRule::Winding, transform, clip);
+                        }
                     }
-                }
-            });
+                },
+            );
         }
     }
 
@@ -1733,6 +1829,7 @@ impl Canvas2d {
     pub fn draw_image(
         &mut self,
         source: &Pixmap,
+        precise: Option<&FloatImage>,
         sx: f32,
         sy: f32,
         sw: f32,
@@ -1784,7 +1881,15 @@ impl Canvas2d {
             anti_alias: true,
             ..Paint::default()
         };
+        let exact = precise.filter(|_| {
+            self.state.transform.is_identity()
+                && kx == 1.
+                && ky == 1.
+                && x.fract() == 0.
+                && y.fract() == 0.
+        });
         self.composite(
+            exact.map(|image| Samples::Image(image, x as i32, y as i32)),
             paint,
             self.state.transform,
             self.state.clip.clone(),
@@ -1794,9 +1899,11 @@ impl Canvas2d {
 
     /// Clearing a transferred bitmap must not reset the drawing state.
     pub fn replace_bitmap(&mut self, bitmap: Pixmap) {
+        self.half = None;
         self.pixmap = bitmap;
     }
     pub fn clear_bitmap(&mut self) {
+        self.half = None;
         self.pixmap.fill(if self.state.alpha {
             Color::TRANSPARENT
         } else {
@@ -1863,8 +1970,17 @@ impl Canvas2d {
             .draw_pixmap(x, y, part.as_ref(), &paint, Transform::identity(), None);
     }
 
+    pub fn snapshot_in(&self, space: ColorSpace) -> std::borrow::Cow<'_, Pixmap> {
+        if space == self.raster_space {
+            return std::borrow::Cow::Borrowed(self.pixmap());
+        }
+        let mut image = self.pixmap().clone();
+        convert_pixmap(&mut image, self.raster_space, space);
+        std::borrow::Cow::Owned(image)
+    }
+
     pub fn to_png(&self) -> Vec<u8> {
-        self.pixmap
+        self.snapshot_in(ColorSpace::Srgb)
             .encode_png()
             .expect("PNG encoding of an in-memory pixmap")
     }

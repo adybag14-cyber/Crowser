@@ -43,6 +43,21 @@ try {
     });
   }
   const run=async (expression,extra={})=>send("Runtime.evaluate",{expression,...extra});
+  for(const awaitPromise of [false,true]){
+    for(const [expression,expected] of [["void 0",{type:"undefined"}],
+        ["null",{type:"object",subtype:"null",description:"null",value:null}],
+        ["true",{type:"boolean",value:true}],["'string'",{type:"string",value:"string"}],
+        ["42",{type:"number",value:42}],["1.5",{type:"number",value:1.5}],
+        ["1e80",{type:"number",value:1e80}]]){
+      assert.deepEqual((await run(expression,{awaitPromise})).result,expected);
+    }
+    for(const n of ["NaN","Infinity","-Infinity","-0"]){
+      assert.deepEqual((await run(n,{awaitPromise})).result,{type:"number",unserializableValue:n,description:n});
+    }
+    assert.equal((await run("throw 42",{awaitPromise})).exceptionDetails.exception.value,42);
+  }
+  await run("queueMicrotask(()=>self.afterPrimitive=17);false");
+  assert.equal((await run("self.afterPrimitive")).result.value,17);
   const {result}=await run("window.calls=0;({n:3,get counted(){calls++;return 6},[Symbol.iterator]:null})",
     {objectGroup:"inspected"});
   const objectId=result.objectId;

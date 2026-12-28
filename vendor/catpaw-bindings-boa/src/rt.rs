@@ -2692,12 +2692,13 @@ fn image_data_ctor(new_target: &JsValue, args: &[JsValue], ctx: &mut Context) ->
         .is_some_and(|obj| JsTypedArray::from_object(obj).is_ok());
     let id = if array {
         let array = first.as_object().ok_or_else(illegal_invocation)?;
-        if boa_engine::object::builtins::JsUint8ClampedArray::from_object(array.clone()).is_err()
-            && boa_engine::object::builtins::JsFloat32Array::from_object(array).is_err()
+        let is_half =
+            boa_engine::object::builtins::JsFloat16Array::from_object(array.clone()).is_ok();
+        if !is_half
+            && boa_engine::object::builtins::JsUint8ClampedArray::from_object(array).is_err()
         {
             return Err(type_error("Unsupported ImageData array type"));
         }
-        let data = buffer_from_js(first, ctx)?;
         let w = arg(args, 1).to_u32(ctx)?;
         let h = if arg(args, 2).is_undefined() {
             None
@@ -2705,6 +2706,15 @@ fn image_data_ctor(new_target: &JsValue, args: &[JsValue], ctx: &mut Context) ->
             Some(arg(args, 2).to_u32(ctx)?)
         };
         let opts = web::ImageDataSettings::from_js(arg(args, 3), ctx)?;
+        if is_half != (opts.pixel_format == web::ImageDataPixelFormat::RgbaFloat16) {
+            return Err(exception_to_js(
+                Exception::invalid_state("ImageData array and pixel format do not match"),
+                ctx,
+            ));
+        }
+        let data = buffer_from_js(first, ctx).map_err(|_| {
+            exception_to_js(Exception::invalid_state("Detached ImageData array"), ctx)
+        })?;
         with_cx(ctx, |cx| {
             <Web as web::ImageDataImpl>::constructor_overload2(cx, data, w, h, opts)
         })
@@ -2732,8 +2742,14 @@ fn image_data_getter(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResu
     let id = this_object(this, I::ImageData, ctx)?;
     let data = with_cx(ctx, |cx| <Web as web::ImageDataImpl>::data(cx, id))
         .map_err(|e| exception_to_js(e, ctx))?;
-    let array = boa_engine::object::builtins::JsUint8ClampedArray::from_iter(data.0, ctx)?;
-    let value = array.into();
+    let format = with_cx(ctx, |cx| catpaw_web::canvas::image_format(cx, id))
+        .map_err(|e| exception_to_js(e, ctx))?;
+    let buffer = JsArrayBuffer::from_byte_block(AlignedVec::from_iter(0, data.0), ctx)?;
+    let value: JsValue = if format == web::ImageDataPixelFormat::RgbaFloat16 {
+        boa_engine::object::builtins::JsFloat16Array::from_array_buffer(buffer, ctx)?.into()
+    } else {
+        boa_engine::object::builtins::JsUint8ClampedArray::from_array_buffer(buffer, ctx)?.into()
+    };
     cache(this, "data", &value, ctx);
     Ok(value)
 }
@@ -4424,6 +4440,24 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
         );
     }
     if def.id == I::CanvasRenderingContext2D {
+        let focus = NativeFunction::from_copy_closure(|this, args, ctx| {
+            let context = this_object(this, I::CanvasRenderingContext2D, ctx)?;
+            require_args(args, 1, "drawFocusIfNeeded")?;
+            let path = if args.len() >= 2 {
+                Some(object_from_js(arg(args, 0), I::Path2D, ctx)?)
+            } else {
+                None
+            };
+            let node = node_from_js(arg(args, usize::from(path.is_some())), I::Element, ctx)?;
+            let result = with_cx(ctx, |cx| {
+                catpaw_web::canvas::draw_focus(cx, context, path, node)
+            });
+            ret(result, ctx)
+        });
+        proto.insert_property(
+            js_string!("drawFocusIfNeeded"),
+            method_descriptor(function(ctx, focus, "drawFocusIfNeeded", 1, false)),
+        );
         let matrix = NativeFunction::from_copy_closure(|this, _, ctx| {
             let id = this_object(this, I::CanvasRenderingContext2D, ctx)?;
             let (_, values) = with_cx(ctx, |cx| catpaw_web::canvas::settings(cx, id))
@@ -4448,8 +4482,25 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
             let frequent = with_cx(ctx, |cx| catpaw_web::canvas::read_frequently(cx, id))
                 .map_err(|e| exception_to_js(e, ctx))?;
             values.create_data_property(js_string!("willReadFrequently"), frequent, ctx)?;
-            values.create_data_property(js_string!("colorSpace"), js_string!("srgb"), ctx)?;
-            values.create_data_property(js_string!("colorType"), js_string!("unorm8"), ctx)?;
+            let space = with_cx(ctx, |cx| catpaw_web::canvas::context_color(cx, id))
+                .map_err(|e| exception_to_js(e, ctx))?;
+            values.create_data_property(
+                js_string!("colorSpace"),
+                JsString::from(space.as_str()),
+                ctx,
+            )?;
+            let format = with_cx(ctx, |cx| catpaw_web::canvas::context_format(cx, id))
+                .map_err(|e| exception_to_js(e, ctx))?;
+            let color_type = if format == catpaw_web::generated::ImageDataPixelFormat::RgbaFloat16 {
+                "float16"
+            } else {
+                "unorm8"
+            };
+            values.create_data_property(
+                js_string!("colorType"),
+                JsString::from(color_type),
+                ctx,
+            )?;
             Ok(values.into())
         });
         proto.insert_property(
@@ -4459,8 +4510,10 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
     }
     if def.id == I::ImageData {
         let pixel = NativeFunction::from_copy_closure(|this, _, ctx| {
-            this_object(this, I::ImageData, ctx)?;
-            Ok(js_string!("rgba-unorm8").into())
+            let id = this_object(this, I::ImageData, ctx)?;
+            let format = with_cx(ctx, |cx| catpaw_web::canvas::image_format(cx, id))
+                .map_err(|e| exception_to_js(e, ctx))?;
+            Ok(JsString::from(format.as_str()).into())
         });
         proto.insert_property(
             js_string!("pixelFormat"),
@@ -6040,14 +6093,27 @@ pub(crate) fn canvas_codec(ctx: &mut Context) -> JsValue {
                 let Ok(id) = this_object(image, I::ImageData, ctx) else {
                     return Ok(JsValue::undefined());
                 };
-                let (w, h) = with_cx(ctx, |cx| -> catpaw_js::Fallible<_> {
-                    Ok((Web::width(cx, id)?, Web::height(cx, id)?))
+                let (w, h, space, format) = with_cx(ctx, |cx| -> catpaw_js::Fallible<_> {
+                    Ok((
+                        Web::width(cx, id)?,
+                        Web::height(cx, id)?,
+                        Web::color_space(cx, id)?,
+                        catpaw_web::canvas::image_format(cx, id)?,
+                    ))
                 })
                 .map_err(|e| exception_to_js(e, ctx))?;
                 let data = image_data_getter(image, &[], ctx)?;
-                return Ok(
-                    JsArray::from_iter([data, JsValue::from(w), JsValue::from(h)], ctx).into(),
-                );
+                return Ok(JsArray::from_iter(
+                    [
+                        data,
+                        JsValue::from(w),
+                        JsValue::from(h),
+                        JsString::from(space.as_str()).into(),
+                        JsString::from(format.as_str()).into(),
+                    ],
+                    ctx,
+                )
+                .into());
             }
             Some("image") => {
                 rt.ensure(I::ImageData, ctx)?;
@@ -6279,6 +6345,10 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
                     let canvases = &rt.page.canvases;
                     match string_from_js(arg(args, 1), ctx)?.as_str() {
                         "clean" => Ok(canvases.origin_clean(node).into()),
+                        "float" => Ok(canvases.float_canvas(node).into()),
+                        "space" => {
+                            Ok(JsString::from(canvases.snapshot_space(node).as_str()).into())
+                        }
                         "taint" => {
                             canvases.taint(node);
                             Ok(JsValue::undefined())
@@ -6289,10 +6359,19 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
                 let state = function(ctx, state, "canvasState", 2, false);
                 let make = function(ctx, allocate, "makeCanvas", 0, false);
                 let clear = function(ctx, clear, "clearPixels", 1, false);
+                let get = NativeFunction::from_copy_closure(|this, args, ctx| {
+                    use catpaw_web::{Web, generated::HTMLCanvasElementImpl};
+                    let node = this_node(this, I::HTMLCanvasElement, ctx)?;
+                    let kind = string_from_js(arg(args, 0), ctx)?;
+                    let options = value_from_js(arg(args, 1), ctx)?;
+                    let result = with_cx(ctx, |cx| Web::get_context(cx, node, kind, options));
+                    ret(result, ctx)
+                });
+                let get = function(ctx, get, "canvasContext", 2, false);
                 let api = extension_call(
                     ctx,
                     include_str!("offscreen.js"),
-                    &[make.into(), clear.into(), state.into()],
+                    &[make.into(), clear.into(), state.into(), get.into()],
                 )?
                 .as_object()
                 .ok_or_else(|| type_error("Canvas factory"))?;

@@ -131,6 +131,7 @@ impl PartialEq for Op {
 pub(crate) struct Ops {
     /// The style and brush of the root.
     root: (Arc<ComputedValues>, Brush),
+    break_language: Option<&'static str>,
     items: Vec<Op>,
     pub clear_breaks: Vec<(usize, taffy::Clear)>,
     pub annotated: bool,
@@ -146,6 +147,7 @@ impl PartialEq for Ops {
         self.hash == other.hash
             && Arc::ptr_eq(&self.root.0, &other.root.0)
             && self.root.1 == other.root.1
+            && self.break_language == other.break_language
             && self.clear_breaks == other.clear_breaks
             && self.items == other.items
             && self.text == other.text
@@ -156,6 +158,7 @@ impl Ops {
     fn new(style: Arc<ComputedValues>, brush: Brush) -> Self {
         Self {
             root: (style, brush),
+            break_language: None,
             items: Vec::new(),
             clear_breaks: Vec::new(),
             annotated: false,
@@ -198,6 +201,7 @@ impl Ops {
         let mut hasher = DefaultHasher::new();
         (self.root.0.heap_ptr() as usize).hash(&mut hasher);
         self.root.1.hash(&mut hasher);
+        self.break_language.hash(&mut hasher);
         for op in &self.items {
             match op {
                 Op::Span(style, brush) => {
@@ -245,6 +249,19 @@ impl Ops {
         // White space is collapsed before, by the CSS rules; Parley gets
         // the text as it should be shown.
         builder.set_white_space_mode(WhiteSpaceCollapse::Preserve);
+        use icu_segmenter::options::{LineBreakOptions, LineBreakStrictness};
+        let strictness = match self.root.0.clone_line_break() {
+            LineBreak::Loose => Some(LineBreakStrictness::Loose),
+            LineBreak::Normal => Some(LineBreakStrictness::Normal),
+            LineBreak::Strict | LineBreak::Auto | LineBreak::Anywhere => None,
+        };
+        if let Some(strictness) = strictness {
+            let locale = self.break_language.and_then(|tag| tag.parse().ok());
+            let mut options = LineBreakOptions::default();
+            options.strictness = Some(strictness);
+            options.content_locale = locale.as_ref();
+            builder.set_line_break_options(options);
+        }
         use parley::layout::{SpacePolicy, TabSize};
         use style::values::computed::length::NonNegativeLengthOrNumber;
         let policy = |s: &ComputedValues| SpacePolicy {
@@ -425,6 +442,21 @@ impl InlineContext {
             if let Op::InlineBox(node) = op {
                 *node = atomic.next().flatten();
             }
+        }
+        // Only these two primary languages tailor ICU's CSS line rules.
+        // Inherited language can change without changing the computed style.
+        if !ops.text.is_ascii()
+            && matches!(
+                root_style.clone_line_break(),
+                LineBreak::Loose | LineBreak::Normal
+            )
+        {
+            let primary = catpaw_dom::language::language(dom, root_node, false)
+                .and_then(|lang| lang.split('-').next())
+                .unwrap_or_default();
+            ops.break_language = ["ja", "zh"]
+                .into_iter()
+                .find(|lang| lang.eq_ignore_ascii_case(primary));
         }
         ops.finish();
         if let Some(found) = shaped.and_then(|cache| cache.take(&ops)) {

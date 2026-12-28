@@ -871,3 +871,9 @@ Repeated short inspector expressions can reuse compiled bytecode within their ow
 Opted-in same-origin documents exchange a bounded snapshot at navigation. Pages receive pageswap and pagereveal with activation data. A skip, an origin change along the redirect chain or a missing opt-in cancels the visual transition. CSSViewTransitionRule exposes navigation and types. This covers ordinary navigation, with limitations for history restoration, prerender and Navigation API interception.
 
 The HTML and XML parsers honor explicit null custom element registries. Descendants, subsequent moves and cloning preserve associations. Import selects a destination registry. Template reflection and same-origin access use the relevant realm. Initial about:blank frame timing and upgrade reactions in scoped registries remain incomplete.
+
+### Color conversion, image data and text line breaking
+
+ImageData preserves the color space, typed view and pixel format through copying, worker messages and bitmap transfers. Canvas supports sRGB, Display P3 and their linear forms. Half-float CPU surfaces preserve extended values for pixel edits, unscaled copies, solid paths, common gradients and simple compositing. More complex filters, transformed image sampling and layers can still resolve to the 8-bit surface. Display and file export use sRGB. This does not implement HDR output or extended tone mapping. Drawing a focus indicator respects the focused fallback descendant and preserves the current path and drawing state.
+
+CSS line-break selects ICU strictness using the paragraph language. The shaping cache distinguishes inherited Japanese and Chinese tailoring. Inline changes within a single paragraph may still use its parent’s rule. Controller scalar completions bypass the JavaScript result mapper after evaluation, preserving object inspection, exception handling and the microtask checkpoint.

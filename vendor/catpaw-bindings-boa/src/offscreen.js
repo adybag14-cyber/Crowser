@@ -1,12 +1,36 @@
 // Image sources and transfers use detached canvases in the requesting realm.
 // Pixel allocation and decoding happen in Rust. No document is required in a worker.
-(function(allocate, clearPixels, state) {
+(function(allocate, clearPixels, state, nativeContext) {
   "use strict";
   const backing = new WeakMap(), converted = new WeakSet(), transferred = new WeakSet();
   const renderers = new WeakMap(), contexts = new WeakSet(), frames = new WeakMap();
   const detached = new WeakSet(), canvases = new WeakSet();
   const sinks = new WeakMap(), queued = new WeakSet();
-  const nativeContext = globalThis.HTMLCanvasElement?.prototype.getContext;
+  // Convert before looking at the current mode. A getter may create the
+  // first context, detach a canvas, or throw, including on repeated calls.
+  function dictionary(type,input) {
+    if(!["2d","bitmaprenderer","webgl","webgl2"].includes(type))return {};
+    if(input==null || (typeof input!=="object" && typeof input!=="function"))return {};
+    if (type === "2d") {
+      // Web IDL converts dictionary members in lexicographic order.
+      // Evaluate getters once and propagate conversion exceptions.
+      const options = input ?? {};
+      const alpha = options.alpha;
+      const space = options.colorSpace;
+      const colorSpace = space === undefined ? "srgb" : `${space}`;
+      if (!["srgb","display-p3","srgb-linear","display-p3-linear"].includes(colorSpace))
+        throw new TypeError("Invalid canvas color space");
+      const components = options.colorType;
+      const colorType = components === undefined ? "unorm8" : `${components}`;
+      if (colorType !== "unorm8" && colorType !== "float16")
+        throw new TypeError("Invalid canvas color type");
+      const converted = { alpha: alpha === undefined || !!alpha, colorSpace, colorType,
+        desynchronized: !!options.desynchronized, willReadFrequently: !!options.willReadFrequently };
+      return converted;
+    }
+    const alpha=input?.alpha;
+    return {alpha:alpha===undefined||!!alpha};
+  }
   const key = {};
   const dimensions = new Map();
   function resize(canvas,name,value) {
@@ -45,8 +69,21 @@
     }
     return backing.get(value) ?? value;
   }
-  function context(c) {
-    return nativeContext ? nativeContext.call(c, "2d") : c.getContext("2d");
+  function context(c,colorSpace="srgb",wide=false) {
+    const options={colorSpace,colorType:wide?"float16":"unorm8"};
+    return nativeContext.call(c, "2d",options);
+  }
+  function readSurface(c,ctx) {
+    const colorSpace=state(c,"space"), wide=state(c,"float");
+    const pixelFormat=wide?"rgba-float16":"rgba-unorm8";
+    const data=ctx.getImageData(0,0,c.width,c.height,{colorSpace,pixelFormat});
+    return [data.data.buffer,colorSpace,wide];
+  }
+  function restoreSurface(c,bytes,w,h,colorSpace,wide) {
+    if(!bytes||bytes.byteLength!==w*h*(wide?8:4))fail();
+    const data=wide?new Float16Array(bytes):new Uint8ClampedArray(bytes);
+    const pixelFormat=wide?"rgba-float16":"rgba-unorm8";
+    context(c,colorSpace,wide).putImageData(new ImageData(data,w,h,{colorSpace,pixelFormat}),0,0);
   }
   function snapshot(value, rect, options) {
     const c=source(value);
@@ -58,9 +95,13 @@
     if(sh<0){y+=sh;sh=-sh;}
     const w=options.resizeWidth===undefined?undefined:dimension(options.resizeWidth);
     const h=options.resizeHeight===undefined?undefined:dimension(options.resizeHeight);
-    if(w===0||h===0) throw new RangeError("Empty resize");
+    if(w===0||h===0) throw invalid("Empty resize");
     const outW=w??(h===undefined?sw:Math.ceil(h*sw/sh)), outH=h??Math.ceil(outW*sh/sw);
-    const target=make(outW,outH), ctx=context(target);
+    if(outW>32768||outH>32768||outW*outH>16777216) throw invalid("Bitmap too large");
+    // Draw in the source bitmap's own space. Converting prematurely to sRGB
+    // discards saturated colors before the destination canvas is known.
+    const isCanvas=typeof c.getContext==="function";
+    const target=make(outW,outH), ctx=context(target,isCanvas?state(c,"space"):"srgb",isCanvas&&state(c,"float"));
     if(options.imageOrientation==="flipY"){ctx.translate(0,outH);ctx.scale(1,-1);}
     ctx.imageSmoothingEnabled=options.resizeQuality!=="pixelated";
     ctx.drawImage(c,x,y,sw,sh,0,0,outW,outH);
@@ -94,7 +135,7 @@
       src=allocate(input);
     } else if(input instanceof ImageData) {
       src=make(input.width,input.height);
-      context(src).putImageData(input,0,0);
+      context(src,input.colorSpace,input.pixelFormat==="rgba-float16").putImageData(input,0,0);
     } else if(!(frames.has(input)||backing.has(input)||input instanceof ImageBitmap ||
                (globalThis.HTMLVideoElement && input instanceof HTMLVideoElement) ||
                (globalThis.HTMLCanvasElement && input instanceof HTMLCanvasElement) ||
@@ -116,13 +157,13 @@
       const src=source(bitmap);
       resize(canvas,"width",src.width);
       resize(canvas,"height",src.height);
-      context(canvas).drawImage(src,0,0);
+      context(canvas,state(src,"space"),state(src,"float")).drawImage(src,0,0);
       bitmap.close();
     }
     get [Symbol.toStringTag]() {return "ImageBitmapRenderingContext";}
   }
   function renderer(owner,canvas) {
-    if(contexts.has(canvas)) return null;
+    if(contexts.has(canvas)||(!renderers.has(canvas)&&state(canvas,"context")))return null;
     if(!renderers.has(canvas))renderers.set(canvas,new ImageBitmapRenderingContext(key,owner,canvas));
     return renderers.get(canvas);
   }
@@ -139,14 +180,15 @@
     set height(h){const c=element(this);h=dimension(h);checkedSize(c.width,h);resize(c,"height",h);}
     getContext(kind,options){
       if(arguments.length===0) throw new TypeError("A context type is required");
-      const c=element(this);
       kind = `${kind}`;
       if (!["2d","bitmaprenderer","webgl","webgl2","webgpu"].includes(kind))
         throw new TypeError("Invalid offscreen rendering context");
+      options=dictionary(kind,options);
+      const c=element(this);
       if(kind==="bitmaprenderer")return renderer(this,c);
       if(renderers.has(c))return null;
       if(kind!=="2d")return null;
-      const ctx=nativeContext?nativeContext.call(c,"2d",options):c.getContext("2d",options);
+      const ctx=nativeContext.call(c,"2d",options);
       if(!ctx||converted.has(ctx))return ctx;
       contexts.add(c);
       Object.defineProperty(ctx,"canvas",{configurable:true,value:this});
@@ -196,12 +238,14 @@
         return canvas;
       }
     });
-    el.getContext=function(type,...options) {
+    el.getContext=function getContext(type,...rest) {
       if(!arguments.length) throw new TypeError("A context type is required");
+      type=`${type}`;
+      const options=dictionary(type,rest[0]);
       if(transferred.has(this))throw invalid("Canvas was transferred");
       if(type==="bitmaprenderer")return renderer(this,this);
       if(renderers.has(this))return null;
-      const ctx=nativeContext.call(this,type,...options);
+      const ctx=nativeContext.call(this,type,options);
       if(ctx)contexts.add(this);
       return ctx;
     };
@@ -221,8 +265,8 @@
           sink.postMessage([w,h,null,state(c,"clean")]);
           return;
         }
-        const pixels=ctx.getImageData(0,0,w,h).data.buffer;
-        sink.postMessage([w,h,pixels,true],[pixels]);
+        const [pixels,colorSpace,wide]=readSurface(c,ctx);
+        sink.postMessage([w,h,pixels,true,colorSpace,wide],[pixels]);
       });
     };
     for(const name of ["fillRect","strokeRect","clearRect","drawImage","fill","stroke","putImageData","fillText","strokeText","reset"]) {
@@ -243,7 +287,7 @@
     if(frames.has(value) && state(frames.get(value),"clean"))return "ImageBitmap";
     fail();
   }
-  function canvasTransfer(action,value,w,h,bytes,port){
+  function canvasTransfer(action,value,w,h,bytes,port,colorSpace="srgb",wide=false){
     if(action==="receive"){
       checkedSize(w,h);
       if(value==="OffscreenCanvas"){
@@ -251,9 +295,9 @@
         if(port)sinks.set(obj,port);
         return obj;
       }
-      if(value!=="ImageBitmap" || !bytes || bytes.byteLength!==w*h*4)fail();
+      if(value!=="ImageBitmap")fail();
       const c=make(w,h);
-      context(c).putImageData(new ImageData(new Uint8ClampedArray(bytes),w,h),0,0);
+      restoreSurface(c,bytes,w,h,colorSpace,wide);
       return new ImageBitmap(key,c);
     }
     if(action==="detach"){
@@ -267,7 +311,9 @@
     switch(action){
       case "validate": return kind;
       case "placeholder":return transferred.has(c)||sinks.has(value);
-      case "pack":return [c.width,c.height,kind==="ImageBitmap" ? context(c).getImageData(0,0,c.width,c.height).data.buffer:null];
+      case "pack": {
+        return [c.width,c.height,...(kind==="ImageBitmap"?readSurface(c,context(c)):[null,"srgb",false])];
+      }
       case "clone":return snapshot(c,null,{});
       case "move":{
         if(kind==="ImageBitmap")return new ImageBitmap(key,c);
@@ -285,13 +331,12 @@
             if(prev){prev.postMessage(data,data[2]?[data[2]]:[]);return;}
             const dst=weak.deref();
             if(!dst){link.port1.close();return;}
-            const [w,h,bytes,clean]=data;
+            const [w,h,bytes,clean,colorSpace="srgb",wide=false]=data;
             checkedSize(w,h);
             if(dst.width!==w)resize(dst,"width",w);
             if(dst.height!==h)resize(dst,"height",h);
-            const ctx=context(dst);
-            if(!clean){clearPixels(dst);state(dst,"taint");}
-            else if(bytes)ctx.putImageData(new ImageData(new Uint8ClampedArray(bytes),w,h),0,0);
+            if(!clean){context(dst,colorSpace,wide);clearPixels(dst);state(dst,"taint");}
+            else if(bytes)restoreSurface(dst,bytes,w,h,colorSpace,wide);
             else clearPixels(dst);
           };
         }};
