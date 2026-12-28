@@ -45,6 +45,7 @@
     s.done = true;
     cancel(s.timeout);
     cancel(s.end);
+    s.changes?.disconnect();
     if (s.root && byRoot.get(s.root) === s) {
       byRoot.delete(s.root);
       host("clear", s.root);
@@ -128,10 +129,22 @@
       s.update.resolve();
       if (s.done) return finish(s);
       if (!valid(s)) return skip(s, reason("InvalidStateError"));
-      const duration = 250;
-      host("play", s.root, duration);
+      const duration = host("play", s.root, 250);
+      const end = () => { if (!s.done) { s.ended = true; finish(s); } };
+      if (duration !== 0 && typeof MutationObserver === "function") {
+        s.changes = new MutationObserver(() => {
+          if (!s.done && host("obscured", s.root)) end();
+        });
+        s.changes.observe(s.root,{subtree:true,attributes:true,childList:true});
+      }
       s.ready.resolve();
-      s.end = later(() => { s.ended = true; finish(s); }, duration);
+      if (duration === 0) {
+        // Keep the pseudos through the next update of rendering. Queue
+        // cleanup after the frame's other callbacks and their DOM tasks.
+        requestAnimationFrame(() => { s.end = later(end, 0); });
+      } else if (duration > 0) {
+        s.end = later(end, duration);
+      }
     }, error => {
       s.failed = s.updated = true;
       s.error = error;

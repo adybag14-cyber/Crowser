@@ -5,6 +5,10 @@ use crate::{PageState, layout, stylesheets};
 use catpaw_dom::NodeId;
 use catpaw_layout::Rect;
 use catpaw_paint::Pixmap;
+use stylesheets::view_styles::{Kind, Rules, Target};
+#[path = "transition_layers.rs"]
+mod layers;
+use layers::Scene;
 
 pub(crate) struct Capture {
     old: Pixmap,
@@ -12,6 +16,29 @@ pub(crate) struct Capture {
     started: Option<f64>,
     duration: f64,
     document: bool,
+    scene: Option<Scene>,
+}
+
+pub(crate) fn computed(page: &PageState, root: NodeId, target: &Target, property: &str) -> String {
+    let bounds = page.captures.borrow().get(&root).and_then(|c| {
+        if target.kind == Kind::Root {
+            Some(c.bounds)
+        } else {
+            c.scene.as_ref()?.bounds(&target.name)
+        }
+    });
+    if let Some(r) = bounds {
+        if matches!(property, "width" | "inline-size") {
+            return format!("{}px", r.width);
+        }
+        if matches!(property, "height" | "block-size") {
+            return format!("{}px", r.height);
+        }
+    }
+    Rules::new(page)
+        .resolved(page, root, target)
+        .map(|s| s.get(property))
+        .unwrap_or_default()
 }
 
 fn is_root(page: &PageState, root: NodeId) -> bool {
@@ -42,12 +69,22 @@ pub fn capture(page: &PageState, root: NodeId) -> bool {
         .captures
         .borrow()
         .values()
-        .map(|v| v.old.data().len())
+        .map(|v| v.old.data().len() + v.scene.as_ref().map_or(0, Scene::bytes))
         .sum();
     if !cost.is_finite() || cost + used as f32 > 64. * 1024. * 1024. {
         return false;
     }
     let old = layout::render_surface(page, false);
+    let scene = if document {
+        Scene::capture(
+            page,
+            root,
+            (64usize * 1024 * 1024).saturating_sub(used + old.data().len()),
+            old.data().len(),
+        )
+    } else {
+        None
+    };
     page.captures.borrow_mut().insert(
         root,
         Capture {
@@ -56,26 +93,67 @@ pub fn capture(page: &PageState, root: NodeId) -> bool {
             started: None,
             duration: 0.,
             document,
+            scene,
         },
     );
     true
 }
 
-pub fn play(page: &PageState, root: NodeId, duration: f64) {
-    if let Some(capture) = page.captures.borrow_mut().get_mut(&root) {
-        capture.started = Some(page.clock.peek());
-        capture.duration = duration;
-        if !capture.document {
-            capture.bounds = capture
-                .bounds
-                .union(&layout::bounding_client_rect(page, root));
+pub fn play(page: &PageState, root: NodeId, default_duration: f64) -> f64 {
+    let Some(mut capture) = page.captures.borrow_mut().remove(&root) else {
+        return 0.;
+    };
+    let duration = capture
+        .scene
+        .as_mut()
+        .and_then(|scene| scene.play(page, root))
+        .unwrap_or(default_duration);
+    capture.started = Some(page.clock.peek());
+    capture.duration = duration;
+    if !capture.document {
+        capture.bounds = capture
+            .bounds
+            .union(&layout::bounding_client_rect(page, root));
+    }
+    page.captures.borrow_mut().insert(root, capture);
+    crate::event_loop::request_frame(page);
+    duration
+}
+
+/// Changes in an ancestor's active transition state can invalidate
+/// selectors anywhere inside its subtree.
+pub fn set_types(page: &PageState, root: NodeId, types: Option<Vec<String>>) {
+    if page.dom.borrow().transition_types(root) == types.as_deref() {
+        return;
+    }
+    page.dom.borrow_mut().set_transition_types(root, types);
+    stylesheets::with_engine(page, |engine, _| engine.invalidate());
+}
+
+pub fn obscured(page: &PageState, root: NodeId) -> bool {
+    page.captures
+        .borrow()
+        .get(&root)
+        .and_then(|c| c.scene.as_ref())
+        .is_some_and(|s| s.active() && s.obscured(page))
+}
+
+pub(crate) fn retarget_hits(
+    page: &PageState,
+    dom: &catpaw_dom::Dom,
+    x: f32,
+    y: f32,
+    hits: &mut Vec<NodeId>,
+) {
+    for (&root, capture) in page.captures.borrow().iter() {
+        if let (Some(start), Some(scene)) = (capture.started, capture.scene.as_ref()) {
+            scene.retarget_hits(dom, root, page.clock.peek() - start, x, y, hits);
         }
     }
-    crate::event_loop::request_frame(page);
 }
 
 pub fn clear(page: &PageState, root: NodeId) {
-    page.dom.borrow_mut().set_transition_types(root, None);
+    set_types(page, root, None);
     if page.captures.borrow_mut().remove(&root).is_some() {
         crate::event_loop::request_frame(page);
     }
@@ -95,6 +173,11 @@ pub fn composite(page: &PageState, surface: &mut Pixmap) {
     let captures = page.captures.borrow();
     for capture in captures.values() {
         if (capture.old.width(), capture.old.height()) != (w, h) {
+            continue;
+        }
+        if let (Some(started), Some(scene)) = (capture.started, capture.scene.as_ref())
+            && scene.composite(page, page.clock.peek() - started, surface)
+        {
             continue;
         }
         let fraction = match capture.started {

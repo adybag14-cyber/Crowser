@@ -57,6 +57,10 @@ impl Pseudo {
 pub struct ComputedStyle(pub(crate) Arc<ComputedValues>);
 
 impl ComputedStyle {
+    /// Access the cascade result for geometric resolution by the layout engine.
+    pub fn values(&self) -> &ComputedValues {
+        &self.0
+    }
     /// The serialized value of `property`: a longhand, a shorthand or a
     /// custom property. Empty when there is no such property, or when a
     /// shorthand cannot stand for the values of its longhands.

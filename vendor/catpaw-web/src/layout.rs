@@ -1634,6 +1634,11 @@ pub(crate) fn element_from_point(page: &PageState, x: f32, y: f32) -> Option<Nod
     }
     let (sx, sy) = window_scroll(page);
     with_layout(page, |tree, dom| {
+        if !page.captures.borrow().is_empty() {
+            let mut list = tree.hit_stack(dom, x + sx, y + sy, (sx, sy));
+            crate::view_transitions::retarget_hits(page, dom, x, y, &mut list);
+            return list.into_iter().next();
+        }
         tree.hit_test(dom, x + sx, y + sy, (sx, sy))
             .map(|hit| hit.element)
     })
@@ -1671,7 +1676,11 @@ pub fn scope_hits(page: &PageState, scope: NodeId, x: f32, y: f32) -> Vec<NodeId
     };
     if scope == page.document() || page.dom.borrow().shadow_host(scope).is_some() {
         return with_layout(page, |tree, dom| {
-            hits(tree, dom, window_scroll(page), scope)
+            let mut list = hits(tree, dom, window_scroll(page), scope);
+            if x < tree.viewport().width && y < tree.viewport().height {
+                crate::view_transitions::retarget_hits(page, dom, x, y, &mut list);
+            }
+            list
         });
     }
     with_frame_layout(page, scope, |_, tree, dom, root| {
@@ -1704,6 +1713,21 @@ pub(crate) fn render_surface(page: &PageState, full_page: bool) -> catpaw_paint:
         full_page,
         false,
         &std::cell::Cell::new(16 * 1024 * 1024),
+        None,
+    )
+}
+
+pub(crate) fn render_part(
+    page: &PageState,
+    owner: Option<NodeId>,
+    named: &std::collections::HashSet<NodeId>,
+) -> catpaw_paint::Pixmap {
+    render_tree(
+        page,
+        false,
+        true,
+        &std::cell::Cell::new(16 * 1024 * 1024),
+        Some(catpaw_paint::TransitionLayer { owner, named }),
     )
 }
 
@@ -1724,7 +1748,7 @@ pub fn embedded_viewport(
         return None;
     }
     remaining.set(remaining.get().checked_sub(w * h)?);
-    Some(render_tree(&child, false, true, remaining))
+    Some(render_tree(&child, false, true, remaining, None))
 }
 
 fn render_tree(
@@ -1732,6 +1756,7 @@ fn render_tree(
     full_page: bool,
     embedded: bool,
     remaining: &std::cell::Cell<u64>,
+    layer: Option<catpaw_paint::TransitionLayer<'_>>,
 ) -> catpaw_paint::Pixmap {
     with_layout(page, |tree, dom| {
         let viewport = viewport(page);
@@ -1756,33 +1781,34 @@ fn render_tree(
         } else {
             catpaw_paint::render_content
         };
-        render(
-            tree,
-            dom,
-            &catpaw_paint::Options {
-                width,
-                height,
-                scroll,
-                scale: page.config.device_pixel_ratio as f32,
+        let options = catpaw_paint::Options {
+            width,
+            height,
+            scroll,
+            scale: page.config.device_pixel_ratio as f32,
+        };
+        let content = catpaw_paint::Content {
+            highlights: &crate::text_highlights(page, tree, dom),
+            replaced: &|node| {
+                embedded_viewport(page, node, remaining)
+                    .or_else(|| page.canvases.pixmap(node))
+                    .or_else(|| crate::media_elements::video_frame(page, node).map(|v| v.0))
+                    .or_else(|| {
+                        page.canvases
+                            .image_for(node)
+                            .map(|image| image.as_ref().clone())
+                    })
             },
-            &catpaw_paint::Content {
-                highlights: &crate::text_highlights(page, tree, dom),
-                replaced: &|node| {
-                    embedded_viewport(page, node, remaining)
-                        .or_else(|| page.canvases.pixmap(node))
-                        .or_else(|| crate::media_elements::video_frame(page, node).map(|v| v.0))
-                        .or_else(|| {
-                            page.canvases
-                                .image_for(node)
-                                .map(|image| image.as_ref().clone())
-                        })
-                },
-                vector: &|node| page.canvases.vector_for(node),
-                background: &|_| None,
-                controls: &|node| crate::faces::control_face(page, dom, node),
-                focused,
-            },
-        )
+            vector: &|node| page.canvases.vector_for(node),
+            background: &|_| None,
+            controls: &|node| crate::faces::control_face(page, dom, node),
+            focused,
+        };
+        if let Some(layer) = layer {
+            catpaw_paint::transition_layer(tree, dom, &options, &content, layer)
+        } else {
+            render(tree, dom, &options, &content)
+        }
     })
 }
 

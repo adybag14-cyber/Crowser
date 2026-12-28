@@ -66,7 +66,8 @@ impl Painter<'_> {
                     let Some(style) = tree.inline_style(n) else {
                         break;
                     };
-                    if decorated(style)
+                    if !self.other_inline_layer(owner, n)
+                        && decorated(style)
                         && style.get_inherited_box().visibility
                             == style::computed_values::visibility::T::Visible
                     {

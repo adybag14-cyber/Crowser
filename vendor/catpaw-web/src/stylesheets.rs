@@ -12,6 +12,8 @@
 
 #[path = "highlights.rs"]
 pub(crate) mod highlights;
+#[path = "view_styles.rs"]
+pub(crate) mod view_styles;
 use std::cell::{Cell, RefCell};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};

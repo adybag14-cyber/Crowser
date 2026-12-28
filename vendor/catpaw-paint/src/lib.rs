@@ -213,7 +213,7 @@ fn render_counting(
     options: &Options,
     content: &Content<'_>,
 ) -> (Pixmap, Stats) {
-    paint_surface(tree, dom, options, content, false)
+    paint_surface(tree, dom, options, content, false, None)
 }
 
 /// An embedded document contributes pixels to its parent. Transparent
@@ -224,7 +224,24 @@ pub fn render_embedded(
     options: &Options,
     content: &Content<'_>,
 ) -> Pixmap {
-    paint_surface(tree, dom, options, content, true).0
+    paint_surface(tree, dom, options, content, true, None).0
+}
+
+/// A transition surface contains one named subtree or the page without
+/// those subtrees. Each box is drawn in exactly one layer.
+pub struct TransitionLayer<'a> {
+    pub owner: Option<NodeId>,
+    pub named: &'a HashSet<NodeId>,
+}
+
+pub fn transition_layer(
+    tree: &LayoutTree,
+    dom: &Dom,
+    options: &Options,
+    content: &Content<'_>,
+    layer: TransitionLayer<'_>,
+) -> Pixmap {
+    paint_surface(tree, dom, options, content, true, Some(layer)).0
 }
 
 fn paint_surface(
@@ -233,6 +250,7 @@ fn paint_surface(
     options: &Options,
     content: &Content<'_>,
     embedded: bool,
+    layer: Option<TransitionLayer<'_>>,
 ) -> (Pixmap, Stats) {
     let width = ((options.width as f32) * options.scale).round().max(1.0) as u32;
     let height = ((options.height as f32) * options.scale).round().max(1.0) as u32;
@@ -241,7 +259,9 @@ fn paint_surface(
     if !transparent {
         pixmap.fill(tiny_skia::Color::WHITE);
     }
+    let subtree = layer.as_ref().and_then(|l| l.owner);
     let mut painter = Painter {
+        layer,
         pixmap: &mut pixmap,
         tree,
         dom,
@@ -263,9 +283,20 @@ fn paint_surface(
         stats: Stats::default(),
         layer_pixels: 0,
     };
-    painter.paint_canvas();
-    if let Some(root) = tree.root() {
-        painter.paint_box(root);
+    if let Some(owner) = subtree {
+        if let Some(id) = tree.box_of(owner) {
+            painter.paint_box(id);
+        } else if let Some(id) = tree.inline_container(owner) {
+            let fixed = tree.fixed_ancestor(id).is_some();
+            let content = painter.to_output(tree.content_box(id), fixed);
+            painter.inline_backgrounds(id, fixed);
+            painter.paint_inline(id, content.x, content.y);
+        }
+    } else {
+        painter.paint_canvas();
+        if let Some(root) = tree.root() {
+            painter.paint_box(root);
+        }
     }
     let mut stats = painter.stats;
     stats.masks_made = painter.clip_mask.made;
@@ -300,6 +331,7 @@ struct Stats {
 }
 
 struct Painter<'a> {
+    layer: Option<TransitionLayer<'a>>,
     pixmap: &'a mut Pixmap,
     tree: &'a LayoutTree,
     dom: &'a Dom,
@@ -637,9 +669,37 @@ impl Painter<'_> {
         self.fill_rect(Rect::new(0.0, 0.0, w, h), color);
     }
 
+    /// Inline participants can share a line with unrelated text. Filter
+    /// both their glyphs and their backgrounds by the nearest capture.
+    fn other_inline_layer(&self, owner: BoxId, node: NodeId) -> bool {
+        let Some(layer) = &self.layer else {
+            return false;
+        };
+        let root = self.tree.element_of(owner);
+        for element in std::iter::once(node).chain(self.dom.ancestors(node)) {
+            if Some(element) == root {
+                break;
+            }
+            if layer.named.contains(&element) {
+                return layer.owner != Some(element);
+            }
+        }
+        layer.owner.is_some_and(|el| self.tree.box_of(el).is_none())
+    }
+
+    fn captured_separately(&self, id: BoxId) -> bool {
+        let Some(layer) = &self.layer else {
+            return false;
+        };
+        self.tree
+            .get(id)
+            .node
+            .is_some_and(|node| Some(node) != layer.owner && layer.named.contains(&node))
+    }
+
     fn paint_box(&mut self, id: BoxId) {
         let tree = self.tree;
-        if tree.anchor_hidden(id) {
+        if tree.anchor_hidden(id) || self.captured_separately(id) {
             return;
         }
         let b = tree.get(id);
@@ -847,6 +907,9 @@ impl Painter<'_> {
     }
 
     fn paint_decoration(&mut self, id: BoxId) {
+        if self.captured_separately(id) {
+            return;
+        }
         let tree = self.tree;
         let b = tree.get(id);
         let style: &ComputedValues = &b.style;
@@ -1337,6 +1400,9 @@ impl Painter<'_> {
                 let size = run.run().font_size();
                 let metrics = run.run().metrics();
                 let node = LayoutTree::node_of_brush(run.style().brush);
+                if self.other_inline_layer(id, node) {
+                    continue;
+                }
                 let (dx, dy) = tree.inline_offset(
                     self.dom,
                     id,

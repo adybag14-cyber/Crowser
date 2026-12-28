@@ -150,3 +150,8 @@ abbr[title], acronym[title] { text-decoration: dotted underline; }
 bdi, output, [dir=ltr i], [dir=rtl i], [dir=auto i] { unicode-bidi: isolate; }
 bdo, bdo[dir] { unicode-bidi: isolate-override; }
 textarea { white-space: pre-wrap; }
+
+/* Standard fade animations are also available to author rules. */
+@keyframes -ua-view-transition-fade-in {from {opacity:0}}
+@keyframes -ua-view-transition-fade-out {to {opacity:0}}
+@keyframes -ua-mix-blend-mode-plus-lighter {from {mix-blend-mode:plus-lighter}to {mix-blend-mode:plus-lighter}}

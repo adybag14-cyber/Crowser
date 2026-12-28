@@ -581,3 +581,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Dev.119. Fix cookie context selection and expired-cookie restoration. Check scope, expiry and storage state through CDP and the upstream clients.
 
 - [x] Dev.120. Support typed console arguments, exception events and client bindings across navigation. Protect accessor properties from preview reads.
+
+- [x] Dev.121. Support independent old and new participant layers for view transitions. Record complete directory measurements and preserve errors.

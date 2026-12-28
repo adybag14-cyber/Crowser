@@ -4989,13 +4989,14 @@ fn view_api(ctx: &mut Context) -> JsResult<JsObject> {
         match op.as_str() {
             "types" => {
                 let types = sequence_from_js(arg(args, 2), ctx, string_from_js)?;
-                page.dom
-                    .borrow_mut()
-                    .set_transition_types(root, Some(types));
+                view_transitions::set_types(page, root, Some(types));
             }
             "valid" => return Ok(view_transitions::valid_scope(page, root).into()),
+            "obscured" => return Ok(view_transitions::obscured(page, root).into()),
             "capture" => return Ok(view_transitions::capture(page, root).into()),
-            "play" => view_transitions::play(page, root, arg(args, 2).to_number(ctx)?),
+            "play" => {
+                return Ok(view_transitions::play(page, root, arg(args, 2).to_number(ctx)?).into());
+            }
             "clear" => view_transitions::clear(page, root),
             _ => return Err(type_error("Unknown transition operation")),
         }

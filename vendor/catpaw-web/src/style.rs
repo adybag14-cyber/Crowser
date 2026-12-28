@@ -31,7 +31,7 @@ enum Subject {
     Highlight(String),
     Element,
     Pseudo(Pseudo),
-    ViewTransition,
+    ViewTransition(stylesheets::view_styles::Target),
     /// A pseudo-element there are no styles for: nothing has a value.
     Nothing,
 }
@@ -48,8 +48,13 @@ pub(crate) fn computed_style(cx: &Cx<'_>, element: NodeId, pseudo: Option<&str>)
     // Only an argument that starts with a colon names a pseudo-element.
     let subject = match pseudo.filter(|p| p.starts_with(':')) {
         None => Subject::Element,
-        Some(selector) if selector.eq_ignore_ascii_case("::view-transition") => {
-            Subject::ViewTransition
+        Some(selector)
+            if selector
+                .get(..17)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("::view-transition")) =>
+        {
+            stylesheets::view_styles::parse(selector)
+                .map_or(Subject::Nothing, Subject::ViewTransition)
         }
         Some(selector)
             if selector
@@ -114,19 +119,8 @@ fn computed_value(cx: &Cx<'_>, element: NodeId, subject: Subject, property: &str
             return stylesheets::highlights::computed(cx.page, element, &name, property);
         }
         Subject::Pseudo(pseudo) => Some(pseudo),
-        Subject::ViewTransition => {
-            let captured = cx.page.captures.borrow().contains_key(&element);
-            let viewport = crate::layout::viewport(cx.page);
-            return match property {
-                "display" => "block".into(),
-                "position" => "absolute".into(),
-                "top" | "left" | "bottom" | "right" | "inset" => "0px".into(),
-                "width" if captured => format!("{}px", viewport.width),
-                "height" if captured => format!("{}px", viewport.height),
-                "width" | "height" => "auto".into(),
-                "pointer-events" => "none".into(),
-                _ => String::new(),
-            };
+        Subject::ViewTransition(target) => {
+            return crate::view_transitions::computed(cx.page, element, &target, property);
         }
         Subject::Nothing => return String::new(),
     };

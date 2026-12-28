@@ -498,7 +498,7 @@ impl LayoutTree {
         }
     }
 
-    pub(crate) fn transform_about(
+    pub fn transform_about(
         style: &style::properties::ComputedValues,
         border: Rect,
         offset: impl FnOnce((f32, f32)) -> Option<euclid::default::Transform3D<f32>>,

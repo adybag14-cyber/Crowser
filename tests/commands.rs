@@ -8416,3 +8416,99 @@ fn text_clip_hit_testing_uses_glyph_outlines_and_tspan_positions() {
     ]);
     assert_eq!(out, json!(["40px", true, true, false, false]));
 }
+
+#[test]
+fn transition_pseudo_styles_keep_names_separate_and_inherit_timing() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+        :root::before{color:blue;animation-duration:9s}
+        :root::view-transition-group(card){animation-duration:4s;animation-fill-mode:forwards}
+        ::view-transition-old(*){opacity:0.25}
+        ::view-transition-old(card){opacity:0.5}
+    </style><body>"#,
+        "--script",
+        r#"
+       const css=s=>getComputedStyle(document.documentElement,'::view-transition-'+s);
+       [css('group(root)').animationDuration,css('group(card)').animationDuration,
+       css('old(card)').animationDuration,css('new(card)').animationFillMode,
+       css('old(card)').opacity,css('old(other)').opacity,css('image-pair(card)').position]"#,
+    ]);
+    assert_eq!(
+        out,
+        json!(["0.25s", "4s", "4s", "forwards", "0.5", "0.25", "absolute"])
+    );
+}
+
+#[test]
+fn paused_view_transition_can_paint_old_and_live_elements_on_independent_layers() {
+    let source = r#"<!doctype html><style>
+      body{margin:0} #one,#two{position:absolute;top:10px;width:24px;height:24px;background:red}
+      #one{view-transition-name:one;left:10px}
+      #two{view-transition-name:two;left:50px}
+      ::view-transition {background:lime}
+      ::view-transition-group(*) {animation-play-state:paused}
+      ::view-transition-group(root) {opacity:0}
+      ::view-transition-old(*) {animation:none;opacity:0}
+      ::view-transition-new(*) {animation:none;opacity:1}
+      ::view-transition-old(one) {opacity:1}
+      ::view-transition-new(one) {opacity:0}
+    </style><body><div id=one></div><div id=two></div><script>
+      document.startViewTransition(()=>{one.style.background=two.style.background='blue';one.style.left='82px'})
+    </script>"#;
+    let png = run(&[
+        "screenshot",
+        "--html",
+        source,
+        "--viewport",
+        "120x70",
+        "--animations",
+        "run",
+    ]);
+    let image = image::load_from_memory(&png).unwrap().to_rgb8();
+    assert_eq!(
+        [20, 60, 90].map(|x| image.get_pixel(x, 20).0),
+        [[255, 0, 0], [0, 0, 255], [0, 255, 0]]
+    );
+}
+
+#[test]
+fn transition_filters_capture_hits_and_preserves_the_unshared_document() {
+    let html = r#"<!doctype html><style>
+        html{view-transition-name:none} body{margin:0;background:gold}
+        #target{width:40px;height:40px;background:blue;position:relative;left:100px}
+        html:active-view-transition #target{view-transition-name:card;view-transition-class:important}
+        ::view-transition{pointer-events:none}
+        ::view-transition-group(*){animation-play-state:paused}
+        ::view-transition-group(card){pointer-events:auto}
+        ::view-transition-old(card.important){opacity:1;animation:none;border:4px solid red}
+        ::view-transition-old(*){opacity:0} ::view-transition-new(*){animation:none;opacity:0}
+        </style><div id=target></div>
+        <script>void target.offsetHeight;let transition=document.startViewTransition(()=>target.style.left="0px");</script>"#;
+    let out = json(&[
+        "eval",
+        "--html",
+        html,
+        "--script",
+        r#"
+      const at=x=>document.elementFromPoint(x,20).localName;
+      [at(20),at(120),getComputedStyle(target).viewTransitionName]
+    "#,
+    ]);
+    assert_eq!(out, json!(["body", "html", "card"]));
+    let bytes = run(&[
+        "screenshot",
+        "--html",
+        html,
+        "--animations",
+        "run",
+        "--viewport",
+        "180x80",
+    ]);
+    let im = image::load_from_memory(&bytes).unwrap().to_rgb8();
+    assert_eq!(
+        [10, 101, 122].map(|x| im.get_pixel(x, 20).0),
+        [[255, 215, 0], [255, 0, 0], [0, 0, 255]]
+    );
+}
