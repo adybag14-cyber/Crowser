@@ -519,6 +519,11 @@ pub fn inflight(page: &PageState) -> usize {
         + page.body_readers.borrow().len()
 }
 
+/// An inspector also needs to poll handshakes initiated from callbacks.
+pub fn has_sockets(page: &PageState) -> bool {
+    page.sockets.open(page) > 0 || page.sockets.connecting(page) > 0
+}
+
 /// How many WebSockets are open: the page may hear from them, but
 /// nothing says when.
 pub fn open_sockets(page: &PageState) -> usize {

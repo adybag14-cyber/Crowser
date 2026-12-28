@@ -113,8 +113,18 @@ fn run(mut options: Options, queue: mpsc::Receiver<Work>, busy: Busy) {
     let startup = options.no_first_page;
     loop {
         let mut deadline = None;
-        if let Some(shared) = browser.as_ref() {
+        if let Some(shared) = browser.as_mut() {
+            let (active, batches) = super::network::poll_sockets(shared);
+            if active {
+                deadline = Some(std::time::Instant::now() + Duration::from_millis(10));
+            }
             for client in clients.values_mut() {
+                let messages = client
+                    .connection
+                    .socket_messages(&batches, client.direct.as_deref());
+                if !messages.is_empty() {
+                    let _ = client.answers.send(Ok((messages, false, false)));
+                }
                 if client.connection.evaluations.is_empty() {
                     continue;
                 }
@@ -373,9 +383,11 @@ pub(super) fn serve_messages(
     let mut last_progress = std::time::Instant::now();
     let mut pending = 0usize;
     let mut waiting = false;
+    let mut observers = std::collections::HashSet::new();
     loop {
-        if pending > 0 {
-            if timeout.is_some_and(|budget| last_progress.elapsed() >= budget) {
+        let polling = pending > 0 || !observers.is_empty();
+        if polling {
+            if pending > 0 && timeout.is_some_and(|budget| last_progress.elapsed() >= budget) {
                 anyhow::bail!("timeout: waiting for page target");
             }
             match answers.recv_timeout(Duration::from_millis(2)) {
@@ -403,8 +415,8 @@ pub(super) fn serve_messages(
                 }
             }
         }
-        if waiting != (pending > 0) {
-            waiting = pending > 0;
+        if waiting != polling {
+            waiting = polling;
             ws.get_ref().set_read_timeout(if waiting {
                 Some(Duration::from_millis(6))
             } else {
@@ -436,6 +448,21 @@ pub(super) fn serve_messages(
         };
         if pending == 0 {
             last_progress = std::time::Instant::now();
+        }
+        let session = request["sessionId"].as_str().unwrap_or_default();
+        match request["method"].as_str() {
+            Some("Network.enable") => {
+                observers.insert(session.to_string());
+            }
+            Some("Network.disable") => {
+                observers.remove(session);
+            }
+            Some("Target.detachFromTarget") => {
+                if let Some(id) = request["params"]["sessionId"].as_str() {
+                    observers.remove(id);
+                }
+            }
+            _ => {}
         }
         submit(request).context("submitting browser command")?;
         pending += 1;

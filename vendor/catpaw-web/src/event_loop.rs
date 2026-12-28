@@ -589,7 +589,10 @@ pub fn run(cx: &mut Cx<'_>, limits: &LoopLimits) -> LoopReport {
             steps_at_silence = steps;
             socket_silence = Duration::ZERO;
         }
-        if net::open_sockets(cx.page) > 0 && socket_silence < SOCKET_GRACE {
+        if !cx.page.config.background_socket_poll
+            && net::open_sockets(cx.page) > 0
+            && socket_silence < SOCKET_GRACE
+        {
             let mut wait = Duration::from_millis(50).min(remaining);
             if let Some(t) = next {
                 wait = wait.min(Duration::from_secs_f64(((t - now) / 1000.0).max(0.0)));

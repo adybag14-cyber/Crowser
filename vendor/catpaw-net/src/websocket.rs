@@ -46,6 +46,7 @@ pub struct WsConnection {
     pub extensions: String,
     /// Response cookies are applied on the page's network turn.
     pub response_cookies: Option<(Url, http::HeaderMap)>,
+    pub handshake: Option<(u16, http::HeaderMap)>,
 }
 
 /// A message either way.
@@ -149,7 +150,13 @@ impl NetClient {
                         "WebSocket handshake with {host}:{port} failed: {e}"
                     ))
                 })?;
-            self.finish_websocket(stream, &cookie_url, response.headers(), protocols)
+            self.finish_websocket(
+                stream,
+                &cookie_url,
+                response.status().as_u16(),
+                response.headers(),
+                protocols,
+            )
         };
         tokio::time::timeout(deadline, establish)
             .await
@@ -258,14 +265,21 @@ impl NetClient {
         let channel = hyper::upgrade::on(&mut response).await.map_err(error)?;
         let io: Box<dyn FrameIo> = Box::new(TokioIo::new(channel));
         let stream = WebSocketStream::from_raw_socket(io, Role::Client, None).await;
-        self.finish_websocket(stream, &address, response.headers(), protocols)
-            .map(Some)
+        self.finish_websocket(
+            stream,
+            &address,
+            response.status().as_u16(),
+            response.headers(),
+            protocols,
+        )
+        .map(Some)
     }
 
     fn finish_websocket(
         &self,
         stream: WsStream,
         url: &Url,
+        status: u16,
         headers: &http::HeaderMap,
         protocols: &[String],
     ) -> Result<WsConnection, NetError> {
@@ -301,7 +315,20 @@ impl NetClient {
         } else {
             None
         };
+        let handshake = self.config().inspection.as_ref().map(|_| {
+            let mut safe = headers.clone();
+            for key in [
+                "set-cookie",
+                "set-cookie2",
+                "authorization",
+                "proxy-authorization",
+            ] {
+                safe.remove(key);
+            }
+            (status, safe)
+        });
         Ok(WsConnection {
+            handshake,
             response_cookies,
             stream,
             protocol: protocol.to_owned(),

@@ -134,6 +134,8 @@ pub struct PageConfig {
     pub locale_override: Option<String>,
     /// Controller-only virtual permissions. Never linked to platform services.
     pub permissions: Option<crate::permissions::PagePermissions>,
+    /// A controller drives idle sockets between commands.
+    pub background_socket_poll: bool,
     /// How long one run of script (a task with its microtasks, or a script
     /// element) may take before it is stopped with an uncatchable error;
     /// `None` lets it run forever.
@@ -188,6 +190,7 @@ impl Default for PageConfig {
             timezone_name: None,
             locale_override: None,
             permissions: None,
+            background_socket_poll: false,
             script_budget: Some(std::time::Duration::from_secs(10)),
             load_document_embeds: true,
             load_images: false,

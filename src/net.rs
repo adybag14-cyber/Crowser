@@ -179,6 +179,7 @@ impl Session {
         let mut opt = PageOptions::default();
         opt.page.inspector_console = j.observe_http;
         opt.page.permissions.clone_from(&j.permissions);
+        opt.page.background_socket_poll = j.observe_http;
         opt.page.timezone_name = j.emulation["timezoneId"].as_str().map(str::to_owned);
         opt.page.locale_override = j.emulation["locale"].as_str().map(str::to_owned);
         opt.page

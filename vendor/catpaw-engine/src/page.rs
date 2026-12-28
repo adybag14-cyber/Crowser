@@ -3044,6 +3044,25 @@ impl Page {
         let _ = self.current_boa().context().replace_host_interrupt(value);
     }
 
+    /// Keep a controller's open sockets moving between commands without
+    /// advancing virtual timers or waiting for an idle connection to close.
+    pub fn poll_open_sockets(&mut self) -> bool {
+        let mut active = false;
+        for boa in std::iter::once(&mut self.boa)
+            .chain(self.frames.iter_mut().map(|f| &mut f.boa))
+            .chain(self.workers.iter_mut().map(|w| &mut w.boa))
+        {
+            if !catpaw_web::net::has_sockets(boa.page()) {
+                continue;
+            }
+            boa.with_cx(|cx| {
+                catpaw_web::net::deliver(cx, Some(std::time::Duration::ZERO));
+            });
+            active |= catpaw_web::net::has_sockets(boa.page());
+        }
+        active
+    }
+
     pub fn position_changed(&mut self) -> Result<(), String> {
         self.current_boa().position_changed()
     }

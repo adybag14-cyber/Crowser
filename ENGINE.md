@@ -669,3 +669,7 @@ The global CDP offline rule suppresses new HTTP and WebSocket connections for a 
 ## 0.3.0-dev.129 development
 
 Attached CDP clients can grant, set and reset geolocation and clipboard permissions. The application keeps text in memory within a browser context and limits it to 4 MiB. Coordinates come exclusively from the emulation command. The host clipboard and GPS are never accessed. Permission change events, binary clipboard data and the full Geolocation API remain incomplete.
+
+## 0.3.0-dev.130 development
+
+Browser and page controllers poll active sockets between commands. Network observers receive creation, selected handshake headers, status, text and binary frames, errors and closure. The inspector retains at most 128 entries or 4 MiB per page and skips payloads larger than 1 MiB. Observations represent application messages after fragmentation handling. Nested target sessions receive their own detach events. CLI and WPT socket idle handling is unchanged.

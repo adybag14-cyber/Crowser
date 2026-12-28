@@ -310,8 +310,38 @@ pub struct Observation {
 /// serialized into session state or written to disk.
 #[derive(Default, Clone)]
 pub struct NetworkLog(std::sync::Arc<std::sync::Mutex<Observations>>);
+/// Bounded, opt-in records of actual WebSocket exchanges.
+pub enum SocketActivity {
+    Created {
+        url: Url,
+        origin: String,
+        protocols: String,
+    },
+    Opened {
+        status: u16,
+        headers: HeaderMap,
+    },
+    Frame {
+        sent: bool,
+        binary: bool,
+        data: Vec<u8>,
+    },
+    Closed {
+        error: Option<String>,
+    },
+}
+
+pub struct SocketRecord {
+    pub token: u64,
+    pub instant: Instant,
+    pub wall: std::time::SystemTime,
+    pub activity: SocketActivity,
+}
+
 #[derive(Default)]
 struct Observations {
+    sockets: std::collections::VecDeque<(usize, SocketRecord)>,
+    socket_bytes: usize,
     offline: bool,
     events: std::collections::VecDeque<(usize, Observation)>,
     bytes: usize,
@@ -331,6 +361,49 @@ impl NetworkLog {
 
     pub(crate) fn offline(&self) -> bool {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).offline
+    }
+
+    pub fn record_socket(&self, token: u64, activity: SocketActivity) {
+        let len = match &activity {
+            SocketActivity::Created {
+                url,
+                origin,
+                protocols,
+            } => url.as_str().len() + origin.len() + protocols.len(),
+            SocketActivity::Opened { headers, .. } => headers
+                .iter()
+                .map(|(n, v)| n.as_str().len() + v.as_bytes().len())
+                .sum(),
+            SocketActivity::Frame { data, .. } => data.len(),
+            SocketActivity::Closed { error } => error.as_ref().map_or(0, String::len),
+        };
+        if len > 1024 * 1024 {
+            return;
+        }
+        let mut log = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        while log.sockets.len() >= 128 || log.socket_bytes + len > 4 * 1024 * 1024 {
+            if let Some((bytes, _)) = log.sockets.pop_front() {
+                log.socket_bytes -= bytes;
+            } else {
+                break;
+            }
+        }
+        log.socket_bytes += len;
+        log.sockets.push_back((
+            len,
+            SocketRecord {
+                token,
+                instant: Instant::now(),
+                wall: std::time::SystemTime::now(),
+                activity,
+            },
+        ));
+    }
+
+    pub fn take_sockets(&self) -> Vec<SocketRecord> {
+        let mut log = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        log.socket_bytes = 0;
+        log.sockets.drain(..).map(|(_, e)| e).collect()
     }
 
     fn push(&self, entry: Observation) {

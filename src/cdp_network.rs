@@ -230,3 +230,122 @@ impl Connection {
         }
     }
 }
+
+pub(super) struct SocketBatch {
+    target: String,
+    epoch: u64,
+    records: Vec<catpaw_net::client::SocketRecord>,
+}
+
+/// A browser may have several attached clients. Drain each transport once
+/// and distribute its records only to sessions observing that target.
+pub(super) fn poll_sockets(browser: &mut crate::browser::Browser) -> (bool, Vec<SocketBatch>) {
+    let mut active = false;
+    let mut batches = Vec::new();
+    for (target, tab) in &mut browser.tabs {
+        let Some(log) = tab.options.net.inspection.as_ref() else {
+            continue;
+        };
+        let crate::page::Content::Live(page) = &mut tab.content else {
+            continue;
+        };
+        active |= page.poll_open_sockets();
+        let records = log.take_sockets();
+        if !records.is_empty() {
+            batches.push(SocketBatch {
+                target: target.clone(),
+                epoch: page.state().epoch,
+                records,
+            });
+        }
+    }
+    (active, batches)
+}
+
+impl Connection {
+    pub(super) fn socket_messages(&self, batches: &[SocketBatch], direct: Option<&str>) -> Vec<V> {
+        use catpaw_net::client::SocketActivity;
+        let mut out = Vec::new();
+        for batch in batches {
+            let sessions = self
+                .attached
+                .iter()
+                .filter(|(_, id)| **id == batch.target)
+                .map(|(id, _)| id.as_str())
+                .chain((direct == Some(batch.target.as_str())).then_some(""));
+            for sid in sessions.filter(|sid| self.enabled.contains(&format!("{sid}:network"))) {
+                for record in &batch.records {
+                    let id = format!("socket-{}-{}", batch.epoch, record.token);
+                    let at = self.at(record.instant);
+                    let mut event = |method: &str, mut params: V| {
+                        params["requestId"] = id.as_str().into();
+                        let mut message = json!({"method":method,"params":params});
+                        if !sid.is_empty() {
+                            message["sessionId"] = sid.into();
+                        }
+                        out.push(message);
+                    };
+                    match &record.activity {
+                        SocketActivity::Created {
+                            url,
+                            origin,
+                            protocols,
+                        } => {
+                            event(
+                                "Network.webSocketCreated",
+                                json!({"url":url.as_str(),"initiator":{"type":"script"}}),
+                            );
+                            let mut headers = json!({"Origin":origin});
+                            if !protocols.is_empty() {
+                                headers["Sec-WebSocket-Protocol"] = protocols.as_str().into();
+                            }
+                            event(
+                                "Network.webSocketWillSendHandshakeRequest",
+                                json!({"timestamp":at,
+                                "wallTime":record.wall.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs_f64(),
+                                "request":{"headers":headers}}),
+                            );
+                        }
+                        SocketActivity::Opened { status, headers } => {
+                            let text = match status {
+                                101 => "Switching Protocols",
+                                200 => "OK",
+                                _ => "",
+                            };
+                            event(
+                                "Network.webSocketHandshakeResponseReceived",
+                                json!({"timestamp":at,
+                                "response":{"status":status,"statusText":text,"headers":fields(headers)}}),
+                            );
+                        }
+                        SocketActivity::Frame { sent, binary, data } => {
+                            let payload = if *binary {
+                                STANDARD.encode(data)
+                            } else {
+                                String::from_utf8_lossy(data).into_owned()
+                            };
+                            event(
+                                if *sent {
+                                    "Network.webSocketFrameSent"
+                                } else {
+                                    "Network.webSocketFrameReceived"
+                                },
+                                json!({"timestamp":at,"response":{"opcode":if *binary{2}else{1},"mask":sent,"payloadData":payload}}),
+                            );
+                        }
+                        SocketActivity::Closed { error } => {
+                            if let Some(message) = error {
+                                event(
+                                    "Network.webSocketFrameError",
+                                    json!({"timestamp":at,"errorMessage":message}),
+                                );
+                            }
+                            event("Network.webSocketClosed", json!({"timestamp":at}));
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+}

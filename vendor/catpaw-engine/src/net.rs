@@ -190,7 +190,7 @@ pub struct EngineNet {
     prefetched: RefCell<HashMap<String, tokio::task::JoinHandle<NetResult>>>,
     /// Open sockets: what to send them, and whether the handshake is still
     /// pending (then the socket counts as in flight).
-    sockets: RefCell<HashMap<u64, (UnboundedSender<WsOutbound>, bool)>>,
+    sockets: RefCell<HashMap<u64, (UnboundedSender<WsOutbound>, bool, u64)>>,
     /// Socket events taken from the channel while polling for responses.
     socket_events: RefCell<Vec<(u64, WsEvent)>>,
     streaming: RefCell<HashSet<u64>>,
@@ -925,7 +925,7 @@ impl EngineNet {
         }
         self.ready.borrow_mut().clear();
         self.documents.borrow_mut().clear();
-        for (_, (out, _)) in self.sockets.borrow_mut().drain() {
+        for (_, (out, _, _)) in self.sockets.borrow_mut().drain() {
             let _ = out.send(WsOutbound::Close {
                 code: Some(1001),
                 reason: "going away".to_string(),
@@ -1141,6 +1141,23 @@ impl EngineNet {
                 }
             }
             HostEvent::Socket(token, event) => {
+                if let Some(log) = &self.client.config().inspection
+                    && let Some(&(_, _, token)) = self.sockets.borrow().get(&token)
+                {
+                    use catpaw_net::client::SocketActivity;
+                    match &event {
+                        WsEvent::Close { .. } => {
+                            log.record_socket(token, SocketActivity::Closed { error: None })
+                        }
+                        WsEvent::Error(reason) => log.record_socket(
+                            token,
+                            SocketActivity::Closed {
+                                error: Some(reason.clone()),
+                            },
+                        ),
+                        _ => {}
+                    }
+                }
                 let mut sockets = self.sockets.borrow_mut();
                 match &event {
                     WsEvent::Open { .. } => {
@@ -1328,7 +1345,7 @@ impl NetHost for EngineNet {
                 .sockets
                 .borrow()
                 .values()
-                .filter(|(_, connecting)| *connecting)
+                .filter(|(_, connecting, _)| *connecting)
                 .count()
     }
 
@@ -1367,9 +1384,26 @@ impl NetHost for EngineNet {
         let token = self.next_token.get();
         self.next_token.set(token + 1);
         let (out_tx, mut out_rx) = unbounded_channel::<WsOutbound>();
-        self.sockets.borrow_mut().insert(token, (out_tx, true));
+        // Each frame has its own network token sequence. Inspection shares one log.
+        static NEXT_SOCKET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let socket_id = NEXT_SOCKET.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.sockets
+            .borrow_mut()
+            .insert(token, (out_tx, true, socket_id));
         let client = self.client.clone();
         let tx = self.tx.clone();
+        use catpaw_net::client::SocketActivity;
+        let observer = client.config().inspection.clone();
+        if let Some(log) = &observer {
+            log.record_socket(
+                socket_id,
+                SocketActivity::Created {
+                    url: public_url.clone(),
+                    origin: origin.clone(),
+                    protocols: protocols.join(", "),
+                },
+            );
+        }
         self.record(&NetRequest::get(public_url, RequestKind::Other));
         self.runtime.spawn(async move {
             let mut connection = match client.websocket(&url, &protocols, Some(&origin)).await {
@@ -1379,6 +1413,9 @@ impl NetHost for EngineNet {
                     return;
                 }
             };
+            if let (Some(log),Some((status,headers)))=(&observer,connection.handshake.take()) {
+                log.record_socket(socket_id,SocketActivity::Opened{status,headers});
+            }
             if let Some(response)=connection.response_cookies.take(){
                 let _=tx.send(HostEvent::SocketCookies(token,Box::new(response)));
             }
@@ -1396,9 +1433,15 @@ impl NetHost for EngineNet {
                 tokio::select! {
                     incoming = connection.next() => match incoming {
                         Some(Ok(WsMessage::Text(text))) => {
+                            if let Some(log)=&observer && text.len()<=1024*1024 {
+                                log.record_socket(socket_id,SocketActivity::Frame{sent:false,binary:false,data:text.as_bytes().to_vec()});
+                            }
                             let _ = tx.send(HostEvent::Socket(token, WsEvent::Text(text)));
                         }
                         Some(Ok(WsMessage::Binary(bytes))) => {
+                            if let Some(log)=&observer && bytes.len()<=1024*1024 {
+                                log.record_socket(socket_id,SocketActivity::Frame{sent:false,binary:true,data:bytes.as_slice().to_vec()});
+                            }
                             let _ = tx.send(HostEvent::Socket(token, WsEvent::Binary(bytes)));
                         }
                         Some(Ok(WsMessage::Close { code, reason })) => {
@@ -1425,18 +1468,26 @@ impl NetHost for EngineNet {
                     },
                     outgoing = out_rx.recv() => match outgoing {
                         Some(WsOutbound::Text(text)) => {
+                            let frame=observer.as_ref().filter(|_| text.len()<=1024*1024).map(|log|(log,text.as_bytes().to_vec()));
                             let len = text.len() as u64;
                             if let Err(e) = connection.send(WsMessage::Text(text)).await {
                                 let _ = tx.send(HostEvent::Socket(token, WsEvent::Error(e)));
                                 return;
                             }
+                            if let Some((log,data))=frame {
+                                log.record_socket(socket_id,SocketActivity::Frame{sent:true,binary:false,data});
+                            }
                             let _ = tx.send(HostEvent::Socket(token, WsEvent::Sent(len)));
                         }
                         Some(WsOutbound::Binary(bytes)) => {
+                            let frame=observer.as_ref().filter(|_| bytes.len()<=1024*1024).map(|log|(log,bytes.as_slice().to_vec()));
                             let len = bytes.len() as u64;
                             if let Err(e) = connection.send(WsMessage::Binary(bytes)).await {
                                 let _ = tx.send(HostEvent::Socket(token, WsEvent::Error(e)));
                                 return;
+                            }
+                            if let Some((log,data))=frame {
+                                log.record_socket(socket_id,SocketActivity::Frame{sent:true,binary:true,data});
                             }
                             let _ = tx.send(HostEvent::Socket(token, WsEvent::Sent(len)));
                         }
@@ -1457,7 +1508,7 @@ impl NetHost for EngineNet {
     }
 
     fn ws_send(&self, token: u64, message: WsOutbound) {
-        if let Some((sender, _)) = self.sockets.borrow().get(&token) {
+        if let Some((sender, _, _)) = self.sockets.borrow().get(&token) {
             let _ = sender.send(message);
         }
     }

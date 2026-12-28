@@ -70,6 +70,7 @@ struct Connection {
     events: Vec<V>,
     sid: String,
     attached: HashMap<String, String>,
+    session_parents: HashMap<String, String>,
     discover: bool,
     auto: bool,
     runtimes: HashSet<String>,
@@ -135,6 +136,7 @@ impl Connection {
             events: vec![],
             sid: String::new(),
             attached: HashMap::new(),
+            session_parents: HashMap::new(),
             discover: false,
             auto: false,
             runtimes: HashSet::new(),
@@ -199,6 +201,7 @@ impl Connection {
         } else {
             String::new()
         };
+        self.session_parents.insert(sid.clone(), parent.clone());
         self.send(
             &parent,
             "Target.attachedToTarget",
@@ -207,6 +210,7 @@ impl Connection {
         sid
     }
     fn release_session(&mut self, sid: &str) {
+        self.session_parents.remove(sid);
         self.runtimes.remove(sid);
         self.worlds.remove(sid);
         self.intercepts.remove(sid);
@@ -244,8 +248,10 @@ impl Connection {
             .collect();
         for sid in sessions {
             self.attached.remove(&sid);
+            let parent = self.session_parents.remove(&sid).unwrap_or_default();
             self.release_session(&sid);
-            self.root(
+            self.send(
+                &parent,
                 "Target.detachedFromTarget",
                 json!({"sessionId":sid,"targetId":id}),
             )
@@ -838,9 +844,11 @@ impl Connection {
             }
             "Target.detachFromTarget" => {
                 let id = s("sessionId");
+                let parent = self.session_parents.remove(id).unwrap_or_default();
                 self.release_session(id);
                 if let Some(t) = self.attached.remove(id) {
-                    self.root(
+                    self.send(
+                        &parent,
                         "Target.detachedFromTarget",
                         json!({"sessionId":id,"targetId":t}),
                     )

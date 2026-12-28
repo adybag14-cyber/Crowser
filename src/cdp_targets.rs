@@ -146,7 +146,15 @@ impl Targets {
                     return;
                 }
                 let mut clients = BTreeMap::<u64, Reply>::new();
+                let mut observing = std::collections::BTreeSet::new();
                 while alive.load(Ordering::Acquire) {
+                    let (active, batches) = super::network::poll_sockets(&mut page.b);
+                    let messages = page.socket_messages(&batches, Some(&page.b.current));
+                    if !messages.is_empty() {
+                        for client in observing.iter().filter_map(|id| clients.get(id)) {
+                            let _ = client.send(Ok((messages.clone(), false, false)));
+                        }
+                    }
                     for (id, response) in page.ready_evaluations(None) {
                         if let Some(client) = clients.get(&id) {
                             let _ = client.send(Ok((vec![response], false, true)));
@@ -156,11 +164,28 @@ impl Targets {
                     let wait = until.map_or(Duration::from_secs(900), |d| {
                         d.saturating_duration_since(std::time::Instant::now())
                     });
+                    let wait = if active {
+                        wait.min(Duration::from_millis(10))
+                    } else {
+                        wait
+                    };
                     match queue.recv_timeout(wait) {
                         Ok(Action::Run(client, command, reply)) => {
                             clients.entry(client).or_insert_with(|| reply.clone());
                             let pending = page.evaluations.len();
+                            match command["method"].as_str() {
+                                Some("Network.enable") => {
+                                    observing.insert(client);
+                                }
+                                Some("Network.disable") => {
+                                    observing.remove(&client);
+                                }
+                                _ => {}
+                            }
                             let messages = page.handle(command);
+                            if !observing.is_empty() {
+                                page.enabled.insert(":network".into());
+                            }
                             let complete = page.evaluations.len() == pending;
                             if !complete && let Some(wait) = page.evaluations.last_mut() {
                                 wait.client = client;
@@ -174,9 +199,15 @@ impl Targets {
                         }
                         Ok(Action::Disconnect(id)) => {
                             clients.remove(&id);
+                            observing.remove(&id);
+                            if observing.is_empty() {
+                                page.enabled.remove(":network");
+                            }
                             page.evaluations.retain(|e| e.client != id);
                         }
-                        Err(mpsc::RecvTimeoutError::Timeout) if until.is_some() => continue,
+                        Err(mpsc::RecvTimeoutError::Timeout) if active || until.is_some() => {
+                            continue;
+                        }
                         Ok(Action::Close) | Err(_) => break,
                     }
                 }

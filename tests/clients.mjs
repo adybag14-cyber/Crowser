@@ -13,6 +13,11 @@ const fixture = createServer((req, res) => {
   res.setHeader('Content-Type', 'text/html;charset=utf-8');
   res.end('<!doctype html><title>Menu</title><body><h1>Tea</h1><button id="go" onclick="document.querySelector(\'h1\').textContent=\'Done\'">Go</button><script>document.title+="!"</script></body>');
 });
+const {WebSocketServer} = require("ws");
+const echo = new WebSocketServer({server:fixture,path:"/echo"});
+echo.on("connection", socket => socket.on("message", (payload,binary) => {
+  setTimeout(()=>{if(socket.readyState===1) socket.send(payload,{binary});},75);
+}));
 fixture.listen(0, '127.0.0.1');
 await once(fixture, 'listening');
 const url = 'http://127.0.0.1:' + fixture.address().port;
@@ -53,6 +58,33 @@ async function browserTest(name) {
       assert.equal(page.url(),url+'/second');
       console.log(name,'navigation history passed');
       if (name === 'playwright') {
+        const cdp=await page.context().newCDPSession(page);
+        await cdp.send("Network.enable");
+        const events=[];
+        for (const name of ["Created","HandshakeResponseReceived","FrameSent","FrameReceived","Closed"])
+          cdp.on("Network.webSocket"+name, event=>events.push({name,...event}));
+        const closed=once(cdp,"Network.webSocketClosed",{signal:AbortSignal.timeout(5000)});
+        await page.evaluate(()=>{
+          window.received=[];
+          const socket = new WebSocket(location.origin.replace("http:","ws:")+"/echo");
+          socket.binaryType="arraybuffer";
+          socket.onopen=()=>{socket.send("hello");socket.send(new Uint8Array([0,255,3]));};
+          socket.onmessage=e=>{
+            received.push(typeof e.data==="string"?e.data:Array.from(new Uint8Array(e.data)));
+            if (received.length===2) socket.close();
+          };
+        });
+        // No intervening browser command should be needed to receive frames.
+        await closed;
+        assert.deepEqual(await page.evaluate(()=>received),["hello",[0,255,3]]);
+        assert.equal(new Set(events.map(e=>e.requestId)).size,1);
+        assert.equal(events.find(e=>e.name==="HandshakeResponseReceived").response.status,101);
+        for (const direction of ["FrameSent","FrameReceived"]) {
+          assert.deepEqual(events.filter(e=>e.name===direction).map(e=>[e.response.opcode,e.response.payloadData]),
+            [[1,"hello"],[2,"AP8D"]]);
+        }
+        await cdp.detach();
+        console.log("Idle CDP socket, handshake, text and binary frames passed");
         await page.route('**/intercept',r=>r.fulfill({status:201,contentType:'text/html',body:'<title>Routed</title><h1>From interceptor</h1>'}));
       } else {
         await page.setRequestInterception(true);
