@@ -617,3 +617,7 @@ CSS and SVG hits now respect ancestor clip paths. The hit test resolves basic sh
 ## 0.3.0-dev.116 preview
 
 The [published preview](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.116) includes the engine work from dev.99 through dev.116. Its ten archives target x64 and ARM64. The [full WPT results](bench/wpt/0.3.0-dev.116/README.md), [client checks](bench/dev/CONTROLLER.md) and [speed measurements](bench/dev/0.3.0-dev.116-repeat.md) use one native Linux x64 build of the same source. The WPT leads over Blood are specific to the selected tests. Chromium still passes thousands of files missing here.
+
+## 0.3.0-dev.117 development
+
+The controller keeps pending evaluations on their owning thread and routes replies back to the originating client. Later commands can fulfill or reject a promise without replaying its expression. The controller cancels host callbacks on abandonment, enforces deadlines and discards results after a realm is replaced. Network interception retains its prior continuation path. Automatic background execution is still limited.

@@ -366,6 +366,45 @@ pub struct FrameInfo {
     pub element: Option<NodeId>,
 }
 
+/// A debugger command can observe an unresolved promise after the event
+/// loop becomes idle. Keep its result on this page's owning thread.
+pub struct Inspection {
+    state: std::rc::Weak<PageState>,
+    frame: FrameId,
+    token: u64,
+    slot: Rc<RefCell<Option<Result<String, String>>>>,
+}
+
+impl Inspection {
+    /// Return the mapped response once. A navigation invalidates the
+    /// old realm even if the replacement document has the same URL.
+    pub fn poll(&self, page: &Page) -> Option<Result<String, String>> {
+        if !page
+            .frame_state(self.frame)
+            .is_some_and(|p| self.state.ptr_eq(&Rc::downgrade(p)))
+        {
+            return Some(Err("Execution context was destroyed.".into()));
+        }
+        self.slot.borrow_mut().take()
+    }
+    pub fn frame(&self) -> FrameId {
+        self.frame
+    }
+}
+
+impl Drop for Inspection {
+    fn drop(&mut self) {
+        if let Some(page) = self.state.upgrade() {
+            promises::unwatch(&page, self.token);
+        }
+    }
+}
+
+pub enum InspectionResult {
+    Ready(String),
+    Pending(Inspection),
+}
+
 /// A loaded page. Lives on the thread that created it.
 pub struct Page {
     // Dropped before `net`: the page state refers to it.
@@ -3012,6 +3051,23 @@ impl Page {
         timeout: Option<std::time::Duration>,
         encode_text: fn(String) -> String,
     ) -> Result<String, String> {
+        match self.begin_inspection(source, url, mapper, limits, timeout, encode_text)? {
+            InspectionResult::Ready(value) => Ok(value),
+            InspectionResult::Pending(_) => Err("the promise did not settle".into()),
+        }
+    }
+
+    /// Evaluate once. Pending results may be fulfilled by a subsequent
+    /// input event, another inspector command or a frame task.
+    pub fn begin_inspection(
+        &mut self,
+        source: &str,
+        url: &str,
+        mapper: &str,
+        limits: &LoopLimits,
+        timeout: Option<std::time::Duration>,
+        encode_text: fn(String) -> String,
+    ) -> Result<InspectionResult, String> {
         let runtime = self.current_boa().runtime().clone();
         let result = self.current_boa().with_cx(|cx| {
             let transform = cx
@@ -3040,10 +3096,40 @@ impl Page {
                 .map_err(|e| cx.script.describe_exception(&e))
         })?;
         match result {
-            Ok(value) => self.await_value(value, limits),
+            Ok(value) => {
+                let frame = self.current_frame();
+                let state = Rc::downgrade(self.current_boa().page());
+                let slot = Rc::new(RefCell::new(None));
+                let write = Rc::downgrade(&slot);
+                let token = self.current_boa().with_cx(|cx| {
+                    promises::watch(cx, value, move |cx, result| {
+                        if let Some(slot) = write.upgrade() {
+                            *slot.borrow_mut() = Some(match result {
+                                Ok(value) => Ok(cx.script.display(&[value])),
+                                Err(reason) => Err(format!(
+                                    "the promise was rejected: {}",
+                                    cx.script.display(&[reason])
+                                )),
+                            });
+                        }
+                    })
+                });
+                let inspection = Inspection {
+                    state,
+                    frame,
+                    slot,
+                    token,
+                };
+                self.settle(limits);
+                let ready = inspection.slot.borrow_mut().take();
+                match ready {
+                    Some(value) => value.map(InspectionResult::Ready),
+                    None => Ok(InspectionResult::Pending(inspection)),
+                }
+            }
             Err(text) => {
                 self.settle(limits);
-                Ok(encode_text(text))
+                Ok(InspectionResult::Ready(encode_text(text)))
             }
         }
     }

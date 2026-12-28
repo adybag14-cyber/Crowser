@@ -571,3 +571,7 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 
 - [x] Dev.116. Recover SVG hit-test coverage and pass all eight masking hit tests in the debug directory check.
 - [x] Rebuild dev.116 natively and for the ten portable targets. Check all 50,743 WPT IDs, extracted data and controller cases. Compare both timing sample sizes on the same native executable.
+
+## Controller follow-up
+
+- [x] Dev.117. Preserve live promises for later CDP commands and handle selector timeouts on both browser and page transports. Keep the dev.116 measurement separate.

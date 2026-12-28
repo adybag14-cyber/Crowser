@@ -30,7 +30,7 @@ struct Executing {
 }
 type Busy = Arc<Mutex<Option<Executing>>>;
 // A dialog event can precede the reply to the command that opened it.
-type Answer = Result<(Vec<V>, bool, bool)>;
+pub(super) type Answer = Result<(Vec<V>, bool, bool)>;
 enum Work {
     Connect(u64, Option<String>, mpsc::Sender<Answer>),
     Command(u64, V),
@@ -111,7 +111,34 @@ fn run(mut options: Options, queue: mpsc::Receiver<Work>, busy: Busy) {
     let mut clients: HashMap<u64, Client> = HashMap::new();
     let mut browser = None;
     let startup = options.no_first_page;
-    while let Ok(item) = queue.recv() {
+    loop {
+        let mut deadline = None;
+        if let Some(shared) = browser.as_ref() {
+            for client in clients.values_mut() {
+                if client.connection.evaluations.is_empty() {
+                    continue;
+                }
+                for (_, response) in client.connection.ready_evaluations(Some(shared)) {
+                    let _ = client.answers.send(Ok((vec![response], false, true)));
+                }
+                for wait in &client.connection.evaluations {
+                    deadline = Some(
+                        deadline.map_or(wait.until, |d: std::time::Instant| d.min(wait.until)),
+                    );
+                }
+            }
+        }
+        let item = if let Some(deadline) = deadline {
+            match queue.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+            {
+                Ok(item) => item,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        } else {
+            let Ok(item) = queue.recv() else { break };
+            item
+        };
         match item {
             Work::Connect(id, direct, answers) => {
                 // Only the first connection creates an initial page. Later
@@ -264,14 +291,16 @@ fn run(mut options: Options, queue: mpsc::Receiver<Work>, busy: Busy) {
                         },
                     ));
                 }
+                let outstanding = c.evaluations.len();
                 let messages = c.handle(message);
+                let complete = c.evaluations.len() == outstanding;
                 if let Some(page) = dialog_page {
                     page.dialog_callback.borrow_mut().take();
                 }
                 *busy.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 c.interrupt = None;
                 std::mem::swap(shared, &mut c.b);
-                let _ = client.answers.send(Ok((messages, c.end, true)));
+                let _ = client.answers.send(Ok((messages, c.end, complete)));
             }
         }
     }
@@ -326,17 +355,33 @@ impl Peer {
     }
 }
 
-pub(super) fn serve(state: &State, path: &str, mut ws: WebSocket<TcpStream>) -> Result<()> {
+pub(super) fn serve(state: &State, path: &str, ws: WebSocket<TcpStream>) -> Result<()> {
     let direct = path.strip_prefix("/devtools/page/").map(str::to_owned);
     let peer = state.cdp_hub.connect(state, direct)?;
+    serve_messages(ws, &peer.answers, |value| peer.submit(value), None)
+}
+
+/// An unresolved Runtime promise must leave the socket available for a
+/// second command that delivers the input or completes the page action.
+pub(super) fn serve_messages(
+    mut ws: WebSocket<TcpStream>,
+    answers: &mpsc::Receiver<Answer>,
+    mut submit: impl FnMut(V) -> Result<()>,
+    timeout: Option<Duration>,
+) -> Result<()> {
     let normal = ws.get_ref().read_timeout()?;
+    let mut last_progress = std::time::Instant::now();
     let mut pending = 0usize;
     let mut waiting = false;
     loop {
         if pending > 0 {
-            match peer.answers.recv_timeout(Duration::from_millis(2)) {
+            if timeout.is_some_and(|budget| last_progress.elapsed() >= budget) {
+                anyhow::bail!("timeout: waiting for page target");
+            }
+            match answers.recv_timeout(Duration::from_millis(2)) {
                 Ok(answer) => {
                     let (messages, end, complete) = answer?;
+                    last_progress = std::time::Instant::now();
                     for msg in messages {
                         ws.write(Message::Text(msg.to_string().into()))?;
                     }
@@ -389,7 +434,10 @@ pub(super) fn serve(state: &State, path: &str, mut ws: WebSocket<TcpStream>) -> 
             ))?;
             continue;
         };
-        peer.submit(request).context("submitting browser command")?;
+        if pending == 0 {
+            last_progress = std::time::Instant::now();
+        }
+        submit(request).context("submitting browser command")?;
         pending += 1;
     }
     let _ = ws.close(None);

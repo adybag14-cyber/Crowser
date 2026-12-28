@@ -26,11 +26,28 @@ pub fn when_settled(
     value: Value,
     f: impl FnOnce(&mut Cx<'_>, Result<Value, Value>) + 'static,
 ) {
+    watch(cx, value, f);
+}
+
+/// Like when_settled, with a token to stop retaining the host callback
+/// when an external consumer goes away before the promise settles.
+pub fn watch(
+    cx: &mut Cx<'_>,
+    value: Value,
+    f: impl FnOnce(&mut Cx<'_>, Result<Value, Value>) + 'static,
+) -> u64 {
     let reactions = &cx.page.reactions;
     let token = reactions.next.get();
     reactions.next.set(token + 1);
     reactions.pending.borrow_mut().insert(token, Box::new(f));
     cx.script.react(&value, token);
+    token
+}
+
+/// Stop watching without rejecting or modifying the page's promise.
+pub fn unwatch(page: &crate::PageState, token: u64) {
+    let removed = page.reactions.pending.borrow_mut().remove(&token);
+    drop(removed);
 }
 
 /// Called by the script host when the promise behind `token` settled.

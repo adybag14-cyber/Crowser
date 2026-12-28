@@ -5,13 +5,14 @@ use super::{Connection, Request, Response, State};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value as V, json};
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
-type Reply = mpsc::Sender<(Vec<V>, bool)>;
+type Reply = mpsc::Sender<super::hub::Answer>;
 enum Action {
-    Run(V, Reply),
+    Run(u64, V, Reply),
+    Disconnect(u64),
     Close,
 }
 
@@ -29,17 +30,26 @@ impl Drop for Lifetime {
 }
 
 impl Target {
-    pub(super) fn run(&self, request: V, timeout: u64) -> Result<(Vec<V>, bool)> {
-        ensure!(
-            self.alive.load(Ordering::Acquire),
-            "not_found: target closed"
-        );
+    pub(super) fn serve(&self, ws: super::WebSocket<super::TcpStream>, timeout: u64) -> Result<()> {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let client = NEXT.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel();
-        self.commands
-            .try_send(Action::Run(request, tx))
-            .map_err(|_| anyhow::anyhow!("busy: page target unavailable"))?;
-        rx.recv_timeout(Duration::from_millis(timeout))
-            .context("timeout: waiting for page target")
+        let result = super::hub::serve_messages(
+            ws,
+            &rx,
+            |request| {
+                ensure!(
+                    self.alive.load(Ordering::Acquire),
+                    "not_found: target closed"
+                );
+                self.commands
+                    .try_send(Action::Run(client, request, tx.clone()))
+                    .map_err(|_| anyhow::anyhow!("busy: page target unavailable"))
+            },
+            Some(Duration::from_millis(timeout)),
+        );
+        let _ = self.commands.try_send(Action::Disconnect(client));
+        result
     }
 }
 
@@ -135,19 +145,43 @@ impl Targets {
                 if send.send(Ok(())).is_err() {
                     return;
                 }
-                while let Ok(Action::Run(command, reply)) =
-                    queue.recv_timeout(Duration::from_secs(900))
-                {
-                    if !alive.load(Ordering::Acquire) {
-                        break;
+                let mut clients = BTreeMap::<u64, Reply>::new();
+                while alive.load(Ordering::Acquire) {
+                    for (id, response) in page.ready_evaluations(None) {
+                        if let Some(client) = clients.get(&id) {
+                            let _ = client.send(Ok((vec![response], false, true)));
+                        }
                     }
-                    let messages = page.handle(command);
-                    refresh(&page);
-                    let end = page.end || page.b.tabs.is_empty();
-                    let _ = reply.send((messages, end));
-                    if end {
-                        break;
+                    let until = page.evaluations.iter().map(|e| e.until).min();
+                    let wait = until.map_or(Duration::from_secs(900), |d| {
+                        d.saturating_duration_since(std::time::Instant::now())
+                    });
+                    match queue.recv_timeout(wait) {
+                        Ok(Action::Run(client, command, reply)) => {
+                            clients.entry(client).or_insert_with(|| reply.clone());
+                            let pending = page.evaluations.len();
+                            let messages = page.handle(command);
+                            let complete = page.evaluations.len() == pending;
+                            if !complete && let Some(wait) = page.evaluations.last_mut() {
+                                wait.client = client;
+                            }
+                            refresh(&page);
+                            let end = page.end || page.b.tabs.is_empty();
+                            let _ = reply.send(Ok((messages, end, complete)));
+                            if end {
+                                break;
+                            }
+                        }
+                        Ok(Action::Disconnect(id)) => {
+                            clients.remove(&id);
+                            page.evaluations.retain(|e| e.client != id);
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) if until.is_some() => continue,
+                        Ok(Action::Close) | Err(_) => break,
                     }
+                }
+                for client in clients.values() {
+                    let _ = client.send(Ok((Vec::new(), true, false)));
                 }
             })?;
         receive

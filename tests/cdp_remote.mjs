@@ -125,6 +125,34 @@ try {
   const msg=await run("'ok'.repeat(300000)");
   assert.equal(msg.result.value.length,600000);
   console.log("Global bindings, separate key events, cancellation, timeout recovery and strings passed");
+  async function deferredEvaluations() {
+    await run("globalThis.starts=0");
+    const first = run("new Promise(resolve=>{starts++;globalThis.finish=resolve})",
+      {awaitPromise:true, returnByValue:true});
+    const second = run("new Promise((_, reject)=>{starts++;globalThis.failLater=reject})",
+      {awaitPromise:true});
+    assert.equal((await run("starts")).result.value,2);
+    await run("failLater(new TypeError('later'))");
+    assert.equal((await second).exceptionDetails.exception.className,"TypeError");
+    await run("finish({count:starts})");
+    assert.deepEqual((await first).result.value,{count:2});
+    const handle=(await run("new Promise(resolve=>globalThis.finish=resolve)")).result;
+    const awaited=send("Runtime.awaitPromise",{promiseObjectId:handle.objectId,returnByValue:true});
+    await run("finish(73)");
+    assert.equal((await awaited).result.value,73);
+    const clicked = run("new Promise(resolve=>document.addEventListener('click',()=>resolve(true),{once:true}))",
+      {awaitPromise:true});
+    await run("document.body.click()");
+    assert.equal((await clicked).result.value,true);
+    await assert.rejects(run("new Promise(()=>{})",{awaitPromise:true,timeout:80}),/timed out/i);
+    const cancelled=assert.rejects(run("new Promise(()=>{})",{awaitPromise:true}),/terminated/i);
+    assert.equal((await run("6*7")).result.value,42);
+    await send("Runtime.terminateExecution");
+    await cancelled;
+    assert.equal((await run("starts")).result.value,2);
+  }
+  await deferredEvaluations();
+  console.log("Pending debugger promises, out-of-order replies, interruption and deadline passed");
   await send("Page.enable");
   const initial=await send("Page.getNavigationHistory");
   const pushed=await run("history.pushState({tag:1},'',location.href);addEventListener('popstate',()=>window.ack=confirm('Continue?'))");
@@ -153,6 +181,7 @@ try {
   await connect(newTarget.webSocketDebuggerUrl);
   assert.equal((await send("Page.getFrameTree")).frameTree.frame.id,newTarget.id);
   assert.equal((await run("document.querySelector('p').textContent")).result.value,"stored");
+  await deferredEvaluations();
   await run("globalThis.counter=4;document.title='Modified'");
   ws.close();
   await connect(newTarget.webSocketDebuggerUrl);

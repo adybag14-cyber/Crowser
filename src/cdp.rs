@@ -48,6 +48,17 @@ struct Paused {
     loader: String,
     url: String,
 }
+/// Pending results are local to a client, target, frame and session.
+/// The original expression is never evaluated again while waiting.
+struct RemoteWait {
+    task: catpaw_engine::page::Inspection,
+    client: u64,
+    target: String,
+    session: String,
+    command: V,
+    until: Instant,
+    cancelled: bool,
+}
 struct Connection {
     b: Browser,
     dispose_on_detach: HashSet<String>,
@@ -68,6 +79,8 @@ struct Connection {
     trace: bool,
     intercepts: HashMap<String, V>,
     pending: HashMap<String, Paused>,
+    evaluations: Vec<RemoteWait>,
+    deferred: Option<RemoteWait>,
     requests: HashMap<String, (String, u64, String)>,
     waiting: HashMap<String, V>,
     fetch_init: HashMap<String, String>,
@@ -129,6 +142,8 @@ impl Connection {
             trace: opts.tools.trace,
             intercepts: HashMap::new(),
             pending: HashMap::new(),
+            evaluations: Vec::new(),
+            deferred: None,
             requests: HashMap::new(),
             waiting: HashMap::new(),
             fetch_init: HashMap::new(),
@@ -371,6 +386,10 @@ impl Connection {
 
     fn describe_remote(&mut self, src: &str, options: V) -> Result<V> {
         let id = self.b.id("obj-");
+        let target = self.b.current.clone();
+        // Fetch interception has a separate held-request continuation.
+        let defer = options["wait"] == true && self.intercepts.is_empty();
+        let start = Instant::now();
         // Cache the helper in its owning realm. Resolving a property descriptor
         // on another frame must not transfer a reference to the top document.
         let tab = self.b.tab_mut()?;
@@ -399,13 +418,42 @@ impl Connection {
         }
         let page = tab.live()?;
         page.inspect_interrupt(self.interrupt.clone());
-        let result = page.eval_mapped(src, &url, &mapper, &limits, timeout, |text| {
+        let result = page.begin_inspection(src, &url, &mapper, &limits, timeout, |text| {
             json!({"type":"string","value":text}).to_string()
         });
         page.inspect_interrupt(None);
         page.follow_navigations()
             .map_err(crate::page::script_error)?;
         tab.url = page.url();
+        use catpaw_engine::page::InspectionResult;
+        let result = match result {
+            Ok(InspectionResult::Ready(value)) => Ok(value),
+            Ok(InspectionResult::Pending(task)) if defer => {
+                ensure!(self.evaluations.len() < 64, "Too many pending evaluations");
+                self.deferred = Some(RemoteWait {
+                    task,
+                    client: 0,
+                    target,
+                    session: self.sid.clone(),
+                    command: V::Null,
+                    until: start + limits.wall,
+                    cancelled: false,
+                });
+                return Ok(V::Null);
+            }
+            Ok(InspectionResult::Pending(_)) => Err("the promise did not settle".to_string()),
+            Err(e) => Err(e),
+        };
+        let frame = self.b.tab_mut()?.live()?.current_frame().0;
+        self.finish_remote(result, frame, options["inspect"] == true)
+    }
+
+    fn finish_remote(
+        &mut self,
+        result: Result<String, String>,
+        frame: u32,
+        inspect: bool,
+    ) -> Result<V> {
         let obj: V = match result {
             Ok(s) => serde_json::from_str(&s)?,
             Err(e) => {
@@ -421,7 +469,6 @@ impl Connection {
             obj["missing"] != true,
             "Could not find object with given id"
         );
-        let frame = self.b.tab_mut()?.live()?.current_frame().0;
         if frame != 0 {
             let mut save = |remote: &V| {
                 if let Some(key) = remote["objectId"].as_str() {
@@ -439,7 +486,7 @@ impl Connection {
                 }
             }
         }
-        if options["inspect"] == true {
+        if inspect {
             return Ok(obj);
         }
         if let Some(mut details) = obj.get("thrown").cloned() {
@@ -448,6 +495,53 @@ impl Connection {
         }
         Ok(json!({"result":obj}))
     }
+    /// Collect both settled and abandoned evaluations on the controller
+    /// thread, after the browser has been returned to shared ownership.
+    fn ready_evaluations(&mut self, shared: Option<&Browser>) -> Vec<(u64, V)> {
+        let now = Instant::now();
+        let mut replies = Vec::new();
+        let mut i = 0;
+        while i < self.evaluations.len() {
+            let wait = &self.evaluations[i];
+            let page = shared
+                .unwrap_or(&self.b)
+                .tabs
+                .get(&wait.target)
+                .and_then(|tab| match &tab.content {
+                    crate::page::Content::Live(page) => Some(page.as_ref()),
+                    _ => None,
+                });
+            let done = if wait.cancelled {
+                Some(Err("Execution was terminated".into()))
+            } else if !wait.session.is_empty()
+                && self.attached.get(&wait.session) != Some(&wait.target)
+            {
+                Some(Err("Session closed".into()))
+            } else if let Some(page) = page {
+                wait.task
+                    .poll(page)
+                    .or_else(|| (now >= wait.until).then(|| Err("Evaluation timed out".into())))
+            } else {
+                Some(Err("Execution context was destroyed.".into()))
+            };
+            let Some(result) = done else {
+                i += 1;
+                continue;
+            };
+            let wait = self.evaluations.remove(i);
+            let mut response = wait.command;
+            match result.and_then(|text| {
+                self.finish_remote(Ok(text), wait.task.frame().0, false)
+                    .map_err(|e| e.to_string())
+            }) {
+                Ok(data) => response["result"] = data,
+                Err(e) => response["error"] = json!({"code":-32000,"message":e}),
+            }
+            replies.push((wait.client, response));
+        }
+        replies
+    }
+
     fn object(id: &str) -> String {
         format!("globalThis.__crowserObjects[{}]", quote(id))
     }
@@ -547,9 +641,14 @@ impl Connection {
                     .with_dom(|d| d.len() * std::mem::size_of::<catpaw_dom::Node>());
                 return Ok(json!({"usedSize":bytes,"totalSize":bytes}));
             }
-            "Runtime.terminateExecution"
-            | "Runtime.runIfWaitingForDebugger"
-            | "Runtime.discardConsoleEntries" => {}
+            "Runtime.terminateExecution" => {
+                for pending in &mut self.evaluations {
+                    if pending.session == self.sid {
+                        pending.cancelled = true;
+                    }
+                }
+            }
+            "Runtime.runIfWaitingForDebugger" | "Runtime.discardConsoleEntries" => {}
             _ => bail!("unknown method {method}"),
         }
         Ok(json!({}))
@@ -957,11 +1056,20 @@ impl Connection {
                 return std::mem::take(&mut self.events);
             }
         }
-        self.events.push(response);
+        if let Some(mut deferred) = self.deferred.take() {
+            response
+                .as_object_mut()
+                .expect("command response")
+                .remove("result");
+            deferred.command = response;
+            self.evaluations.push(deferred);
+        } else {
+            self.events.push(response);
+        }
         std::mem::take(&mut self.events)
     }
 }
-pub fn serve(state: &State, request: &Request, mut ws: WebSocket<TcpStream>) -> Result<()> {
+pub fn serve(state: &State, request: &Request, ws: WebSocket<TcpStream>) -> Result<()> {
     let Some(id) = request
         .path
         .strip_prefix("/devtools/page/")
@@ -973,32 +1081,7 @@ pub fn serve(state: &State, request: &Request, mut ws: WebSocket<TcpStream>) -> 
         .cdp_targets
         .get(id)
         .context("not_found: unknown target")?;
-    while let Ok(msg) = ws.read() {
-        if msg.is_close() {
-            break;
-        }
-        if !msg.is_text() {
-            continue;
-        }
-        let Ok(v) = serde_json::from_str::<V>(msg.to_text()?) else {
-            ws.send(Message::Text(
-                json!({"id":null,"error":{"code":-32700,"message":"Parse error"}})
-                    .to_string()
-                    .into(),
-            ))?;
-            continue;
-        };
-        let (outgoing, end) = target.run(v, state.opts.timeout)?;
-        for message in outgoing {
-            ws.write(Message::Text(message.to_string().into()))?
-        }
-        ws.flush()?;
-        if end {
-            break;
-        }
-    }
-    let _ = ws.close(None);
-    Ok(())
+    target.serve(ws, state.opts.timeout)
 }
 
 impl Connection {
