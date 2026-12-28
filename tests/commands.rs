@@ -10606,3 +10606,24 @@ fn image_data_clone_preserves_a_shared_view_in_workers_and_local_graphs() {
     ]);
     assert_eq!(out, json!([0, true, true, true, true, true, 2, 2, 14, 127]));
 }
+
+#[test]
+fn header_lookups_and_iteration_normalize_names_and_blob_responses_filter_invalid_types() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><p>test</p>",
+        "--script",
+        r#"(async()=>{
+        const h=new Headers([['X-Field','A'],['x-FIELD','B'],['Z','last']]);
+        const both=h.get('X-FiElD');h.set('x-field','C');h.delete('z');
+        const invalid=await fetch(URL.createObjectURL(new Blob(['a'],{type:"not-a-type"})));
+        const valid=await fetch(URL.createObjectURL(new Blob(['b'],{type:"text/plain"})));
+        return [both,h.has('X-field'),[...h],invalid.headers.get('Content-Type'),valid.headers.get('Content-Type')];
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!(["A, B", true, [["x-field", "C"]], "", "text/plain"])
+    );
+}

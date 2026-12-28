@@ -903,7 +903,7 @@ impl tower_service::Service<Uri> for ProxyOrDirect {
 
 /// A response observer receives the headers first (None), then each
 /// uncompressed event stream chunk. Normal request policy still applies.
-pub type StreamObserver<'a> = dyn Fn(&Url, &HeaderMap, Option<&[u8]>) + Sync + 'a;
+pub type StreamObserver<'a> = dyn Fn(&Url, &str, &HeaderMap, Option<&[u8]>) + Sync + 'a;
 
 impl NetClient {
     pub fn new(config: NetConfig) -> Result<Self, NetError> {
@@ -1308,7 +1308,7 @@ impl NetClient {
         let stalled = self.protocols.lock().stalled.contains(&authority);
         let idempotent = matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS);
         let response = if stalled {
-            tokio::time::timeout(timeout, self.h1.request(build(uri, headers, body)?))
+            tokio::time::timeout(timeout, self.h1.request(build(uri.clone(),headers.clone(),body.clone())?))
                 .await
                 .map_err(|_| NetError::Timeout(timeout))??
         } else {
@@ -1330,13 +1330,13 @@ impl NetClient {
                     H2Wait::Resend => {
                         // Ask again on a connection of its own.
                         let rest = timeout.saturating_sub(started.elapsed());
-                        tokio::time::timeout(rest, self.h1.request(build(uri, headers, body)?))
+                        tokio::time::timeout(rest, self.h1.request(build(uri.clone(),headers.clone(),body.clone())?))
                             .await
                             .map_err(|_| NetError::Timeout(timeout))??
                     }
                 }
             } else {
-                tokio::time::timeout(timeout, self.inner.request(build(uri, headers, body)?))
+                tokio::time::timeout(timeout, self.inner.request(build(uri.clone(),headers.clone(),body.clone())?))
                     .await
                     .map_err(|_| NetError::Timeout(timeout))??
             };
@@ -1345,6 +1345,19 @@ impl NetClient {
             }
             response
         };
+        // A misdirected Fetch can be retried exactly once over a fresh
+        // connection. This transport has a fully replayable Bytes body.
+        // The retry shares the original deadline and the filtered connector.
+        let response=if response.status()==StatusCode::MISDIRECTED_REQUEST
+            && matches!(options.destination, "Fetch"|"XHR") {
+            drop(response);
+            let transport=if stalled {self.websocket_h1.clone()} else {self.connector.clone()};
+            let dedicated:Client<Connector,Full<Bytes>>=Client::builder(TokioExecutor::new())
+                .http1_title_case_headers(true).pool_max_idle_per_host(0).build(transport);
+            let rest=timeout.saturating_sub(started.elapsed());
+            tokio::time::timeout(rest,dedicated.request(build(uri,headers,body)?))
+                .await.map_err(|_|NetError::Timeout(timeout))??
+        }else{response};
         let address = response
             .extensions()
             .get::<hyper_util::client::legacy::connect::HttpInfo>()
@@ -1451,30 +1464,24 @@ impl NetClient {
         {
             return Err(NetError::TooLarge(limit));
         }
-        // Compressed responses follow the ordinary bounded decoder. Never
-        // publish a redirect, a download or an error body as stream data.
-        let observer = observer.filter(|_| {
-            parts.status == StatusCode::OK
-                && method == Method::GET
-                && !parts.headers.contains_key(CONTENT_ENCODING)
-                && parts
-                    .headers
-                    .get(http::header::CONTENT_TYPE)
-                    .and_then(|v| v.to_str().ok())
-                    .is_some_and(|v| {
-                        v.split(';')
-                            .next()
-                            .unwrap_or("")
-                            .trim()
-                            .eq_ignore_ascii_case("text/event-stream")
-                    })
+        // Stream successful identity GETs with no declared length,
+        // including slowly arriving chunked responses. Cacheable results
+        // and compressed bodies still require the complete representation.
+        let observer=observer.filter(|_|{
+            let h=&parts.headers;
+            let event=h.get(http::header::CONTENT_TYPE)
+                .and_then(|v|v.to_str().ok()).is_some_and(|v|v.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("text/event-stream"));
+            let may_cache=h.contains_key(http::header::ETAG) || h.contains_key(http::header::LAST_MODIFIED)
+                || h.contains_key(http::header::EXPIRES) || h.get_all(http::header::CACHE_CONTROL).iter().any(|v|v.to_str().is_ok_and(|v|v.to_ascii_lowercase().contains("max-age")));
+            parts.status==StatusCode::OK && method==Method::GET && !h.contains_key(CONTENT_ENCODING)
+                && (event || !h.contains_key(CONTENT_LENGTH) && !may_cache)
         });
         if let Some(notify) = observer {
-            notify(url, &parts.headers, None);
+            notify(url, &status_text, &parts.headers, None);
         }
         let progress = |data: &[u8]| {
             if let Some(notify) = observer {
-                notify(url, &parts.headers, Some(data));
+                notify(url, &status_text, &parts.headers, Some(data));
             }
         };
         let limit = if observer.is_some() {

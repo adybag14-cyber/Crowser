@@ -376,7 +376,7 @@ fn client_request(request: NetRequest) -> Result<(Method, Url, RequestOptions), 
     // Network-facing Web IDL header values are ByteStrings. A UTF-8
     // encoding of the Rust String would encode non-ASCII bytes twice.
     for (name, value) in &request.headers {
-        if matches!(request.kind, RequestKind::Xhr) {
+        if matches!(request.kind, RequestKind::Xhr | RequestKind::Fetch) {
             options.header_spellings.push(name.clone());
         }
         let bytes: Vec<u8> = value
@@ -1026,11 +1026,7 @@ impl EngineNet {
         // thread: the recording keeps the order the page made its
         // requests in, whichever is answered first.
         let place = self.client.reserve_place();
-        let stream = matches!(kind, RequestKind::Fetch)
-            && request.headers.iter().any(|(k, v)| {
-                k.eq_ignore_ascii_case("accept")
-                    && v.trim().eq_ignore_ascii_case("text/event-stream")
-            });
+        let stream = matches!(kind, RequestKind::Fetch) && request.stream_body;
         let tx = self.tx.clone();
         self.spawn(token, index, kind, async move {
             if !stream {
@@ -1038,25 +1034,26 @@ impl EngineNet {
             }
             let (method, url, mut options) = client_request(request)?;
             options.place = place;
-            let notify = |url: &Url, headers: &http::HeaderMap, chunk: Option<&[u8]>| {
-                let event = match chunk {
-                    None => HostEvent::EventHeaders(
-                        token,
-                        NetResponse {
-                            streaming: Some(token),
-                            url: url.clone(),
-                            status: 200,
-                            status_text: "OK".into(),
-                            headers: header_pairs(headers),
-                            body: vec![],
-                            redirected: false,
-                            cross_origin_redirect: false,
-                        },
-                    ),
-                    Some(bytes) => HostEvent::EventChunk(token, bytes.to_vec()),
+            let notify =
+                |url: &Url, status_text: &str, headers: &http::HeaderMap, chunk: Option<&[u8]>| {
+                    let event = match chunk {
+                        None => HostEvent::EventHeaders(
+                            token,
+                            NetResponse {
+                                streaming: Some(token),
+                                url: url.clone(),
+                                status: 200,
+                                status_text: status_text.into(),
+                                headers: header_pairs(headers),
+                                body: vec![],
+                                redirected: false,
+                                cross_origin_redirect: false,
+                            },
+                        ),
+                        Some(bytes) => HostEvent::EventChunk(token, bytes.to_vec()),
+                    };
+                    let _ = tx.send(event);
                 };
-                let _ = tx.send(event);
-            };
             client
                 .request_with_events(method, &url, options, Some(&notify))
                 .await

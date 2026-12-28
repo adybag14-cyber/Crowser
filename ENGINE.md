@@ -843,3 +843,7 @@ Text runs preserve the DOM owner of a collapsed space across span boundaries. Ra
 ### Cross-origin resources and workers
 
 The HTTP Fetch path checks Cross-Origin-Resource-Policy on no-CORS responses before consuming bytes or following redirects. It compares origins and registrable domains and enforces the HTTPS boundary for same-site policies. Cross-origin classic scripts with a crossorigin setting use the CORS loader. This step does not provide full embedder isolation or complete COEP enforcement. Worker exception metadata uses a bounded weak-reference table, so caught failures do not set a location on the next unrelated exception. ImageData can share a cloned array view with other references in the transferred graph.
+
+### Fetch response handling
+
+HTTP/1 request fields preserve the first authored spelling after combining duplicates. Header iteration and matching remain case-insensitive. Successful GET responses without compression, an explicit length, freshness metadata or a required digest can feed readable streams as their bodies arrive. A framing error can reject the reader after headers. Event streams keep their existing progressive path. For 421, buffered Fetch and XHR requests permit one attempt on a fresh connection using the same transport policy and the remaining deadline. Response, script and linked stylesheet integrity checks select the strongest supported SHA-2 algorithm and reject a mismatch before exposing the resource. Streaming uploads and all forms of preloading and metadata delivery remain incomplete.

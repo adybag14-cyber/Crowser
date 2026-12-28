@@ -50,6 +50,7 @@ pub mod generated;
 pub mod history;
 pub mod html_names;
 mod http_cache;
+mod integrity;
 mod hyperlink;
 mod implementation;
 pub use implementation::parser_for_document;

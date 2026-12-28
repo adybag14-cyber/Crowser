@@ -44,6 +44,7 @@ enum LinkState {
 /// A `link` element that refers to a style sheet.
 struct Link {
     origin_clean: bool,
+    integrity: String,
     cors: Option<bool>,
     serial: u64,
     url: Url,
@@ -351,6 +352,12 @@ pub(crate) fn link_changed(page: &PageState, el: NodeId, parser_inserted: bool) 
         .borrow()
         .attr(el, "crossorigin")
         .map(|s| s.eq_ignore_ascii_case("use-credentials"));
+    let integrity = page
+        .dom
+        .borrow()
+        .attr(el, "integrity")
+        .unwrap_or_default()
+        .to_owned();
     let local = if url.scheme() == "file" && page.url.borrow().scheme() == "file" {
         page.config
             .local_stylesheet
@@ -364,6 +371,7 @@ pub(crate) fn link_changed(page: &PageState, el: NodeId, parser_inserted: bool) 
         // Their events are still tasks and stay ahead of document load.
         let text = outcome
             .ok()
+            .filter(|response| crate::integrity::matches(&integrity, &response.body, true))
             .and_then(|response| sheet_text(page, &response));
         let event = if text.is_some() { "load" } else { "error" };
         let state = text.map_or(LinkState::Failed, |t| LinkState::Loaded(t.into()));
@@ -371,6 +379,7 @@ pub(crate) fn link_changed(page: &PageState, el: NodeId, parser_inserted: bool) 
             el,
             Link {
                 origin_clean: url.scheme() != "file",
+                integrity,
                 cors,
                 serial,
                 url,
@@ -450,6 +459,7 @@ pub(crate) fn link_changed(page: &PageState, el: NodeId, parser_inserted: bool) 
         el,
         Link {
             origin_clean: false,
+            integrity,
             cors,
             serial,
             url,
@@ -574,28 +584,34 @@ fn loaded(cx: &mut Cx<'_>, el: NodeId, url: &Url, outcome: NetResult) {
         .get(&el)
         .and_then(|link| link.cors);
     let mut clean = false;
-    let text = outcome.ok().and_then(|response| {
-        let origin = page.url.borrow().origin();
-        clean = !response.cross_origin_redirect
-            && url.origin() == origin
-            && response.url.origin() == origin;
-        if cors.is_none()
-            && !crate::cors::resource_allowed(&crate::cors::request_origin(page), &response)
-        {
-            return None;
-        }
-        if !clean && let Some(credentials) = cors {
-            let allow = response.header("access-control-allow-origin")?.trim();
-            if !(allow == origin.ascii_serialization() || allow == "*" && !credentials)
-                || (credentials
-                    && response.header("access-control-allow-credentials") != Some("true"))
+    let text =
+        outcome.ok().and_then(|response| {
+            let origin = page.url.borrow().origin();
+            clean = !response.cross_origin_redirect
+                && url.origin() == origin
+                && response.url.origin() == origin;
+            if cors.is_none()
+                && !crate::cors::resource_allowed(&crate::cors::request_origin(page), &response)
             {
                 return None;
             }
-            clean = true;
-        }
-        sheet_text(page, &response)
-    });
+            if !clean && let Some(credentials) = cors {
+                let allow = response.header("access-control-allow-origin")?.trim();
+                if !(allow == origin.ascii_serialization() || allow == "*" && !credentials)
+                    || (credentials
+                        && response.header("access-control-allow-credentials") != Some("true"))
+                {
+                    return None;
+                }
+                clean = true;
+            }
+            if !page.styles.links.borrow().get(&el).is_some_and(|link| {
+                crate::integrity::matches(&link.integrity, &response.body, clean)
+            }) {
+                return None;
+            }
+            sheet_text(page, &response)
+        });
     let ok = text.is_some();
     {
         let mut links = page.styles.links.borrow_mut();

@@ -32,6 +32,8 @@ pub struct NetRequest {
     pub headers: Vec<(String, String)>,
     pub body: Option<Vec<u8>>,
     pub kind: RequestKind,
+    /// Allow passing uncompressed, non-cacheable bodies through to Fetch as they arrive.
+    pub stream_body: bool,
     /// The referrer to send, the referrer policy already applied (`None`
     /// for no `Referer` header).
     pub referrer: Option<Url>,
@@ -59,6 +61,7 @@ impl NetRequest {
             headers: Vec::new(),
             body: None,
             kind,
+            stream_body: false,
             referrer: None,
             credentials: true,
             follow_redirects: true,
@@ -329,6 +332,11 @@ pub(crate) fn blob_response(
     };
     let mut url = url.clone();
     url.set_fragment(None);
+    let mime = if crate::mime::parse(&mime).is_some() {
+        mime
+    } else {
+        String::new()
+    };
     let mut headers = vec![("content-type".into(), mime)];
     let (status, status_text, body) = if let Some(header) = range {
         let span = blob_range(header, bytes.len()).ok_or("invalid or unsatisfiable blob range")?;

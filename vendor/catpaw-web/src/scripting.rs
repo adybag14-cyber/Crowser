@@ -48,6 +48,7 @@ pub struct ScriptState {
     credentials: RefCell<std::collections::HashMap<String, bool>>,
     module_policies: RefCell<std::collections::HashMap<String, ReferrerPolicy>>,
     document_policy: Cell<Option<ReferrerPolicy>>,
+    integrity: RefCell<std::collections::HashMap<NodeId, (String, bool)>>,
     /// How many external or module scripts are running: while positive,
     /// `document.open()` (and `document.write()` without an insertion
     /// point) does nothing rather than wipe the document (the HTML
@@ -444,14 +445,18 @@ fn is_script(dom: &catpaw_dom::Dom, el: NodeId) -> bool {
 }
 
 pub(crate) fn blocked_script_type(response: &crate::net::NetResponse, module: bool) -> bool {
+    // Fetch extracts the last valid non-wildcard MIME type from
+    // all Content-Type fields. Quoted commas stay inside parameters.
     let mime = response
-        .header("content-type")
-        .unwrap_or("")
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
+        .headers
+        .iter()
+        .filter(|(key, _)| key.eq_ignore_ascii_case("content-type"))
+        .flat_map(|(_, field)| crate::cors::split_header_value(field))
+        .filter_map(|value| crate::mime::parse(&value))
+        .map(|kind| kind.essence())
+        .filter(|essence| essence != "*/*")
+        .last()
+        .unwrap_or_default();
     let nosniff = response.header("x-content-type-options").is_some_and(|s| {
         s.split(',')
             .next()
@@ -474,11 +479,23 @@ fn execute_fetched(
     parser_inserted: bool,
     module: bool,
 ) {
+    let integrity = cx.page.scripts.integrity.borrow_mut().remove(&el);
     // A pending request belongs to the document which prepared it.
     if !cx.dom().contains(el) || cx.dom().owner_document(el) != cx.document() {
         return;
     }
     match result {
+        Ok(response)
+            if integrity.as_ref().is_some_and(|(source, cors)| {
+                let eligible = *cors
+                    || matches!(response.url.scheme(), "data" | "blob")
+                    || (!response.cross_origin_redirect
+                        && response.url.origin() == crate::cors::request_origin(cx.page));
+                !crate::integrity::matches(source, &response.body, eligible)
+            }) =>
+        {
+            fire_simple(cx, el, "error");
+        }
         Ok(response) if blocked_script_type(&response, module) => {
             fire_simple(cx, el, "error");
         }
@@ -701,6 +718,13 @@ fn prepare(cx: &mut Cx<'_>, el: NodeId, parser_inserted: bool) {
         .attr(el, "crossorigin")
         .map(|s| s.eq_ignore_ascii_case("use-credentials"));
     let use_cors = module || cors.is_some() && matches!(url.scheme(), "http" | "https");
+    if let Some(integrity) = cx.dom().attr(el, "integrity").filter(|s| !s.is_empty()) {
+        cx.page
+            .scripts
+            .integrity
+            .borrow_mut()
+            .insert(el, (integrity.to_owned(), use_cors));
+    }
     let include = cors.unwrap_or(false);
     if parser_inserted && !module && !is_async && !is_defer {
         // The parser waits for the script, but the window can still paint

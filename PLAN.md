@@ -704,3 +704,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Resolve anchor math and rule edits, handle placement in scrollers and measure highlights with the selected text run’s metrics. Compare the adjusted overflow behavior directly with Chrome.
 
 - [x] Exercise no-CORS and CORS decisions with redirects. Verify dedicated and shared worker script failures and transferable image graphs.
+
+- [x] Prepare native rc.7 with progressive response handling, preserved field case and integrity checks. Validate chunk timing and new connection retry behavior against a loopback server.

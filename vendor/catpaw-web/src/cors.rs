@@ -448,6 +448,7 @@ struct Transfer {
     destination: &'static str,
     force_preflight: bool,
     cache: RequestCache,
+    stream_body: bool,
     chain: u64,
     page_origin: Origin,
     page_url: Url,
@@ -494,6 +495,7 @@ impl Transfer {
         }
         let mut transfer = Self {
             cache: RequestCache::Default,
+            stream_body: false,
             chain: NEXT_CHAIN.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             decoder: false,
             destination: out.destination,
@@ -730,6 +732,7 @@ impl Transfer {
             headers,
             body: self.body.clone(),
             kind: self.kind,
+            stream_body: self.stream_body && self.tainting != Tainting::Opaque,
             referrer: referrer.clone(),
             credentials: self.with_credentials(),
             follow_redirects: false,
@@ -759,6 +762,7 @@ impl Transfer {
                 headers,
                 body: None,
                 kind: self.kind,
+                stream_body: false,
                 referrer,
                 credentials: false,
                 follow_redirects: false,
@@ -875,7 +879,9 @@ impl Transfer {
     fn on_response(&mut self, response: NetResponse) -> Step {
         // A blocked redirect cannot be followed, even back to our origin.
         if self.tainting == Tainting::Opaque && !resource_allowed(&self.page_origin, &response) {
-            return Step::Deliver(Err("Cross-Origin-Resource-Policy blocked the resource".into()));
+            return Step::Deliver(Err(
+                "Cross-Origin-Resource-Policy blocked the resource".into()
+            ));
         }
         if !is_redirect_status(response.status) {
             return Step::Deliver(self.finish(response));
@@ -1050,9 +1056,13 @@ pub(crate) fn fetch_module(
     done: impl FnOnce(&mut Cx<'_>, crate::net::NetResult) + 'static,
 ) {
     let out = cors_script_request(page, url, include, destination, referrer, referrer_policy);
-    send_with_cache(page, out, RequestCache::NoStore, move |cx, result| {
-        done(cx, result.map(|r| r.response))
-    });
+    send_with_cache(
+        page,
+        out,
+        RequestCache::NoStore,
+        false,
+        move |cx, result| done(cx, result.map(|r| r.response)),
+    );
 }
 
 pub(crate) fn cors_script_request(
@@ -1151,13 +1161,14 @@ pub fn send(
     out: Outgoing,
     done: impl FnOnce(&mut Cx<'_>, Result<Readable, String>) + 'static,
 ) -> Pending {
-    send_with_cache(page, out, RequestCache::Default, done)
+    send_with_cache(page, out, RequestCache::Default, false, done)
 }
 
 pub(crate) fn send_with_cache(
     page: &PageState,
     out: Outgoing,
     cache: RequestCache,
+    stream_body: bool,
     done: impl FnOnce(&mut Cx<'_>, Result<Readable, String>) + 'static,
 ) -> Pending {
     let pending = Pending::default();
@@ -1172,6 +1183,7 @@ pub(crate) fn send_with_cache(
     match Transfer::new(page, out) {
         Ok(mut transfer) => {
             transfer.cache = cache;
+            transfer.stream_body = stream_body;
             start_hop(page, transfer, &pending, done)
         }
         Err(reason) => {

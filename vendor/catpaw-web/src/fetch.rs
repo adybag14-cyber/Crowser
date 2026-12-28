@@ -1,8 +1,8 @@
 //! The Fetch API: `fetch()`, `Headers`, `Request`, `Response` and the
 //! `Body` mixin (<https://fetch.spec.whatwg.org/#fetch-api>).
 //!
-//! Normal bodies are buffered. Event streams can expose a ReadableStream
-//! as soon as Fetch has checked the response headers.
+//! Progressive bodies can expose a ReadableStream after Fetch checks
+//! the response headers. Integrity-protected bodies remain buffered.
 
 use std::rc::Rc;
 
@@ -56,7 +56,9 @@ fn checked_header(name: &str, value: &str) -> Fallible<(String, String)> {
     }
     let value =
         cors::normalize_header_value(value).ok_or_else(|| invalid_header("value", value))?;
-    Ok((name.to_ascii_lowercase(), value))
+    // Keep the first spelling for the outgoing wire. Header lookup,
+    // comparison, guards and iteration are ASCII case-insensitive.
+    Ok((name.to_owned(), value))
 }
 
 fn header_list_from_init(init: Option<HeadersInit>) -> Fallible<HeaderList> {
@@ -84,7 +86,7 @@ fn header_get(list: &[(String, String)], name: &str) -> Option<String> {
     let name = name.to_ascii_lowercase();
     let values: Vec<&str> = list
         .iter()
-        .filter(|(n, _)| *n == name)
+        .filter(|(n, _)| n.eq_ignore_ascii_case(&name))
         .map(|(_, v)| v.as_str())
         .collect();
     (!values.is_empty()).then(|| values.join(", "))
@@ -148,7 +150,7 @@ fn guard_allows(list: &[(String, String)], guard: Guard, header: &(String, Strin
                 Some(existing) => format!("{existing}, {value}"),
                 None => value.clone(),
             };
-            cors::is_no_cors_safelisted_request_header(name, &combined)
+            cors::is_no_cors_safelisted_request_header(&name.to_ascii_lowercase(), &combined)
         }
         Guard::Response => !cors::is_forbidden_response_header(name),
     }
@@ -191,7 +193,7 @@ impl web::HeadersImpl for Web {
                 }
                 _ => {}
             }
-            list.retain(|(n, _)| *n != name);
+            list.retain(|(n, _)| !n.eq_ignore_ascii_case(&name));
             Ok(())
         })?
     }
@@ -206,7 +208,7 @@ impl web::HeadersImpl for Web {
     fn get_set_cookie(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<Vec<String>> {
         with_headers(cx, this, |list, _| {
             list.iter()
-                .filter(|(n, _)| n == "set-cookie")
+                .filter(|(n, _)| n.eq_ignore_ascii_case("set-cookie"))
                 .map(|(_, v)| v.clone())
                 .collect()
         })
@@ -217,7 +219,9 @@ impl web::HeadersImpl for Web {
             return Err(invalid_header("name", &name));
         }
         let name = name.to_ascii_lowercase();
-        with_headers(cx, this, |list, _| list.iter().any(|(n, _)| *n == name))
+        with_headers(cx, this, |list, _| {
+            list.iter().any(|(n, _)| n.eq_ignore_ascii_case(&name))
+        })
     }
 
     fn set(cx: &mut Cx<'_>, this: ObjectId, name: String, value: String) -> Fallible<()> {
@@ -229,12 +233,12 @@ impl web::HeadersImpl for Web {
             if !guard_allows(&[], guard, &(name.clone(), value.clone())) {
                 return Ok(());
             }
-            match list.iter().position(|(n, _)| *n == name) {
+            match list.iter().position(|(n, _)| n.eq_ignore_ascii_case(&name)) {
                 Some(first) => {
                     list[first].1 = value;
                     let mut index = 0;
                     list.retain(|(n, _)| {
-                        let keep = index <= first || *n != name;
+                        let keep = index <= first || !n.eq_ignore_ascii_case(&name);
                         index += 1;
                         keep
                     });
@@ -256,18 +260,21 @@ impl web::HeadersImpl for Web {
     fn iterate(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<Vec<(String, String)>> {
         // Fetch sorts names stably and never folds Set-Cookie fields.
         with_headers(cx, this, |list, _| {
-            let mut sorted: Vec<_> = list.iter().collect();
-            sorted.sort_by_key(|(name, _)| name);
+            let mut sorted: Vec<_> = list
+                .iter()
+                .map(|(name, value)| (name.to_ascii_lowercase(), value))
+                .collect();
+            sorted.sort_by(|a, b| a.0.cmp(&b.0));
             let mut out = HeaderList::new();
             for (name, value) in sorted {
                 if name != "set-cookie"
                     && let Some((last, combined)) = out.last_mut()
-                    && last == name
+                    && *last == name
                 {
                     combined.push_str(", ");
                     combined.push_str(value);
                 } else {
-                    out.push((name.clone(), value.clone()));
+                    out.push((name, value.clone()));
                 }
             }
             out
@@ -817,7 +824,10 @@ fn build_request(
         let (bytes, content_type) = extract_body(cx, body)?;
         request.body = Some(bytes);
         if let Some(content_type) = content_type
-            && !request.headers.iter().any(|(n, _)| n == "content-type")
+            && !request
+                .headers
+                .iter()
+                .any(|(n, _)| n.eq_ignore_ascii_case("content-type"))
         {
             request
                 .headers
@@ -973,7 +983,9 @@ fn synthetic_response(
         }
         Some((bytes, content_type)) => {
             if let Some(content_type) = content_type
-                && !headers.iter().any(|(n, _)| n == "content-type")
+                && !headers
+                    .iter()
+                    .any(|(n, _)| n.eq_ignore_ascii_case("content-type"))
             {
                 headers.push(("content-type".to_string(), content_type.to_string()));
             }
@@ -1221,7 +1233,10 @@ impl Web {
         // Repeated request fields share one wire value, in insertion order.
         let mut headers = HeaderList::new();
         for (name, value) in request.headers {
-            if let Some((_, current)) = headers.iter_mut().find(|(n, _)| *n == name) {
+            if let Some((_, current)) = headers
+                .iter_mut()
+                .find(|(n, _)| n.eq_ignore_ascii_case(&name))
+            {
                 current.push_str(", ");
                 current.push_str(&value);
             } else {
@@ -1266,42 +1281,53 @@ impl Web {
         let settled = promise.clone();
         let active = Rc::new(std::cell::Cell::new(None));
         let body = active.clone();
-        let pending =
-            cors::send_with_cache(
-                cx.page,
-                out,
-                request.cache,
-                move |cx, result| match result {
-                    Ok(readable) => {
-                        let streaming = readable.response.streaming;
-                        let mut exposed = response_from_network(readable);
-                        if head {
-                            exposed.body = None;
-                        }
-                        if let Some(token) = streaming
-                            && exposed.body.is_some()
-                        {
-                            let stream = match crate::streams::network_stream(cx, token) {
-                                Ok(stream) => stream,
-                                Err(error) => {
-                                    cx.script.reject_promise(&settled, error);
-                                    return;
-                                }
-                            };
-                            body.set(Some(token));
-                            exposed.body = None;
-                            exposed.body_stream = Some(stream);
-                        }
-                        let response = cx.page.alloc(exposed);
-                        cx.script.resolve_promise(&settled, Value::Object(response));
+        let pending = cors::send_with_cache(
+            cx.page,
+            out,
+            request.cache,
+            request.integrity.is_empty(),
+            move |cx, result| match result {
+                Ok(readable) => {
+                    if !crate::integrity::matches(
+                        &request.integrity,
+                        &readable.response.body,
+                        matches!(readable.exposure, Exposure::Basic | Exposure::Cors),
+                    ) {
+                        cx.script.reject_promise(
+                            &settled,
+                            Exception::type_error("Response failed integrity verification"),
+                        );
+                        return;
                     }
-                    Err(reason) => {
-                        log_failure(cx.page, &url, &reason);
-                        cx.script
-                            .reject_promise(&settled, Exception::type_error("Failed to fetch"));
+                    let streaming = readable.response.streaming;
+                    let mut exposed = response_from_network(readable);
+                    if head {
+                        exposed.body = None;
                     }
-                },
-            );
+                    if let Some(token) = streaming
+                        && exposed.body.is_some()
+                    {
+                        let stream = match crate::streams::network_stream(cx, token) {
+                            Ok(stream) => stream,
+                            Err(error) => {
+                                cx.script.reject_promise(&settled, error);
+                                return;
+                            }
+                        };
+                        body.set(Some(token));
+                        exposed.body = None;
+                        exposed.body_stream = Some(stream);
+                    }
+                    let response = cx.page.alloc(exposed);
+                    cx.script.resolve_promise(&settled, Value::Object(response));
+                }
+                Err(reason) => {
+                    log_failure(cx.page, &url, &reason);
+                    cx.script
+                        .reject_promise(&settled, Exception::type_error("Failed to fetch"));
+                }
+            },
+        );
 
         if let Some(signal) = request.signal {
             let aborted = promise.clone();
