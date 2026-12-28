@@ -8724,3 +8724,59 @@ i { animation:fade 1000s linear; }</style><i></i><i></i>"#,
     ]);
     assert_eq!(out, json!([["paused", "paused"], ["running", "running"]]));
 }
+
+#[test]
+fn grid_image_alignment_resolves_normal_and_stretch_per_axis() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>.g{display:grid; grid-template: 120px / 200px;}</style><div class="g" id="grid"><img id="item" src='data:image/svg+xml,%3Csvg%20xmlns="http://www.w3.org/2000/svg"%20width="30"%20height="20"/%3E'></div>"#,
+        "--script",
+        r#"(async()=>{
+          const grid=document.getElementById("grid"), el=grid.firstElementChild;
+          await el.decode();
+          const out=[];
+          for (const [a,j] of [["normal","normal"],["stretch","normal"],["normal","stretch"],
+              ["stretch","stretch"],["start","stretch"],["stretch","start"],["center","center"]]) {
+            grid.style.alignItems=a; grid.style.justifyItems=j;
+            out.push([el.offsetWidth,el.offsetHeight]);
+          }
+          el.style.placeSelf="normal"; grid.style.placeItems="stretch";
+          out.push([el.offsetWidth,el.offsetHeight]);
+          return out;
+        })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            [30, 20],
+            [180, 120],
+            [200, 133],
+            [200, 120],
+            [200, 133],
+            [180, 120],
+            [30, 20],
+            [30, 20]
+        ])
+    );
+}
+
+#[test]
+fn grid_form_controls_without_a_natural_ratio_stretch_normally() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>div{display:grid;grid:80px/300px;}input{margin:0;padding:0;border:none;}</style><div><input><input type=range></div>"#,
+        "--script",
+        r#"
+      let [a,b]=document.querySelectorAll("input");
+      const read=()=>[a.offsetWidth,b.offsetWidth];
+      let out=[read()];
+      a.parentElement.style.placeItems="stretch";
+      a.style.placeSelf=b.style.placeSelf="normal";
+      out.push(read());
+      out
+    "#,
+    ]);
+    assert_eq!(out, json!([[300, 300], [300, 300]]));
+}

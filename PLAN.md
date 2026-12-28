@@ -589,3 +589,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Dev.123. Preserve modern canvas colors and handle unresolved colors and empty vectors without a panic or an incorrect load failure.
 
 - [x] Dev.124. Recompute tree-dependent keyframes without losing script control of CSS animations.
+
+- [x] Dev.125. Keep natural grid image sizes, apply explicit stretch constraints and protect form control layout.

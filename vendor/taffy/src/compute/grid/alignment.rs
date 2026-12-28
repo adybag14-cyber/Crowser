@@ -105,6 +105,8 @@ pub(super) fn align_and_position_item(
     let contain = style.contain();
     let scrollbar_width = style.scrollbar_width();
     let aspect_ratio = style.aspect_ratio();
+    // Form controls use replaced layout too, but have no natural ratio.
+    let replaced = style.is_compressible_replaced() && aspect_ratio.is_some();
     // Resolve writing-mode-relative self-start/self-end keywords against the item's own
     // direction. The horizontal axis is the inline axis (Taffy only supports horizontal-tb);
     // the vertical (block) axis resolves them to plain start/end.
@@ -162,14 +164,14 @@ pub(super) fn align_and_position_item(
     // See: https://www.w3.org/TR/css-grid-1/#grid-item-sizing
     let alignment_styles = InBothAbsAxis {
         horizontal: justify_self.or(container_alignment_styles.horizontal).unwrap_or_else(|| {
-            if inherent_size.width.is_some() || size_style.width.is_sizing_keyword() {
+            if replaced || inherent_size.width.is_some() || size_style.width.is_sizing_keyword() {
                 AlignSelf::START
             } else {
                 AlignSelf::STRETCH
             }
         }),
         vertical: align_self.or(container_alignment_styles.vertical).unwrap_or_else(|| {
-            if inherent_size.height.is_some() || size_style.height.is_sizing_keyword() || aspect_ratio.is_some() {
+            if replaced || inherent_size.height.is_some() || size_style.height.is_sizing_keyword() || aspect_ratio.is_some() {
                 AlignSelf::START
             } else {
                 AlignSelf::STRETCH
@@ -271,8 +273,9 @@ pub(super) fn align_and_position_item(
         None
     });
 
-    // Reapply aspect ratio after stretch and absolute position width adjustments
-    let Size { width, height } = Size { width, height: inherent_size.height }.maybe_apply_aspect_ratio(aspect_ratio);
+    // CSS Grid 1 section 6.2: two stretch constraints can override the
+    // natural ratio. Apply the ratio only after resolving both axes.
+    let height = inherent_size.height;
 
     let height = height.or_else(|| {
         if position == Position::Absolute {

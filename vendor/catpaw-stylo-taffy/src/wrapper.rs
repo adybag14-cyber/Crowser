@@ -791,15 +791,21 @@ impl<T: Deref<Target = ComputedValues>> taffy::GridContainerStyle for TaffyStylo
 
     #[inline]
     fn align_items(&self) -> Option<taffy::AlignItems> {
-        convert::item_alignment(self.0.get_position().align_items.0, false)
+        // Resolve normal per child after intrinsic image sizes are known.
+        let value = self.0.get_position().align_items.0;
+        if value.value() == stylo::AlignFlags::NORMAL {
+            return None;
+        }
+        convert::item_alignment(value, false)
     }
 
     #[inline]
     fn justify_items(&self) -> Option<taffy::AlignItems> {
-        convert::item_alignment(
-            (self.0.get_position().justify_items.computed.0).0,
-            self.0.clone_direction() == stylo::Direction::Rtl,
-        )
+        let value = (self.0.get_position().justify_items.computed.0).0;
+        if value.value() == stylo::AlignFlags::NORMAL {
+            return None;
+        }
+        convert::item_alignment(value, self.0.clone_direction() == stylo::Direction::Rtl)
     }
 }
 
@@ -826,11 +832,23 @@ impl<T: Deref<Target = ComputedValues>> taffy::GridItemStyle for TaffyStyloStyle
 
     #[inline]
     fn align_self(&self) -> Option<taffy::AlignSelf> {
+        if self.2
+            && self.4.is_some()
+            && self.0.get_position().align_self.0.value() == stylo::AlignFlags::NORMAL
+        {
+            return Some(taffy::AlignSelf::START);
+        }
         convert::item_alignment(self.0.get_position().align_self.0, false)
     }
 
     #[inline]
     fn justify_self(&self) -> Option<taffy::AlignSelf> {
+        if self.2
+            && self.4.is_some()
+            && self.0.get_position().justify_self.0.value() == stylo::AlignFlags::NORMAL
+        {
+            return Some(taffy::AlignSelf::START);
+        }
         convert::item_alignment(
             self.0.get_position().justify_self.0,
             self.0.clone_direction() == stylo::Direction::Rtl,

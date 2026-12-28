@@ -649,3 +649,7 @@ Canvas 2D retains modern CSS color values across save and restore, resolves rela
 ## 0.3.0-dev.124 development
 
 Sibling insertions and removals refresh CSS keyframes in trees marked by sibling-count() or sibling-index(). Script play and pause controls retain precedence through recalculation and captures, following [CSS Animations 2](https://drafts.csswg.org/css-animations-2/#fans). Seeking alone keeps CSS playback controls active. Dynamic timelines and effect replacement remain incomplete.
+
+## 0.3.0-dev.125 development
+
+Following [CSS Grid item sizing](https://www.w3.org/TR/css-grid-1/#grid-item-sizing), a grid item with an intrinsic image ratio can retain its natural dimensions when alignment is normal. A single stretched axis can supply the other dimension. Two stretch constraints can override the ratio. Form controls with no natural ratio remain stretchable. Baseline alignment, orthogonal items and subgrid still have gaps.

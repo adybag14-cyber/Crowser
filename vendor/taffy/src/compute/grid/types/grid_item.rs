@@ -99,10 +99,15 @@ impl GridItem {
         col_span: Line<OriginZeroLine>,
         row_span: Line<OriginZeroLine>,
         style: S,
-        parent_align_items: AlignItems,
-        parent_justify_items: AlignItems,
+        parent_align_items: Option<AlignItems>,
+        parent_justify_items: Option<AlignItems>,
         source_order: u16,
     ) -> Self {
+        let normal = if style.is_compressible_replaced() && style.aspect_ratio().is_some() {
+            AlignItems::START
+        } else {
+            AlignItems::STRETCH
+        };
         GridItem {
             node,
             source_order,
@@ -118,8 +123,8 @@ impl GridItem {
             padding: style.padding(),
             border: style.border(),
             margin: style.margin(),
-            align_self: style.align_self().unwrap_or(parent_align_items),
-            justify_self: style.justify_self().unwrap_or(parent_justify_items),
+            align_self: style.align_self().or(parent_align_items).unwrap_or(normal),
+            justify_self: style.justify_self().or(parent_justify_items).unwrap_or(normal),
             baseline: None,
             baseline_shim: 0.0,
             row_indexes: Line { start: 0, end: 0 }, // Properly initialised later
@@ -330,9 +335,8 @@ impl GridItem {
 
             None
         });
-        // Reapply aspect ratio after stretch and absolute position width adjustments
-        let Size { width, height } =
-            Size { width, height: inherent_size.height }.maybe_apply_aspect_ratio(aspect_ratio);
+        // Resolve both explicit stretch axes before transferring an aspect ratio.
+        let height = inherent_size.height;
 
         let height = height.or_else(|| {
             // A height that is a sizing keyword is not auto, so it does not stretch. The stretch
