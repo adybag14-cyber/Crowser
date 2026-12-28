@@ -63,12 +63,31 @@ impl Tag {
             return false;
         }
 
-        let mut self_attrs = self.attrs.clone();
-        let mut other_attrs = other.attrs.clone();
-        self_attrs.sort();
-        other_attrs.sort();
-
-        self_attrs == other_attrs
+        // The tree builder may compare a new formatting element against
+        // many open entries. Most tags have zero or one attribute. Avoid
+        // cloning the names and tendrils on every comparison.
+        if self.attrs.len() != other.attrs.len() {
+            return false;
+        }
+        if self.attrs == other.attrs {
+            return true;
+        }
+        match self.attrs.len() {
+            0 | 1 => false,
+            2 => self.attrs[0] == other.attrs[1] && self.attrs[1] == other.attrs[0],
+            _ => {
+                // Preserve duplicate multiplicity even for tokens supplied
+                // by a caller other than the HTML tokenizer.
+                if !other.attrs.contains(&self.attrs[0]) {
+                    return false;
+                }
+                let mut left: Vec<_> = self.attrs.iter().collect();
+                let mut right: Vec<_> = other.attrs.iter().collect();
+                left.sort_unstable();
+                right.sort_unstable();
+                left == right
+            }
+        }
     }
 
     pub(crate) fn get_attribute(&self, name: &LocalName) -> Option<StrTendril> {

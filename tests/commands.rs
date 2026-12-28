@@ -8869,3 +8869,25 @@ fn interrupted_transition_keeps_only_the_latest_effect_and_can_seek() {
     ]);
     assert_eq!(result, json!([1, 0.2, 0.2, 0.35, 0.5, "background-color"]));
 }
+
+#[test]
+fn active_formatting_respects_attribute_sets_and_distinct_siblings() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><p><b data-k=q class=x><b class=x data-k=q><b data-k=q class=x><b class=x data-k=q><b class=y>head</p>tail"#,
+        "--script",
+        r#"(()=>{
+          let node=document.body.lastChild,chain=[];
+          while(node&&node.nodeType===1){
+              chain.push(node.className);
+              node=node.firstChild;
+          }
+          const many=Array.from({length:300},(_,i)=>'<b class="t'+i+'">').join("");
+          const d=new DOMParser().parseFromString('<p>'+many+'heading</p>tail','text/html');
+          return [document.querySelectorAll('p b').length,chain,node.data,
+            d.querySelectorAll('b').length,d.body.lastChild.className];
+        })()"#,
+    ]);
+    assert_eq!(result, json!([5, ["x", "x", "x", "y"], "tail", 600, "t0"]));
+}

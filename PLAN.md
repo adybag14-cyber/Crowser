@@ -605,3 +605,6 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Dev.131. Keep live controller pages responsive under repeated channel traffic and preserve clock control.
 
 - [x] Dev.132. Fix repeated color transition interruptions, preserve the single active effect and check intermediate samples.
+
+- [x] Dev.133. Eliminate repeated attribute cloning in HTML formatting and check reconstruction when order differs.
+- [ ] Verify the dev.133 release build on the unchanged 50,743 files and 360 client cases. Compare extraction and timings, build ten portable archives and validate the release assets.

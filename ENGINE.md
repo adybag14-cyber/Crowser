@@ -681,3 +681,7 @@ CDP pages continue processing tasks, timers, frame callbacks and network traffic
 ## 0.3.0-dev.132 development
 
 Repeated CSS transition changes replace the current live effect for each property. Interpolation at an exact endpoint keeps the currentColor expression without recursively adding ineffective mix layers. Interpolation at intermediate progress still evaluates the mix. Serialization and interpolation across wider color spaces remain partial.
+
+## 0.3.0-dev.133 development
+
+The HTML tree builder now compares common attribute sets without allocations. Its order-independent fallback sorts references and preserves duplicate multiplicity. Active formatting checks still traverse the current list and very deep documents can exceed the page deadline.
