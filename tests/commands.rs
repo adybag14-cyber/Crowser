@@ -1883,7 +1883,7 @@ fn hidden_content_uses_intrinsic_size_and_visibility_is_optional() {
         "--script",
         r#"
       const p=document.querySelector('#host'), c=p.firstElementChild;
-      const result=[p.offsetWidth,p.offsetHeight,p.checkVisibility(),c.checkVisibility(),c.getClientRects().length];
+      const result=[p.offsetWidth,p.offsetHeight,p.checkVisibility(),c.checkVisibility(),c.getClientRects().length,c.offsetWidth,c.getBoundingClientRect().height];
       p.style.contentVisibility='visible';
       p.style.opacity=0;
       result.push(p.offsetWidth,p.offsetHeight,c.checkVisibility(),c.checkVisibility({opacityProperty:true}));
@@ -1894,7 +1894,9 @@ fn hidden_content_uses_intrinsic_size_and_visibility_is_optional() {
     ]);
     assert_eq!(
         out,
-        json!([42, 27, true, false, 0, 81, 56, true, false, true, false])
+        json!([
+            42, 27, true, false, 1, 81, 56, 81, 56, true, false, true, false
+        ])
     );
 }
 
@@ -10332,4 +10334,38 @@ fn baseline_groups_for_vertical_items_use_their_under_edge() {
         "Array.from(document.querySelectorAll('div'),e=>e.offsetLeft)",
     ]);
     assert_eq!(result, json!([40, 40]));
+}
+
+#[test]
+fn forced_visibility_geometry_does_not_make_hidden_children_focusable_or_hit_targets() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html>
+        <section style="content-visibility:hidden;height:100px;width:100px">
+        <button style="width:40px;height:30px">OK</button></section>"#,
+        "--script",
+        r#"(()=>{const b=document.querySelector('button');b.focus();
+          return [b.offsetWidth,b.getBoundingClientRect().height,document.activeElement===b,b.checkVisibility(),document.elementFromPoint(12,14)===b]})()"#,
+    ]);
+    assert_eq!(out, json!([40, 30, false, false, false]));
+}
+#[test]
+fn auto_visibility_remembers_content_size_across_offscreen_scrolls() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><body style="margin:0"><div style="height:3500px"></div><div id="box" style="content-visibility:auto;contain-intrinsic-size:auto 20px"><div style="height:80px" id="child">x</div></div>"#,
+        "--script",
+        r#"(async()=>{const events=[];box.addEventListener('contentvisibilityautostatechange',e=>events.push([e.skipped,e instanceof ContentVisibilityAutoStateChangeEvent]));const step=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));await step();const read=()=>[box.offsetHeight,child.checkVisibility({contentVisibilityAuto:true}),child.offsetHeight];const a=read();scrollTo(0,3500);await step();const b=read();scrollTo(0,0);await step();return [a,b,read(),events.slice(-2)]})()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            [20, false, 80],
+            [80, true, 80],
+            [80, false, 80],
+            [[false, true], [true, true]]
+        ])
+    );
 }

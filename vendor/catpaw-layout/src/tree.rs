@@ -266,7 +266,10 @@ impl LayoutTree {
         {
             return;
         }
-        let hidden = style.clone_content_visibility() == ContentVisibility::Hidden;
+        let hidden = style.clone_content_visibility() == ContentVisibility::Hidden
+            || (style.clone_content_visibility() == ContentVisibility::Auto
+                && b.node
+                    .is_some_and(|n| self.containment.auto_skipped.contains(&n)));
         let query = style.clone_container_type();
         let contain = style.clone_contain();
         let inline = hidden
@@ -277,13 +280,24 @@ impl LayoutTree {
         if !inline && !block {
             return;
         }
-        let intrinsic = |value: ContainIntrinsicSize| match value {
-            ContainIntrinsicSize::Length(n) | ContainIntrinsicSize::AutoLength(n) => n.0.px(),
+        let mut remembered = b
+            .node
+            .filter(|_| hidden)
+            .and_then(|n| self.containment.remembered.get(&n))
+            .copied()
+            .unwrap_or_default();
+        if style.writing_mode.is_vertical() {
+            remembered.swap(0, 1)
+        }
+        let intrinsic = |value: ContainIntrinsicSize, axis: usize| match value {
+            ContainIntrinsicSize::Length(n) => n.0.px(),
+            ContainIntrinsicSize::AutoLength(n) => remembered[axis].unwrap_or(n.0.px()),
+            ContainIntrinsicSize::AutoNone => remembered[axis].unwrap_or(0.),
             _ => 0.,
         };
         let overrides = self.axes.size(Size {
-            width: intrinsic(style.clone_contain_intrinsic_width()),
-            height: intrinsic(style.clone_contain_intrinsic_height()),
+            width: intrinsic(style.clone_contain_intrinsic_width(), 0),
+            height: intrinsic(style.clone_contain_intrinsic_height(), 1),
         });
         let s = self.style_of(id);
         let size = s.size();
@@ -326,10 +340,15 @@ impl LayoutTree {
                 },
             );
         let target = proposal.unwrap_or(overrides + edges).maybe_clamp(min, max);
-        if inline && size.width.is_auto() && inputs.known_dimensions.width.is_none() {
+        let intrinsic = (overrides + edges).maybe_clamp(min, max);
+        if inline && size.width.is_sizing_keyword() && !size.width.is_stretch() {
+            inputs.known_dimensions.width = Some(intrinsic.width);
+        } else if inline && size.width.is_auto() && inputs.known_dimensions.width.is_none() {
             inputs.known_dimensions.width = Some(target.width);
         }
-        if block && size.height.is_auto() && inputs.known_dimensions.height.is_none() {
+        if block && size.height.is_sizing_keyword() && !size.height.is_stretch() {
+            inputs.known_dimensions.height = Some(intrinsic.height);
+        } else if block && size.height.is_auto() && inputs.known_dimensions.height.is_none() {
             inputs.known_dimensions.height = Some(target.height);
         }
     }
@@ -941,6 +960,14 @@ impl LayoutTree {
                     }
                     BaselineShift::Keyword(BaselineShiftKeyword::Center) => {
                         (line_top + line_bottom - child_height) * 0.5
+                    }
+                    // The ascent of a baseline-aligned atomic item cannot
+                    // push its margin box above the line that contains it.
+                    _ if margin.top >= 0.
+                        && margin.bottom >= 0.
+                        && child_height >= line_bottom - line_top =>
+                    {
+                        y.max(line_top)
                     }
                     _ => y,
                 };

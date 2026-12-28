@@ -38,6 +38,10 @@ pub(crate) struct Timeline {
 
 pub(crate) fn observe(page: &PageState, name: &str) {
     match name {
+        "contentvisibilityautostatechange" => {
+            crate::layout::watch_visibility(page);
+            return;
+        }
         "animationiteration" => page.motion.iterations.set(true),
         "animationstart" | "animationend" | "animationcancel" | "transitionrun"
         | "transitionstart" | "transitionend" | "transitioncancel" => {}

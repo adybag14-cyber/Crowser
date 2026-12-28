@@ -16,6 +16,8 @@
 
 pub mod anchor;
 mod construct;
+mod containment;
+pub use containment::ContainmentState;
 pub use tree::ColumnFragment;
 mod anchor_position;
 pub mod gaps;
@@ -216,6 +218,10 @@ struct RubyNote {
 
 /// A laid-out box tree.
 pub struct LayoutTree {
+    containment: ContainmentState,
+    skipping: HashMap<NodeId, bool>,
+    auto_candidates: Vec<BoxId>,
+    size_candidates: Vec<BoxId>,
     /// Active containing block axes while Taffy is measuring the tree.
     axes: stylo_taffy::Axes,
     pub(crate) boxes: SlotMap<BoxId, LayoutBox>,
@@ -299,7 +305,7 @@ impl LayoutTree {
 
     /// Builds and lays out the tree for the document.
     pub fn build(input: BuildInput<'_>) -> Self {
-        Self::build_reusing(input, None, HashMap::new())
+        Self::build_reusing(input, None, HashMap::new(), Default::default())
     }
 
     /// Builds and lays out the tree for the document as it is now, taking
@@ -311,15 +317,36 @@ impl LayoutTree {
     pub fn rebuild(mut previous: LayoutTree, input: BuildInput<'_>) -> Self {
         let placements = std::mem::take(&mut previous.remembered_positions);
         let reuse = (previous.viewport == input.viewport).then(|| reuse::Reuse::new(previous));
-        Self::build_reusing(input, reuse, placements)
+        Self::build_reusing(input, reuse, placements, Default::default())
+    }
+
+    /// Reuse is only valid when the same contents and the same measured
+    /// intrinsic dimensions participate in both trees.
+    pub fn build_with_containment(
+        input: BuildInput<'_>,
+        previous: Option<Self>,
+        state: &ContainmentState,
+    ) -> Self {
+        let Some(mut previous) = previous else {
+            return Self::build_reusing(input, None, HashMap::new(), state.clone());
+        };
+        let placements = std::mem::take(&mut previous.remembered_positions);
+        let reuse = (previous.viewport == input.viewport && previous.containment == *state)
+            .then(|| reuse::Reuse::new(previous));
+        Self::build_reusing(input, reuse, placements, state.clone())
     }
 
     fn build_reusing(
         input: BuildInput<'_>,
         mut reuse: Option<reuse::Reuse>,
         remembered_positions: HashMap<NodeId, anchor_position::Choice>,
+        containment: ContainmentState,
     ) -> Self {
         let mut tree = Self {
+            containment,
+            skipping: Default::default(),
+            auto_candidates: Vec::new(),
+            size_candidates: Vec::new(),
             axes: stylo_taffy::Axes::Horizontal,
             boxes: SlotMap::with_key(),
             root: None,
@@ -366,6 +393,18 @@ impl LayoutTree {
         );
         let mut anchor_positions = false;
         for (id, b) in &mut tree.boxes {
+            if b.node.is_some() {
+                if b.style.clone_content_visibility()
+                    == style::values::computed::ContentVisibility::Auto
+                {
+                    tree.auto_candidates.push(id);
+                }
+                if containment::auto(b.style.clone_contain_intrinsic_width())
+                    || containment::auto(b.style.clone_contain_intrinsic_height())
+                {
+                    tree.size_candidates.push(id);
+                }
+            }
             // Projection follows the flat element tree. Absolute positioning
             // and anonymous boxes can change layout parents independently.
             if !matches!(

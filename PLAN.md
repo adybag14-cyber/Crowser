@@ -692,3 +692,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Add a common three-browser CDP timing harness. Keep default and file-enabled automation results separate and enforce stylesheet origin checks.
 
 - [x] Refresh grid sizing caches and verify self-relative placement on perpendicular axes. Keep controller-provided headers and JavaScript overrides scoped to the target.
+
+- [x] Implement forced measurement for skipped contents while preserving paint and hit testing. Exercise intrinsic sizing, visibility changes and focus across 124 functional checks and 152 visual references.

@@ -28,6 +28,12 @@ use crate::{element, events, stylesheets};
 #[derive(Default)]
 pub(crate) struct Layouts {
     tree: RefCell<Option<LayoutTree>>,
+    containment: RefCell<catpaw_layout::ContainmentState>,
+    measurement: RefCell<Option<(HashSet<NodeId>, LayoutTree)>>,
+    revealing: Cell<Option<NodeId>>,
+    visibility_listener: Cell<bool>,
+    visibility_seen: Cell<Option<u64>>,
+    visibility_reported: RefCell<HashMap<NodeId, bool>>,
     /// The DOM version, CSSOM edit count and scroll version the tree is
     /// known to be up to date with: it was built then, or nothing that
     /// changed since matters to it.
@@ -54,6 +60,10 @@ pub(crate) fn animation_tick(page: &PageState) {
 /// that it does not stay alive while the next one loads.
 pub(crate) fn release(page: &PageState) {
     *page.layouts.tree.borrow_mut() = None;
+    page.layouts.measurement.borrow_mut().take();
+    page.layouts.containment.replace(Default::default());
+    page.layouts.visibility_reported.borrow_mut().clear();
+    page.layouts.visibility_seen.set(None);
     page.layouts.snapped.borrow_mut().clear();
     page.layouts.directions.borrow_mut().clear();
     page.layouts.pending_scroll.borrow_mut().clear();
@@ -102,6 +112,150 @@ pub(crate) fn with_layout<R>(page: &PageState, f: impl FnOnce(&LayoutTree, &Dom)
     })
 }
 
+/// Geometry access may force a single skipped branch. Keep the forced
+/// tree out of the normal paint, hit testing and ResizeObserver paths.
+pub(crate) fn with_measurement<R>(
+    page: &PageState,
+    node: NodeId,
+    contents: bool,
+    f: impl FnOnce(&LayoutTree, &Dom) -> R,
+) -> R {
+    stylesheets::with_engine(page, |engine, dom| {
+        update_layout(page, engine, dom);
+        let normal = page.layouts.tree.borrow();
+        let tree = normal.as_ref().expect("layout was just built");
+        if !dom.contains(node)
+            || tree.skipped_ancestor(dom, node, contents).is_none()
+            || dom.top_layer().iter().any(|&(top, _)| {
+                top == node && tree.skipped_ancestor(dom, top, false) == Some(false)
+            })
+        {
+            return f(tree, dom);
+        }
+        let mut state = page.layouts.containment.borrow().clone();
+        state.force.extend(
+            std::iter::successors(dom.flat_parent(node), |&n| dom.flat_parent(n)).take(dom.len()),
+        );
+        if contents {
+            state.force.insert(node);
+        }
+        if let Some((forced, measured)) = &*page.layouts.measurement.borrow()
+            && *forced == state.force
+        {
+            return f(measured, dom);
+        }
+        let fonts = crate::fonts::collection(page);
+        let offsets = page.layouts.scroll_offsets.borrow();
+        let input = BuildInput {
+            dom,
+            styles: engine,
+            image_size: &|node| {
+                if dom.is_html_element(node, "video") {
+                    return crate::media_elements::video_size(page, node);
+                }
+                let (w, h, ready, _) = page.canvases.image_info(node);
+                ready.then_some((w, h))
+            },
+            fonts: &fonts,
+            viewport: viewport(page),
+            window_scroll: window_scroll(page),
+            scroll_offsets: &offsets,
+        };
+        let measured = LayoutTree::build_with_containment(input, None, &state);
+        let output = f(&measured, dom);
+        page.layouts
+            .measurement
+            .replace(Some((state.force, measured)));
+        output
+    })
+}
+
+pub(crate) fn watch_visibility(page: &PageState) {
+    if !page.layouts.visibility_listener.replace(true) {
+        page.layouts.visibility_seen.set(None);
+        crate::event_loop::request_frame(page);
+    }
+}
+
+pub(crate) fn request_visibility_frame(page: &PageState) {
+    if page.layouts.visibility_listener.get()
+        && page.layouts.visibility_seen.get() != Some(geometry_version(page))
+    {
+        crate::event_loop::request_frame(page);
+    }
+}
+
+pub(crate) fn remember_before_observers(page: &PageState) {
+    with_layout(page, |tree, dom| {
+        tree.remember_intrinsic_sizes(dom, &mut page.layouts.containment.borrow_mut());
+    })
+}
+
+pub(crate) fn focus_changed(page: &PageState) {
+    if !page.layouts.containment.borrow().auto_skipped.is_empty() {
+        page.layouts.current.set(None)
+    }
+}
+
+/// Last remembered dimensions are sampled at rendering opportunities,
+/// never by a style read on a size-contained or offscreen subtree.
+pub(crate) fn render_containment(cx: &mut Cx<'_>, scripted: bool) {
+    let page = cx.page;
+    let watching = page.layouts.visibility_listener.get();
+    if !scripted && !watching && page.layouts.tree.borrow().is_none() {
+        return;
+    }
+    let new_states = with_layout(page, |tree, dom| {
+        if scripted && !crate::resize_observer::has_observers(page) {
+            tree.remember_intrinsic_sizes(dom, &mut page.layouts.containment.borrow_mut());
+        }
+        if watching {
+            tree.auto_visibility(
+                dom,
+                page.layouts
+                    .revealing
+                    .get()
+                    .or(page.document_state.borrow().focused),
+            )
+        } else {
+            HashMap::new()
+        }
+    });
+    if !watching {
+        return;
+    }
+    page.layouts
+        .visibility_seen
+        .set(Some(geometry_version(page)));
+    let mut changed: Vec<_> = new_states
+        .iter()
+        .filter(|(id, value)| page.layouts.visibility_reported.borrow().get(id) != Some(*value))
+        .map(|(&id, &flag)| (id, flag))
+        .collect();
+    changed.sort_by_key(|(id, _)| *id);
+    page.layouts.visibility_reported.replace(new_states);
+    for (node, skipped) in changed {
+        crate::event_loop::queue_task(page, "content visibility change", move |cx| {
+            if !cx.dom().contains(node) || !cx.dom().is_connected(node) {
+                return;
+            }
+            let e = events::create_event(cx.page, "contentvisibilityautostatechange", false, false);
+            cx.pin(e);
+            let _ = cx.page.with::<events::Event, _>(e, |data| {
+                data.data = events::EventData::ContentVisibility(skipped)
+            });
+            events::dispatch(cx, EventTargetRef::Node(node), e);
+            cx.unpin(e);
+        })
+    }
+}
+
+pub(crate) fn hidden_ancestor(page: &PageState, node: NodeId) -> bool {
+    with_layout(page, |tree, dom| {
+        tree.skipped_ancestor(dom, node, false) == Some(false)
+    })
+}
+
 pub(crate) fn update_layout(page: &PageState, engine: &mut StyleEngine, dom: &Dom) {
     let stamp = (
         dom.version(),
@@ -110,6 +264,7 @@ pub(crate) fn update_layout(page: &PageState, engine: &mut StyleEngine, dom: &Do
     );
     let current = page.layouts.current.get();
     if current != Some(stamp) || page.layouts.tree.borrow().is_none() {
+        page.layouts.measurement.borrow_mut().take();
         stylesheets::restyle(engine, dom);
         let restyled = engine.take_restyled();
         let still_valid = match (current, page.layouts.tree.borrow().as_ref()) {
@@ -150,10 +305,29 @@ pub(crate) fn update_layout(page: &PageState, engine: &mut StyleEngine, dom: &Do
                 };
                 // What did not change is taken from the last tree.
                 let previous = page.layouts.tree.borrow_mut().take();
-                let mut tree = match previous {
-                    Some(previous) => LayoutTree::rebuild(previous, input),
-                    None => LayoutTree::build(input),
-                };
+                let mut tree = LayoutTree::build_with_containment(
+                    input,
+                    previous,
+                    &page.layouts.containment.borrow(),
+                );
+                if pass < 11 {
+                    let states = tree.auto_visibility(
+                        dom,
+                        page.layouts
+                            .revealing
+                            .get()
+                            .or(page.document_state.borrow().focused),
+                    );
+                    let skipped = states
+                        .into_iter()
+                        .filter_map(|(id, skip)| skip.then_some(id))
+                        .collect::<HashSet<_>>();
+                    if skipped != page.layouts.containment.borrow().auto_skipped {
+                        page.layouts.containment.borrow_mut().auto_skipped = skipped;
+                        *page.layouts.tree.borrow_mut() = Some(tree);
+                        continue;
+                    }
+                }
                 let mut changed = pass < 11
                     && engine.has_size_containers()
                     && engine.update_containers(|node| {
@@ -306,7 +480,48 @@ fn in_fixed(tree: &LayoutTree, node: NodeId) -> bool {
 
 /// Inspect the live layout rather than inferring visibility from dimensions.
 pub fn check_visibility(page: &PageState, node: NodeId, opacity: bool, visibility: bool) -> bool {
-    with_layout(page, |tree, dom| {
+    visibility_with_auto(page, node, opacity, visibility, false)
+}
+
+pub fn visibility_with_auto(
+    page: &PageState,
+    node: NodeId,
+    opacity: bool,
+    visibility: bool,
+    auto: bool,
+) -> bool {
+    // A list box paints options as part of the control. Those children
+    // participate in visibility even without independent layout boxes.
+    let list = {
+        let dom = page.dom.borrow();
+        (dom.is_html_element(node, "option") || dom.is_html_element(node, "optgroup"))
+            .then(|| {
+                dom.ancestors(node)
+                    .find(|&n| dom.is_html_element(n, "select"))
+                    .filter(|&owner| {
+                        dom.attr(owner, "multiple").is_some()
+                            || dom
+                                .attr(owner, "size")
+                                .and_then(catpaw_dom::parse_integer)
+                                .is_some_and(|v| v > 1)
+                    })
+            })
+            .flatten()
+    };
+    if let Some(owner) = list {
+        if !stylesheets::with_styles(page, |engine, dom| {
+            !engine.is_display_none(dom, node)
+                && (!visibility || !engine.is_visibility_hidden(node))
+        }) {
+            return false;
+        }
+        return visibility_with_auto(page, owner, opacity, visibility, auto);
+    }
+    let skipped = with_layout(page, |tree, dom| tree.skipped_ancestor(dom, node, false));
+    if skipped == Some(false) || auto && skipped == Some(true) {
+        return false;
+    }
+    with_measurement(page, node, false, |tree, dom| {
         tree.check_visibility(dom, node, opacity, visibility)
     })
 }
@@ -318,7 +533,7 @@ pub(crate) fn text_range_rects(page: &PageState, node: NodeId, start: u32, end: 
     }) {
         return rects;
     }
-    with_layout(page, |tree, dom| {
+    with_measurement(page, node, false, |tree, dom| {
         let fixed = in_fixed(tree, node);
         tree.text_range_rects(dom, node, start, end)
             .into_iter()
@@ -404,7 +619,7 @@ pub(crate) fn client_rects(page: &PageState, node: NodeId) -> Vec<Rect> {
     {
         return rects;
     }
-    with_layout(page, |tree, dom| {
+    with_measurement(page, node, false, |tree, dom| {
         let fixed = in_fixed(tree, node);
         tree.node_rects(dom, node)
             .into_iter()
@@ -497,7 +712,7 @@ fn document_scroll_size(page: &PageState, tree: &LayoutTree, dom: &Dom) -> (f32,
 
 /// `clientWidth`/`clientHeight`, `clientTop`/`clientLeft`.
 pub(crate) fn client_box(page: &PageState, node: NodeId) -> Rect {
-    with_layout(page, |tree, dom| {
+    with_measurement(page, node, false, |tree, dom| {
         if is_viewport_element(dom, node) {
             let v = viewport(page);
             return Rect::new(0.0, 0.0, v.width, v.height);
@@ -520,7 +735,7 @@ pub(crate) fn client_box(page: &PageState, node: NodeId) -> Rect {
 
 /// `scrollWidth`/`scrollHeight`.
 pub(crate) fn scroll_size(page: &PageState, node: NodeId) -> (f32, f32) {
-    with_layout(page, |tree, dom| {
+    with_measurement(page, node, true, |tree, dom| {
         if is_viewport_element(dom, node) {
             return document_scroll_size(page, tree, dom);
         }
@@ -1051,7 +1266,8 @@ fn start_scroll(
     group: Option<&Rc<ScrollGroup>>,
 ) -> (f32, f32) {
     let page = cx.page;
-    let moved = with_layout(page, |tree, dom| {
+    let document = page.dom.borrow().document();
+    let moved = with_measurement(page, element.unwrap_or(document), true, |tree, dom| {
         let id = match element {
             Some(el) if !is_viewport_element(dom, el) => {
                 let id = tree.box_of(el)?;
@@ -1230,7 +1446,22 @@ fn reveal(
 ) {
     use web::ScrollLogicalPosition as Align;
     let page = cx.page;
-    let containers = with_layout(page, |tree, dom| {
+    // An auto-skipped subtree participates in scrolling to one of
+    // its descendants. Open the entire ancestor path before clamping
+    // the scroll offset so the document's full extent is available.
+    let blocked = with_layout(page, |tree, dom| tree.skipped_ancestor(dom, node, false));
+    // A geometry query can measure a hidden subtree. It must not make
+    // that subtree a scrolling target.
+    if blocked == Some(false) {
+        return;
+    }
+    let unlock = blocked == Some(true);
+    let previous = page.layouts.revealing.get();
+    if unlock {
+        page.layouts.revealing.set(Some(node));
+        page.layouts.current.set(None);
+    }
+    let containers = with_measurement(page, node, false, |tree, dom| {
         dom.ancestors(node)
             .filter(|a| {
                 tree.box_of(*a)
@@ -1270,7 +1501,7 @@ fn reveal(
     for container in containers {
         // Remeasure after clamping each inner scroll. An outer container
         // must use the actual displacement, including any sticky offset.
-        let movement = with_layout(page, |tree, dom| {
+        let movement = with_measurement(page, node, false, |tree, dom| {
             let bounds = tree
                 .bounding_rect(dom, node)?
                 .translate(-pending.0, -pending.1);
@@ -1366,6 +1597,10 @@ fn reveal(
             break;
         }
     }
+    if unlock {
+        page.layouts.revealing.set(previous);
+        page.layouts.current.set(None);
+    }
 }
 
 /// `offsetParent`, `offsetTop`, `offsetLeft`, `offsetWidth`, `offsetHeight`.
@@ -1378,7 +1613,7 @@ pub(crate) struct Offsets {
 }
 
 pub(crate) fn offsets(page: &PageState, node: NodeId) -> Offsets {
-    with_layout(page, |tree, dom| {
+    with_measurement(page, node, false, |tree, dom| {
         let mut fragments = tree
             .box_of(node)
             .map(|id| tree.offset_rects(id))

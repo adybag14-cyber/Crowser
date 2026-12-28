@@ -21,5 +21,18 @@
   }
   Object.defineProperty(PageTransitionEvent.prototype,"persisted",{enumerable:true});
   Object.defineProperty(BeforeUnloadEvent.prototype,"returnValue",{enumerable:true});
-  return { BeforeUnloadEvent, PageTransitionEvent };
+  const visibility = new WeakMap();
+  class ContentVisibilityAutoStateChangeEvent extends Event {
+    constructor(type, init = {}) {
+      if (!arguments.length) throw new TypeError("Event type required");
+      super(type, init);
+      visibility.set(this, Boolean(init?.skipped));
+    }
+    get skipped() {
+      return visibility.has(this) ? visibility.get(this) : access(this, "skipped");
+    }
+    get [Symbol.toStringTag]() { return "ContentVisibilityAutoStateChangeEvent"; }
+  }
+  Object.defineProperty(ContentVisibilityAutoStateChangeEvent.prototype,"skipped",{enumerable:true});
+  return { BeforeUnloadEvent, PageTransitionEvent, ContentVisibilityAutoStateChangeEvent };
 })

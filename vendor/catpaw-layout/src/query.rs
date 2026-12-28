@@ -2662,7 +2662,16 @@ impl LayoutTree {
         while let Some(b) = current {
             let bx = &self.boxes[b];
             if let Some(el) = bx.node {
+                // A slotted node may be laid out under a shadow ancestor
+                // that is outside the node's tree scope.
+                if let Some(shadow) = dom.containing_shadow_root(el)
+                    && dom.containing_shadow_root(node) != Some(shadow)
+                {
+                    current = bx.parent;
+                    continue;
+                }
                 if bx.positioning != Positioning::Static
+                    || establishes_containing_block(&bx.style)
                     || dom.is_html_element(el, "td")
                     || dom.is_html_element(el, "th")
                     || dom.is_html_element(el, "table")

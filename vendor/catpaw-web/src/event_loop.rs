@@ -324,6 +324,7 @@ fn run_frame_callbacks(cx: &mut Cx<'_>) {
         crate::layout::record_position_options(cx.page);
     }
     crate::resize_observer::update(cx);
+    crate::layout::render_containment(cx, scripted);
 }
 
 /// Keep the current parser insertion point while waiting. Network time
@@ -544,6 +545,7 @@ pub fn run(cx: &mut Cx<'_>, limits: &LoopLimits) -> LoopReport {
         crate::media_elements::resume_lazy(cx);
         crate::intersection_observer::request_frame_if_stale(cx.page);
         crate::resize_observer::request_frame_if_stale(cx.page);
+        crate::layout::request_visibility_frame(cx.page);
         let frame = if crate::view_transitions::holding(cx.page) {
             None
         } else {

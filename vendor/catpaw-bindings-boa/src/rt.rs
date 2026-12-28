@@ -626,6 +626,9 @@ impl Runtime {
             let key = self
                 .page
                 .try_with(id, |e: &mut Event| match e.data {
+                    EventData::ContentVisibility(_) => {
+                        Some("ContentVisibilityAutoStateChangeEvent")
+                    }
                     EventData::BeforeUnload(_) => Some("BeforeUnloadEvent"),
                     EventData::PageTransition { .. } => Some("PageTransitionEvent"),
                     EventData::Toggle { .. } => Some("ToggleEvent"),
@@ -642,7 +645,12 @@ impl Runtime {
             if let Some(key) = key {
                 let ctor = if matches!(key, "TransitionEvent" | "AnimationEvent") {
                     motion_api(ctx)?.get(JsString::from(key), ctx)?
-                } else if matches!(key, "BeforeUnloadEvent" | "PageTransitionEvent") {
+                } else if matches!(
+                    key,
+                    "BeforeUnloadEvent"
+                        | "PageTransitionEvent"
+                        | "ContentVisibilityAutoStateChangeEvent"
+                ) {
                     lifecycle_class(ctx, key)?
                 } else {
                     overlay_api::event_class(ctx, key)?
@@ -2709,6 +2717,7 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
             "transitionstart",
             "transitionend",
             "transitioncancel",
+            "contentvisibilityautostatechange",
         ] {
             let get = NativeFunction::from_copy_closure(move |this, _, ctx| {
                 let owner = this_event_target(this, ctx)?;
@@ -3252,6 +3261,7 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
                     let node = this_node(this, I::Element, ctx)?;
                     let mut opacity = false;
                     let mut visibility = false;
+                    let mut auto = false;
                     if let Some(options) =
                         dictionary_object(arg(args, 0), "CheckVisibilityOptions")?
                     {
@@ -3259,8 +3269,9 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
                         visibility = options
                             .get(js_string!("checkVisibilityCSS"), ctx)?
                             .to_boolean();
-                        // Offscreen auto content is laid out eagerly in this engine.
-                        let _ = options.get(js_string!("contentVisibilityAuto"), ctx)?;
+                        auto = options
+                            .get(js_string!("contentVisibilityAuto"), ctx)?
+                            .to_boolean();
                         opacity |= options
                             .get(js_string!("opacityProperty"), ctx)?
                             .to_boolean();
@@ -3268,10 +3279,14 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
                             .get(js_string!("visibilityProperty"), ctx)?
                             .to_boolean();
                     }
-                    Ok(
-                        catpaw_web::check_visibility(&runtime(ctx).page, node, opacity, visibility)
-                            .into(),
+                    Ok(catpaw_web::visibility_with_auto(
+                        &runtime(ctx).page,
+                        node,
+                        opacity,
+                        visibility,
+                        auto,
                     )
+                    .into())
                 },
             },
         );
@@ -5824,6 +5839,9 @@ fn lifecycle_class(ctx: &mut Context, key: &'static str) -> JsResult<JsValue> {
                         *text = value.unwrap_or_default();
                         Some(JsValue::undefined())
                     }
+                    (EventData::ContentVisibility(skipped), "skipped") => {
+                        Some(JsValue::from(*skipped))
+                    }
                     (EventData::PageTransition { persisted }, "persisted") => {
                         Some(JsValue::from(*persisted))
                     }
@@ -5841,7 +5859,11 @@ fn lifecycle_class(ctx: &mut Context, key: &'static str) -> JsResult<JsValue> {
     )?
     .as_object()
     .ok_or_else(illegal_invocation)?;
-    for name in ["BeforeUnloadEvent", "PageTransitionEvent"] {
+    for name in [
+        "BeforeUnloadEvent",
+        "PageTransitionEvent",
+        "ContentVisibilityAutoStateChangeEvent",
+    ] {
         let ctor = props.get(JsString::from(name), ctx)?;
         rt.builtins.borrow_mut().insert(name, ctor);
     }
@@ -5946,7 +5968,9 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
                     .cloned()
                     .ok_or_else(|| type_error("Missing canvas interface"));
             }
-            "BeforeUnloadEvent" | "PageTransitionEvent" => return lifecycle_class(ctx, key),
+            "BeforeUnloadEvent"
+            | "PageTransitionEvent"
+            | "ContentVisibilityAutoStateChangeEvent" => return lifecycle_class(ctx, key),
             "DataTransferItem" | "DataTransferItemList" => return transfer_class(ctx, key),
             "ToggleEvent" | "CommandEvent" => return overlay_api::event_class(ctx, key),
             "CustomStateSet" | "ElementInternals" => return internals_api::builtin(ctx, key),
@@ -6191,6 +6215,9 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
     lazy_builtin(ctx, "NodeFilter");
     lazy_builtin(ctx, "BeforeUnloadEvent");
     lazy_builtin(ctx, "PageTransitionEvent");
+    if realm == Realm::Window {
+        lazy_builtin(ctx, "ContentVisibilityAutoStateChangeEvent");
+    }
     lazy_builtin(ctx, "DataTransferItem");
     lazy_builtin(ctx, "DataTransferItemList");
     lazy_builtin(ctx, "ToggleEvent");

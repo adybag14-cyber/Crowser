@@ -158,7 +158,7 @@ fn computed_value(cx: &Cx<'_>, element: NodeId, subject: Subject, property: &str
         return value;
     }
     if inset
-        && let Some(value) = crate::layout::with_layout(cx.page, |tree, _| {
+        && let Some(value) = crate::layout::with_measurement(cx.page, element, false, |tree, _| {
             tree.resolved_inset(tree.box_of(element)?, property)
         })
     {
@@ -169,7 +169,7 @@ fn computed_value(cx: &Cx<'_>, element: NodeId, subject: Subject, property: &str
             property,
             "transform" | "transform-origin" | "perspective-origin"
         )
-        && let Some(value) = crate::layout::with_layout(cx.page, |tree, _| {
+        && let Some(value) = crate::layout::with_measurement(cx.page, element, false, |tree, _| {
             tree.transform_value(tree.box_of(element)?, property)
         })
     {
@@ -177,7 +177,7 @@ fn computed_value(cx: &Cx<'_>, element: NodeId, subject: Subject, property: &str
     }
     if pseudo.is_none()
         && matches!(property, "grid-template-rows" | "grid-template-columns")
-        && let Some(value) = crate::layout::with_layout(cx.page, |tree, _| {
+        && let Some(value) = crate::layout::with_measurement(cx.page, element, false, |tree, _| {
             tree.used_grid_tracks(tree.box_of(element)?, property == "grid-template-columns")
         })
     {
@@ -185,10 +185,11 @@ fn computed_value(cx: &Cx<'_>, element: NodeId, subject: Subject, property: &str
     }
     if pseudo.is_none()
         && matches!(property, "width" | "height")
-        && let Some(dimension) = crate::layout::with_layout(cx.page, |tree, _| {
-            let (width, height) = tree.used_size(tree.box_of(element)?);
-            Some(if property == "width" { width } else { height })
-        })
+        && let Some(dimension) =
+            crate::layout::with_measurement(cx.page, element, false, |tree, _| {
+                let (width, height) = tree.used_size(tree.box_of(element)?);
+                Some(if property == "width" { width } else { height })
+            })
     {
         return format!("{dimension}px");
     }

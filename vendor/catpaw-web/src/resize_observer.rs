@@ -63,6 +63,10 @@ pub(crate) struct Observers {
     seen: Cell<Option<u64>>,
 }
 
+pub(crate) fn has_observers(page: &PageState) -> bool {
+    !page.resize.observing.borrow().is_empty()
+}
+
 /// Asks for a frame if sizes may have changed since the last gathering.
 pub(crate) fn request_frame_if_stale(page: &PageState) {
     let state = &page.resize;
@@ -116,6 +120,7 @@ pub(crate) fn update(cx: &mut Cx<'_>) {
     if observers.is_empty() {
         return;
     }
+    layout::remember_before_observers(page);
     page.resize.seen.set(Some(layout::geometry_version(page)));
     for observer in observers {
         let (callback, entries) = {
@@ -130,6 +135,11 @@ pub(crate) fn update(cx: &mut Cx<'_>) {
             let measured: Vec<(usize, Sizes)> = nodes
                 .iter()
                 .enumerate()
+                .filter(|(_, node)| {
+                    !layout::with_layout(page, |tree, dom| {
+                        dom.contains(**node) && tree.skipped_ancestor(dom, **node, false).is_some()
+                    })
+                })
                 .map(|(i, node)| (i, measure(page, *node)))
                 .collect();
             let mut changed = Vec::new();

@@ -557,11 +557,18 @@ const BLOCK_TAGS: &[&str] = &[
 
 const UNRENDERED_TAGS: &[&str] = &["script", "style", "template", "noscript", "head", "title"];
 
-/// An approximation of `innerText` that needs no layout: text with
+/// An approximation of `innerText` using the current skipped subtrees: text with
 /// collapsed whitespace, line breaks at `<br>` and around block-level
 /// elements, and nothing from elements that never render.
-fn rendered_text(dom: &Dom, root: NodeId) -> String {
-    fn walk(dom: &Dom, node: NodeId, preformatted: bool, out: &mut String) {
+fn rendered_text(dom: &Dom, root: NodeId, tree: Option<&catpaw_layout::LayoutTree>) -> String {
+    fn walk(
+        dom: &Dom,
+        node: NodeId,
+        preformatted: bool,
+        out: &mut String,
+        tree: Option<&catpaw_layout::LayoutTree>,
+        hard_break: &mut usize,
+    ) {
         for child in dom.children(node) {
             match dom.kind(child) {
                 NodeKind::Text(text) => {
@@ -580,12 +587,19 @@ fn rendered_text(dom: &Dom, root: NodeId) -> String {
                     }
                 }
                 NodeKind::Element(el) => {
+                    if tree.is_some_and(|t| t.skips_contents(child)) {
+                        continue;
+                    }
                     let local = &*el.name.local;
                     if el.is_html() && (UNRENDERED_TAGS.contains(&local) || el.has_attr("hidden")) {
                         continue;
                     }
                     if el.is_html() && local == "br" {
+                        while out.ends_with(' ') {
+                            out.pop();
+                        }
                         out.push('\n');
+                        *hard_break = out.len();
                         continue;
                     }
                     let block = el.is_html() && BLOCK_TAGS.contains(&local);
@@ -594,7 +608,7 @@ fn rendered_text(dom: &Dom, root: NodeId) -> String {
                         break_line(out, paragraph);
                     }
                     let pre = preformatted || (el.is_html() && matches!(local, "pre" | "textarea"));
-                    walk(dom, child, pre, out);
+                    walk(dom, child, pre, out, tree, hard_break);
                     if block {
                         break_line(out, paragraph);
                     }
@@ -623,8 +637,11 @@ fn rendered_text(dom: &Dom, root: NodeId) -> String {
     let preformatted = dom
         .element(root)
         .is_some_and(|e| e.is_html() && matches!(&*e.name.local, "pre" | "textarea"));
-    walk(dom, root, preformatted, &mut out);
-    out.trim_matches(|c| c == '\n' || c == ' ').to_string()
+    let mut last_break = 0;
+    walk(dom, root, preformatted, &mut out, tree, &mut last_break);
+    let length = out.trim_end_matches(['\n', ' ']).len().max(last_break);
+    out.truncate(length);
+    out
 }
 
 /// The fragment `innerText`/`outerText` setters insert: text with `<br>`
@@ -733,6 +750,7 @@ pub(crate) fn move_focus(cx: &mut Cx<'_>, to: Option<NodeId>) {
         mark_focus(&mut cx.dom_mut(), new, true);
     }
     cx.page.document_state.borrow_mut().focused = to;
+    layout::focus_changed(cx.page);
     if let Some(old) = from.filter(|&n| cx.dom().contains(n)) {
         events::fire(cx, EventTargetRef::Node(old), "blur", false, false);
         events::fire(cx, EventTargetRef::Node(old), "focusout", true, false);
@@ -1532,7 +1550,16 @@ impl web::HTMLElementImpl for Web {
 
     fn inner_text(cx: &mut Cx<'_>, this: NodeId) -> Fallible<String> {
         node::check(cx, this)?;
-        Ok(rendered_text(&cx.dom(), this))
+        if !cx.dom().is_connected(this) {
+            return Ok(cx.dom().text_content(this));
+        }
+        Ok(layout::with_layout(cx.page, |tree, dom| {
+            if tree.skipped_ancestor(dom, this, true).is_some() {
+                String::new()
+            } else {
+                rendered_text(dom, this, Some(tree))
+            }
+        }))
     }
 
     fn set_inner_text(cx: &mut Cx<'_>, this: NodeId, value: String) -> Fallible<()> {
@@ -1571,7 +1598,13 @@ impl web::HTMLOrSVGOrMathMLElementImpl for Web {
 
     fn focus(cx: &mut Cx<'_>, this: NodeId, options: web::FocusOptions) -> Fallible<()> {
         node::check(cx, this)?;
-        if is_focusable(&cx.dom(), this) && cx.page.document_state.borrow().focused != Some(this) {
+        if is_focusable(&cx.dom(), this)
+            && cx.page.document_state.borrow().focused != Some(this)
+            && !layout::hidden_ancestor(cx.page, this)
+            && !crate::stylesheets::with_styles(cx.page, |engine, dom| {
+                engine.is_display_none(dom, this) || engine.is_visibility_hidden(this)
+            })
+        {
             move_focus(cx, Some(this));
             if !options.prevent_scroll
                 && cx.page.document_state.borrow().focused == Some(this)
@@ -2269,7 +2302,7 @@ mod tests {
             .find(|&n| dom.is_html_element(n, "body"))
             .unwrap();
         assert_eq!(
-            rendered_text(&dom, body),
+            rendered_text(&dom, body, None),
             "Title\n\nOne two three\n\na\nb\ntail"
         );
     }

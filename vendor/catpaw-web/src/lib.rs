@@ -115,7 +115,7 @@ pub use element::{TokenListObject, interface_for_node};
 pub use fetch::{clone_with_tee, existing_body_stream, set_body_stream};
 pub use forms::{form_indexed, form_named, form_names, initialize_option, set_option_at};
 pub use generated::InterfaceId;
-pub use layout::{capture_scroll_offsets, check_visibility, scroll_state};
+pub use layout::{capture_scroll_offsets, check_visibility, scroll_state, visibility_with_auto};
 pub use node::move_before;
 pub use page::{
     ConsoleLevel, ConsoleMessage, Cx, DialogAnswer, DialogPolicy, DialogRecord, NativeMicrotask,

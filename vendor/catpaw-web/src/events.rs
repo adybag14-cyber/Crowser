@@ -20,6 +20,7 @@ pub const PHASE_BUBBLING: u16 = 3;
 #[derive(Clone, Debug, Default)]
 pub enum EventData {
     BeforeUnload(String),
+    ContentVisibility(bool),
     PageTransition {
         persisted: bool,
     },

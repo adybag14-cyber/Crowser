@@ -311,10 +311,19 @@ impl Builder<'_> {
     /// Builds the children of `container`, the box of `el`.
     fn fill(&mut self, container: BoxId, el: NodeId) {
         let b = &self.tree.boxes[container];
-        if b.kind == BoxKind::Replaced
-            || b.style.clone_content_visibility()
-                == style::values::computed::ContentVisibility::Hidden
+        use style::values::computed::ContentVisibility;
+        if b.kind == BoxKind::Replaced {
+            return;
+        }
+        let visibility = b.style.clone_content_visibility();
+        if (visibility == ContentVisibility::Hidden
+            || visibility == ContentVisibility::Auto
+                && self.tree.containment.auto_skipped.contains(&el))
+            && !self.tree.containment.force.contains(&el)
         {
+            self.tree
+                .skipping
+                .insert(el, visibility == ContentVisibility::Auto);
             return;
         }
         let mut items = Vec::new();

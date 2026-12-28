@@ -39,7 +39,8 @@ dialog:modal, [popover] {
 dialog:modal { max-width: calc(100% - 6px - 2em); max-height: calc(100% - 6px - 2em); }
 [popover] { padding: 0.25em; }
 details:not([open]) > *:not(summary) { display: none; }
-select > option, select > optgroup { display: none; }
+select:not([multiple]):not([size]) > option,
+select:not([multiple]):not([size]) > optgroup { display: none; }
 
 html, body { display: block; }
 :root { view-transition-name: root; color: CanvasText; }

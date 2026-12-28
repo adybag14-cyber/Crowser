@@ -821,3 +821,7 @@ The debugger keeps one serialization callback per realm. It passes command optio
 ### Grid sizing and controller isolation
 
 Grid sizing refreshes every dependent contribution before rerunning a track axis. Self-relative alignment projects the child’s writing mode onto each axis. Alphabetic and central line metrics use the [CSS baseline synthesis rules](https://drafts.csswg.org/css-align-3/#baseline-rules) for the cases implemented. The controller stores extra HTTP headers, script execution and display options with their target. Closing a tab removes its settings. The wire suite exercises two tabs in the same browsing context.
+
+### Content visibility and remembered sizes
+
+The layout engine can omit offscreen auto content with a one-viewport pre-render margin. Scroll targets, focus and top-layer descendants can make content relevant. A synchronous geometry query can temporarily lay out a skipped branch. The measured tree is kept separate from painting, hit testing and observers. Hidden descendants cannot receive focus through the usual focus method. A visibility change can deliver a ContentVisibilityAutoStateChangeEvent. During rendering the engine samples [last remembered sizes](https://drafts.csswg.org/css-sizing-4/#last-remembered) in logical axes, using them when content is skipped. Descendant animation suppression, selection relevance, nested scrollports and observer timing are incomplete.
