@@ -126,6 +126,18 @@ fn run(mut options: Options, queue: mpsc::Receiver<Work>, busy: Busy) {
                 if !messages.is_empty() {
                     let _ = client.answers.send(Ok((messages, false, false)));
                 }
+                if client.connection.workers_enabled() {
+                    let c = &mut client.connection;
+                    std::mem::swap(shared, &mut c.b);
+                    c.sync_workers();
+                    std::mem::swap(shared, &mut c.b);
+                    if !c.events.is_empty() {
+                        let _ =
+                            client
+                                .answers
+                                .send(Ok((std::mem::take(&mut c.events), false, false)));
+                    }
+                }
                 if client.connection.evaluations.is_empty() {
                     continue;
                 }
@@ -234,7 +246,7 @@ fn run(mut options: Options, queue: mpsc::Receiver<Work>, busy: Busy) {
                 {
                     let _ = c.b.switch(tab);
                 }
-                let scope = c.attached.get(sid).unwrap_or(&c.b.current).clone();
+                let scope = c.session_page(sid).unwrap_or(&c.b.current).clone();
                 let stop = Arc::new(AtomicBool::new(false));
                 c.interrupt = Some(stop.clone());
                 *busy.lock().unwrap_or_else(|e| e.into_inner()) = Some(Executing {

@@ -179,6 +179,7 @@ pub enum ScopeId {
 /// A running dedicated worker.
 struct WorkerRun {
     key: u32,
+    dedicated: bool,
     /// The scope that made it.
     owner: ScopeId,
     /// Its number in the owner's page.
@@ -196,6 +197,7 @@ struct WorkerRun {
 #[derive(Clone, Debug)]
 pub struct WorkerInfo {
     pub key: u32,
+    pub dedicated: bool,
     pub owner: ScopeId,
     pub url: Url,
 }
@@ -370,7 +372,7 @@ pub struct FrameInfo {
 /// loop becomes idle. Keep its result on this page's owning thread.
 pub struct Inspection {
     state: std::rc::Weak<PageState>,
-    frame: FrameId,
+    scope: ScopeId,
     token: u64,
     slot: Rc<RefCell<Option<Result<String, String>>>>,
 }
@@ -380,15 +382,15 @@ impl Inspection {
     /// old realm even if the replacement document has the same URL.
     pub fn poll(&self, page: &Page) -> Option<Result<String, String>> {
         if !page
-            .frame_state(self.frame)
+            .scope_page(self.scope)
             .is_some_and(|p| self.state.ptr_eq(&Rc::downgrade(p)))
         {
             return Some(Err("Execution context was destroyed.".into()));
         }
         self.slot.borrow_mut().take()
     }
-    pub fn frame(&self) -> FrameId {
-        self.frame
+    pub fn scope(&self) -> ScopeId {
+        self.scope
     }
 }
 
@@ -2295,6 +2297,7 @@ impl Page {
             .iter()
             .map(|w| WorkerInfo {
                 key: w.key,
+                dedicated: w.dedicated,
                 owner: w.owner,
                 url: w.boa.page().url.borrow().clone(),
             })
@@ -2412,6 +2415,7 @@ impl Page {
             workers::worker_error(&owner_page, local, message, true);
             return;
         }
+        let dedicated = service.is_none() && !owner_page.workers.is_shared(local);
         let lifecycle = if let Some(registration) = service {
             match boa.install_service_globals(&registration.scope, &registration.client) {
                 Ok(start) => Some(start),
@@ -2435,6 +2439,7 @@ impl Page {
         self.next_worker += 1;
         self.workers.push(WorkerRun {
             key,
+            dedicated,
             owner,
             local,
             boa,
@@ -3320,7 +3325,17 @@ impl Page {
         &mut self,
         value: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     ) {
-        let _ = self.current_boa().context().replace_host_interrupt(value);
+        self.inspect_scope_interrupt(ScopeId::Frame(self.current), value);
+    }
+
+    pub fn inspect_scope_interrupt(
+        &mut self,
+        scope: ScopeId,
+        value: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    ) {
+        if let Some(boa) = self.scope_boa(scope) {
+            let _ = boa.context().replace_host_interrupt(value);
+        }
     }
 
     /// Run one short turn for live pages, frames and workers. Between
@@ -3402,12 +3417,24 @@ impl Page {
         mapper: &str,
         prefix: &str,
     ) -> Vec<(catpaw_web::ConsoleMessage, Option<String>, bool)> {
-        let mut values = self.state().take_inspector_values();
-        let messages = self.state().take_console_messages();
+        self.take_console_for(ScopeId::Frame(FrameId(0)), mapper, prefix)
+    }
+
+    pub fn take_console_for(
+        &mut self,
+        scope: ScopeId,
+        mapper: &str,
+        prefix: &str,
+    ) -> Vec<(catpaw_web::ConsoleMessage, Option<String>, bool)> {
+        let Some(boa) = self.scope_boa(scope) else {
+            return vec![];
+        };
+        let mut values = boa.page().take_inspector_values();
+        let messages = boa.page().take_console_messages();
         if messages.is_empty() {
             return Vec::new();
         }
-        self.boa.with_cx(|cx| {
+        boa.with_cx(|cx| {
             let callback = cx
                 .script
                 .eval_script(mapper, "crowser:console", 1)
@@ -3482,8 +3509,35 @@ impl Page {
         timeout: Option<std::time::Duration>,
         encode_text: fn(String) -> String,
     ) -> Result<InspectionResult, String> {
-        let runtime = self.current_boa().runtime().clone();
-        let result = self.current_boa().with_cx(|cx| {
+        self.begin_scope_inspection(
+            ScopeId::Frame(self.current),
+            source,
+            url,
+            mapper,
+            limits,
+            timeout,
+            encode_text,
+        )
+    }
+
+    /// Worker inspectors share the page scheduler, but have their own heap,
+    /// lexical scope, promise table and cancellation handle.
+    #[allow(clippy::too_many_arguments)]
+    pub fn begin_scope_inspection(
+        &mut self,
+        scope: ScopeId,
+        source: &str,
+        url: &str,
+        mapper: &str,
+        limits: &LoopLimits,
+        timeout: Option<std::time::Duration>,
+        encode_text: fn(String) -> String,
+    ) -> Result<InspectionResult, String> {
+        let boa = self
+            .scope_boa(scope)
+            .ok_or("Execution context was destroyed.")?;
+        let runtime = boa.runtime().clone();
+        let result = boa.with_cx(|cx| {
             let transform = cx
                 .script
                 .eval_script(mapper, "crowser:inspector", 1)
@@ -3511,11 +3565,10 @@ impl Page {
         })?;
         match result {
             Ok(value) => {
-                let frame = self.current_frame();
-                let state = Rc::downgrade(self.current_boa().page());
+                let state = Rc::downgrade(boa.page());
                 let slot = Rc::new(RefCell::new(None));
                 let write = Rc::downgrade(&slot);
-                let token = self.current_boa().with_cx(|cx| {
+                let token = boa.with_cx(|cx| {
                     promises::watch(cx, value, move |cx, result| {
                         if let Some(slot) = write.upgrade() {
                             *slot.borrow_mut() = Some(match result {
@@ -3530,7 +3583,7 @@ impl Page {
                 });
                 let inspection = Inspection {
                     state,
-                    frame,
+                    scope,
                     slot,
                     token,
                 };

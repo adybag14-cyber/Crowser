@@ -8,6 +8,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
+use catpaw_engine::ScopeId;
 use catpaw_web::{agent, input};
 use serde_json::{Value as V, json};
 use std::{
@@ -39,10 +40,12 @@ mod storage;
 mod targets;
 #[path = "cdp_upload.rs"]
 mod upload;
+#[path = "cdp_workers.rs"]
+mod workers;
 pub(crate) use hub::Hub;
 pub(crate) use targets::Targets;
 
-const PRODUCT: &str = "Chrome/135.0.0.0";
+const PRODUCT: &str = crate::job::UA;
 pub fn discovery(state: &State, r: &Request) -> Result<Response> {
     let url = state.ws("/devtools/browser/crowser");
     let value = match r.path.trim_end_matches('/') {
@@ -86,6 +89,7 @@ struct Connection {
     discover: bool,
     auto: bool,
     runtimes: HashSet<String>,
+    workers: workers::Workers,
     bindings: HashMap<(String, String), u64>,
     worlds: HashMap<String, Vec<String>>,
     loaders: HashMap<String, String>,
@@ -158,6 +162,7 @@ impl Connection {
             discover: false,
             auto: false,
             runtimes: HashSet::new(),
+            workers: Default::default(),
             bindings: HashMap::new(),
             worlds: HashMap::new(),
             loaders: HashMap::new(),
@@ -237,6 +242,7 @@ impl Connection {
         sid
     }
     fn release_session(&mut self, sid: &str) {
+        self.release_workers(sid);
         self.coverage.release(sid);
         self.session_parents.remove(sid);
         self.runtimes.remove(sid);
@@ -454,7 +460,8 @@ impl Connection {
         let id = self.b.id("obj-");
         let target = self.b.current.clone();
         // Fetch interception has a separate held-request continuation.
-        let defer = options["wait"] == true && self.intercepts.is_empty();
+        let worker = self.workers.sessions.get(&self.sid);
+        let defer = options["wait"] == true && (worker.is_some() || self.intercepts.is_empty());
         let start = Instant::now();
         // Cache the helper in its owning realm. Resolving a property descriptor
         // on another frame must not transfer a reference to the top document.
@@ -465,7 +472,7 @@ impl Connection {
             .find_map(|s| s.trim().strip_prefix("//# sourceURL="))
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or(tab.url.as_str())
+            .unwrap_or_else(|| worker.map_or(tab.url.as_str(), |w| w.url.as_str()))
             .to_owned();
         let mapper = format!(
             "(value,thrown)=>Promise.resolve((globalThis.__crowserRemote ??= (0,eval)({}))({},{},{},value,thrown)).then(r=>JSON.stringify(r))",
@@ -488,11 +495,16 @@ impl Connection {
             limits.wall = limits.wall.min(duration);
         }
         let page = tab.live()?;
-        page.inspect_interrupt(self.interrupt.clone());
-        let result = page.begin_inspection(src, &url, &mapper, &limits, timeout, |text| {
-            json!({"type":"string","value":text}).to_string()
-        });
-        page.inspect_interrupt(None);
+        let scope = worker.map_or_else(
+            || ScopeId::Frame(page.current_frame()),
+            |w| ScopeId::Worker(w.key),
+        );
+        page.inspect_scope_interrupt(scope, self.interrupt.clone());
+        let result =
+            page.begin_scope_inspection(scope, src, &url, &mapper, &limits, timeout, |text| {
+                json!({"type":"string","value":text}).to_string()
+            });
+        page.inspect_scope_interrupt(scope, None);
         page.follow_navigations()
             .map_err(crate::page::script_error)?;
         tab.url = page.url();
@@ -515,14 +527,13 @@ impl Connection {
             Ok(InspectionResult::Pending(_)) => Err("the promise did not settle".to_string()),
             Err(e) => Err(e),
         };
-        let frame = self.b.tab_mut()?.live()?.current_frame().0;
-        self.finish_remote(result, frame, options["inspect"] == true)
+        self.finish_remote(result, scope, options["inspect"] == true)
     }
 
     fn finish_remote(
         &mut self,
         result: Result<String, String>,
-        frame: u32,
+        scope: ScopeId,
         inspect: bool,
     ) -> Result<V> {
         let obj: V = match result {
@@ -540,7 +551,9 @@ impl Connection {
             obj["missing"] != true,
             "Could not find object with given id"
         );
-        if frame != 0 {
+        if let ScopeId::Frame(catpaw_engine::FrameId(frame)) = scope
+            && frame != 0
+        {
             let mut save = |remote: &V| {
                 if let Some(key) = remote["objectId"].as_str() {
                     self.object_frames.insert(key.to_owned(), frame);
@@ -586,7 +599,7 @@ impl Connection {
             let done = if wait.cancelled {
                 Some(Err("Execution was terminated".into()))
             } else if !wait.session.is_empty()
-                && self.attached.get(&wait.session) != Some(&wait.target)
+                && self.session_page(&wait.session) != Some(&wait.target)
             {
                 Some(Err("Session closed".into()))
             } else if let Some(page) = page {
@@ -603,7 +616,7 @@ impl Connection {
             let wait = self.evaluations.remove(i);
             let mut response = wait.command;
             match result.and_then(|text| {
-                self.finish_remote(Ok(text), wait.task.frame().0, false)
+                self.finish_remote(Ok(text), wait.task.scope(), false)
                     .map_err(|e| e.to_string())
             }) {
                 Ok(data) => response["result"] = data,
@@ -681,14 +694,23 @@ impl Connection {
             "Runtime.releaseObject" => {
                 let key = p["objectId"].as_str().context("Missing objectId")?;
                 self.object_frames.remove(key);
-                self.b.tab_mut()?.eval(&format!(
-                    "delete globalThis.__crowserObjects?.[{}]",
-                    quote(key)
-                ))?;
+                let expression = format!("delete globalThis.__crowserObjects?.[{}]", quote(key));
+                if self.workers.sessions.contains_key(&self.sid) {
+                    self.remote(&expression, true, false)?;
+                } else {
+                    self.b.tab_mut()?.eval(&expression)?;
+                }
             }
             "Runtime.releaseObjectGroup" => {
                 let group = quote(p["objectGroup"].as_str().context("Missing objectGroup")?);
-                let removed=self.b.tab_mut()?.eval(&format!("(()=>{{const table=globalThis.__crowserObjectGroups,ids=table?.[{group}];if(!ids)return []; for(const id of ids)delete globalThis.__crowserObjects[id];delete table[{group}];return [...ids]}})()"))?;
+                let expression = format!(
+                    "(()=>{{const table=globalThis.__crowserObjectGroups,ids=table?.[{group}];if(!ids)return []; for(const id of ids)delete globalThis.__crowserObjects[id];delete table[{group}];return [...ids]}})()"
+                );
+                let removed = if self.workers.sessions.contains_key(&self.sid) {
+                    self.remote(&expression, true, false)?["result"]["value"].take()
+                } else {
+                    self.b.tab_mut()?.eval(&expression)?
+                };
                 for key in removed
                     .as_array()
                     .into_iter()
@@ -760,6 +782,10 @@ impl Connection {
     }
     fn command(&mut self, m: &str, p: &V) -> Result<V> {
         let s = |k: &str| p[k].as_str().unwrap_or_default();
+        if let Some(w) = self.workers.sessions.get(&self.sid).cloned() {
+            self.b.switch(&w.target)?;
+            return self.worker_command(m, p, w);
+        }
         if let Some(id) = self.attached.get(&self.sid) {
             self.b.switch(id)?
         }
@@ -886,7 +912,7 @@ impl Connection {
                     }
                 }
             }
-            "Target.setAutoAttach" => {}
+            "Target.setAutoAttach" => self.auto_workers(p["autoAttach"] == true),
             "Target.attachToBrowserTarget" => {
                 let id = self.b.id("browser-session-");
                 self.browser_sessions.insert(id.clone());
@@ -903,6 +929,9 @@ impl Connection {
             }
             "Target.detachFromTarget" => {
                 let id = s("sessionId");
+                if self.detach_worker(id, true) {
+                    return Ok(json!({}));
+                }
                 let parent = self.session_parents.remove(id).unwrap_or_default();
                 self.release_session(id);
                 if let Some(t) = self.attached.remove(id) {
@@ -1190,7 +1219,7 @@ impl Connection {
             return vec![json!({"id":null,"error":{"code":-32600,"message":"Missing command id"}})];
         }
         if !self.sid.is_empty()
-            && !self.attached.contains_key(&self.sid)
+            && self.session_page(&self.sid).is_none()
             && !self.browser_sessions.contains(&self.sid)
         {
             return vec![
@@ -1209,8 +1238,9 @@ impl Connection {
         {
             return std::mem::take(&mut self.events);
         }
-        let tracked =
-            m.starts_with("Input.") || matches!(m, "Runtime.evaluate" | "Runtime.callFunctionOn");
+        let tracked = !self.workers.sessions.contains_key(&self.sid)
+            && (m.starts_with("Input.")
+                || matches!(m, "Runtime.evaluate" | "Runtime.callFunctionOn"));
         let before = if tracked {
             if let Some(id) = self.attached.get(&self.sid) {
                 let _ = self.b.switch(id);
@@ -1349,6 +1379,7 @@ impl Connection {
                 return std::mem::take(&mut self.events);
             }
         }
+        self.sync_workers();
         if let Some(mut deferred) = self.deferred.take() {
             response
                 .as_object_mut()
@@ -2214,11 +2245,27 @@ impl Connection {
         let key = self.b.id("console-");
         let Ok(tab) = self.b.tab_mut() else { return };
         let Ok(page) = tab.live() else { return };
+        let messages = Self::console_records(page, ScopeId::Frame(catpaw_engine::FrameId(0)), &key);
+        self.report_console(&self.sid.clone(), messages);
+    }
+
+    fn console_records(
+        page: &mut catpaw_engine::Page,
+        scope: ScopeId,
+        key: &str,
+    ) -> Vec<(catpaw_web::ConsoleMessage, Option<String>, bool)> {
         let mapper = format!(
             r#"(value,key,thrown)=>JSON.stringify((globalThis.__crowserRemote ??= (0,eval)({}))("",key,{{console:true,objectGroup:"console"}},value,thrown))"#,
             quote(include_str!("cdp_remote.js"))
         );
-        let messages = page.take_inspector_console(&mapper, &key);
+        page.take_console_for(scope, &mapper, key)
+    }
+
+    fn report_console(
+        &mut self,
+        sid: &str,
+        messages: Vec<(catpaw_web::ConsoleMessage, Option<String>, bool)>,
+    ) {
         for (msg, encoded, thrown) in messages {
             let value = encoded.and_then(|s| serde_json::from_str::<V>(&s).ok());
             if thrown {
@@ -2227,7 +2274,8 @@ impl Connection {
                     .unwrap_or_else(|| json!({"text":msg.text,"lineNumber":0,"columnNumber":0}));
                 details["exceptionId"] = self.b.serial.into();
                 details["executionContextId"] = 1.into();
-                self.event(
+                self.send(
+                    sid,
                     "Runtime.exceptionThrown",
                     json!({"timestamp":self.timestamp()*1000.,"exceptionDetails":details}),
                 );
@@ -2235,7 +2283,7 @@ impl Connection {
                 let args = value
                     .filter(V::is_array)
                     .unwrap_or_else(|| json!([{"type":"string","value":msg.text}]));
-                self.event("Runtime.consoleAPICalled",json!({"type":msg.level.as_str(),"args":args,"executionContextId":1,"timestamp":self.timestamp()*1000.}));
+                self.send(sid,"Runtime.consoleAPICalled",json!({"type":msg.level.as_str(),"args":args,"executionContextId":1,"timestamp":self.timestamp()*1000.}));
             }
         }
     }

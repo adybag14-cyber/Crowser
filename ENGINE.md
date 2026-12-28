@@ -771,3 +771,7 @@ Script collection is off by default. In a tracked document, the bytecode compile
 ### Controller HTTP authentication
 
 The Fetch domain can pause a challenged top-level document before it is committed. A matching client can decline or provide a single Basic response. The controller does not retain the supplied credentials for another origin or later navigation. The initial implementation covers server challenges on HTTPS and loopback with standard verification enabled. Proxy negotiation, child-frame challenges and repeated sign-in prompts are outside this implementation.
+
+### Dedicated worker inspection
+
+With automatic attachment enabled, a page session observes dedicated workers created by the document and frames. Worker sessions receive execution contexts, query live objects and collect console messages in the worker realm. Worker termination retires handles and cancels pending evaluations. Nested workers may attach to an opted-in parent worker. Workers can run before their debugger attaches. Service and shared worker targets, worker debugger breakpoints and independent network controls remain unavailable. The discovery response and Browser.getVersion identify the engine as Crowser.

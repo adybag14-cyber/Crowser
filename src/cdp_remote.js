@@ -32,7 +32,7 @@
     const proto = Object.getPrototypeOf(value);
     const ctor = proto && Object.getOwnPropertyDescriptor(proto, "constructor")?.value;
     const className = type === "symbol" ? undefined : ctor?.name || "Object";
-    const subtype = Array.isArray(value) ? "array" : value instanceof Node ? "node" :
+    const subtype = Array.isArray(value) ? "array" : typeof Node !== "undefined" && value instanceof Node ? "node" :
         value instanceof Promise ? "promise" : value instanceof Map ? "map" :
         value instanceof Set ? "set" : value instanceof RegExp ? "regexp" :
         value instanceof Error ? "error" : value instanceof Date ? "date" :

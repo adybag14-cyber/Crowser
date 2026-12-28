@@ -568,6 +568,43 @@ try {
     firstOrigin.closeAllConnections();
     await send("Target.disposeBrowserContext",challengeContext);
   }
+  {
+    const {product}=await send("Browser.getVersion");
+    assert.match(product,/^Crowser\//);
+    const {targetId}=await send("Target.createTarget",{url:"about:blank"});
+    const {sessionId:parent}=await send("Target.attachToTarget",{targetId,flatten:true});
+    const main=(method,params)=>send(method,params,parent);
+    await main("Target.setAutoAttach",{autoAttach:true,flatten:true,waitForDebuggerOnStart:false});
+    notifications.length=0;
+    await main("Runtime.evaluate",{expression:
+      "window.v=1;window.w=new Worker(URL.createObjectURL(new Blob(['self.v=31; console.log(17);'])))"});
+    const worker=notifications.find(e=>e.sessionId===parent&&e.method==="Target.attachedToTarget");
+    assert.equal(worker?.params.targetInfo.type,"worker");
+    assert.equal(worker.params.targetInfo.parentFrameId,targetId);
+    const sid=worker.params.sessionId;
+    const child=(method,params={})=>send(method,params,sid);
+    await child("Runtime.enable");
+    const records=notifications.filter(e=>e.sessionId===sid);
+    assert.ok(records.some(e=>e.method==="Runtime.executionContextCreated"));
+    assert.ok(records.some(e=>e.method==="Runtime.consoleAPICalled"&&String(e.params.args[0].value)==="17"));
+    const handle=(await child("Runtime.evaluate",{expression:"({value:v})",objectGroup:"objects"})).result.objectId;
+    assert.ok(handle);
+    assert.equal((await child("Runtime.callFunctionOn",{objectId:handle,functionDeclaration:"function(){return this.value}"})).result.value,31);
+    assert.equal((await main("Runtime.evaluate",{expression:"v"})).result.value,1);
+    await assert.rejects(child("Runtime.evaluate",{contextId:2,expression:"v"}),/context/);
+    await child("Runtime.releaseObjectGroup",{objectGroup:"objects"});
+    await assert.rejects(child("Runtime.getProperties",{objectId:handle}),/object/);
+    const later=child("Runtime.evaluate",{expression:"new Promise(done=>self.end=done)",awaitPromise:true});
+    await child("Runtime.evaluate",{expression:"end(v+1)"});
+    assert.equal((await later).result.value,32);
+    const cancelled=assert.rejects(child("Runtime.evaluate",{expression:"new Promise(()=>{})",awaitPromise:true}),/closed|destroyed/);
+    await main("Runtime.evaluate",{expression:"w.terminate()"});
+    await cancelled;
+    assert.ok(notifications.some(e=>e.sessionId===parent&&e.method==="Target.detachedFromTarget"&&e.params.sessionId===sid));
+    await assert.rejects(child("Runtime.evaluate",{expression:"v"}),/Session/);
+    await send("Target.closeTarget",{targetId});
+    console.log("Worker attachment, console, separate globals, handles, promises and termination passed");
+  }
   const {targetId:kept}=await send("Target.createTarget",{url:"about:blank"});
   const {browserContextId}=await send("Target.createBrowserContext",{disposeOnDetach:true});
   const {targetId:transient}=await send("Target.createTarget",{url:"about:blank",browserContextId});
