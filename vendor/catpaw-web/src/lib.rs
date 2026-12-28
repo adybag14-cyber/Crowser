@@ -67,6 +67,7 @@ pub mod navigation_timing;
 pub mod net;
 mod node;
 pub mod page;
+pub mod permissions;
 mod performance;
 pub mod profile;
 pub mod promises;

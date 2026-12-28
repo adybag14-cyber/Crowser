@@ -405,6 +405,10 @@ impl BoaPage {
         self.context.borrow_mut()
     }
 
+    pub fn position_changed(&mut self) -> Result<(), String> {
+        rt::position_changed(&mut self.context()).map_err(|e| e.to_string())
+    }
+
     /// Change both Date and Intl through the same bundled IANA rules.
     pub fn set_time_zone(&mut self, zone: Option<&str>) -> Result<(), String> {
         let named = if let Some(name) = zone {

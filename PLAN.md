@@ -597,3 +597,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Dev.127. Preserve per-target device and regional settings across navigation and check summer and winter times and invalid-zone rejection.
 
 - [x] Dev.128. Apply offline mode to the page network stack and verify failure events and recovery with both automation clients.
+
+- [x] Dev.129. Add in-memory clipboard and position controls with per-origin and per-context permissions. Check revocation and isolation.

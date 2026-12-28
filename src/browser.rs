@@ -248,6 +248,18 @@ impl Browser {
                 .unwrap_or(&self.config.language)
                 .to_owned(),
             emulation: device,
+            permissions: if self.config.observe_http {
+                self.tabs
+                    .get(&self.current)
+                    .and_then(|t| t.options.page.permissions.clone())
+                    .or_else(|| {
+                        self.contexts
+                            .get(&group)
+                            .map(|ctx| ctx.permissions.for_target())
+                    })
+            } else {
+                None
+            },
             ..self.config.clone()
         };
         j.validate()?;

@@ -38,7 +38,10 @@ pub struct Job {
     #[serde(skip)]
     pub inspector_bindings: Vec<String>,
     /// Per-target overrides supplied only by an automation session.
+    #[serde(skip)]
     pub emulation: V,
+    #[serde(skip)]
+    pub permissions: Option<catpaw_web::permissions::PagePermissions>,
     pub dark: bool,
     pub links: bool,
     pub images: bool,
@@ -109,6 +112,7 @@ impl Default for Job {
             observe_http: false,
             inspector_bindings: Vec::new(),
             emulation: V::Null,
+            permissions: None,
             dark: false,
             links: true,
             images: true,

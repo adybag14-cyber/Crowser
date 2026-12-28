@@ -17,6 +17,8 @@ pub struct Session {
     pub jar: Option<String>,
     pub storage: HashMap<String, Vec<(String, String)>>,
     pub init: Vec<String>,
+    #[serde(skip)]
+    pub permissions: catpaw_web::permissions::Permissions,
 }
 pub struct Input {
     pub url: Url,
@@ -176,6 +178,7 @@ impl Session {
     pub fn options(&self, j: &Job, url: &Url) -> Result<PageOptions> {
         let mut opt = PageOptions::default();
         opt.page.inspector_console = j.observe_http;
+        opt.page.permissions.clone_from(&j.permissions);
         opt.page.timezone_name = j.emulation["timezoneId"].as_str().map(str::to_owned);
         opt.page.locale_override = j.emulation["locale"].as_str().map(str::to_owned);
         opt.page

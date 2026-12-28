@@ -3044,6 +3044,10 @@ impl Page {
         let _ = self.current_boa().context().replace_host_interrupt(value);
     }
 
+    pub fn position_changed(&mut self) -> Result<(), String> {
+        self.current_boa().position_changed()
+    }
+
     pub fn set_time_zone(&mut self, name: Option<&str>) -> Result<(), String> {
         self.current_boa().set_time_zone(name)?;
         self.options.page.timezone_name = name.map(str::to_owned);

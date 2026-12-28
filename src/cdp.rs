@@ -710,6 +710,58 @@ impl Connection {
                     json!({"product":PRODUCT,"protocolVersion":"1.3","userAgent":self.b.config.user_agent,"revision":"Crowser","jsVersion":"Boa"}),
                 );
             }
+            "Browser.grantPermissions" | "Browser.resetPermissions" | "Browser.setPermission" => {
+                let context = self
+                    .b
+                    .contexts
+                    .get(s("browserContextId"))
+                    .context("unknown browser context")?;
+                let permissions = &context.permissions;
+                let origin = if s("origin").is_empty() {
+                    "*".to_string()
+                } else {
+                    let url = url::Url::parse(s("origin"))?;
+                    ensure!(
+                        matches!(url.scheme(), "http" | "https") && url.has_host(),
+                        "invalid permission origin"
+                    );
+                    url.origin().ascii_serialization()
+                };
+                fn names(name: &str) -> Result<&'static [&'static str]> {
+                    match name {
+                        "geolocation" => Ok(&["geolocation"]),
+                        "clipboardReadWrite" => Ok(&["clipboard-read", "clipboard-write"]),
+                        "clipboardSanitizedWrite" | "clipboard-write" => Ok(&["clipboard-write"]),
+                        "clipboard-read" => Ok(&["clipboard-read"]),
+                        _ => bail!("unsupported permission {name}"),
+                    }
+                }
+                match m {
+                    "Browser.resetPermissions" => permissions.reset(),
+                    "Browser.setPermission" => {
+                        let setting = match s("setting") {
+                            "granted" => "granted",
+                            "denied" => "denied",
+                            "prompt" => "prompt",
+                            _ => bail!("invalid permission setting"),
+                        };
+                        permissions.set(
+                            origin,
+                            names(p["permission"]["name"].as_str().unwrap_or_default())?,
+                            setting,
+                        );
+                    }
+                    _ => {
+                        let mut granted = Vec::new();
+                        for name in p["permissions"].as_array().context("missing permissions")? {
+                            granted.extend_from_slice(names(
+                                name.as_str().context("invalid permission")?,
+                            )?);
+                        }
+                        permissions.replace(origin, &granted);
+                    }
+                }
+            }
             "Browser.close" => self.end = true,
             "Browser.getWindowForTarget" | "Browser.getWindowBounds" => {
                 return Ok(
@@ -1288,6 +1340,41 @@ impl Connection {
                 overrides["screenWidth"] = p["screenWidth"].clone();
                 overrides["screenHeight"] = p["screenHeight"].clone();
                 self.apply_device()?;
+            }
+            "Emulation.setGeolocationOverride" | "Emulation.clearGeolocationOverride" => {
+                let coords = if m == "Emulation.clearGeolocationOverride"
+                    || (p["latitude"].is_null() && p["longitude"].is_null())
+                {
+                    None
+                } else {
+                    let lat = p["latitude"].as_f64().context("invalid latitude")?;
+                    let lon = p["longitude"].as_f64().context("invalid longitude")?;
+                    let accuracy = if p["accuracy"].is_null() {
+                        0.
+                    } else {
+                        p["accuracy"].as_f64().context("invalid accuracy")?
+                    };
+                    ensure!(
+                        (-90.0..=90.).contains(&lat)
+                            && (-180.0..=180.).contains(&lon)
+                            && accuracy >= 0.,
+                        "invalid coordinates"
+                    );
+                    Some([lat, lon, accuracy])
+                };
+                self.b
+                    .tab()?
+                    .options
+                    .page
+                    .permissions
+                    .as_ref()
+                    .context("no emulation state")?
+                    .set_position(coords);
+                self.b
+                    .tab_mut()?
+                    .live()?
+                    .position_changed()
+                    .map_err(crate::page::script_error)?;
             }
             "Emulation.setEmulatedMedia" => {
                 self.b.config.print_media = s("media") == "print";

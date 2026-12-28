@@ -63,6 +63,23 @@ async function browserTest(name) {
       assert.equal(await page.title(),'Routed');
       console.log(name,'document interception passed');
       await page.close();
+      if (name === "playwright") {
+        const a = await browser.newContext({permissions:["clipboard-read","clipboard-write"]});
+        const b = await browser.newContext({permissions:["clipboard-read","clipboard-write"]});
+        try {
+          const one = await a.newPage(), two = await a.newPage(), other = await b.newPage();
+          for (const p of [one,two,other]) await p.goto(url,{waitUntil:"load",timeout:8000});
+          await one.evaluate(()=>navigator.clipboard.writeText("private to a"));
+          const read = p => p.evaluate(()=>navigator.clipboard.readText().catch(e=>e.name));
+          assert.equal(await read(two),"private to a");
+          assert.equal(await read(other),"");
+          await a.clearPermissions();
+          assert.equal(await read(one),"NotAllowedError");
+          assert.equal(await read(two),"NotAllowedError");
+          assert.equal(await read(other),"");
+          console.log("Virtual clipboards and grants stay inside their browser context");
+        } finally {await a.close();await b.close();}
+      }
     } finally { await browser.close(); }
   });
 }

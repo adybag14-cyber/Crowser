@@ -132,6 +132,8 @@ pub struct PageConfig {
     /// Named time zone and Intl locale supplied by the automation client.
     pub timezone_name: Option<String>,
     pub locale_override: Option<String>,
+    /// Controller-only virtual permissions. Never linked to platform services.
+    pub permissions: Option<crate::permissions::PagePermissions>,
     /// How long one run of script (a task with its microtasks, or a script
     /// element) may take before it is stopped with an uncatchable error;
     /// `None` lets it run forever.
@@ -185,6 +187,7 @@ impl Default for PageConfig {
             timezone_offset_minutes: 0,
             timezone_name: None,
             locale_override: None,
+            permissions: None,
             script_budget: Some(std::time::Duration::from_secs(10)),
             load_document_embeds: true,
             load_images: false,

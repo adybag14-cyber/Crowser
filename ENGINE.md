@@ -665,3 +665,7 @@ CDP timezone emulation uses the same bundled IANA data for Date and Intl. The au
 ## 0.3.0-dev.128 development
 
 The global CDP offline rule suppresses new HTTP and WebSocket connections for a target. Network state can also be changed separately for navigator.onLine and online and offline events. Removing the rule restores transport. Pattern-specific rules, connection throttling and cancellation of established sockets remain incomplete.
+
+## 0.3.0-dev.129 development
+
+Attached CDP clients can grant, set and reset geolocation and clipboard permissions. The application keeps text in memory within a browser context and limits it to 4 MiB. Coordinates come exclusively from the emulation command. The host clipboard and GPS are never accessed. Permission change events, binary clipboard data and the full Geolocation API remain incomplete.

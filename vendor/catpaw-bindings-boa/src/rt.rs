@@ -3898,7 +3898,11 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
     // Attach additional DOM members to the canonical prototype, including
     // when the first access comes from a native wrapper instead of a global.
     if matches!(def.id, I::Navigator | I::WorkerNavigator) && rt.page.storage_api_available() {
-        for name in ["storage", "permissions"] {
+        let mut names = vec!["storage", "permissions"];
+        if def.id == I::Navigator && rt.page.config.permissions.is_some() {
+            names.extend(["geolocation", "clipboard"]);
+        }
+        for name in names {
             let interface = def.id;
             let getter = NativeFunction::from_copy_closure(move |this, _, ctx| {
                 this_object(this, interface, ctx)?;
@@ -5335,6 +5339,16 @@ fn string_list_api(ctx: &mut Context) -> JsResult<JsObject> {
     Ok(api)
 }
 
+pub(crate) fn position_changed(ctx: &mut Context) -> JsResult<()> {
+    let api = runtime(ctx).storage_manager.borrow().clone();
+    if let Some(api) = api
+        && let Some(notify) = api.get(js_string!("positionChanged"), ctx)?.as_callable()
+    {
+        notify.call(&JsValue::undefined(), &[], ctx)?;
+    }
+    Ok(())
+}
+
 fn storage_manager_api(ctx: &mut Context) -> JsResult<JsObject> {
     let rt = runtime(ctx);
     if let Some(value) = rt.storage_manager.borrow().clone() {
@@ -5351,10 +5365,55 @@ fn storage_manager_api(ctx: &mut Context) -> JsResult<JsObject> {
         .into())
     });
     let measure = function(ctx, native, "measure", 0, false);
+    let access = NativeFunction::from_copy_closure(|_, args, ctx| {
+        let rt = runtime(ctx);
+        let Some((permissions, origin)) = rt
+            .page
+            .config
+            .permissions
+            .as_ref()
+            .zip(rt.page.storage_origin())
+        else {
+            return Ok(JsValue::null());
+        };
+        if !rt.page.storage_api_available() || rt.page.config.sandbox_origin {
+            return Ok(JsValue::null());
+        }
+        let op = arg(args, 0)
+            .as_string()
+            .map(|s| s.to_std_string_lossy())
+            .unwrap_or_default();
+        let value = arg(args, 1)
+            .as_string()
+            .map(|s| s.to_std_string_lossy())
+            .unwrap_or_default();
+        match op.as_str() {
+            "state" => Ok(JsString::from(permissions.state(origin, &value)).into()),
+            "read" => Ok(permissions
+                .read_text(origin)
+                .map(|s| JsString::from(s.as_str()).into())
+                .unwrap_or_else(JsValue::null)),
+            "write" => Ok(JsValue::from(permissions.write_text(origin, value))),
+            "position" => Ok(match permissions.position(origin) {
+                Some(point) => {
+                    boa_engine::object::builtins::JsArray::from_iter(point.map(JsValue::from), ctx)
+                        .into()
+                }
+                None => JsValue::null(),
+            }),
+            _ => Ok(JsValue::null()),
+        }
+    });
+    let access = function(ctx, access, "access", 2, false);
     let api = extension_call(
         ctx,
         include_str!("extensions/storage.js"),
-        &[measure.into(), (rt.realm.get() == Realm::Window).into()],
+        &[
+            measure.into(),
+            (rt.realm.get() == Realm::Window).into(),
+            access.into(),
+            rt.page.config.permissions.is_some().into(),
+        ],
     )?
     .as_object()
     .ok_or_else(|| type_error("Missing storage manager"))?;

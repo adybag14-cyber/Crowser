@@ -268,6 +268,26 @@ try {
     await run("fetch('/binary').then(r=>r.text())",{awaitPromise:true});
     assert.equal(observed("requestWillBeSent").length,0);
     console.log("Document redirects, resource events, POST and binary response bodies passed");
+    const asyncValue=async expression=>(await run(expression,{awaitPromise:true,returnByValue:true})).result.value;
+    const readClipboard="navigator.clipboard.readText().catch(e=>e.name)";
+    const geo="new Promise(ok=>navigator.geolocation.getCurrentPosition(p=>ok([p.coords.latitude,p.coords.longitude,p.coords.accuracy]),e=>ok(e.code)))";
+    await send("Emulation.setGeolocationOverride",{latitude:1.5,longitude:-14,accuracy:2.5});
+    await assert.rejects(send("Emulation.setGeolocationOverride",{latitude:95,longitude:0,accuracy:0}));
+    const grants={origin:url,permissions:["geolocation","clipboardReadWrite"]};
+    await send("Browser.grantPermissions",{...grants,origin:"https://somewhere.invalid"});
+    assert.equal(await asyncValue(geo),1);
+    assert.equal(await asyncValue(readClipboard),"NotAllowedError");
+    await send("Browser.grantPermissions",grants);
+    assert.deepEqual(await asyncValue(geo),[1.5,-14,2.5]);
+    assert.equal(await asyncValue("navigator.clipboard.writeText('in memory').then(()=>navigator.clipboard.readText())"),"in memory");
+    await send("Browser.setPermission",{origin:url,permission:{name:"clipboard-read"},setting:"denied"});
+    assert.equal(await asyncValue(readClipboard),"NotAllowedError");
+    await send("Emulation.clearGeolocationOverride");
+    assert.equal(await asyncValue(geo),2);
+    await send("Browser.resetPermissions");
+    assert.equal(await asyncValue("navigator.permissions.query({name:'geolocation'}).then(s=>s.state)"),"prompt");
+    assert.equal(await asyncValue(geo),1);
+    console.log("Origin-specific permissions, virtual coordinates, clipboard and reset passed");
   } finally {origin.close();origin.closeAllConnections()}
   ws.close();
   const location="data:text/html,"+encodeURIComponent("<title>A & B</title><p>stored</p>");
