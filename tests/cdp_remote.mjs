@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import {spawn} from "node:child_process";
 import {createServer} from "node:http";
 import {once} from "node:events";
-import {resolve} from "node:path";
+import {resolve,join} from "node:path";
+import {tmpdir} from "node:os";
+import {mkdtemp,readFile,unlink,rmdir} from "node:fs/promises";
 import {createInterface} from "node:readline";
 
 const child=spawn(resolve(process.argv[2]),["serve","--cdp","--port","0"],
@@ -429,6 +431,49 @@ try {
     localPopups.close();
     localPopups.closeAllConnections();
     await send("Target.disposeBrowserContext",popupContext);
+  }
+  const downloadDir=await mkdtemp(join(tmpdir(),"crowser-download-"));
+  try {
+    const downloadOrigin=createServer((_req,res)=>{
+      res.setHeader("Content-Type","text/html");
+      res.end("<!doctype html><button aria-label='Select file'>Save</button>");
+    });
+    downloadOrigin.listen(0,"127.0.0.1");
+    await once(downloadOrigin,"listening");
+    const url="http://127.0.0.1:"+downloadOrigin.address().port+"/";
+    const context=await send("Target.createBrowserContext");
+    try {
+      await send("Browser.setDownloadBehavior",{...context,behavior:"allowAndName",downloadPath:downloadDir,eventsEnabled:true});
+      const {targetId}=await send("Target.createTarget",{...context,url:"about:blank"});
+      const {sessionId}=await send("Target.attachToTarget",{targetId,flatten:true});
+      const direct=(method,params={})=>send(method,params,sessionId);
+      await direct("Tracing.start",{categories:"devtools.timeline,disabled-by-default-devtools.screenshot"});
+      await direct("Page.navigate",{url});
+      await direct("Tracing.end");
+      const trace=notifications.filter(e=>e.method==="Tracing.dataCollected"&&e.sessionId===sessionId).flatMap(e=>e.params.value);
+      assert.ok(trace.some(e=>e.name==="ResourceFinish"&&e.args.data.requestId));
+      const image=trace.find(e=>e.name==="Screenshot");
+      assert.equal(Buffer.from(image.args.snapshot,"base64").readUInt16BE(),0xffd8);
+      const doc=(await direct("DOM.getDocument")).root;
+      const aria=(await direct("Accessibility.queryAXTree",{nodeId:doc.nodeId,accessibleName:"Select file",role:"button"})).nodes;
+      assert.equal(aria.length,1);
+      assert.equal((await direct("DOM.describeNode",{backendNodeId:aria[0].backendDOMNodeId})).node.localName,"button");
+      await direct("Runtime.evaluate",{expression:"const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['body']));a.download='local.txt';document.body.append(a);a.click()"});
+      const saved=notifications.find(e=>e.method==="Browser.downloadProgress"&&e.params.state==="completed"&&e.params.filePath.startsWith(downloadDir));
+      assert.ok(saved);
+      assert.equal(saved.params.receivedBytes,4);
+      assert.equal(saved.params.filePath,join(downloadDir,saved.params.guid));
+      assert.equal(await readFile(saved.params.filePath,"utf8"),"body");
+      assert.equal((await direct("Runtime.evaluate",{expression:"location.href"})).result.value,url);
+      await unlink(saved.params.filePath);
+      console.log("Network timings, trace snapshot, accessibility query and scoped blob download passed");
+    } finally {
+      downloadOrigin.close();
+      downloadOrigin.closeAllConnections();
+      await send("Target.disposeBrowserContext",context);
+    }
+  } finally {
+    await rmdir(downloadDir);
   }
   const {targetId:kept}=await send("Target.createTarget",{url:"about:blank"});
   const {browserContextId}=await send("Target.createBrowserContext",{disposeOnDetach:true});

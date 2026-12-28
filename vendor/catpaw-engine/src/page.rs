@@ -862,6 +862,25 @@ impl Page {
         &self.downloads
     }
 
+    /// Hand completed in-memory downloads to the embedding controller.
+    pub fn take_downloads(&mut self) -> Vec<Download> {
+        std::mem::take(&mut self.downloads)
+    }
+
+    fn remember_download(&mut self, download: Download) {
+        self.events.push(PageEvent::Download {
+            url: download.url.clone(),
+            name: download.name.clone(),
+            mime: download.mime.clone(),
+            size: download.size,
+            saved_to: download.saved.as_ref().map(|s| s.path().to_path_buf()),
+        });
+        self.downloads.push(download);
+        if self.downloads.len() > DOWNLOADS_KEPT {
+            self.downloads.remove(0);
+        }
+    }
+
     /// The navigations the gate holds.
     pub fn held_navigations(&self) -> &[HeldNavigation] {
         &self.held
@@ -1117,6 +1136,34 @@ impl Page {
                 request.body.clone(),
             ),
         };
+        // Resolve blob URLs in the source document's own object URL
+        // registry, never at the network or on the host filesystem.
+        if target.is_none()
+            && url.scheme() == "blob"
+            && let Some(name) = request.download.as_ref()
+        {
+            if let Some(Ok(response)) = catpaw_web::net::local_response(self.boa.page(), &url) {
+                let mime = response
+                    .header("content-type")
+                    .unwrap_or_default()
+                    .to_string();
+                let size = response.body.len();
+                let name = if name.is_empty() {
+                    "download".to_string()
+                } else {
+                    name.clone()
+                };
+                self.remember_download(Download {
+                    url,
+                    name,
+                    mime,
+                    size,
+                    bytes: response.body[..size.min(DOWNLOAD_KEPT)].to_vec(),
+                    saved: None,
+                });
+            }
+            return Ok(false);
+        }
         if let Some(html) = request.local_html.as_deref() {
             if url != self.url()
                 || !request.replace
@@ -1177,17 +1224,7 @@ impl Page {
         };
         // A file to save rather than a page to show: the document stays.
         if let Some(download) = as_download(&fetched, request.download.as_deref()) {
-            self.events.push(PageEvent::Download {
-                url: download.url.clone(),
-                name: download.name.clone(),
-                mime: download.mime.clone(),
-                size: download.size,
-                saved_to: download.saved.as_ref().map(|s| s.path().to_path_buf()),
-            });
-            self.downloads.push(download);
-            if self.downloads.len() > DOWNLOADS_KEPT {
-                self.downloads.remove(0);
-            }
+            self.remember_download(download);
             return Ok(false);
         }
         self.install_top_document(

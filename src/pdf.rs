@@ -99,6 +99,7 @@ pub fn print(tab: &Tab, j: &Job) -> Result<Vec<u8>> {
     ];
     let (chars, resources) = fonts(&lines, &mut objects);
     let mut kids = String::new();
+    let mut destinations = std::collections::HashMap::new();
     let title = tab
         .title()
         .chars()
@@ -122,6 +123,9 @@ pub fn print(tab: &Tab, j: &Job) -> Result<Vec<u8>> {
             zip.write_all(&rgb)?;
         }
         let id = objects.len() + 1;
+        if j.outline {
+            destinations.insert(*n, id);
+        }
         kids.push_str(&format!("{id} 0 R "));
         objects.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] /Resources << /XObject << /Im {} 0 R >> /Font << /F 3 0 R {resources} >> >> /Contents {} 0 R >>",id+1,id+2).into_bytes());
         objects.push(stream(&format!("/Type /XObject /Subtype /Image /Width {} /Height {rows} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode",img.width()),&zip.finish()?));
@@ -162,6 +166,16 @@ pub fn print(tab: &Tab, j: &Job) -> Result<Vec<u8>> {
         objects.push(stream("", draw.as_bytes()))
     }
     objects[1] = format!("<< /Type /Pages /Kids [{kids}] /Count {} >>", pages.len()).into_bytes();
+    if j.outline {
+        add_bookmarks(
+            &mut objects,
+            &lines,
+            &destinations,
+            slice,
+            h - top,
+            iw / img.width() as f32,
+        );
+    }
     let mut out = b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n".to_vec();
     let mut offsets = Vec::new();
     for (i, obj) in objects.iter().enumerate() {
@@ -191,6 +205,7 @@ pub struct Line {
     pub width: f32,
     pub height: f32,
     pub text: String,
+    heading: Option<(catpaw_dom::NodeId, u8)>,
 }
 pub fn text_layer(
     dom: &catpaw_dom::Dom,
@@ -214,6 +229,26 @@ pub fn text_layer(
         if rects.is_empty() {
             continue;
         }
+        let heading = dom.ancestors(node).find_map(|n| {
+            if !dom.is_element(n) {
+                return None;
+            }
+            let level = match crate::read::tag(dom, n) {
+                "h1" => 1,
+                "h2" => 2,
+                "h3" => 3,
+                "h4" => 4,
+                "h5" => 5,
+                "h6" => 6,
+                _ if dom.attr(n, "role") == Some("heading") => dom
+                    .attr(n, "aria-level")
+                    .and_then(|s| s.parse::<u8>().ok())
+                    .filter(|&n| n > 0)
+                    .unwrap_or(2),
+                _ => return None,
+            };
+            Some((n, level))
+        });
         let text = crate::read::collapse(text);
         let mut rest = text.as_str();
         let mut width = rects.iter().map(|r| r.width).sum::<f32>();
@@ -249,6 +284,7 @@ pub fn text_layer(
                 width: r.width * opts.scale,
                 height: r.height * opts.scale,
                 text: part.into(),
+                heading,
             })
         }
     }
@@ -301,4 +337,117 @@ fn fonts(
         resources.push_str(&format!("/T{index} {} 0 R ", objects.len()));
     }
     (map, resources)
+}
+
+// Build the hierarchy from visible heading fragments and point every
+// bookmark at the page actually emitted, including non-contiguous ranges.
+fn add_bookmarks(
+    objects: &mut Vec<Vec<u8>>,
+    lines: &[Line],
+    pages: &std::collections::HashMap<usize, usize>,
+    slice: u32,
+    offset: f32,
+    unit: f32,
+) {
+    #[derive(Default)]
+    struct Item {
+        label: String,
+        level: u8,
+        parent: usize,
+        previous: Option<usize>,
+        next: Option<usize>,
+        first: Option<usize>,
+        last: Option<usize>,
+        descendants: usize,
+        page: usize,
+        top: f32,
+    }
+    let mut items = vec![Item::default()];
+    let mut chain = vec![0usize];
+    let mut last = None;
+    for line in lines {
+        let Some((node, level)) = line.heading else {
+            continue;
+        };
+        let number = line.baseline.max(0.) as usize / slice as usize + 1;
+        let Some(&page) = pages.get(&number) else {
+            continue;
+        };
+        if last == Some(node) {
+            let item = items.last_mut().unwrap();
+            item.label.push(' ');
+            item.label.push_str(&line.text);
+            continue;
+        }
+        last = Some(node);
+        while chain.len() > 1 && items[*chain.last().unwrap()].level >= level {
+            chain.pop();
+        }
+        let parent = *chain.last().unwrap();
+        let index = items.len();
+        let previous = items[parent].last;
+        if let Some(before) = previous {
+            items[before].next = Some(index);
+        } else {
+            items[parent].first = Some(index);
+        }
+        items[parent].last = Some(index);
+        for &i in &chain {
+            items[i].descendants += 1;
+        }
+        let y = line.baseline - (number - 1) as f32 * slice as f32 - line.height * 0.8;
+        items.push(Item {
+            label: line.text.clone(),
+            level,
+            parent,
+            previous,
+            page,
+            top: offset - y.max(0.) * unit,
+            ..Item::default()
+        });
+        chain.push(index);
+    }
+    if items.len() == 1 {
+        return;
+    }
+    use std::fmt::Write as _;
+    let base = objects.len() + 1;
+    objects[0] = format!("<< /Type /Catalog /Pages 2 0 R /Outlines {base} 0 R >>").into_bytes();
+    for (index, item) in items.iter().enumerate() {
+        let mut out = String::from("<<");
+        if index == 0 {
+            out.push_str(" /Type /Outlines");
+        } else {
+            // Hex encoding avoids any special treatment for title
+            // punctuation and preserves supplementary Unicode characters.
+            out.push_str(" /Title <FEFF");
+            for unit in item.label.encode_utf16() {
+                let _ = write!(out, "{unit:04X}");
+            }
+            let _ = write!(
+                out,
+                "> /Parent {} 0 R /Dest [{} 0 R /XYZ null {} null]",
+                base + item.parent,
+                item.page,
+                item.top
+            );
+            if let Some(prev) = item.previous {
+                let _ = write!(out, " /Prev {} 0 R", base + prev);
+            }
+            if let Some(next) = item.next {
+                let _ = write!(out, " /Next {} 0 R", base + next);
+            }
+        }
+        if let (Some(first), Some(last)) = (item.first, item.last) {
+            let _ = write!(
+                out,
+                " /First {} 0 R /Last {} 0 R /Count {}",
+                base + first,
+                base + last,
+                item.descendants
+            );
+        }
+        out.push_str(" >>");
+        objects.push(out.into_bytes());
+    }
 }

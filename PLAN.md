@@ -660,3 +660,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Give DevTools stable child-document and execution identifiers, accurate frame ownership, nested input coordinates and frame lifecycle notifications.
 
 - [x] Expose live popup targets and preserve their contents and communication across opener navigation. Exercise both CDP and ordinary upstream clients.
+
+- [x] Retest the corrected client controls. Implement accessibility queries, trace snapshots, PDF destinations and attachment and blob downloads.

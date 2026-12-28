@@ -755,3 +755,7 @@ DOM and Runtime operations use the selected frame’s own document. Child handle
 ### Auxiliary targets
 
 The controller exposes the actual live auxiliary frame as a page target, using the opener’s browser context and reporting its own URL, window name and viewport. Early changes made through the initial blank document are copied before the scheduler adopts that page. Navigating the owner keeps the popup alive. Closing the entire owner target currently also retires its auxiliaries. Discovery across simultaneous connections and independent popup device emulation are incomplete.
+
+### Printing, tracing and browser downloads
+
+The CLI’s --outline option and CDP generateDocumentOutline build a bookmark tree from visible headings. Destinations use the selected page list and retain Unicode titles. The trace includes request timings, load notifications and opt-in JPEG snapshots, capped at 16 MiB of encoded images. Accessibility.queryAXTree pairs names and roles with real DOM handles. A controller must select a download destination. By default only generated filenames in an existing private temporary subdirectory are supported. General destinations or suggested names require --allow-local-files. New files never overwrite existing ones. The in-memory transfer limit is 8 MiB. An oversized file is canceled instead of being reported as a complete download.

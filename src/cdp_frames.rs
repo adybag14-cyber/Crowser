@@ -261,7 +261,7 @@ impl Connection {
         Ok(id.0)
     }
 
-    fn export_child_node(&mut self, frame: FrameId, index: usize) -> Result<usize> {
+    pub(super) fn export_child_node(&mut self, frame: FrameId, index: usize) -> Result<usize> {
         if frame.0 == 0 {
             return Ok(index);
         }

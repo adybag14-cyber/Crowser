@@ -19,6 +19,8 @@ use tungstenite::{Message, WebSocket};
 
 #[path = "cdp_dom.rs"]
 mod dom_events;
+#[path = "cdp_download.rs"]
+mod download;
 #[path = "cdp_frames.rs"]
 mod frame_scopes;
 #[path = "cdp_hub.rs"]
@@ -104,6 +106,7 @@ struct Connection {
     dom_views: HashMap<(String, String), dom_events::View>,
     object_frames: HashMap<String, u32>,
     scopes: frame_scopes::FrameScopes,
+    downloads: HashMap<String, download::Destination>,
     touch: HashMap<String, (f32, f32)>,
     offline: HashSet<String>,
     tracing: Option<Trace>,
@@ -171,6 +174,7 @@ impl Connection {
             dom_views: HashMap::new(),
             object_frames: HashMap::new(),
             scopes: Default::default(),
+            downloads: HashMap::new(),
             touch: HashMap::new(),
             offline: HashSet::new(),
             tracing: None,
@@ -845,6 +849,7 @@ impl Connection {
                     }
                 }
                 self.dispose_on_detach.remove(group);
+                self.downloads.remove(group);
                 self.b.contexts.remove(group);
             }
             "Target.setDiscoverTargets" => {
@@ -1062,7 +1067,9 @@ impl Connection {
                 }
                 return answer;
             }
-            _ if m.starts_with("DOM.") => return self.handle_dom(m, p),
+            _ if m.starts_with("DOM.") || m == "Accessibility.queryAXTree" => {
+                return self.handle_dom(m, p);
+            }
             _ => return self.page_command(m, p),
         }
         Ok(json!({}))
@@ -1206,8 +1213,10 @@ impl Connection {
         }
         if tracked {
             self.chooser_events();
+            self.deliver_downloads();
         }
         let end = self.timestamp();
+        let mut frame_loaded = false;
         if let Some(trace) = &mut self.tracing {
             trace.record("toplevel", m, began, end, json!({}));
             if m == "Page.navigate" {
@@ -1218,14 +1227,31 @@ impl Connection {
                     began,
                     json!({"url":v["params"]["url"]}),
                 );
-                trace.record(
-                    "devtools.timeline",
-                    "ResourceSendRequest",
-                    began,
-                    began,
-                    json!({"url":v["params"]["url"]}),
-                );
             }
+            for event in &self.events {
+                let data = &event["params"];
+                let name = match event["method"].as_str() {
+                    Some("Network.requestWillBeSent") => "ResourceSendRequest",
+                    Some("Network.responseReceived") => "ResourceReceiveResponse",
+                    Some("Network.loadingFinished") | Some("Network.loadingFailed") => {
+                        "ResourceFinish"
+                    }
+                    Some("Page.domContentEventFired") => "MarkDOMContent",
+                    Some("Page.loadEventFired") => {
+                        frame_loaded = true;
+                        "MarkLoad"
+                    }
+                    _ => continue,
+                };
+                let at = data["timestamp"].as_f64().unwrap_or(end);
+                let details = json!({"requestId":data["requestId"],"frame":data["frameId"],
+                    "url":data["request"]["url"].as_str().or(data["response"]["url"].as_str()),
+                    "encodedDataLength":data["encodedDataLength"],"didFail":event["method"]=="Network.loadingFailed"});
+                trace.record("devtools.timeline", name, at, at, details);
+            }
+        }
+        if frame_loaded {
+            self.trace_frame();
         }
         if m == "Page.navigate" || m.starts_with("Input.") || tracked {
             self.cast_frames()
@@ -1280,6 +1306,7 @@ impl Connection {
         let s = |k: &str| p[k].as_str().unwrap_or_default();
         let mut j = self.b.config.clone();
         match m {
+            "Browser.setDownloadBehavior" => self.set_download_behavior(p)?,
             "Tracing.start" => {
                 ensure!(self.tracing.is_none(), "Tracing is already active");
                 self.tracing = Some(Trace::new(p, self.sid.clone()));
@@ -1360,6 +1387,7 @@ impl Connection {
                 j.landscape = p["landscape"] == true;
                 j.print_background = p["printBackground"] == true;
                 j.header_footer = p["displayHeaderFooter"] == true;
+                j.outline = p["generateDocumentOutline"] == true;
                 j.page_ranges = s("pageRanges").into();
                 if let (Some(w), Some(h)) = (p["paperWidth"].as_f64(), p["paperHeight"].as_f64()) {
                     j.paper = format!("{w}inx{h}in")
@@ -1843,6 +1871,52 @@ impl Connection {
                     );
                 }
             }
+            "Accessibility.queryAXTree" => {
+                let index = self.node_id(p)?.checked_sub(1).context("No such node")?;
+                let name = p["accessibleName"].as_str();
+                let role = p["role"].as_str();
+                let mut found = self.b.tab()?.with_frame_dom(|dom| -> Result<Vec<_>> {
+                    let nodes = dom.traverse(dom.document()).collect::<Vec<_>>();
+                    let root = *nodes.get(index).context("Invalid accessibility root")?;
+                    let mut found = Vec::new();
+                    for (id, &node) in nodes.iter().enumerate().skip(index) {
+                        if node != root && !dom.ancestors(node).any(|el| el == root) {
+                            break;
+                        }
+                        if !dom.is_element(node)
+                            || std::iter::once(node).chain(dom.ancestors(node)).any(|el| {
+                                dom.attr(el, "hidden").is_some()
+                                    || dom
+                                        .attr(el, "aria-hidden")
+                                        .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+                            })
+                        {
+                            continue;
+                        }
+                        let actual = crate::browser::role_of(dom, node);
+                        if role.is_some_and(|role| role != actual)
+                            || matches!(actual, "none" | "presentation")
+                        {
+                            continue;
+                        }
+                        let text = crate::browser::name_of(dom, node);
+                        if name.is_some_and(|n| n != text) {
+                            continue;
+                        }
+                        found.push((id + 1, actual.to_string(), text));
+                    }
+                    Ok(found)
+                })?;
+                let frame = self.current_scope();
+                let mut nodes = Vec::with_capacity(found.len());
+                for (index, role, name) in found.drain(..) {
+                    let id = self.export_child_node(frame, index)?;
+                    nodes.push(json!({"nodeId":format!("ax-{id}"),"backendDOMNodeId":id,"ignored":false,
+                       "role":{"type":"role","value":role},"name":{"type":"computedString","value":name},
+                       "frameId":self.child_id(frame),"childIds":[]}));
+                }
+                return Ok(json!({"nodes":nodes}));
+            }
             "Accessibility.getFullAXTree" | "Accessibility.getRootAXNode" => {
                 let nodes=self.b.elements(&json!({"selector":"main,h1,h2,h3,p,a,button,input,label,textarea,select,img,[role]"}))?;
                 let mut ax = vec![
@@ -1940,7 +2014,6 @@ impl Connection {
             | "Performance.disable"
             | "Accessibility.enable"
             | "Accessibility.disable"
-            | "Browser.setDownloadBehavior"
             | "Security.enable"
             | "Page.setBypassCSP"
                 if !matches!(m, "Page.setBypassCSP") || p["enabled"] != true =>
@@ -2189,13 +2262,17 @@ impl Connection {
         let sid = std::mem::replace(&mut self.sid, pending.sid.clone());
         let loaded = (|| -> Result<()> {
             match method {
-                "Fetch.failRequest" => bail!(
-                    "net::ERR_{}",
-                    p["errorReason"]
-                        .as_str()
-                        .unwrap_or("ABORTED")
-                        .to_ascii_uppercase()
-                ),
+                "Fetch.failRequest" => {
+                    let reason = p["errorReason"].as_str().unwrap_or("Aborted");
+                    let mut code = String::new();
+                    for (index, ch) in reason.chars().enumerate() {
+                        if index > 0 && ch.is_ascii_uppercase() {
+                            code.push('_');
+                        }
+                        code.push(ch.to_ascii_uppercase());
+                    }
+                    bail!("net::ERR_{code}");
+                }
                 "Fetch.fulfillRequest" => {
                     let data = STANDARD.decode(p["body"].as_str().unwrap_or_default())?;
                     self.b.goto(
@@ -2240,6 +2317,7 @@ impl Connection {
 // Trace real command and navigation spans in microseconds. The CDP caller
 // selects categories and decides whether to consume events or an IO stream.
 struct Trace {
+    image_bytes: usize,
     session: String,
     events: Vec<V>,
     stream: bool,
@@ -2273,6 +2351,7 @@ impl Trace {
         }
         Self {
             session,
+            image_bytes: 0,
             events: Vec::new(),
             stream: params["transferMode"] == "ReturnAsStream",
             include,
@@ -2294,6 +2373,43 @@ impl Trace {
     }
 }
 impl Connection {
+    fn trace_frame(&mut self) {
+        const LIMIT: usize = 16 * 1024 * 1024;
+        const CATEGORY: &str = "disabled-by-default-devtools.screenshot";
+        let Some(trace) = &self.tracing else {
+            return;
+        };
+        if trace.image_bytes >= LIMIT
+            || trace.events.len() >= 100_000
+            || !trace.include.iter().any(|s| s == CATEGORY)
+        {
+            return;
+        }
+        let mut j = self.b.config.clone();
+        j.kind = "screenshot".into();
+        j.format = "jpeg".into();
+        j.full_page = false;
+        j.quality = 70;
+        j.scale = j
+            .scale
+            .min(800. / j.width.max(1) as f32)
+            .min(600. / j.height.max(1) as f32);
+        let Ok(shot) = self.b.tab().and_then(|tab| tab.snapshot(&j)) else {
+            return;
+        };
+        let payload = STANDARD.encode(shot.bytes);
+        let at = (self.timestamp() * 1e6) as u64;
+        if let Some(trace) = &mut self.tracing
+            && payload.len() <= LIMIT - trace.image_bytes
+        {
+            trace.image_bytes += payload.len();
+            trace.events.push(
+                json!({"cat":CATEGORY,"name":"Screenshot","ph":"O","id":"0x1","ts":at,
+                "pid":std::process::id(),"tid":1,"args":{"snapshot":payload}}),
+            );
+        }
+    }
+
     fn finish_trace(&mut self) -> Result<()> {
         let trace = self.tracing.take().context("no active trace")?;
         let mut done = json!({"dataLossOccurred":false});

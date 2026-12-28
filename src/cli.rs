@@ -44,7 +44,7 @@ Capture
   --viewport WIDTHxHEIGHT  --width N  --height N  --scale N  --full-page
   --format png|jpeg|csv|json  --quality 1..100  --transparent  --fixed-font NAME
   --paper letter|legal|A4|A3|WxH  --margin LENGTHS  --page-ranges RANGES
-  --landscape  --print-background  --header-footer"#;
+  --landscape  --print-background  --header-footer  --outline"#;
 fn cookie_input(raw: &str) -> Result<V> {
     if let Ok(v) = serde_json::from_str(raw) {
         return Ok(v);
@@ -240,8 +240,8 @@ pub fn run(args: Vec<String>) -> Result<u8> {
             }
             "no_javascript" | "no_images" | "no_links" => data[&key[3..]] = false.into(),
             "json" | "timings" | "dark" | "main_only" | "prefer_markdown" | "full_page"
-            | "transparent" | "landscape" | "print_background" | "header_footer" | "insecure"
-            | "reduced_motion" | "print_media" => data[&key] = true.into(),
+            | "transparent" | "landscape" | "print_background" | "header_footer" | "outline"
+            | "insecure" | "reduced_motion" | "print_media" => data[&key] = true.into(),
             "spec" | "actions" | "clip" | "quality" | "timeout_ms" | "scale" | "width"
             | "height" | "delay_ms" | "advance_ms" | "settle_ms" | "clock_ms" => {
                 data[&key] = serde_json::from_str(&value()?)

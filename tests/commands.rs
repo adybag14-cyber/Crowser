@@ -9962,3 +9962,17 @@ fn transfer_items_preserve_mixed_order_and_expose_an_assignable_file_list() {
         ])
     );
 }
+
+#[test]
+fn heading_outlines_are_per_print_and_refer_to_the_emitted_pages() {
+    let html = "<h1>Home</h1><h3>Δ</h3><h3 hidden>Skip</h3><h2>End</h2>";
+    let plain = run(&["pdf", "--html", html]);
+    assert!(!String::from_utf8_lossy(&plain).contains("/Outlines"));
+    let outlined = run(&["pdf", "--html", html, "--outline"]);
+    let text = String::from_utf8_lossy(&outlined);
+    assert!(text.contains("/Type /Outlines /First") && text.contains("/Count 3"));
+    assert_eq!(text.matches("/Dest [").count(), 3);
+    assert!(
+        text.contains("/Title <FEFF0394>") && text.contains("/Prev ") && text.contains("/Next ")
+    );
+}
