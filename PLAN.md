@@ -595,3 +595,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Dev.126. Check typed module requests on the wire, defer nested module execution and verify the full script and Fetch metadata directories.
 
 - [x] Dev.127. Preserve per-target device and regional settings across navigation and check summer and winter times and invalid-zone rejection.
+
+- [x] Dev.128. Apply offline mode to the page network stack and verify failure events and recovery with both automation clients.

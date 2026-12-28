@@ -182,7 +182,10 @@ impl Session {
             .inspector_bindings
             .clone_from(&j.inspector_bindings);
         if j.observe_http {
-            opt.net.inspection = Some(Default::default());
+            opt.net
+                .inspection
+                .get_or_insert_default()
+                .set_offline(j.emulation["networkOffline"] == true);
         }
         opt.net.allow_private_network = self.private;
         opt.net.user_agent = j.user_agent.clone();

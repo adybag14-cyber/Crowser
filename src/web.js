@@ -62,7 +62,10 @@
       const resized =
         options.width && (options.width !== innerWidth || options.height !== innerHeight);
       if (options.timezoneId !== device.timezoneId) showZoneName(options.timezoneId);
+      const notify = options.online != null && (device.online ?? true) !== options.online;
       Object.assign(device, options);
+      override(navigator, "onLine", options.online);
+      if (notify) window.dispatchEvent(new Event(options.online ? "online" : "offline"));
       override(window, "innerWidth", options.width);
       override(window, "innerHeight", options.height);
       override(window, "devicePixelRatio", options.scale);

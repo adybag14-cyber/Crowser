@@ -69,6 +69,14 @@ impl NetClient {
         protocols: &[String],
         origin: Option<&str>,
     ) -> Result<WsConnection, NetError> {
+        if self
+            .config()
+            .inspection
+            .as_ref()
+            .is_some_and(|control| control.offline())
+        {
+            return Err(NetError::Offline);
+        }
         if self.is_replaying() {
             return Err(NetError::Replay("WebSockets are not recorded".to_string()));
         }

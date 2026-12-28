@@ -1167,12 +1167,54 @@ impl Connection {
                 self.screencast.remove(&self.sid);
             }
             "Page.screencastFrameAck" => {}
-            "Network.emulateNetworkConditions" => {
-                if p["offline"] == true {
-                    self.offline.insert(self.b.current.clone());
+            "Network.emulateNetworkConditions"
+            | "Network.overrideNetworkState"
+            | "Network.emulateNetworkConditionsByRule" => {
+                let target = self.b.current.clone();
+                let rules = m == "Network.emulateNetworkConditionsByRule";
+                let mut ids = vec![];
+                let offline = if rules {
+                    let entries = p["matchedNetworkConditions"]
+                        .as_array()
+                        .context("missing network conditions")?;
+                    ensure!(
+                        entries.len() <= 1
+                            && entries.iter().all(|e| e["urlPattern"].as_str() == Some("")),
+                        "only a global network condition is supported"
+                    );
+                    if entries.is_empty() {
+                        false
+                    } else {
+                        ids.push(format!("offline-{target}"));
+                        entries[0]["offline"] == true
+                    }
                 } else {
-                    self.offline.remove(&self.b.current);
+                    p["offline"] == true
+                };
+                let device = self
+                    .b
+                    .devices
+                    .entry(target.clone())
+                    .or_insert_with(|| json!({}));
+                if m != "Network.overrideNetworkState" {
+                    device["networkOffline"] = offline.into();
+                    if offline {
+                        self.offline.insert(target);
+                    } else {
+                        self.offline.remove(&target);
+                    }
+                    if let Some(log) = self.b.tab()?.options.net.inspection.as_ref() {
+                        log.set_offline(offline);
+                    }
                 }
+                if rules {
+                    return Ok(json!({"ruleIds":ids}));
+                }
+                self.b
+                    .devices
+                    .entry(self.b.current.clone())
+                    .or_insert_with(|| json!({}))["online"] = (!offline).into();
+                self.apply_device()?;
             }
             "Page.captureScreenshot" => {
                 j.kind = "screenshot".into();

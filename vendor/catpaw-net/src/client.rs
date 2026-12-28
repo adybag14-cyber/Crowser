@@ -37,6 +37,8 @@ pub const DEFAULT_ACCEPT_ENCODING: &str = "gzip, deflate, br, zstd";
 
 #[derive(Debug, thiserror::Error)]
 pub enum NetError {
+    #[error("the page is offline")]
+    Offline,
     #[error("unsupported URL scheme `{0}`")]
     UnsupportedScheme(String),
     #[error("invalid URL: {0}")]
@@ -96,6 +98,7 @@ impl NetError {
             cause = e.source();
         }
         match self {
+            Self::Offline => "net::ERR_INTERNET_DISCONNECTED",
             Self::Timeout(_) => "net::ERR_TIMED_OUT",
             Self::PrivateAddress(_) => "net::ERR_ACCESS_DENIED",
             Self::InvalidUrl(_) => "net::ERR_INVALID_URL",
@@ -309,6 +312,7 @@ pub struct Observation {
 pub struct NetworkLog(std::sync::Arc<std::sync::Mutex<Observations>>);
 #[derive(Default)]
 struct Observations {
+    offline: bool,
     events: std::collections::VecDeque<(usize, Observation)>,
     bytes: usize,
 }
@@ -320,6 +324,15 @@ impl std::fmt::Debug for NetworkLog {
 }
 
 impl NetworkLog {
+    /// All clients attached to this page observe one network override.
+    pub fn set_offline(&self, offline: bool) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).offline = offline;
+    }
+
+    pub(crate) fn offline(&self) -> bool {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).offline
+    }
+
     fn push(&self, entry: Observation) {
         const MAX_BYTES: usize = 16 * 1024 * 1024;
         let size = |h: &HeaderMap| {
@@ -1038,6 +1051,14 @@ impl NetClient {
         entry: Option<(crate::har::Place, usize)>,
         observer: Option<&StreamObserver<'_>>,
     ) -> Result<Hop, NetError> {
+        if self
+            .config
+            .inspection
+            .as_ref()
+            .is_some_and(NetworkLog::offline)
+        {
+            return Err(NetError::Offline);
+        }
         let credentials = options.credentials;
         // Literal addresses and local names, through a proxy too: a proxy
         // on this machine would otherwise reach its services. (Through a

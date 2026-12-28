@@ -661,3 +661,7 @@ Typed imports use the [Fetch destination headers](https://fetch.spec.whatwg.org/
 ## 0.3.0-dev.127 development
 
 CDP timezone emulation uses the same bundled IANA data for Date and Intl. The automation realm adds the localized zone name to Date strings. Current and subsequent documents inherit touch settings, user agent and language overrides. Time zone transition disambiguation for local date construction and all browser region preferences remain incomplete.
+
+## 0.3.0-dev.128 development
+
+The global CDP offline rule suppresses new HTTP and WebSocket connections for a target. Network state can also be changed separately for navigator.onLine and online and offline events. Removing the rule restores transport. Pattern-specific rules, connection throttling and cancellation of established sockets remain incomplete.
