@@ -128,6 +128,9 @@ def main():
     before,latest,control=previous[0],current[0],blood[0]
     gaps=any(row["need"] for row in results.values())
     extra=[]
+    if args.version=="0.3.0-rc.7":
+        extra.append("- The optimized build at 499fef5 includes SVG and CSS effects, anchor positioning, highlight painting, progressive responses and worker imports. Concurrent development can affect deadlines.")
+        extra.append("- This [comparison with fresh controls](RECHECK.md) predates the latest input, select, observer, event dispatch and module changes.")
     if args.version=="0.3.0-rc.6":
         extra.append("- This checkpoint uses the optimized 314ab48 binary, the same manifest and the archived controls. Concurrent development can affect timeouts.")
         extra.append("- Changes since rc.3 include content visibility, target isolation, WebVTT, stylesheets and the blank navigation fix. It predates the backdrop, clipping, text and anchor work.")

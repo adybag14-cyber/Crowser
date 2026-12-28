@@ -859,3 +859,9 @@ Custom selects refresh selectedcontent in post-connection order or after a move 
 Each Event wrapper has an own non-configurable isTrusted getter shared by its realm. Focus events retarget both endpoints across shadow boundaries. Browser-dispatched motion events use prefixed listener fallback. Composition and legacy event interfaces support script construction or createEvent where applicable. Creating motion and orientation events does not expose hardware sensors. Physical controllers and gamepad sampling are unavailable.
 
 Observers track SVG descendants through the owning viewport. Geometry is rebuilt after changes to graphic attributes. Intersection calculations include rectangular clipping, projected SVG strokes and simple vector clip bounds. Resize measurements separate physical and logical CSS sizes from zoomed device pixels. Intersection thresholds follow the measured Chrome behavior. Some scroll margins, animated clip transitions, nested-frame visibility and fragmented resize entries still differ.
+
+### Module requests and repeated controller calls
+
+A module preload starts a CORS request under its link policy. A matching module can join the pending load or read the completed response, without evaluating the script on preload. The preloader limits retained records and response bytes. Inline scripts use their base URL without taking an external module’s identity. UTF-8 text modules export strings. Worker startup network and initial parse failures signal the worker object separately from runtime exceptions.
+
+Repeated short inspector expressions can reuse compiled bytecode within their own realm. Declarations and template literals use fresh compilation. Each call evaluates against current state and creates fresh results. JSON output for by-value objects is encoded in a single pass. Outstanding protocol commands check socket input without a second blocking wait.

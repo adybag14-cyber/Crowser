@@ -8,11 +8,13 @@ The sprint runs from 13:48 UTC to 01:48 UTC. Keep the Rust engine independent. T
 
 - [x] Verify local and remote main against the dev.135 evidence. Restore the pinned WPT suite and both reference browsers. Keep the archived controls intact.
 - [x] Improve same-origin frames, navigation, script execution and event delivery. Keep cross-origin restrictions and verify the upstream recursion cases.
-- [ ] Cover more functional files in forms, CSSOM, Fetch, workers, canvas and layout. Track individual Chromium passes missed by Crowser.
-- [ ] Improve visual rendering in the largest gaps. Include the all-white reference checks.
+- [x] Cover more functional files in forms, CSSOM, Fetch, workers, canvas and layout. Track individual Chromium passes missed by Crowser.
+- [x] Improve visual rendering in the largest gaps. Include the all-white reference checks.
 - [ ] Retest all 50,743 IDs with the final CPU-specific Rust binary. Report the previous and current comparison on matching files, including lost passes and crashes.
 - [ ] Verify the full client matrix, extraction corpus and original smoke suites. Run 100 and 1,000 alternating timing pairs for each browser job.
 - [ ] Verify Windows, macOS, Linux glibc, Linux musl and Android CLI on both x64 and ARM64. Publish one full release with the verified archives and SHA256SUMS. Keep the operating system and user tool caches intact.
+
+The [seventh checkpoint](bench/wpt/0.3.0-rc.7/README.md) passed 16,024 functional, 19,150 visual and 1,682 crash files. The [fresh per-file comparison](bench/wpt/0.3.0-rc.7/RECHECK.md) counts 3,602 functional and 5,287 visual Chrome passes still missing. The final source will include further changes to controls, events, observers and modules.
 
 The [sixth native checkpoint](bench/wpt/0.3.0-rc.6/README.md) reached 15,902 functional, 18,885 visual and 1,682 crash passes. [Fresh controls](bench/wpt/0.3.0-rc.6/RECHECK.md) leave 3,719 functional and 5,528 visual Chrome passes unmatched. This binary predates the changes to masks, anchors, highlights and resource policies.
 
@@ -712,3 +714,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Preserve the preview smoke tests and notices for stable releases. Check the upload channel, metadata, architecture and hash inventory.
 
 - [x] Handle shadow-adjusted events and live SVG, intersection and resize observations. Check repeated size object identity and depth-limited notification delivery.
+
+- [x] Check referrer policies and module preload reuse on two origins. Validate repeated DevTools evaluations, including identity, single-pass getters and new lexical bindings.
