@@ -161,7 +161,13 @@ fn document_request(
             let response = client
                 .request(Method::GET, url, request)
                 .await
-                .map_err(net_err)?;
+                .map_err(|e| {
+                    if opt.net.inspection.is_some() {
+                        anyhow!("{}: {e}", e.inspector_error())
+                    } else {
+                        net_err(e)
+                    }
+                })?;
             Ok((response, client.cookies().to_json()))
         })
     })
@@ -169,6 +175,9 @@ fn document_request(
 impl Session {
     pub fn options(&self, j: &Job, url: &Url) -> Result<PageOptions> {
         let mut opt = PageOptions::default();
+        if j.observe_http {
+            opt.net.inspection = Some(Default::default());
+        }
         opt.net.allow_private_network = self.private;
         opt.net.user_agent = j.user_agent.clone();
         opt.net.accept_language = j.language.clone();
@@ -286,7 +295,10 @@ impl Session {
                 "http" | "https" => {
                     ensure!(!host_blocked(j, &url), "blocked: host denied");
 
-                    let mut request = RequestOptions::default();
+                    let mut request = RequestOptions {
+                        destination: "Main",
+                        ..Default::default()
+                    };
                     if j.prefer_markdown {
                         request.headers.insert(
                             http::header::ACCEPT,

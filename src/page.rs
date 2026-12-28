@@ -375,6 +375,7 @@ fn prepare_scripts(
             ..opt.net.clone()
         })?;
         let mut request = catpaw_net::RequestOptions {
+            destination: "Script",
             follow_redirects: false,
             ..Default::default()
         };

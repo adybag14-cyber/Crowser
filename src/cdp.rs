@@ -21,6 +21,8 @@ use tungstenite::{Message, WebSocket};
 mod dom_events;
 #[path = "cdp_hub.rs"]
 mod hub;
+#[path = "cdp_network.rs"]
+mod network;
 #[path = "cdp_targets.rs"]
 mod targets;
 pub(crate) use hub::Hub;
@@ -74,6 +76,7 @@ struct Connection {
     scripts: HashMap<String, (String, String)>,
     start: Instant,
     responses: HashMap<String, String>,
+    resources: network::Resources,
     mouse: (f32, f32),
     end: bool,
     trace: bool,
@@ -100,6 +103,7 @@ struct Connection {
 impl Connection {
     fn new(opts: &crate::server::Options, first: Option<String>) -> Result<Self> {
         let mut b = Browser::new(opts.private(), opts.allow_local_files);
+        b.config.observe_http = true;
         let size = if opts.tools.window_size == "800x600" {
             "1280x720"
         } else {
@@ -137,6 +141,7 @@ impl Connection {
             scripts: HashMap::new(),
             start: Instant::now(),
             responses: HashMap::new(),
+            resources: network::Resources::default(),
             mouse: (0., 0.),
             end: false,
             trace: opts.tools.trace,
@@ -207,6 +212,7 @@ impl Connection {
         self.held_images
             .retain(|key, _| self.requests.contains_key(key));
         self.waiting.remove(sid);
+        self.resources.release(sid);
         if let Some(init) = self.fetch_init.remove(sid) {
             for ctx in self.b.contexts.values_mut() {
                 ctx.init.retain(|s| s != &init)
@@ -321,6 +327,8 @@ impl Connection {
             return Ok(json!({"frameId":frame,"loaderId":loader,"errorText":e.to_string()}));
         }
         self.apply_device()?;
+        let mut traffic = self.take_network();
+        let document = self.navigation_network(&loader, &mut traffic);
         let t = self.b.tab()?;
         let source = if let Some(raw) = &t.source {
             raw.clone()
@@ -336,6 +344,7 @@ impl Connection {
         }
         self.responses.insert(loader.clone(), source);
         let resp = json!({"url":t.url.as_str(),"status":t.status,"statusText":http::StatusCode::from_u16(t.status).ok().and_then(|s|s.canonical_reason()).unwrap_or("OK"),"headers":t.headers,"mimeType":"text/html","charset":"utf-8","connectionReused":false,"connectionId":1,"encodedDataLength":len,"securityState":"neutral","protocol":"http/1.1"});
+        let (resp, len) = document.unwrap_or((resp, len));
         self.event("Network.responseReceived",json!({"requestId":loader,"loaderId":loader,"frameId":frame,"timestamp":self.timestamp(),"type":"Document","response":resp,"hasExtraInfo":false}));
         self.event("Runtime.executionContextsCleared", json!({}));
         self.lifecycle(&loader, "init");
@@ -360,6 +369,7 @@ impl Connection {
         if self.runtimes.contains(&self.sid) {
             self.contexts()?
         }
+        self.resource_events(traffic);
         self.event(
             "Network.loadingFinished",
             json!({"requestId":loader,"timestamp":self.timestamp(),"encodedDataLength":len}),
@@ -1042,6 +1052,9 @@ impl Connection {
         if m == "Page.navigate" || m.starts_with("Input.") || tracked {
             self.cast_frames()
         }
+        if tracked || m.starts_with("Fetch.") {
+            self.resource_events(self.take_network());
+        }
         if !self.intercepts.is_empty() && self.b.tab().is_ok() {
             self.fetch_events();
             if self
@@ -1209,10 +1222,26 @@ impl Connection {
             "Network.setExtraHTTPHeaders" => {
                 self.b.config.headers = serde_json::from_value(p["headers"].clone())?
             }
-            "Network.getResponseBody" => {
-                return Ok(
-                    json!({"body":self.responses.get(s("requestId")).context("request unavailable")?,"base64Encoded":false}),
-                );
+            "Network.enable" => {
+                if self.enabled.insert(format!("{}:network", self.sid)) {
+                    self.take_network();
+                }
+            }
+            "Network.disable" => {
+                self.enabled.remove(&format!("{}:network", self.sid));
+                self.resources.release(&self.sid);
+                self.take_network();
+            }
+            "Network.getResponseBody" | "Network.getRequestPostData" => {
+                let id = s("requestId");
+                if m == "Network.getResponseBody"
+                    && let Some(body) = self.responses.get(id)
+                {
+                    return Ok(json!({"body":body,"base64Encoded":false}));
+                }
+                return self
+                    .resources
+                    .read(&self.sid, id, m == "Network.getRequestPostData");
             }
             "Network.getAllCookies" | "Storage.getCookies" | "Network.getCookies" => {
                 let mut values = if self.b.tabs.is_empty() {
@@ -1557,8 +1586,6 @@ impl Connection {
             | "WebMCP.disable"
             | "Page.bringToFront"
             | "Page.setLifecycleEventsEnabled"
-            | "Network.enable"
-            | "Network.disable"
             | "Network.setCacheDisabled"
             | "Network.setBypassServiceWorker"
             | "Network.clearBrowserCache"

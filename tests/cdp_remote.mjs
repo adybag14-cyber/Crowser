@@ -1,6 +1,7 @@
 // Test descriptor inspection and JS handle lifetimes directly on the CDP wire.
 import assert from "node:assert/strict";
 import {spawn} from "node:child_process";
+import {createServer} from "node:http";
 import {once} from "node:events";
 import {resolve} from "node:path";
 import {createInterface} from "node:readline";
@@ -173,6 +174,64 @@ try {
   onDialog=null;
   await send("Page.disable");
   console.log("Same-address history, popstate and modal dialog answers passed");
+  const fetched=[];
+  const origin=createServer((req,res)=>{
+    fetched.push(req.url);
+    if (req.url==="/entry") return res.writeHead(307,{location:"/document"}).end();
+    if (req.url==="/document") return res.writeHead(200,{"content-type":"text/html"}).end("<!doctype html><title>Traffic</title><script src=/script.js></script>");
+    if (req.url==="/script.js") return res.writeHead(200,{"content-type":"text/javascript"}).end("window.loaded=13");
+    if (req.url==="/binary") return res.writeHead(200,{"content-type":"application/octet-stream"}).end(Buffer.from([0,255,1,128]));
+    if (req.url==="/drop") return req.socket.destroy();
+    if (req.url==="/echo") {
+      res.writeHead(201,{"content-type":"text/plain","x-lab":"header"});
+      req.pipe(res);
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  origin.listen(0,"127.0.0.1");
+  await once(origin,"listening");
+  try {
+    const url="http://127.0.0.1:"+origin.address().port;
+    await send("Network.enable");
+    notifications.length=0;
+    const stale=assert.rejects(run("new Promise(()=>{})",{awaitPromise:true}),/context was destroyed/i);
+    const nav=await send("Page.navigate",{url:url+"/entry"});
+    assert.equal(nav.errorText,undefined);
+    await stale;
+    const observed=name=>notifications.filter(r=>r.method==="Network."+name).map(r=>r.params);
+    const chain=observed("requestWillBeSent").filter(q=>q.type==="Document");
+    assert.deepEqual(chain.map(q=>q.request.url),[url+"/entry",url+"/document"]);
+    assert.equal(chain[0].requestId,chain[1].requestId);
+    assert.equal(chain[1].redirectResponse.status,307);
+    const script=observed("responseReceived").find(r=>r.type==="Script");
+    assert.equal(script.response.url,url+"/script.js");
+    assert.equal((await run("loaded")).result.value,13);
+    assert.equal((await run("fetch('/echo',{method:'POST',body:'hello'}).then(r=>r.text())",{awaitPromise:true})).result.value,"hello");
+    const request=observed("requestWillBeSent").find(q=>q.request.url===url+"/echo");
+    const echo={requestId:request.requestId};
+    assert.equal(request.request.method,"POST");
+    assert.equal(request.request.postData,"hello");
+    assert.deepEqual(await send("Network.getRequestPostData",echo),{postData:"hello"});
+    assert.equal(observed("responseReceived").find(r=>r.requestId===echo.requestId).response.status,201);
+    const headBytes=observed("responseReceived").find(r=>r.requestId===echo.requestId).response.encodedDataLength;
+    assert.ok(headBytes>0);
+    assert.equal(observed("dataReceived").find(r=>r.requestId===echo.requestId).encodedDataLength,5);
+    assert.equal(observed("loadingFinished").find(r=>r.requestId===echo.requestId).encodedDataLength,headBytes+5);
+    assert.deepEqual(await send("Network.getResponseBody",echo),{body:"hello",base64Encoded:false});
+    await run("fetch('/binary').then(r=>r.arrayBuffer()).then(b=>b.byteLength)",{awaitPromise:true});
+    const binary=observed("responseReceived").find(r=>r.response.url===url+"/binary");
+    assert.deepEqual(await send("Network.getResponseBody",{requestId:binary.requestId}),{body:"AP8BgA==",base64Encoded:true});
+    await run("fetch('/drop').catch(()=>false)",{awaitPromise:true});
+    assert.ok(observed("loadingFailed").some(r=>r.errorText.startsWith("net::ERR_")));
+    assert.equal(fetched.filter(q=>q==="/echo").length,1);
+    await send("Network.disable");
+    await assert.rejects(send("Network.getResponseBody",echo),/resource/i);
+    notifications.length=0;
+    await run("fetch('/binary').then(r=>r.text())",{awaitPromise:true});
+    assert.equal(observed("requestWillBeSent").length,0);
+    console.log("Document redirects, resource events, POST and binary response bodies passed");
+  } finally {origin.close();origin.closeAllConnections()}
   ws.close();
   const location="data:text/html,"+encodeURIComponent("<title>A & B</title><p>stored</p>");
   const newTarget=await (await fetch(base+"/json/new?"+location,{method:"PUT"})).json();

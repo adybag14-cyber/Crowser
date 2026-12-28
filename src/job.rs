@@ -32,6 +32,9 @@ pub struct Job {
     pub actions: Vec<V>,
     pub outputs: Vec<String>,
     pub javascript: bool,
+    /// Private controller option. Never enabled by HTTP or CLI job input.
+    #[serde(skip)]
+    pub observe_http: bool,
     pub dark: bool,
     pub links: bool,
     pub images: bool,
@@ -99,6 +102,7 @@ impl Default for Job {
             actions: vec![],
             outputs: vec![],
             javascript: true,
+            observe_http: false,
             dark: false,
             links: true,
             images: true,

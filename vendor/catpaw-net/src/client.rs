@@ -71,6 +71,42 @@ pub enum NetError {
     Unrecorded(Box<Unrecorded>),
 }
 
+impl NetError {
+    /// Map the network failure chain to the transport category exposed
+    /// by DevTools, without depending on platform-specific message text.
+    pub fn inspector_error(&self) -> &'static str {
+        let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(self);
+        while let Some(e) = cause {
+            if let Some(io) = e.downcast_ref::<std::io::Error>() {
+                use std::io::ErrorKind::*;
+                match io.kind() {
+                    ConnectionRefused => return "net::ERR_CONNECTION_REFUSED",
+                    ConnectionReset => return "net::ERR_CONNECTION_RESET",
+                    ConnectionAborted => return "net::ERR_CONNECTION_ABORTED",
+                    TimedOut => return "net::ERR_TIMED_OUT",
+                    UnexpectedEof => return "net::ERR_EMPTY_RESPONSE",
+                    _ => {}
+                }
+            }
+            if let Some(transport) = e.downcast_ref::<hyper::Error>()
+                && transport.is_incomplete_message()
+            {
+                return "net::ERR_EMPTY_RESPONSE";
+            }
+            cause = e.source();
+        }
+        match self {
+            Self::Timeout(_) => "net::ERR_TIMED_OUT",
+            Self::PrivateAddress(_) => "net::ERR_ACCESS_DENIED",
+            Self::InvalidUrl(_) => "net::ERR_INVALID_URL",
+            Self::TooManyRedirects(_) => "net::ERR_TOO_MANY_REDIRECTS",
+            Self::Decode(_) => "net::ERR_CONTENT_DECODING_FAILED",
+            Self::TooLarge(_) => "net::ERR_FILE_TOO_BIG",
+            _ => "net::ERR_FAILED",
+        }
+    }
+}
+
 /// The hop a replay has no answer for, as it would be sent: where a
 /// request made with [`RequestOptions::replay_only`] stopped.
 #[derive(Debug, Clone)]
@@ -107,6 +143,8 @@ pub struct NetConfig {
     pub cookies_json: Option<String>,
     /// Record the traffic as HAR, or answer from such a recording.
     pub recording: Option<crate::har::Recording>,
+    /// Opt-in, bounded network observations for attached developer tools.
+    pub inspection: Option<NetworkLog>,
 }
 
 impl Default for NetConfig {
@@ -124,6 +162,7 @@ impl Default for NetConfig {
             proxy: crate::proxy::Proxies::default(),
             cookies_json: None,
             recording: None,
+            inspection: None,
         }
     }
 }
@@ -131,6 +170,8 @@ impl Default for NetConfig {
 /// Per-request options.
 #[derive(Debug, Clone)]
 pub struct RequestOptions {
+    /// Resource destination for the optional inspector.
+    pub destination: &'static str,
     /// Extra headers; they override the client defaults.
     pub headers: HeaderMap,
     pub body: Option<Bytes>,
@@ -156,6 +197,7 @@ pub struct RequestOptions {
 impl Default for RequestOptions {
     fn default() -> Self {
         Self {
+            destination: "Other",
             headers: HeaderMap::new(),
             body: None,
             follow_redirects: true,
@@ -232,7 +274,96 @@ impl Response {
     }
 }
 
+/// A response as observed on the transport. Keep handles to decoded
+/// bytes so DevTools can retrieve binary resources after delivery.
+#[derive(Clone)]
+pub struct ResponseObservation {
+    pub status: StatusCode,
+    pub headers: HeaderMap,
+    pub body: Option<Bytes>,
+    pub decoded_len: usize,
+    pub encoded_len: usize,
+    pub header_len: usize,
+    pub received: Instant,
+    pub address: Option<std::net::SocketAddr>,
+    pub protocol: &'static str,
+}
+
+#[derive(Clone)]
+pub struct Observation {
+    pub method: Method,
+    pub url: Url,
+    pub destination: &'static str,
+    pub request_headers: HeaderMap,
+    pub post_data: Option<Bytes>,
+    pub started: Instant,
+    pub finished: Instant,
+    pub wall_time: std::time::SystemTime,
+    pub response: Result<ResponseObservation, &'static str>,
+    pub hop: usize,
+}
+
+/// Shared by the document transport and its resource clients. Never
+/// serialized into session state or written to disk.
+#[derive(Default, Clone)]
+pub struct NetworkLog(std::sync::Arc<std::sync::Mutex<Observations>>);
+#[derive(Default)]
+struct Observations {
+    events: std::collections::VecDeque<(usize, Observation)>,
+    bytes: usize,
+}
+
+impl std::fmt::Debug for NetworkLog {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("NetworkLog(..)")
+    }
+}
+
+impl NetworkLog {
+    fn push(&self, entry: Observation) {
+        const MAX_BYTES: usize = 16 * 1024 * 1024;
+        let size = |h: &HeaderMap| {
+            h.iter()
+                .map(|(k, v)| k.as_str().len() + v.as_bytes().len())
+                .sum::<usize>()
+        };
+        let bytes = entry.url.as_str().len()
+            + size(&entry.request_headers)
+            + entry.post_data.as_ref().map_or(0, Bytes::len)
+            + entry.response.as_ref().map_or(0, |r| {
+                size(&r.headers) + r.body.as_ref().map_or(0, Bytes::len)
+            });
+        if bytes > MAX_BYTES {
+            return;
+        }
+        let mut log = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        while log.events.len() >= 256 || log.bytes + bytes > MAX_BYTES {
+            if let Some((old, _)) = log.events.pop_front() {
+                log.bytes -= old;
+            } else {
+                break;
+            }
+        }
+        log.bytes += bytes;
+        log.events.push_back((bytes, entry));
+    }
+
+    pub fn take(&self) -> Vec<Observation> {
+        let mut log = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        log.bytes = 0;
+        let mut items: Vec<_> = log.events.drain(..).map(|(_, item)| item).collect();
+        drop(log);
+        items.sort_by_key(|e| e.started);
+        items
+    }
+}
+
 struct Hop {
+    header_len: usize,
+    received: Instant,
+    address: Option<std::net::SocketAddr>,
+    protocol: &'static str,
+    encoded_len: usize,
     status: StatusCode,
     headers: HeaderMap,
     body: Bytes,
@@ -813,10 +944,47 @@ impl NetClient {
                 return Err(NetError::UnsupportedScheme(url.scheme().to_string()));
             }
             let entry = place.map(|place| (place, number));
-            let hop = match self
+            let observation = self
+                .config
+                .inspection
+                .as_ref()
+                .map(|log| (log, Instant::now(), std::time::SystemTime::now()));
+            let result = self
                 .send_once(&method, &url, &options, body.clone(), entry, observer)
-                .await
-            {
+                .await;
+            if let Some((log, started, wall_time)) = observation {
+                let response = result
+                    .as_ref()
+                    .map(|hop| ResponseObservation {
+                        status: hop.status,
+                        headers: hop.headers.clone(),
+                        body: (hop.body.len() <= 4 * 1024 * 1024).then(|| hop.body.clone()),
+                        decoded_len: hop.body.len(),
+                        encoded_len: hop.encoded_len,
+                        header_len: hop.header_len,
+                        received: hop.received,
+                        address: hop.address,
+                        protocol: hop.protocol,
+                    })
+                    .map_err(NetError::inspector_error);
+                let mut request_headers = options.headers.clone();
+                request_headers.remove("authorization");
+                request_headers.remove("proxy-authorization");
+                request_headers.remove("cookie");
+                log.push(Observation {
+                    method: method.clone(),
+                    url: url.clone(),
+                    destination: options.destination,
+                    request_headers,
+                    post_data: body.as_ref().filter(|b| b.len() <= 1024 * 1024).cloned(),
+                    started,
+                    finished: Instant::now(),
+                    wall_time,
+                    response,
+                    hop: number,
+                });
+            }
+            let hop = match result {
                 Err(NetError::Unrecorded(mut unrecorded)) => {
                     unrecorded.redirect_chain = chain;
                     return Err(NetError::Unrecorded(unrecorded));
@@ -933,6 +1101,11 @@ impl NetClient {
                         self.cookies.store_response(url, &answer.headers);
                     }
                     return Ok(Hop {
+                        address: None,
+                        protocol: "",
+                        encoded_len: answer.body.len(),
+                        header_len: 0,
+                        received: Instant::now(),
                         status: answer.status,
                         headers: answer.headers,
                         body: answer.body,
@@ -1019,7 +1192,38 @@ impl NetClient {
             }
             response
         };
+        let address = response
+            .extensions()
+            .get::<hyper_util::client::legacy::connect::HttpInfo>()
+            .map(|info| info.remote_addr());
+        let protocol = match response.version() {
+            http::Version::HTTP_2 => "h2",
+            http::Version::HTTP_10 => "http/1.0",
+            _ => "http/1.1",
+        };
+        let received = Instant::now();
         let (parts, incoming) = response.into_parts();
+        // HTTP/1 framing includes the status line and final empty line.
+        // Hyper exposes normalized field values, so this is an estimate.
+        // Compressed HTTP/2 field block lengths are not exposed.
+        let header_len = if self.config.inspection.is_some()
+            && matches!(
+                parts.version,
+                http::Version::HTTP_10 | http::Version::HTTP_11
+            ) {
+            8 + 1
+                + 3
+                + 1
+                + parts.status.canonical_reason().unwrap_or("").len()
+                + 4
+                + parts
+                    .headers
+                    .iter()
+                    .map(|(k, v)| k.as_str().len() + 2 + v.as_bytes().len() + 2)
+                    .sum::<usize>()
+        } else {
+            0
+        };
         if credentials {
             self.cookies.store_response(url, &parts.headers);
         }
@@ -1057,6 +1261,11 @@ impl NetClient {
             .await
             .map_err(|e| NetError::Download(format!("{}: {e}", dir.display())))?;
             return Ok(Hop {
+                address,
+                protocol,
+                encoded_len: 0,
+                header_len,
+                received,
                 status: parts.status,
                 headers: parts.headers,
                 body: Bytes::new(),
@@ -1110,6 +1319,7 @@ impl NetClient {
         let raw = tokio::time::timeout(timeout, read_body_limited(incoming, limit, &progress))
             .await
             .map_err(|_| NetError::Timeout(timeout))??;
+        let encoded_len = raw.len();
         let decoded = decode_body(&parts.headers, raw, self.config.max_decoded_bytes).map_err(
             |e| match e {
                 crate::decode::DecodeError::TooLarge(limit) => NetError::TooLarge(limit),
@@ -1147,6 +1357,11 @@ impl NetClient {
             );
         }
         Ok(Hop {
+            address,
+            protocol,
+            encoded_len,
+            header_len,
+            received,
             status: parts.status,
             headers,
             body: decoded,

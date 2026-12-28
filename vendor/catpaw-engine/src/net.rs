@@ -341,7 +341,18 @@ fn header<'a>(request: &'a NetRequest, name: &str) -> Option<&'a str> {
 fn client_request(request: NetRequest) -> Result<(Method, Url, RequestOptions), String> {
     let method = Method::from_bytes(request.method.as_bytes())
         .map_err(|_| format!("invalid method `{}`", request.method))?;
-    let mut options = RequestOptions::default();
+    let mut options = RequestOptions {
+        destination: match request.kind {
+            RequestKind::Document => "Document",
+            RequestKind::Script => "Script",
+            RequestKind::Style => "Stylesheet",
+            RequestKind::Xhr => "XHR",
+            RequestKind::Fetch => "Fetch",
+            RequestKind::Beacon => "Ping",
+            RequestKind::Other => "Other",
+        },
+        ..Default::default()
+    };
     // Subresource requests accept anything unless the page says otherwise.
     options
         .headers
