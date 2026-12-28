@@ -693,3 +693,7 @@ The [released packages](https://github.com/adybag14-cyber/Crowser/releases/tag/v
 ## 0.3.0-dev.134 development
 
 JSON serialization and array flattening account for their active traversal depth as well as the caller’s VM frames. The check uses the existing per-realm recursion budget and leaves unrelated siblings independent. CSSOM accepts concrete view-transition names and rejects wildcard and class selectors in getComputedStyle. Stylesheets retain wildcard matching. Links from an inactive document and disconnected area elements no longer trigger navigation.
+
+## 0.3.0-dev.135 development
+
+Before recursive parsing, dynamic eval and Function inputs with many possible delimiters get a token-based nesting check. Regular expression compilation counts unescaped groups outside character classes. These checks cap nesting at the lower of 512 and the configured VM recursion limit. The lexer pass is a precaution for dynamic code and does not provide general resource isolation. Excessively deep input and complex syntax remain reasons to use an isolated process.

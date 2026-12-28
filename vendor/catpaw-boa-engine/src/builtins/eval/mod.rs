@@ -32,6 +32,37 @@ use boa_parser::{Parser, Source};
 
 use super::{BuiltInBuilder, IntrinsicObject};
 
+/// Dynamic code can enter recursive parsing before any JavaScript stack
+/// frame exists. Count syntactic groups, excluding strings and comments.
+pub(crate) fn check_source_depth(text: &[u16], context: &Context) -> JsResult<()> {
+    use boa_ast::Punctuator::*;
+    use boa_parser::{Lexer, lexer::TokenKind, source::UTF16Input};
+    let limit = context.runtime_limits().recursion_limit().min(512);
+    // Avoid lexing twice for typical short and shallow sources.
+    if text.len() <= limit ||
+        text.iter().filter(|&&u| matches!(u, 40 | 91 | 123)).take(limit + 1).count() <= limit {
+        return Ok(());
+    }
+    let mut lexer = Lexer::new(UTF16Input::new(text));
+    let mut interner = boa_interner::Interner::default();
+    let mut depth = 0usize;
+    while let Ok(Some(token)) = lexer.next(&mut interner) {
+        match token.kind() {
+            TokenKind::Punctuator(OpenParen | OpenBracket | OpenBlock) => {
+                depth += 1;
+                if depth > limit {
+                    return Err(JsNativeError::range().with_message("Dynamic script nesting limit exceeded").into());
+                }
+            }
+            TokenKind::Punctuator(CloseParen | CloseBracket | CloseBlock) => {
+                depth = depth.saturating_sub(1);
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Eval;
 
@@ -122,6 +153,7 @@ impl Eval {
         //     c. If script Contains ScriptBody is false, return undefined.
         //     d. Let body be the ScriptBody of script.
         let x = x.to_vec();
+        check_source_depth(&x, context)?;
         let source = Source::from_utf16(&x);
 
         let mut parser = Parser::new(source);

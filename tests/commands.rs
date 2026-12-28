@@ -8970,3 +8970,33 @@ fn area_and_inactive_document_links_do_not_navigate() {
     ]);
     assert_eq!(out, json!(["anchor"]));
 }
+
+#[test]
+fn dynamic_parsing_limits_preserve_literals_and_restore_the_realm() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><p>Ready</p>",
+        "--script",
+        r#"(()=>{
+          const group='('.repeat(800), close=')'.repeat(800);
+          const error=f=>{try{f();return null}catch(e){return e.name}};
+          return [error(()=>eval(group+'1'+close)),error(()=>new Function('return '+group+'1'+close)),
+                  error(()=>new RegExp(group+'a'+close)),eval(JSON.stringify(group)).length,
+                  eval('/*'+group+'*/21*2'),new RegExp('['+group+']').test('('),
+                  document.querySelector('p').textContent];
+        })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            "RangeError",
+            "RangeError",
+            "RangeError",
+            800,
+            42,
+            true,
+            "Ready"
+        ])
+    );
+}

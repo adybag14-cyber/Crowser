@@ -428,6 +428,36 @@ impl RegExp {
             Ok(result) => result,
         };
 
+        // Bound native group recursion before handing an expression to
+        // the compiler. Literal parentheses inside classes or following
+        // an escape do not open groups.
+        let limit = context.runtime_limits().recursion_limit().min(512);
+        if p.len() > limit {
+            let mut depth = 0usize;
+            let mut classes = 0usize;
+            let mut escaped = false;
+            for unit in p.iter() {
+                if escaped {
+                    escaped = false;
+                    continue;
+                }
+                match char::from_u32(u32::from(unit)) {
+                    Some('\\') => escaped = true,
+                    Some('[') if classes == 0 || flags.contains(RegExpFlags::UNICODE_SETS) => classes += 1,
+                    Some(']') => classes = classes.saturating_sub(1),
+                    Some('(') if classes == 0 => {
+                        depth += 1;
+                        if depth > limit {
+                            return Err(JsNativeError::range()
+                                .with_message("Regular expression nesting limit exceeded").into());
+                        }
+                    }
+                    Some(')') if classes == 0 => depth = depth.saturating_sub(1),
+                    _ => {}
+                }
+            }
+        }
+
         // 13. Let parseResult be ParsePattern(patternText, u, v).
         // 14. If parseResult is a non-empty List of SyntaxError objects, throw a SyntaxError exception.
 

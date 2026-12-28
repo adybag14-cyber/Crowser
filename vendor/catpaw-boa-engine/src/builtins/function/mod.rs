@@ -494,6 +494,7 @@ impl BuiltInFunctionObject {
             )
             .flatten()
             .collect::<Vec<_>>();
+            crate::builtins::eval::check_source_depth(&parameters, context)?;
             let mut parser = Parser::new(Source::from_utf16(&parameters));
             parser.set_identifier(context.next_parser_identifier());
 
@@ -543,6 +544,7 @@ impl BuiltInFunctionObject {
 
             // 19. Let body be ParseText(StringToCodePoints(bodyParseString), bodySym).
             // 20. If body is a List of errors, throw a SyntaxError exception.
+            crate::builtins::eval::check_source_depth(&body_parse, context)?;
             let mut parser = Parser::new(Source::from_utf16(&body_parse));
             parser.set_identifier(context.next_parser_identifier());
 
