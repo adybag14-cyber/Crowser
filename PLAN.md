@@ -611,3 +611,6 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Dev.133. Eliminate repeated attribute cloning in HTML formatting and check reconstruction when order differs.
 - [x] Verify dev.133 on 50,743 WPT IDs, 360 client cases and 364 extraction inputs. Complete both timing runs and check the ten portable archives.
 - [x] Publish dev.133 and verify the remote tag and all 11 uploaded assets.
+
+- [x] Dev.134. Account for recursive JSON and array processing in the runtime limit, restrict computed pseudo-element syntax and enforce link ownership. Test continued page use after a RangeError.
+- [ ] Verify dev.134 against the full WPT selection, recursion suite and client cases, then compare with the dev.133 preview.

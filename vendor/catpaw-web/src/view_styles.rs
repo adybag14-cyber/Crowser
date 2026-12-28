@@ -100,7 +100,10 @@ fn selector(input: &mut Parser<'_>) -> Result<Option<Target>, ()> {
 pub(crate) fn parse(value: &str) -> Option<Target> {
     let mut p = Parser::new(value);
     let found = selector(&mut p).ok()??;
-    (p.is_exhausted() && !found.only).then_some(found)
+    // CSSOM addresses one pseudo-element. Wildcards and class filters
+    // select groups in rules but cannot identify one computed style.
+    (p.is_exhausted() && !found.only && !found.universal && found.classes.is_empty())
+        .then_some(found)
 }
 
 struct Sheet {

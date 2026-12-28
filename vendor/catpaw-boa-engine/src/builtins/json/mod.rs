@@ -620,6 +620,10 @@ impl Json {
         if let Some(obj) = value.as_object()
             && !obj.is_callable()
         {
+            // Neither recursive serialization path pushes JS frames. Charge
+            // the current path only, so siblings do not use up one another's
+            // budget and a replacer can still discard a deeply nested value.
+            context.check_nested_limits(state.stack_set.len())?;
             // a. Let isArray be ? IsArray(value).
             // b. If isArray is true, return ? SerializeJSONArray(state, value).
             // c. Return ? SerializeJSONObject(state, value).

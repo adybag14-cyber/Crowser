@@ -282,6 +282,16 @@ fn link_target(cx: &Cx<'_>, link: NodeId) -> Option<String> {
 
 /// Follow a link using its explicit or inherited browsing context target.
 fn follow_link(cx: &mut Cx<'_>, link: NodeId) {
+    {
+        let dom = cx.dom();
+        // A detached HTML anchor may still navigate its active document.
+        // Area links need a connection to the document's image map.
+        if dom.owner_document(link) != dom.document()
+            || (!dom.is_connected(link) && !dom.is_html_element(link, "a"))
+        {
+            return;
+        }
+    }
     let href = cx.dom().attr(link, "href").map(str::to_string);
     let Some(href) = href else {
         return;

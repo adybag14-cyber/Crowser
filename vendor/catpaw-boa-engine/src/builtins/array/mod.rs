@@ -1786,6 +1786,7 @@ impl Array {
             &o,
             source_len,
             0,
+            0, // native depth
             depth_num,
             None,
             &JsValue::undefined(),
@@ -1833,6 +1834,7 @@ impl Array {
             &o,
             source_len,
             0,
+            0, // native depth
             1,
             Some(&mapper_function),
             args.get_or_undefined(1),
@@ -1855,11 +1857,15 @@ impl Array {
         source: &JsObject,
         source_len: u64,
         start: u64,
+        native_depth: usize,
         depth: u64,
         mapper_function: Option<&JsObject>,
         this_arg: &JsValue,
         context: &mut Context,
     ) -> JsResult<u64> {
+        // The requested flattening depth can be infinite. Bound only
+        // the active traversal path, independently of the element count.
+        context.check_nested_limits(native_depth)?;
         // 1. Assert target is Object
         // 2. Assert source is Object
 
@@ -1924,6 +1930,7 @@ impl Array {
                         &element,
                         element_len,
                         target_index,
+                        native_depth + 1,
                         new_depth,
                         None,
                         &JsValue::undefined(),

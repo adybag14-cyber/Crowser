@@ -689,3 +689,7 @@ The HTML tree builder now compares common attribute sets without allocations. It
 ## 0.3.0-dev.133 preview
 
 The [released packages](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.133) contain the dev.117–133 changes. All ten platform builds and both Android checks passed on [6a9031c](https://github.com/adybag14-cyber/Crowser/commit/6a9031c665643c378cfff9d2bda211fd287bdaa8). The native [WPT results](bench/wpt/0.3.0-dev.133/README.md), [controller results](bench/dev/CONTROLLER.md) and [timing repeat](bench/dev/0.3.0-dev.133-repeat.md) record the measurements for a single CPU-specific executable.
+
+## 0.3.0-dev.134 development
+
+JSON serialization and array flattening account for their active traversal depth as well as the caller’s VM frames. The check uses the existing per-realm recursion budget and leaves unrelated siblings independent. CSSOM accepts concrete view-transition names and rejects wildcard and class selectors in getComputedStyle. Stylesheets retain wildcard matching. Links from an inactive document and disconnected area elements no longer trigger navigation.

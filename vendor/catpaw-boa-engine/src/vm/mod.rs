@@ -1040,6 +1040,12 @@ impl Context {
 
     /// Checks if we haven't exceeded the defined runtime limits.
     pub(crate) fn check_runtime_limits(&self) -> JsResult<()> {
+        self.check_nested_limits(0)
+    }
+
+    /// Some builtins descend through nested data without pushing a JS
+    /// frame. Account for that depth as well as the calling script.
+    pub(crate) fn check_nested_limits(&self, depth: usize) -> JsResult<()> {
         // Must throw if the number of recursive calls exceeds the defined limit.
         //
         // `host_call_depth` accounts for nested host calls that re-enter the VM by invoking
@@ -1051,7 +1057,9 @@ impl Context {
         // measure the stack, or to stop deep recursion), and an uncatchable
         // error ended their whole task. A script that catches and recurses
         // again forever is stopped by the host's deadline.
-        let recursion_depth = (self.vm.frames.len() - 1).saturating_add(self.vm.host_call_depth);
+        let recursion_depth = (self.vm.frames.len() - 1)
+            .saturating_add(self.vm.host_call_depth)
+            .saturating_add(depth);
         if self.vm.runtime_limits.recursion_limit() <= recursion_depth
             || self.vm.runtime_limits.stack_size_limit() <= self.vm.stack.stack.len()
         {

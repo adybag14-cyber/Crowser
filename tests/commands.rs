@@ -8891,3 +8891,82 @@ fn active_formatting_respects_attribute_sets_and_distinct_siblings() {
     ]);
     assert_eq!(result, json!([5, ["x", "x", "x", "y"], "tail", 600, "t0"]));
 }
+
+#[test]
+fn data_recursion_uses_the_script_budget_and_recovers() {
+    let result = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><title>still available</title>",
+        "--script",
+        r#"(()=>{
+        const fail=fn=>{try{fn();return null}catch(e){return e.name}};
+        let list=[7],record={value:7};
+        for(let i=0;i<5000;i++){ list=[list];record={child:record} }
+        const cycle={};cycle.me=cycle;
+        const out=[fail(()=>JSON.stringify(record)),fail(()=>JSON.stringify(list)),
+                   fail(()=>list.flat(Infinity)),fail(()=>JSON.stringify(cycle))];
+        out.push(JSON.stringify({record},(key,value)=>key==="record"?7:value));
+        out.push(Array.from({length:5000},(_,n)=>[n]).flat().length);
+        out.push([[1],2].flatMap(x=>[x]),document.title);
+        return out;
+    })()"#,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            "RangeError",
+            "RangeError",
+            "RangeError",
+            "TypeError",
+            r#"{"record":7}"#,
+            5000,
+            [[1], 2],
+            "still available"
+        ])
+    );
+}
+
+#[test]
+fn computed_transition_pseudos_need_one_name_even_when_rules_use_wildcards() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>::view-transition-new(*){color:green}</style><span>test</span>"#,
+        "--script",
+        r#"["::view-transition","::view-transition-new(*)","::view-transition-group(*)","::view-transition-new(header)","::view-transition-new(header.foo)","::view-transition-new(.foo)"].map(x=>{const d=getComputedStyle(document.documentElement,x);return [d.length>0,d.color]})"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            [true, "rgb(0, 0, 0)"],
+            [false, ""],
+            [false, ""],
+            [true, "rgb(0, 128, 0)"],
+            [false, ""],
+            [false, ""]
+        ])
+    );
+}
+
+#[test]
+fn area_and_inactive_document_links_do_not_navigate() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><body>",
+        "--script",
+        r#"(()=>{
+        window.log=[];
+        const area=document.createElement('area');
+        area.href="javascript:log.push('area')";area.click();
+        const other=document.implementation.createHTMLDocument("other");
+        const link=other.createElement("a");
+        link.href="javascript:log.push('inactive')";link.click();
+        const live=document.createElement("a");
+        live.href="javascript:log.push('anchor')";live.click();
+        return log;
+    })()"#,
+    ]);
+    assert_eq!(out, json!(["anchor"]));
+}
