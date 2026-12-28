@@ -5634,6 +5634,16 @@ pub(crate) fn canvas_codec(ctx: &mut Context) -> JsValue {
     helper.to_js_function(ctx.realm()).into()
 }
 
+const BAR_PROPERTIES: &[&str] = &[
+    "BarProp",
+    "locationbar",
+    "menubar",
+    "personalbar",
+    "scrollbars",
+    "statusbar",
+    "toolbar",
+];
+
 fn lazy_builtin(ctx: &mut Context, key: &'static str) {
     let getter = NativeFunction::from_copy_closure(move |_, _, ctx| {
         let rt = runtime(ctx);
@@ -5643,6 +5653,21 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
             return Ok(value);
         }
         let value = match key {
+            key if BAR_PROPERTIES.contains(&key) => {
+                let read = NativeFunction::from_copy_closure(|_, _, ctx| {
+                    Ok(runtime(ctx).page.frames.bars_visible().into())
+                });
+                let read = function(ctx, read, "visible", 0, false);
+                let props =
+                    extension_call(ctx, include_str!("extensions/barprops.js"), &[read.into()])?
+                        .as_object()
+                        .ok_or_else(|| type_error("Missing BarProp object"))?;
+                for &name in BAR_PROPERTIES {
+                    let obj = props.get(JsString::from(name), ctx)?;
+                    rt.builtins.borrow_mut().insert(name, obj);
+                }
+                return Ok(rt.builtins.borrow().get(key).cloned().unwrap_or_default());
+            }
             "OffscreenCanvas"
             | "ImageBitmap"
             | "ImageBitmapRenderingContext"
@@ -5943,7 +5968,7 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
         }
     }
     if rt.realm.get() == Realm::Window {
-        for &name in CSS_GROUPS.iter().chain(TRACK_TYPES) {
+        for &name in CSS_GROUPS.iter().chain(TRACK_TYPES).chain(BAR_PROPERTIES) {
             lazy_builtin(ctx, name);
         }
     }

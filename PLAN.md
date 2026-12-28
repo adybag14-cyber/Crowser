@@ -640,3 +640,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Support URL fragment targets, focus, viewport history restoration and cross-window event listeners. Verify the four affected WPT groups and ordinary script clients.
 
 - [x] Implement queued script URLs, document replacement and form navigation ordering. Retest the full optimized depth suite.
+
+- [x] Add popup feature parsing, geometry, blank-window initialization, proxy identity and close events.

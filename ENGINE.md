@@ -715,3 +715,7 @@ An unsandboxed blank iframe can initialize its own JavaScript realm on first acc
 ### Script URLs and scheduled submissions
 
 A script URL runs in the active target document on its task queue. Non-string results leave the document in place. A string becomes local markup with the existing document URL. Frame targeting checks both documents, origin, sandbox flags and applicable inline script restrictions. This covers a subset of Content Security Policy. Replaced or detached documents discard queued work. A new planned form navigation supersedes the previous one for the same target. A submit callback may change the control type or cancel the request.
+
+### Auxiliary windows and identity
+
+`window.open` parses case-insensitive feature names, integer values, legacy aliases, noopener and noreferrer. The headless viewport represents the requested geometry within bounds. Script can initialize the same-origin blank popup before control returns to the scheduler. Window references that travel through a callback resolve to the original proxy. A discarded iframe keeps the identity of an already readable document. Closing marks the window closed before the final event task. The frame budget remains 32 and limits large bursts of simultaneous popups.

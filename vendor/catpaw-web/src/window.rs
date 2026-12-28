@@ -207,21 +207,21 @@ impl web::WindowImpl for Web {
         Ok(cx.page.alloc(crate::media::ScreenObject))
     }
 
-    // The window is the viewport: no browser chrome, placed at the origin.
-    fn screen_x(_cx: &mut Cx<'_>) -> Fallible<i32> {
-        Ok(0)
+    // Popup coordinates are virtual CSS pixels. No OS window is moved.
+    fn screen_x(cx: &mut Cx<'_>) -> Fallible<i32> {
+        Ok(cx.page.frames.screen_origin().0)
     }
 
-    fn screen_left(_cx: &mut Cx<'_>) -> Fallible<i32> {
-        Ok(0)
+    fn screen_left(cx: &mut Cx<'_>) -> Fallible<i32> {
+        Ok(cx.page.frames.screen_origin().0)
     }
 
-    fn screen_y(_cx: &mut Cx<'_>) -> Fallible<i32> {
-        Ok(0)
+    fn screen_y(cx: &mut Cx<'_>) -> Fallible<i32> {
+        Ok(cx.page.frames.screen_origin().1)
     }
 
-    fn screen_top(_cx: &mut Cx<'_>) -> Fallible<i32> {
-        Ok(0)
+    fn screen_top(cx: &mut Cx<'_>) -> Fallible<i32> {
+        Ok(cx.page.frames.screen_origin().1)
     }
 
     fn outer_width(cx: &mut Cx<'_>) -> Fallible<i32> {

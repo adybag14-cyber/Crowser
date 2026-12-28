@@ -118,6 +118,30 @@ pub(super) fn read(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult
         .id;
     if let Some(key) = key.as_string() {
         let name = key.to_std_string_lossy();
+        if matches!(
+            name.as_str(),
+            "innerWidth"
+                | "innerHeight"
+                | "outerWidth"
+                | "outerHeight"
+                | "screenX"
+                | "screenY"
+                | "screenTop"
+                | "screenLeft"
+        ) {
+            let rt = runtime(ctx);
+            if let Some(frame) =
+                catpaw_web::frames::frame_of_window(&rt.page, WindowRef::Remote(id))
+                && let Some(value) = rt
+                    .page
+                    .frames
+                    .tree()
+                    .borrow()
+                    .initial_metric(&rt.page, frame, &name)
+            {
+                return Ok(JsValue::from(value));
+            }
+        }
         if let Some(child) = with_cx(ctx, |cx| catpaw_web::frames::indexed_window(cx, id, &name)) {
             return child.into_js(ctx);
         }
@@ -457,6 +481,15 @@ fn transfer_property(from: &mut Context, to: &mut Context, value: &JsValue) -> J
     // Looking for a platform-object marker on a user Proxy would run
     // its get trap even before script reads a property.
     let proxy = JsProxy::from_object(object.clone()).is_ok();
+    if proxy
+        && let Some(frame) = source.page.frames.find_proxy(|id| {
+            source
+                .live_wrapper(id, from)
+                .is_some_and(|wrapper| JsObject::equals(&wrapper, &object))
+        })
+    {
+        return with_cx(to, |cx| catpaw_web::frames::window_of(cx, frame)).into_js(to);
+    }
     let native = if proxy {
         None
     } else {

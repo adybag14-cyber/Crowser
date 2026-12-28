@@ -9,7 +9,9 @@
 //! Inter-frame messages carry graph metadata and owned binary payloads.
 //! They are materialized in the receiving realm with local prototypes.
 
+mod features;
 mod policy;
+pub use features::Features;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -53,6 +55,7 @@ pub struct FrameTree {
     parents: HashMap<FrameId, FrameId>,
     /// Popups: tops of their own, with an opener rather than a parent.
     popups: HashSet<FrameId>,
+    geometry: HashMap<FrameId, Features>,
     policy: policy::Groups,
     /// Browsing-context state is separate from a document's global.
     names: HashMap<FrameId, String>,
@@ -76,6 +79,7 @@ impl Default for FrameTree {
             next: 1,
             parents: HashMap::new(),
             popups: HashSet::new(),
+            geometry: HashMap::new(),
             policy: Default::default(),
             names: Default::default(),
             disowned: Default::default(),
@@ -224,6 +228,24 @@ impl FrameTree {
         frame == FrameId(0) || self.parents.contains_key(&frame)
     }
 
+    pub fn popup_size(&self, id: FrameId) -> Option<(u32, u32)> {
+        self.geometry.get(&id).map(|settings| settings.size)
+    }
+
+    pub fn initial_metric(&self, caller: &PageState, frame: FrameId, key: &str) -> Option<i32> {
+        if !self.may_read(caller, frame) || self.active_document(frame).is_some() {
+            return None;
+        }
+        let data = self.geometry.get(&frame)?;
+        match key {
+            "screenX" | "screenLeft" => Some(data.origin.0),
+            "screenY" | "screenTop" => Some(data.origin.1),
+            "innerWidth" | "outerWidth" => Some(data.size.0 as i32),
+            "innerHeight" | "outerHeight" => Some(data.size.1 as i32),
+            _ => None,
+        }
+    }
+
     pub fn children_of(&self, frame: FrameId) -> Vec<FrameId> {
         let mut children: Vec<FrameId> = self
             .parents
@@ -250,6 +272,7 @@ impl FrameTree {
         self.storage.forget(frame);
         self.parents.remove(&frame);
         self.popups.remove(&frame);
+        self.geometry.remove(&frame);
         self.forget_group(frame);
         self.names.remove(&frame);
         self.disowned.remove(&frame);
@@ -321,7 +344,7 @@ struct DocumentInput {
 // The embedding engine owns the realm and network types. Keep them
 // together until the deferred frame scheduler adopts the initial window.
 type InitialWindowFactory =
-    dyn Fn(&PageState, FrameId, NodeId, usize, u32) -> Option<Box<dyn std::any::Any>>;
+    dyn Fn(&PageState, FrameId, Option<NodeId>, usize, u32) -> Option<Box<dyn std::any::Any>>;
 
 /// The page's place in the frame tree, its child frames, and the commands
 /// waiting for the embedder.
@@ -350,6 +373,9 @@ pub struct FrameState {
     locations: RefCell<HashMap<FrameId, (u64, ObjectId)>>,
     /// A document view is valid only for its owning document generation.
     peer_documents: RefCell<HashMap<FrameId, (u64, NodeId)>>,
+    /// A retained proxy can still identify an already exposed document
+    /// after removal. Its discarded frame no longer grants script access.
+    detached_views: RefCell<HashMap<FrameId, NodeId>>,
     /// The `iframe` elements whose frames the embedder has been asked to
     /// open and has not reported loaded: each delays the document's `load`.
     pending: RefCell<HashSet<NodeId>>,
@@ -379,25 +405,36 @@ impl FrameState {
     /// request it. A committed document or a sandbox cannot be replaced here.
     pub fn ensure_initial_window(&self, page: &PageState, frame: FrameId) {
         let Some(parent) = self.id() else { return };
-        let Some(el) = self.element_of(frame) else {
-            return;
-        };
+        let el = self.element_of(frame);
         if page.config.sandbox_origin
+            || page.config.sandbox_domain
             || page.config.sandbox_scripts
             || page.storage_origin().is_none()
-            || !self.pending.borrow().contains(&el)
             || self.initial_windows.borrow().contains_key(&frame)
         {
             return;
         }
-        let pending = self.commands.borrow().iter().any(|cmd| {
-            matches!(cmd,FrameCommand::Open{frame:id,element,url,srcdoc:None}
-                if *id==frame && *element==el && url.as_ref().is_none_or(is_initial_blank))
+        let pending = self.commands.borrow().iter().any(|cmd| match cmd {
+            FrameCommand::Open {
+                frame: id,
+                element,
+                url,
+                srcdoc: None,
+            } => {
+                *id == frame
+                    && Some(*element) == el
+                    && self.pending.borrow().contains(element)
+                    && url.as_ref().is_none_or(is_initial_blank)
+            }
+            FrameCommand::OpenPopup { frame: id, url } => {
+                *id == frame && el.is_none() && is_initial_blank(url)
+            }
+            _ => false,
         });
         if !pending {
             return;
         }
-        {
+        if let Some(el) = el {
             let Ok(dom) = page.dom.try_borrow() else {
                 return;
             };
@@ -412,7 +449,12 @@ impl FrameState {
         let tree = self.tree();
         let (count, depth) = {
             let Ok(tree) = tree.try_borrow() else { return };
-            if tree.parent_of(frame) != Some(parent)
+            let creator = if el.is_some() {
+                tree.parent_of(frame)
+            } else {
+                tree.opener_of(frame)
+            };
+            if creator != Some(parent)
                 || !tree.may_read(page, frame)
                 || !tree
                     .active_document(parent)
@@ -437,7 +479,7 @@ impl FrameState {
         else {
             return;
         };
-        if self.child_of(el) == Some(frame) {
+        if el.is_none_or(|el| self.child_of(el) == Some(frame)) {
             self.initial_windows.borrow_mut().insert(frame, initial);
         }
     }
@@ -626,6 +668,31 @@ impl FrameState {
             .is_some_and(|id| self.tree().borrow().is_popup(id))
     }
 
+    pub fn screen_origin(&self) -> (i32, i32) {
+        self.id()
+            .and_then(|id| {
+                self.tree()
+                    .borrow()
+                    .geometry
+                    .get(&id)
+                    .map(|settings| settings.origin)
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn bars_visible(&self) -> bool {
+        let Some(id) = self.id() else {
+            return true;
+        };
+        let tree = self.tree();
+        let tree = tree.borrow();
+        tree.contains(id)
+            && !tree
+                .geometry
+                .get(&id)
+                .is_some_and(|settings| settings.popup)
+    }
+
     /// Whether the page closed itself.
     pub fn is_closing(&self) -> bool {
         self.closing.get()
@@ -642,6 +709,11 @@ impl FrameState {
         self.initial_windows.borrow_mut().remove(&frame);
         self.lazy.borrow_mut().remove(&element);
         self.generations.borrow_mut().remove(&element);
+        if self.proxies.borrow().contains_key(&frame)
+            && let Some(Some(doc)) = self.views.borrow().get(&element)
+        {
+            self.detached_views.borrow_mut().insert(frame, *doc);
+        }
         self.clear_view(element);
         self.tree().borrow_mut().remove(frame);
         Some(frame)
@@ -659,6 +731,14 @@ impl FrameState {
     /// The frame of an `iframe` element, once opened.
     pub fn child_of(&self, element: NodeId) -> Option<FrameId> {
         self.children.borrow().get(&element).copied()
+    }
+
+    /// Resolve a cached WindowProxy without invoking user-defined traps.
+    pub fn find_proxy(&self, mut matches: impl FnMut(ObjectId) -> bool) -> Option<FrameId> {
+        self.proxies
+            .borrow()
+            .iter()
+            .find_map(|(&frame, &id)| matches(id).then_some(frame))
     }
 
     pub fn child_count(&self) -> usize {
@@ -823,6 +903,9 @@ pub fn context_name(cx: &Cx<'_>, window: WindowRef, value: Option<String>) -> Fa
     let tree = cx.page.frames.tree();
     let mut tree = tree.borrow_mut();
     if !tree.may_read(cx.page, frame) {
+        if !tree.contains(frame) {
+            return Ok(String::new());
+        }
         return Err(Exception::dom(
             "SecurityError",
             "This window's name is not accessible",
@@ -844,21 +927,6 @@ pub(crate) fn disown(page: &PageState) {
     if let Some(me) = page.frames.id() {
         page.frames.tree().borrow_mut().disowned.insert(me);
     }
-}
-
-fn has_feature(features: &str, wanted: &str) -> bool {
-    let mut enabled = false;
-    for feature in features.split(',') {
-        let (name, value) = feature.trim().split_once('=').unwrap_or((feature, ""));
-        if name.trim().eq_ignore_ascii_case(wanted) {
-            let value = value.trim();
-            enabled = value.is_empty()
-                || value.eq_ignore_ascii_case("yes")
-                || value.eq_ignore_ascii_case("true")
-                || value.parse::<i64>().is_ok_and(|v| v != 0);
-        }
-    }
-    enabled
 }
 
 /// Forms, links and window.open resolve a name against the current
@@ -910,10 +978,15 @@ pub(crate) fn open_popup(
 ) -> Option<WindowRef> {
     let me = cx.page.frames.id()?;
     let tree = cx.page.frames.tree();
-    let noreferrer = has_feature(features, "noreferrer");
-    let noopener = noreferrer
-        || has_feature(features, "noopener")
-        || tree.borrow().force_noopener(me, cx.page);
+    let settings = Features::parse(
+        features,
+        (
+            cx.page.config.viewport_width,
+            cx.page.config.viewport_height,
+        ),
+    );
+    let noreferrer = settings.noreferrer;
+    let noopener = settings.noopener || tree.borrow().force_noopener(me, cx.page);
     let selected = resolve_target(cx, target, noopener);
     if let Some(id) = selected {
         if let Some(url) = url {
@@ -946,6 +1019,7 @@ pub(crate) fn open_popup(
     let frame = {
         let mut tree = tree.borrow_mut();
         let frame = tree.allocate_popup(me);
+        tree.geometry.insert(frame, settings);
         if !target.is_empty() && !target.eq_ignore_ascii_case("_blank") && !noopener {
             tree.names.insert(frame, target.to_owned());
         }
@@ -969,7 +1043,14 @@ pub(crate) fn close_self(page: &PageState) {
     }
     if let Some(me) = page.frames.id() {
         page.frames.tree().borrow_mut().closing.insert(me);
-        page.frames.push(FrameCommand::Close { frame: me });
+        // Keep the document alive through the close lifecycle so its
+        // final messages precede the close command in the same queue.
+        event_loop::queue_task(page, "close auxiliary window", move |cx| {
+            events::fire(cx, EventTargetRef::Window, "beforeunload", false, true);
+            events::fire(cx, EventTargetRef::Window, "pagehide", false, false);
+            events::fire(cx, EventTargetRef::Window, "unload", false, false);
+            cx.page.frames.push(FrameCommand::Close { frame: me });
+        });
     }
 }
 
@@ -1478,6 +1559,9 @@ pub(crate) fn child_document(page: &PageState, element: NodeId) -> Option<NodeId
 
 pub fn checked_document(cx: &Cx<'_>, window: ObjectId) -> Fallible<Option<NodeId>> {
     let frame = frame_of(cx, window)?;
+    if let Some(&doc) = cx.page.frames.detached_views.borrow().get(&frame) {
+        return Ok(Some(doc));
+    }
     let tree = cx.page.frames.tree();
     if tree
         .borrow()
@@ -2072,7 +2156,12 @@ impl web::CatPawRemoteWindowImpl for Web {
                 .is_some_and(|me| tree.same_group(me, frame))
             && tree.closing.insert(frame)
         {
-            cx.page.frames.push(FrameCommand::Close { frame });
+            if let Some(page) = tree.active_document(frame) {
+                drop(tree);
+                close_self(&page);
+            } else {
+                cx.page.frames.push(FrameCommand::Close { frame });
+            }
         }
         Ok(())
     }

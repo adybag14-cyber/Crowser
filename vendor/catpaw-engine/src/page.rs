@@ -636,8 +636,10 @@ fn load(
                     .frame_referrer(frame, &parent.url.borrow(), &url);
                 let placement = Placement {
                     frame,
+                    viewport: element
+                        .map(|element| frames::frame_viewport(parent, element))
+                        .or_else(|| tree.borrow().popup_size(frame)),
                     tree,
-                    viewport: Some(frames::frame_viewport(parent, element)),
                     sandboxed_scripts: false,
                     sandboxed_storage: false,
                     sandboxed_domain: parent.config.sandbox_domain,
@@ -2053,7 +2055,9 @@ impl Page {
                         })
                 }),
             tree: self.tree.clone(),
-            viewport: element.map(|element| frames::frame_viewport(&parent_page, element)),
+            viewport: element
+                .map(|element| frames::frame_viewport(&parent_page, element))
+                .or_else(|| self.tree.borrow().popup_size(id)),
             history: (0, 0),
         };
         let initial = parent_page
@@ -2691,7 +2695,9 @@ impl Page {
                         })
                 }),
             tree: self.tree.clone(),
-            viewport: element.map(|element| frames::frame_viewport(&parent_page, element)),
+            viewport: element
+                .map(|element| frames::frame_viewport(&parent_page, element))
+                .or_else(|| self.tree.borrow().popup_size(id)),
             history: (0, 0),
         };
         let blank = match stand_in() {

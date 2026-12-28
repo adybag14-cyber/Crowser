@@ -9260,3 +9260,85 @@ fn form_request_submit_is_non_reentrant_and_rechecks_the_input_type() {
     ]);
     assert_eq!(result, json!([["q", "after"], [null, null]]));
 }
+
+#[test]
+fn popup_dimensions_apply_before_open_returns_and_to_the_loaded_window() {
+    let out = json(&[
+        "eval",
+        "https://example.test/popup",
+        "--html",
+        r#"<!doctype html><script>
+      const w=open("about:blank","panel","=left=16 screenY=105.3 width=700 innerwidth==401,height=205x,popup=yes");
+      window.early=[w.screenLeft,w.screenTop,w.innerWidth,w.innerHeight];
+    </script>"#,
+        "--script",
+        r#"[early,w.screenX,w.screenY,w.innerWidth,w.innerHeight,w.toolbar.visible,w.menubar.visible,
+      window.locationbar.visible,toolbar!==menubar, toolbar===window.toolbar,open("about:blank","private","=noopener")==null]"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            [16, 105, 401, 205],
+            16,
+            105,
+            401,
+            205,
+            false,
+            false,
+            true,
+            true,
+            true,
+            true
+        ])
+    );
+}
+
+#[test]
+fn close_callbacks_precede_the_final_teardown() {
+    let out = json(&[
+        "eval",
+        "https://example.test/",
+        "--html",
+        r#"<!doctype html>
+      <script>const w=open("about:blank","panel");window.closedEvents=[];window.record=x=>closedEvents.push(x)</script>"#,
+        "--script",
+        r#"(async()=>{
+        w.eval("for (let name of ['beforeunload','pagehide','unload']) addEventListener(name,()=>opener.record(name))");
+        const complete=new Promise(resolve=>{window.record=x=>{closedEvents.push(x);if(x==='unload')resolve()}});
+        w.close(); w.close();
+        await complete;
+        return [w.closed,closedEvents];
+      })()"#,
+    ]);
+    assert_eq!(out, json!([true, ["beforeunload", "pagehide", "unload"]]));
+}
+
+#[test]
+fn blank_popups_adopt_early_handlers_and_preserve_proxy_identity() {
+    let out = json(&[
+        "eval",
+        "https://example.test/",
+        "--html",
+        r#"<!doctype html><script>
+      document.documentElement.append(document.createElement("body"));
+      const w=open("","example","popup,width=489");
+      w.saved={n:17};
+      w.returnPeer=()=>w;
+      w.eval("window.report = () => opener");
+      const child=document.createElement("iframe");
+      document.body.append(child);
+      const peer=child.contentWindow;
+      peer.name="temp";
+      const old=peer.document;
+      child.remove();
+      peer.name="gone";
+      window.initial=[peer.name,peer.document===old,w.toolbar.visible,w.innerWidth,w.report()===window,w.returnPeer()===w];
+    </script>"#,
+        "--script",
+        "[initial,w.saved.n,w.report()===self,w.returnPeer()===w]",
+    ]);
+    assert_eq!(
+        out,
+        json!([["", true, false, 489, true, true], 17, true, true])
+    );
+}
