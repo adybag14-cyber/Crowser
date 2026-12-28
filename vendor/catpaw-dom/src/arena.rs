@@ -376,6 +376,7 @@ pub struct Dom {
     /// An HTML document with a browsing context shares one inert owner
     /// document across its template fragments.
     template_document: Option<NodeId>,
+    fragment_target: Option<NodeId>,
     custom_states: std::collections::HashMap<NodeId, Vec<String>>,
     view_transitions: std::collections::HashMap<NodeId, Vec<String>>,
     nodes: SlotMap<NodeId, Node>,
@@ -413,11 +414,32 @@ impl Dom {
             journal_base: 0,
             top_layer: Vec::new(),
             template_document: None,
+            fragment_target: None,
             custom_states: Default::default(),
             view_transitions: Default::default(),
             manual_slots: Default::default(),
             disabled_shadow: Default::default(),
             changes: None,
+        }
+    }
+
+    /// Target identity survives removal and reinsertion. Adoption into
+    /// another document does not transfer its original document's target.
+    pub fn is_fragment_target(&self, id: NodeId) -> bool {
+        self.fragment_target == Some(id)
+            && self.contains(id)
+            && self.owner_document(id) == self.document
+    }
+
+    pub fn set_fragment_target(&mut self, target: Option<NodeId>) {
+        if self.fragment_target == target {
+            return;
+        }
+        let old = std::mem::replace(&mut self.fragment_target, target);
+        for node in old.into_iter().chain(target) {
+            if self.contains(node) {
+                self.log(Change::Data(node));
+            }
         }
     }
 

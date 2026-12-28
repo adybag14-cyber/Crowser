@@ -1136,6 +1136,10 @@ fn start_scroll(
     (target.0 - previous.0, target.1 - previous.1)
 }
 
+pub(crate) fn restore_viewport(cx: &mut Cx<'_>, position: (f32, f32)) {
+    move_scroll(cx, None, position, SnapIntent::To)
+}
+
 pub(crate) fn scroll_element_to(cx: &mut Cx<'_>, node: NodeId, x: f32, y: f32) {
     move_scroll(cx, Some(node), (x, y), SnapIntent::To)
 }

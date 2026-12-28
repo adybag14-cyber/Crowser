@@ -1858,7 +1858,11 @@ impl Page {
                     info,
                     html,
                     load.referrer,
-                    Some((request.replace || request.reload, request.traverse != 0)),
+                    Some((
+                        request.replace || request.reload,
+                        request.traverse != 0,
+                        request.reload,
+                    )),
                 );
             }
         }
@@ -2493,7 +2497,11 @@ impl Page {
                     info,
                     text,
                     referrer,
-                    Some((request.replace || request.reload, request.traverse != 0)),
+                    Some((
+                        request.replace || request.reload,
+                        request.traverse != 0,
+                        request.reload,
+                    )),
                 );
             }
             return;
@@ -2507,7 +2515,11 @@ impl Page {
                 info,
                 String::new(),
                 referrer,
-                Some((request.replace || request.reload, request.traverse != 0)),
+                Some((
+                    request.replace || request.reload,
+                    request.traverse != 0,
+                    request.reload,
+                )),
             );
             return;
         }
@@ -2538,7 +2550,7 @@ impl Page {
         info: DocumentInfo,
         html: String,
         referrer: Url,
-        disposition: Option<(bool, bool)>,
+        disposition: Option<(bool, bool, bool)>,
     ) {
         let Some(index) = self.frames.iter().position(|f| f.id == id) else {
             return;
@@ -2553,7 +2565,13 @@ impl Page {
             return;
         };
         let frame = &self.frames[index];
-        let (replace, traversing) = disposition.unwrap_or((!frame.load_reported, false));
+        let (replace, traversing, reload) =
+            disposition.unwrap_or((!frame.load_reported, false, false));
+        let saved_scroll = if reload && info.url == *frame.boa.page().url.borrow() {
+            catpaw_web::history::reload_scroll(frame.boa.page())
+        } else {
+            None
+        };
         if !traversing {
             catpaw_web::history::record_navigation(frame.boa.page(), &info.url, replace);
         }
@@ -2636,7 +2654,10 @@ impl Page {
             &self.storage,
             placement,
         ) {
-            Ok(boa) => {
+            Ok(mut boa) => {
+                if let Some(position) = saved_scroll {
+                    boa.with_cx(|cx| catpaw_web::history::restore_reload_scroll(cx, position));
+                }
                 let frame = &mut self.frames[index];
                 frame.boa = boa;
                 frame.origin = if frame.boa.page().config.sandbox_origin {
@@ -2729,9 +2750,7 @@ impl Page {
             drop(page);
             if let Some(request) = request {
                 did = true;
-                if !request.reload {
-                    self.navigate_frame(id, request);
-                }
+                self.navigate_frame(id, request);
             }
         }
         if self.pump_documents() {

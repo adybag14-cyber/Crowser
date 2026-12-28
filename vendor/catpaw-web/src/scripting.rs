@@ -30,6 +30,7 @@ use crate::stylesheets;
 #[derive(Default)]
 pub struct ScriptState {
     pub(crate) refresh: crate::refresh::Refresh,
+    pub(crate) fragment_handled: Cell<bool>,
     /// The parser of the document being loaded or rewritten.
     parser: RefCell<Option<Rc<HtmlStream>>>,
     /// The active parser was created by `document.open()`.
@@ -1007,6 +1008,10 @@ fn finish_parsing(cx: &mut Cx<'_>) {
         }
     }
 
+    if !cx.page.scripts.fragment_handled.replace(true) && cx.page.url.borrow().fragment().is_some()
+    {
+        crate::fragment::navigate(cx, true);
+    }
     let document = cx.document();
     navigation_timing::reached(cx.page, &cx.page.timing.dom_content_loaded_start);
     events::fire(

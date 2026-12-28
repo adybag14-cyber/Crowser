@@ -109,6 +109,8 @@ pub struct HistoryEntry {
     pub url: Url,
     /// The entry's state, already structured-cloned.
     pub state: Value,
+    scroll: Option<(f32, f32)>,
+    restoration: ScrollRestoration,
 }
 
 pub struct HistoryState {
@@ -123,6 +125,8 @@ impl HistoryState {
             entries: vec![HistoryEntry {
                 url,
                 state: Value::Null,
+                scroll: None,
+                restoration: ScrollRestoration::Auto,
             }],
             index: 0,
             scroll_restoration: ScrollRestoration::Auto,
@@ -143,13 +147,31 @@ pub(crate) fn commit_entry(cx: &Cx<'_>, url: Url, state: Value, replace: bool) {
     set_document_url(cx, &url);
     let mut history = cx.page.history.borrow_mut();
     let index = history.index;
+    let entry = HistoryEntry {
+        url,
+        state,
+        scroll: None,
+        restoration: history.scroll_restoration,
+    };
     if replace {
-        history.entries[index] = HistoryEntry { url, state };
+        history.entries[index] = entry;
     } else {
+        history.entries[index].scroll = Some(crate::layout::window_scroll(cx.page));
+        history.entries[index].restoration = history.scroll_restoration;
         history.entries.truncate(index + 1);
-        history.entries.push(HistoryEntry { url, state });
+        history.entries.push(entry);
         history.index = index + 1;
     }
+}
+
+/// Preserve a viewport position when the embedder reloads this document.
+pub fn reload_scroll(page: &PageState) -> Option<(f32, f32)> {
+    (page.history.borrow().scroll_restoration == ScrollRestoration::Auto)
+        .then(|| crate::layout::window_scroll(page))
+}
+
+pub fn restore_reload_scroll(cx: &mut Cx<'_>, position: (f32, f32)) {
+    crate::layout::restore_viewport(cx, position);
 }
 
 fn without_fragment(url: &Url) -> Url {
@@ -246,7 +268,7 @@ pub fn traverse(cx: &mut Cx<'_>, delta: i32) {
 }
 
 fn traverse_local(cx: &mut Cx<'_>, delta: i32) {
-    let (old_url, new_url, state) = {
+    let (old_url, new_url, state, restore, scroll) = {
         let mut history = cx.page.history.borrow_mut();
         let target = history.index as i64 + i64::from(delta);
         if target < 0 || target >= history.entries.len() as i64 {
@@ -271,12 +293,23 @@ fn traverse_local(cx: &mut Cx<'_>, delta: i32) {
         if target == history.index {
             return;
         }
-        let old_url = history.entries[history.index].url.clone();
+        let index = history.index;
+        let old_url = history.entries[index].url.clone();
+        history.entries[index].scroll = Some(crate::layout::window_scroll(cx.page));
+        history.entries[index].restoration = history.scroll_restoration;
         history.index = target;
+        history.scroll_restoration = history.entries[target].restoration;
         let entry = &history.entries[target];
-        (old_url, entry.url.clone(), entry.state.clone())
+        (
+            old_url,
+            entry.url.clone(),
+            entry.state.clone(),
+            entry.restoration == ScrollRestoration::Auto,
+            entry.scroll,
+        )
     };
     set_document_url(cx, &new_url);
+    crate::fragment::navigate(cx, restore && scroll.is_none());
 
     let mut event = events::Event::new("popstate", false, false, cx.page.clock.peek());
     event.iface = InterfaceId::PopStateEvent;
@@ -287,6 +320,13 @@ fn traverse_local(cx: &mut Cx<'_>, delta: i32) {
     };
     let event = cx.page.alloc(event);
     events::dispatch(cx, EventTargetRef::Window, event);
+
+    if restore
+        && let Some(position) = scroll
+        && *cx.page.url.borrow() == new_url
+    {
+        crate::layout::restore_viewport(cx, position);
+    }
 
     if old_url.fragment() != new_url.fragment()
         && without_fragment(&old_url) == without_fragment(&new_url)

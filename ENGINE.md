@@ -707,3 +707,7 @@ Before recursive parsing, dynamic eval and Function inputs with many possible de
 ### Initial child windows
 
 An unsandboxed blank iframe can initialize its own JavaScript realm on first access before the parent parser returns. The scheduler adopts that realm when the frame opens. Removal, navigation and document replacement invalidate the old references. The bridge checks the active origin and document generation for each operation. It handles ordinary function calls, constructor calls and live Proxy references. It preserves standard error classes without exposing the other realm’s exception object. Opaque origins and sandboxed frames retain their access restrictions. Child DOM snapshots and navigation during parsing still have limitations.
+
+### Fragment navigation and frame events
+
+[HTML fragment selection](https://html.spec.whatwg.org/multipage/browsing-the-web.html#scroll-to-the-fragment) uses exact names before decoded names, rechecks document ownership and keeps the target identity through removal. Navigation reveals closed details and hidden-until-found ancestors, scrolls through the page layout and moves focus. Each same-document history entry has a viewport position and restoration mode. Window listeners use the live same-origin callback bridge, including event subclasses and promise methods. Nested document scrolling and multi-document scroll restoration remain incomplete.

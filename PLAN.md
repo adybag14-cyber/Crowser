@@ -636,3 +636,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 ## Full release work log
 
 - [x] Support early same-origin frame script access, callbacks, constructors and proxy references. Keep the upstream smoke result open pending the full optimized run.
+
+- [x] Support URL fragment targets, focus, viewport history restoration and cross-window event listeners. Verify the four affected WPT groups and ordinary script clients.

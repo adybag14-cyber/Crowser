@@ -599,10 +599,13 @@ pub(crate) fn navigate(cx: &mut Cx<'_>, url: Url, replace: bool) {
         *cx.page.navigation.borrow_mut() = Some(NavigationRequest::get(url, replace));
         return;
     }
+    cx.page.scripts.fragment_handled.set(true);
     if url == current {
+        crate::fragment::navigate(cx, true);
         return;
     }
     crate::history::commit_entry(cx, url.clone(), Value::Null, replace);
+    crate::fragment::navigate(cx, true);
     event_loop::queue_task(cx.page, "hashchange", move |cx| {
         crate::history::fire_hashchange(cx, &current, &url);
     });
@@ -699,6 +702,8 @@ fn navigate_location(cx: &mut Cx<'_>, this: ObjectId, url: Url, replace: bool) -
                 *peer.url.borrow_mut() = url.clone();
                 event_loop::queue_task(&peer, "hashchange", move |cx| {
                     crate::history::commit_entry(cx, url.clone(), Value::Null, replace);
+                    cx.page.scripts.fragment_handled.set(true);
+                    crate::fragment::navigate(cx, true);
                     crate::history::fire_hashchange(cx, &old, &url);
                 });
             }
@@ -829,7 +834,34 @@ impl web::LocationImpl for Web {
             // pending navigation, especially a deferred lazy request.
             Ok(())
         } else {
-            navigate_location(cx, this, url, true)
+            let frame = target(cx, this)?.expect("remote location");
+            let tree = cx.page.frames.tree();
+            let tree = tree.borrow();
+            let epoch = cx.page.with(this, |loc: &mut LocationObject| loc.1)?;
+            if !tree
+                .active_document(frame)
+                .is_some_and(|p| p.epoch == epoch)
+            {
+                return Ok(());
+            }
+            if !cx
+                .page
+                .frames
+                .id()
+                .is_some_and(|id| tree.may_target(id, frame))
+                || !tree.may_read(cx.page, frame)
+            {
+                return Err(Exception::security("The frame cannot be reloaded"));
+            }
+            drop(tree);
+            cx.page.frames.navigate(
+                frame,
+                NavigationRequest {
+                    reload: true,
+                    ..NavigationRequest::get(url, true)
+                },
+            );
+            Ok(())
         }
     }
 }

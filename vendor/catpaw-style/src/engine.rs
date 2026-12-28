@@ -1256,6 +1256,9 @@ pub(crate) fn element_state(dom: &Dom, id: NodeId) -> ElementState {
     let Some(el) = dom.element(id) else {
         return state;
     };
+    if dom.is_fragment_target(id) {
+        state.insert(ElementState::URLTARGET);
+    }
     if el.hovered {
         state.insert(ElementState::HOVER);
     }

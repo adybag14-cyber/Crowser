@@ -131,9 +131,8 @@ pub(super) fn read(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult
     borrow_context(&cell, |peer| {
         let global = peer.global_object();
         let result = suspend(ctx, || {
-            if !global.has_own_property(key.clone(), peer).map_err(failed)? {
-                return Ok(JsValue::undefined());
-            }
+            // Window inherits EventTarget methods and several Web IDL
+            // accessors. A normal [[Get]] also handles named properties.
             global.get(key.clone(), peer).map_err(failed)
         })?;
         if endpoint(ctx, id).is_none_or(|(now, _)| now != epoch) {
@@ -441,8 +440,8 @@ fn invoke(
     })
 }
 
-/// Plain object properties and callbacks use a live checked proxy. Native
-/// types and primitives still pass through the structured message codec.
+/// Same-origin DOM and author objects remain live in their source realm.
+/// Non-platform data types still use the structured message codec.
 fn transfer_property(from: &mut Context, to: &mut Context, value: &JsValue) -> JsResult<JsValue> {
     let Some(object) = value.as_object() else {
         let data = encode(from, value)?;
@@ -467,21 +466,10 @@ fn transfer_property(from: &mut Context, to: &mut Context, value: &JsValue) -> J
         let frame = source.page.frames.id().ok_or_else(gone)?;
         return with_cx(to, |cx| catpaw_web::frames::window_of(cx, frame)).into_js(to);
     }
-    let live = matches!(
-        native,
-        Some(
-            Native::Node(..)
-                | Native::Object(
-                    _,
-                    I::NodeList
-                        | I::HTMLCollection
-                        | I::History
-                        | I::Event
-                        | I::DOMTokenList
-                        | I::CSSStyleProperties
-                )
-        )
-    );
+    // Retain thenables in their realm. Wrapping the promise lets then()
+    // deliver settled values through the normal checked callback bridge.
+    let live = matches!(native, Some(Native::Node(..) | Native::Object(..)))
+        || JsPromise::from_object(object.clone()).is_ok();
     if !(proxy || object.is_ordinary() || object.is_callable() || object.is_array() || live) {
         let data = encode(from, value)?;
         return decode(to, data);

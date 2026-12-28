@@ -43,6 +43,7 @@ pub use file_api::{message_blob_bytes, read_sync};
 pub mod font_source;
 mod fonts;
 mod forms;
+mod fragment;
 pub mod frames;
 pub mod generated;
 pub mod history;

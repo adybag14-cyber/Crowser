@@ -9073,3 +9073,110 @@ fn cross_window_construction_proxy_reads_and_error_classes_use_the_child_realm()
     ]);
     assert_eq!(out, json!([0, "test", 1, 42, 8, 8, true, "RangeError", 2]));
 }
+
+#[test]
+fn navigation_to_a_fragment_selects_reveals_and_focuses_its_target() {
+    let result = json(&[
+        "eval",
+        "https://example.test/story",
+        "--html",
+        r#"<!doctype html>
+      <style>body{margin:0}:target{color:green}</style>
+      <div style="height:900px"></div><details><summary>See</summary>
+      <article hidden=until-found><button id="café">choice</button></article></details>
+      <div style="height:900px"></div>"#,
+        "--script",
+        r#"(()=>{
+        const el=document.querySelector("button"),a=el.parentElement,d=a.parentElement;
+        let fired=0;a.onbeforematch=()=>fired++;
+        a.addEventListener('beforematch',()=>fired++);
+        location.hash="café";
+        const out=[document.querySelector(':target')===el,!a.hasAttribute("hidden"),d.open,
+          fired>0,document.activeElement===el,scrollY>=900,getComputedStyle(el).color];
+        location.hash="top";
+        return [...out,scrollY,document.querySelector(':target')===null];
+      })()"#,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            "rgb(0, 128, 0)",
+            0,
+            true
+        ])
+    );
+}
+
+#[test]
+fn fragment_selection_preserves_identity_and_prioritizes_literal_names() {
+    let result = json(&[
+        "eval",
+        "https://example.test/",
+        "--html",
+        r#"<!doctype html>
+    <a name="hello%20world"></a><p id="hello world">decoded</p>
+    <button id="hello%20world">literal</button><p id="�">replacement</p>"#,
+        "--script",
+        r#"(()=>{
+        const target=()=>document.querySelector(":target");
+        location.hash='#hello%20world';
+        const first=target(), out=[first?.localName];
+        first.remove();out.push(target()===null);document.body.append(first);
+        out.push(target()===first);
+        const other=document.implementation.createHTMLDocument();
+        other.body.appendChild(other.adoptNode(first));out.push(first.matches(':target'));
+        document.body.appendChild(document.adoptNode(first));out.push(first.matches(':target'));
+        location.hash="%FF"; out.push(target()?.textContent);
+        history.replaceState(null,'','#changed'); out.push(target()?.textContent);
+        return out;
+    })()"#,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            "button",
+            true,
+            true,
+            false,
+            true,
+            "replacement",
+            "replacement"
+        ])
+    );
+}
+
+#[test]
+fn child_window_listeners_use_live_event_subclasses_and_can_be_removed() {
+    let out = json(&[
+        "eval",
+        "https://host.test/start",
+        "--html",
+        r#"<!doctype html><body>
+      <iframe id=f></iframe><script>
+        window.observed=[];
+        const w=f.contentWindow;
+        w.addEventListener('hashchange',function changed(e){
+          w.removeEventListener("hashchange",changed);
+          observed.push([e.type,e.newURL,e.oldURL,e.target===w]);
+          w.location.hash="twice";
+        });
+        window.onload=()=>{w.location.hash="once";};
+      </script>"#,
+        "--script",
+        r#"[observed,typeof w.performance.now,w.location.hash]"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            [["hashchange", "about:blank#once", "about:blank", true]],
+            "function",
+            "#twice"
+        ])
+    );
+}
