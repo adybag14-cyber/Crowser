@@ -144,7 +144,7 @@ def render(version):
     lines += ["The intervals use 2,000 paired bootstrap draws at 95%. Ratios above one favor Crowser. "
               "The verdict requires the entire interval to fall on one side of one. Browser order, raw "
               "samples and input hashes are in [interactions.json](interactions.json). See the [lab notes](../README.md) "
-              "for the output checks. These are local microbenchmarks, not a website ranking.", ""]
+              "for the output checks. These measurements describe the specified local operations.", ""]
     if version!=BASE:
         lines+=["## Change since 0.3.0", "",
                 "Separate trials on the same host. The ratio is the original release time divided by the new time. "
@@ -166,10 +166,11 @@ def render(version):
         counts=Counter(r[0]for r in current.values())
         gains=sum(v[0]=="pass" and prior[k][0]!="pass"for k,v in current.items())
         lost=sum(v[0]!="pass" and prior[k][0]=="pass"for k,v in current.items())
+        change=("" if version==BASE else
+                f"Against 0.3.0, {gains} variants gained a pass and {lost} lost one. ")
         lines+=["## Selected Test262 script variants","",
                 f"Passed {counts['pass']:,} of {len(current)-counts['skip']:,} executed variants, with {counts['skip']:,} skipped. "
-                f"Compared with 0.3.0, {gains} gained a pass and {lost} lost one. "
-                "The [script-mode results](test262.json.gz) are a regression check, not a full Test262 score.", ""]
+                +change+"The [script-mode results](test262.json.gz) cover only these selected directories.", ""]
     lines.extend(["## Executable identities",""])
     for key,entry in result["browsers"].items():
         lines.append(f"- {key} · {entry['product']} · SHA-256 `{entry['sha256']}`")

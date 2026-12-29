@@ -11427,3 +11427,62 @@ fn indexed_dom_reads_preserve_custom_properties_accessors_and_live_iteration() {
         ])
     );
 }
+
+#[test]
+fn sorting_keeps_equal_records_stable_and_rechecks_mutated_properties() {
+    let data = json(&[
+        "eval",
+        "--html",
+        "<body>",
+        "--script",
+        r#"
+    const out=[];
+    for(let size of [0,1,2,7,8,9,17,64,239,1025]){
+        const list=Array.from({length:size},(_,i)=>({rank:(i*31+11)%17,index:i}));
+        const expected=[];
+        for(let rank=0;rank<17;rank++)for(const rec of list)if(rec.rank===rank)expected.push(rec);
+        const result=list.sort((a,b)=>a.rank-b.rank);
+        out.push(result===list && list.length===size && list.every((r,i)=>r===expected[i]));
+    }
+    const sparse=[3,,1,2,,undefined];sparse.sort((a,b)=>a-b);
+    out.push(sparse.slice(0,3).join(''),3 in sparse,4 in sparse,5 in sparse);
+    const original=[{i:3},{i:2},{i:1}];let changed=false, stored=0;
+    original.sort((a,b)=>{
+        if(!changed){changed=true;Object.defineProperty(original,1,{set(x){stored=x.i}})}
+        return a.i-b.i;
+    });
+    out.push(stored,original[0].i,original[2].i);
+    const arr=[4,2,7];let writes=0,failed=false;
+    try{arr.sort(()=>{writes++;throw new RangeError()})}catch(e){failed=e instanceof RangeError}
+    out.push(failed,writes,arr.join(''));
+    const source=[1,2,3];const seen=[];
+    source.forEach(function(n,i,list){if(i===0)delete list[1];seen.push([n,i,list===source,arguments.length])});
+    out.push(seen);out"#,
+    ]);
+    assert_eq!(
+        data,
+        json!([
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            "123",
+            true,
+            false,
+            false,
+            2,
+            1,
+            3,
+            true,
+            1,
+            "427",
+            [[1, 0, true, 3], [3, 2, true, 3]]
+        ])
+    );
+}

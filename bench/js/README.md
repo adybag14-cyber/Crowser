@@ -35,3 +35,13 @@ python3 -B bench/js/report.py 0.3.0 --check
 ```
 
 The default selection covers Array, ArrayIteratorPrototype, Iterator, JSON and for-of. Each variant uses a fresh process. The runner loads the harness as a classic script and tests via indirect eval, so it does not reproduce every feature of a standalone language shell. It records strict and sloppy variants separately and excludes modules, asynchronous cases, custom host hooks, raw programs, early errors and commands exceeding the argument limit. Harness failures, exceptions, nonzero exits and timeouts remain visible. The [release report](0.3.0/README.md) lists the original measurements.
+
+## Framework rendering
+
+[build-frameworks.mjs](build-frameworks.mjs) builds production React, Preact, Vue and Svelte applications with 1,000 keyed rows each. Use the upstream script-build dependencies. Copy the generator into the disposable `$BB_LAB/script-build` directory and run it there with Node 24. It checks the lock and writes a manifest and bundles in `$BB_LAB/rendering`. No library bundles are checked in.
+
+```sh
+node bench/js/frameworks.mjs "$CROWSER" "$BLOOD" "$CHROME" "$BB_LAB/rendering" framework-samples.json 6
+```
+
+Each measured round starts with a new context. The load time covers navigation, bundle evaluation and initial rendering through the first geometry check. The other tasks update 100 rows, rotate the keyed list, filter one third of the records and restore all records. The driver restores the initial order and data before rotating and filtering. It checks every key, class, label and quantity outside the timer, and the last row’s geometry and list height inside the timer. Failed output checks disqualify that workload. A new context does not guarantee a new OS process.

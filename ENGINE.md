@@ -899,3 +899,7 @@ The comparative application runner uses the same browser commands, selectors and
 Text runs can survive a computed style change when the characters, DOM brushes, shaping properties, break policy and directions agree. The new style still forces fresh geometry. Native arrays can deliver values to internal iterator consumers without allocating a result object until one escapes. The current realm’s original next function must match. Sparse inputs still invoke getters. DOM proxies can read indexed keys without a string round trip while retaining the normal descriptor and origin checks.
 
 JSON object templates are local to a single parse and bounded by record count and width. Numeric or duplicate keys retain normal property definition semantics. Property inline caches check live identity, guard against prototype edits and revalidate accessors that run code before a cache entry is stored.
+
+### Array sorting and callbacks
+
+Dense arrays can be read as ordinary own values. The engine checks storage again after comparator calls before using a bulk writeback. A sparse array, accessor or proxy follows property semantics. Stable merging reorders indices in one reusable workspace. The final permutation moves each JavaScript value without repeatedly cloning the entire list. Array callbacks keep the usual argument order and receiver.

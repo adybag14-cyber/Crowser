@@ -963,7 +963,7 @@ impl Array {
             if let Some(k_value) = o.try_get(pk, context)? {
                 // ii. Perform ? Call(callbackfn, thisArg, « kValue, 𝔽(k), O »).
                 let this_arg = args.get_or_undefined(1);
-                callback.call(this_arg, &[k_value, k.into(), o.clone().into()], context)?;
+                callback.call_owned(this_arg, [k_value, k.into(), o.clone().into()], context)?;
             }
             // d. Set k to k + 1.
         }
@@ -1368,7 +1368,7 @@ impl Array {
             if let Some(k_value) = o.try_get(k, context)? {
                 // ii. Let testResult be ! ToBoolean(? Call(callbackfn, thisArg, « kValue, 𝔽(k), O »)).
                 let test_result = callback
-                    .call(this_arg, &[k_value, k.into(), o.clone().into()], context)?
+                    .call_owned(this_arg, [k_value, k.into(), o.clone().into()], context)?
                     .to_boolean();
                 // iii. If testResult is false, return false.
                 if !test_result {
@@ -1420,8 +1420,11 @@ impl Array {
             // c.i. Let kValue be ? Get(O, Pk).
             if let Some(k_value) = o.try_get(k, context)? {
                 // ii. Let mappedValue be ? Call(callbackfn, thisArg, « kValue, 𝔽(k), O »).
-                let mapped_value =
-                    callback.call(this_arg, &[k_value, k.into(), o.clone().into()], context)?;
+                let mapped_value = callback.call_owned(
+                    this_arg,
+                    [k_value, k.into(), o.clone().into()],
+                    context,
+                )?;
                 // iii. Perform ? CreateDataPropertyOrThrow(A, Pk, mappedValue).
                 a.create_data_property_or_throw(k, mapped_value, context)?;
             }
@@ -2562,7 +2565,7 @@ impl Array {
                 let args = [element.clone(), JsValue::new(idx), JsValue::new(o.clone())];
 
                 // ii. Let selected be ! ToBoolean(? Call(callbackfn, thisArg, « kValue, 𝔽(k), O »)).
-                let selected = callback.call(this_arg, &args, context)?.to_boolean();
+                let selected = callback.call_owned(this_arg, args, context)?.to_boolean();
 
                 // iii. If selected is true, then
                 if selected {
@@ -2618,7 +2621,7 @@ impl Array {
                 // ii. Let testResult be ! ToBoolean(? Call(callbackfn, thisArg, « kValue, 𝔽(k), O »)).
                 let this_arg = args.get_or_undefined(1);
                 let test_result = callback
-                    .call(this_arg, &[k_value, k.into(), o.clone().into()], context)?
+                    .call_owned(this_arg, [k_value, k.into(), o.clone().into()], context)?
                     .to_boolean();
                 // iii. If testResult is true, return true.
                 if test_result {
@@ -2645,12 +2648,28 @@ impl Array {
         F: Fn(&JsValue, &JsValue, &mut Context) -> JsResult<Ordering>,
     {
         // 1. Let items be a new empty List.
-        // doesn't matter if it clamps since it's just a best-effort optimization
-        let mut items = Vec::with_capacity(len as usize);
+        // A dense native array has no holes or getters. Snapshot it
+        // before any comparison, just as with the property-by-property path.
+        let packed = if obj.is_array() {
+            match &obj.borrow().properties().indexed_properties {
+                IndexedProperties::DenseElement(v) if v.len() as u64 == len => Some(v.to_vec()),
+                IndexedProperties::DenseI32(v) if v.len() as u64 == len => {
+                    Some(v.iter().copied().map(JsValue::from).collect())
+                }
+                IndexedProperties::DenseF64(v) if v.len() as u64 == len => {
+                    Some(v.iter().copied().map(JsValue::from).collect())
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let read_len = if packed.is_some() { 0 } else { len };
+        let mut items = packed.unwrap_or_else(|| Vec::with_capacity(len.min(65536) as usize));
 
         // 2. Let k be 0.
         // 3. Repeat, while k < len,
-        for i in 0..len {
+        for i in 0..read_len {
             // a. Let Pk be ! ToString(𝔽(k)).
             // b. If holes is skip-holes, then
             let read = if skip_holes {
@@ -2737,6 +2756,22 @@ impl Array {
         let sorted = Self::sort_indexed_properties(&obj, len, sort_compare, true, context)?;
 
         let sorted_len = sorted.len() as u64;
+
+        // The comparator can redefine, remove or append elements. Inspect
+        // the current descriptors before attempting a bulk writeback.
+        if obj.is_array() && sorted_len == len {
+            let mut borrowed = obj.borrow_mut();
+            if let IndexedProperties::DenseElement(data) =
+                &mut borrowed.properties_mut().indexed_properties
+                && data.len() == sorted.len()
+            {
+                for (dest, value) in data.iter_mut().zip(sorted) {
+                    *dest = value;
+                }
+                drop(borrowed);
+                return Ok(obj.into());
+            }
+        }
 
         // 6. Let itemCount be the number of elements in sortedList.
         // 7. Let j be 0.
@@ -2896,9 +2931,9 @@ impl Array {
             // c.i. Let kValue be ? Get(O, Pk).
             if let Some(k_value) = o.try_get(pk, context)? {
                 // ii. Set accumulator to ? Call(callbackfn, undefined, « accumulator, kValue, 𝔽(k), O »).
-                accumulator = callback.call(
+                accumulator = callback.call_owned(
                     &JsValue::undefined(),
-                    &[accumulator, k_value, k.into(), o.clone().into()],
+                    [accumulator, k_value, k.into(), o.clone().into()],
                     context,
                 )?;
             }
@@ -2990,9 +3025,9 @@ impl Array {
             // c.i. Let kValue be ? Get(O, Pk).
             if let Some(k_value) = o.try_get(pk, context)? {
                 // ii. Set accumulator to ? Call(callbackfn, undefined, « accumulator, kValue, 𝔽(k), O »).
-                accumulator = callback.call(
+                accumulator = callback.call_owned(
                     &JsValue::undefined(),
-                    &[accumulator.clone(), k_value, k.into(), o.clone().into()],
+                    [accumulator, k_value, k.into(), o.clone().into()],
                     context,
                 )?;
             }
@@ -3364,7 +3399,7 @@ fn compare_array_elements(
         let args = [x.clone(), y.clone()];
         //     a. Let v be ? ToNumber(? Call(comparefn, undefined, « x, y »)).
         let v = cmp
-            .call(&JsValue::undefined(), &args, context)?
+            .call_owned(&JsValue::undefined(), args, context)?
             .to_number(context)?;
         //     b. If v is NaN, return +0𝔽.
         //     c. Return v.
@@ -3713,37 +3748,58 @@ fn array_set_length(
 /// `cmp` answers (the standard library's sort may panic when it is no total
 /// order). With a comparator that is no consistent order, the result is
 /// some permutation of the items, as ECMAScript allows.
-fn merge_sort_by<T: Clone>(items: &mut [T], cmp: &mut impl FnMut(&T, &T) -> Ordering) {
-    let len = items.len();
-    if len <= 8 {
-        for i in 1..len {
-            let mut j = i;
-            while j > 0 && cmp(&items[j - 1], &items[j]) == Ordering::Greater {
-                items.swap(j - 1, j);
-                j -= 1;
+fn merge_sort_by<T>(items: &mut [T], cmp: &mut impl FnMut(&T, &T) -> Ordering) {
+    // Merge integer positions in one reusable buffer. Each item stays
+    // rooted once, even when calls to the comparator allocate or throw.
+    fn sort(
+        order: &mut [usize],
+        tmp: &mut [usize],
+        cmp: &mut impl FnMut(usize, usize) -> Ordering,
+    ) {
+        let n = order.len();
+        if n <= 8 {
+            for i in 1..n {
+                let mut j = i;
+                while j > 0 && cmp(order[j - 1], order[j]) == Ordering::Greater {
+                    order.swap(j - 1, j);
+                    j -= 1;
+                }
             }
+            return;
         }
+        let mid = n / 2;
+        sort(&mut order[..mid], tmp, cmp);
+        sort(&mut order[mid..], tmp, cmp);
+        let left = &mut tmp[..mid];
+        left.copy_from_slice(&order[..mid]);
+        let (mut i, mut j, mut dest) = (0, mid, 0);
+        while i < mid && j < n {
+            if cmp(order[j], left[i]) == Ordering::Less {
+                order[dest] = order[j];
+                j += 1;
+            } else {
+                order[dest] = left[i];
+                i += 1;
+            }
+            dest += 1;
+        }
+        // The unread portion of the right run is already in place.
+        order[dest..j].copy_from_slice(&left[i..]);
+    }
+    if items.len() < 2 {
         return;
     }
-    let mid = len / 2;
-    merge_sort_by(&mut items[..mid], cmp);
-    merge_sort_by(&mut items[mid..], cmp);
-    let left = items[..mid].to_vec();
-    let right = items[mid..].to_vec();
-    let (mut i, mut j, mut k) = (0, 0, 0);
-    while i < left.len() && j < right.len() {
-        // Equal items keep their order: the left one goes first.
-        if cmp(&right[j], &left[i]) == Ordering::Less {
-            items[k] = right[j].clone();
-            j += 1;
-        } else {
-            items[k] = left[i].clone();
-            i += 1;
+    let mut order: Vec<_> = (0..items.len()).collect();
+    let mut tmp = vec![0; order.len() / 2];
+    sort(&mut order, &mut tmp, &mut |a, b| cmp(&items[a], &items[b]));
+    for start in 0..order.len() {
+        let mut at = start;
+        while order[at] != start {
+            let other = order[at];
+            items.swap(at, other);
+            order[at] = at;
+            at = other;
         }
-        k += 1;
-    }
-    for item in left[i..].iter().chain(&right[j..]) {
-        items[k] = item.clone();
-        k += 1;
+        order[at] = at;
     }
 }

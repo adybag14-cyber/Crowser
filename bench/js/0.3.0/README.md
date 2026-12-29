@@ -18,7 +18,7 @@ Against Blood, Crowser was faster on 0 of 9 operations, slower on 9 and inconclu
 
 Against Chrome, Crowser was faster on 1 of 9 operations, slower on 7 and inconclusive on 1.
 
-The intervals use 2,000 paired bootstrap draws at 95%. Ratios above one favor Crowser. The verdict requires the entire interval to fall on one side of one. Browser order, raw samples and input hashes are in [interactions.json](interactions.json). See the [lab notes](../README.md) for the output checks. These are local microbenchmarks, not a website ranking.
+The intervals use 2,000 paired bootstrap draws at 95%. Ratios above one favor Crowser. The verdict requires the entire interval to fall on one side of one. Browser order, raw samples and input hashes are in [interactions.json](interactions.json). See the [lab notes](../README.md) for the output checks. These measurements describe the specified local operations.
 
 ## Application checks
 
@@ -32,7 +32,7 @@ The scene case expects a WebGL-unavailable fallback. A system that provides a We
 
 ## Selected Test262 script variants
 
-Passed 8,535 of 9,015 executed variants, with 394 skipped. Compared with 0.3.0, 0 gained a pass and 0 lost one. The [script-mode results](test262.json.gz) are a regression check, not a full Test262 score.
+Passed 8,535 of 9,015 executed variants, with 394 skipped. The [script-mode results](test262.json.gz) cover only these selected directories.
 
 ## Executable identities
 

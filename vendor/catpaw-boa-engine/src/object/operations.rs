@@ -376,8 +376,17 @@ impl JsObject {
     where
         K: Into<PropertyKey>,
     {
+        let key = key.into();
+        // Dense array entries are ordinary, present, own data properties.
+        // A hole, accessor, proxy or non-index still goes through [[Get]].
+        if let PropertyKey::Index(i) = &key
+            && self.is_array()
+            && let Some(value) = self.borrow().properties().get_dense_property(i.get())
+        {
+            return Ok(Some(value));
+        }
         self.__try_get__(
-            &key.into(),
+            &key,
             self.clone().into(),
             &mut InternalMethodPropertyContext::new(context),
         )
@@ -441,7 +450,27 @@ impl JsObject {
         context.vm.stack.push(self.clone()); // func
         let argument_count = args.len();
         context.vm.stack.calling_convention_push_arguments(args);
+        self.call_stacked(argument_count, context)
+    }
 
+    /// Array callbacks already own their argument list. Move it into the
+    /// VM without an extra clone and release of each object reference.
+    #[inline]
+    pub(crate) fn call_owned<const N: usize>(
+        &self,
+        this: &JsValue,
+        args: [JsValue; N],
+        context: &mut Context,
+    ) -> JsResult<JsValue> {
+        context.vm.stack.push(this.clone());
+        context.vm.stack.push(self.clone());
+        for arg in args {
+            context.vm.stack.push(arg);
+        }
+        self.call_stacked(N, context)
+    }
+
+    fn call_stacked(&self, argument_count: usize, context: &mut Context) -> JsResult<JsValue> {
         // 3. Return ? F.[[Call]](V, argumentsList).
         let frame_index = context.vm.frames.len();
         if self.__call__(argument_count).resolve(context)? {
