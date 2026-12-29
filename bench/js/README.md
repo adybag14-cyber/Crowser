@@ -203,3 +203,15 @@ In the checkout run `python3 -B bench/js/cpu_report.py "$N" --lab "$TESTROOT/js3
 ## Independent interaction repeat
 
 For dev.16, use the same three binaries, arguments and PNG reader as the main interaction trial. Write a separate file named `repeat-interactions.json` with 48 measured rounds, starting from the first input again. Run `python3 -B bench/js/repeat_report.py 0.3.1-dev.16` and repeat with `--check`. The report keeps the original 24 rounds separate. Use the paired interaction driver with `--before 0.3.0 --after 0.3.1-dev.16 --additional` for the direct release comparison. The primary paired predecessor is dev.14.
+
+## Browser memory
+
+Use the same unprivileged Linux namespace and production bundles as the interactions and framework runners. The following command creates a new file. It takes three independent measurements per workload in a rotating order.
+
+```sh
+./node js301/runner/memory.mjs "$CROWSER" js301/scratch/rendering results/s12-stable-memory.json 3
+```
+
+Keep the driver, transport, workload scripts and framework manifest unchanged. Copy the JSON into the matching build directory as `memory.json`, next to the interaction and framework records from the same executable. From the checkout run `python3 -B bench/js/memory_report.py 0.3.1`, then verify with `--check`. For later builds use their version to include the comparison with 0.3.1.
+
+Each trial starts a new browser and a new target. The list tests replace all rows 96 times. The framework tests run eight cycles of update, move, filter and restore in one tab. The driver reads the whole row set after every operation. Process samples come from `/proc/PID/status`. Peak tracks the high-water mark, RSS includes shared pages and anonymous memory reflects private mappings. Navigation to a blank local page and context disposal are measured separately. Timing comparisons use the other, order-balanced drivers.

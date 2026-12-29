@@ -18,6 +18,14 @@ See the [engine guide](ENGINE.md), [capabilities and limits](COVERAGE.md), [test
 
 Both Windows x64 and Linux musl x64 returned all [27 JavaScript results and 12,000 checked rows](bench/js/0.3.1/PORTABLE.md) and matched 921,600 pixels across three repaints. Linux musl passed all 49 upstream smoke cases, 356 of 360 [controller checks](bench/dev/0.3.1-musl-protocol.json) by default and 359 with local files enabled. The [focused CSS check](bench/wpt/0.3.1/portable-css.csv) passed 19 of 32 files including the two image interpolation cases that timed out in the dev.17 debug build.
 
+The [Linux musl x64 download](bench/wpt/0.3.1/MUSL.md) completed the 50,743-file WPT selection. It passed 16,633 functional files, 19,384 visual references and 1,681 crash checks. The large SVG filter case exceeded the test budget on both the original attempt and a separate single-worker run. The CPU-specific build has its own results.
+
+### WPT files and subtests
+
+The [50,743-ID comparison](tests/wpt/README.md) follows Blood’s directory selection and exclusions. It covers 21,686 functional test pages, 27,375 visual comparisons and 1,682 crash checks. Multiple URLs can come from one source file.
+
+The Linux musl release passed **1,554,071 of 1,606,669 reported functional subtests**. The encoding directory contributed 1,152,453 of those reports. The [subtest breakdown](bench/wpt/0.3.1/SUBTESTS-MUSL.md) explains why each browser reported a different total and how missing results affect comparisons. A single failed subtest makes its whole file a miss.
+
 ## Measurements leading up to 0.3.1
 
 The [comparison with Blood and Chrome](bench/README.md) covers dev.16. The [CSS follow-up](bench/wpt/0.3.1-dev.17-focused/README.md) covers the subsequent changes included in 0.3.1. Its six recovered files stay separate from the earlier full run.

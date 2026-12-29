@@ -8,6 +8,14 @@ This lab pairs complete files by ID on Linux. It uses the testharness, reftest a
 - An error, timeout or missing harness report counts against the run. A missing or duplicated file prevents the report from being generated. Each result file can resume unstarted IDs. Keep a fresh results directory for a different executable or different measurement configuration.
 - The paired count is the intersection of file passes. The report also gives the intersection requiring equal reported subtest counts. Even matching counts cannot guarantee identical subtest identities.
 
+## Why 50,743 IDs can produce more than a million subtests
+
+The selection contains **21,686 functional testharness IDs, 27,375 visual references and 1,682 crash checks**. One JavaScript source can generate multiple URLs, and a [testharness page](https://web-platform-tests.org/writing-tests/testharness.html) can register many named tests. Those subtests can each run multiple assertions. The familiar estimate of roughly two million comes from counting subtests across a wider suite. [Servo’s 2023 overview](https://servo.org/blog/2023/07/20/servo-web-platform-tests/) gives an example of this distinction.
+
+[See the 0.3.1 Linux musl subtest breakdown](../../bench/wpt/0.3.1/SUBTESTS-MUSL.md), including missing reports, equal-count cases, a directory breakdown and the effect of generated encoding tables. A browser that fails before reporting a single subtest still loses the file. The same IDs can yield different subtest totals and matching counts cannot guarantee matching identities.
+
+Run `python3 -B tests/wpt/subtests.py 0.3.1 --musl --check` to reproduce the report from the committed data. For a CPU-specific build, use its version and omit `--musl`.
+
 ## Prepare
 
 Use a disposable Linux x86-64 environment. Requirements include Python 3.12 with venv and pip, Node 24, npm, certutil, curl, unzip, iproute2, util-linux, standard headless Chrome libraries, and permission to create private network, mount and PID namespaces. Use a lab location under /var/local or /srv on the Linux filesystem. The examples assume the release executable and upstream checkout from [TESTING.md](../../TESTING.md).
@@ -309,6 +317,8 @@ python3 -B tests/wpt/release_css.py --check
 python3 -B tests/wpt/download.py --version 0.3.1 --lab "$TESTROOT" --binary cli-musl031 --prefix ind031musl
 python3 -B tests/wpt/download.py --version 0.3.1 --check
 ```
+
+On the Linux musl x64 download the SVG transfer table case missed the 1 GiB address-space and timing budget in both the full run and a separate one-worker attempt. The retry command was `./isolate.sh cli-musl031 crashtest pkg031-crash-repeat 1 0 css/filter-effects/crashtests/fecomponenttransfer-tablevalues-crash.html`. The result remains in the primary denominator.
 
 ### Stable 0.3.0
 

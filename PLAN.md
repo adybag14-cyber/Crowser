@@ -4,13 +4,21 @@ Source snapshot [7930f96](https://github.com/context-dot-dev/blood-browser/tree/
 
 ## Stable 0.3.1 release and next 12 hours
 
-The stable release comes first. The subsequent 12-hour development window starts after verifying the published tag and downloads.
+[0.3.1](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.1) became the verified stable release at 18:48 UTC. The separate development window is 18:49 UTC on 29 December through 06:49 UTC on 30 December. Use the fixed Linux native executable from bd005ab for comparisons. Keep the portable musl verification with its own package digest.
 
 - [x] Package 0.3.1 from the dev.17 source and run the project and platform checks, including the CSS and large-result regressions.
-- [ ] Check ten archives, publish stable release notes and update the README and download guide. Verify latest status, tags, assets and checksums.
+- [x] Check ten archives, publish stable release notes and update the README and download guide. Verify latest status, tags, assets and checksums.
 - [ ] Measure 0.3.1 on the unchanged heavy JavaScript and WPT inputs and record peak and retained memory for the same workloads.
 - [ ] Improve live JavaScript applications, runtime and DOM allocation behavior. Compare new and stable binaries on identical changing inputs with output checks.
 - [ ] Close additional gaps against Blood and Chrome. Report timing, memory, same-file coverage and regressions, then fast-forward main and clear generated intermediates.
+
+### Work sequence
+
+1. Measure framework updates, list replacement, browser memory before and after each page, peak memory, app correctness and WPT file coverage.
+2. Investigate automatic retention of DOM wrappers, arena layout, collection pressure and the SVG filter’s resource usage. Retain script object identity, weak keys, author state and observable behavior.
+3. Reduce interpreter and property costs using real application profiles. Compare the same inputs and live state before accepting changes.
+4. Resolve shared WPT gaps in layout and scripting. Keep package results, raw counts, failed cases and retries separate.
+5. Repeat paired timings and memory trials against 0.3.1, repeat the controls and client suites and publish the actual gains and remaining gaps.
 
 ## Heavy JavaScript rendering · 29 December 2026
 
@@ -939,3 +947,7 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Verify [100 pairs](bench/dev/0.3.1-dev.16.md), [1,000 pairs](bench/dev/0.3.1-dev.16-repeat.md) and the [combined comparison](bench/README.md) with matching build hashes.
 
 - [x] Verify the 0.3.1 Linux musl and Windows x64 archives on the [repeated page fixtures](bench/js/0.3.1/PORTABLE.md). Keep the CSS and full WPT selections separate.
+
+- [x] Collect [baseline memory](bench/js/0.3.1/MEMORY.md), [three-way timings](bench/js/0.3.1/REPEAT.md) and the [92-app comparison](bench/js/0.3.1/README.md). Keep observed DOM wrapper state through task and collection boundaries.
+
+- [x] Publish [package WPT results](bench/wpt/0.3.1/MUSL.md) and [subtest counts](bench/wpt/0.3.1/SUBTESTS-MUSL.md). Audit the full pinned manifest against the primary selection.

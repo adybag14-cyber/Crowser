@@ -1051,3 +1051,11 @@ The command bridge receives JSON as the settled string produced by the original 
 ### CSS values after the dev.16 preview
 
 A CSSOM edit can have the same resolved value as its predecessor but a different specified string. When Stylo reports equality, compare serialized values before dropping an edit. For a changed serialization, retain the destination order and priorities while replacing the corresponding declarations. HTML slot defaults use a namespace selector. A pending external import can have a live media list before the child sheet is exposed. The usual origin checks still gate CSS rule access. Table cells requesting first-baseline alignment participate in the row’s baseline group before extra cell height is distributed.
+
+### DOM representation and wrapper cache lifetime
+
+The document holds URL metadata for every document but not every node. Boxed document data keeps the largest variant out of the arena’s ordinary slots. A customized built-in element’s is value uses a boxed string slice. The first dynamically created attribute reserves space for two entries.
+
+Every wrapper keeps its native node ID. After a batch of at least 2,048 wrappers, a task checkpoint can discard the wrapper of a detached ordinary HTML element, text or comment only if it still has the realm’s canonical prototype, is extensible and has no properties, private fields, custom element state, cached SameObject or other counted handle. The underlying DOM node stays available to static lists, event targets and ranges. The threshold increases for larger live sets. The optional render diagnostic reports wrapper and arena counts.
+
+The pinned Boa GC already caps both counters at 31 bits. The previously unused high bit of the strong count records whether the allocation has ever been an ephemeron key. The reference count used by the collector masks that bit. A cyclic weak handle is marked at initialization as well. An object observed by a WeakRef, a weak collection or a finalization registry therefore cannot be discarded through this cache. This is conservative and can retain wrappers after the observer is gone. The cache predicate never authorizes direct memory reclamation.
