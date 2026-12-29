@@ -164,3 +164,17 @@ node bench/js/round_trips.mjs "$BINARY" "bench/js/$VERSION/round-trips.json" 100
 python3 -B bench/js/round_trip_report.py "$VERSION"
 python3 -B bench/js/round_trip_report.py "$VERSION" --check
 ```
+
+## Portable correctness check
+
+Run the CLI from a verified Crowser archive with the PNG reader from the pinned Blood test checkout. This check uses only inline HTML. It does not connect to a controller or assign a performance rank.
+
+```sh
+node bench/js/portable.mjs "$CROWSER" ../blood-browser/tests/lab/png.mjs 0.3.1-dev.16
+```
+
+Each of the nine checked pages runs three inputs. For the four list operations the command returns all 1,000 rows from all three updates in one JSON value. The driver verifies those rows and geometry, including the final item, as well as event totals and computed data. Three screenshots check every RGBA pixel after one, two and three tile updates. The output includes the executable digest and a digest of each verified result. This caught a truncation problem in dev.15 that did not affect controller transport.
+
+## Comparing the sprint
+
+Run `python3 -B bench/js/sprint_report.py --through 16 --preview` to print the history from 0.3.0 through the requested complete build. Omit `--preview` to write `SPRINT.md`, then use `--check` to verify it. Each version must use the matching WPT executable and the same controls and fixtures. The portable dev.15 failure occurred before a complete native run, so the comparison moves directly from dev.14 to dev.16.

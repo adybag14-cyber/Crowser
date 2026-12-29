@@ -901,3 +901,7 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Verify dev.14 against the original numeric variants, all 829 IndexedDB files and the 360 controller checks with and without local files. Launch the portable CLI build for the final sprint source.
 
 - [x] Publish [dev.13 WPT](bench/wpt/0.3.1-dev.13/RECHECK.md), [same-file coverage](bench/wpt/0.3.1-dev.13/COVERAGE.md), [retries](bench/wpt/0.3.1-dev.13/REGRESSIONS.md) and [DevTools timing](bench/dev/0.3.1-dev.13-cdp-latency.md).
+
+- [x] Publish [dev.14 JavaScript comparisons](bench/js/0.3.1-dev.14/README.md), [direct framework changes](bench/js/0.3.1-dev.14/PAIRED.md), [additional numeric cases](bench/js/0.3.1-dev.14/NUMERIC.md) and [controller results](bench/dev/0.3.1-dev.14-protocol.json).
+
+- [x] Reproduce large JSON truncation on the Windows and Linux dev.15 archives. Preserve the original failure, correct the JSON bridge and add full list validation to packaging.

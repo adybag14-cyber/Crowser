@@ -19,7 +19,11 @@ def area(path):
 def inspect(last):
     controls = read("blood-0.1.1")
     start = table("0.3.0", controls)
-    versions = ["0.3.0"] + [f"0.3.1-dev.{i}" for i in range(1, last + 1)]
+    # Dev.15 stopped at the portable CLI regression, before any full
+    # comparison. Require every completed inventory, even if it regressed.
+    if last == 15:
+        raise ValueError("Dev.15 did not complete a native trial")
+    versions = ["0.3.0"] + [f"0.3.1-dev.{i}" for i in range(1, last + 1) if i != 15]
     passed = {k: int(r["crowser"] in PASS) for k, r in start.items()}
     for name in versions[1:]:
         current = table(name, controls)
@@ -67,6 +71,9 @@ def render(versions, totals, groups, changes):
         f"Compared {len(versions)} native Crowser builds from [0.3.0](../0.3.0/RECHECK.md) through "
         "[the latest full run](RECHECK.md). All 50,743 file IDs and both repeated controls must agree "
         "across builds. A gain or loss compares the two endpoints. Separate retries never replace a score.", "",
+        *(["Dev.15 failed the large JSON return check before its full trial. "
+           "The [log](../../../WORKLOG.md) records the failure. Dev.16 follows dev.14 in this series.", ""]
+          if "0.3.1-dev.16" in versions else []),
         "| Group | Start | Gained | Lost | End | Change |",
         "| --- | ---: | ---: | ---: | ---: | ---: |",
     ]

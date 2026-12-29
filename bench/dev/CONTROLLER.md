@@ -1,5 +1,11 @@
 # Browser client compatibility
 
+## 0.3.1-dev.14
+
+[Native cbda005](https://github.com/adybag14-cyber/Crowser/commit/cbda00563422ff6a59c33a42c85fd94b977975b6) kept every [controller outcome](0.3.1-dev.14-protocol.json) from 0.3.0. It passed 356/360 by default and 359 with local files enabled. Blood passed 345 and Chrome passed 359. Crowser still reports its own product identity.
+
+The [direct 12-pair comparison](../js/0.3.1-dev.14/PAIRED.md) with dev.13 found one improvement in React load time, from 418.43 to 398.33 ms. The lower end of the ratio interval was 1.001. The other 19 comparisons and all [nine 48-pair interactions](../js/0.3.1-dev.14/PAIRED-INTERACTIONS.md) were inconclusive. Both controls still led all 20 [framework measurements](../js/0.3.1-dev.14/FRAMEWORKS.md).
+
 ## 0.3.1-dev.13
 
 [Native cbc8121](https://github.com/adybag14-cyber/Crowser/commit/cbc81213e4fef841010e6808f54c09bc3d52db25) preserved [every controller outcome](0.3.1-dev.13-protocol.json). It passed 356/360 by default and 359 with explicit local file access, compared with 345 for Blood and 359 for Chrome. The remaining assertion checks the browser identity.

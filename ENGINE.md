@@ -1043,3 +1043,7 @@ Repeated changes to neighboring text boxes share style compatibility checks whil
 Literal bit operations and mask branches use immediate operands in bytecode. Numeric conversions, mixed BigInt errors and object coercions still use the existing operations. Only tests that discard the numeric result can use the branch. Profiling the interpreter separately from DOM and painting motivated these changes.
 
 Content handler discovery now distinguishes element, SVG timing and window attributes from arbitrary names. Listeners still see custom events even when there is no associated content attribute. Form events preserve the submitted button or FormData and inherited flags. The form and a retained event have separate ownership of the entry list. Contextual fragment scripts can run once when connected. Normal script policy checks still apply. History traversals supersede an in-progress navigation before firing popstate.
+
+### Large JavaScript results
+
+The command bridge receives JSON as the settled string produced by the original page intrinsics. Returning that text through the console renderer truncated it at 20,000 characters. The engine now hands the string to the command’s JSON parser intact. Interactive console values and exception messages keep their display formatting. Promise scheduling, navigation and limits are unchanged. The portable CLI check exercises repeated full lists, both compact and full layouts, retained event listeners, queries, numeric operations and per-pixel frames.
