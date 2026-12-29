@@ -803,7 +803,7 @@ pub(crate) fn clone_with_registry(
         return Ok(copy);
     }
     if let NodeKind::Document(data) = dom.kind(node) {
-        let data = data.clone();
+        let data = data.as_ref().clone();
         return Ok(dom.create_document(data));
     }
     let kind = match dom.kind(node) {

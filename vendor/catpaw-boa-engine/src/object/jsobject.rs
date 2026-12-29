@@ -131,6 +131,28 @@ pub(crate) struct VTableObject<T: NativeObject + ?Sized> {
 }
 
 impl JsObject {
+    /// Whether an ordinary host wrapper can be reconstructed from its
+    /// native identity at a task boundary. No property lookup can run JS.
+    /// Keep any handle that is shared, has ever been a weak key, or holds
+    /// author state, including indexed properties and private fields.
+    #[must_use]
+    pub fn is_disposable_host_wrapper(&self, prototype: &Self) -> bool {
+        if !Gc::only_unobserved_handle(&self.inner) {
+            return false;
+        }
+        let Ok(object) = self.try_borrow() else {
+            return false;
+        };
+        object.extensible
+            && object.private_elements.is_empty()
+            && object.properties.storage.is_empty()
+            && object.properties.index_property_keys().next().is_none()
+            && object
+                .prototype()
+                .as_ref()
+                .is_some_and(|p| Self::equals(p, prototype))
+    }
+
     /// Test the Annex B slot without invoking any user-defined property.
     #[cfg(feature = "annex-b")]
     #[inline]

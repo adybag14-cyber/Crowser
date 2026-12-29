@@ -61,7 +61,7 @@ pub struct ElementData {
     /// The definition opted into the form lifecycle.
     pub form_associated: bool,
     /// The `is` value of a customized built-in element.
-    pub is_value: Option<String>,
+    pub is_value: Option<Box<str>>,
     /// The shadow root attached to the element, if any.
     pub shadow_root: Option<NodeId>,
     /// A parser-created descendant of a deferred shadow tree.
@@ -161,8 +161,17 @@ impl ElementData {
         let value = value.into();
         match self.attrs.iter_mut().find(|a| a.name == name) {
             Some(existing) => existing.value = value,
-            None => self.attrs.push(Attr::new(name, value)),
+            None => self.push_attr(Attr::new(name, value)),
         }
+    }
+
+    /// Dynamic elements commonly start with one or two attributes.
+    /// Avoid reserving four large entries for the first insertion.
+    pub fn push_attr(&mut self, attr: Attr) {
+        if self.attrs.capacity() == 0 {
+            self.attrs.reserve_exact(2);
+        }
+        self.attrs.push(attr);
     }
 
     pub fn remove_attr(&mut self, local: &str) -> Option<Attr> {
@@ -243,7 +252,8 @@ pub enum FragmentKind {
 
 #[derive(Debug, Clone)]
 pub enum NodeKind {
-    Document(DocumentData),
+    // URL metadata is rare and larger than the data of ordinary elements.
+    Document(Box<DocumentData>),
     Doctype(DoctypeData),
     Element(ElementData),
     Text(String),
@@ -414,7 +424,7 @@ impl Dom {
     /// Creates an arena containing one empty Document node.
     pub fn new() -> Self {
         let mut nodes = SlotMap::with_key();
-        let document = nodes.insert(Node::new(NodeKind::Document(DocumentData::default())));
+        let document = nodes.insert(Node::new(NodeKind::Document(Box::default())));
         nodes[document].owner = document;
         Self {
             nodes,
@@ -717,7 +727,7 @@ impl Dom {
     /// not logged).
     pub fn set_is_value(&mut self, id: NodeId, is: Option<String>) {
         if let Some(el) = self.bookkeeping_mut(id) {
-            el.is_value = is;
+            el.is_value = is.map(String::into_boxed_str);
         }
     }
 
@@ -767,7 +777,9 @@ impl Dom {
     /// Creates another document in the arena, such as the one `DOMParser`
     /// returns. Unlike the arena's own document it belongs to no page.
     pub fn create_document(&mut self, data: DocumentData) -> NodeId {
-        let id = self.nodes.insert(Node::new(NodeKind::Document(data)));
+        let id = self
+            .nodes
+            .insert(Node::new(NodeKind::Document(Box::new(data))));
         self.nodes[id].owner = id;
         id
     }

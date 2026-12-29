@@ -16550,3 +16550,100 @@ fn table_cells_share_the_first_baseline_when_align_content_requests_it() {
     ]);
     assert_eq!(result, json!([true, true, true, true]));
 }
+
+#[test]
+fn detached_node_wrapper_cleanup_preserves_observable_script_state() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<main></main>"###,
+        "--script",
+        r###"
+        (async()=>{
+        const wraps = new WeakMap(), group = new WeakSet();
+        class Boxed extends class {constructor(node){return node}}{
+          #code=42;
+          static get(node){return node.#code;}
+        }
+        const parent=document.querySelector('main');
+        let weak,first,list,style,other,raised=0;
+        function prepare(){
+          parent.innerHTML='<article><span></span></article>'.repeat(12);
+          list=parent.querySelectorAll('article'); first=list[0]; first.tag=7;
+          const expando=list[1];Object.defineProperty(expando,'token',{value:8});
+          list[2][5]='indexed';
+          Object.setPrototypeOf(list[3],Object.assign(Object.create(HTMLElement.prototype),{v:9}));
+          Object.preventExtensions(list[4]);new Boxed(list[5]);
+          wraps.set(list[6],'weak key');group.add(list[7]);weak=new WeakRef(list[8]);
+          style=list[9].style;style.marginLeft='3px';
+          other=list[10].firstElementChild;other.addEventListener('check',()=>raised++);
+          const sym=Symbol.for('private');list[11][sym]=10;
+          parent.replaceChildren();
+        }
+        prepare();
+        for(let j=0;j<3;j++){
+          for(let i=0;i<2600;i++){
+            const tmp=document.createElement('div');tmp.textContent='tmp '+i;
+          }
+          await new Promise(done=>setTimeout(done,0));
+        }
+        other.dispatchEvent(new Event("check"));parent.append(...list);
+        return [list[0]===first,first.tag,list[1].token,list[2][5],list[3].v,Object.isExtensible(list[4]),
+          Boxed.get(list[5]),wraps.get(list[6]),group.has(list[7]),weak.deref()===list[8],style===list[9].style,
+          list[9].style.marginLeft,other.parentNode===list[10],raised,list[11][Symbol.for('private')],parent.childElementCount];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            true, 7, 8, "indexed", 9, false, 42, "weak key", true, true, true, "3px", true, 1, 10,
+            12
+        ])
+    );
+}
+
+#[test]
+fn detached_node_cache_releases_unobserved_wrappers_without_losing_native_ids() {
+    let out = Command::new(env!("CARGO_BIN_EXE_crowser"))
+        .env("CATPAW_RENDER_STATS", "1")
+        .args([
+            "eval",
+            "--html",
+            "<main></main>",
+            "--script",
+            r#"
+        (async()=>{
+          const a=document.querySelector("main");
+          a.innerHTML="<p>record</p>".repeat(2600);
+          const held=a.querySelectorAll("p");
+          for(let i=0;i<held.length;i++)held[i].className="kept";
+          a.replaceChildren();
+          await new Promise(done=>setTimeout(done,0));
+          return [held.length,held[79].textContent,held[2599].className];
+        })()
+        "#,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+        json!([2600, "record", "kept"])
+    );
+    let log = String::from_utf8_lossy(&out.stderr);
+    let released = log
+        .lines()
+        .filter_map(|s| s.strip_prefix("[render] node wrappers "))
+        .any(|stats| {
+            let fields: Vec<_> = stats.split_ascii_whitespace().collect();
+            let after: usize = fields[0].parse().unwrap();
+            let before: usize = fields[3].trim_end_matches(',').parse().unwrap();
+            before > after + 1000
+        });
+    assert!(released, "{log}");
+}

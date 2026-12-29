@@ -322,7 +322,7 @@ pub(crate) fn set_attr(cx: &mut Cx<'_>, el: NodeId, local: &str, value: String) 
         {
             Some(existing) => Some(std::mem::replace(&mut existing.value, value)),
             None => {
-                data.attrs.push(Attr::html(local, value));
+                data.push_attr(Attr::html(local, value));
                 None
             }
         }

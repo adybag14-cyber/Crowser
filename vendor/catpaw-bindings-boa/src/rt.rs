@@ -407,6 +407,8 @@ pub struct Runtime {
     pub(crate) in_checkpoint: Cell<bool>,
     /// Number of wrapped objects at which the next sweep happens.
     sweep_at: Cell<usize>,
+    /// Reconsider detached wrappers after another batch of allocations.
+    node_sweep_at: Cell<usize>,
     /// Rejected promises nobody has handled yet.
     pub(crate) rejections: RefCell<Vec<JsObject>>,
 }
@@ -571,6 +573,7 @@ impl Runtime {
             inspector_expressions: Default::default(),
             in_checkpoint: Cell::new(false),
             sweep_at: Cell::new(4096),
+            node_sweep_at: Cell::new(2048),
             rejections: RefCell::new(Vec::new()),
         })
     }
@@ -1030,6 +1033,56 @@ impl Runtime {
         self.sweep_at.set((live * 2).max(4096));
     }
 
+    /// Evict only identity-neutral wrappers. Native node IDs remain valid
+    /// for lists, ranges, mutation records, pending events and inspectors.
+    /// A script retaining a handle, a WeakMap entry, custom state, or a
+    /// SameObject value prevents eviction.
+    fn trim_node_wrappers(&self) {
+        let Ok(mut nodes) = self.nodes.try_borrow_mut() else {
+            return;
+        };
+        if nodes.len() < self.node_sweep_at.get() {
+            return;
+        }
+        let Ok(dom) = self.page.dom.try_borrow() else {
+            return;
+        };
+        let protos = self.protos.borrow();
+        let before = nodes.len();
+        nodes.retain(|&id, slot| {
+            if !slot.cache.is_empty() || !dom.contains(id) || dom.is_connected(id) {
+                return true;
+            }
+            match dom.kind(id) {
+                catpaw_dom::NodeKind::Element(el)
+                    if el.is_html()
+                        && el.custom_element_state == catpaw_dom::CustomElementState::Undefined
+                        && !el.local_name().contains('-')
+                        && el.is_value.is_none()
+                        && !el.has_attr("is")
+                        && el.shadow_root.is_none() => {}
+                catpaw_dom::NodeKind::Text(_) | catpaw_dom::NodeKind::Comment(_) => {}
+                _ => return true,
+            }
+            let Some(iface) = slot.wrapper.downcast_ref::<NodeWrapper>().map(|w| w.iface) else {
+                return true;
+            };
+            !protos[iface as usize]
+                .as_ref()
+                .is_some_and(|proto| slot.wrapper.is_disposable_host_wrapper(proto))
+        });
+        if std::env::var_os("CATPAW_RENDER_STATS").is_some_and(|v| v != "0") {
+            eprintln!(
+                "[render] node wrappers {} retained of {before}, {} arena nodes",
+                nodes.len(),
+                dom.len()
+            );
+        }
+        // Amortize scans over insertions on pages that keep many live nodes.
+        self.node_sweep_at
+            .set(nodes.len().saturating_add((nodes.len() / 2).max(2048)));
+    }
+
     /// Housekeeping between tasks, with no script on the stack.
     pub(crate) fn between_tasks(&self, ctx: &mut Context) {
         // Transactions stay active until the outermost microtask checkpoint.
@@ -1037,6 +1090,7 @@ impl Runtime {
             .set(self.indexed_turn.get().wrapping_add(1));
         release_roots();
         ctx.clear_kept_objects();
+        self.trim_node_wrappers();
         if self.objects.borrow().len() >= self.sweep_at.get() {
             self.sweep(ctx);
         }

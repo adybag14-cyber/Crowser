@@ -1,6 +1,6 @@
 [package]
 name = "crowser"
-version = "0.3.1"
+version = "0.3.2-dev.1"
 edition = "2024"
 license = "MIT"
 description = "A Rust port of Blood Browser's headless page and automation tools"
@@ -58,6 +58,7 @@ libc = "=0.2.192"
 [patch.crates-io]
 hyper = { path = "vendor/hyper" }
 boa_string = { path = "vendor/boa_string" }
+boa_gc = { path = "vendor/boa_gc" }
 catpaw-js = { path = "vendor/catpaw-js" }
 html5ever = { path = "vendor/html5ever" }
 taffy = { path = "vendor/taffy" }
