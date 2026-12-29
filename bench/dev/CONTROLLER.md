@@ -1,5 +1,11 @@
 # Browser client compatibility
 
+## 0.3.1-dev.3
+
+The [native build at f6e25d5](https://github.com/adybag14-cyber/Crowser/commit/f6e25d58f27e095a257d00ab0ff3a45a90ebaea3) matched 0.3.0 on [every controller case](0.3.1-dev.3-protocol.json) with both access policies. Crowser passed 356 of 360 with default access and 359 with local files enabled in a separate isolated run. The remaining identity assertion checks for a Chrome product string. The original reference runs passed 345 in Blood and 359 in Chrome. The 359 passes in Crowser and Chrome cover different test IDs.
+
+The timed tests use this same Crowser executable. [Keyed applications](../js/0.3.1-dev.3/FRAMEWORKS.md) and [individual heavy interactions](../js/0.3.1-dev.3/README.md) have separate workloads and checks.
+
 ## 0.3.0
 
 The [release source](https://github.com/adybag14-cyber/Crowser/tree/4865f40ccf38f4ac743affdcefbc20fcd239fff4) gained **51 cases** over dev.135 with the default policy and lost none. The [360 paired outcomes](0.3.0-protocol.json) retain repeated names by occurrence. Blood and Chrome were both rerun using the same pinned upstream cases. Crowser, built with native CPU settings on Linux x64, used the same executable as [WPT](../wpt/0.3.0/README.md).
