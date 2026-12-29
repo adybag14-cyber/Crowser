@@ -91,6 +91,14 @@ impl Clock {
         self.origin_unix_ms + self.now()
     }
 
+    /// Account for a real network wait without charging an interactive
+    /// clock twice. Such clocks already include the elapsed wall time.
+    pub fn account_network_wait(&self, waited: std::time::Duration) {
+        if self.virtual_time && self.wall_anchor.get().is_none() {
+            self.advance_to(self.peek() + waited.as_secs_f64() * 1000.);
+        }
+    }
+
     /// Moves a virtual clock forward to `t` (milliseconds since the time
     /// origin). Does nothing in real mode or if `t` is in the past.
     pub fn advance_to(&self, t: f64) {

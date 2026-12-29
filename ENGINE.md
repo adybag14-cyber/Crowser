@@ -927,3 +927,9 @@ The VM lowers small synchronous callbacks only if every instruction is on a rest
 The property cache verifies every ordinary prototype up to the owner, checking both the weak shape identity and in-place changes before reading the current slot. Same-width descriptor changes invalidate unique shapes. Live lists still consult the current DOM. User-defined length getters take priority over native reads.
 
 A single text run can move to a replacement element only if the contents, text styles, break rules and brush ownership match. Glyph and decoration brushes are rebound to current nodes. Geometry is recalculated. Duplicate labels, annotations, initial letters and multiple text owners take the original path. A screenshot test checks the replacement against a fresh document.
+
+### Suspended frame parsing
+
+The scheduler returns to the parent during a blocking download. A resumed script keeps the fetched or inline source, URL, insertion point and original owner. It executes only after checking that the owner is still current. An early document view uses the same sandbox and origin decision as a completed frame. The view retains document identity and reads the active child’s readiness. Initial documents, detached views and written documents keep independent state.
+
+Network waits advance virtual clocks by actual elapsed time. Frame turns let a parent respond to a child without waiting for all of that child’s pending requests. [The loopback regression](tests/parser_frames.py) gates the CSS response on a message from the parent, including a timer that fires during the blocked parse. Whole HTTP document responses are still buffered before HTML tokenization. These script checks do not establish arbitrary incremental HTML streaming.

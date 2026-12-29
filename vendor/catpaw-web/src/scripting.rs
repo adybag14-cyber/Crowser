@@ -9,7 +9,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use catpaw_dom::{HtmlParseOptions, HtmlStream, NodeId, TreeChange, WriteQueue};
 use catpaw_js::{EventTargetRef, Value};
@@ -42,6 +42,9 @@ pub struct ScriptState {
     pub(crate) csp: crate::csp::State,
     /// The parser of the document being loaded or rewritten.
     parser: RefCell<Option<Rc<HtmlStream>>>,
+    wait: RefCell<Option<(Instant, ParserWait)>>,
+    publish_partial: Cell<bool>,
+    pub(crate) parser_waited: Cell<Duration>,
     /// The active parser was created by `document.open()`.
     script_created_parser: Cell<bool>,
     /// How many parser-inserted scripts are running (nested through
@@ -152,8 +155,115 @@ pub fn response_metadata(page: &PageState, headers: &[(String, String)], source:
 impl ScriptState {
     /// Whether the document's `load` event is still to come.
     pub fn is_loading(&self) -> bool {
-        self.parser.borrow().is_some() || self.load_pending.get()
+        self.parser.borrow().is_some() || self.load_pending.get() || self.parser_waiting()
     }
+
+    pub fn parser_waiting(&self) -> bool {
+        self.wait.borrow().is_some()
+    }
+
+    fn pause(&self, reason: ParserWait) {
+        debug_assert!(!self.parser_waiting());
+        *self.wait.borrow_mut() = Some((stylesheets::parser_deadline(), reason));
+        self.publish_partial.set(true);
+    }
+}
+
+/// Real time spent waiting on the child parser's network response.
+pub fn take_parser_wait(page: &PageState) -> Duration {
+    page.scripts.parser_waited.take()
+}
+
+/// A view should be published at the next frame scheduler turn.
+pub fn take_partial_view(page: &PageState) -> bool {
+    page.scripts.publish_partial.replace(false)
+}
+
+/// A network wait may outlive the call that fed data to a child parser.
+/// Keep the prepared source, never a borrow of the DOM or a script realm.
+enum ParserWait {
+    Script { prepared: Deferred, line: u32 },
+    End,
+}
+
+fn can_yield_parser(page: &PageState) -> bool {
+    (page.frames.parent().is_some() || page.frames.has_commands())
+        && !page.scripts.script_created_parser.get()
+        && page.scripts.parser_script_depth.get() == 0
+}
+
+fn can_yield_for_styles(page: &PageState) -> bool {
+    can_yield_parser(page) && stylesheets::blocking_sheets_pending(page)
+}
+
+pub(crate) fn resume_parser(cx: &mut Cx<'_>) -> bool {
+    let page = cx.page;
+    {
+        let wait = page.scripts.wait.borrow();
+        let Some((deadline, reason)) = wait.as_ref() else {
+            return false;
+        };
+        if !stylesheets::scripts_can_resume(page, *deadline) {
+            return false;
+        }
+        if let ParserWait::Script {
+            prepared:
+                Deferred {
+                    pending: Pending::Fetch(slot),
+                    ..
+                },
+            ..
+        } = reason
+            && slot.borrow().is_none()
+            && (net::inflight(page) > 0 || !page.tasks.borrow().is_empty())
+        {
+            return false;
+        }
+    }
+    let (_, reason) = page
+        .scripts
+        .wait
+        .borrow_mut()
+        .take()
+        .expect("pending parser");
+    crate::settle::with_initiator(page, crate::settle::Initiator::Parser, || match reason {
+        ParserWait::End => after_styles(cx),
+        ParserWait::Script { prepared, line } => {
+            let Some(stream) = page.scripts.parser.borrow().clone() else {
+                return;
+            };
+            cx.checkpoint();
+            let el = prepared.element;
+            if still_owned(page, el) {
+                match prepared.pending {
+                    Pending::Inline(source) => {
+                        execute(cx, el, &source, prepared.url.as_str(), true, line)
+                    }
+                    Pending::Fetch(result) => {
+                        let response = result
+                            .borrow_mut()
+                            .take()
+                            .unwrap_or_else(|| Err("the request was abandoned".into()));
+                        execute_fetched(cx, el, &prepared.url, response, true, false);
+                    }
+                }
+            } else {
+                page.scripts.integrity.borrow_mut().remove(&el);
+            }
+            if page.navigation.borrow().is_none() {
+                drive_document(cx, &stream);
+            }
+        }
+    });
+    cx.checkpoint();
+    true
+}
+
+fn still_owned(page: &PageState, el: NodeId) -> bool {
+    let dom = page.dom.borrow();
+    dom.contains(el)
+        && dom.owner_document(el) == dom.document()
+        && !crate::frames::script_adopted_from_view(page, el)
 }
 
 /// Where the source of a script waiting for the end of parsing comes from.
@@ -526,7 +636,7 @@ fn execute_fetched(
 ) {
     let integrity = cx.page.scripts.integrity.borrow_mut().remove(&el);
     // A pending request belongs to the document which prepared it.
-    if !cx.dom().contains(el) || cx.dom().owner_document(el) != cx.document() {
+    if !still_owned(cx.page, el) {
         return;
     }
     match result {
@@ -605,6 +715,10 @@ pub fn unblock_load(page: &PageState) {
 
 /// Prepares a script element: decides whether and when it runs.
 fn prepare(cx: &mut Cx<'_>, el: NodeId, parser_inserted: bool) {
+    prepare_script(cx, el, parser_inserted, false)
+}
+
+fn prepare_script(cx: &mut Cx<'_>, el: NodeId, parser_inserted: bool, may_pause: bool) {
     if cx.page.config.sandbox_scripts {
         return;
     }
@@ -715,6 +829,18 @@ fn prepare(cx: &mut Cx<'_>, el: NodeId, parser_inserted: bool) {
             } else {
                 1
             };
+            if parser_inserted && may_pause && can_yield_for_styles(cx.page) {
+                cx.page.scripts.pause(ParserWait::Script {
+                    prepared: Deferred {
+                        element: el,
+                        url,
+                        module: false,
+                        pending: Pending::Inline(source),
+                    },
+                    line,
+                });
+                return;
+            }
             execute(cx, el, &source, url.as_str(), parser_inserted, line);
         } else if parser_inserted && !is_async {
             // Module scripts are deferred, inline ones included.
@@ -776,6 +902,30 @@ fn prepare(cx: &mut Cx<'_>, el: NodeId, parser_inserted: bool) {
     }
     let include = cors.unwrap_or(false);
     if parser_inserted && !module && !is_async && !is_defer {
+        // A subframe may have its own network load, or the caller may
+        // have just created a sibling that needs a turn while this script
+        // blocks parsing. Keep this document's load pending until the
+        // response arrives, including when a later adoption cancels execution.
+        if may_pause && matches!(url.scheme(), "http" | "https") && cx.page.net().is_some() {
+            let slot = Rc::new(RefCell::new(None));
+            let result = slot.clone();
+            start_script(cx.page, request, false, cors, policy, move |_, outcome| {
+                *result.borrow_mut() = Some(outcome);
+            });
+            cx.page.scripts.pause(ParserWait::Script {
+                prepared: Deferred {
+                    element: el,
+                    url,
+                    module: false,
+                    pending: Pending::Fetch(slot),
+                },
+                line: 1,
+            });
+            return;
+        }
+        if can_yield_for_styles(cx.page) {
+            stylesheets::wait_for_blocking_sheets(cx);
+        }
         // The parser waits for the script, but the window can still paint
         // and run timers while a network response is outstanding.
         let result = if use_cors {
@@ -1229,7 +1379,8 @@ pub(crate) fn rendering_blocked(page: &PageState, script: NodeId) -> bool {
 
 fn run_parser_script(cx: &mut Cx<'_>, el: NodeId) {
     rendering_blocked(cx.page, el);
-    // A script sees the styles of the sheets that come before it.
+    // Script-created and nested parsers must complete synchronously.
+    // A child parser may prepare the script now and wait before running it.
     stylesheets::wait_for_blocking_sheets(cx);
     // Microtasks queued by earlier scripts run before the next one starts.
     cx.checkpoint();
@@ -1301,8 +1452,14 @@ fn pump(cx: &mut Cx<'_>, stream: &HtmlStream) {
             parse(cx, || stream.pump())
         };
         let Some(script) = script else { return };
-        run_parser_script(cx, script);
-        if cx.page.navigation.borrow().is_some() {
+        if can_yield_parser(cx.page) {
+            rendering_blocked(cx.page, script);
+            cx.checkpoint();
+            prepare_script(cx, script, true, true);
+        } else {
+            run_parser_script(cx, script);
+        }
+        if cx.page.scripts.parser_waiting() || cx.page.navigation.borrow().is_some() {
             return;
         }
     }
@@ -1354,9 +1511,25 @@ fn finish_parsing(cx: &mut Cx<'_>) {
     crate::media_elements::finish_tracks(cx);
     set_ready_state(cx, DocumentReadyState::Interactive);
 
+    if can_yield_for_styles(cx.page) {
+        cx.page.scripts.pause(ParserWait::End);
+        return;
+    }
     stylesheets::wait_for_blocking_sheets(cx);
+    after_styles(cx);
+}
+
+fn after_styles(cx: &mut Cx<'_>) {
     let deferred = std::mem::take(&mut *cx.page.scripts.deferred.borrow_mut());
     for script in deferred {
+        if !still_owned(cx.page, script.element) {
+            cx.page
+                .scripts
+                .integrity
+                .borrow_mut()
+                .remove(&script.element);
+            continue;
+        }
         match script.pending {
             Pending::Inline(source) => {
                 cx.checkpoint();
@@ -1526,9 +1699,9 @@ fn tag_attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
 }
 
 /// Parses `html` as the page's document, running scripts as they are
-/// encountered. On return the document is parsed and `DOMContentLoaded` has
-/// fired; the `load` event follows from the event loop once async scripts
-/// have finished.
+/// encountered. A child frame can hand a blocking stylesheet wait to
+/// its event loop. The load event follows completion of the parser and
+/// any pending async scripts.
 pub fn load_document(cx: &mut Cx<'_>, html: &str) {
     let mime = cx.page.document_state.borrow().content_type.clone();
     if mime.ends_with("+xml") || matches!(mime.as_str(), "text/xml" | "application/xml") {
@@ -1553,15 +1726,21 @@ pub fn load_document(cx: &mut Cx<'_>, html: &str) {
     let page = cx.page;
     crate::settle::with_initiator(page, crate::settle::Initiator::Parser, || {
         stream.push(html);
-        pump(cx, &stream);
-        parse(cx, || stream.finish());
+        drive_document(cx, &stream);
     });
-    *cx.page.scripts.parser.borrow_mut() = None;
-    if cx.page.navigation.borrow().is_some() {
+    cx.checkpoint();
+}
+
+fn drive_document(cx: &mut Cx<'_>, stream: &HtmlStream) {
+    pump(cx, stream);
+    if cx.page.scripts.parser_waiting() {
         return;
     }
-    finish_parsing(cx);
-    cx.checkpoint();
+    parse(cx, || stream.finish());
+    *cx.page.scripts.parser.borrow_mut() = None;
+    if cx.page.navigation.borrow().is_none() {
+        finish_parsing(cx);
+    }
 }
 
 /// XML keeps names, namespace declarations and CDATA sections. Parse the

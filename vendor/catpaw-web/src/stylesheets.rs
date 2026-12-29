@@ -642,26 +642,39 @@ fn loaded(cx: &mut Cx<'_>, el: NodeId, url: &Url, outcome: NetResult) {
     scripting::unblock_load(page);
 }
 
+/// A child parser can yield its turn while an earlier sheet is still
+/// downloading. The same wall deadline applies to a blocking wait.
+pub(crate) fn blocking_sheets_pending(page: &PageState) -> bool {
+    page.styles.blocking.get() != 0 && net::inflight(page) != 0
+}
+
+pub(crate) fn parser_deadline() -> Instant {
+    Instant::now() + SCRIPT_BLOCKING_LIMIT
+}
+
+pub(crate) fn scripts_can_resume(page: &PageState, deadline: Instant) -> bool {
+    if !blocking_sheets_pending(page) {
+        return true;
+    }
+    if Instant::now() < deadline {
+        return false;
+    }
+    for link in page.styles.links.borrow_mut().values_mut() {
+        link.blocks_scripts = false;
+    }
+    page.styles.blocking.set(0);
+    true
+}
+
 /// Waits for the style sheets that hold up scripts: those the parser has
 /// come across that are still loading. Requests that complete meanwhile are
 /// delivered.
 pub(crate) fn wait_for_blocking_sheets(cx: &mut Cx<'_>) {
-    let styles = &cx.page.styles;
-    if styles.blocking.get() == 0 {
+    if !blocking_sheets_pending(cx.page) {
         return;
     }
-    let deadline = Instant::now() + SCRIPT_BLOCKING_LIMIT;
-    // Without requests in flight nothing can arrive (with no network at
-    // all, failures are delivered as tasks).
-    while styles.blocking.get() > 0 && net::inflight(cx.page) > 0 {
-        if Instant::now() >= deadline {
-            // Scripts stop waiting for sheets this slow.
-            for link in styles.links.borrow_mut().values_mut() {
-                link.blocks_scripts = false;
-            }
-            styles.blocking.set(0);
-            break;
-        }
+    let deadline = parser_deadline();
+    while !scripts_can_resume(cx.page, deadline) {
         net::deliver(cx, Some(Duration::from_millis(20)));
     }
 }

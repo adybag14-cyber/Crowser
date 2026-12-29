@@ -426,6 +426,8 @@ pub enum StopReason {
     /// worker to start) that is done between runs; the loop goes on once
     /// it is.
     Commands,
+    /// A network poll yielded to another frame with a parser or pending load.
+    FrameWait,
 }
 
 #[derive(Clone, Debug)]
@@ -483,6 +485,11 @@ pub fn run(cx: &mut Cx<'_>, limits: &LoopLimits) -> LoopReport {
         }
 
         if net::deliver(cx, None) > 0 {
+            steps += 1;
+            continue;
+        }
+
+        if crate::scripting::resume_parser(cx) {
             steps += 1;
             continue;
         }
@@ -579,7 +586,9 @@ pub fn run(cx: &mut Cx<'_>, limits: &LoopLimits) -> LoopReport {
         };
         let remaining = limits.wall.saturating_sub(started.elapsed());
 
+        let parser_waiting = cx.page.scripts.parser_waiting();
         let inflight = match policy {
+            _ if parser_waiting => net::inflight(cx.page),
             Some(policy) => settle::blocking_requests(cx.page, policy),
             None => net::inflight(cx.page),
         };
@@ -588,14 +597,23 @@ pub fn run(cx: &mut Cx<'_>, limits: &LoopLimits) -> LoopReport {
             // clock follows real time instead of jumping ahead: timers then
             // neither overtake a response that is about to arrive nor stall
             // behind one that never does.
-            let mut wait = Duration::from_millis(50).min(remaining);
+            let share_turn = parser_waiting || cx.page.frames.child_count() != 0;
+            let mut wait = Duration::from_millis(if share_turn { 8 } else { 50 }).min(remaining);
             if let Some(t) = next {
                 wait = wait.min(Duration::from_secs_f64(((t - now) / 1000.0).max(0.0)));
             }
             let waiting_since = Instant::now();
-            if net::deliver(cx, Some(wait)) == 0 && cx.page.clock.is_virtual() {
-                let waited = waiting_since.elapsed().as_secs_f64() * 1000.0;
-                cx.page.clock.advance_to(now + waited.max(0.001));
+            if net::deliver(cx, Some(wait)) == 0 {
+                if cx.page.clock.is_virtual() {
+                    let waited = waiting_since.elapsed().as_secs_f64() * 1000.0;
+                    cx.page.clock.advance_to(now + waited.max(0.001));
+                }
+                // Return control to the frame scheduler instead of
+                // monopolizing it for the duration of a child's download.
+                if share_turn {
+                    cx.page.scripts.parser_waited.set(waiting_since.elapsed());
+                    break StopReason::FrameWait;
+                }
             }
             continue;
         }

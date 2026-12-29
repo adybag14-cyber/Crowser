@@ -635,7 +635,20 @@ pub fn deliver(cx: &mut Cx<'_>, wait: Option<Duration>) -> usize {
     };
     for (token, result) in results {
         let streaming = result.as_ref().ok().and_then(|r| r.streaming).is_some();
-        page.net_started.borrow_mut().remove(&token);
+        // A response may already be waiting after other script or frame
+        // work. Account for the request's real elapsed time, including
+        // its final poll, without double-counting overlapping requests.
+        if let Some(started) = page.net_started.borrow_mut().remove(&token)
+            && matches!(
+                started.kind,
+                RequestKind::Script | RequestKind::Style | RequestKind::Document
+            )
+            && matches!(started.url.scheme(), "http" | "https")
+        {
+            page.clock.advance_to(
+                started.virtual_start + started.real_start.elapsed().as_secs_f64() * 1000.,
+            );
+        }
         let callback = page.net_callbacks.borrow_mut().remove(&token);
         if let Some(callback) = callback {
             let _span = crate::profile::span("step", || "network response".to_string());

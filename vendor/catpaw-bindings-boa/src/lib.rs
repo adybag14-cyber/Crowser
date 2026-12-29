@@ -365,6 +365,15 @@ impl BoaPage {
         document: Option<(url::Url, Rc<std::cell::RefCell<catpaw_dom::Dom>>)>,
     ) {
         let rt = &self.runtime;
+        // A paused parser may have already published a same-origin view.
+        // Preserve that document's identity at completion. A denied view
+        // always goes through prepare_view to revoke earlier access.
+        if let Some((_, source)) = &document
+            && rt.page.frames.viewing_source(owner, source)
+        {
+            catpaw_web::frames::refresh_presented(&rt.page, owner);
+            return;
+        }
         let initial_blank = document
             .as_ref()
             .is_some_and(|(url, _)| catpaw_web::frames::is_initial_blank(url));

@@ -712,6 +712,17 @@ impl FrameState {
         );
     }
 
+    /// Only reuse a view of the exact document the embedder just approved.
+    pub fn viewing_source(&self, element: NodeId, source: &Rc<RefCell<catpaw_dom::Dom>>) -> bool {
+        let Some(Some(doc)) = self.views.borrow().get(&element).copied() else {
+            return false;
+        };
+        self.mirrors
+            .borrow()
+            .get(&doc)
+            .is_some_and(|mirror| mirror.source.ptr_eq(&Rc::downgrade(source)))
+    }
+
     pub fn register_view(&self, element: NodeId, doc: NodeId) {
         self.views.borrow_mut().insert(element, Some(doc));
     }
@@ -1818,6 +1829,44 @@ impl DocumentMirror {
     }
 }
 
+/// The parent can adopt a script or one of its ancestors while the
+/// source parser is suspended. Only look in the current same-origin
+/// view and compare owner documents, not connectivity.
+pub(crate) fn script_adopted_from_view(page: &PageState, script: NodeId) -> bool {
+    let (Some(id), Some(parent)) = (page.frames.id(), page.frames.parent()) else {
+        return false;
+    };
+    let tree = page.frames.tree();
+    let Some(parent) = tree.borrow().active_document(parent) else {
+        return false;
+    };
+    let Some(element) = parent.frames.element_of(id) else {
+        return false;
+    };
+    let Some(Some(doc)) = parent.frames.views.borrow().get(&element).copied() else {
+        return false;
+    };
+    let mirrors = parent.frames.mirrors.borrow();
+    let Some(mirror) = mirrors.get(&doc) else {
+        return false;
+    };
+    if !mirror.source.ptr_eq(&Rc::downgrade(&page.dom)) || !tree.borrow().may_read(&parent, id) {
+        return false;
+    }
+    let Some(&node) = mirror.nodes.get(&script) else {
+        return false;
+    };
+    parent
+        .dom
+        .try_borrow()
+        .is_ok_and(|dom| dom.contains(node) && dom.owner_document(node) != doc)
+}
+
+/// Refresh a view after parsing resumes without replacing its nodes.
+pub fn refresh_presented(page: &PageState, element: NodeId) {
+    let _ = child_document(page, element);
+}
+
 pub(crate) fn refresh_query(page: &PageState, node: NodeId) {
     if page.frames.mirrors.borrow().is_empty() {
         return;
@@ -2175,6 +2224,34 @@ pub fn indexed_window(cx: &mut Cx<'_>, this: ObjectId, key: &str) -> Option<Wind
 fn writable_owner(page: &PageState, doc: NodeId) -> Option<NodeId> {
     let owner = page.frames.document_owner(doc)?;
     (child_document(page, owner) == Some(doc)).then_some(owner)
+}
+
+/// Consult only the current, permitted source of this document mirror.
+/// An initial, written, detached or superseded document has its own state.
+pub(crate) fn view_ready_state(
+    page: &PageState,
+    doc: NodeId,
+) -> Option<crate::generated::DocumentReadyState> {
+    let frames = &page.frames;
+    let element = frames.document_owner(doc)?;
+    let id = frames.child_of(element)?;
+    let tree = frames.tree();
+    let tree = tree.try_borrow().ok()?;
+    let peer = tree.active_document(id)?;
+    let dom = page.dom.try_borrow().ok()?;
+    if !dom.contains(element)
+        || !dom.is_connected(element)
+        || dom.attr(element, "sandbox").is_some_and(|tokens| {
+            !tokens
+                .split_ascii_whitespace()
+                .any(|s| s.eq_ignore_ascii_case("allow-same-origin"))
+        })
+        || !tree.may_read(page, id)
+        || !frames.viewing_source(element, &peer.dom)
+    {
+        return None;
+    }
+    Some(peer.document_state.try_borrow().ok()?.ready_state)
 }
 
 pub(crate) fn input_open(page: &PageState, doc: NodeId) -> bool {

@@ -812,7 +812,8 @@ impl web::DocumentImpl for Web {
             return Ok(if crate::frames::input_open(cx.page, this) {
                 DocumentReadyState::Loading
             } else {
-                DocumentReadyState::Complete
+                crate::frames::view_ready_state(cx.page, this)
+                    .unwrap_or(DocumentReadyState::Complete)
             });
         }
         Ok(cx.page.document_state.borrow().ready_state)

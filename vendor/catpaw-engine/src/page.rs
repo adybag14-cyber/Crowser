@@ -3145,15 +3145,16 @@ impl Page {
         // parents.
         let mut loaded = Vec::new();
         for frame in self.frames.iter_mut().filter(|f| !f.load_reported) {
-            if frame.boa.page().document_state.borrow().ready_state == DocumentReadyState::Complete
-            {
-                frame.load_reported = true;
+            let complete = frame.boa.page().document_state.borrow().ready_state
+                == DocumentReadyState::Complete;
+            if complete || scripting::take_partial_view(frame.boa.page()) {
+                frame.load_reported = complete;
                 if let Some(element) = frame.element {
-                    loaded.push((frame.parent, element, frame.id));
+                    loaded.push((frame.parent, element, frame.id, complete));
                 }
             }
         }
-        for (parent, element, child) in loaded {
+        for (parent, element, child, complete) in loaded {
             did = true;
             let Some(parent_state) = self.page_of(parent).cloned() else {
                 continue;
@@ -3196,7 +3197,9 @@ impl Page {
             if let Some(boa) = self.boa_of(parent) {
                 boa.present_frame(element, view);
             }
-            frames::frame_loaded(&parent_state, element);
+            if complete {
+                frames::frame_loaded(&parent_state, element);
+            }
         }
         for frame in &self.frames {
             if let Some(el) = frame.element
@@ -3215,6 +3218,22 @@ impl Page {
             return idle_report();
         };
         let report = boa.with_cx(|cx| event_loop::run(cx, limits));
+        let waited = scripting::take_parser_wait(boa.page());
+        // As with a document's own network wait, elapsed wall time is
+        // independent of the budget for jumping a virtual clock ahead.
+        // The scheduler slept on behalf of the entire ancestor chain.
+        if !waited.is_zero()
+            && let ScopeId::Frame(mut id) = scope
+        {
+            let tree = self.tree.borrow();
+            while let Some(parent) = tree.parent_of(id) {
+                let Some(page) = self.page_of(parent) else {
+                    break;
+                };
+                page.clock.account_network_wait(waited);
+                id = parent;
+            }
+        }
         if let ScopeId::Frame(frame) = scope
             && !self.inspector_worlds.is_empty()
         {
@@ -3286,7 +3305,9 @@ impl Page {
                 let reports = std::iter::once(&mut self.report)
                     .chain(self.frames.iter_mut().map(|f| &mut f.report))
                     .chain(self.workers.iter_mut().map(|w| &mut w.report));
-                for report in reports.filter(|r| r.stop == StopReason::Commands) {
+                for report in reports
+                    .filter(|r| matches!(r.stop, StopReason::Commands | StopReason::FrameWait))
+                {
                     report.stop = stop;
                 }
                 break;
@@ -3314,7 +3335,7 @@ impl Page {
                     },
                 );
                 steps_left = steps_left.saturating_sub(report.steps);
-                if progressed(&report) {
+                if progressed(&report) || report.stop == StopReason::FrameWait {
                     progress = true;
                 } else if report.stop == StopReason::VirtualBudget {
                     starved.push(scope);
