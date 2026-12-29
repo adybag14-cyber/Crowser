@@ -382,4 +382,21 @@ python3 -B tests/wpt/corner_report.py --lab "$TESTROOT"
 python3 -B tests/wpt/corner_report.py --check
 ```
 
-For the first build with contour painting, include `10` alongside `07 08` in the diagnostic loop, then append `--latest 10` to both report commands. Each release is matched to its own binary and unchanged full WPT report.
+For the first build with contour painting, include `10` alongside `07 08` in the diagnostic loop, then append `--latest 10` to both report commands. Use 07, 08, 10 and 12 and pass `--latest 12` to compare the later clipping fixes as well. Each release is matched to its own binary and unchanged full WPT report.
+
+## IndexedDB repeat checks
+
+For dev.12 the first run timed out on seven previously passing variants. Repeat both complete groups with the same IndexedDB manifest mount as above. Use two workers and run one group at a time. With `BINARY=independentjs12` and `VERSION=0.3.1-dev.12`, run the following inside the mounted lab.
+
+```sh
+./isolate.sh "$BINARY" testharness idb12multi 2 0 IndexedDB/idbindex-multientry
+./isolate.sh "$BINARY" testharness idb12small 2 0 IndexedDB/interleaved-cursors-small
+```
+
+After generating the primary and supplemental reports, run from the repository root.
+
+```sh
+python3 -B tests/wpt/indexed_repeat.py --version "$VERSION" --lab "$TESTROOT" --binary "$BINARY" --workers 2 \
+  --group idb12multi IndexedDB/idbindex-multientry --group idb12small IndexedDB/interleaved-cursors-small
+python3 -B tests/wpt/indexed_repeat.py --version "$VERSION" --check
+```

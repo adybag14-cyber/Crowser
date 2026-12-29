@@ -1,0 +1,14 @@
+{
+  "workers": 2,
+  "groups": [
+    {
+      "name": "idb12multi",
+      "prefix": "IndexedDB/idbindex-multientry"
+    },
+    {
+      "name": "idb12small",
+      "prefix": "IndexedDB/interleaved-cursors-small"
+    }
+  ],
+  "sha256": "7b490927d50ff411f26cb7b473febcf54fc9be97584f949c03779955add17fab"
+}

@@ -78,6 +78,8 @@ def main():
     if args.latest is not None:
         if args.latest <= 8:
             parser.error("Choose a later development build")
+        if args.latest > 10:
+            versions = (*versions, "0.3.1-dev.10")
         versions = (*versions, f"0.3.1-dev.{args.latest}")
     out = ROOT / versions[-1]
     audit = out / "corner-pixels.json.gz"

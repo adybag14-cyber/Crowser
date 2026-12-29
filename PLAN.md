@@ -889,3 +889,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [ ] Publish the final results and fast-forward the verified source on main. Remove only generated caches and obsolete diagnostic binaries and remeasure available storage.
 
 - [x] Validate the final dev.14 source under both the root suite and 68 DOM, style, layout and web library tests. Keep style invalidation for actual upgrades and compare their geometry to Chrome.
+
+- [x] Publish [dev.12 WPT](bench/wpt/0.3.1-dev.12/RECHECK.md), [retries](bench/wpt/0.3.1-dev.12/REGRESSIONS.md), [visible corner results](bench/wpt/0.3.1-dev.12/CORNERS.md), [IndexedDB repeats](bench/wpt/0.3.1-dev.12/indexed-db/REPEAT.md) and [DevTools timing](bench/dev/0.3.1-dev.12-cdp-latency.md). Compare main with the measured source.

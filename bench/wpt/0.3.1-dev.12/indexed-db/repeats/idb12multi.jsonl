@@ -1,0 +1,4 @@
+{"id":"IndexedDB/idbindex-multientry.any.html","pass":true,"total":3,"passed":3,"status":0,"ms":6847}
+{"id":"IndexedDB/idbindex-multientry.any.serviceworker.html","pass":true,"total":3,"passed":3,"status":0,"ms":8321}
+{"id":"IndexedDB/idbindex-multientry.any.sharedworker.html","pass":true,"total":3,"passed":3,"status":0,"ms":7108}
+{"id":"IndexedDB/idbindex-multientry.any.worker.html","pass":true,"total":3,"passed":3,"status":0,"ms":6901}

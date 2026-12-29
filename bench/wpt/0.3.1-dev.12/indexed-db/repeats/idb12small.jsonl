@@ -1,0 +1,4 @@
+{"id":"IndexedDB/interleaved-cursors-small.any.html","pass":true,"total":3,"passed":3,"status":0,"ms":20411}
+{"id":"IndexedDB/interleaved-cursors-small.any.serviceworker.html","pass":true,"total":3,"passed":3,"status":0,"ms":21862}
+{"id":"IndexedDB/interleaved-cursors-small.any.sharedworker.html","pass":true,"total":3,"passed":3,"status":0,"ms":20511}
+{"id":"IndexedDB/interleaved-cursors-small.any.worker.html","pass":true,"total":3,"passed":3,"status":0,"ms":20237}
