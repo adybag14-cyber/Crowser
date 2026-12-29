@@ -17451,3 +17451,149 @@ fn time_formatting_localizes_currency_and_accepts_temporal_values() {
         ])
     );
 }
+
+#[test]
+fn promise_keyed_results_are_ordered_and_keep_symbols_without_inheriting_then() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (async () => {
+          const token=Symbol("item"), calls=[];
+          const data=Object.create({inherited:4});
+          Object.defineProperties(data, {
+            visible:{enumerable:true,get(){calls.push("read");return Promise.resolve("yes")}},
+            hidden:{get(){throw Error("not enumerable")}},
+            ["__proto__"]:{value:2,enumerable:true},
+            [token]:{value:3,enumerable:true},
+          });
+          const result=await Promise.allKeyed(data);
+          const settled=await Promise.allSettledKeyed({a:Promise.reject(1), b:2});
+          let invalid, reason;
+          try{await Promise.allKeyed(null)}catch(e){invalid=e instanceof TypeError}
+          try{await Promise.allSettledKeyed({get first(){throw 9}})}catch(e){reason=e}
+          return [calls, Object.getPrototypeOf(result)===null, Reflect.ownKeys(result).map(String),
+            result.visible,result.__proto__,result[token], Object.getPrototypeOf(settled)===null,
+            settled.a.status,settled.a.reason,settled.b.status,settled.b.value,invalid,reason];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            ["read"],
+            true,
+            ["visible", "__proto__", "Symbol(item)"],
+            "yes",
+            2,
+            3,
+            true,
+            "rejected",
+            1,
+            "fulfilled",
+            2,
+            true,
+            9
+        ])
+    );
+}
+
+#[test]
+fn promise_try_resolves_same_constructor_after_callback_and_propagates_getter_errors() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (async () => {
+          const order=[];
+          class Sub extends Promise {
+            constructor(f){order.push("construct");super(f)}
+          }
+          const first=Sub.resolve("a");
+          order.length=0;
+          const same=Sub.try(()=>{order.push("same");return first});
+          const other=Sub.try((x,y)=>{order.push("call");return x+y},1,2);
+          const log=order.slice();
+          const bad=Promise.resolve(4);
+          Object.defineProperty(bad,"constructor",{get(){throw 5}});
+          let getter,rejected;
+          try{Promise.try(()=>bad)}catch(e){getter=e}
+          try{await Promise.try(()=>{throw 6})}catch(e){rejected=e}
+          return [same===first,other instanceof Sub,log,await other,getter,rejected];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([true, true, ["same", "call", "construct"], 3, 5, 6])
+    );
+}
+
+#[test]
+fn error_brand_is_independent_of_prototype_and_pause_ignores_arguments() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (() => {
+          const e=new RangeError();
+          Object.setPrototypeOf(e,null);
+          const fake=Object.create(Error.prototype);
+          const hostile={valueOf(){throw 1}, toString(){throw 2}};
+          return [Error.isError(e),Error.isError(new AggregateError([])),Error.isError(fake),
+            Error.isError(new Proxy(e,{})),Error.isError(null),Atomics.pause(hostile)===undefined,
+            Atomics.pause(-1)===undefined,Atomics.pause.length];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([true, true, false, false, false, true, true, 0])
+    );
+}
+
+#[test]
+fn data_view_metadata_tracks_bounds_while_reads_keep_throwing() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (() => {
+          const b=new ArrayBuffer(8,{maxByteLength:32});
+          const fixed=new DataView(b,2,4), tracked=new DataView(b,3);
+          const state=()=>[fixed.byteLength,fixed.byteOffset,tracked.byteLength,tracked.byteOffset];
+          const result=[state()];
+          b.resize(4); result.push(state());
+          try{fixed.getInt8(0)}catch(e){result.push(e.name)}
+          b.resize(2); result.push(state());
+          b.resize(11); result.push(state());
+          b.transfer(); result.push(state());
+          try{tracked.setInt8(0,1)}catch(e){result.push(e.name)}
+          try{Object.getOwnPropertyDescriptor(DataView.prototype,"byteLength").get.call({})}
+          catch(e){result.push(e.name)}
+          return result;
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            [4, 2, 5, 3],
+            [0, 0, 1, 3],
+            "TypeError",
+            [0, 0, 0, 0],
+            [4, 2, 8, 3],
+            [0, 0, 0, 0],
+            "TypeError",
+            "TypeError"
+        ])
+    );
+}

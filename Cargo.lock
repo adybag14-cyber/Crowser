@@ -1009,7 +1009,7 @@ checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
 name = "crowser"
-version = "0.3.2-dev.9"
+version = "0.3.2-dev.10"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

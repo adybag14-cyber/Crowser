@@ -977,3 +977,7 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [ ] Recheck runtime and memory on the updated engine against the same executable digests and fixture inputs. Record clean wins, regressions and inconclusive timings separately.
 
 - [x] Measure the detached attribute pool in a diagnostic run, recheck mutations and verify upstream duration inputs including exact subsecond values.
+
+- [x] Verify all 727 WebDriver files on the optimized dev.7 engine and repeat the four-group comparison with Chrome and Blood.
+
+- [x] Verify the keyed Promise operations and Promise.try against all 104 URLs in the pinned prefixes.

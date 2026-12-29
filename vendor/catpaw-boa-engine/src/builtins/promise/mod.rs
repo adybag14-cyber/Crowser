@@ -7,9 +7,7 @@ use super::{
     BuiltInBuilder, BuiltInConstructor, IntrinsicObject,
     iterable::{IteratorHint, IteratorRecord},
 };
-#[cfg(feature = "experimental")]
 use crate::object::internal_methods::InternalMethodPropertyContext;
-#[cfg(feature = "experimental")]
 use crate::property::PropertyKey;
 use crate::{
     Context, JsArgs, JsError, JsExpect, JsResult, JsString,
@@ -31,7 +29,6 @@ use crate::{
 };
 use boa_gc::{Finalize, Gc, GcRefCell, Trace, custom_trace};
 use boa_macros::JsData;
-#[cfg(feature = "experimental")]
 use std::cell::RefCell;
 use std::{cell::Cell, rc::Rc};
 
@@ -368,7 +365,6 @@ impl IntrinsicObject for Promise {
                 Attribute::READONLY | Attribute::NON_ENUMERABLE | Attribute::CONFIGURABLE,
             );
 
-        #[cfg(feature = "experimental")]
         let builder = builder
             .static_method(Self::all_keyed, js_string!("allKeyed"), 1)
             .static_method(Self::all_settled_keyed, js_string!("allSettledKeyed"), 1);
@@ -476,10 +472,10 @@ impl Promise {
 
     /// [`Promise.try ( callbackfn, ...args )`][spec]
     ///
-    /// Calls the given function and returns a new promise that is resolved if the function
-    /// completes normally and rejected if it throws.
+    /// Resolves the callback result through the receiver's constructor,
+    /// preserving a promise which already has that constructor.
     ///
-    /// [spec]: https://tc39.es/proposal-promise-try/#sec-promise.try
+    /// [spec]: https://tc39.es/ecma262/#sec-promise.try
     pub(crate) fn r#try(
         this: &JsValue,
         args: &[JsValue],
@@ -494,37 +490,13 @@ impl Promise {
             JsNativeError::typ().with_message("Promise.try() called on a non-object")
         })?;
 
-        // 3. Let promiseCapability be ? NewPromiseCapability(C).
-        let promise_capability = PromiseCapability::new(&c, context)?;
-
-        // 4. Let status be Completion(Call(callbackfn, undefined, args)).
-        let status = callback.call(&JsValue::undefined(), callback_args, context);
-
-        match status {
-            // 5. If status is an abrupt completion, then
-            Err(err) => {
-                let value = err.into_opaque(context)?;
-
-                // a. Perform ? Call(promiseCapability.[[Reject]], undefined, « status.[[Value]] »).
-                promise_capability.functions.reject.call(
-                    &JsValue::undefined(),
-                    &[value],
-                    context,
-                )?;
-            }
-            // 6. Else,
-            Ok(value) => {
-                // a. Perform ? Call(promiseCapability.[[Resolve]], undefined, « status.[[Value]] »).
-                promise_capability.functions.resolve.call(
-                    &JsValue::undefined(),
-                    &[value],
-                    context,
-                )?;
-            }
+        // The callback runs before constructing a result capability. A
+        // throwing constructor getter on a returned promise is observable.
+        match callback.call(&JsValue::undefined(), callback_args, context) {
+            Ok(value) => Self::promise_resolve(&c, value, context),
+            Err(error) => Self::promise_reject(&c, error, context),
         }
-
-        // 7. Return promiseCapability.[[Promise]].
-        Ok(promise_capability.promise.clone().into())
+        .map(JsValue::from)
     }
 
     /// [`Promise.withResolvers ( )`][spec]
@@ -1110,7 +1082,6 @@ impl Promise {
     ///  - [TC39 proposal spec][spec]
     ///
     /// [spec]: https://tc39.es/proposal-await-dictionary/#sec-promise.allkeyed
-    #[cfg(feature = "experimental")]
     pub(crate) fn all_keyed(
         this: &JsValue,
         args: &[JsValue],
@@ -1125,7 +1096,6 @@ impl Promise {
     ///  - [TC39 proposal spec][spec]
     ///
     /// [spec]: https://tc39.es/proposal-await-dictionary/#sec-promise.allsettledkeyed
-    #[cfg(feature = "experimental")]
     pub(crate) fn all_settled_keyed(
         this: &JsValue,
         args: &[JsValue],
@@ -1141,7 +1111,6 @@ impl Promise {
     }
 
     /// Shared entry-point logic for `Promise.allKeyed` and `Promise.allSettledKeyed`.
-    #[cfg(feature = "experimental")]
     fn keyed_common(
         this: &JsValue,
         args: &[JsValue],
@@ -1204,7 +1173,6 @@ impl Promise {
     ///  - [TC39 proposal spec][spec]
     ///
     /// [spec]: https://tc39.es/proposal-await-dictionary/#sec-performpromiseallkeyed
-    #[cfg(feature = "experimental")]
     fn perform_promise_all_keyed(
         variant: KeyedVariant,
         promises: &JsObject,
@@ -2733,7 +2701,6 @@ fn new_promise_resolve_thenable_job(
     PromiseJob::with_realm(job, realm)
 }
 
-#[cfg(feature = "experimental")]
 /// Variant for the `PerformPromiseAllKeyed` algorithm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum KeyedVariant {
@@ -2743,7 +2710,6 @@ enum KeyedVariant {
     AllSettled,
 }
 
-#[cfg(feature = "experimental")]
 /// `CreateKeyedPromiseCombinatorResultObject ( keys, values )`
 ///
 /// Creates a null-prototype object with data properties mapping keys to values.

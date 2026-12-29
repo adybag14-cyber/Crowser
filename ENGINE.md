@@ -1083,3 +1083,11 @@ In the cross-window registry, private indices refer to weak imports and leases. 
 ### Detached DOM attribute storage
 
 When an element leaves the mounted tree, the arena may share its attribute data with equivalent detached nodes. A matching fingerprint triggers an equality check. Externally visible changes copy shared data before mutation. The lookup table holds weak references with a fixed capacity, so it cannot keep dead attributes alive. Native node identities and attribute order stay independent.
+
+### Locale-aware formatting
+
+The JavaScript engine uses ICU4X to format relative time, durations, currency and a subset of units. Date and time values use native Temporal fields when available. Formatting preserves signed zero and handles valid subsecond fields larger than a 64-bit integer. The supported-value catalogs come from pinned CLDR archives and can be regenerated with `packaging/intl_data.py`. Number ranges, some units, notation, precision and locale data coverage remain incomplete.
+
+### Promise and binary view semantics
+
+Promise.allKeyed and Promise.allSettledKeyed preserve enumerable own keys, including symbols, in a null-prototype result. Promise.try runs the callback before allocating a capability, and lets a promise with the same constructor retain identity. Error.isError checks the native brand. Atomics.pause issues one processor hint. DataView reports zero length and offset while detached or out of bounds. Reads and writes continue to reject invalid access.
