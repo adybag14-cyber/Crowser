@@ -128,6 +128,11 @@ def main():
     before,latest,control=previous[0],current[0],blood[0]
     gaps=any(row["need"] for row in results.values())
     extra=[]
+    if args.version=="0.3.1-dev.2":
+        extra.append('- The native 8808895 checkpoint includes VM callbacks, object creation, DOM collections, shadow event paths, text reuse and loading-document navigation. Parser scheduling work began after this snapshot.')
+        extra.append('- The [second reference runs](RECHECK.md) use the same Blood and Chrome measurements as the release recheck. See the [JavaScript measurements](../../js/0.3.1-dev.2/README.md), [frameworks](../../js/0.3.1-dev.2/FRAMEWORKS.md) and [persistent controller](../../dev/0.3.1-dev.2-cdp-latency.md).')
+        extra.append('- The [lost-file repeat](REGRESSIONS.md) leaves every initial result intact. Concurrent development may affect deadlines.')
+        extra.append("- Against 0.3.0 the only lost pass was the XHR byte-order-mark file. The [four isolated repeats](xhr-repeats.csv) ran that file and its worker variant on 8808895 with one worker. Against dev.1, the only lost pass was the corresponding Fetch test. Both full-run failures remain in the totals.")
     if args.version=="0.3.1-dev.1":
         extra.append('The native 9e185b9 checkpoint introduces changes to JavaScript class initialization, property reads, array iteration, sorting, JSON and layout. Work on for-in loops came later.')
         extra.append('See the [fresh control check](RECHECK.md) and [independent script measurements](../../js/0.3.1-dev.1/README.md). Concurrent development can affect file deadlines.')

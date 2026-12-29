@@ -1,0 +1,2 @@
+kind,id,previous,full,repeat,ms
+testharness,fetch/api/basic/split-byte-order-mark.any.html,pass,fail,pass,1121

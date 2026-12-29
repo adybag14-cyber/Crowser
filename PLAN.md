@@ -778,3 +778,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Run [dev.2 interaction](bench/js/0.3.1-dev.2/README.md), [framework](bench/js/0.3.1-dev.2/FRAMEWORKS.md) and [language](bench/js/0.3.1-dev.2/TEST262.md) checks. Keep the Svelte regression visible.
 
 - [x] Check all 13 viewport state changes, CSSOM mutation order, prototype identity, numeric ordering, line placement and DOM journal rollover for the third native build.
+
+- [x] Publish [the second native WPT check](bench/wpt/0.3.1-dev.2/RECHECK.md), [Fetch repeat](bench/wpt/0.3.1-dev.2/REGRESSIONS.md), [separate XHR repeats](bench/wpt/0.3.1-dev.2/xhr-repeats.csv) and [DevTools sample](bench/dev/0.3.1-dev.2-cdp-latency.md).

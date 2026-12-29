@@ -1,0 +1,9 @@
+run,id,pass,passed,total,ms
+1,xhr/split-byte-order-mark.any.html,True,4,4,888
+1,xhr/split-byte-order-mark.any.worker.html,True,4,4,939
+2,xhr/split-byte-order-mark.any.html,True,4,4,900
+2,xhr/split-byte-order-mark.any.worker.html,True,4,4,944
+3,xhr/split-byte-order-mark.any.html,True,4,4,893
+3,xhr/split-byte-order-mark.any.worker.html,True,4,4,939
+4,xhr/split-byte-order-mark.any.html,True,4,4,903
+4,xhr/split-byte-order-mark.any.worker.html,True,4,4,948
