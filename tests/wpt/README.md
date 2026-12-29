@@ -381,3 +381,5 @@ cp tests/wpt/corner_pixels.mjs bench/js/transport.mjs "$TESTROOT/js301/runner/"
 python3 -B tests/wpt/corner_report.py --lab "$TESTROOT"
 python3 -B tests/wpt/corner_report.py --check
 ```
+
+For the first build with contour painting, include `10` alongside `07 08` in the diagnostic loop, then append `--latest 10` to both report commands. Each release is matched to its own binary and unchanged full WPT report.

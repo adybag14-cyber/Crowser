@@ -9,12 +9,12 @@ from compare import ROOT, read
 
 PREFIX = "css/css-borders/corner-shape/render-corner-shape.html?"
 VERSIONS = ("0.3.1-dev.7", "0.3.1-dev.8")
-OUT = ROOT / VERSIONS[-1]
 
 
-def export(lab):
+def export(lab, versions):
     raw = {}
-    for index, version in enumerate(VERSIONS, 7):
+    for version in versions:
+        index = int(version.split(".")[-1])
         binary = lab / f"independentjs{index:02}"
         sha = hashlib.sha256(binary.read_bytes()).hexdigest()
         if sha != read(version)[0]["crowser_sha256"]:
@@ -25,7 +25,7 @@ def export(lab):
     return gzip.compress(json.dumps(raw, sort_keys=True, separators=(",", ":")).encode(), mtime=0)
 
 
-def render(raw):
+def render(raw, versions):
     lines = [
         "# Visible output on CSS corner shapes", "",
         "The pinned main inventory contains 113 variants of the same test. Each constructs an element and "
@@ -36,7 +36,7 @@ def render(raw):
         "| --- | ---: | ---: | ---: | ---: | ---: |",
     ]
     data = json.loads(gzip.decompress(raw))
-    for version in VERSIONS:
+    for version in versions:
         meta, primary = read(version)
         records = data[version]["rows"]
         keys = sorted(path for kind,path in primary if kind=="reftest" and path.startswith(PREFIX))
@@ -70,13 +70,20 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--lab", type=Path)
     parser.add_argument("--check", action="store_true")
+    parser.add_argument("--latest", type=int, help="Compare an additional later development build")
     args = parser.parse_args()
     if args.check == bool(args.lab):
         parser.error("Choose either --lab DIRECTORY or --check")
-    audit = OUT / "corner-pixels.json.gz"
-    report = OUT / "CORNERS.md"
-    raw = audit.read_bytes() if args.check else export(args.lab)
-    text = render(raw)
+    versions = VERSIONS
+    if args.latest is not None:
+        if args.latest <= 8:
+            parser.error("Choose a later development build")
+        versions = (*versions, f"0.3.1-dev.{args.latest}")
+    out = ROOT / versions[-1]
+    audit = out / "corner-pixels.json.gz"
+    report = out / "CORNERS.md"
+    raw = audit.read_bytes() if args.check else export(args.lab, versions)
+    text = render(raw, versions)
     if args.check:
         if report.read_text(encoding="utf8") != text:
             raise ValueError("Stale corner audit")

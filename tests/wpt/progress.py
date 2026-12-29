@@ -128,6 +128,10 @@ def main():
     before,latest,control=previous[0],current[0],blood[0]
     gaps=any(row["need"] for row in results.values())
     extra=[]
+    if args.version=="0.3.1-dev.10":
+        extra.append('- Native 7eb24d7 adds localized text layout, CSS superellipse contours, ordered database scheduling and immutable record snapshots. The callback decoder accepts the two-parameter instruction introduced in dev.9.')
+        extra.append('- See [repeated controls](RECHECK.md), [same-file coverage](COVERAGE.md), [retries](REGRESSIONS.md), [IndexedDB](indexed-db/README.md) and [visible corner rendering](CORNERS.md).')
+        extra.append('- See [JavaScript results](../../js/0.3.1-dev.10/README.md), [the comparison to dev.8](../../js/0.3.1-dev.10/PAIRED-0.3.1-dev.8.md) and [DevTools measurements](../../dev/0.3.1-dev.10-cdp-latency.md).')
     if args.version=="0.3.1-dev.9":
         extra.append('- Native 41641b3 adds conditional branches, paired argument transfers, direct slot reads, event path reuse and nested text alignment.')
         extra.append('- See [the repeated controls](RECHECK.md), [coverage](COVERAGE.md), [lost-file replays](REGRESSIONS.md), [IndexedDB](indexed-db/README.md), [JavaScript results](../../js/0.3.1-dev.9/README.md) and [DevTools measurements](../../dev/0.3.1-dev.9-cdp-latency.md).')

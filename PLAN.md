@@ -855,7 +855,7 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 
 ### Final five hours
 
-- [ ] Verify dev.10's repaired numeric comparison and text reflow against both dev.8 and dev.9. Record all native timings and the remaining per-file Blood and Chrome gaps, including the IndexedDB supplement.
+- [x] Verify dev.10's repaired numeric comparison and text reflow against both dev.8 and dev.9. Record all native timings and the remaining per-file Blood and Chrome gaps, including the IndexedDB supplement.
 - [ ] Compare dev.11's direct JavaScript calls, fragment parsing, CSS positioning and geometry on the unchanged applications, script selections and WPT lists. Retain all failed IDs even when a replay passes.
 - [ ] Measure standard DOM collection iteration and weak symbol references. Preserve author-defined accessors, dynamic mutations and normal proxy behavior. Check the remaining visual corner and database misses with the same deadlines.
 - [ ] Prioritize the slowest interactions on the final native build. Repeat the controller, command-line, framework, browser and coverage reports. Verify the final fast-forward on GitHub. Remove temporary profiling and build files while retaining source, raw results and the portable release.
@@ -865,3 +865,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Check WeakRef lifetime, iterator observers, clipped radii, curve joins and inert request state after frame removal. Keep the diagnostic profiler separate from all measured releases.
 
 - [x] Run the 113-case corner audit, restore exact stationary shape interpolation, test attribute behavior against Chrome and verify local assignments and adjacent VM instructions. Check dev.12 again on the native build.
+
+- [x] Publish dev.10 [matched WPT comparison](bench/wpt/0.3.1-dev.10/RECHECK.md), [same-file gaps](bench/wpt/0.3.1-dev.10/COVERAGE.md), [visible corner audit](bench/wpt/0.3.1-dev.10/CORNERS.md), [IndexedDB](bench/wpt/0.3.1-dev.10/indexed-db/README.md) and [DevTools timings](bench/dev/0.3.1-dev.10-cdp-latency.md). Verify main through dev.10.
