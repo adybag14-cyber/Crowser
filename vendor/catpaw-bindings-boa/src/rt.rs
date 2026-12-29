@@ -15,10 +15,10 @@ use std::rc::Rc;
 
 use boa_engine::builtins::promise::ResolvingFunctions;
 use boa_engine::native_function::NativeFunctionPointer;
-use boa_engine::object::FunctionObjectBuilder;
 use boa_engine::object::builtins::{
     AlignedVec, JsArray, JsArrayBuffer, JsDataView, JsPromise, JsProxy, JsTypedArray, JsUint8Array,
 };
+use boa_engine::object::{FunctionObjectBuilder, WeakJsObject};
 use boa_engine::property::{PropertyDescriptor, PropertyKey};
 use boa_engine::{
     Context, Finalize, JsData, JsError, JsNativeError, JsObject, JsResult, JsString, JsSymbol,
@@ -192,8 +192,8 @@ struct NodeSlot {
 }
 
 struct ObjectSlot {
-    /// A `WeakRef` to the wrapper.
-    weak: JsObject,
+    /// A GC weak reference, private to this page.
+    weak: WeakJsObject,
     /// The wrapper itself, while the object is pinned.
     strong: Option<JsObject>,
     cache: SameObjectCache,
@@ -846,14 +846,10 @@ impl Runtime {
         Ok(proxy.into())
     }
 
-    fn register_object(&self, id: ObjectId, wrapper: &JsObject, ctx: &mut Context) -> JsResult<()> {
-        let constructor = self.weak_ref.borrow().as_ref().map(|(c, _)| c.clone());
-        let weak = match constructor {
-            Some(c) => c.construct(&[wrapper.clone().into()], None, ctx)?,
-            // Before the realm is fully set up: hold the wrapper strongly.
-            None => wrapper.clone(),
-        };
+    fn register_object(&self, id: ObjectId, wrapper: &JsObject, ctx: &mut Context) {
+        // During startup some platform objects exist before realm installation.
         let pinned = self.page.is_pinned(id) || self.weak_ref.borrow().is_none();
+        let weak = WeakJsObject::new(wrapper, ctx);
         self.objects.borrow_mut().insert(
             id,
             ObjectSlot {
@@ -862,16 +858,12 @@ impl Runtime {
                 cache: Vec::new(),
             },
         );
-        Ok(())
     }
 
     fn live_wrapper(&self, id: ObjectId, ctx: &mut Context) -> Option<JsObject> {
-        let (strong, weak) = {
-            let objects = self.objects.borrow();
-            let slot = objects.get(&id)?;
-            (slot.strong.clone(), slot.weak.clone())
-        };
-        strong.or_else(|| self.weak_deref(&weak, ctx))
+        let objects = self.objects.borrow();
+        let slot = objects.get(&id)?;
+        slot.strong.clone().or_else(|| slot.weak.deref(ctx))
     }
 
     /// The wrapper of a platform object, created on first use.
@@ -883,7 +875,7 @@ impl Runtime {
             return Ok(JsValue::null());
         };
         let wrapper = self.create_object_wrapper(id, iface, None, ctx)?;
-        self.register_object(id, &wrapper, ctx)?;
+        self.register_object(id, &wrapper, ctx);
         Ok(wrapper.into())
     }
 
@@ -923,7 +915,7 @@ impl Runtime {
     /// Frees the platform objects whose wrappers have been collected.
     pub(crate) fn sweep(&self, ctx: &mut Context) {
         self.peers.sweep();
-        let candidates: Vec<(ObjectId, JsObject)> = self
+        let candidates: Vec<(ObjectId, WeakJsObject)> = self
             .objects
             .borrow()
             .iter()
@@ -931,7 +923,7 @@ impl Runtime {
             .map(|(id, slot)| (*id, slot.weak.clone()))
             .collect();
         for (id, weak) in candidates {
-            if self.weak_deref(&weak, ctx).is_some() || self.page.is_pinned(id) {
+            if weak.deref(ctx).is_some() || self.page.is_pinned(id) {
                 continue;
             }
             self.objects.borrow_mut().remove(&id);
@@ -1882,7 +1874,7 @@ pub fn wrap_constructed_object(
     let proto = prototype_from_new_target(new_target, ctx)?;
     let iface = rt.page.interface_of(id).unwrap_or(iface);
     let wrapper = rt.create_object_wrapper(id, iface, proto, ctx)?;
-    rt.register_object(id, &wrapper, ctx)?;
+    rt.register_object(id, &wrapper, ctx);
     Ok(wrapper.into())
 }
 

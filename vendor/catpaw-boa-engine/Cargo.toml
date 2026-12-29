@@ -362,6 +362,9 @@ version = "1.0.151"
 [dependencies.small_btree]
 version = "~0.1.0"
 
+[dependencies.smallvec]
+version = "1"
+
 [dependencies.static_assertions]
 version = "1.1.0"
 

@@ -355,7 +355,21 @@ impl ScriptHost for BoaHost<'_> {
         }
         let target = rt::rooted(&callback.root);
         let mut this_js = self.js_value(this);
-        let args_js: Vec<JsValue> = args.iter().map(|a| self.js_value(a)).collect();
+        // Preserve conversion order before resolving handleEvent. Most
+        // listeners receive one argument and need no heap buffer.
+        let single;
+        let many;
+        let args_js: &[JsValue] = match args {
+            [] => &[],
+            [arg] => {
+                single = self.js_value(arg);
+                std::slice::from_ref(&single)
+            }
+            _ => {
+                many = args.iter().map(|a| self.js_value(a)).collect::<Vec<_>>();
+                &many
+            }
+        };
 
         let mut function = target.clone();
         if let CallbackKind::Interface(method) = callback.kind
@@ -376,7 +390,7 @@ impl ScriptHost for BoaHost<'_> {
         };
 
         self.enter();
-        let result = function.call(&this_js, &args_js, self.ctx);
+        let result = function.call(&this_js, args_js, self.ctx);
         let out = self.finish(result);
         self.leave();
         out

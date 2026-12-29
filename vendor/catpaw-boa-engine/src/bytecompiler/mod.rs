@@ -1014,6 +1014,16 @@ impl<'ctx> ByteCompiler<'ctx> {
         value: &Register,
         ident: Sym,
     ) {
+        self.emit_get_named_operand(dst, receiver, value.variable(), ident);
+    }
+
+    fn emit_get_named_operand(
+        &mut self,
+        dst: &Register,
+        receiver: Option<&Register>,
+        value: RegisterOperand,
+        ident: Sym,
+    ) {
         let ic_index = self.ic.len() as u32;
 
         let name_index = self.get_or_insert_name(ident);
@@ -1026,21 +1036,15 @@ impl<'ctx> ByteCompiler<'ctx> {
             self.bytecode.emit_get_property_by_name_with_this(
                 dst.variable(),
                 receiver.variable(),
-                value.variable(),
+                value,
                 ic_index.into(),
             );
         } else if name == &StaticJsStrings::LENGTH {
-            self.bytecode.emit_get_length_property(
-                dst.variable(),
-                value.variable(),
-                ic_index.into(),
-            );
+            self.bytecode
+                .emit_get_length_property(dst.variable(), value, ic_index.into());
         } else {
-            self.bytecode.emit_get_property_by_name(
-                dst.variable(),
-                value.variable(),
-                ic_index.into(),
-            );
+            self.bytecode
+                .emit_get_property_by_name(dst.variable(), value, ic_index.into());
         }
     }
 
@@ -1484,26 +1488,28 @@ impl<'ctx> ByteCompiler<'ctx> {
                 PropertyAccess::Simple(access) => {
                     let mut compiler = self.position_guard(access.field());
 
-                    let object = compiler.register_allocator.alloc();
-                    compiler.compile_expr(access.target(), &object);
-
                     match access.field() {
                         PropertyAccessField::Const(ident) => {
-                            compiler.emit_get_property_by_name(dst, None, &object, ident.sym());
+                            compiler.compile_expr_operand(access.target(), |compiler, object| {
+                                compiler.emit_get_named_operand(dst, None, object, ident.sym());
+                            });
                         }
                         PropertyAccessField::Expr(expr) => {
-                            let key = compiler.register_allocator.alloc();
-                            compiler.compile_expr(expr, &key);
-                            compiler.bytecode.emit_get_property_by_value(
-                                dst.variable(),
-                                key.variable(),
-                                object.variable(),
-                                object.variable(),
-                            );
-                            compiler.register_allocator.dealloc(key);
+                            // Evaluating the key may reassign the base, so
+                            // preserve that value before evaluating the key.
+                            let object = compiler.register_allocator.alloc();
+                            compiler.compile_expr(access.target(), &object);
+                            compiler.compile_expr_operand(expr, |compiler, key| {
+                                compiler.bytecode.emit_get_property_by_value(
+                                    dst.variable(),
+                                    key,
+                                    object.variable(),
+                                    object.variable(),
+                                );
+                            });
+                            compiler.register_allocator.dealloc(object);
                         }
                     }
-                    compiler.register_allocator.dealloc(object);
                 }
                 PropertyAccess::Private(access) => {
                     let mut compiler = self.position_guard(access.field());

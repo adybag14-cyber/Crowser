@@ -43,10 +43,10 @@ pub use {
 pub(crate) use code_block::GlobalFunctionBinding;
 
 mod call_frame;
-/// Function-level counters and debugger source metadata.
-pub mod coverage;
 mod code_block;
 mod completion_record;
+/// Function-level counters and debugger source metadata.
+pub mod coverage;
 mod inline_cache;
 mod runtime_limits;
 
@@ -227,9 +227,16 @@ impl Stack {
     pub(crate) fn calling_convention_pop_arguments(
         &mut self,
         argument_count: usize,
-    ) -> Vec<JsValue> {
+    ) -> smallvec::SmallVec<[JsValue; 4]> {
         let index = self.stack.len() - argument_count;
-        self.stack.split_off(index)
+        // The VM stack is available to the callee, including arbitrary
+        // recursive JS callbacks. Move common short argument lists to
+        // independent inline storage before exposing the context.
+        if argument_count <= 4 {
+            self.stack.drain(index..).collect()
+        } else {
+            smallvec::SmallVec::from_vec(self.stack.split_off(index))
+        }
     }
 
     /// Push the function arguments according to the calling convention.
@@ -805,7 +812,11 @@ impl Context {
             if self.deadline_countdown == 0 {
                 self.deadline_countdown = Self::DEADLINE_CHECK_INTERVAL;
                 if std::time::Instant::now() >= deadline
-                    || self.host_interrupt.as_ref().is_some_and(|stop|stop.load(std::sync::atomic::Ordering::Acquire)) {
+                    || self
+                        .host_interrupt
+                        .as_ref()
+                        .is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire))
+                {
                     return ControlFlow::Break(CompletionRecord::Throw(
                         crate::error::EngineError::DeadlinePassed.into(),
                     ));

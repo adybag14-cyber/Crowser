@@ -11531,3 +11531,162 @@ fn for_in_checks_deletions_shadows_indices_and_proxy_prototypes() {
         ])
     );
 }
+
+#[test]
+fn argument_and_property_operands_preserve_reentry_defaults_and_aliasing() {
+    let got = json(&[
+        "eval",
+        "--html",
+        "<body>",
+        "--script",
+        r#"
+        function plain(a,b,c){return [a.id,b,c===undefined]}
+        function defaults(a,b=a*3,c=b+1){return [a,b,c]}
+        function destruct({x},...rest){return [x,rest.length,rest[1]]}
+        function mapped(a,b){a=2;arguments[1]=4;return [arguments[0],b]}
+        function closed(a){return () => ++a}
+        function useComputed(o,key){return [o[(o={x:5},key)],o[key]]}
+        function shorthand(base){return base.x + base.y}
+        function duplicate(a,a){return a}
+        let tdz=false;try{(function(a=b,b=2){}())}catch(e){tdz=e instanceof ReferenceError}
+        const f=closed(7);
+        const attrs={get x(){this.y+=1;return 3},y:4};
+        const getter={get v(){return [3,2,1].sort((a,b)=>Math.sign(a-b)).join('')}};
+        let called=0;
+        const many=Array.of(0,1,2,3,4,5,6,7,8).map(function(x,i,a){
+           called++;if(i===0)try{JSON.parse('{')}catch{};return x*2+a.length
+        });
+        const copied=Object.assign({},getter);
+        [plain({id:6},2),defaults(2),destruct({x:1},3,5),mapped(6,7),f(),f(),
+         useComputed({x:4},'x'),shorthand(attrs),duplicate(6,9),tdz,many[8],
+         called,copied.v,Math.max(1,3,2,5),Math.min(9,4,8,3,1,5),eval('23 + 2')]
+        "#,
+    ]);
+    assert_eq!(
+        got,
+        json!([
+            [6, 2, true],
+            [2, 6, 7],
+            [1, 2, 5],
+            [2, 4],
+            8,
+            9,
+            [4, 5],
+            8,
+            9,
+            true,
+            25,
+            9,
+            "123",
+            5,
+            1,
+            25
+        ])
+    );
+}
+
+#[test]
+fn retained_event_objects_keep_their_wrappers_across_redispatch_and_nested_events() {
+    let got = json(&[
+        "eval",
+        "--html",
+        "<button id=a>child</button>",
+        "--script",
+        r#"
+        const a = document.getElementById('a'), data={}, evt=new CustomEvent('go',{detail:data,bubbles:true});
+        let count=0;
+        const original=new WeakRef(evt);
+        const prior=WeakRef.prototype.deref;
+        const kept=[];
+        const secondary=new Event('other');
+        let ok=true;
+        a.addEventListener('other',e=>{ok&&=e===secondary && e.currentTarget===a;});
+        document.addEventListener('go',e=>{
+            ok&&=e===evt && e.currentTarget===document && e.target===a && e.detail===data;
+            count++;a.dispatchEvent(secondary);
+            ok&&=e.currentTarget===document;
+        });
+        WeakRef.prototype.deref=()=>{throw Error('observable weak dereference')};
+        try {
+           for(let i=0;i<20;i++) {
+               kept.push(new Event('change'));
+               a.dispatchEvent(evt);
+           }
+        } finally { WeakRef.prototype.deref=prior }
+        [ok,count,evt.currentTarget===null,original.deref()===evt,new Set(kept).size]
+        "#,
+    ]);
+    assert_eq!(got, json!([true, 20, true, true, 20]));
+}
+
+#[test]
+fn slots_and_closed_event_paths_are_snapshotted_before_callbacks() {
+    let got = json(&[
+        "eval",
+        "--html",
+        "<body>",
+        "--script",
+        r#"(()=>{
+const host=document.createElement('div'), item=document.createElement('p');
+const root=host.attachShadow({mode:'closed'}),slot=document.createElement('slot');
+host.append(item);root.append(slot);
+const info=[], names=new Map([[item,'item'],[slot,'slot'],[root,'root'],[host,'host']]);
+for(const t of [item,slot,root,host])t.addEventListener('probe',e=>{
+ info.push([names.get(e.currentTarget),names.get(e.target),e.eventPhase,e.composedPath().map(x=>names.get(x)).join('.')]);
+ if(t===item)slot.remove();
+});
+const first=new CustomEvent('probe',{bubbles:true,composed:false});item.dispatchEvent(first);
+const child=document.createElement('span');root.appendChild(child);names.set(child,'child');
+const second=new Event('probe',{bubbles:true,composed:true});child.dispatchEvent(second);
+return [info,first.target===item,second.target===host,second.composedPath().length];
+})()"#,
+    ]);
+    assert_eq!(
+        got,
+        json!([
+            [
+                ["item", "item", 2, "item.host"],
+                ["slot", "item", 3, "item.slot.root.host"],
+                ["root", "item", 3, "item.slot.root.host"],
+                ["host", "item", 3, "item.host"],
+                ["root", "child", 3, "child.root.host"],
+                ["host", "host", 2, "host"]
+            ],
+            true,
+            true,
+            0
+        ])
+    );
+}
+
+#[test]
+fn events_snapshot_legacy_visibility_and_retarget_identical_endpoints() {
+    let got = json(&[
+        "eval",
+        "--html",
+        "<body>",
+        "--script",
+        r#"
+      const host=document.createElement('div'),node=document.createElement('div');
+      host.appendChild(node);
+      const shadow=host.attachShadow({mode:'open'});
+      const out=[];
+      node.addEventListener('move',e=>{out.push(window.event===e);shadow.append(node)});
+      node.addEventListener('move',e=>out.push(window.event===e));
+      const move=new MouseEvent('move',{relatedTarget:host});node.dispatchEvent(move);
+      out.push(move.target===node,move.relatedTarget===host);
+      const focus=new FocusEvent('probe',{composed:true,bubbles:true,relatedTarget:node});
+      for (const item of [node,shadow,host])item.addEventListener('probe',e=>{
+          out.push(e.target===node,e.relatedTarget===node,e.composedPath().length);
+      });
+      node.dispatchEvent(focus);
+      out.push(focus.target===null,focus.relatedTarget===null);
+      out"#,
+    ]);
+    assert_eq!(
+        got,
+        json!([
+            true, true, true, true, true, true, 2, true, true, 2, true, true
+        ])
+    );
+}

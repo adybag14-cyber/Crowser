@@ -137,6 +137,9 @@ features = ["oid"]
 version = "0.10"
 features = ["oid"]
 
+[dependencies.smallvec]
+version = "1"
+
 [dependencies.slotmap]
 version = "1.1"
 

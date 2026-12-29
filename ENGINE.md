@@ -911,3 +911,11 @@ The framework harness compares the production releases in the pinned dependency 
 ### Property enumeration
 
 The iterator record holds private state over the current receiver. Suspending a generator keeps that state alive. Enumeration reads the current descriptor before yielding a key, including inherited keys behind proxies. Enumerable indices are ordered by the property map. The ordinary shape path skips a terminal prototype only if it has no enumerable string or indexed properties. Breaking out of the loop does not call a page-defined iterator return method.
+
+### Call arguments, wrapper identity and dispatch
+
+A function with simple local parameters loads their values straight into the target registers. Computed property access still captures its base before a key can reassign it. Native arguments stay independent of the VM stack during callbacks, and nested calls restore the previous active native function.
+
+Each platform wrapper uses a Rust weak GC handle. Upgrading a handle keeps its target through the current job. Pinned objects continue to have strong handles. The JS WeakRef built-in and the realm bridge keep their original protocols.
+
+Dispatch takes a snapshot of slot boundaries, closed ranges and the adjusted endpoints before callbacks. Slotted nodes stay visible to outside listeners, while a closed tree’s internals remain private. The invocation target’s original tree controls the legacy event slot even if an earlier listener moves the node.

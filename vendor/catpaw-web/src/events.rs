@@ -127,6 +127,9 @@ pub struct Event {
     pub time_stamp: f64,
     /// The targets the event visits, innermost first (while dispatching).
     pub path: Vec<EventTargetRef>,
+    /// Portions of the path hidden from observers outside a closed root.
+    /// Capture these before dispatch, while slot assignments are stable.
+    closed_ranges: Vec<std::ops::Range<usize>>,
     /// `CustomEvent.detail`.
     pub detail: Value,
     /// State of the more specific event interfaces.
@@ -168,6 +171,7 @@ impl Event {
             trusted: false,
             time_stamp,
             path: Vec::new(),
+            closed_ranges: Vec::new(),
             detail: Value::Null,
             data: EventData::None,
         }
@@ -276,15 +280,26 @@ fn content_handler_source(page: &PageState, owner: EventTargetRef, type_: &str) 
         return None;
     }
     let dom = page.dom.borrow();
-    let name = format!("on{}", type_.to_ascii_lowercase());
+    let attr = |node| {
+        dom.element(node)?.attrs.iter().find_map(|a| {
+            if !a.name.ns.is_empty() {
+                return None;
+            }
+            let suffix = a.name.local.strip_prefix("on")?;
+            // Attribute lookup was by the ASCII-lowercase event name.
+            // In XML, differently cased attribute names remain distinct.
+            (suffix.eq_ignore_ascii_case(type_) && !suffix.bytes().any(|b| b.is_ascii_uppercase()))
+                .then(|| a.value.as_str().to_owned())
+        })
+    };
     match owner {
-        EventTargetRef::Node(n) => dom.attr(n, &name).map(str::to_string),
+        EventTargetRef::Node(n) => attr(n),
         EventTargetRef::Window if WINDOW_FORWARDED.contains(&type_) => {
             let html = dom.child_elements(dom.document()).next()?;
             let body = dom
                 .child_elements(html)
                 .find(|&c| dom.is_html_element(c, "body") || dom.is_html_element(c, "frameset"))?;
-            dom.attr(body, &name).map(str::to_string)
+            attr(body)
         }
         _ => None,
     }
@@ -538,6 +553,8 @@ fn event_path(
     target: EventTargetRef,
     type_: &str,
     composed: bool,
+    closed: &mut Vec<std::ops::Range<usize>>,
+    shadows: &mut Vec<std::ops::Range<usize>>,
 ) -> Vec<(EventTargetRef, EventTargetRef)> {
     let EventTargetRef::Node(node) = target else {
         return vec![(target, target)];
@@ -546,25 +563,46 @@ fn event_path(
     if !dom.contains(node) {
         return vec![(target, target)];
     }
-    let own_root = dom.root_of(node);
+    let mut through_slots = Vec::new();
     let mut seen = target;
-    let mut path = vec![(target, seen)];
+    let mut path = Vec::with_capacity(8);
+    path.push((target, seen));
     let mut at = node;
     loop {
         if let Some(parent) = dom.parent(at) {
-            at = parent;
+            // Slotting changes the propagation path, but leaves the
+            // target in its original tree. Remember where to emerge.
+            at = if dom
+                .element(parent)
+                .is_some_and(|el| el.shadow_root.is_some())
+                && let Some(slot) = dom.assigned_slot(at)
+            {
+                through_slots.push(path.len());
+                slot
+            } else {
+                parent
+            };
             path.push((EventTargetRef::Node(at), seen));
             continue;
         }
         match dom.kind(at) {
-            NodeKind::DocumentFragment(FragmentKind::ShadowRoot { host, .. }) => {
-                // An event that is not composed stays in the tree it was
-                // dispatched in.
-                if !composed && at == own_root {
-                    break;
+            NodeKind::DocumentFragment(FragmentKind::ShadowRoot { host, open, .. }) => {
+                let via_slot = through_slots.pop();
+                let start = via_slot.unwrap_or(0);
+                while shadows.last().is_some_and(|range| range.start >= start) {
+                    shadows.pop();
+                }
+                shadows.push(start..path.len());
+                if !open {
+                    closed.push(via_slot.unwrap_or(0)..path.len());
+                }
+                if via_slot.is_none() {
+                    if !composed {
+                        break;
+                    }
+                    seen = EventTargetRef::Node(*host);
                 }
                 at = *host;
-                seen = EventTargetRef::Node(at);
                 path.push((EventTargetRef::Node(at), seen));
             }
             // The window is the parent of its document for events, except
@@ -579,6 +617,13 @@ fn event_path(
     path
 }
 
+#[derive(Clone, Copy)]
+struct DispatchEndpoint {
+    target: EventTargetRef,
+    related: Option<EventTargetRef>,
+    in_shadow: bool,
+}
+
 fn invoke(
     cx: &mut Cx<'_>,
     current: EventTargetRef,
@@ -586,10 +631,17 @@ fn invoke(
     type_: &str,
     phase: u16,
     capture: bool,
+    endpoint: DispatchEndpoint,
 ) {
     let stopped = cx
         .page
         .with::<Event, _>(event, |e| {
+            e.target = Some(endpoint.target);
+            if let Some(related) = endpoint.related
+                && let EventData::Ui(state) = &mut e.data
+            {
+                state.related_target = Some(related);
+            }
             if e.stop_propagation {
                 return true;
             }
@@ -615,14 +667,14 @@ fn invoke(
             let _ = cx
                 .page
                 .with::<Event, _>(event, |e| e.type_ = legacy.to_owned());
-            invoke(cx, current, event, legacy, phase, capture);
+            invoke(cx, current, event, legacy, phase, capture, endpoint);
             let _ = cx
                 .page
                 .with::<Event, _>(event, |e| e.type_ = type_.to_owned());
             return;
         }
     }
-    let listeners: Vec<Listener> = cx
+    let listeners: smallvec::SmallVec<[Listener; 1]> = cx
         .page
         .listeners
         .borrow()
@@ -654,14 +706,7 @@ fn invoke(
         // A listener inside a shadow tree must not expose its event
         // through the legacy Window slot. Keep an outer invocation live.
         let previous = cx.page.current_event.get();
-        let hidden = match current {
-            EventTargetRef::Node(id) => {
-                let d = cx.dom();
-                d.contains(id) && d.shadow_host(d.root_of(id)).is_some()
-            }
-            _ => false,
-        };
-        if !hidden {
+        if !endpoint.in_shadow {
             cx.page.current_event.set(Some(event));
         }
         let _ = cx
@@ -747,7 +792,16 @@ pub fn dispatch(cx: &mut Cx<'_>, target: EventTargetRef, event: ObjectId) -> boo
     } else {
         None
     };
-    let mut path = event_path(cx.page, target, &type_, composed);
+    let mut closed_ranges = Vec::new();
+    let mut shadows = Vec::new();
+    let mut path = event_path(
+        cx.page,
+        target,
+        &type_,
+        composed,
+        &mut closed_ranges,
+        &mut shadows,
+    );
     if composed && let EventTargetRef::Node(node) = target {
         let source =
             cx.page
@@ -764,14 +818,18 @@ pub fn dispatch(cx: &mut Cx<'_>, target: EventTargetRef, event: ObjectId) -> boo
             let dom = cx.dom();
             // An invocation entirely inside one shadow tree must not
             // bubble or capture through the common retargeted host.
-            path.retain(|&(current, seen)| {
+            // Once the adjusted endpoints coincide, the remaining
+            // ancestors cannot observe the transition.
+            if let Some(end) = path.iter().position(|&(current, seen)| {
                 let observer = if let EventTargetRef::Node(id) = current {
                     Some(id)
                 } else {
                     None
                 };
-                seen != EventTargetRef::Node(dom.retarget(source, observer))
-            });
+                seen == EventTargetRef::Node(dom.retarget(source, observer))
+            }) {
+                path.truncate(end);
+            }
         }
     }
     // Snapshot both endpoints before listeners can move either node.
@@ -793,7 +851,9 @@ pub fn dispatch(cx: &mut Cx<'_>, target: EventTargetRef, event: ObjectId) -> boo
                 _ => None,
             };
             let adjusted = EventTargetRef::Node(d.retarget(other, observer));
-            if seen == adjusted && related != Some(target) {
+            // Dispatch when both endpoints start on the same node, but
+            // stop as soon as crossing a shadow boundary hides that node.
+            if seen == adjusted && (related != Some(target) || seen != target) {
                 break;
             }
             items.push(adjusted);
@@ -803,17 +863,18 @@ pub fn dispatch(cx: &mut Cx<'_>, target: EventTargetRef, event: ObjectId) -> boo
     } else {
         Vec::new()
     };
-    let set_endpoint = |e: &mut Event, index: usize, seen| {
-        e.target = Some(legacy_target.unwrap_or(seen));
-        if let Some(other) = adjusted.get(index)
-            && let EventData::Ui(state) = &mut e.data
-        {
-            state.related_target = Some(*other);
-        }
+    let endpoint = |index: usize, seen| DispatchEndpoint {
+        target: legacy_target.unwrap_or(seen),
+        related: adjusted.get(index).copied(),
+        in_shadow: shadows
+            .get(shadows.partition_point(|s| s.end <= index))
+            .is_some_and(|s| s.contains(&index)),
     };
-    let _ = cx
-        .page
-        .with::<Event, _>(event, |e| e.path = path.iter().map(|(t, _)| *t).collect());
+    let _ = cx.page.with::<Event, _>(event, |e| {
+        e.path.clear();
+        e.path.extend(path.iter().map(|(t, _)| *t));
+        e.closed_ranges = closed_ranges;
+    });
     cx.pin(event);
     // A target inside a shadow tree is not told of afterwards.
     let in_shadow = path.last().is_none_or(|&(_,seen)|{
@@ -831,10 +892,7 @@ pub fn dispatch(cx: &mut Cx<'_>, target: EventTargetRef, event: ObjectId) -> boo
         } else {
             PHASE_CAPTURING
         };
-        let _ = cx
-            .page
-            .with::<Event, _>(event, |e| set_endpoint(e, i, seen));
-        invoke(cx, current, event, &type_, phase, true);
+        invoke(cx, current, event, &type_, phase, true, endpoint(i, seen));
     }
     // Bubble: innermost to outermost.
     for (i, &(current, seen)) in path.iter().enumerate() {
@@ -849,10 +907,7 @@ pub fn dispatch(cx: &mut Cx<'_>, target: EventTargetRef, event: ObjectId) -> boo
         } else {
             PHASE_BUBBLING
         };
-        let _ = cx
-            .page
-            .with::<Event, _>(event, |e| set_endpoint(e, i, seen));
-        invoke(cx, current, event, &type_, phase, false);
+        invoke(cx, current, event, &type_, phase, false, endpoint(i, seen));
     }
 
     let canceled = cx
@@ -861,6 +916,7 @@ pub fn dispatch(cx: &mut Cx<'_>, target: EventTargetRef, event: ObjectId) -> boo
             e.phase = PHASE_NONE;
             e.current_target = None;
             e.path.clear();
+            e.closed_ranges.clear();
             if in_shadow {
                 e.target = None;
                 if let EventData::Ui(state) = &mut e.data {
@@ -1044,7 +1100,30 @@ impl web::EventImpl for Web {
     }
 
     fn composed_path(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<Vec<EventTargetRef>> {
-        get(cx, this, |e| e.path.clone())
+        get(cx, this, |e| {
+            if e.closed_ranges.is_empty() {
+                return e.path.clone();
+            }
+            let Some(index) = e.path.iter().position(|&t| Some(t) == e.current_target) else {
+                return Vec::new();
+            };
+            // Closed subtrees end in path order and can only nest or
+            // be disjoint. Walk outwards-to-inwards once, jumping over
+            // hidden spans. Slotted light children precede those spans.
+            let mut out = Vec::with_capacity(e.path.len());
+            let mut end = e.path.len();
+            for span in e.closed_ranges.iter().rev() {
+                if span.start >= end || span.contains(&index) {
+                    continue;
+                }
+                let start = span.end.min(end);
+                out.extend(e.path[start..end].iter().rev().copied());
+                end = span.start;
+            }
+            out.extend(e.path[..end].iter().rev().copied());
+            out.reverse();
+            out
+        })
     }
 
     fn event_phase(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<u16> {

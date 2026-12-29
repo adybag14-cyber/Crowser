@@ -56,6 +56,44 @@ pub struct ErasedObjectData {}
 
 impl JsData for ErasedObjectData {}
 
+/// A host-held reference with the lifetime of a JavaScript WeakRef, without
+/// allocating a script-visible wrapper or dispatching through a JS call.
+#[derive(Clone, Trace, Finalize)]
+pub struct WeakJsObject(boa_gc::WeakGc<ErasedVTableObject>);
+
+impl Debug for WeakJsObject {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WeakJsObject").finish_non_exhaustive()
+    }
+}
+
+impl WeakJsObject {
+    /// Retain the new target through the current job, as AddToKeptObjects does.
+    pub fn new(target: &JsObject, context: &mut Context) -> Self {
+        let weak = Self(boa_gc::WeakGc::new(target.inner()));
+        Self::keep(target, context);
+        weak
+    }
+
+    /// Return the target if it is still alive, keeping it until the next
+    /// ClearKeptObjects checkpoint. No user-defined property is consulted.
+    pub fn deref(&self, context: &mut Context) -> Option<JsObject> {
+        let object = JsObject::from(self.0.upgrade()?);
+        Self::keep(&object, context);
+        Some(object)
+    }
+
+    fn keep(object: &JsObject, context: &mut Context) {
+        if !context
+            .kept_alive
+            .last()
+            .is_some_and(|last| JsObject::equals(last, object))
+        {
+            context.kept_alive.push(object.clone());
+        }
+    }
+}
+
 /// Garbage collected `Object`.
 #[derive(Trace, Finalize)]
 #[boa_gc(unsafe_no_drop)]

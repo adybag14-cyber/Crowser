@@ -764,3 +764,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Verify enumeration changes against deletion, masking, proxy traps, generator suspension and 641 executable language cases.
 
 - [x] Record the [first optimized JavaScript results](bench/js/0.3.1-dev.1/README.md) and the [framework comparison](bench/js/0.3.1-dev.1/FRAMEWORKS.md) with all raw measurements. Continue work on eight heavy interactions and all twenty framework timings behind Blood.
+
+- [x] Verify function argument behavior, native wrapper identity, slot propagation and closed-root paths. Compare the 264 selected Shadow DOM and DOM events files to the stable release.
