@@ -12,7 +12,7 @@ The sprint runs from 13:48 UTC to 01:48 UTC. Keep the Rust engine independent. T
 - [x] Improve visual rendering in the largest gaps. Include the all-white reference checks.
 - [x] Retest all 50,743 IDs with the final CPU-specific Rust binary. Report the previous and current comparison on matching files, including lost passes and crashes.
 - [x] Verify the full client matrix, extraction corpus and original smoke suites. Run 100 and 1,000 alternating timing pairs for each browser job.
-- [ ] Verify Windows, macOS, Linux glibc, Linux musl and Android CLI on both x64 and ARM64. Publish one full release with the verified archives and SHA256SUMS. Keep the operating system and user tool caches intact.
+- [x] Verify Windows, macOS, Linux glibc, Linux musl and Android CLI on both x64 and ARM64. Publish one full release with the verified archives and SHA256SUMS. Keep the operating system and user tool caches intact.
 
 The [release measurements](bench/wpt/0.3.0/RECHECK.md) use source 4865f40. Crowser passed 16,390 functional files, 19,160 visual references and all 1,682 crash checks. Both Blood lead checks passed. The parity checks still fail, with 3,349 functional and 5,279 visual Chrome passes missing in the fresh runs. Keep the [47 lost passes](bench/wpt/0.3.0/REGRESSIONS.md) in the published scores. The repeat passed six of them.
 
@@ -737,3 +737,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Exercise the separate upstream MCP transport test with its original TypeScript SDK clients. Record initial gate failures and keep the first full run separate from the release.
 
 - [x] Compare the two Linux x64 release downloads with Blood. Retain both raw timing sets and the separate 5,000-pair follow-up for the inconclusive native Markdown case.
+
+- [x] Run WPT and both controller policies independently on a published Linux x64 download. Record the missed SVG capture without changing the original result.

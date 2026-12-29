@@ -26,6 +26,8 @@ These [fresh runs](bench/wpt/0.3.0/RECHECK.md) use the same 50,743 IDs on Linux 
 
 [Search the results offline](bench/wpt/0.3.0/explore.html) by opening the downloaded file in a modern browser. Compare the [archived controls](bench/wpt/0.3.0/README.md), [repeat of lost passes](bench/wpt/0.3.0/REGRESSIONS.md) and [progress by release](bench/wpt/PROGRESS.md). Repeat passes never replace original failures.
 
+The [Linux musl x64 download](bench/wpt/0.3.0/MUSL.md) separately passed 16,388 functional files, 19,159 visual references and 1,681 crash checks. The SVG filter capture that missed the deadline also failed on its isolated repeat.
+
 ### Browser clients
 
 Crowser passed **356 of 360** upstream client cases by default, up from 305 in dev.135. Blood passed 345 and Chrome passed 359. Crowser reached 359 with `--allow-local-files` in the isolated lab. The remaining case expects Chrome branding. Chrome and Crowser missed different files in that configuration. The [controller report](bench/dev/CONTROLLER.md) lists each result and separates the two access policies.

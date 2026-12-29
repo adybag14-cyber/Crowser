@@ -287,3 +287,25 @@ python3 -B tests/wpt/lost.py --check
 ```
 
 The lab retains the original JSONL under the diagnostic name for each nonempty group. Existing complete results for that name are reused. The checker verifies the exact set of lost files against the two full runs, the saved repeat inventory and the report.
+
+## Linux musl download
+
+This [separate comparison](../../bench/wpt/0.3.0/MUSL.md) uses the executable extracted from the verified archive for the Linux musl x64 release. Verify the archive and BUILD.json before installing the executable into the lab as `independent301musl`. Keep the native CPU run and the [fresh browser controls](../../bench/wpt/0.3.0/RECHECK.md) intact.
+
+```sh
+(
+  cd "$TESTROOT" || exit 1
+  sudo ./isolate.sh independent301musl testharness ind301musl-harness 12 & a=$!
+  sudo ./isolate.sh independent301musl reftest ind301musl-ref 8 & b=$!
+  sudo ./isolate.sh independent301musl crashtest ind301musl-crash 3 & c=$!
+  status=0
+  for worker in "$a" "$b" "$c"; do wait "$worker" || status=1; done
+  exit "$status"
+) || exit 1
+python3 -B tests/wpt/download.py --lab "$TESTROOT"
+python3 -B tests/wpt/download.py --check
+```
+
+The report generator compares the package and selection hashes against the archived release evidence, validates each raw outcome and matches every ID. The checker reads the saved files offline.
+
+For the missed SVG crash check, a separate single-worker run selected the full path as a prefix with `./isolate.sh independent301musl crashtest pkg301-crash-repeat 1 0 css/filter-effects/crashtests/fecomponenttransfer-tablevalues-crash.html`. The subsequent diagnostic passed the unmodified file through `--html` inside a disposable network namespace with the same 800 × 600 viewport, 6,000 ms browser timeout, running animations and a 30-second external deadline. The 1 GiB and 2 GiB caps applied to the process address space. These diagnostics do not change the file inventory or results.

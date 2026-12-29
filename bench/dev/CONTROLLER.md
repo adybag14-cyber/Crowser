@@ -13,6 +13,8 @@ The [release source](https://github.com/adybag14-cyber/Crowser/tree/4865f40ccf38
 
 With default settings Crowser and Blood both passed 341 cases. File URLs, the file chooser and uploadFile require `--allow-local-files` in this test setup. Leave that option off for ordinary untrusted web content. The opt-in run still failed the Puppeteer version and user-agent assertion because Crowser identifies itself. The Chrome run missed a direct CDP case for child counts on collapsed DOM parents. Equal totals therefore cover different cases.
 
+The [shipped Linux musl x64 package](0.3.0-musl-protocol.json) independently produced the same outcomes on all 360 cases with each access policy. Its [WPT file results](../wpt/0.3.0/MUSL.md) differ slightly from the native build.
+
 The [client setup](../../TESTING.md) and [matrix driver](../../tests/cdp_matrix.py) describe the test environment. The [300-round latency study](0.3.0-cdp-latency.md) measures response times separately from this compatibility inventory.
 
 ## Dev.135

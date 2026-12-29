@@ -12,6 +12,8 @@ The [release at 4865f40](https://github.com/adybag14-cyber/Crowser/releases/tag/
 
 All 49 upstream smoke checks passed. Crowser and Blood agreed on all 364 extraction inputs, meeting 359 stored expectations each. The [client matrix](bench/dev/CONTROLLER.md) passed 356 cases by default or 359 with local files. The server also passed the upstream service, script and MCP HTTP transport suites. The [measured CPU build](bench/dev/0.3.0-repeat.md), [portable downloads](bench/dev/0.3.0-portable.md) and [warm controller operations](bench/dev/0.3.0-cdp-latency.md) have separate results. The [five-burst check](bench/dev/0.3.0-burst.json) completed 5,000 loopback requests with 200 clients.
 
+The [Linux musl x64 release run](bench/wpt/0.3.0/MUSL.md) missed one crash check that passed on the native CPU build. The large SVG filter case repeated under the 1 GiB address-space cap. A direct capture hit an allocation failure at that cap and succeeded at 2 GiB. The original result stands.
+
 | Area | Implemented in this cycle | Important limits |
 | --- | --- | --- |
 | DOM and layout | Stateful input cloning, form ownership, selected content, focus retargeting and observer delivery | Mixed writing modes, fragmented boxes and scoped custom elements still differ |
