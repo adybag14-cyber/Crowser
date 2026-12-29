@@ -128,6 +128,9 @@ def main():
     before,latest,control=previous[0],current[0],blood[0]
     gaps=any(row["need"] for row in results.values())
     extra=[]
+    if args.version=="0.3.1-dev.11":
+        extra.append('- Native 2136b4e updates direct JavaScript calls, HTML fragment parsing, text layout and stretched absolute sizing. It also implements more DOM geometry operations and corrects microtask error delivery.')
+        extra.append('- See [repeated controls](RECHECK.md), [same-file coverage](COVERAGE.md), [retries](REGRESSIONS.md), [IndexedDB](indexed-db/README.md), [JavaScript](../../js/0.3.1-dev.11/README.md) and [DevTools](../../dev/0.3.1-dev.11-cdp-latency.md).')
     if args.version=="0.3.1-dev.10":
         extra.append('- Native 7eb24d7 adds localized text layout, CSS superellipse contours, ordered database scheduling and immutable record snapshots. The callback decoder accepts the two-parameter instruction introduced in dev.9.')
         extra.append('- See [repeated controls](RECHECK.md), [same-file coverage](COVERAGE.md), [retries](REGRESSIONS.md), [IndexedDB](indexed-db/README.md) and [visible corner rendering](CORNERS.md).')

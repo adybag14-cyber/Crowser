@@ -1,0 +1,17 @@
+kind,id,previous,full,repeat,ms
+testharness,html/browsers/browsing-the-web/remote-context-helper-tests/addSharedWorker.window.html,pass,timeout,pass,5596
+testharness,html/browsers/browsing-the-web/remote-context-helper-tests/addSharedWorkerNull.window.html,pass,timeout,pass,4808
+testharness,html/browsers/browsing-the-web/remote-context-helper-tests/addWorker.window.html,pass,timeout,pass,4675
+testharness,html/browsers/browsing-the-web/remote-context-helper-tests/addWorkerNull.window.html,pass,timeout,pass,5203
+testharness,html/cross-origin-opener-policy/javascript-url.https.html?1-2,pass,timeout,pass,9100
+testharness,html/cross-origin-opener-policy/javascript-url.https.html?15-16,pass,timeout,pass,7640
+testharness,html/cross-origin-opener-policy/javascript-url.https.html?3-4,pass,timeout,pass,8184
+testharness,html/cross-origin-opener-policy/popup-same-origin-allow-popups-with-same-origin.https.html,pass,timeout,pass,6979
+testharness,html/cross-origin-opener-policy/popup-same-origin-with-cross-origin.https.html,pass,timeout,pass,7939
+testharness,html/cross-origin-opener-policy/popup-same-origin-with-same-origin.https.html,pass,timeout,pass,7315
+testharness,html/cross-origin-opener-policy/popup-same-origin-with-same-site.https.html,pass,timeout,pass,7381
+testharness,html/cross-origin-opener-policy/popup-unsafe-none-with-cross-origin.https.html,pass,timeout,pass,6868
+testharness,html/cross-origin-opener-policy/popup-unspecified-with-same-origin.https.html,pass,timeout,pass,6695
+testharness,websockets/Create-valid-url-protocol-string.any.html?wpt_flags=h2,pass,fail,pass,992
+reftest,css/css-position/position-absolute-semi-replaced-stretch-input.html,pass,fail,fail,179
+reftest,css/css-position/position-absolute-semi-replaced-stretch-other.html,pass,fail,fail,126

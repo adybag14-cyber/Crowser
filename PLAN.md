@@ -856,7 +856,7 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 ### Final five hours
 
 - [x] Verify dev.10's repaired numeric comparison and text reflow against both dev.8 and dev.9. Record all native timings and the remaining per-file Blood and Chrome gaps, including the IndexedDB supplement.
-- [ ] Compare dev.11's direct JavaScript calls, fragment parsing, CSS positioning and geometry on the unchanged applications, script selections and WPT lists. Retain all failed IDs even when a replay passes.
+- [x] Compare dev.11's direct JavaScript calls, fragment parsing, CSS positioning and geometry on the unchanged applications, script selections and WPT lists. Retain all failed IDs even when a replay passes.
 - [ ] Measure standard DOM collection iteration and weak symbol references. Preserve author-defined accessors, dynamic mutations and normal proxy behavior. Check the remaining visual corner and database misses with the same deadlines.
 - [ ] Prioritize the slowest interactions on the final native build. Repeat the controller, command-line, framework, browser and coverage reports. Verify the final fast-forward on GitHub. Remove temporary profiling and build files while retaining source, raw results and the portable release.
 
@@ -871,3 +871,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Publish [dev.11 script and rendering timings](bench/js/0.3.1-dev.11/README.md), [paired results](bench/js/0.3.1-dev.11/PAIRED-INTERACTIONS.md) and [protocol outcomes](bench/dev/0.3.1-dev.11-protocol.json). Record both upstream smoke failures before a quiet repeat.
 
 - [x] Verify dev.13 text record reuse, event and setter semantics, XML namespaces and per-sibling mutation records. Preserve both the original language sample and the separate async sample in the next comparisons.
+
+- [x] Record [dev.11 WPT results](bench/wpt/0.3.1-dev.11/RECHECK.md), [replays](bench/wpt/0.3.1-dev.11/REGRESSIONS.md), [coverage](bench/wpt/0.3.1-dev.11/COVERAGE.md), [IndexedDB](bench/wpt/0.3.1-dev.11/indexed-db/README.md) and [controller timing](bench/dev/0.3.1-dev.11-cdp-latency.md). Keep a separate quiet smoke result and hold the two form sizing cases for correction.
