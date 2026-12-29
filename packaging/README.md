@@ -1,16 +1,8 @@
 # Crowser downloads
 
-## 0.3.1-dev.16 preview
+## 0.3.1
 
-[Get the preview](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.1-dev.16) for x64 or ARM64 on Windows, macOS, Linux GNU, Linux musl or Android. [0.3.0](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0) remains the stable release. The platform table below also applies to this preview. Use the version from your archive in the commands.
-
-All 12 jobs in [the portable workflow](https://github.com/adybag14-cyber/Crowser/actions/runs/52562842022) passed at [71e26cd](https://github.com/adybag14-cyber/Crowser/commit/71e26cdd3c886f165eb8789c1d81e5cd51a29514). Each desktop package passed a local CLI check that returns a complete 3,000-row JavaScript result. Windows x64 and Linux musl x64 also passed the [three-input rendering checks](../bench/js/0.3.1-dev.16/PORTABLE.md). Android verification used the API 28 Bionic linker on Linux hosts. It does not cover a physical device.
-
-The [SHA256SUMS](https://github.com/adybag14-cyber/Crowser/releases/download/v0.3.1-dev.16/SHA256SUMS) file has SHA-256 `da3e4aa99368b871bb10d538eb9c57ab812e4ce12d8564cad11b95ecb0ea7335`. The archives are unsigned. Use trusted content in isolation.
-
-## 0.3.0
-
-The [GitHub release](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0) has ten archives. Choose the operating system and processor of the machine where Crowser will run. Intel and AMD desktop PCs usually use x64. Apple silicon uses arm64.
+The [GitHub release](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.1) has ten archives. Choose the operating system and processor of the machine where Crowser will run. Intel and AMD desktop PCs usually use x64. Apple silicon uses arm64.
 
 | Build | CPU | Runtime checks |
 | --- | --- | --- |
@@ -27,24 +19,32 @@ Android packages contain a command-line executable for an environment that allow
 Download the archive and SHA256SUMS from the same release. Compare the SHA-256 digest with the line naming your archive. On Windows PowerShell, run the following from the download directory.
 
 ```powershell
-$name = 'crowser-0.3.0-windows-x64.zip'
+$name = 'crowser-0.3.1-windows-x64.zip'
 $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $name).Hash
 if ((Get-Content -LiteralPath SHA256SUMS) -notcontains "$hash  $name") { throw 'Digest mismatch' }
 Expand-Archive -LiteralPath $name -DestinationPath .
-.\crowser-0.3.0-windows-x64\crowser.exe version
+.\crowser-0.3.1-windows-x64\crowser.exe version
 ```
 
 On Linux, using the static x64 example, run these commands from the download directory.
 
 ```sh
-grep '  crowser-0.3.0-linux-musl-x64.tar.gz$' SHA256SUMS | sha256sum -c - &&
-tar -xzf crowser-0.3.0-linux-musl-x64.tar.gz &&
-./crowser-0.3.0-linux-musl-x64/crowser markdown --html '<h1>Ready</h1>'
+grep '  crowser-0.3.1-linux-musl-x64.tar.gz$' SHA256SUMS | sha256sum -c - &&
+tar -xzf crowser-0.3.1-linux-musl-x64.tar.gz &&
+./crowser-0.3.1-linux-musl-x64/crowser markdown --html '<h1>Ready</h1>'
 ```
 
 On macOS, select macos-arm64 or macos-x64 and use `shasum -a 256 -c -` in place of `sha256sum -c -`. Each archive contains BUILD.json with the exact source, compiler, build flags, platform, test type and executable digest.
 
-## Release evidence
+## Previous 0.3.1-dev.16 preview
+
+[Get the preview](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.1-dev.16) for x64 or ARM64 on Windows, macOS, Linux GNU, Linux musl or Android. The platform table below also applies to this preview. Use the version from your archive in the commands.
+
+All 12 jobs in [the portable workflow](https://github.com/adybag14-cyber/Crowser/actions/runs/52562842022) passed at [71e26cd](https://github.com/adybag14-cyber/Crowser/commit/71e26cdd3c886f165eb8789c1d81e5cd51a29514). Each desktop package passed a local CLI check that returns a complete 3,000-row JavaScript result. Windows x64 and Linux musl x64 also passed the [three-input rendering checks](../bench/js/0.3.1-dev.16/PORTABLE.md). Android verification used the API 28 Bionic linker on Linux hosts. It does not cover a physical device.
+
+The [SHA256SUMS](https://github.com/adybag14-cyber/Crowser/releases/download/v0.3.1-dev.16/SHA256SUMS) file has SHA-256 `da3e4aa99368b871bb10d538eb9c57ab812e4ce12d8564cad11b95ecb0ea7335`. The archives are unsigned. Use trusted content in isolation.
+
+## 0.3.0 release evidence
 
 [Workflow 52413597289](https://github.com/adybag14-cyber/Crowser/actions/runs/52413597289) completed all ten archive jobs and both Bionic runs for [4865f40](https://github.com/adybag14-cyber/Crowser/commit/4865f40ccf38f4ac743affdcefbc20fcd239fff4). All ten platform identifiers, architectures, source revisions, license inventories and SHA-256 digests were verified. The SHA-256 of the [combined checksum file](https://github.com/adybag14-cyber/Crowser/releases/download/v0.3.0/SHA256SUMS) is `e8dd1fb9715350039e9f0bc9df71675aef37e61cefc5632534c431ea581e3699`. The first preflight workflow at fb2153d was superseded before publication.
 

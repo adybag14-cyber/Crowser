@@ -2,6 +2,16 @@
 
 Source snapshot [7930f96](https://github.com/context-dot-dev/blood-browser/tree/7930f96fe879378198cea02b83ea434246986418), reference executable v0.1.1 on Linux x86-64. Target a standalone Cargo build with no runtime dependency on Blood, Node or Chromium.
 
+## Stable 0.3.1 release and next 12 hours
+
+The stable release comes first. The subsequent 12-hour development window starts after verifying the published tag and downloads.
+
+- [ ] Package 0.3.1 from the dev.17 source and run the project and platform checks, including the CSS and large-result regressions.
+- [ ] Check ten archives, publish stable release notes and update the README and download guide. Verify latest status, tags, assets and checksums.
+- [ ] Measure 0.3.1 on the unchanged heavy JavaScript and WPT inputs and record peak and retained memory for the same workloads.
+- [ ] Improve live JavaScript applications, runtime and DOM allocation behavior. Compare new and stable binaries on identical changing inputs with output checks.
+- [ ] Close additional gaps against Blood and Chrome. Report timing, memory, same-file coverage and regressions, then fast-forward main and clear generated intermediates.
+
 ## Heavy JavaScript rendering · 29 December 2026
 
 [Measured preview](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.1-dev.16) · [Browser comparison](bench/README.md) · [Remaining test IDs](bench/wpt/0.3.1-dev.16/missing.csv.gz) · [Source follow-up](bench/wpt/0.3.1-dev.17-focused/README.md)

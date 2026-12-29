@@ -59,6 +59,22 @@ def test(exe, version):
         large = "Promise.resolve(Array.from({length:3000},(_,i)=>[i,'row '+i]))"
         rows = json.loads(run(str(exe),"eval","--html","<body>","--script",large))
         assert rows == [[i, "row " + str(i)] for i in range(3000)]
+    if tuple(map(int, version.partition('-')[0].split('.'))) >= (0, 3, 1) and '-' not in version:
+        dom = "<!doctype html><style>.x{}</style><body><slot></slot>"
+        script = """(() => {
+          const svg = document.createElementNS('http://www.w3.org/2000/svg','slot');
+          document.body.appendChild(svg);
+          const styles = [document.body.style, document.styleSheets[0].cssRules[0].style];
+          const urls = styles.map(s => {
+            s.backgroundImage = 'url(before)';
+            s.backgroundImage = 'url(after)';
+            return s.backgroundImage;
+          });
+          return [...urls, getComputedStyle(document.querySelector('slot')).display,
+                  getComputedStyle(svg).display];
+        })()"""
+        expected = ['url("after")', 'url("after")', 'contents', 'inline']
+        assert json.loads(run(str(exe),"eval","--html",dom,"--script",script)) == expected
     assert run(str(exe),"markdown","--html","<h1>Mint</h1>").strip() == "# Mint"
     doc = "<h1>Early</h1><script>document.querySelector('h1').textContent='Late'</script>"
     result = json.loads(run(str(exe),"render","--outputs","text,data","--html",doc,
