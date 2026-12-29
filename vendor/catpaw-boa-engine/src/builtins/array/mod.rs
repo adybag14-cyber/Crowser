@@ -462,10 +462,20 @@ impl Array {
         length: u64,
         context: &mut Context,
     ) -> JsResult<JsObject> {
+        Self::species_result(original_array, length, context).map(|(a, _)| a)
+    }
+
+    /// The second result is true only for an intrinsic array whose
+    /// constructor cannot expose the new object to a callback.
+    fn species_result(
+        original_array: &JsObject,
+        length: u64,
+        context: &mut Context,
+    ) -> JsResult<(JsObject, bool)> {
         // 1. Let isArray be ? IsArray(originalArray).
         // 2. If isArray is false, return ? ArrayCreate(length).
         if !original_array.is_array_abstract()? {
-            return Self::array_create(length, None, context);
+            return Self::array_create(length, None, context).map(|a| (a, true));
         }
         // 3. Let C be ? Get(originalArray, "constructor").
         let c = original_array.get(CONSTRUCTOR, context)?;
@@ -483,7 +493,7 @@ impl Array {
             {
                 // i. If SameValue(C, realmC.[[Intrinsics]].[[%Array%]]) is true, set C to undefined.
                 // Note: fast path to step 6.
-                return Self::array_create(length, None, context);
+                return Self::array_create(length, None, context).map(|a| (a, true));
             }
         }
 
@@ -503,18 +513,56 @@ impl Array {
 
         // 6. If C is undefined, return ? ArrayCreate(length).
         if c.is_undefined() {
-            return Self::array_create(length, None, context);
+            return Self::array_create(length, None, context).map(|a| (a, true));
         }
 
         if let Some(c) = c.as_constructor() {
             // 8. Return ? Construct(C, « 𝔽(length) »).
-            return c.construct(&[JsValue::new(length)], Some(&c), context);
+            let private = c == context.intrinsics().constructors().array().constructor();
+            return c
+                .construct(&[JsValue::new(length)], Some(&c), context)
+                .map(|a| (a, private));
         }
 
         // 7. If IsConstructor(C) is false, throw a TypeError exception.
         Err(JsNativeError::typ()
             .with_message("Symbol.species must be a constructor")
             .into())
+    }
+
+    /// A contiguous prefix of a private output array needs no generic
+    /// descriptor. Custom constructors can publish arbitrary objects,
+    /// including proxies and actual arrays. Never infer privacy from brand.
+    fn define_result(
+        array: &JsObject,
+        index: u64,
+        value: JsValue,
+        private: bool,
+        context: &mut Context,
+    ) -> JsResult<()> {
+        if private && index < u64::from(u32::MAX) {
+            let mut array = array.borrow_mut();
+            let props = array.properties_mut();
+            let length = match &props.indexed_properties {
+                IndexedProperties::DenseI32(v) => v.len(),
+                IndexedProperties::DenseF64(v) => v.len(),
+                IndexedProperties::DenseElement(v) => v.len(),
+                _ => usize::MAX,
+            };
+            if index as usize == length && props.indexed_properties.push_dense(&value) {
+                // Array.from(iterable) and filter start at length zero.
+                // Map may already have its entire final length.
+                if props.storage[0]
+                    .as_number()
+                    .is_some_and(|len| len <= index as f64)
+                {
+                    props.storage[0] = (index + 1).into();
+                }
+                return Ok(());
+            }
+        }
+        array.create_data_property_or_throw(index, value, context)?;
+        Ok(())
     }
 
     /// `Array.from(arrayLike)`
@@ -568,7 +616,11 @@ impl Array {
             //     a. Let A be ? Construct(C, « 𝔽(len) »).
             // 10. Else,
             //     a. Let A be ? ArrayCreate(len).
-            let a = match this.as_constructor() {
+            let constructor = this.as_constructor();
+            let private = constructor
+                .as_ref()
+                .is_none_or(|c| *c == context.intrinsics().constructors().array().constructor());
+            let a = match constructor {
                 Some(constructor) => constructor.construct(&[len.into()], None, context)?,
                 _ => Self::array_create(len, None, context)?,
             };
@@ -585,14 +637,14 @@ impl Array {
                 let mapped_value = if let Some(ref mapfn) = mapping {
                     // c. If mapping is true, then
                     //     i. Let mappedValue be ? Call(mapfn, thisArg, « kValue, 𝔽(k) »).
-                    mapfn.call(this_arg, &[k_value, k.into()], context)?
+                    mapfn.call_owned(this_arg, [k_value, k.into()], context)?
                 } else {
                     // d. Else, let mappedValue be kValue.
                     k_value
                 };
 
                 // e. Perform ? CreateDataPropertyOrThrow(A, Pk, mappedValue).
-                a.create_data_property_or_throw(k, mapped_value, context)?;
+                Self::define_result(&a, k, mapped_value, private, context)?;
             }
 
             // 13. Perform ? Set(A, "length", 𝔽(len), true).
@@ -608,7 +660,11 @@ impl Array {
         //     i. Let A be ? Construct(C).
         // b. Else,
         //     i. Let A be ? ArrayCreate(0en).
-        let a = match this.as_constructor() {
+        let constructor = this.as_constructor();
+        let private = constructor
+            .as_ref()
+            .is_none_or(|c| *c == context.intrinsics().constructors().array().constructor());
+        let a = match constructor {
             Some(constructor) => constructor.construct(&[], None, context)?,
             _ => Self::array_create(0, None, context)?,
         };
@@ -634,7 +690,7 @@ impl Array {
             // v. If mapping is true, then
             let mapped_value = if let Some(ref mapfn) = mapping {
                 // 1. Let mappedValue be Completion(Call(mapper, thisArg, « next, 𝔽(k) »)).
-                let mapped_value = mapfn.call(this_arg, &[next, k.into()], context);
+                let mapped_value = mapfn.call_owned(this_arg, [next, k.into()], context);
 
                 // 2. IfAbruptCloseIterator(mappedValue, iteratorRecord).
                 if_abrupt_close_iterator!(mapped_value, iterator_record, context)
@@ -645,7 +701,7 @@ impl Array {
             };
 
             // vii. Let defineStatus be Completion(CreateDataPropertyOrThrow(A, Pk, mappedValue)).
-            let define_status = a.create_data_property_or_throw(k, mapped_value, context);
+            let define_status = Self::define_result(&a, k, mapped_value, private, context);
 
             // viii. IfAbruptCloseIterator(defineStatus, iteratorRecord).
             if_abrupt_close_iterator!(define_status, iterator_record, context);
@@ -1407,7 +1463,7 @@ impl Array {
         })?;
 
         // 4. Let A be ? ArraySpeciesCreate(O, len).
-        let a = Self::array_species_create(&o, len, context)?;
+        let (a, private) = Self::species_result(&o, len, context)?;
 
         let this_arg = args.get_or_undefined(1);
 
@@ -1426,7 +1482,7 @@ impl Array {
                     context,
                 )?;
                 // iii. Perform ? CreateDataPropertyOrThrow(A, Pk, mappedValue).
-                a.create_data_property_or_throw(k, mapped_value, context)?;
+                Self::define_result(&a, k, mapped_value, private, context)?;
             }
             // d. Set k to k + 1.
         }
@@ -2550,7 +2606,7 @@ impl Array {
         let this_arg = args.get_or_undefined(1);
 
         // 4. Let A be ? ArraySpeciesCreate(O, 0).
-        let a = Self::array_species_create(&o, 0, context)?;
+        let (a, private) = Self::species_result(&o, 0, context)?;
 
         // 5. Let k be 0.
         // 6. Let to be 0.
@@ -2570,7 +2626,7 @@ impl Array {
                 // iii. If selected is true, then
                 if selected {
                     // 1. Perform ? CreateDataPropertyOrThrow(A, ! ToString(𝔽(to)), kValue).
-                    a.create_data_property_or_throw(to, element, context)?;
+                    Self::define_result(&a, u64::from(to), element, private, context)?;
                     // 2. Set to to to + 1.
                     to += 1;
                 }

@@ -279,6 +279,7 @@ fn paint_surface(
         scale: options.scale,
         clip: None,
         clip_mask: ClipMask::default(),
+        canvas_source: None,
         grid_backgrounds: HashSet::new(),
         glyphs: HashMap::new(),
         font_boxes: HashMap::new(),
@@ -352,6 +353,8 @@ struct Painter<'a> {
     clip: Option<Rect>,
     /// The mask draws under the clip go through.
     clip_mask: ClipMask,
+    /// The one background already painted over the entire canvas.
+    canvas_source: Option<BoxId>,
     /// Glyph outlines at a size, by font, glyph and size.
     grid_backgrounds: HashSet<BoxId>,
     glyphs: HashMap<(u64, u32, u32, u32), Option<Rc<Path>>>,
@@ -654,29 +657,63 @@ impl Painter<'_> {
             .fill_rect(rect, &color.paint(), Transform::identity(), None);
     }
 
-    /// The canvas background: the root element's background colour, or the
-    /// body's when the root has none.
+    /// Propagate the complete background to the canvas. The painting
+    /// area covers the canvas, but sizing and offsets use the root box.
     fn paint_canvas(&mut self) {
+        use style::values::computed::image::Image;
         let Some(root) = self.tree.root() else {
             return;
         };
         let root_box = self.tree.get(root);
-        let mut color = background_color(&root_box.style);
-        if color.is_transparent()
-            && let Some(root_node) = root_box.node
+        let mut owner = root;
+        if background_color(&root_box.style).is_transparent()
+            && root_box
+                .style
+                .get_background()
+                .background_image
+                .0
+                .iter()
+                .all(|im| matches!(im, Image::None))
+            && root_box.style.clone_contain().is_empty()
+            && let Some(html) = root_box.node
+            && self.dom.is_html_element(html, "html")
             && let Some(body) = self
                 .dom
-                .child_elements(root_node)
-                .find(|e| self.dom.is_html_element(*e, "body"))
-            && let Some(body_box) = self.tree.box_of(body)
+                .child_elements(html)
+                .find(|&n| self.dom.is_html_element(n, "body"))
+            && let Some(id) = self.tree.box_of(body)
+            && self.tree.get(id).style.clone_contain().is_empty()
         {
-            color = background_color(&self.tree.get(body_box).style);
+            owner = id;
         }
-        if color.is_transparent() {
-            return;
+        self.canvas_source = Some(owner);
+        let style = &self.tree.get(owner).style;
+        let area = Rect::new(
+            0.,
+            0.,
+            self.pixmap.width() as f32,
+            self.pixmap.height() as f32,
+        );
+        let color = background_color(style);
+        if !color.is_transparent() {
+            self.fill_rect(area, color);
         }
-        let (w, h) = (self.pixmap.width() as f32, self.pixmap.height() as f32);
-        self.fill_rect(Rect::new(0.0, 0.0, w, h), color);
+        if style
+            .get_background()
+            .background_image
+            .0
+            .iter()
+            .any(|im| !matches!(im, Image::None))
+        {
+            let position = |rect| backgrounds::snap(self.to_output(rect, false));
+            self.canvas_layers(
+                style,
+                position(self.tree.border_box(root)),
+                position(self.tree.padding_box(root)),
+                position(self.tree.content_box(root)),
+                area,
+            );
+        }
     }
 
     /// Inline participants can share a line with unrelated text. Filter
@@ -1116,12 +1153,7 @@ impl Painter<'_> {
         }
         // Backgrounds and borders stay within the border box.
         if visible && !self.off_output(border_box) {
-            // Propagated to the canvas already.
-            let is_root = Some(id) == tree.root();
-            let is_body = b.node.is_some_and(|n| self.dom.is_html_element(n, "body"))
-                && tree
-                    .root()
-                    .is_some_and(|r| background_color(&tree.get(r).style).is_transparent());
+            let propagated = self.canvas_source == Some(id);
             let overflow = style.get_box();
             let corners = if b.kind != BoxKind::Replaced
                 && overflow.overflow_x == Overflow::Visible
@@ -1148,7 +1180,7 @@ impl Painter<'_> {
                 None
             };
             self.with_corner_clip(corners, |painter| {
-                if !is_root && !is_body {
+                if !propagated {
                     use style::values::specified::background::BackgroundClip;
                     let area = match bg.background_clip.0.get(
                         (bg.background_image.0.len().max(1) - 1)
@@ -1173,7 +1205,9 @@ impl Painter<'_> {
                     painter.fill_rect(area, background_color(style));
                 }
                 if b.node.is_some() || tree.is_backdrop(id) {
-                    painter.background_layers(style, border_box, padding_box, content, scroll);
+                    if !propagated {
+                        painter.background_layers(style, border_box, padding_box, content, scroll);
+                    }
                     painter.box_shadows(style, border_box, padding_box, true);
                 }
                 if !tree.has_collapsed_border(id) {
@@ -1605,7 +1639,8 @@ impl Painter<'_> {
                         None => true,
                     };
                 let style = tree
-                    .glyph_style(run.style().brush)
+                    .generated_style(run.style().brush, run.style().source_tag)
+                    .or_else(|| tree.glyph_style(run.style().brush))
                     .map_or(root_style, |s| &**s);
                 let decorations = if !highlights.is_empty()
                     || style.flags.contains(

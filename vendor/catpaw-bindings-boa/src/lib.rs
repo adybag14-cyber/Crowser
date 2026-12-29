@@ -241,8 +241,9 @@ impl BoaPage {
         rt::install(&mut context, &runtime, realm)
             .map_err(|e| format!("failed to install the bindings: {e}"))?;
 
-        let exports = context
-            .eval(Source::from_bytes(PRELUDE))
+        boa_engine::Script::register_host_expression(None, PRELUDE);
+        let exports = boa_engine::Script::parse_host_expression(PRELUDE, None, &mut context)
+            .and_then(|script| script.evaluate(&mut context))
             .map_err(|e| format!("failed to evaluate the prelude: {e}"))?;
         let exports = exports
             .as_object()

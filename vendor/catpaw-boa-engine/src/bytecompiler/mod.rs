@@ -1055,6 +1055,16 @@ impl<'ctx> ByteCompiler<'ctx> {
         object: &Register,
         ident: Sym,
     ) {
+        self.emit_set_named_operand(value.variable(), receiver, object.variable(), ident);
+    }
+
+    fn emit_set_named_operand(
+        &mut self,
+        value: RegisterOperand,
+        receiver: Option<&Register>,
+        object: RegisterOperand,
+        ident: Sym,
+    ) {
         let ic_index = self.ic.len() as u32;
 
         let name_index = self.get_or_insert_name(ident);
@@ -1065,17 +1075,14 @@ impl<'ctx> ByteCompiler<'ctx> {
 
         if let Some(receiver) = receiver {
             self.bytecode.emit_set_property_by_name_with_this(
-                value.variable(),
+                value,
                 receiver.variable(),
-                object.variable(),
+                object,
                 ic_index.into(),
             );
         } else {
-            self.bytecode.emit_set_property_by_name(
-                value.variable(),
-                object.variable(),
-                ic_index.into(),
-            );
+            self.bytecode
+                .emit_set_property_by_name(value, object, ic_index.into());
         }
     }
 
@@ -1242,12 +1249,31 @@ impl<'ctx> ByteCompiler<'ctx> {
         {
             return label;
         }
-        // Fallback: compile expr + jump_if_false
-        let value = self.register_allocator.alloc();
-        self.compile_expr(condition, &value);
-        let label = self.jump_if_false(&value);
-        self.register_allocator.dealloc(value);
-        label
+        // The branch consumes the operand immediately. A local value
+        // needs no temporary copy, and boolean negation can simply
+        // reverse the branch without writing to its input register.
+        let mut test = condition.flatten();
+        let mut inverted = false;
+        while let Expression::Unary(unary) = test
+            && unary.op() == boa_ast::expression::operator::unary::UnaryOp::Not
+        {
+            inverted = !inverted;
+            test = unary.target().flatten();
+        }
+        let mut index = Self::DUMMY_ADDRESS;
+        self.compile_expr_operand(test, |compiler, value| {
+            index = compiler.next_opcode_location();
+            if inverted {
+                compiler
+                    .bytecode
+                    .emit_jump_if_true(Self::DUMMY_ADDRESS, value);
+            } else {
+                compiler
+                    .bytecode
+                    .emit_jump_if_false(Self::DUMMY_ADDRESS, value);
+            }
+        });
+        Label { index }
     }
 
     /// Try to hoist a constant operand from a loop condition into a register
@@ -1758,6 +1784,7 @@ impl<'ctx> ByteCompiler<'ctx> {
     /// when it's not needed (e.g., expression statements, for-loop updates).
     pub(crate) fn compile_expr_for_side_effects(&mut self, expr: &Expression) {
         match expr {
+            Expression::Assign(assign) if self.try_discarded_store(assign) => {}
             Expression::Call(call) => {
                 self.call(Callable::Call(call), CallResultDest::Discard);
             }

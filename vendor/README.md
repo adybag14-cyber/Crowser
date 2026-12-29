@@ -96,3 +96,5 @@ The published crate archive had SHA-256 `0b4103e2402359816f712c8d94e2258d6a1af36
 ## Canvas storage and line breaking
 
 CatPaw Paint and Web use the existing float16 0.1.7 dependency directly for native-endian half-float image data. ImageData and the software raster convert channels through Stylo. The Parley tree builder accepts ICU paragraph break options alongside its existing per-run word-break rules.
+
+[catpaw-boa-ast 0.22.0](catpaw-boa-ast/CATPAW.md) comes from the locked crates.io archive, SHA-256 `20b37304e30bea43fa972bd6f7b42e1b093f2e8ed6a26e12a09f6a80fd0734c4`. The local `ScopeCopy` addition copies every scope and binding ID into a fresh global scope for Crowser's compiled host helpers. The original MIT and Unlicense notices accompany the sources.

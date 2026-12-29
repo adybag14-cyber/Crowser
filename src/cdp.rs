@@ -543,6 +543,7 @@ impl Connection {
             .unwrap_or_else(|| worker.map_or(tab.url.as_str(), |w| w.url.as_str()))
             .to_owned();
         let mapper = include_str!("cdp_remote.js");
+        boa_engine::Script::register_host_expression(Some("crowser:inspector"), mapper);
         let encoded = options.to_string();
         let mut limits = tab.options.limits.clone();
         // Yield to other commands once a short foreground turn has run.

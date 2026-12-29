@@ -21,3 +21,5 @@ The web bindings embed [web-streams-polyfill 4.5.1](https://github.com/MattiasBu
 The layout engine uses [Taffy 0.14.0](vendor/taffy) with a local extension for CSS float geometry. Its [MIT licence](vendor/taffy/LICENSE) is included in the source and the packaged dependency notices.
 
 The HTTP/1 client uses [Hyper 1.13.1](vendor/hyper) with a local extension that validates and preserves header name spelling. Its [MIT licence](vendor/hyper/LICENSE) accompanies the source and appears in the portable distribution notices.
+
+The [Boa syntax tree](vendor/catpaw-boa-ast/CATPAW.md) is the corresponding CatPaw 0.22.0 fork. The local copy adds scope relocation for browser setup code. It is available under the [MIT license](vendor/catpaw-boa-ast/LICENSE-MIT) or the [Unlicense](vendor/catpaw-boa-ast/LICENSE-UNLICENSE).

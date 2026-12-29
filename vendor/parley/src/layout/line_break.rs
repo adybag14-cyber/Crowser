@@ -157,6 +157,8 @@ pub struct BreakerState {
     line_max_advance: f32,
     /// The max height available to the current line.
     line_max_height: f32,
+    /// Minimum line contribution from a real in-flow atomic box.
+    inline_box_min_height: f32,
 
     /// The state of the current line
     line: LineState,
@@ -181,6 +183,7 @@ impl Default for BreakerState {
             layout_max_advance: 0.0,
             line_max_advance: 0.0,
             line_max_height: f32::MAX,
+            inline_box_min_height: 0.,
             line: LineState::default(),
             prev_boundary: None,
             emergency_boundary: None,
@@ -189,6 +192,12 @@ impl Default for BreakerState {
 }
 
 impl BreakerState {
+    /// Preserve the containing line's strut even on lines with an
+    /// inline box but no text. This does not enlarge the box itself.
+    pub fn set_inline_box_min_height(&mut self, minimum: f32) {
+        self.inline_box_min_height = minimum.max(0.);
+    }
+
     /// Add the cluster(s) currently being evaluated to the current line
     pub fn append_cluster_to_line(&mut self, next_x: f32, clusters_height: f32) {
         self.line.items.end = self.item_idx + 1;
@@ -509,7 +518,14 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                     let inline_box = &self.layout.data.inline_boxes[item.index];
 
                     let (width_contribution, height_contribution) = match inline_box.kind {
-                        InlineBoxKind::InFlow => (inline_box.width, inline_box.height),
+                        InlineBoxKind::InFlow => (
+                            inline_box.width,
+                            if inline_box.id == 0 {
+                                inline_box.height
+                            } else {
+                                inline_box.height.max(self.state.inline_box_min_height)
+                            },
+                        ),
                         InlineBoxKind::OutOfFlow => (0.0, 0.0),
                         // If the box is a `CustomOutOfFlow` box then we yield control flow back to the caller.
                         // It is then the caller's responsibility to handle placement of the box.
@@ -1105,8 +1121,10 @@ impl<'a, B: Brush> BreakLines<'a, B> {
         };
 
         let y = self.state.line_y;
-        line.metrics.baseline =
-            ascent + leading_above + if quantize { y.round() as f32 } else { y as f32 };
+        // CSS line origins are relative to a potentially fractional
+        // containing block. Keep metric quantization but defer snapping
+        // the baseline position until painting in device coordinates.
+        line.metrics.baseline = ascent + leading_above + y as f32;
 
         // Small line heights will cause leading to be negative.
         // Negative leadings are correct for baseline calculation, but not for min/max coords.

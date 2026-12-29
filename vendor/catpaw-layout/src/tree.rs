@@ -43,6 +43,24 @@ pub(crate) fn perform_layout(tree: &mut LayoutTree) {
             height: AvailableSpace::Definite(viewport.height),
         },
     );
+    // The root has no parent block to place it after layout. Resolve
+    // margins in logical coordinates, before mapping the writing mode.
+    // Out-of-flow descendants of the viewport have their own origin.
+    let root_style = tree.style_of(root.to_taffy());
+    let auto = root_style.margin().map(|value| value.is_auto());
+    let rtl = root_style.direction() == taffy::Direction::Rtl;
+    let layout = &mut tree.boxes[root].layout;
+    let margin = layout.margin;
+    let extra = viewport.width - layout.size.width - margin.left - margin.right;
+    let offset = match (auto.left, auto.right) {
+        (true, true) if extra > 0. => extra * 0.5,
+        (true, false) if extra > 0. => extra,
+        (false, true) if extra > 0. => 0.,
+        _ if rtl => extra,
+        _ => 0.,
+    };
+    layout.location.x = margin.left + offset;
+    layout.location.y = margin.top;
 }
 
 /// Lays out the boxes positioned against the initial containing block,
@@ -826,6 +844,7 @@ impl LayoutTree {
                 width,
                 shapes.as_ref(),
                 &context.ops.clear_breaks,
+                context.ops.atomic_line_height(),
             );
             (height, clearance, false)
         }
@@ -1320,6 +1339,7 @@ fn break_lines_around_floats(
     width: f32,
     shapes: Option<&shapes::Wrap>,
     clears: &[(usize, taffy::Clear)],
+    atomic_line_height: f32,
 ) -> (f32, f32) {
     let mut clearance = 0f32;
     // A band the floats leave no room in is passed over for the space
@@ -1343,6 +1363,7 @@ fn break_lines_around_floats(
     let mut breaker = layout.break_lines();
     {
         let state = breaker.state_mut();
+        state.set_inline_box_min_height(atomic_line_height);
         state.set_layout_max_advance(width);
         state.set_line_max_advance(first.width.max(0.0));
         state.set_line_x(first.x);

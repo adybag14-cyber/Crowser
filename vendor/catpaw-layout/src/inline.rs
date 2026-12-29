@@ -35,6 +35,7 @@ use crate::{BoxId, LayoutTree};
 
 /// Text a `::before` or `::after` contributes.
 pub(crate) struct PseudoText {
+    pub source: TextSource,
     pub owner: NodeId,
     pub text: String,
     pub style: Arc<ComputedValues>,
@@ -66,6 +67,16 @@ pub(crate) struct LineInputs {
     pub options: parley::layout::IndentOptions,
     pub alignment: parley::Alignment,
     pub last: Option<parley::Alignment>,
+}
+
+/// Generated text shares the originating DOM node for hit testing,
+/// but uses the computed values of its own pseudo-element for painting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub(crate) enum TextSource {
+    Element = 0,
+    Before,
+    After,
 }
 
 /// The shaped content of an inline root.
@@ -111,7 +122,7 @@ pub(crate) fn node_of_brush(brush: Brush) -> NodeId {
 enum Op {
     /// A span in these computed values (compared by identity: the same
     /// values make the same text style) and brush.
-    Span(Arc<ComputedValues>, Brush),
+    Span(Arc<ComputedValues>, Brush, TextSource),
     /// A span that only changes the brush.
     BrushSpan(Brush),
     Pop,
@@ -129,7 +140,7 @@ enum Op {
 impl PartialEq for Op {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
-            (Op::Span(a, x), Op::Span(b, y)) => Arc::ptr_eq(a, b) && x == y,
+            (Op::Span(a, x, p), Op::Span(b, y, q)) => p == q && Arc::ptr_eq(a, b) && x == y,
             (Op::BrushSpan(x), Op::BrushSpan(y)) => x == y,
             (Op::Pop, Op::Pop) => true,
             (Op::Text(a), Op::Text(b)) => a == b,
@@ -186,8 +197,16 @@ impl Ops {
         }
     }
 
+    pub(crate) fn atomic_line_height(&self) -> f32 {
+        match self.root.0.get_font().line_height {
+            style::values::computed::font::LineHeight::Normal => 0.,
+            _ => crate::construct::line_height_px(&self.root.0),
+        }
+    }
+
     fn push_span(&mut self, style: &Arc<ComputedValues>, brush: Brush) {
-        self.items.push(Op::Span(style.clone(), brush));
+        self.items
+            .push(Op::Span(style.clone(), brush, TextSource::Element));
     }
 
     fn push_brush_span(&mut self, brush: Brush) {
@@ -223,8 +242,9 @@ impl Ops {
         self.break_language.hash(&mut hasher);
         for op in &self.items {
             match op {
-                Op::Span(_, brush) => {
+                Op::Span(_, brush, source) => {
                     0u8.hash(&mut hasher);
+                    source.hash(&mut hasher);
                     brush.hash(&mut hasher);
                 }
                 Op::BrushSpan(brush) => {
@@ -286,7 +306,7 @@ impl Ops {
             return None;
         }
         let (brush, style) = match span {
-            Op::Span(style, brush) => (*brush, Some(style)),
+            Op::Span(style, brush, TextSource::Element) => (*brush, Some(style)),
             Op::BrushSpan(brush) => (*brush, None),
             _ => return None,
         };
@@ -345,7 +365,9 @@ impl Ops {
                 .iter()
                 .zip(&other.items)
                 .all(|(a, b)| match (a, b) {
-                    (Op::Span(s, x), Op::Span(t, y)) => x == y && Self::matches_style(s, t, *x),
+                    (Op::Span(s, x, p), Op::Span(t, y, q)) => {
+                        p == q && x == y && Self::matches_style(s, t, *x)
+                    }
                     _ => a == b,
                 })
     }
@@ -395,14 +417,14 @@ impl Ops {
         let mut boxes = boxes.iter();
         for op in &self.items {
             match op {
-                Op::Span(style, brush) => {
+                Op::Span(style, brush, source) => {
                     let space = policy(style);
                     if space != base {
-                        modes.insert(brush.node, space);
+                        modes.insert((brush.node, *source as u8), space);
                     }
                     let mut span = text_style(style, *brush);
                     span.brush = *brush;
-                    builder.push_style_span(span);
+                    builder.push_tagged_span(span, *source as u8);
                 }
                 Op::BrushSpan(brush) => {
                     builder.push_style_modification_span(&[StyleProperty::Brush(*brush)]);
@@ -434,7 +456,9 @@ impl Ops {
         let (mut layout, text) = builder.build();
         layout.set_initial_wrap_mode(root.text_wrap_mode);
         if base.preserve.is_some() || base.anywhere || !modes.is_empty() {
-            layout.set_space_policy(|brush| modes.get(&brush.node).copied().unwrap_or(base));
+            layout.set_tagged_space_policy(|brush, tag| {
+                modes.get(&(brush.node, tag)).copied().unwrap_or(base)
+            });
         }
         (layout, text)
     }
@@ -956,7 +980,11 @@ impl Pusher<'_> {
         let outer_ws = self.ws;
         self.transform = pseudo.style.clone_text_transform();
         self.ws = ws_mode(&pseudo.style);
-        self.ops.push_span(&pseudo.style, brush_for(pseudo.owner));
+        self.ops.items.push(Op::Span(
+            pseudo.style.clone(),
+            brush_for(pseudo.owner),
+            pseudo.source,
+        ));
         let tail = self.initial_letter(pseudo.owner, &pseudo.text);
         self.push_text(tail);
         self.ops.pop();

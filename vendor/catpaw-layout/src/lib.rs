@@ -750,6 +750,24 @@ impl LayoutTree {
         }
     }
 
+    /// Paint style of a generated run, distinct from its originating
+    /// element even when both share one inline formatting context.
+    pub fn generated_style(
+        &self,
+        brush: catpaw_text::Brush,
+        source: u8,
+    ) -> Option<&Arc<ComputedValues>> {
+        use inline::TextSource;
+        let after = if source == TextSource::After as u8 {
+            true
+        } else if source == TextSource::Before as u8 {
+            false
+        } else {
+            return None;
+        };
+        self.generated.style(inline::node_of_brush(brush), after)
+    }
+
     /// The node a run's brush names.
     pub fn node_of_brush(brush: catpaw_text::Brush) -> NodeId {
         inline::node_of_brush(brush)

@@ -138,6 +138,9 @@ impl Painter<'_> {
                     }
                 }
             };
+        if let Some(style) = tree.generated_style(run.style().brush, run.style().source_tag) {
+            decorate(node, style, None);
+        }
         for n in std::iter::successors(first, |&p| self.dom.parent_element(p)) {
             let owner = tree.box_of(n);
             let style = owner

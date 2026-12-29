@@ -160,6 +160,11 @@ impl<B: Brush> Layout<B> {
 
     /// Configure preserved spaces, tab stops and opportunities inside words.
     pub fn set_space_policy(&mut self, policy: impl Fn(&B) -> super::SpacePolicy) {
+        self.data.apply_space_policy(|brush, _| policy(brush));
+    }
+
+    /// Set spacing rules per brush and source tag.
+    pub fn set_tagged_space_policy(&mut self, policy: impl Fn(&B, u8) -> super::SpacePolicy) {
         self.data.apply_space_policy(policy);
     }
 

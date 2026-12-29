@@ -12,6 +12,45 @@ use boa_ast::{
 };
 
 impl ByteCompiler<'_> {
+    /// In a discarded simple store neither the result nor the base needs
+    /// a copy when the RHS is an immediate literal or an initialized local
+    /// register. Arbitrary expressions must preserve the base before they
+    /// run, including assignments, computed keys and calls into JS.
+    pub(crate) fn try_discarded_store(&mut self, assign: &Assign) -> bool {
+        if self.in_with || assign.op() != AssignOp::Assign {
+            return false;
+        }
+        let Ok(Access::Property {
+            access: PropertyAccess::Simple(access),
+        }) = Access::from_assign_target(assign.lhs())
+        else {
+            return false;
+        };
+        let PropertyAccessField::Const(name) = access.field() else {
+            return false;
+        };
+        let rhs = assign.rhs().flatten();
+        match rhs {
+            Expression::Literal(_) => {}
+            Expression::Identifier(ident) => {
+                let binding = self
+                    .lexical_scope
+                    .get_identifier_reference(self.resolve_identifier_expect(*ident));
+                if !binding.local() || !self.local_binding_registers.contains_key(&binding) {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+        let mut compiler = self.position_guard(assign);
+        compiler.compile_expr_operand(access.target().flatten(), |compiler, object| {
+            compiler.compile_expr_operand(rhs, |compiler, value| {
+                compiler.emit_set_named_operand(value, None, object, name.sym());
+            });
+        });
+        true
+    }
+
     pub(crate) fn compile_assign(&mut self, assign: &Assign, dst: &Register) {
         let mut compiler = self.position_guard(assign);
 

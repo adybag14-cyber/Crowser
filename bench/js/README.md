@@ -86,3 +86,11 @@ node bench/js/pair.mjs "$BEFORE" "$AFTER" "$BB_LAB/rendering" paired-frameworks.
 ```
 
 Place the JSON in the newer version directory and run `python3 -B bench/js/paired_builds.py --before 0.3.1-dev.2 --after 0.3.1-dev.3`. Repeat with `--check` to verify the report against the run. The generator verifies the original driver digest and expects an unused output path.
+
+The [controller profiler](controller-profile.mjs) generates a separate 128-paragraph page. It checks navigation, DOM queries, calculation, geometry edits, event delivery, list creation and integer aggregation on a persistent connection. Profiling uses a private browser process, and the new inputs do not enter the three-browser measurements.
+
+```sh
+node bench/js/controller-profile.mjs "$CROWSER" "$PERF" navigate.data navigate 100
+```
+
+Use an unused output path for each task. Other task names are `query`, `evaluate`, `edit`, `events`, `create` and `sum`.

@@ -606,12 +606,16 @@ impl<B: Brush> LayoutData<B> {
         Some(self.tabs[i])
     }
 
-    pub(crate) fn apply_space_policy(&mut self, policy: impl Fn(&B) -> SpacePolicy) {
+    pub(crate) fn apply_space_policy(&mut self, policy: impl Fn(&B, u8) -> SpacePolicy) {
         use skrifa::{
             MetadataProvider,
             instance::{LocationRef, Size},
         };
-        let options: Vec<_> = self.styles.iter().map(|s| policy(&s.brush)).collect();
+        let options: Vec<_> = self
+            .styles
+            .iter()
+            .map(|s| policy(&s.brush, s.source_tag))
+            .collect();
         let mut opportunity = false;
         self.tabs.clear();
         for run in &self.runs {

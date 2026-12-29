@@ -185,6 +185,7 @@ impl ResolveContext {
             font_features: self.resolve_features(&raw_style.font_features),
             locale: raw_style.locale,
             brush: raw_style.brush.clone(),
+            source_tag: 0,
             underline: ResolvedDecoration {
                 enabled: raw_style.has_underline,
                 offset: raw_style.underline_offset.map(|x| x * scale),
@@ -410,6 +411,7 @@ pub(crate) struct ResolvedStyle<B: Brush> {
     pub(crate) locale: Option<Language>,
     /// Brush for rendering text.
     pub(crate) brush: B,
+    pub(crate) source_tag: u8,
     /// Underline decoration.
     pub(crate) underline: ResolvedDecoration<B>,
     /// Strikethrough decoration.
@@ -491,6 +493,7 @@ impl<B: Brush> ResolvedStyle<B> {
     pub(crate) fn as_layout_style(&self) -> layout::Style<B> {
         layout::Style {
             brush: self.brush.clone(),
+            source_tag: self.source_tag,
             underline: self.underline.as_layout_decoration(&self.brush),
             strikethrough: self.strikethrough.as_layout_decoration(&self.brush),
             line_height: self.line_height,

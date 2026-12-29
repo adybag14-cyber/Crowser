@@ -12235,3 +12235,285 @@ fn shared_dom_shapes_do_not_share_expandos_prototypes_or_event_state() {
         ])
     );
 }
+
+#[test]
+fn built_in_array_outputs_distinguish_holes_from_observable_species_writes() {
+    let got = json(&[
+        "eval",
+        "--html",
+        "<body>",
+        "--script",
+        r#"(()=>{
+  const result=[];
+  const source=[3,,5,6];
+  const mapped=source.map((n,k)=>{if(k===0)delete source[2];return n+1});
+  result.push(mapped.length,Object.keys(mapped),mapped[0],mapped[3]);
+  let exposed;const writes=[];
+  function Setter(n){const a=new Array(n);exposed=a;return new Proxy(a,{defineProperty(t,k,d){
+    writes.push([k,d.value]);return Reflect.defineProperty(t,k,d);
+  }})}
+  class Custom extends Array {static get [Symbol.species](){return Setter}}
+  const before=[];
+  const filtered=new Custom(4,7,9).filter((n,i)=>{before.push(exposed.length);return n!==7});
+  result.push(filtered.join(),before,writes.splice(0));
+  let built=Array.from.call(Setter,{length:2,0:5,1:3},(x,i)=>x+i);
+  result.push(built.join(),writes.splice(0));
+  let array;
+  function Leak(n){array=[];return array}
+  let threw=false;
+  try{Array.from.call(Leak,[1,2,3],(n,i)=>{if(i===1)Object.freeze(array);return n})}
+  catch(e){threw=e instanceof TypeError}
+  result.push(threw,array.join());
+  const proto=Object.create(Array.prototype);proto[2]=11;
+  const sp=Object.setPrototypeOf([1,,,,9],proto);
+  const target=sp.map(x=>2*x);
+  result.push(target.length,target[2],Object.hasOwn(target,1));
+  const mix=Array.from([-0,1.5,3,{x:8}]);result.push(Object.is(mix[0],-0),mix[1],mix[3].x);
+  let count=0;const gen={*[Symbol.iterator](){try{yield 1;yield 2}finally{count++}}};
+  try{Array.from(gen,()=>{throw 1})}catch{}
+  result.push(count);
+  return result;
+})()"#,
+    ]);
+    assert_eq!(
+        got,
+        json!([
+            4,
+            ["0", "3"],
+            4,
+            7,
+            "4,9",
+            [0, 1, 1],
+            [["0", 4], ["1", 9]],
+            "5,4",
+            [["0", 5], ["1", 4], ["length", 2]],
+            true,
+            "1",
+            5,
+            22,
+            false,
+            true,
+            1.5,
+            8,
+            1
+        ])
+    );
+}
+
+#[test]
+fn discarded_field_assignments_and_negated_branches_preserve_evaluation_order() {
+    let got = json(&[
+        "eval",
+        "--html",
+        "<body>",
+        "--script",
+        r#"
+        const out=[];
+        function assignments(base,value){
+          base.first=value; base.second=11;
+          const original=base;
+          base.next=(base={second:9});
+          const read=()=>{out.push('read');return base};
+          read().last=value;
+          base[(base=original,'final')]=value;
+          out.push(base.first,base.second,base.next.second,base.next.last,base.next.final)
+        }
+        assignments({},4);
+        const log=[];
+        const receiver={set x(v){log.push(v,this===receiver)}};
+        function set(obj,key){obj.x=key;obj.x=0;}
+        set(receiver,13);out.push(log);
+        function branches(x){let n=0;if(!x)n++;if(!!x)n+=2;
+          if(!!!x)n+=4;if(x)n+=8;return n;}
+        out.push([0,1,'',{},undefined,null,NaN].map(branches));
+        let i=0;while(!(i===3))i++;out.push(i);
+        let hits=0;const item={get yes(){hits++;return 1}};
+        out.push(!item.yes?0:1,hits);out"#,
+    ]);
+    assert_eq!(
+        got,
+        json!([
+            "read",
+            4,
+            11,
+            9,
+            4,
+            4,
+            [13, true, 0, true],
+            [5, 10, 5, 10, 5, 5, 5],
+            3,
+            1,
+            1
+        ])
+    );
+}
+
+#[test]
+fn compiled_host_expressions_recreate_scopes_and_runtime_state() {
+    use boa_engine::{Context, Script, Source};
+    const EXPR: &str = r#"(()=>{
+       const privateStore=new WeakMap();
+       class Holder {
+          constructor(value){privateStore.set(this,value)}
+          read(){return privateStore.get(this)}
+       }
+       let count=0;
+       const first=new Holder(42);
+       const make=(tag)=>({first,tag,number:++count});
+       const a=make('start');
+       globalThis.cacheProbe={make,a,Holder};
+       return [a.first.read(),a.number,typeof documentMarker,typeof Object.prototype.sessionOnly,
+          Object.getPrototypeOf(a)===Object.prototype].join('|');
+    })()"#;
+    const PATH: Option<&str> = Some("crowser:test-expression");
+    Script::register_host_expression(PATH, EXPR);
+    let evaluate = |cx: &mut Context| {
+        let compiled = Script::parse_host_expression(EXPR, PATH, cx).unwrap();
+        compiled
+            .evaluate(cx)
+            .unwrap()
+            .as_string()
+            .unwrap()
+            .to_std_string_escaped()
+    };
+    let mut one = Context::default();
+    let mut two = Context::default();
+    assert_eq!(evaluate(&mut one), "42|1|undefined|undefined|true");
+    one.eval(Source::from_bytes(
+        "Object.prototype.sessionOnly=1; cacheProbe.Holder.prototype.read=()=>87;",
+    ))
+    .unwrap();
+    let before = two.interner().len();
+    assert_eq!(evaluate(&mut two), "42|1|undefined|undefined|true");
+    // A reused host program does not intern its identifiers a second time.
+    assert_eq!(two.interner().len(), before);
+    assert_eq!(
+        two.eval(Source::from_bytes("cacheProbe.make('next').number"))
+            .unwrap()
+            .as_number(),
+        Some(2.0)
+    );
+    assert_eq!(
+        one.eval(Source::from_bytes("cacheProbe.a.first.read()"))
+            .unwrap()
+            .as_number(),
+        Some(87.0)
+    );
+    let mut three = Context::default();
+    three
+        .eval(Source::from_bytes("let documentMarker=123"))
+        .unwrap();
+    assert_eq!(evaluate(&mut three), "42|1|number|undefined|true");
+    let different = Script::parse_host_expression("(()=>39)()", PATH, &mut two).unwrap();
+    assert_eq!(
+        different.evaluate(&mut two).unwrap().as_number(),
+        Some(39.0)
+    );
+    drop(one);
+    drop(two);
+    let mut last = Context::default();
+    assert_eq!(evaluate(&mut last), "42|1|undefined|undefined|true");
+}
+
+#[test]
+fn generated_glyphs_keep_their_own_color_and_table_layout() {
+    let render = |s: &str| {
+        let html = format!("<!doctype html><style>body{{margin:0;font:16px serif}}</style>{s}");
+        let bytes = run(&["screenshot", "--html", &html, "--viewport", "340x140"]);
+        image::load_from_memory(&bytes).unwrap().to_rgba8()
+    };
+    let actual = render(
+        "<style>a::before{color:green;content:attr(title)}a::after{color:red;content:'after'}</style><a title='before'>middle</a>",
+    );
+    let expected =
+        render("<span style=color:green>before</span>middle<span style=color:red>after</span>");
+    assert_eq!(actual, expected);
+    for part in [
+        "table-cell",
+        "table-row",
+        "table-footer-group",
+        "table-row-group",
+        "table-caption",
+    ] {
+        assert_eq!(
+            render(&format!(
+                "<style>div::before{{content:'part';display:{part}}}</style><div>tail</div>"
+            )),
+            render("<div>part</div><div>tail</div>"),
+            "{part}"
+        );
+    }
+    assert_eq!(
+        render(
+            "<style>div::before{content:counters(stage,'.');counter-reset:stage}</style><div><div></div></div>"
+        ),
+        render("<div>0<br>0.0</div>")
+    );
+}
+
+#[test]
+fn root_margins_offset_the_document_and_leave_viewport_children_in_place() {
+    let got = json(&[
+        "eval",
+        "--viewport",
+        "360x220",
+        "--html",
+        r#"<!DOCTYPE html>
+        <style>html{padding:5px;border:2px solid;margin:11px 23px 3px 17px}
+        body{margin:0}aside{position:fixed;left:4px;top:10px;width:40px;height:18px}</style>
+        <div>text</div><aside></aside>"#,
+        "--script",
+        r#"
+        const root=document.documentElement;
+        const rect=x=>{const r=x.getBoundingClientRect();return [r.x,r.y,r.width]};
+        const out=[rect(root),rect(document.body),rect(document.querySelector('aside'))];
+        root.style.cssText="margin:12px auto;width:186px";
+        out.push(rect(root));root.style.cssText="margin:0 21px 0 7px;width:186px;direction:rtl";
+        out.push(rect(root),rect(document.querySelector('aside')));out"#,
+    ]);
+    assert_eq!(
+        got,
+        json!([
+            [17, 11, 320],
+            [24, 18, 306],
+            [4, 10, 40],
+            [80, 12, 200],
+            [139, 0, 200],
+            [4, 10, 40]
+        ])
+    );
+}
+
+#[test]
+fn canvas_background_extends_over_margins_and_fixed_layers_use_viewport_coordinates() {
+    let html = r#"<!doctype html><style>
+        html{margin:10px}body{margin:0;background:linear-gradient(orange,orange) repeat 0 0/10px 10px}
+        #port{background:blue linear-gradient(red,red) fixed no-repeat 0 0/100% 30px;
+              width:100px;height:100px}
+        </style><div id=port></div>"#;
+    let bytes = run(&["screenshot", "--html", html, "--viewport", "160x140"]);
+    let image = image::load_from_memory(&bytes).unwrap().to_rgb8();
+    for (x, y, color) in [
+        (0, 0, [255, 165, 0]),
+        (150, 133, [255, 165, 0]),
+        (30, 20, [255, 0, 0]),
+        (30, 36, [0, 0, 255]),
+    ] {
+        assert_eq!(image.get_pixel(x, y).0, color, "{x},{y}");
+    }
+}
+
+#[test]
+fn explicit_line_height_is_preserved_on_lines_with_only_inline_blocks() {
+    let got = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>body{margin:0} div{width:120px;line-height:96px} span{display:inline-block;vertical-align:bottom;width:14px;height:15px}</style><div><span></span></div><div><span></span><br><span></span></div>"#,
+        "--script",
+        r#"Array.from(document.querySelectorAll('div,span'),x=>{const r=x.getBoundingClientRect();return [r.top,r.height]})"#,
+    ]);
+    assert_eq!(
+        got,
+        json!([[0, 96], [81, 15], [96, 192], [177, 15], [273, 15]])
+    );
+}

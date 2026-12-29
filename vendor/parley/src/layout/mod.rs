@@ -50,6 +50,8 @@ use crate::{LineHeight, OverflowWrap, TextWrapMode};
 /// Style properties.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Style<B: Brush> {
+    /// An application-defined text source within the same brush owner.
+    pub source_tag: u8,
     /// Brush for drawing glyphs.
     pub brush: B,
     /// Underline decoration.

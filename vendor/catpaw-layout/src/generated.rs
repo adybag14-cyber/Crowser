@@ -12,7 +12,7 @@ use style::values::computed::{
 
 #[derive(Default)]
 pub(crate) struct Generated {
-    content: HashMap<(NodeId, bool), String>,
+    content: HashMap<(NodeId, bool), (String, style::servo_arc::Arc<ComputedValues>)>,
     pub markers: HashMap<NodeId, String>,
 }
 
@@ -125,13 +125,19 @@ impl State {
                 ContentItem::Image(_) => {}
             }
         }
-        result.content.insert((node, after), out);
+        result.content.insert((node, after), (out, style));
     }
 }
 
 impl Generated {
     pub fn text(&self, el: NodeId, pseudo: Pseudo) -> Option<String> {
-        self.content.get(&(el, pseudo == Pseudo::After)).cloned()
+        self.content
+            .get(&(el, pseudo == Pseudo::After))
+            .map(|(text, _)| text.clone())
+    }
+
+    pub fn style(&self, el: NodeId, after: bool) -> Option<&style::servo_arc::Arc<ComputedValues>> {
+        self.content.get(&(el, after)).map(|(_, style)| style)
     }
 
     pub fn collect(dom: &Dom, styles: &StyleEngine, root: NodeId) -> Self {

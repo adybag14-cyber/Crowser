@@ -784,3 +784,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Verify the [dev.3 interactions](bench/js/0.3.1-dev.3/README.md) and [changed-input paired runs](bench/js/0.3.1-dev.3/PAIRED.md). Keep the Svelte move regression as well as the two confirmed wins over Blood.
 
 - [x] Record [all 360 dev.3 client outcomes](bench/dev/0.3.1-dev.3-protocol.json) with both access settings, matching case names and prior control outcomes.
+
+- [x] Prepare 0.3.1-dev.4 after checking script setup isolation, array species, before/after styles, fractional text geometry, root margins, fixed layers and line height. Recheck all visual categories on the native build.

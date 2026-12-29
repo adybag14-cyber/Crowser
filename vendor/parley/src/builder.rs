@@ -195,10 +195,16 @@ pub struct TreeBuilder<'a, B: Brush> {
 
 impl<'b, B: Brush> TreeBuilder<'b, B> {
     pub fn push_style_span(&mut self, style: TextStyle<'_, '_, B>) {
-        let resolved = self
+        self.push_tagged_span(style, 0);
+    }
+
+    /// Retain an application-defined source tag on each resolved run.
+    pub fn push_tagged_span(&mut self, style: TextStyle<'_, '_, B>, source_tag: u8) {
+        let mut resolved = self
             .lcx
             .rcx
             .resolve_entire_style_set(self.fcx, &style, self.scale);
+        resolved.source_tag = source_tag;
         self.lcx.tree_style_builder.push_style_span(resolved);
     }
 

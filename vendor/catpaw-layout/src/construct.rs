@@ -333,6 +333,7 @@ impl Builder<'_> {
         {
             items.push(FlowItem::Inline(InlineItem::Pseudo(PseudoText {
                 owner: el,
+                source: crate::inline::TextSource::Element,
                 style: self.tree.boxes[container].style.clone(),
                 text: text.clone(),
             })));
@@ -375,7 +376,14 @@ impl Builder<'_> {
             return;
         };
         let display = text.style.get_box().display;
+        // Table-internal pseudo-elements take part in the same
+        // anonymous table fixup as their element counterparts.
+        let table_part = matches!(
+            display.outside(),
+            DisplayOutside::InternalTable | DisplayOutside::TableCaption
+        );
         let block_level = display.outside() == DisplayOutside::Block
+            || table_part
             || matches!(
                 self.tree.boxes[container].kind,
                 BoxKind::Flex | BoxKind::Grid
@@ -411,7 +419,11 @@ impl Builder<'_> {
         });
         let has_text = !text.text.trim().is_empty();
         if has_text {
-            self.make_inline_root(id, vec![InlineItem::Pseudo(text)]);
+            if table_part || display.inside() == DisplayInside::Table {
+                self.attach(id, vec![FlowItem::Inline(InlineItem::Pseudo(text))]);
+            } else {
+                self.make_inline_root(id, vec![InlineItem::Pseudo(text)]);
+            }
         }
         if matches!(positioning, Positioning::Absolute | Positioning::Fixed) {
             match self.containing_block(el, positioning) {
@@ -440,6 +452,11 @@ impl Builder<'_> {
         let text = self.tree.generated.text(el, pseudo)?;
         Some(PseudoText {
             owner: el,
+            source: if pseudo == Pseudo::After {
+                crate::inline::TextSource::After
+            } else {
+                crate::inline::TextSource::Before
+            },
             text,
             style,
         })

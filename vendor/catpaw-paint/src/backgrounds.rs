@@ -370,6 +370,29 @@ impl Painter<'_> {
         content: Rect,
         scrolled: Option<Rect>,
     ) {
+        self.layers(style, border, padding, content, scrolled, None)
+    }
+
+    pub(super) fn canvas_layers(
+        &mut self,
+        style: &ComputedValues,
+        border: Rect,
+        padding: Rect,
+        content: Rect,
+        area: Rect,
+    ) {
+        self.layers(style, border, padding, content, None, Some(area))
+    }
+
+    fn layers(
+        &mut self,
+        style: &ComputedValues,
+        border: Rect,
+        padding: Rect,
+        content: Rect,
+        scrolled: Option<Rect>,
+        canvas: Option<Rect>,
+    ) {
         let bg = style.get_background();
         for (i, image) in bg.background_image.0.iter().enumerate().rev() {
             if matches!(image, Image::None) {
@@ -402,11 +425,21 @@ impl Painter<'_> {
             } else {
                 (origin, area)
             };
+            let origin = if matches!(
+                *layer!(background_attachment),
+                style::computed_values::background_attachment::single_value::T::Fixed
+            ) && (canvas.is_some() || style.get_box().transform.0.is_empty())
+            {
+                let view = self.tree.viewport();
+                self.to_output(Rect::new(0., 0., view.width, view.height), true)
+            } else {
+                origin
+            };
             self.paint_image_layer(
                 style,
                 image,
                 origin,
-                area,
+                canvas.unwrap_or(area),
                 layer!(background_size),
                 layer!(background_repeat),
                 layer!(background_position_x),

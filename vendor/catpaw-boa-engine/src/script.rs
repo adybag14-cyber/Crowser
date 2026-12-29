@@ -8,6 +8,8 @@
 //! [spec]: https://tc39.es/ecma262/#sec-scripts
 //! [script]: https://tc39.es/ecma262/#sec-script-records
 
+mod host;
+
 use std::path::{Path, PathBuf};
 
 use rustc_hash::FxHashMap;
@@ -121,8 +123,10 @@ impl Script {
     /// statement and cannot introduce a global declaration on evaluation.
     #[must_use]
     pub fn is_single_expression(&self) -> bool {
-        let phase=self.inner.phase.borrow();
-        let ScriptPhase::Ast(source)=&*phase else{return false};
+        let phase = self.inner.phase.borrow();
+        let ScriptPhase::Ast(source) = &*phase else {
+            return false;
+        };
         matches!(source.statements().statements(),
             [boa_ast::StatementListItem::Statement(statement)]
             if matches!(statement.as_ref(),boa_ast::Statement::Expression(_)))

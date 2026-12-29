@@ -154,11 +154,15 @@ impl<'a> BoaHost<'a> {
             script
         } else {
             let _span = profile::span_bytes("compile", || url.to_string(), source.len());
-            let script = Script::parse(
-                Source::from_bytes(source).with_path(Path::new(url)),
-                None,
-                self.ctx,
-            )
+            let script = if !page_script && url == "crowser:inspector" {
+                Script::parse_host_expression(source, Some(url), self.ctx)
+            } else {
+                Script::parse(
+                    Source::from_bytes(source).with_path(Path::new(url)),
+                    None,
+                    self.ctx,
+                )
+            }
             .inspect_err(|_| {
                 if self.rt.depth.get() == 1 {
                     self.rt.page.workers.startup_parse_error();
