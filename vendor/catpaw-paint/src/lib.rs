@@ -1552,7 +1552,7 @@ impl Painter<'_> {
         ];
         // A uniform rounded border is a ring. The outer corner mask is
         // applied by the stacking context or the decoration layer.
-        if let Some(mut radii) = self.corners(style, outer)
+        if let Some(radii) = self.corners(style, outer)
             && sides
                 .iter()
                 .all(|(kind, color, _)| *kind == BorderStyle::Solid && *color == sides[0].1)
@@ -1569,11 +1569,12 @@ impl Painter<'_> {
             let mut ring = canvas::Path2d::default();
             ring.rect(outer.x, outer.y, outer.width, outer.height);
             let shapes = contour::shapes(style);
-            if shapes == [1.; 4] {
-                for (corner, (x, y)) in radii.iter_mut().zip([(l, t), (r, t), (r, b), (l, b)]) {
-                    *corner = ((corner.0 - x).max(0.), (corner.1 - y).max(0.));
-                }
-                ring.round_rect(inner.x, inner.y, inner.width, inner.height, radii);
+            let mut adjusted = radii;
+            for (corner, (x, y)) in adjusted.iter_mut().zip([(l, t), (r, t), (r, b), (l, b)]) {
+                *corner = ((corner.0 - x).max(0.), (corner.1 - y).max(0.));
+            }
+            if shapes == [1.; 4] && contour::fits(outer, radii) && contour::fits(inner, adjusted) {
+                ring.round_rect(inner.x, inner.y, inner.width, inner.height, adjusted);
             } else {
                 contour::append(&mut ring, outer, inner, radii, shapes);
             }

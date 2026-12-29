@@ -34,6 +34,8 @@ use catpaw_web::generated::InterfaceId as I;
 use catpaw_web::{Cx, PageState};
 
 use crate::host::BoaHost;
+#[path = "attribute_node.rs"]
+mod attribute_node;
 #[path = "indexed_db.rs"]
 mod indexed_db;
 #[path = "internals.rs"]
@@ -856,6 +858,7 @@ impl Runtime {
         let proxy = JsProxy::builder(target)
             .get(trap_get)
             .host_lookup(legacy_lookup)
+            .host_next(collection_next)
             .set(trap_set)
             .has(trap_has)
             .delete_property(trap_delete)
@@ -2055,6 +2058,51 @@ fn named_visible(
     named_get(t.handle, name, ctx)
 }
 
+/// A combined length and index read is observable if an accessor,
+/// expando or prototype has changed. Only return an existing wrapper, so
+/// moving the iterator forward cannot race an author callback or GC.
+fn collection_next(target: &JsObject, index: u32, ctx: &Context) -> Option<Option<JsValue>> {
+    let (id, iface) = {
+        let wrapper = target.downcast_ref::<ObjectWrapper>()?;
+        (wrapper.id, wrapper.iface)
+    };
+    if !matches!(iface, I::NodeList | I::HTMLCollection) {
+        return None;
+    }
+    let length: PropertyKey = js_string!("length").into();
+    let rt = runtime(ctx);
+    if rt.exotic(iface)?.override_builtins {
+        return None;
+    }
+    {
+        let target = target.borrow();
+        if target.properties().get(&length).is_some()
+            || target.properties().get(&index.into()).is_some()
+        {
+            return None;
+        }
+    }
+    let proto = target.prototype()?;
+    if !JsObject::equals(&rt.proto(iface)?, &proto) {
+        return None;
+    }
+    let descriptor = proto.borrow().properties().get(&length)?;
+    let getter = descriptor.get()?.as_object()?;
+    if !rt
+        .list_lengths
+        .borrow()
+        .iter()
+        .any(|(id, f)| *id == iface && JsObject::equals(f, &getter))
+    {
+        return None;
+    }
+    let Some(node) = catpaw_web::cached_list_entry(&rt.page, id, iface, index)? else {
+        return Some(None);
+    };
+    let value = rt.nodes.borrow().get(&node)?.wrapper.clone();
+    Some(Some(value.into()))
+}
+
 /// The Web IDL proxy already has the property key. For indexed properties
 /// avoid converting an integer to a JS string, then a Rust string, then
 /// parsing it back. Named lookups still use the full visibility algorithm.
@@ -2984,6 +3032,9 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
             );
             continue;
         }
+        if def.id == I::Node && attribute_node::getter(ctx, member_holder, attr) {
+            continue;
+        }
         let unforgeable =
             def.id == I::Window && matches!(attr.name, "window" | "top" | "location" | "document");
         define_attr_flags(ctx, member_holder, attr, !unforgeable);
@@ -3013,7 +3064,9 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
         }
     }
     for op in def.ops {
-        define_op(ctx, member_holder, op);
+        if !attribute_node::operation(ctx, member_holder, def.id, op) {
+            define_op(ctx, member_holder, op);
+        }
     }
     overlay_api::install(ctx, member_holder, def.id);
     if matches!(def.id, I::Request | I::Response | I::Blob) {

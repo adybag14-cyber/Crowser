@@ -884,6 +884,11 @@ fn viable_sibling(
 fn locate_namespace(dom: &Dom, node: NodeId, prefix: Option<&str>) -> Option<String> {
     match dom.kind(node) {
         NodeKind::Element(el) => {
+            match prefix {
+                Some("xml") => return Some(catpaw_dom::ns!(xml).to_string()),
+                Some("xmlns") => return Some(catpaw_dom::ns!(xmlns).to_string()),
+                _ => {}
+            }
             if !el.name.ns.is_empty() && el.name.prefix.as_deref() == prefix {
                 return Some(el.name.ns.to_string());
             }
@@ -1480,6 +1485,9 @@ impl web::NonElementParentNodeImpl for Web {
         element_id: String,
     ) -> Fallible<Option<NodeId>> {
         check(cx, this)?;
+        if element_id.is_empty() {
+            return Ok(None);
+        }
         crate::frames::refresh_query(cx.page, this);
         let dom = cx.dom();
         if this != dom.document() {

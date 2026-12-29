@@ -124,14 +124,15 @@ impl Painter<'_> {
                 continue;
             };
             let tx = Transform::from_translate(-x, -y);
-            if shapes == [1.; 4] {
+            let spread_radii =
+                radii.map(|(rx, ry)| (spread_radius(rx, spread), spread_radius(ry, spread)));
+            if shapes == [1.; 4]
+                && contour::fits(border, outer_radii)
+                && contour::fits(edge, radii)
+                && contour::fits(caster, spread_radii)
+            {
                 coverage(&mut knockout, edge, radii, tx);
-                coverage(
-                    &mut alpha,
-                    caster,
-                    radii.map(|(rx, ry)| (spread_radius(rx, spread), spread_radius(ry, spread))),
-                    tx,
-                );
+                coverage(&mut alpha, caster, spread_radii, tx);
             } else {
                 let offset =
                     border.translate(s.horizontal.px() * self.scale, s.vertical.px() * self.scale);

@@ -1,6 +1,7 @@
 //! Private IndexedDB bindings. Origin and database ownership come from
 //! the current runtime. Transfer only structured-clone packets to storage.
 use super::*;
+use boa_engine::object::builtins::JsWeakMap;
 use catpaw_web::indexed_db::{self as database, Acquired, Operation};
 
 pub(super) const NAMES: &[&str] = &[
@@ -185,6 +186,14 @@ fn control(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue
             });
             Ok(JsValue::undefined())
         }
+        "ready" => {
+            let value = arg(args, 1).as_object().ok_or_else(illegal_invocation)?;
+            let status = value
+                .downcast_ref::<Readiness>()
+                .ok_or_else(illegal_invocation)?;
+            status.0.set(arg(args, 2).to_boolean());
+            Ok(JsValue::undefined())
+        }
         "clone" => {
             let value = value_from_js(arg(args, 1), ctx)?;
             let value = with_cx(ctx, |cx| cx.script.structured_clone(&value))
@@ -339,7 +348,53 @@ fn control(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue
     }
 }
 
+#[derive(Trace, Finalize, JsData)]
+struct Readiness(#[unsafe_ignore_trace] Rc<Cell<bool>>);
+
+/// Export a single inert readiness bit. Use the private WeakMap and own
+/// data descriptors only. Neither an author's readyState nor a Proxy trap
+/// can run while a frame reference is being transferred.
+pub(super) fn request_state(
+    ctx: &mut Context,
+    rt: &Runtime,
+    object: &JsObject,
+) -> Option<Rc<Cell<bool>>> {
+    if object.downcast_ref::<ObjectWrapper>()?.iface != I::EventTarget {
+        return None;
+    }
+    let states = rt.indexed_methods.borrow().as_ref()?.state.clone();
+    let data = states.get(object, ctx).ok()?.as_object()?;
+    let own = |name: JsString| {
+        data.borrow()
+            .properties()
+            .get(&name.into())?
+            .value()
+            .cloned()
+    };
+    let current = own(js_string!("readiness"))?;
+    if let Some(value) = current.as_object() {
+        return Some(value.downcast_ref::<Readiness>()?.0.clone());
+    }
+    if !current.is_null() {
+        return None;
+    }
+    let done = own(js_string!("readyState"))?.as_string()? == js_string!("done");
+    let flag = Rc::new(Cell::new(done));
+    let holder = JsObject::from_proto_and_data(None, Readiness(flag.clone()));
+    data.insert_property(
+        js_string!("readiness"),
+        PropertyDescriptor::builder()
+            .value(holder)
+            .writable(true)
+            .configurable(true)
+            .enumerable(true)
+            .build(),
+    );
+    Some(flag)
+}
+
 pub(super) struct Methods {
+    state: JsWeakMap,
     functions: Vec<JsObject>,
     accepts: JsObject,
 }
@@ -398,10 +453,11 @@ pub(super) fn get(ctx: &mut Context, key: &str) -> JsResult<JsValue> {
         1,
         false,
     );
+    let state = JsWeakMap::new(ctx);
     let api = extension_call(
         ctx,
         include_str!("extensions/indexed-db.js"),
-        &[host.into(), names],
+        &[host.into(), names, state.clone().into()],
     )?
     .as_object()
     .ok_or_else(illegal_invocation)?;
@@ -413,8 +469,11 @@ pub(super) fn get(ctx: &mut Context, key: &str) -> JsResult<JsValue> {
         .get(js_string!("accepts"), ctx)?
         .as_callable()
         .ok_or_else(illegal_invocation)?;
-    rt.indexed_methods
-        .replace(Some(Methods { functions, accepts }));
+    rt.indexed_methods.replace(Some(Methods {
+        functions,
+        accepts,
+        state,
+    }));
     rt.indexed_api.replace(Some(api.clone()));
     api.get(JsString::from(key), ctx)
 }

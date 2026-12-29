@@ -112,10 +112,12 @@ mod xhr;
 pub use xhr::{response_document, response_generation};
 mod xpath;
 
+pub use attributes::{clone_attribute, equal_attributes};
 pub use collections::{
-    AllResult, all_element_keys, all_elements, all_named, options_owner, table_collection,
+    AllResult, all_element_keys, all_elements, all_named, cached_list_entry, options_owner,
+    table_collection,
 };
-pub use collections::{fieldset_elements, fieldset_form};
+pub use collections::{fieldset_elements, fieldset_form, static_node_list};
 pub use document::create_cdata_section;
 pub use element::{TokenListObject, interface_for_node};
 pub use fetch::{clone_with_tee, existing_body_stream, set_body_stream};

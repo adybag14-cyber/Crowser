@@ -138,6 +138,42 @@ pub(crate) struct RawJsSymbol {
     description: Option<Box<[u16]>>,
 }
 
+/// Local symbols use the same weak ownership as their Arc allocation.
+/// Well-known symbols are intrinsic constants and have no allocation.
+#[derive(Debug, Trace, Finalize, JsData)]
+pub(crate) enum WeakSymbol {
+    Intrinsic(JsSymbol),
+    Allocated(#[unsafe_ignore_trace] std::sync::Weak<RawJsSymbol>),
+}
+
+impl WeakSymbol {
+    pub(crate) fn new(value: &JsSymbol) -> Self {
+        match value.repr.unwrap() {
+            UnwrappedTagged::Tag(_) => Self::Intrinsic(value.clone()),
+            UnwrappedTagged::Ptr(ptr) => {
+                // SAFETY: This pointer originated from Arc::into_raw. The
+                // borrowed symbol keeps its strong reference throughout
+                // downgrade. The temporary must never decrement that count.
+                let owner = ManuallyDrop::new(unsafe { Arc::from_raw(ptr.as_ptr().cast_const()) });
+                Self::Allocated(Arc::downgrade(&owner))
+            }
+        }
+    }
+    pub(crate) fn upgrade(&self) -> Option<JsSymbol> {
+        match self {
+            Self::Intrinsic(value) => Some(value.clone()),
+            Self::Allocated(weak) => {
+                let owner = weak.upgrade()?;
+                // SAFETY: A successful upgrade supplies a new strong
+                // reference. JsSymbol::drop consumes this exact pointer.
+                Some(JsSymbol {
+                    repr: unsafe { Tagged::from_ptr(Arc::into_raw(owner).cast_mut()) },
+                })
+            }
+        }
+    }
+}
+
 /// This represents a JavaScript symbol primitive.
 #[derive(Trace, Finalize, JsData)]
 // Safety: JsSymbol does not contain any objects which needs to be traced,

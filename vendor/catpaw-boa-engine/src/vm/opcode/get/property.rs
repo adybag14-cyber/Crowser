@@ -274,6 +274,16 @@ impl GetLengthProperty {
         (dst, object, index): (RegisterOperand, RegisterOperand, IndexOperand),
         context: &mut Context,
     ) -> JsResult<()> {
+        // Array length is a mandatory own field. The register roots the
+        // instance, so this path needs no temporary object or inline cache.
+        if let Some(Some(length)) = context.vm.get_register(object.into()).with_object(|array| {
+            array
+                .is_array()
+                .then(|| array.borrow().properties().storage[0].clone())
+        }) {
+            context.vm.set_register(dst.into(), length);
+            return Ok(());
+        }
         get_by_name::<true>((dst, object, object, index), context)
     }
 }

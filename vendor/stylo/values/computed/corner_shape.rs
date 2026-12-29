@@ -120,6 +120,17 @@ fn interpolation_value_to_s(v: f32) -> f32 {
 
 impl Animate for CornerShape {
     fn animate(&self, other: &Self, procedure: Procedure) -> Result<Self, ()> {
+        // Equal endpoints and an exact endpoint sample need no conversion.
+        // Even round (K = 1) can lose one ULP in the logarithmic inverse,
+        // which changes the chosen rasterizer for a stationary corner.
+        if let Procedure::Interpolate { progress } = procedure {
+            if self.k == other.k || progress == 0.0 {
+                return Ok(*self);
+            }
+            if progress == 1.0 {
+                return Ok(*other);
+            }
+        }
         let a = s_to_interpolation_value(self.k);
         let b = s_to_interpolation_value(other.k);
         let interp = a.animate(&b, procedure)?;

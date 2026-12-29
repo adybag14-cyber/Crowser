@@ -15237,3 +15237,227 @@ fn queued_microtasks_report_the_thrown_object_and_keep_draining_jobs() {
     ]);
     assert_eq!(result, json!([true, true, "next"]));
 }
+
+#[test]
+fn native_list_iterators_observe_mutations_and_custom_getters() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r#"<div><i>a</i><i>b</i></div>"#,
+        "--script",
+        r#"
+        (()=>{
+            const root=document.querySelector('div');
+            const list=root.querySelectorAll('i'), live=root.children, value=Array.prototype.values;
+            const a=live[0],b=live[1],c=document.createElement('i');
+            const iter=value.call(live);
+            const results=[iter.next().value===a];
+            root.append(c);a.remove();
+            results.push(iter.next().value===c,iter.next().done);
+            root.append(a);
+            results.push(iter.next().done,[...list].map(x=>x===a?'a':'b').join(''),
+                [...list.entries()].every(([i,n])=>list[i]===n),
+                [...Array.prototype.keys.call(live)].join());
+            const visits=[],custom=value.call(list);
+            results.push(custom.next().value===a);
+            Object.defineProperty(list,'length',{configurable:true,get(){visits.push(0);return 1}});
+            results.push(custom.next().done,visits.length);
+            delete list.length;
+            const proto=Object.getPrototypeOf(live);
+            const desc=Object.getOwnPropertyDescriptor(proto,'length');
+            const each=value.call(live);
+            results.push(each.next().value===b);
+            Object.defineProperty(proto,'length',{configurable:true,get(){visits.push(1);return 1}});
+            try{results.push(each.next().done,visits.join())}
+            finally{Object.defineProperty(proto,'length',desc)}
+            const reads=[];
+            const proxy=new Proxy(list,{get(t,k){reads.push(String(k));return Reflect.get(t,k,t)}});
+            results.push([...value.call(proxy)].length,reads.join());
+            return results;
+        })()
+    "#,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            true,
+            true,
+            true,
+            true,
+            "ab",
+            true,
+            "0,1,2",
+            true,
+            true,
+            1,
+            true,
+            true,
+            "0,1",
+            2,
+            "length,0,length,1,length"
+        ])
+    );
+}
+
+#[test]
+fn weak_reference_accepts_local_and_well_known_symbols_only() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r#"<body>"#,
+        "--script",
+        r#"
+        (()=>{
+            const sym=Symbol('token'),values=[Symbol(),sym,Symbol.iterator,Symbol.for('token')];
+            return values.map(s=>{try{const ref=new WeakRef(s);return ref.deref()===s&&ref.deref()===s}
+            catch(e){return e.name}});
+        })()
+    "#,
+    ]);
+    assert_eq!(result, json!([true, true, true, "TypeError"]));
+}
+
+#[test]
+fn direct_local_writes_preserve_failed_conversions_and_nested_returns() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r#"<body>"#,
+        "--script",
+        r#"
+        (()=>{
+            function compute(){
+                var a=3,b=5,c=a;
+                a=b; b=c;
+                const observations=[a,b];
+                const throwing={get value(){throw 42}};
+                try{a=throwing.value;}catch(e){observations.push(e,a)}
+                try{b=({valueOf(){throw 9}})+b}catch(e){observations.push(e,b)}
+                const list=[1,2,3];
+                let sum=0, n=0, item;
+                for(let i=0;i<list.length;i++){item=list[i];sum=sum+item;n++}
+                const immutable=1;
+                try{immutable=3}catch(e){observations.push(e.name)}
+                const own={width:17};let alias=own;alias=alias.width;
+                return [observations,sum,n,alias];
+            }
+            function call(x){return x+4}
+            function run(n){try{return call(n)}finally{n=3}}
+            function* gen(){yield run(4);return run(5)}
+            class Base {constructor(v){this.value=v}}
+            class Valid extends Base {constructor(v){super(v);return undefined}}
+            class Invalid extends Base {constructor(){super(1);return 2}}
+            let rejected;
+            try{new Invalid}catch(e){rejected=e.name}
+            const it=gen();
+            return [compute(),new Valid(4).value,rejected,it.next().value,it.next().value,
+                Array.from([1,2],call),run(8)];
+        })()
+    "#,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            [[5, 3, 42, 5, 9, 3, "TypeError"], 6, 3, 17],
+            4,
+            "TypeError",
+            8,
+            9,
+            [5, 6],
+            12
+        ])
+    );
+}
+
+#[test]
+fn attrs_support_inherited_node_operations_and_clone_a_live_detached_copy() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r#"<body>"#,
+        "--script",
+        r#"
+        (()=>{
+          const doc=document.implementation.createHTMLDocument('doc'), div=doc.createElement('div');
+          const a=doc.createAttributeNS('urn:t','x:key'), b=doc.createAttributeNS('urn:t','y:key');
+          const before=a.lookupNamespaceURI('xml');
+          a.value=b.value='original';
+          div.setAttributeNodeNS(a);
+          const c=Node.prototype.cloneNode.call(a,true);
+          const d=document.importNode(c);
+          a.value='changed';
+          return [a.isSameNode(a), a.isSameNode(c), c.isEqualNode(b),a.isEqualNode(c),
+            a.contains(a),div.contains(a),c.value,d.name,c.ownerElement===null,d.ownerDocument===document,
+            a.baseURI===doc.baseURI, before,a.lookupNamespaceURI('xml'),div.lookupPrefix('http://www.w3.org/XML/1998/namespace'),
+            a.getRootNode()===a,a.hasChildNodes(),a.isConnected, a.isDefaultNamespace('http://www.w3.org/1999/xhtml'),
+            a.childNodes===a.childNodes,a.childNodes.length];
+        })()
+    "#,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            true,
+            false,
+            true,
+            false,
+            true,
+            false,
+            "original",
+            "x:key",
+            true,
+            true,
+            true,
+            null,
+            "http://www.w3.org/XML/1998/namespace",
+            null,
+            true,
+            false,
+            false,
+            true,
+            true,
+            0
+        ])
+    );
+}
+
+#[test]
+fn empty_id_and_token_validation_follow_dom_order() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r#"<body>"#,
+        "--script",
+        r#"
+        (()=>{
+            const root=document.createDocumentFragment(), a=document.createElement("div");
+            root.appendChild(a);a.id="";
+            const check=(x,y)=>{try{return a.classList.replace(x,y)}catch(e){return e.name}};
+            return [root.getElementById(""),check(" ",""),check(""," "),check("a ","b"),check("a","b")];
+        })()
+    "#,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            null,
+            "SyntaxError",
+            "SyntaxError",
+            "InvalidCharacterError",
+            false
+        ])
+    );
+}
+
+#[test]
+fn stationary_corner_animation_keeps_the_same_pixels() {
+    let capture = |extra: &str| {
+        let html = format!(
+            "<!doctype html><style>@keyframes still{{from{{corner-shape:round}}}}div{{width:100px;height:100px;background:green;border-radius:50px;{extra}}}</style><div></div>"
+        );
+        run(&["screenshot", "--html", &html, "--viewport", "128x128"])
+    };
+    let plain = capture("");
+    assert!(plain == capture("animation:still 1s steps(1,start) paused"));
+    assert!(plain != capture("corner-shape:bevel"));
+}

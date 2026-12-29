@@ -134,6 +134,7 @@ pub struct JsProxyBuilder {
     delete_property: Option<NativeFunctionPointer>,
     get: Option<NativeFunctionPointer>,
     host_lookup: Option<crate::builtins::proxy::HostLookup>,
+    host_next: Option<crate::builtins::proxy::HostNext>,
     get_own_property_descriptor: Option<NativeFunctionPointer>,
     get_prototype_of: Option<NativeFunctionPointer>,
     has: Option<NativeFunctionPointer>,
@@ -197,6 +198,7 @@ impl JsProxyBuilder {
             delete_property: None,
             get: None,
             host_lookup: None,
+            host_next: None,
             get_own_property_descriptor: None,
             get_prototype_of: None,
             has: None,
@@ -289,6 +291,14 @@ impl JsProxyBuilder {
     #[must_use]
     pub fn host_lookup(mut self, lookup: crate::builtins::proxy::HostLookup) -> Self {
         self.host_lookup = Some(lookup);
+        self
+    }
+
+    /// Supply a non-reentrant indexed lookup for native array iteration.
+    /// It can only be used on a host proxy in its creating realm.
+    #[must_use]
+    pub fn host_next(mut self, next: crate::builtins::proxy::HostNext) -> Self {
+        self.host_next = Some(next);
         self
     }
 
@@ -538,7 +548,11 @@ impl JsProxyBuilder {
         let proxy = JsObject::from_proto_and_data_with_shared_shape(
             context.root_shape(),
             context.intrinsics().constructors().object().prototype(),
-            Proxy::new(self.target, handler).host_lookup(self.host_lookup, context.realm()),
+            Proxy::new(self.target, handler).host_lookup(
+                self.host_lookup,
+                self.host_next,
+                context.realm(),
+            ),
         )
         .upcast();
 

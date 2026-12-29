@@ -189,18 +189,87 @@ fn intersect_edge(points: &mut Vec<(f32, f32)>, distance: impl Fn((f32, f32)) ->
     *points = result;
 }
 
+/// Radii are normalized on the border box. A derived edge that is too
+/// narrow for the adjusted curves clips them instead of scaling again.
+fn scale_factor(radii: Radii, rect: Rect) -> f32 {
+    let [tl, tr, br, bl] = radii;
+    (rect.width / (tl.0 + tr.0))
+        .min(rect.width / (bl.0 + br.0))
+        .min(rect.height / (tl.1 + bl.1))
+        .min(rect.height / (tr.1 + br.1))
+        .min(1.)
+}
+
+pub(super) fn fits(rect: Rect, radii: Radii) -> bool {
+    scale_factor(radii, rect) == 1.
+}
+
+type Point = (f32, f32);
+
+/// Insets can put neighboring curves past each other. Trim both to their
+/// common point so the overlap cannot turn into a loop in an even-odd
+/// border or a second filled lobe in a winding mask.
+fn join(points: &mut [Point], arcs: &mut [(usize, usize); 4], i: usize) {
+    let j = (i + 1) % 4;
+    let (a, b) = arcs[i];
+    let (c, d) = arcs[j];
+    if a + 1 >= b || c + 1 >= d {
+        return;
+    }
+    let tangent = |p: Point| match i {
+        0 => p.0,
+        1 => p.1,
+        2 => -p.0,
+        _ => -p.1,
+    };
+    let right = points[a..b]
+        .iter()
+        .copied()
+        .map(tangent)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let left = points[c..d]
+        .iter()
+        .copied()
+        .map(tangent)
+        .fold(f32::INFINITY, f32::min);
+    if right < left {
+        return;
+    }
+    let wide = |(x, y): Point| (f64::from(x), f64::from(y));
+    let diff = |p: Pair, q: Pair| (q.0 - p.0, q.1 - p.1);
+    for m in (a..b - 1).rev() {
+        let origin = wide(points[m]);
+        let u = diff(origin, wide(points[m + 1]));
+        for n in c..d - 1 {
+            let start = wide(points[n]);
+            let v = diff(start, wide(points[n + 1]));
+            let denom = cross(u, v);
+            if denom <= 1e-10 {
+                continue;
+            }
+            let between = diff(origin, start);
+            let t = cross(between, v) / denom;
+            let s = cross(between, u) / denom;
+            if !(0.0..=1.0).contains(&t) || !(0.0..=1.0).contains(&s) {
+                continue;
+            }
+            let point = ((origin.0 + u.0 * t) as f32, (origin.1 + u.1 * t) as f32);
+            points[m + 1] = point;
+            points[n] = point;
+            arcs[i].1 = m + 2;
+            arcs[j].0 = n;
+            return;
+        }
+    }
+}
+
 /// Append the contour at an edge derived from a border box. A shadow
 /// offset translates the original box together with its target edge.
 pub(super) fn append(path: &mut Path2d, border: Rect, edge: Rect, mut radii: Radii, ks: [f32; 4]) {
     if edge.width <= 0. || edge.height <= 0. || border.width <= 0. || border.height <= 0. {
         return;
     }
-    let [tl, tr, br, bl] = radii;
-    let f = (border.width / (tl.0 + tr.0))
-        .min(border.width / (bl.0 + br.0))
-        .min(border.height / (tl.1 + bl.1))
-        .min(border.height / (tr.1 + br.1))
-        .min(1.);
+    let f = scale_factor(radii, border);
     for r in &mut radii {
         r.0 *= f;
         r.1 *= f;
@@ -210,7 +279,9 @@ pub(super) fn append(path: &mut Path2d, border: Rect, edge: Rect, mut radii: Rad
     let r = border.right() - edge.right();
     let b = border.bottom() - edge.bottom();
     let mut points = Vec::with_capacity(32);
+    let mut arcs = [(0, 0); 4];
     for (i, (dx, dy)) in [(l, t), (r, t), (r, b), (l, b)].into_iter().enumerate() {
+        let from = points.len();
         let (rx, ry) = radii[i];
         let cover = 2. * (rx / border.width).min(ry / border.height) as f64;
         let x = edge_shift(rx as f64, dx as f64, cover);
@@ -228,11 +299,26 @@ pub(super) fn append(path: &mut Path2d, border: Rect, edge: Rect, mut radii: Rad
                 2 => (edge.right() - b, edge.bottom() - a),
                 _ => (edge.x + a, edge.bottom() - b),
             };
-            if x.is_finite() && y.is_finite() && points.last() != Some(&(x, y)) {
+            if x.is_finite()
+                && y.is_finite()
+                && (points.len() == from || points.last() != Some(&(x, y)))
+            {
                 points.push((x, y));
             }
         });
+        arcs[i] = (from, points.len());
     }
+    for i in 0..4 {
+        join(&mut points, &mut arcs, i);
+    }
+    let mut used = 0;
+    for (start, end) in arcs {
+        if used != start {
+            points.copy_within(start..end, used);
+        }
+        used += end - start;
+    }
+    points.truncate(used);
     intersect_edge(&mut points, |(x, _)| x - edge.x);
     intersect_edge(&mut points, |(x, _)| edge.right() - x);
     intersect_edge(&mut points, |(_, y)| y - edge.y);

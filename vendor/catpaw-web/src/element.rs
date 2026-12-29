@@ -1983,6 +1983,10 @@ impl web::DOMTokenListImpl for Web {
         token: String,
         new_token: String,
     ) -> Fallible<bool> {
+        // An empty argument takes precedence over whitespace in either.
+        if new_token.is_empty() {
+            return Err(Exception::syntax("The token must not be empty"));
+        }
         validate_token(&token)?;
         validate_token(&new_token)?;
         let mut current = tokens(cx, this)?;

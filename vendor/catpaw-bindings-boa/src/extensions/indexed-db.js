@@ -1,8 +1,8 @@
 // The Rust catalog owns committed data and grants one transaction at a time.
 // Each realm owns only its local connection, request and cursor wrappers.
-((host, stringList) => {
+((host, stringList, state) => {
   "use strict";
-  const secret = {}, state = new WeakMap();
+  const secret = {};
   const error = (name, message = name) => new DOMException(message, name);
   const fail = (name, message) => { throw error(name, message); };
   const required = (args, n = 1) => {
@@ -114,10 +114,16 @@
   }
   const versionEvent=(type,oldVersion,newVersion)=>new IDBVersionChangeEvent(type,{oldVersion,newVersion});
 
+  // Only requests exported to another document have a native observer.
+  // Keep its one status bit in step with subsequent cursor iterations.
+  function ready(data, value) {
+    data.readyState=value;
+    if (data.readiness) host("ready",data.readiness,value==="done");
+  }
   class IDBRequest extends EventTarget {
     constructor(token,source,transaction) {
       super();
-      init(this,token,{source,transaction,readyState:"pending",result:undefined,error:null});
+      init(this,token,{source,transaction,readyState:"pending",readiness:null,result:undefined,error:null});
     }
     get result() {
       const d=info(this);
@@ -141,7 +147,7 @@
     const s=info(request);
     s.result=result;
     s.error=reason;
-    s.readyState="done";
+    ready(s,"done");
     const event=reason?new Event("error",{bubbles:true,cancelable:true}):new Event("success");
     const tx=s.transaction;
     if(!tx){
@@ -377,7 +383,7 @@
   function enqueue(source,tx,work,existing) {
     const t=notActive(tx);
     const request=existing ?? new IDBRequest(secret,source,tx);
-    info(request).readyState="pending";
+    ready(info(request),"pending");
     t.queue.push({request,work});
     return request;
   }
@@ -525,7 +531,7 @@
       if(deleting){
         host("finish",name,ticket,true);
         const s=info(req);
-        s.readyState="done";
+        ready(s,"done");
         req.dispatchEvent(versionEvent("success",oldVersion,null));
         host("retire",name,s.ticket);
         return;
@@ -537,7 +543,7 @@
           ticket,stores,req,oldVersion);
         info(db).upgrading=tx;
         const r=info(req);
-        r.transaction=tx;r.readyState="done";r.result=db;
+        r.transaction=tx;ready(r,"done");r.result=db;
         let flags;
         const t=info(tx);
         t.dispatching=true;

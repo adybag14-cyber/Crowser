@@ -136,6 +136,26 @@ impl ArrayIterator {
             }
             (iterator.array.clone(), iterator.next_index, iterator.kind)
         };
+        if !array.is_array()
+            && !matches!(kind, PropertyNameKind::Key)
+            && index < u64::from(u32::MAX)
+            && let Some(next) =
+                crate::builtins::proxy::Proxy::try_host_next(&array, index as u32, context)
+        {
+            context.check_runtime_limits()?;
+            let mut it = object.downcast_mut::<Self>().expect("checked iterator");
+            let Some(value) = next else {
+                it.done = true;
+                return Ok(None);
+            };
+            it.next_index = index + 1;
+            drop(it);
+            return Ok(Some(if matches!(kind, PropertyNameKind::KeyAndValue) {
+                Array::create_array_from_list([index.into(), value], context).into()
+            } else {
+                value
+            }));
+        }
         let len = if let Some(f) = array.downcast_ref::<TypedArray>() {
             let buf = f.viewed_array_buffer().as_buffer();
             let Some(buf) = buf

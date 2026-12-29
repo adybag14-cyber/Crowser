@@ -510,6 +510,49 @@ macro_rules! generate_opcodes {
     }
 }
 
+/// Keep short, frequent instruction sequences in the synchronous loop.
+/// Only consume an instruction after checking its exact opcode at the
+/// current PC. The handler still decodes operands and advances the PC.
+/// Every instruction is charged individually, even on a backward jump.
+/// Traced, fuzz-budgeted and asynchronous execution stay single-step.
+#[inline(always)]
+fn follow(context: &mut Context, opcode: Opcode) -> Option<usize> {
+    if cfg!(any(feature = "trace", feature = "fuzz")) {
+        return None;
+    }
+    let frame = context.vm.frame();
+    let pc = frame.pc as usize;
+    if frame.code_block.bytecode.bytes.get(pc).copied() == Some(opcode as u8)
+        && context.consume_steps(1)
+    {
+        Some(pc)
+    } else {
+        None
+    }
+}
+
+#[inline(always)]
+fn finish_call(context: &mut Context, pc: usize) -> ControlFlow<CompletionRecord> {
+    // An early exit must still deliver its completion to the host.
+    handle_return(context, pc)?;
+    if let Some(pc) = follow(context, Opcode::PopIntoRegister) {
+        return handle_pop_into_register(context, pc);
+    }
+    ControlFlow::Continue(())
+}
+
+#[inline(always)]
+fn checked_return(context: &mut Context, pc: usize) -> ControlFlow<CompletionRecord> {
+    if context.vm.frame().construct() {
+        return handle_check_return(context, pc);
+    }
+    handle_check_return(context, pc)?;
+    if let Some(pc) = follow(context, Opcode::Return) {
+        return finish_call(context, pc);
+    }
+    ControlFlow::Continue(())
+}
+
 /// Keep the common, short transfer operations in the interpreter loop.
 /// The same handlers decode every operand and advance the PC on both
 /// paths. The enclosing execute_one retains trace, step and interrupt checks.
@@ -520,7 +563,13 @@ pub(crate) fn dispatch_sync(
     op: Opcode,
 ) -> ControlFlow<CompletionRecord> {
     match op {
-        Opcode::Move => handle_move(context, pc),
+        Opcode::Move => {
+            handle_move(context, pc)?;
+            while let Some(pc) = follow(context, Opcode::Move) {
+                handle_move(context, pc)?;
+            }
+            ControlFlow::Continue(())
+        }
         Opcode::GetArgument => handle_get_argument(context, pc),
         Opcode::GetArgumentPair => handle_get_argument_pair(context, pc),
         Opcode::PushRegisterPair => handle_push_register_pair(context, pc),
@@ -534,15 +583,35 @@ pub(crate) fn dispatch_sync(
         Opcode::StoreInt8 => handle_store_int8(context, pc),
         Opcode::JumpIfFalse => handle_jump_if_false(context, pc),
         Opcode::JumpIfTrue => handle_jump_if_true(context, pc),
-        Opcode::Jump => handle_jump(context, pc),
+        Opcode::Jump => {
+            handle_jump(context, pc)?;
+            if let Some(pc) = follow(context, Opcode::IncrementLoopIteration) {
+                return handle_increment_loop_iteration(context, pc);
+            }
+            ControlFlow::Continue(())
+        }
+        Opcode::GetLengthProperty => {
+            handle_get_length_property(context, pc)?;
+            if let Some(pc) = follow(context, Opcode::JumpIfNotLessThan) {
+                return handle_jump_if_not_less_than(context, pc);
+            }
+            ControlFlow::Continue(())
+        }
         Opcode::LogicalAnd => handle_logical_and(context, pc),
         Opcode::LogicalOr => handle_logical_or(context, pc),
         Opcode::JumpIfNull => handle_jump_if_null(context, pc),
         Opcode::JumpIfNotNull => handle_jump_if_not_null(context, pc),
         Opcode::JumpIfLooseNull => handle_jump_if_loose_null(context, pc),
         Opcode::JumpIfNotLooseNull => handle_jump_if_not_loose_null(context, pc),
-        Opcode::CheckReturn => handle_check_return(context, pc),
-        Opcode::Return => handle_return(context, pc),
+        Opcode::SetAccumulator => {
+            handle_set_accumulator(context, pc)?;
+            if let Some(pc) = follow(context, Opcode::CheckReturn) {
+                return checked_return(context, pc);
+            }
+            ControlFlow::Continue(())
+        }
+        Opcode::CheckReturn => checked_return(context, pc),
+        Opcode::Return => finish_call(context, pc),
         _ => OPCODE_HANDLERS[op as usize](context, pc),
     }
 }

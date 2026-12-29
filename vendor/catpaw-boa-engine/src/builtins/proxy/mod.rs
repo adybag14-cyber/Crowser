@@ -40,12 +40,20 @@ use rustc_hash::FxHashSet;
 /// handler. None requests the usual trap, including on an unrecognized key.
 pub type HostLookup = fn(&JsObject, &PropertyKey, &mut Context) -> Option<JsResult<JsValue>>;
 
+/// A non-reentrant lookup of one host collection item. The outer option
+/// requests ordinary iterator behavior on a miss. The inner option reports
+/// either a value or exhaustion. It may only succeed when neither length
+/// nor the indexed access can run script.
+pub type HostNext = fn(&JsObject, u32, &Context) -> Option<Option<JsValue>>;
+
 #[derive(Debug, Clone, Trace, Finalize)]
 struct NativeLookup {
     realm: Realm,
     // A plain function pointer cannot capture a GC reference.
     #[unsafe_ignore_trace]
     lookup: HostLookup,
+    #[unsafe_ignore_trace]
+    next: Option<HostNext>,
 }
 
 /// Javascript `Proxy` object.
@@ -186,10 +194,31 @@ impl Proxy {
         self.html_all
     }
 
-    pub(crate) fn host_lookup(mut self, lookup: Option<HostLookup>, realm: &Realm) -> Self {
+    pub(crate) fn try_host_next(
+        object: &JsObject,
+        index: u32,
+        ctx: &Context,
+    ) -> Option<Option<JsValue>> {
+        let proxy = object.downcast_ref::<Self>()?;
+        let lookup = proxy.native_lookup.as_ref()?;
+        if &lookup.realm != ctx.realm() {
+            return None;
+        }
+        let target = &proxy.data.as_ref()?.0;
+        let next = lookup.next?;
+        next(target, index, ctx)
+    }
+
+    pub(crate) fn host_lookup(
+        mut self,
+        lookup: Option<HostLookup>,
+        next: Option<HostNext>,
+        realm: &Realm,
+    ) -> Self {
         self.native_lookup = lookup.map(|lookup| NativeLookup {
             realm: realm.clone(),
             lookup,
+            next,
         });
         self
     }

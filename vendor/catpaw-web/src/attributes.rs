@@ -319,6 +319,27 @@ pub(crate) fn create_ns(
     }))
 }
 
+/// Clone the currently attached value and drop any link to the owner.
+/// Importing substitutes the destination document.
+pub fn clone_attribute(cx: &Cx<'_>, id: ObjectId, document: Option<NodeId>) -> Fallible<ObjectId> {
+    let a = see(cx, id)?;
+    Ok(cx.page.alloc(AttrObject {
+        element: None,
+        namespace: a.namespace,
+        prefix: a.prefix,
+        local: a.local,
+        value: a.value,
+        document: document.unwrap_or(a.document),
+    }))
+}
+
+/// DOM equality of attributes uses the expanded name and current value.
+pub fn equal_attributes(cx: &Cx<'_>, a: ObjectId, b: ObjectId) -> Fallible<bool> {
+    let a = see(cx, a)?;
+    let b = see(cx, b)?;
+    Ok(a.namespace == b.namespace && a.local == b.local && a.value == b.value)
+}
+
 impl web::AttrImpl for Web {
     fn namespace_uri(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<Option<String>> {
         let seen = see(cx, this)?;

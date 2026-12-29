@@ -72,6 +72,28 @@ request.onsuccess=()=>{
 </script>"""
 
 
+DETACH = r"""(async()=>{
+  const frame=document.createElement('iframe');
+  await new Promise(resolve=>{frame.onload=resolve;document.body.appendChild(frame)});
+  const w=frame.contentWindow;
+  const complete=w.indexedDB.open("complete");
+  for(let i=0;i<100 && complete.readyState!=="done";i++) {
+    await new Promise(resolve=>setTimeout(resolve,5));
+  }
+  const before=complete.readyState;
+  const other=w.IDBRequest.prototype;
+  const pending=w.indexedDB.open("pending");
+  frame.remove();
+  const inaccessible=(request,name)=>{
+    try{void request[name];return false;}
+    catch(error){return error.name}
+  };
+  return [before,complete.readyState,pending.readyState,
+          inaccessible(pending,'result'),inaccessible(complete,'error'),
+          inaccessible(other,'readyState')];
+})()"""
+
+
 class Storage(BaseHTTPRequestHandler):
     def log_message(self,*args):
         pass
@@ -80,6 +102,8 @@ class Storage(BaseHTTPRequestHandler):
         mime="text/html"
         if self.path == "/read":
             data="<script>"+READ+"read().then(value=>parent.postMessage(value,'*'));</script>"
+        elif self.path == "/detach":
+            data="<!doctype html><body>"
         elif self.path == "/worker.js":
             mime="application/javascript"
             data=READ+"read().then(value=>postMessage(value));"
@@ -109,3 +133,10 @@ if __name__ == "__main__":
             "local":row,"other":"empty","sandbox":["SecurityError","SecurityError"],"worker":row,
         },actual
         print("Frame and worker read the committed clone. Other ports and sandboxed frames were isolated.")
+        output = subprocess.check_output([
+            str(Path(sys.argv[1]).resolve()), "eval", url + "/detach",
+            "--timeout", "8000", "--json", "--script", DETACH,
+        ], timeout=15)
+        status = json.loads(output)["data"]
+        assert status == ["done", "done", "pending", "TypeError", "TypeError", "TypeError"], status
+        print("Detached requests kept their status. Other frame properties remained inaccessible.")

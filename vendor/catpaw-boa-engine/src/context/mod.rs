@@ -115,6 +115,7 @@ pub struct Context {
     pub(crate) vm: Vm,
 
     pub(crate) kept_alive: Vec<JsObject>,
+    pub(crate) kept_symbols: Vec<crate::symbol::JsSymbol>,
 
     can_block: bool,
 
@@ -606,6 +607,7 @@ impl Context {
     #[inline]
     pub fn clear_kept_objects(&mut self) {
         self.kept_alive.clear();
+        self.kept_symbols.clear();
     }
 
     /// Retrieves the current stack trace of the context.
@@ -1350,6 +1352,7 @@ impl ContextBuilder {
             deadline_countdown: 0,
             host_interrupt: None,
             kept_alive: Vec::new(),
+            kept_symbols: Vec::new(),
             host_hooks,
             clock,
             job_executor,

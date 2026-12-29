@@ -360,6 +360,13 @@ impl InlineCache {
         {
             return Some((shape, slot));
         }
+        self.lookup_other_layout(shape)
+    }
+
+    // Keep weak upgrades, scans and prototype revalidation out of the
+    // single-layout hit. The slow path can promote a new own data slot.
+    #[inline(never)]
+    fn lookup_other_layout<'a>(&self, shape: &'a Shape) -> Option<(&'a Shape, Slot)> {
         if self.megamorphic.get() {
             return None;
         }

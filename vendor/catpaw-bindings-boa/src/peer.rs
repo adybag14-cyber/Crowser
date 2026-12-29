@@ -241,13 +241,14 @@ pub(super) struct Registry {
 struct Lease {
     inactive_noop: bool,
     database_method: Option<usize>,
+    request_done: Option<Rc<Cell<bool>>>,
     frame: catpaw_web::frames::FrameId,
     epoch: u64,
 }
 
 #[derive(Clone, Trace, Finalize, JsData)]
 struct Bound {
-    // Contains only the frame number and generation, with no GC values.
+    // Contains only identifiers and native scalar state, with no GC values.
     #[unsafe_ignore_trace]
     key: Rc<Lease>,
 }
@@ -314,6 +315,27 @@ fn bound_target(args: &[JsValue]) -> JsResult<Bound> {
 fn read_property(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let binding = bound_target(args)?;
     let key = arg(args, 1);
+    // A previously exported IDBRequest remains a request when its frame
+    // is removed. Reuse only its status, without entering a discarded
+    // realm. A navigated frame still has to pass the normal epoch check.
+    if let Some(done) = &binding.key.request_done
+        && key
+            .as_string()
+            .is_some_and(|name| name == js_string!("readyState"))
+        && runtime(ctx)
+            .page
+            .frames
+            .tree()
+            .try_borrow()
+            .is_ok_and(|tree| !tree.contains(binding.key.frame))
+    {
+        return Ok(if done.get() {
+            js_string!("done")
+        } else {
+            js_string!("pending")
+        }
+        .into());
+    }
     let cell = bound_context(ctx, &binding.key)?;
     if let Some(symbol) = key.as_symbol() {
         if symbol != JsSymbol::iterator() {
@@ -637,6 +659,7 @@ fn transfer_property(from: &mut Context, to: &mut Context, value: &JsValue) -> J
                 epoch,
                 inactive_noop,
                 database_method: indexed_db::method_id(&source, &object),
+                request_done: indexed_db::request_state(from, &source, &object),
             });
             exports.push((Rc::downgrade(&key), object.clone()));
             key

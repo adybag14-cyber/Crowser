@@ -497,6 +497,33 @@ pub fn options_owner(page: &PageState, id: ObjectId) -> Option<NodeId> {
     .flatten()
 }
 
+/// Read the length and item together only for a current list. A stale
+/// live list returns no result so that the normal lookup refreshes it.
+/// A successful read of None means the iterator is exhausted.
+pub fn cached_list_entry(
+    page: &PageState,
+    id: ObjectId,
+    iface: InterfaceId,
+    index: u32,
+) -> Option<Option<NodeId>> {
+    let current = |list: &ListState| {
+        if !matches!(list.source, ListSource::Static)
+            && (matches!(list.source, ListSource::SelectedOptions(_))
+                || list.version != page.dom.try_borrow().ok()?.version())
+        {
+            return None;
+        }
+        Some(list.items.get(index as usize).copied())
+    };
+    match iface {
+        InterfaceId::NodeList => page.try_with::<NodeListObject, _>(id, |l| current(&l.0))?,
+        InterfaceId::HTMLCollection => {
+            page.try_with::<HtmlCollectionObject, _>(id, |l| current(&l.0))?
+        }
+        _ => None,
+    }
+}
+
 /// The items of a node list or collection, whichever `id` is.
 pub(crate) fn items_of(cx: &Cx<'_>, id: ObjectId) -> Fallible<Vec<NodeId>> {
     match with_items::<HtmlCollectionObject, _>(cx, id, |items| items.to_vec()) {

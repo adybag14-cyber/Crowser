@@ -861,3 +861,7 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [ ] Prioritize the slowest interactions on the final native build. Repeat the controller, command-line, framework, browser and coverage reports. Verify the final fast-forward on GitHub. Remove temporary profiling and build files while retaining source, raw results and the portable release.
 
 - [x] Publish [dev.10 interaction and framework measurements](bench/js/0.3.1-dev.10/README.md) and [controller comparisons](bench/dev/CONTROLLER.md), including a direct rerun against the last version before the sorting regression.
+
+- [x] Check WeakRef lifetime, iterator observers, clipped radii, curve joins and inert request state after frame removal. Keep the diagnostic profiler separate from all measured releases.
+
+- [x] Run the 113-case corner audit, restore exact stationary shape interpolation, test attribute behavior against Chrome and verify local assignments and adjacent VM instructions. Check dev.12 again on the native build.

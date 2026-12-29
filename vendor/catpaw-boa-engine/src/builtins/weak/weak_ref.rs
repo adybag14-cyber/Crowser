@@ -9,7 +9,7 @@ use crate::{
     property::Attribute,
     realm::Realm,
     string::StaticJsStrings,
-    symbol::JsSymbol,
+    symbol::{JsSymbol, WeakSymbol},
 };
 
 /// Boa's implementation of ECMAScript's `WeakRef` builtin object.
@@ -72,7 +72,24 @@ impl BuiltInConstructor for WeakRef {
                 .into());
         }
 
-        // 2. If target is not an Object, throw a TypeError exception.
+        // A non-registered symbol can be held weakly. Dereferencing it
+        // must preserve identity through the current microtask checkpoint.
+        if let Some(symbol) = args.first().and_then(JsValue::as_symbol)
+            && !crate::builtins::symbol::is_registered(&symbol)
+        {
+            let prototype = get_prototype_from_constructor(
+                new_target,
+                StandardConstructors::weak_ref,
+                context,
+            )?;
+            let weak = JsObject::from_proto_and_data_with_shared_shape(
+                context.root_shape(),
+                prototype,
+                WeakSymbol::new(&symbol),
+            );
+            context.kept_symbols.push(symbol);
+            return Ok(weak.into());
+        }
         let target = args.first().and_then(JsValue::as_object).ok_or_else(|| {
             JsNativeError::typ().with_message(format!(
                 "WeakRef: expected target argument of type `object`, got target of type `{}`",
@@ -109,6 +126,16 @@ impl WeakRef {
         // 1. Let weakRef be the this value.
         // 2. Perform ? RequireInternalSlot(weakRef, [[WeakRefTarget]]).
         let object = this.as_object();
+        if let Some(weak) = object
+            .as_ref()
+            .and_then(JsObject::downcast_ref::<WeakSymbol>)
+        {
+            if let Some(value) = weak.upgrade() {
+                context.kept_symbols.push(value.clone());
+                return Ok(value.into());
+            }
+            return Ok(JsValue::undefined());
+        }
         let weak_ref = object
             .as_ref()
             .and_then(JsObject::downcast_ref::<WeakGc<ErasedVTableObject>>)
@@ -205,10 +232,35 @@ mod tests {
                 "WeakRef: expected target argument of type `object`, got target of type `undefined`",
             ),
             TestAction::assert_native_error(
-                "new WeakRef(Symbol())",
+                "new WeakRef(Symbol.for('shared'))",
                 JsNativeErrorKind::Type,
                 "WeakRef: expected target argument of type `object`, got target of type `symbol`",
             ),
+        ]);
+    }
+
+    #[test]
+    fn weak_symbol_identity_and_collection() {
+        run_test_actions([
+            TestAction::run(indoc! {r#"
+                var key = Symbol("held");
+                var ptr = new WeakRef(key);
+                var well = new WeakRef(Symbol.iterator);
+            "#}),
+            TestAction::assert("ptr.deref() === key"),
+            TestAction::inspect_context(|context| {
+                context.clear_kept_objects();
+                boa_gc::force_collect();
+            }),
+            TestAction::assert(
+                "ptr.deref() === key && (key = undefined, ptr.deref() !== undefined)",
+            ),
+            TestAction::inspect_context(|context| {
+                context.clear_kept_objects();
+                boa_gc::force_collect();
+            }),
+            TestAction::assert_eq("ptr.deref()", JsValue::undefined()),
+            TestAction::assert("well.deref() === Symbol.iterator"),
         ]);
     }
 

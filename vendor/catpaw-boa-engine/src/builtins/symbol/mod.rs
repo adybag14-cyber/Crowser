@@ -43,6 +43,10 @@ static GLOBAL_SYMBOL_REGISTRY: LazyLock<GlobalSymbolRegistry> =
 
 type FxDashMap<K, V> = DashMap<K, V, BuildHasherDefault<FxHasher>>;
 
+pub(crate) fn is_registered(symbol: &JsSymbol) -> bool {
+    GLOBAL_SYMBOL_REGISTRY.symbols.contains_key(symbol)
+}
+
 // We previously used `JsString` instead of `Box<[u16]>` for this, but since the glocal symbol
 // registry needed to be global, we had to either make `JsString` thread-safe or directly store
 // its info into the registry. `JsSymbol` is already a pretty niche feature of JS, and we expect only

@@ -12,12 +12,52 @@ use boa_ast::{
 };
 
 impl ByteCompiler<'_> {
+    /// A mutable local can be the destination of an expression that
+    /// commits its result in one final operation. In particular, a getter
+    /// may read the old binding, throw, or change it before the write.
+    /// Expressions that use dst as scratch (arrays, short circuits, etc.)
+    /// must keep the temporary until evaluation succeeds.
+    pub(crate) fn direct_local_value(&mut self, index: u32, expr: &Expression) -> bool {
+        use boa_ast::expression::operator::binary::BinaryOp;
+        let value = expr.flatten();
+        let direct = match value {
+            Expression::Literal(_)
+            | Expression::Identifier(_)
+            | Expression::PropertyAccess(PropertyAccess::Simple(_)) => true,
+            Expression::Binary(binary) => {
+                matches!(binary.op(), BinaryOp::Arithmetic(_) | BinaryOp::Bitwise(_))
+            }
+            _ => false,
+        };
+        if !direct || self.in_with {
+            return false;
+        }
+        if !self
+            .local_operand(value)
+            .is_some_and(|v| u32::from(v) == index)
+        {
+            self.compile_expr(value, &Register::persistent(index));
+        }
+        true
+    }
+
     /// In a discarded simple store neither the result nor the base needs
     /// a copy when the RHS is an immediate literal or an initialized local
     /// register. Arbitrary expressions must preserve the base before they
     /// run, including assignments, computed keys and calls into JS.
     pub(crate) fn try_discarded_store(&mut self, assign: &Assign) -> bool {
         if self.in_with || assign.op() != AssignOp::Assign {
+            return false;
+        }
+        if let Ok(Access::Variable { name }) = Access::from_assign_target(assign.lhs()) {
+            let name = self.resolve_identifier_expect(name);
+            let binding = self.lexical_scope.get_identifier_reference(name.clone());
+            if binding.local()
+                && let Some(&index) = self.local_binding_registers.get(&binding)
+                && self.lexical_scope.set_mutable_binding(name).is_ok()
+            {
+                return self.direct_local_value(index, assign.rhs());
+            }
             return false;
         }
         let Ok(Access::Property {
