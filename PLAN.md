@@ -6,7 +6,7 @@ Source snapshot [7930f96](https://github.com/context-dot-dev/blood-browser/tree/
 
 The stable release comes first. The subsequent 12-hour development window starts after verifying the published tag and downloads.
 
-- [ ] Package 0.3.1 from the dev.17 source and run the project and platform checks, including the CSS and large-result regressions.
+- [x] Package 0.3.1 from the dev.17 source and run the project and platform checks, including the CSS and large-result regressions.
 - [ ] Check ten archives, publish stable release notes and update the README and download guide. Verify latest status, tags, assets and checksums.
 - [ ] Measure 0.3.1 on the unchanged heavy JavaScript and WPT inputs and record peak and retained memory for the same workloads.
 - [ ] Improve live JavaScript applications, runtime and DOM allocation behavior. Compare new and stable binaries on identical changing inputs with output checks.

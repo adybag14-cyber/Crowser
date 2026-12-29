@@ -36,6 +36,12 @@ tar -xzf crowser-0.3.1-linux-musl-x64.tar.gz &&
 
 On macOS, select macos-arm64 or macos-x64 and use `shasum -a 256 -c -` in place of `sha256sum -c -`. Each archive contains BUILD.json with the exact source, compiler, build flags, platform, test type and executable digest.
 
+## 0.3.1 release evidence
+
+The [main workflow](https://github.com/adybag14-cyber/Crowser/actions/runs/52581903405) produced nine archives. The first Apple silicon runner was unavailable. The [native macOS ARM64 retry](https://github.com/adybag14-cyber/Crowser/actions/runs/52584674012) and the [two Android runtime jobs](https://github.com/adybag14-cyber/Crowser/actions/runs/52584689426) passed for [bd005ab](https://github.com/adybag14-cyber/Crowser/commit/bd005ab2f24b6c761b5279341513ce72752b49a9). The release uses the native Apple silicon binary. The Intel-hosted ARM64 fallback was stopped once a native runner started.
+
+The [ten package records](../bench/dev/0.3.1-downloads.json) identify the compiler, architecture, flags, source commit and binary digest. The [published SHA256SUMS](https://github.com/adybag14-cyber/Crowser/releases/download/v0.3.1/SHA256SUMS) file has SHA-256 `34d67f0a276a19c1b96775c522a0f5e8b79c602e601d3c4a58dad06646a3a0a9`. Windows and Linux checks include [full list responses and pixel comparisons](../bench/js/0.3.1/PORTABLE.md). The Linux musl build passed 356/360 [client cases](../bench/dev/0.3.1-musl-protocol.json) by default and 359/360 with explicit file access.
+
 ## Previous 0.3.1-dev.16 preview
 
 [Get the preview](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.1-dev.16) for x64 or ARM64 on Windows, macOS, Linux GNU, Linux musl or Android. The platform table above also applies to this preview. Use the version from your archive in the commands.

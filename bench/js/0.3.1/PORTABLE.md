@@ -1,6 +1,6 @@
 # Crowser 0.3.1 portable rendering verification
 
-The [Windows x64](portable-windows-x64.json) and [Linux musl x64](portable-linux-musl-x64.json) archives were built from [bd005ab](https://github.com/adybag14-cyber/Crowser/commit/bd005ab2f24b6c761b5279341513ce72752b49a9). The executable digests in the result files matched the corresponding BUILD.json files. Each archive passed the checks below.
+The [Windows x64](portable-windows-x64.json) and [Linux musl x64](portable-linux-musl-x64.json) archives were built from [bd005ab](https://github.com/adybag14-cyber/Crowser/commit/bd005ab2f24b6c761b5279341513ce72752b49a9). The executable digests in the result files matched the corresponding BUILD.json files. The [CPU-specific Linux executable](native-linux-x64.json) from the same commit matched the portable result and pixel digests. Each archive passed the checks below.
 
 | Check | Windows | Linux musl |
 | --- | ---: | ---: |
