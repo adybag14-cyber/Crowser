@@ -11183,3 +11183,47 @@ fn focus_event_order_survives_a_popover_closed_during_blur() {
         ])
     );
 }
+
+#[test]
+fn class_initializers_can_mutate_the_constructor_and_reenter_construction() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><body>",
+        "--script",
+        r#"
+    const steps=[];
+    class Control {
+      static counter=0;
+      #label='control';
+      #note(){ steps.push(this.#label+'-'+this.n); }
+      n=++Control.counter;
+      nested=this.n===1?new Control():null;
+      record=this.#note();
+      update=Object.defineProperty(Control,'last',{value:this.n,configurable:true});
+    }
+    class Child extends Control {
+      static counter=0;
+      own=++Child.counter;
+      get order(){return [this.n,this.own]}
+    }
+    const c=new Control(), d=new Child();
+    let caught=false;
+    class Fault { a=Object.freeze(Fault); b=(()=>{throw Error('init')})(); }
+    try {new Fault()} catch(e){caught=e.message==='init'}
+    [steps,Control.counter,Control.last,c.nested.n,d.order,caught,Object.isFrozen(Fault)]
+    "#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            ["control-2", "control-1", "control-3"],
+            3,
+            3,
+            2,
+            [3, 1],
+            true,
+            true
+        ])
+    );
+}

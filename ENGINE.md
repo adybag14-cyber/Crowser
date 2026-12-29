@@ -889,3 +889,7 @@ After checking the active frame and origin, reads of a child document and querie
 ### MCP over HTTP in 0.3.0
 
 The server prints the complete MCP endpoint. Streamable HTTP validates media types, protocol metadata and encoded tool names. Legacy session requests with progress tokens receive a chunked event stream. Each response has its own disconnect flag, which the wait operation polls. A closed peer cannot send a delayed result to the next session. Operations that cannot yield are still limited by their normal browser execution budget.
+
+### JavaScript application workloads and class initializers
+
+The comparative application runner uses the same browser commands, selectors and expected text on all three engines. An Angular bundle exposed reentry into a class constructor object through a field initializer. The engine keeps the field definitions alive separately while calling JavaScript so class properties can be modified during construction. Nested construction, private fields and exception propagation have regression coverage.

@@ -752,3 +752,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Compare the two Linux x64 release downloads with Blood. Retain both raw timing sets and the separate 5,000-pair follow-up for the inconclusive native Markdown case.
 
 - [x] Run WPT and both controller policies independently on a published Linux x64 download. Record the missed SVG capture without changing the original result.
+
+- [x] Build the 92 script app cases, reproduce the Angular class initialization failure and verify the fix on both routes.
