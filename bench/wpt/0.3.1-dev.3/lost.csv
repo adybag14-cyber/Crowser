@@ -1,0 +1,6 @@
+kind,id,previous,full,repeat,ms
+testharness,css/cssom-view/element-scroll-promise-interruption.html,pass,timeout,pass,12276
+testharness,fetch/http-cache/freshness.any.html,pass,fail,fail,2705
+testharness,html/cross-origin-opener-policy/iframe-popup-unsafe-none-to-same-origin.https.html?9-last,pass,timeout,pass,9578
+testharness,html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html,pass,timeout,pass,992
+testharness,xhr/abort-during-navigation.window.html,pass,timeout,timeout,5077

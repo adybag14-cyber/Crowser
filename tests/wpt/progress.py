@@ -128,6 +128,10 @@ def main():
     before,latest,control=previous[0],current[0],blood[0]
     gaps=any(row["need"] for row in results.values())
     extra=[]
+    if args.version=="0.3.1-dev.3":
+        extra.append('- The native f6e25d5 build covers frame scheduling, script adoption, live viewport capture, CSS changes, line reuse, numeric comparisons and wrapper identity. Later array, bootstrap and generated-content work is outside this snapshot.')
+        extra.append('- The [second reference measurements](RECHECK.md) use the controls from the 0.3.0 rerun. See [interaction timings](../../js/0.3.1-dev.3/README.md), [framework timings](../../js/0.3.1-dev.3/FRAMEWORKS.md), the [paired diagnostic](../../js/0.3.1-dev.3/PAIRED.md) and [live DevTools measurements](../../dev/0.3.1-dev.3-cdp-latency.md).')
+        extra.append('- The [repeat of lost passes](REGRESSIONS.md) keeps every original result. Concurrent development can affect deadlines.')
     if args.version=="0.3.1-dev.2":
         extra.append('- The native 8808895 checkpoint includes VM callbacks, object creation, DOM collections, shadow event paths, text reuse and loading-document navigation. Parser scheduling work began after this snapshot.')
         extra.append('- The [second reference runs](RECHECK.md) use the same Blood and Chrome measurements as the release recheck. See the [JavaScript measurements](../../js/0.3.1-dev.2/README.md), [frameworks](../../js/0.3.1-dev.2/FRAMEWORKS.md) and [persistent controller](../../dev/0.3.1-dev.2-cdp-latency.md).')
