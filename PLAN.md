@@ -981,3 +981,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Verify all 727 WebDriver files on the optimized dev.7 engine and repeat the four-group comparison with Chrome and Blood.
 
 - [x] Verify the keyed Promise operations and Promise.try against all 104 URLs in the pinned prefixes.
+
+- [x] Exercise data access, sharing, species construction and transfer semantics on immutable buffers in development builds.

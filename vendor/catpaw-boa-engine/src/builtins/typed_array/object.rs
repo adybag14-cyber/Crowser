@@ -9,8 +9,9 @@ use crate::{
         JsData, JsObject,
         internal_methods::{
             InternalMethodPropertyContext, InternalObjectMethods, ORDINARY_INTERNAL_METHODS,
-            ordinary_define_own_property, ordinary_delete, ordinary_get, ordinary_get_own_property,
-            ordinary_has_property, ordinary_prevent_extensions, ordinary_set, ordinary_try_get,
+            is_compatible_property_descriptor, ordinary_define_own_property, ordinary_delete,
+            ordinary_get, ordinary_get_own_property, ordinary_has_property,
+            ordinary_prevent_extensions, ordinary_set, ordinary_try_get,
         },
     },
     property::{PropertyDescriptor, PropertyKey},
@@ -377,15 +378,16 @@ pub(crate) fn typed_array_exotic_get_own_property(
     if let Some(numeric_index) = p {
         // i. Let value be IntegerIndexedElementGet(O, numericIndex).
         let value = typed_array_get_element(obj, numeric_index)?;
+        let mutable = !has_immutable_buffer(obj);
 
         // ii. If value is undefined, return undefined.
         // iii. Return the PropertyDescriptor { [[Value]]: value, [[Writable]]: true, [[Enumerable]]: true, [[Configurable]]: true }.
         return Ok(value.map(|v| {
             PropertyDescriptor::builder()
                 .value(v)
-                .writable(true)
+                .writable(mutable)
                 .enumerable(true)
-                .configurable(true)
+                .configurable(mutable)
                 .build()
         }));
     }
@@ -454,6 +456,13 @@ pub(crate) fn typed_array_exotic_define_own_property(
         }
 
         // ii. If Desc has a [[Configurable]] field and Desc.[[Configurable]] is false, return false.
+        if has_immutable_buffer(obj) {
+            // Compare by SameValue without coercing the descriptor value
+            // or materializing an ordinary property for this element.
+            let current = typed_array_exotic_get_own_property(obj, key, context)?;
+            return Ok(is_compatible_property_descriptor(false, desc, current));
+        }
+
         if desc.configurable() == Some(false) {
             return Ok(false);
         }
@@ -579,6 +588,9 @@ pub(crate) fn typed_array_exotic_set(
     // 1. If P is a String, then
     // 1.b. If numericIndex is not undefined, then
     if let Some(numeric_index) = p {
+        if has_immutable_buffer(obj) {
+            return Ok(false);
+        }
         // i. If SameValue(O, Receiver) is true, then
         if JsValue::same_value(&obj.clone().into(), &receiver) {
             // 1. Perform ? IntegerIndexedElementSet(O, numericIndex, V).
@@ -754,6 +766,11 @@ pub(crate) fn typed_array_set_element(
     Ok(())
 }
 
+fn has_immutable_buffer(obj: &JsObject) -> bool {
+    obj.downcast_ref::<TypedArray>()
+        .is_some_and(|array| array.viewed_array_buffer().is_immutable())
+}
+
 fn write_element(array: &TypedArray, index: f64, value: TypedArrayElement) {
     let elem_type = array.kind();
     let mut buffer = array.viewed_array_buffer().as_buffer_mut();
@@ -801,6 +818,10 @@ impl TypedArray {
         let Some(array) = object.downcast_ref::<Self>() else {
             return false;
         };
+        if array.viewed_array_buffer().is_immutable() {
+            // Use the ordinary assignment path so strict callers throw.
+            return false;
+        }
         let converted = match array.kind() {
             K::Int8 => E::Int8(value as i8),
             K::Uint8 => E::Uint8(value as u8),

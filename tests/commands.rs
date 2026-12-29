@@ -17597,3 +17597,151 @@ fn data_view_metadata_tracks_bounds_while_reads_keep_throwing() {
         ])
     );
 }
+
+#[test]
+fn immutable_slices_have_independent_storage_and_transfer_copies_or_moves_bytes() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (() => {
+          class Buffer extends ArrayBuffer { static get [Symbol.species](){throw 1} }
+          const b=new Buffer(4,{maxByteLength:12});
+          new Uint8Array(b).set([2,3,4,5]);
+          const snap=b.sliceToImmutable(-3,-1);
+          new Uint8Array(b)[1]=9;
+          const larger=b.transferToImmutable(6);
+          const small=new Uint8Array([3,4]).buffer.transferToImmutable(1);
+          const empty=new ArrayBuffer(0).sliceToImmutable(0,0);
+          const results=[snap.constructor===ArrayBuffer, snap.immutable, snap.resizable,
+            Array.from(new Uint8Array(snap)),snap.slice(0).immutable, snap.sliceToImmutable().immutable,
+            b.detached, b.immutable, larger.immutable, larger.maxByteLength, Array.from(new Uint8Array(larger)),
+            Array.from(new Uint8Array(small)),empty.immutable];
+          for(const f of [()=>snap.transfer(),()=>snap.transferToFixedLength(),()=>snap.transferToImmutable(),
+            ()=>snap.resize(5),()=>ArrayBuffer.prototype.sliceToImmutable.call({})]){
+            try{f();results.push("miss")}catch(e){results.push(e.name)}
+          }
+          return results;
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            true,
+            true,
+            false,
+            [3, 4],
+            false,
+            true,
+            true,
+            false,
+            true,
+            6,
+            [2, 9, 4, 5, 0, 0],
+            [3],
+            true,
+            "TypeError",
+            "TypeError",
+            "TypeError",
+            "TypeError",
+            "TypeError"
+        ])
+    );
+}
+
+#[test]
+fn immutable_view_assignments_property_descriptors_and_rejected_stores_do_not_coerce() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (() => {
+          const b=new Uint8Array([12, 19, 7]).buffer.transferToImmutable();
+          const a=new Uint8Array(b),view=new DataView(b);
+          let hits=0; const val={valueOf(){hits++;return 0}};
+          const desc=Object.getOwnPropertyDescriptor(a,"0");
+          const accepted=[Reflect.set(a,0,val),Reflect.set(a,-1,5),Reflect.set(a,1,5,{}),
+            Reflect.defineProperty(a,0,{value:12}),Reflect.defineProperty(a,0,{value:268}),
+            Reflect.defineProperty(a,0,{writable:true}),Reflect.defineProperty(a,0,{value:val})];
+          a[0]=2;
+          const errors=[];
+          for(const op of [()=>{"use strict"; a[0]=7},()=>a.set([],val),()=>a.sort(()=>{hits++}),
+              ()=>a.reverse(),()=>a.copyWithin(val,0),()=>a.fill(val),()=>view.setUint8(val,val),
+              ()=>Atomics.store(a,val,val),()=>Atomics.add(a,val,val),()=>Atomics.compareExchange(a,val,val,val)]) {
+            try{op();errors.push(false)}catch(e){errors.push(e instanceof TypeError)}
+          }
+          a.extra=1;
+          return [[desc.writable,desc.configurable,desc.enumerable,desc.value],accepted,errors,hits,
+            view.getUint8(1),Atomics.load(a,1),Array.from(a),a.extra,a.subarray(1).buffer===b,
+            a.slice().buffer.immutable,a.map(x=>x+1)[0],Object.isFrozen(Object.freeze(a))];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            [false, false, true, 12],
+            [false, false, false, true, false, false, false],
+            [true, true, true, true, true, true, true, true, true, true],
+            0,
+            19,
+            19,
+            [12, 19, 7],
+            1,
+            true,
+            false,
+            13,
+            true
+        ])
+    );
+}
+
+#[test]
+fn immutable_storage_validates_species_and_list_before_writes() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (() => {
+          const fixed=new Uint8Array([7,8]).buffer.transferToImmutable();
+          const numbers=new Uint8Array(fixed),b=new ArrayBuffer(2);
+          class Readonly {constructor(){return numbers}}
+          class Source extends Uint8Array {static get [Symbol.species](){return Readonly}}
+          class BadBuffer extends ArrayBuffer {static get [Symbol.species](){return class {constructor(){return fixed}}}}
+          const mutable=new ArrayBuffer(8,{maxByteLength:16});
+          const errors=[];let called=0;
+          for(const op of [()=>new Source(2).map(()=>called++),()=>new Source(2).slice(),
+              ()=>new BadBuffer(2).slice(),()=>Uint8Array.from.call(Readonly,[1]),()=>Uint8Array.of.call(Readonly,1),
+              ()=>mutable.sliceToImmutable({valueOf(){mutable.resize(2);return 0}},5),
+              ()=>structuredClone([b,fixed],{transfer:[b,fixed]})]) {
+            try{op();errors.push(false)}catch(e){errors.push(e.name)}
+          }
+          return [errors,called,b.detached,Array.from(numbers)];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            [
+                "TypeError",
+                "TypeError",
+                "TypeError",
+                "TypeError",
+                "TypeError",
+                "RangeError",
+                "DataCloneError"
+            ],
+            0,
+            false,
+            [7, 8]
+        ])
+    );
+}

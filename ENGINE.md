@@ -1091,3 +1091,7 @@ The JavaScript engine uses ICU4X to format relative time, durations, currency an
 ### Promise and binary view semantics
 
 Promise.allKeyed and Promise.allSettledKeyed preserve enumerable own keys, including symbols, in a null-prototype result. Promise.try runs the callback before allocating a capability, and lets a promise with the same constructor retain identity. Error.isError checks the native brand. Atomics.pause issues one processor hint. DataView reports zero length and offset while detached or out of bounds. Reads and writes continue to reject invalid access.
+
+### Immutable ArrayBuffers
+
+A single backing-store flag controls transfer, slicing and writes through typed arrays, DataView, Atomics and host accessors. The engine checks descriptors before conversion and retains read access for immutable views. The typed-array fast path falls back to ordinary assignment for immutable data, preserving the strict-mode exception. List transfers are validated before any buffer is detached. The immutable buffer proposal remains under development.

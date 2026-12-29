@@ -146,6 +146,18 @@ impl From<BufferObject> for JsValue {
 }
 
 impl BufferObject {
+    pub(crate) fn is_immutable(&self) -> bool {
+        matches!(self, Self::Buffer(buf) if buf.borrow().data().immutable)
+    }
+
+    pub(crate) fn require_writable(&self) -> JsResult<()> {
+        if self.is_immutable() {
+            return Err(JsNativeError::typ()
+                .with_message("Cannot write to an immutable ArrayBuffer")
+                .into());
+        }
+        Ok(())
+    }
     /// Gets the buffer data of the object.
     #[inline]
     #[must_use]
@@ -203,6 +215,9 @@ pub struct ArrayBuffer {
     /// The `[[ArrayBufferData]]` internal slot.
     #[unsafe_ignore_trace]
     data: Option<AlignedVec<u8>>,
+    // Immutable buffers are always fixed length. All views consult this
+    // same flag, including ones produced by custom species constructors.
+    immutable: bool,
 
     /// The `[[ArrayBufferMaxByteLength]]` internal slot.
     max_byte_len: Option<u64>,
@@ -215,6 +230,7 @@ impl ArrayBuffer {
     pub(crate) fn from_data(data: AlignedVec<u8>, detach_key: JsValue) -> Self {
         Self {
             data: Some(data),
+            immutable: false,
             max_byte_len: None,
             detach_key,
         }
@@ -229,10 +245,16 @@ impl ArrayBuffer {
     }
 
     pub(crate) fn bytes_mut(&mut self) -> Option<&mut [u8]> {
+        if self.immutable {
+            return None;
+        }
         self.data.as_deref_mut()
     }
 
     pub(crate) fn vec_mut(&mut self) -> Option<&mut AlignedVec<u8>> {
+        if self.immutable {
+            return None;
+        }
         self.data.as_mut()
     }
 
@@ -254,7 +276,7 @@ impl ArrayBuffer {
     /// Gets the mutable inner bytes of the buffer without accessing the current atomic length.
     #[track_caller]
     pub(crate) fn bytes_with_len_mut(&mut self, len: usize) -> Option<&mut [u8]> {
-        if let Some(s) = self.data.as_deref_mut() {
+        if let Some(s) = self.bytes_mut() {
             Some(&mut s[..len])
         } else {
             None
@@ -300,6 +322,11 @@ impl ArrayBuffer {
     ///
     /// Throws an error if the provided detach key is invalid.
     pub fn detach(&mut self, key: &JsValue) -> JsResult<Option<AlignedVec<u8>>> {
+        if self.immutable {
+            return Err(JsNativeError::typ()
+                .with_message("Cannot detach an immutable ArrayBuffer")
+                .into());
+        }
         if !JsValue::same_value(&self.detach_key, key) {
             return Err(JsNativeError::typ()
                 .with_message("Cannot detach array buffer with different key")
@@ -326,7 +353,7 @@ impl ArrayBuffer {
     }
 
     pub(crate) fn can_transfer_to_message(&self) -> bool {
-        self.detach_key.is_undefined() && !self.is_detached()
+        !self.immutable && self.detach_key.is_undefined() && !self.is_detached()
     }
 }
 
@@ -350,6 +377,9 @@ impl IntrinsicObject for ArrayBuffer {
             .name(js_string!("get maxByteLength"))
             .build();
 
+        let get_immutable = BuiltInBuilder::callable(realm, Self::get_immutable)
+            .name(js_string!("get immutable"))
+            .build();
         let get_detached = BuiltInBuilder::callable(realm, Self::get_detached)
             .name(js_string!("get detached"))
             .build();
@@ -395,9 +425,21 @@ impl IntrinsicObject for ArrayBuffer {
                 None,
                 flag_attributes,
             )
-            .method(Self::transfer::<false>, js_string!("transfer"), 0)
+            .accessor(
+                js_string!("immutable"),
+                Some(get_immutable),
+                None,
+                flag_attributes,
+            )
+            .method(Self::slice_to_immutable, js_string!("sliceToImmutable"), 2)
             .method(
-                Self::transfer::<true>,
+                Self::transfer::<true, true>,
+                js_string!("transferToImmutable"),
+                0,
+            )
+            .method(Self::transfer::<false, false>, js_string!("transfer"), 0)
+            .method(
+                Self::transfer::<true, false>,
                 js_string!("transferToFixedLength"),
                 0,
             );
@@ -415,7 +457,7 @@ impl BuiltInObject for ArrayBuffer {
 }
 
 impl BuiltInConstructor for ArrayBuffer {
-    const PROTOTYPE_STORAGE_SLOTS: usize = 13;
+    const PROTOTYPE_STORAGE_SLOTS: usize = 17;
     const CONSTRUCTOR_STORAGE_SLOTS: usize = 3;
     const CONSTRUCTOR_ARGUMENTS: usize = 1;
 
@@ -715,7 +757,9 @@ impl ArrayBuffer {
             let mut new = new.borrow_mut();
             let Some(to_buf) = new.data_mut().bytes_mut() else {
                 return Err(JsNativeError::typ()
-                    .with_message("ArrayBuffer constructor returned detached ArrayBuffer")
+                    .with_message(
+                        "ArrayBuffer constructor returned an immutable or detached ArrayBuffer",
+                    )
                     .into());
             };
 
@@ -739,19 +783,71 @@ impl ArrayBuffer {
             // 26. Perform CopyDataBlockBytes(toBuf, 0, fromBuf, first, newLen).
             let first = first as usize;
             let new_len = new_len as usize;
-            to_buf[..new_len].copy_from_slice(&from_buf[first..first + new_len]);
+            // A resizable buffer may have shrunk during argument or species
+            // conversion. Leave any unavailable destination bytes intact.
+            let count = new_len.min(from_buf.len().saturating_sub(first));
+            if count != 0 {
+                to_buf[..count].copy_from_slice(&from_buf[first..first + count]);
+            }
         }
 
         // 27. Return new.
         Ok(new.upcast().into())
     }
 
-    /// [`ArrayBuffer.prototype.transfer ( [ newLength ] )`][transfer] and
-    /// [`ArrayBuffer.prototype.transferToFixedLength ( [ newLength ] )`][transferFL]
-    ///
-    /// [transfer]: https://tc39.es/proposal-arraybuffer-transfer/#sec-arraybuffer.prototype.transfer
-    /// [transferFL]: https://tc39.es/proposal-arraybuffer-transfer/#sec-arraybuffer.prototype.transfertofixedlength
-    fn transfer<const TO_FIXED_LENGTH: bool>(
+    fn get_immutable(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+        let object = this.as_object();
+        let buffer = object
+            .as_ref()
+            .and_then(JsObject::downcast_ref::<Self>)
+            .ok_or_else(|| JsNativeError::typ().with_message("Expected an ArrayBuffer"))?;
+        Ok(buffer.immutable.into())
+    }
+
+    /// [Immutable ArrayBuffers](https://tc39.es/proposal-immutable-arraybuffer/).
+    /// Always use the intrinsic prototype. User code can resize or detach
+    /// the source while either end of the range is being converted.
+    fn slice_to_immutable(
+        this: &JsValue,
+        args: &[JsValue],
+        context: &mut Context,
+    ) -> JsResult<JsValue> {
+        let source = this
+            .as_object()
+            .and_then(|o| o.clone().downcast::<Self>().ok())
+            .ok_or_else(|| JsNativeError::typ().with_message("Expected an ArrayBuffer"))?;
+        let detached = || JsNativeError::typ().with_message("Cannot copy a detached ArrayBuffer");
+        let len = source.borrow().data().bytes().ok_or_else(detached)?.len() as u64;
+        let first = Array::get_relative_start(context, args.get_or_undefined(0), len)?;
+        let end = Array::get_relative_end(context, args.get_or_undefined(1), len)?;
+        let source = source.borrow();
+        let bytes = source.data().bytes().ok_or_else(detached)?;
+        if (bytes.len() as u64) < end {
+            return Err(JsNativeError::range()
+                .with_message("Slice exceeds current ArrayBuffer length")
+                .into());
+        }
+        let mut block = create_byte_data_block(end.saturating_sub(first), None, context)?;
+        if first < end {
+            block.copy_from_slice(&bytes[first as usize..end as usize]);
+        }
+        let mut result = Self::from_data(block, JsValue::undefined());
+        result.immutable = true;
+        Ok(JsObject::from_proto_and_data_with_shared_shape(
+            context.root_shape(),
+            context
+                .intrinsics()
+                .constructors()
+                .array_buffer()
+                .prototype(),
+            result,
+        )
+        .into())
+    }
+
+    /// All three transfer operations validate the new size before
+    /// relinquishing the original backing store.
+    fn transfer<const TO_FIXED_LENGTH: bool, const IMMUTABLE: bool>(
         this: &JsValue,
         args: &[JsValue],
         context: &mut Context,
@@ -788,58 +884,38 @@ impl ArrayBuffer {
         };
 
         // 5. If IsDetachedBuffer(arrayBuffer) is true, throw a TypeError exception.
-        let Some(mut bytes) = buf.borrow_mut().data_mut().data.take() else {
-            return Err(JsNativeError::typ()
-                .with_message("cannot transfer a detached buffer")
-                .into());
-        };
-
-        // 6. If preserveResizability is preserve-resizability and IsResizableArrayBuffer(arrayBuffer)
-        //    is true, then
-        //     a. Let newMaxByteLength be arrayBuffer.[[ArrayBufferMaxByteLength]].
-        // 7. Else,
-        //     a. Let newMaxByteLength be empty.
-        let new_max_len = buf
-            .borrow()
-            .data()
-            .max_byte_len
-            .filter(|_| !TO_FIXED_LENGTH);
-
-        // 8. If arrayBuffer.[[ArrayBufferDetachKey]] is not undefined, throw a TypeError exception.
-        if !buf.borrow().data().detach_key.is_undefined() {
-            buf.borrow_mut().data_mut().data = Some(bytes);
-            return Err(JsNativeError::typ()
-                .with_message("cannot transfer a buffer with a detach key")
-                .into());
-        }
-
-        // Effectively, the next steps only create a new object for the same vec, so we can skip all
-        // those steps and just make a single check + trigger the realloc.
-
-        // 9. Let newBuffer be ? AllocateArrayBuffer(%ArrayBuffer%, newByteLength, newMaxByteLength).
-        // 10. Let copyLength be min(newByteLength, arrayBuffer.[[ArrayBufferByteLength]]).
-        // 11. Let fromBlock be arrayBuffer.[[ArrayBufferData]].
-        // 12. Let toBlock be newBuffer.[[ArrayBufferData]].
-        // 13. Perform CopyDataBlockBytes(toBlock, 0, fromBlock, 0, copyLength).
-        // 14. NOTE: Neither creation of the new Data Block nor copying from the old Data Block are
-        //     observable. Implementations may implement this method as a zero-copy move or a realloc.
-        // 15. Perform ! DetachArrayBuffer(arrayBuffer).
-        // 16. Return newBuffer.
-        if let Some(new_max_len) = new_max_len {
-            if new_len > new_max_len {
-                buf.borrow_mut().data_mut().data = Some(bytes);
-                return Err(JsNativeError::range()
-                    .with_message("`length` cannot be bigger than `maxByteLength`")
+        let new_max_len;
+        let bytes = {
+            let mut source = buf.borrow_mut();
+            let source = source.data_mut();
+            if source.immutable || source.is_detached() || !source.detach_key.is_undefined() {
+                return Err(JsNativeError::typ()
+                    .with_message("This ArrayBuffer cannot be transferred")
                     .into());
             }
-            // Should only truncate without reallocating.
-            bytes.resize(new_len as usize, 0);
-        } else {
-            bytes.resize(new_len as usize, 0);
-
-            // Realloc the vec to fit onto the new exact length.
-            bytes.shrink_to_fit();
-        }
+            new_max_len = source.max_byte_len.filter(|_| !TO_FIXED_LENGTH);
+            if new_max_len.is_some_and(|limit| new_len > limit)
+                || new_len > context.host_hooks().max_buffer_size(context)
+            {
+                return Err(JsNativeError::range()
+                    .with_message("Transfer exceeds maximum byte length")
+                    .into());
+            }
+            let size = usize::try_from(new_len)
+                .map_err(|_| JsNativeError::range().with_message("Invalid ArrayBuffer length"))?;
+            let prior = source.vec_mut().expect("checked attached mutable buffer");
+            if size > prior.len() {
+                prior
+                    .try_reserve_exact(size - prior.len())
+                    .map_err(|_| JsNativeError::range().with_message("Cannot grow ArrayBuffer"))?;
+            }
+            let mut bytes = source.data.take().expect("checked attached mutable buffer");
+            bytes.resize(size, 0);
+            if new_max_len.is_none() {
+                bytes.shrink_to_fit();
+            }
+            bytes
+        };
 
         let prototype = context
             .intrinsics()
@@ -852,6 +928,7 @@ impl ArrayBuffer {
             prototype,
             ArrayBuffer {
                 data: Some(bytes),
+                immutable: IMMUTABLE,
                 max_byte_len: new_max_len,
                 detach_key: JsValue::undefined(),
             },
@@ -905,6 +982,7 @@ impl ArrayBuffer {
                 // 6. Set obj.[[ArrayBufferData]] to block.
                 // 7. Set obj.[[ArrayBufferByteLength]] to byteLength.
                 data: Some(block),
+                immutable: false,
                 // 8. If allocatingResizableBuffer is true, then
                 //    c. Set obj.[[ArrayBufferMaxByteLength]] to maxByteLength.
                 max_byte_len,

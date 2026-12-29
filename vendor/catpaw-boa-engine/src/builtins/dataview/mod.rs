@@ -793,6 +793,7 @@ impl DataView {
             .ok_or_else(|| JsNativeError::typ().with_message("`this` is not a DataView"))?;
 
         // 3. Let getIndex be ? ToIndex(requestIndex).
+        view.viewed_array_buffer.require_writable()?;
         let get_index = request_index.to_index(context)?;
 
         // 4. If IsBigIntElementType(type) is true, let numberValue be ? ToBigInt(value).

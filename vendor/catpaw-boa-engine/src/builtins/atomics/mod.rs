@@ -87,6 +87,7 @@ macro_rules! atomic_op {
 
             // 1. Let buffer be ? ValidateIntegerTypedArray(typedArray).
             let (ta, buf_len) = validate_integer_typed_array(array, false)?;
+            ta.borrow().data().viewed_array_buffer().require_writable()?;
 
             // 2. Let indexedPosition be ? ValidateAtomicAccess(typedArray, index).
             let access = validate_atomic_access(&ta, buf_len, index, context)?;
@@ -222,6 +223,10 @@ impl Atomics {
 
         // 1. Let indexedPosition be ? ValidateAtomicAccessOnIntegerTypedArray(typedArray, index).
         let (ta, buf_len) = validate_integer_typed_array(array, false)?;
+        ta.borrow()
+            .data()
+            .viewed_array_buffer()
+            .require_writable()?;
         let access = validate_atomic_access(&ta, buf_len, index, context)?;
 
         // bit of a hack to preserve the converted value
@@ -276,6 +281,10 @@ impl Atomics {
         // 2. Let buffer be typedArray.[[ViewedArrayBuffer]].
         // 3. Let block be buffer.[[ArrayBufferData]].
         let (ta, buf_len) = validate_integer_typed_array(array, false)?;
+        ta.borrow()
+            .data()
+            .viewed_array_buffer()
+            .require_writable()?;
         let access = validate_atomic_access(&ta, buf_len, index, context)?;
 
         // 4. If typedArray.[[ContentType]] is bigint, then
