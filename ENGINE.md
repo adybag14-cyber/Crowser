@@ -1095,3 +1095,7 @@ Promise.allKeyed and Promise.allSettledKeyed preserve enumerable own keys, inclu
 ### Immutable ArrayBuffers
 
 A single backing-store flag controls transfer, slicing and writes through typed arrays, DataView, Atomics and host accessors. The engine checks descriptors before conversion and retains read access for immutable views. The typed-array fast path falls back to ordinary assignment for immutable data, preserving the strict-mode exception. List transfers are validated before any buffer is detached. The immutable buffer proposal remains under development.
+
+### Native byte conversions
+
+The Uint8Array methods accept standard and URL-safe Base64, three final chunk policies and hexadecimal input. Destination methods use the target view bounds, commit complete chunks directly to ordinary or shared storage, and report both consumed and written lengths. Option access can resize or detach a target, so native bounds are checked after reading the options. A fixed ArrayBuffer fails the resize brand check before the length is converted.

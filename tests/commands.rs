@@ -17745,3 +17745,149 @@ fn immutable_storage_validates_species_and_list_before_writes() {
         ])
     );
 }
+
+#[test]
+fn uint8array_encodings_validate_alphabet_padding_and_non_ascii_code_units() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (() => {
+          const values=Uint8Array.fromHex("00fBff09");
+          const URL={alphabet:"base64url",omitPadding:true};
+          const encoded=values.toBase64(URL);
+          const strict={lastChunkHandling:"strict"};
+          let results=[values.toHex(),encoded,values.toBase64(),Uint8Array.fromBase64(encoded,URL).toHex(),
+              Uint8Array.fromBase64(" Z g =\n=").toHex(),Uint8Array.fromBase64("Zh==").toHex(),
+              Uint8Array.fromBase64("Zm8=",strict).toHex(),values.subarray(1,3).toHex()];
+          for(const run of [()=>Uint8Array.fromBase64("Zh==",strict),()=>Uint8Array.fromBase64("Zg",strict),
+              ()=>Uint8Array.fromBase64("AA+/=",URL),()=>Uint8Array.fromBase64("A\vA=="),
+              ()=>Uint8Array.fromHex("0\ud800"),()=>Uint8Array.fromHex(new String("ff")),
+              ()=>values.toBase64({alphabet:{toString(){return "base64"}}}),
+              ()=>Uint8Array.prototype.toHex.call(new Uint8ClampedArray(3))]){
+            try{run();results.push("missing")}catch(e){results.push(e.name)}
+          }
+          return results;
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            "00fbff09",
+            "APv_CQ",
+            "APv/CQ==",
+            "00fbff09",
+            "66",
+            "66",
+            "666f",
+            "fbff",
+            "SyntaxError",
+            "SyntaxError",
+            "SyntaxError",
+            "SyntaxError",
+            "SyntaxError",
+            "TypeError",
+            "TypeError",
+            "TypeError"
+        ])
+    );
+}
+
+#[test]
+fn uint8array_streamed_decode_tracks_complete_input_and_preserves_partial_output() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (() => {
+          const bytes=new Uint8Array(7).fill(9), view=bytes.subarray(1,5);
+          const a=view.setFromBase64(" YW Jj  ZHU= ");
+          const b=view.setFromBase64(" YW Jj  Zg= ",{lastChunkHandling:"stop-before-partial"});
+          const c=view.setFromBase64(" YW Jj  Zg== ");
+          const after=bytes.toHex();
+          let hex,base;
+          try{view.setFromHex("Af9aZ1")}catch(e){hex=e.name}
+          const partial=bytes.toHex();
+          try{view.setFromBase64("QUJD!")}catch(e){base=e.name}
+          const target=new Uint8Array(1);
+          const d=target.setFromHex("ABxx");
+          return [[a.read,a.written],[b.read,b.written],[c.read,c.written],after,hex,partial,
+            base,bytes.toHex(),[d.read,d.written],target.toHex()];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            [6, 3],
+            [6, 3],
+            [13, 4],
+            "09616263660909",
+            "SyntaxError",
+            "09af9a63660909",
+            "SyntaxError",
+            "09414243660909",
+            [2, 1],
+            "ab"
+        ])
+    );
+}
+
+#[test]
+fn uint8array_codecs_use_native_views_and_recheck_after_options() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (() => {
+          const buffer=new ArrayBuffer(8,{maxByteLength:16}), a=new Uint8Array(buffer,1);
+          const opts={get alphabet(){buffer.resize(3);return "base64"}};
+          const result=a.setFromBase64("Zm8=",opts);
+          const shared=new Uint8Array(new SharedArrayBuffer(3));
+          shared.setFromHex("616263");
+          const immutable=new Uint8Array(a.buffer.sliceToImmutable(1));
+          const errors=[];let called=0;
+          for(const operation of [()=>immutable.setFromBase64("",{get alphabet(){called++}}),
+              ()=>immutable.setFromHex(""),()=>a.toBase64({get omitPadding(){buffer.transfer();return true}})]){
+            try{operation();errors.push(false)}catch(e){errors.push(e.name)}
+          }
+          return [result,shared.toBase64(),immutable.toHex(),called,errors];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([{"read":4,"written":2},"YWJj","666f",0,["TypeError","TypeError","TypeError"]])
+    );
+}
+
+#[test]
+fn resize_requires_a_resizable_buffer_before_observing_length() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (() => {
+          let calls=0;
+          const length={valueOf(){calls++;return 3}};
+          const buffer=new ArrayBuffer(1,{maxByteLength:4});
+          const errors=[];
+          for (const b of [new ArrayBuffer(1), buffer.sliceToImmutable()]) {
+            try{b.resize(length)}catch(e){errors.push(e.name)}
+          }
+          buffer.resize(length);
+          return [calls,buffer.byteLength,errors];
+        })()
+    "###,
+    ]);
+    assert_eq!(result, json!([1, 3, ["TypeError", "TypeError"]]));
+}

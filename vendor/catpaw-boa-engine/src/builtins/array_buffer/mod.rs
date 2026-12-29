@@ -657,6 +657,11 @@ impl ArrayBuffer {
             })?;
 
         // 4. Let newByteLength be ? ToIndex(newLength).
+        if buf.borrow().data().is_fixed_len() {
+            return Err(JsNativeError::typ()
+                .with_message("ArrayBuffer.resize requires a resizable ArrayBuffer")
+                .into());
+        }
         let new_byte_length = args.get_or_undefined(0).to_index(context)?;
 
         // These steps are performed in the `Self::resize` method.

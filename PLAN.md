@@ -972,7 +972,7 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 
 - [x] Verify the complete Blood 0.1.12 Test262, reftest, crashtest, print, WebDriver and platform accessibility inventories against the Chrome URL set. Keep the launcher-only measurement out of comparisons.
 - [x] Validate 3,780 URLs across four groups on dev.4 and match all 1,325 BiDi script subtests by identity in development builds.
-- [ ] Complete the remaining Blood testharness URLs with the original runner and preselected worker count.
+- [x] Complete the remaining Blood testharness URLs with the original runner and preselected worker count.
 - [ ] Run all seven local groups on one optimized Crowser build. Verify normalized records against the raw reports, preserve every miss and compare names against Chrome.
 - [ ] Recheck runtime and memory on the updated engine against the same executable digests and fixture inputs. Record clean wins, regressions and inconclusive timings separately.
 
@@ -983,3 +983,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Verify the keyed Promise operations and Promise.try against all 104 URLs in the pinned prefixes.
 
 - [x] Exercise data access, sharing, species construction and transfer semantics on immutable buffers in development builds.
+
+- [x] Check all 70 Uint8Array pages and repeat the immutable buffer diagnostic after the resize fix.
