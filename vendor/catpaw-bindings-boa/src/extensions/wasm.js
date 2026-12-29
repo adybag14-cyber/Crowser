@@ -187,13 +187,21 @@
       const kind = enumValue(descriptor.value,["i32","i64","f32","f64","externref","anyfunc","funcref"]);
       globals.set(this,{kind,mutable,value:globalValue(kind,args[0],true)});
     }
-    get value() { return data(globals,this).value; }
+    get value() {
+      const state=data(globals,this);
+      return state.instance ? host("global",state.instance,state.name) : state.value;
+    }
     set value(v) {
       const state = data(globals,this);
       if (!state.mutable) throw new TypeError("Immutable WebAssembly.Global");
-      state.value = globalValue(state.kind,v,false);
+      const value = globalValue(state.kind,v,false);
+      if (state.instance) host("global",state.instance,state.name,value);
+      else state.value = value;
     }
-    valueOf() { return data(globals,this).value; }
+    valueOf() {
+      const state=data(globals,this);
+      return state.instance ? host("global",state.instance,state.name) : state.value;
+    }
     type() {
       const {mutable,kind} = data(globals,this);
       return {mutable,value:kind};
@@ -234,26 +242,42 @@
         throw new TypeError("Expected an import object");
       }
       const required = host("imports", module);
-      if (required.length > 0) {
-        if (imports === undefined) throw new TypeError("Missing import object");
-        throw new LinkError("Host imports are not supported");
+      if (required.length && imports === undefined) throw new TypeError("Missing import object");
+      const bindings = [];
+      for (const [name,kind,,source,type,mutable] of required) {
+        const namespace = imports[source];
+        if (Object(namespace) !== namespace) throw new TypeError("Missing WebAssembly import namespace");
+        const value = namespace[name];
+        if (kind === "function") {
+          if (typeof value !== "function") throw new LinkError("Missing WebAssembly function import");
+          bindings.push(value);
+        } else if (kind === "global" && !mutable) {
+          if (globals.has(value)) {
+            const info=globals.get(value);
+            if (info.kind !== type || info.mutable) throw new LinkError("WebAssembly global type mismatch");
+            bindings.push(info.instance ? host("global",info.instance,info.name) : info.value);
+          } else {
+            if (typeof value !== (type === "i64" ? "bigint" : "number")) throw new LinkError("Global type mismatch");
+            bindings.push(value);
+          }
+        } else throw new LinkError("Unsupported WebAssembly import");
       }
       const definitions = host("exports", module);
-      if (definitions.some(([,kind]) => kind !== "function")) {
-        throw new LinkError("Only function exports are supported");
+      if (definitions.some(([,kind]) => kind !== "function" && kind !== "global")) {
+        throw new LinkError("Unsupported export type");
       }
       let instance;
-      try { instance = host("instantiate",module); }
+      try { instance = host("instantiate",module,bindings); }
       catch (e) { throw new RuntimeError(e.message); }
       const exports = Object.create(null);
-      for (const [name,kind,length] of definitions) {
-        const fn = (...args) => {
-          try { return invoke.call(instance,name,...args); }
-          catch (e) {
-            if (e instanceof RangeError) throw new RuntimeError(e.message);
-            throw e;
-          }
-        };
+      for (const [name,kind,length,,type,mutable] of definitions) {
+        if (kind === "global") {
+          const global = Object.create(Global.prototype);
+          globals.set(global,{kind:type,mutable,instance,name});
+          Object.defineProperty(exports,name,{value:global,enumerable:true});
+          continue;
+        }
+        const fn = (...args) => invoke.call(instance,name,RuntimeError,...args);
         functions.add(fn);
         Object.defineProperty(fn,"length",{value:length,configurable:true});
         Object.defineProperty(fn,"name",{value:name,configurable:true});

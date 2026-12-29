@@ -1107,3 +1107,7 @@ The Uint8Array methods accept standard and URL-safe Base64, three final chunk po
 ### WebAssembly resources and shared decoding
 
 Memory growth retains the old fixed-size shared views over the same atomic bytes and detaches earlier ordinary fixed views. Resizable views retain their identity, with page-aligned growth and the same 32 MiB resource limit used for interpreter stores. Shared byte conversion for TextDecoder reads the view’s range. Ordinary BufferSource conversions also avoid copying the full backing allocation for a subarray. The interpreter supports SIMD and memory64 validation. Memory and table imports, non-function exports and general WebAssembly GC remain incomplete.
+
+### WebAssembly call boundaries
+
+Numeric function imports suspend the interpreter and invoke the JavaScript callable without holding a store borrow. A reentrant call can use the same instance. Resuming restores the remaining fuel budget. Numeric exports include live globals and the caller can supply immutable numeric globals. Unused nullable reference signatures can be represented as opaque references after the original binary validates and analysis rules out calls, exports, references and indirect uses of those imports. Import names, order and callability checks remain observable. Rewriting a signature used by guest code is unsupported. General GC instructions, imports during the start function, mutable global imports and table imports remain open.

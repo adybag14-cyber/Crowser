@@ -18104,3 +18104,112 @@ fn text_codecs_restrict_shared_input_and_output_to_their_views() {
         ])
     );
 }
+
+#[test]
+fn wasm_callbacks_resume_after_reentry_and_keep_thrown_values() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (() => {
+          const bytes=Uint8Array.of(0,97,115,109,1,0,0,0,1,6,1,96,1,127,1,127,
+            2,7,1,1,101,1,120,0,0,3,2,1,0,7,5,1,1,102,0,1,
+            10,11,1,9,0,32,0,16,0,65,3,106,11);
+          const m=new WebAssembly.Module(bytes),seen=[],token=new RangeError("author");
+          let api=new WebAssembly.Instance(m,{e:{x(n){
+            seen.push(n);
+            if(n<0) throw token;
+            return n===0 ? 1 : api.exports.f(n-1)+1;
+          }}});
+          const result=[api.exports.f(2),seen];
+          try{api.exports.f(-1)}catch(e){result.push(e===token)}
+          result.push(api.exports.f(0));
+          try{new WebAssembly.Instance(m,{e:{x:3}})}catch(e){result.push(e instanceof WebAssembly.LinkError)}
+          try{new WebAssembly.Instance(m,{get e(){throw token}})}catch(e){result.push(e===token)}
+          return result;
+        })()
+    "###,
+    ]);
+    assert_eq!(result, json!([12, [2, 1, 0, -1, 0], true, 4, true, true]));
+}
+
+#[test]
+fn wasm_numeric_global_imports_and_exports_retain_live_state() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (() => {
+          const bytes=Uint8Array.of(0,97,115,109,1,0,0,0,1,5,1,96,0,1,127,
+            2,8,1,1,101,1,103,3,127,0,3,2,1,0,6,6,1,127,1,65,4,11,
+            7,9,2,1,102,0,0,1,103,3,1,10,9,1,7,0,35,0,35,1,106,11);
+          const m=new WebAssembly.Module(bytes);
+          const {f,g}=new WebAssembly.Instance(m,{e:{g:new WebAssembly.Global({value:"i32"},5)}}).exports;
+          const out=[f(),g.value,g instanceof WebAssembly.Global,g.type()];
+          g.value=8.5;out.push(f(),g.valueOf());
+          const other=new WebAssembly.Instance(m,{e:{g:11}}).exports;
+          out.push(other.f(),g.value);
+          return out;
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([9,4,true,{"mutable":true,"value":"i32"},13,8,15,8])
+    );
+}
+
+#[test]
+fn wasm_preserves_lookup_and_validation_for_unused_reference_signatures() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (() => {
+          const bytes=Uint8Array.of(0,97,115,109,1,0,0,0,
+              1,9,2,96,1,110,0,96,0,1,127,2,7,1,1,101,1,120,0,0,
+              3,2,1,1,7,5,1,1,102,0,1,10,6,1,4,0,65,42,11);
+          const m=new WebAssembly.Module(bytes),seen=[];
+          const result=new WebAssembly.Instance(m,{e:{get x(){seen.push("get");return v=>seen.push(v)}}});
+          const out=[WebAssembly.validate(bytes),result.exports.f(),seen,WebAssembly.Module.imports(m)];
+          try{new WebAssembly.Instance(m,{e:{x:25}})}catch(e){out.push(e instanceof WebAssembly.LinkError)}
+          const invalid=bytes.slice();invalid[invalid.length-3]=0x42;
+          out.push(WebAssembly.validate(invalid));
+          try{new WebAssembly.Module(invalid)}catch(e){out.push(e instanceof WebAssembly.CompileError)}
+          return out;
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([true,42,["get"],[{"name":"x","module":"e","kind":"function"}],true,false,true])
+    );
+}
+
+#[test]
+fn wasm_distinguishes_stack_exhaustion_from_guest_runtime_traps() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (() => {
+          const prefix=[0,97,115,109,1,0,0,0,1,4,1,96,0,0,3,2,1,0,7,5,1,1,102,0,0];
+          const results=[];
+          for (const body of [[10,6,1,4,0,16,0,11],[10,5,1,3,0,0,11]]) {
+            const m=new WebAssembly.Module(Uint8Array.from([...prefix,...body]));
+            try{new WebAssembly.Instance(m).exports.f()}catch(e){results.push([e instanceof RangeError,e instanceof WebAssembly.RuntimeError])}
+          }
+          return results;
+        })()
+    "###,
+    ]);
+    assert_eq!(result, json!([[true, false], [false, true]]));
+}
