@@ -4,6 +4,14 @@ Source snapshot [7930f96](https://github.com/context-dot-dev/blood-browser/tree/
 
 ## Heavy JavaScript rendering · 29 December 2026
 
+[Measured preview](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.1-dev.16) · [Browser comparison](bench/README.md) · [Remaining test IDs](bench/wpt/0.3.1-dev.16/missing.csv.gz) · [Source follow-up](bench/wpt/0.3.1-dev.17-focused/README.md)
+
+The 16-hour sprint improved all nine measured interactions over 0.3.0. Crowser leads Blood on aggregate functional and visual files, and on the 24 comparable CLI and HTTP jobs in the longer repeat. Full parity remains open. The following work is still outstanding.
+
+- [ ] Close the 1,526 functional and 2,454 visual misses against Blood. Reduce the 3,125 functional and 5,069 visual misses against Chrome. Keep the existing strict gates.
+- [ ] Improve list construction and all 20 framework comparisons. Use [CPU profiles](bench/js/0.3.1-dev.16/CPU.md) to prioritize JavaScript execution and property access.
+- [ ] Recheck both image interpolation deadlines and run the complete selected suite on an optimized build of the dev.17 source. The focused results have separate denominators.
+
 The follow-up runs from 01:51 to 17:51 UTC. Keep the Rust browser independent, and compare it to the published Blood 0.1.1 binary and Chrome for Testing 151.0.7922.108. Preserve v0.3.0 as a measured baseline. Test local applications and real script work, checking the resulting DOM, text, geometry and pixels before ranking speed. A timeout, error, missing frame or incorrect result cannot win a job.
 
 - [x] Keep the [post-sprint 0.3.0 timing repeat](bench/dev/0.3.0-recheck.md) with its original measurements.
@@ -11,7 +19,7 @@ The follow-up runs from 01:51 to 17:51 UTC. Keep the Rust browser independent, a
 - [x] Measure JavaScript execution separately from navigation, parsing, DOM wrappers, event delivery, layout, rendering and image encoding. Use profiles and scaling measurements to choose changes.
 - [x] Improve the most expensive paths in the independent engine. Retain realm isolation, getters, event order, mutation observers and page budgets. Validate speedups with changed inputs and repeat use.
 - [x] Recheck the eight existing controller operations, comparable CLI and HTTP jobs, application outcomes, image equality, upstream clients and the 50,743 selected WPT IDs. Keep clear gains, regressions and remaining Blood and Chrome advantages visible.
-- [ ] Use one reusable build directory, push measured checkpoints, clear generated build storage and leave source and evidence available.
+- [x] Reuse the release build directory, isolate temporary test builds, push measured checkpoints, clear generated build storage and leave source and evidence available.
 
 Blood leads the initial build in seven persistent browser operations. Crowser leads on the eight-operation latency study against Chrome in that first trial, but misses 3,349 functional and 5,279 visual files from Chrome’s fresh run. Improving both performance and per-file compatibility remains the target.
 
@@ -810,7 +818,7 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Recheck the next native binary against all 50,743 IDs. Count both per-file gaps and totals, including the previous form and frame failures.
 - [x] Measure repeated DOM replacement with the same binary and fixture hashes, and check style reuse on detached and reattached elements.
 - [x] Recheck all nine interactions, 20 keyed application operations, 92 application outputs, the complete selected JavaScript test inventory and the live browser clients. Prioritize the Preact restore regression and outstanding gaps to both controls.
-- [ ] Preserve portable builds, minimize accumulated local build files, and fast-forward main only after verification. Keep the Chromium parity check open while any Chrome passes are missing.
+- [x] Preserve portable builds, minimize accumulated local build files, and fast-forward main only after verification. Keep the Chromium parity check open while any Chrome passes are missing.
 
 - [x] Publish [100 pairs](bench/dev/0.3.1-dev.5.md), [1,000 pairs](bench/dev/0.3.1-dev.5-repeat.md) and the quiet [long-page baseline](bench/js/0.3.1-dev.5/REPLACEMENT.md) at a verified WPT binary hash.
 
@@ -829,7 +837,7 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Recheck dev.7 in the full WPT, script, live browser and framework suites. Repeat each newly lost file. Promote the verified state after the refresh regression clears.
 - [x] Verify IndexedDB origin isolation, error propagation, upgrade rollback, active transactions, ordered requests, clone types and cursor movement. Compare all 829 supplementary IDs on native Linux builds with the two controls. Keep these counts separate.
 - [x] Profile row construction and template layout separately. Reduce setup costs for keyed updates, styles, event dispatch, selectors and captures without skipping geometry, text shaping or user handlers.
-- [ ] Recheck timing with balanced browser order, paired build comparisons, full WPT and control-only counts. Verify scope, storage use and fast-forward history.
+- [x] Recheck timing with balanced browser order, paired build comparisons, full WPT and control-only counts. Verify scope, storage use and fast-forward history.
 
 - [x] Record [dev.7 timings and outputs](bench/js/0.3.1-dev.7/README.md), [direct build comparison](bench/js/0.3.1-dev.7/PAIRED.md) and [the async supplement](bench/js/0.3.1-dev.7/ASYNC.md). Keep the Vue move regression visible.
 
@@ -858,7 +866,7 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Verify dev.10's repaired numeric comparison and text reflow against both dev.8 and dev.9. Record all native timings and the remaining per-file Blood and Chrome gaps, including the IndexedDB supplement.
 - [x] Compare dev.11's direct JavaScript calls, fragment parsing, CSS positioning and geometry on the unchanged applications, script selections and WPT lists. Retain all failed IDs even when a replay passes.
 - [x] Measure standard DOM collection iteration and weak symbol references. Preserve author-defined accessors, dynamic mutations and normal proxy behavior. Check the remaining visual corner and database misses with the same deadlines.
-- [ ] Prioritize the slowest interactions on the final native build. Repeat the controller, command-line, framework, browser and coverage reports. Verify the final fast-forward on GitHub. Remove temporary profiling and build files while retaining source, raw results and the portable release.
+- [x] Prioritize the slowest interactions on the final native build. Repeat the controller, command-line, framework, browser and coverage reports. Verify the final fast-forward on GitHub. Remove temporary profiling and build files while retaining source, raw results and the portable release.
 
 - [x] Publish [dev.10 interaction and framework measurements](bench/js/0.3.1-dev.10/README.md) and [controller comparisons](bench/dev/CONTROLLER.md), including a direct rerun against the last version before the sorting regression.
 
@@ -886,7 +894,7 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Compare the typed-array and assignment paths in the optimized dev.14 browser. Verify the restored styling, navigation and import cases in the full run.
 - [x] Measure the cost of repeated commands and one batched script with the same inputs. Use the observations and framework profiles for the final performance changes.
 - [x] Check the current engine on all controller, interaction and framework operations. Run independent 100-pair and 1,000-pair command-line and HTTP comparisons. Report the remaining individual Blood and Chrome passes.
-- [ ] Publish the final results and fast-forward the verified source on main. Remove only generated caches and obsolete diagnostic binaries and remeasure available storage.
+- [x] Publish the final results and fast-forward the verified source on main. Remove only generated caches and obsolete diagnostic binaries and remeasure available storage.
 
 - [x] Validate the final dev.14 source under both the root suite and 68 DOM, style, layout and web library tests. Keep style invalidation for actual upgrades and compare their geometry to Chrome.
 
