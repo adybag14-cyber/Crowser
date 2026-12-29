@@ -82,11 +82,11 @@ def inventory(lab):
     return expected,json.loads((lab/"list.json").read_bytes())["tests"]
 
 
-def validate_meta(meta,kind,selection,binary,version):
+def validate_meta(meta,kind,selection,binary,version,*,paths=()):
     if (meta["run"],meta["group"],meta["selection"],meta["binary"])!=(RUN,kind,selection,binary):
         raise ValueError(f"Mismatched {kind} identity")
-    if meta.get("paths") or meta.get("prefix") or meta.get("limit"):
-        raise ValueError("A sample cannot be used as a full group")
+    if tuple(meta.get("paths",()))!=tuple(paths) or meta.get("prefix") or meta.get("limit"):
+        raise ValueError("Unexpected filter or sample in the result metadata")
     if kind in PYTEST:
         if meta["version"]!=version or meta["manifest"]!=json.loads((DEST/"reference.json").read_bytes())["files"]["manifest-retained"]:
             raise ValueError("Unexpected WebDriver manifest or version")
