@@ -1,5 +1,11 @@
 # Browser client compatibility
 
+## 0.3.1-dev.5
+
+The [5620e95 native binary](https://github.com/adybag14-cyber/Crowser/commit/5620e95ec7f6efee9e9e1ae2c1f0125f2ef69679) retained the [same result on every controller check](0.3.1-dev.5-protocol.json) as 0.3.0. It passed 356 of 360 with default access and 359 with local files enabled in a separate run. Its product identification remains distinct from Chrome. The reference runs passed 345 in Blood and 359 in Chrome.
+
+[Keyed applications](../js/0.3.1-dev.5/FRAMEWORKS.md) and [heavy interactions](../js/0.3.1-dev.5/README.md) used separate timing rounds.
+
 ## 0.3.1-dev.4
 
 The [7b3512d binary](https://github.com/adybag14-cyber/Crowser/commit/7b3512d336907117d5782e874ed3ace5a041c0dd) reproduced [all 360 dev.3 controller outcomes](0.3.1-dev.4-protocol.json) under both file policies. Default access passed 356. Enabling local files separately raised this to 359. The remaining Puppeteer assertion requires Chrome identification. Crowser uses its own product name. The pinned Blood and Chrome controls passed 345 and 359 respectively. One protocol test passes only in Crowser among the two 359 totals.
