@@ -22,6 +22,8 @@ The [Linux musl x64 download](bench/wpt/0.3.1/MUSL.md) completed the 50,743-file
 
 ### WPT files and subtests
 
+The [full comparison inventory](bench/wpt/dashboard/README.md) matches all **130,328 URLs** of [Chrome stable run 5112853464612864](https://wpt.fyi/api/runs?run_id=5112853464612864) to the same source revision. Chrome reported **2,286,038 named subtests**. Crowser and Blood use separate local results. The release results below cover the older selection.
+
 The [50,743-ID comparison](tests/wpt/README.md) follows Blood’s directory selection and exclusions. It covers 21,686 functional test pages, 27,375 visual comparisons and 1,682 crash checks. Multiple URLs can come from one source file.
 
 The Linux musl release passed **1,554,071 of 1,606,669 reported functional subtests**. The encoding directory contributed 1,152,453 of those reports. The [subtest breakdown](bench/wpt/0.3.1/SUBTESTS-MUSL.md) explains why each browser reported a different total and how missing results affect comparisons. A single failed subtest makes its whole file a miss.

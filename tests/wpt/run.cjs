@@ -8,26 +8,57 @@ const { createHash } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
 const run = promisify(execFile);
 const cwd = process.cwd();
-const [engine, group, name, concurrency = '4', limit = '0', prefix = ''] = process.argv.slice(2);
+const [engine, group, name, concurrency = '4', limit = '0', prefix = '', batch = '0'] = process.argv.slice(2);
 if (!/^[\w-]+$/.test(name) || !/^[\w-]+$/.test(engine)) throw Error('expected local binary and run name');
 if (process.getuid() === 0) throw Error('use an unprivileged test process');
-const input = JSON.parse(fs.readFileSync('list.json'));
+const inputBytes = fs.readFileSync('list.json');
+const input = JSON.parse(inputBytes);
+const dashboard = input.run === 5112853464612864;
+if (dashboard && !['testharness','test262','reftest','crashtest'].includes(group))
+  throw Error('This group requires the print or WebDriver executor');
 const base = 'results/' + name;
 let tests = input.tests.filter(t=>t.kind===group && (prefix==='@secure'?t.scheme==='https':t.id.startsWith(prefix)));
 const hash = t => createHash('sha256').update(t.kind + '/' + t.id).digest('hex');
 if (+limit) tests = tests.map(t=>({...t,hash:hash(t)})).sort((a,b)=>a.hash.localeCompare(b.hash)).slice(0,+limit);
 const prior = new Set();
-if (fs.existsSync(base+'.jsonl')) {
-  for (const line of fs.readFileSync(base+'.jsonl','utf8').split('\n')) {
-    if (line) prior.add(JSON.parse(line).id);
+async function resume() {
+  if (dashboard) {
+    if (![batch,limit,concurrency].every(x=>/^\d+$/.test(x)&&Number.isSafeInteger(+x))||
+        +concurrency<1||+concurrency>64) throw Error('invalid run bounds');
+    const digest = data=>createHash('sha256').update(data).digest('hex');
+    const selection=digest(inputBytes);
+    if (selection!=='e6931b9e9591de9b1d532db2f1baa1276831508f2964be88893190c0b999efc0')
+      throw Error('selection differs from the pinned wpt.fyi run');
+    const record={run:input.run,pin:input.pin,selection,group,prefix,limit:+limit,concurrency:+concurrency,
+      engine,binary:digest(fs.readFileSync(engine==='chromium'?'chrome-headless-shell-linux64/chrome-headless-shell':engine)),
+      runner:digest(fs.readFileSync(__filename)),reporter:digest(fs.readFileSync('testharnessreport.js'))};
+    const path=base+'.meta.json';
+    const bytes=JSON.stringify(record)+'\n';
+    if(fs.existsSync(path)){
+      if(fs.readFileSync(path,'utf8')!==bytes) throw Error('refusing to mix different runs');
+    }else{
+      if(fs.existsSync(base+'.jsonl'))throw Error('missing run identity');
+      fs.writeFileSync(path,bytes,{flag:'wx'});
+    }
   }
+  if(fs.existsSync(base+'.jsonl')){
+    const expected=new Set(tests.map(t=>t.id));
+    const lines=require('node:readline').createInterface({input:fs.createReadStream(base+'.jsonl'),crlfDelay:Infinity});
+    for await(const line of lines){
+      if(!line)continue;
+      const {id}=JSON.parse(line);
+      if(dashboard&&(!expected.has(id)||prior.has(id))) throw Error('unexpected or duplicate result '+id);
+      prior.add(id);
+    }
+  }
+  tests=tests.filter(t=>!prior.has(t.id));
+  if(dashboard&&+batch)tests=tests.slice(0,+batch);
 }
-tests = tests.filter(t=>!prior.has(t.id));
 const ready = 'window.__crowserReport!=null||typeof add_completion_callback==="undefined"';
 const painted = '!document.documentElement||(window.__renderSent||(window.__renderSent=1,document.documentElement.dispatchEvent(new Event("TestRendered",{bubbles:true}))),!/(^| )reftest-wait( |$)/.test(document.documentElement.className))';
 const log = fs.openSync(base+'.server.log','a');
 const stats = { start: Date.now(), pass: 0, rows: 0 };
-const output = fs.openSync(base+'.jsonl','a');
+let output;
 const compact = err => String(err?.message||err).replaceAll(cwd,'<lab>').slice(0,220);
 let browser;
 function location(t) {
@@ -44,7 +75,12 @@ function loaded(t) {
   } catch {}
   return null;
 }
-function budget(t) { return t.long?23000:t.kind==='testharness'?10000:6000; }
+function budget(t) {
+  // Keep the original comparison fixed. Dashboard trials use the default
+  // WPT 10 s / 60 s harness timeouts plus three seconds for the bridge.
+  if (dashboard) return t.long ? 63000 : 13000;
+  return t.long?23000:t.kind==='testharness'?10000:6000;
+}
 async function chromium(t) {
   const ctx=await browser.newContext({viewport:{width:800,height:600},ignoreHTTPSErrors:false});
   try {
@@ -66,7 +102,7 @@ async function native(t) {
   if(t.kind==='testharness')args.push('--script','window.__crowserReport||null');
   else args.push('--animations','run');
   const env={...process.env,CROWSER_EXTRA_CA_CERTS:path.resolve('suite/tools/certs/cacert.pem')};
-  const {stdout}=await run('/usr/bin/prlimit',['--as=1073741824',path.resolve(engine),...args],{timeout:budget(t)+3000,maxBuffer:8*1024*1024,env,killSignal:'SIGKILL'});
+  const {stdout}=await run('/usr/bin/prlimit',['--as=1073741824',path.resolve(engine),...args],{timeout:budget(t)+3000,maxBuffer:(dashboard?32:8)*1024*1024,env,killSignal:'SIGKILL'});
   const res=JSON.parse(stdout);
   if(res.status>=400)throw Error('HTTP '+res.status);
   if(t.kind==='testharness'){
@@ -88,11 +124,24 @@ const visit=engine==='chromium'? t=>deadline(budget(t)+15000,chromium(t)) : nati
 let decode;
 async function test(t) {
   const row={id:t.id,pass:false};
+  if (dashboard) {
+    if (t.h3) return {...row,ms:0,notrun:'Requires HTTP/3 transport'};
+    // WPT serves Test262 cases through HTML wrappers with testharness.js.
+    if (t.kind==='test262') t={...t,kind:'testharness'};
+  }
   const time=Date.now();
   try {
     const res=await visit(t);
     if(t.kind==='testharness'){
       if (!res||typeof res.total!=='number')throw Error('no harness report');
+      if(dashboard) {
+        if(!Array.isArray(res.subtests)||res.subtests.length!==res.total||
+           res.subtests.some(s=>!Array.isArray(s)||s.length!==2||typeof s[0]!=='string'||
+             !Number.isInteger(s[1])||s[1]<0||s[1]>4)||
+           res.subtests.filter(s=>s[1]===0).length!==res.passed)
+          throw Error('Invalid named subtest report');
+        row.subtests=res.subtests;
+      }
       row.total=res.total;
       row.passed=res.passed;
       row.status=res.status;
@@ -146,6 +195,9 @@ function tlsReady(port, protocol) {
   });
 }
 async function main(){
+  await resume();
+  if(dashboard&&!tests.length){console.log('No outstanding tests',prior.size);return;}
+  output=fs.openSync(base+'.jsonl','a');
   const server=spawn('./_venv3/bin/python3',['wpt','--venv',cwd+'/suite/_venv3','--skip-venv-setup','serve','--config',cwd+'/config.json','--alias_file',cwd+'/aliases'],{cwd:'suite',env:{...process.env,PYTHONPATH:cwd+'/tlsclose'},stdio:['ignore',log,log]});
   try{
     let alive=false;

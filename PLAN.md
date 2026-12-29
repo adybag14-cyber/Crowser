@@ -953,3 +953,12 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Publish [package WPT results](bench/wpt/0.3.1/MUSL.md) and [subtest counts](bench/wpt/0.3.1/SUBTESTS-MUSL.md). Audit the full pinned manifest against the primary selection.
 
 - [x] Repeat the CPU-specific 0.3.1 [comparison](bench/wpt/0.3.1/RECHECK.md), retain [the gaps](bench/wpt/0.3.1/COVERAGE.md) and verify both WebDriver product handshakes.
+
+## Full wpt.fyi inventory and independent browser comparison
+
+- [x] Pin Chrome stable [run 5112853464612864](bench/wpt/dashboard/README.md) and match every published URL to the exact source revision.
+- [ ] Audit the individual Chrome subtest names against the published summary and pair them with local outcomes by URL, name and occurrence.
+- [ ] Run Crowser and Blood 0.1.12 on identical testharness, Test262, reftest and crashtest input. Preserve missing results, skipped tests and timeouts.
+- [ ] Exercise print reference tests, WebDriver protocol tests and accessibility mappings with appropriate executors. Document any unavailable coverage.
+- [ ] Measure JavaScript improvements and resident memory under repeated DOM replacement and framework work.
+- [ ] Verify complete coverage and strict parity against both references before claiming a lead.

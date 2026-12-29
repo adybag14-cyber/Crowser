@@ -1,0 +1,89 @@
+{
+  "counts": {
+    "aamtest": {
+      "complete": 252,
+      "driver": 0,
+      "ids": 301,
+      "passed": 333,
+      "skipped": 0,
+      "total": 385
+    },
+    "crashtest": {
+      "complete": 2241,
+      "driver": 33,
+      "ids": 2285,
+      "passed": 0,
+      "skipped": 0,
+      "total": 0
+    },
+    "print-reftest": {
+      "complete": 419,
+      "driver": 1,
+      "ids": 467,
+      "passed": 0,
+      "skipped": 0,
+      "total": 0
+    },
+    "reftest": {
+      "complete": 26060,
+      "driver": 87,
+      "ids": 30460,
+      "passed": 0,
+      "skipped": 0,
+      "total": 0
+    },
+    "test262": {
+      "complete": 52698,
+      "driver": 0,
+      "ids": 54174,
+      "passed": 52698,
+      "skipped": 0,
+      "total": 54173
+    },
+    "testharness": {
+      "complete": 34932,
+      "driver": 3843,
+      "ids": 41914,
+      "passed": 2157780,
+      "skipped": 386,
+      "total": 2220602
+    },
+    "wdspec": {
+      "complete": 548,
+      "driver": 0,
+      "ids": 727,
+      "passed": 10216,
+      "skipped": 0,
+      "total": 10878
+    }
+  },
+  "files": {
+    "chrome159-full.json.gz": "7c02758f44fb434d4fc86ceca71c76cef99c9d9896ba58f9710aa9e016bc5ab1",
+    "manifest-retained": "3dbb3fb7a2adaa5bedb0d1cc6a98e489e83a9c84e3d744388b5d2d3b19e102a5",
+    "summary-retained": "2e41c0b171e5d33ddbd88f75451cb90d9ea433111be602407e77a689ffbdf4fe",
+    "wpt.tar.gz": "7fa35f2dfd46df3d980281acc2027145daf56fdc859e686ec90300c226016836"
+  },
+  "rows_sha256": "38db020aa1a4ee28e8cb8d34878ca40b265405ebe6f798cc6060860d9d0d36f7",
+  "run": {
+    "browser_name": "chrome",
+    "browser_version": "159.0.8154.112",
+    "created_at": "2026-12-29T12:15:41.634626Z",
+    "full_revision_hash": "9aa0ce30538b3ceae3d8a9e85ed319fcfc159f7b",
+    "id": 5112853464612864,
+    "labels": [
+      "chrome",
+      "master",
+      "stable",
+      "taskcluster",
+      "user:chromium-wpt-export-bot"
+    ],
+    "os_name": "linux",
+    "os_version": "22.04",
+    "raw_results_url": "https://storage.googleapis.com/wptd-results/9aa0ce30538b3ceae3d8a9e85ed319fcfc159f7b/chrome-159.0.8154.112-linux-22.04-f6ab78b622/report.json",
+    "results_url": "https://storage.googleapis.com/wptd/9aa0ce30538b3ceae3d8a9e85ed319fcfc159f7b/chrome-159.0.8154.112-linux-22.04-f6ab78b622-summary_v2.json.gz",
+    "revision": "9aa0ce3053",
+    "time_end": "2026-12-29T09:52:40.541Z",
+    "time_start": "2026-12-29T07:09:19.397Z"
+  },
+  "selection_sha256": "e6931b9e9591de9b1d532db2f1baa1276831508f2964be88893190c0b999efc0"
+}
