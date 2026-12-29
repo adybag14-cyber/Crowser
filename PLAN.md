@@ -859,3 +859,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [ ] Compare dev.11's direct JavaScript calls, fragment parsing, CSS positioning and geometry on the unchanged applications, script selections and WPT lists. Retain all failed IDs even when a replay passes.
 - [ ] Measure standard DOM collection iteration and weak symbol references. Preserve author-defined accessors, dynamic mutations and normal proxy behavior. Check the remaining visual corner and database misses with the same deadlines.
 - [ ] Prioritize the slowest interactions on the final native build. Repeat the controller, command-line, framework, browser and coverage reports. Verify the final fast-forward on GitHub. Remove temporary profiling and build files while retaining source, raw results and the portable release.
+
+- [x] Publish [dev.10 interaction and framework measurements](bench/js/0.3.1-dev.10/README.md) and [controller comparisons](bench/dev/CONTROLLER.md), including a direct rerun against the last version before the sorting regression.

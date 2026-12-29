@@ -1,5 +1,11 @@
 # Browser client compatibility
 
+## 0.3.1-dev.10
+
+[Native 7eb24d7](https://github.com/adybag14-cyber/Crowser/commit/7eb24d745fc8ec7e48fc2646123e404a7156a5dd) kept [each of the controller results](0.3.1-dev.10-protocol.json) from 0.3.0. Crowser passed 356/360 with default permissions and 359/360 with explicit file access. Blood passed 345 and Chrome passed 359. The remaining assertion with file access checks the browser version and user agent.
+
+[Sorting and live edits](../js/0.3.1-dev.10/PAIRED-INTERACTIONS.md) were faster than dev.9. A [separate comparison with dev.8](../js/0.3.1-dev.10/PAIRED-0.3.1-dev.8.md) found no statistically clear changes. [React filtering, Vue updates and Vue moves](../js/0.3.1-dev.10/PAIRED.md) improved from dev.9. All 20 framework timings still favored both reference browsers.
+
 ## 0.3.1-dev.9
 
 [Native 41641b3](https://github.com/adybag14-cyber/Crowser/commit/41641b3998806442c169d7b0473eac53f2009fa5) retained [all controller outcomes](0.3.1-dev.9-protocol.json) against 0.3.0. Crowser passed 356 of 360 with the default policy and 359 with explicit file access. Blood and Chrome passed 345 and 359.
