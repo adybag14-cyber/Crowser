@@ -836,3 +836,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Test ephemeral IndexedDB and file and geometry cloning across origins and workers. Check sparse layout storage on replaced and reattached rows before benchmarking.
 
 - [x] Verify [dev.7 WPT totals](bench/wpt/0.3.1-dev.7/RECHECK.md), [losses](bench/wpt/0.3.1-dev.7/REGRESSIONS.md) and the [controller](bench/dev/0.3.1-dev.7-cdp-latency.md), then promote the source and application reports through fcf707a.
+
+- [x] Publish the [control coverage report](bench/wpt/0.3.1-dev.7/COVERAGE.md) with separate strict gates for Blood, Chrome and the union.

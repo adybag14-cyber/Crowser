@@ -341,3 +341,14 @@ python3 -B tests/wpt/indexed_report.py --version "$VERSION" --check
 ```
 
 The raw comparison includes the subtest counts, outcome and elapsed milliseconds for all 829 files. A higher total and full coverage of each control's passes are distinct checks. Use `--require-blood-lead` or `--require-parity` respectively. The latter requires passing every file that either control passed.
+
+## Passing the same files
+
+`same_files.py` uses the validated second runs in each version's `recheck.csv.gz` to compare each control and their union against Crowser. It rejects any change to the control outcome for a file. The aggregate lead and per-file coverage can differ when each browser has passes the other misses.
+
+```sh
+python3 -B tests/wpt/same_files.py --version 0.3.1-dev.7 --previous 0.3.1-dev.6
+python3 -B tests/wpt/same_files.py --version 0.3.1-dev.7 --previous 0.3.1-dev.6 --check
+```
+
+Add `--require-coverage blood`, `--require-coverage chrome` or `--require-coverage either` to check whether Crowser passed every file that passed in the specified control or union. Each comparison includes all three groups.
