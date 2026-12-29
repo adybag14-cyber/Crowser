@@ -14834,3 +14834,406 @@ fn css_corners_share_their_contour_with_borders_shadows_and_clips() {
     assert_eq!(pixel(362, 36), green);
     assert_eq!(pixel(429, 29), white);
 }
+
+#[test]
+fn geometry_copies_preserve_private_coordinates_aliases_and_list_identity() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><div id=item>text</div>"#,
+        "--script",
+        r#"
+        (()=>{
+        const seen=[];
+        const values={get width(){seen.push("width");return -4},get x(){seen.push("x");return 9},
+         get y(){seen.push("y");return 6},get height(){seen.push("height");return -2}};
+        const r=DOMRectReadOnly.fromRect(values);
+        const box=DOMRect.fromRect(r);
+        const p=new DOMPoint(-0,3,Infinity,NaN);
+        const q=DOMQuad.fromRect(box);
+        const m=new DOMMatrix([1,2,3,4,5,6]);
+        const quads=q.getBounds();
+        for(const [item,key] of [[r,"x"],[p,"z"],[q,"p1"],[m,"a"]]){
+          Object.defineProperty(item,key,{get(){throw Error("getter")}});
+        }
+        const copy=structuredClone([r,p,q,m]);
+        const list=document.getElementById("item").getClientRects();
+        list.item(0).x=123;
+        return [seen,copy[0].left,copy[0].top,Object.is(copy[1].x,-0),copy[1].z===Infinity,
+         Number.isNaN(copy[1].w),copy[2].p1.x,copy[3].a,quads.x,quads.width,list[0]===list.item(0),list[0].x,
+         WebKitCSSMatrix===DOMMatrix,new DOMMatrix("none/**/").isIdentity,new DOMMatrix("rotate(124deg)").m33,
+         Number.isNaN(new DOMRect(0,0,NaN,3).right)];
+        })()
+    "#,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            ["height", "width", "x", "y"],
+            5,
+            4,
+            true,
+            true,
+            true,
+            9,
+            1,
+            5,
+            4,
+            true,
+            123,
+            true,
+            true,
+            1,
+            true
+        ])
+    );
+}
+
+#[test]
+fn matrix_construction_and_canvas_validation_follow_numeric_aliases() {
+    let result = json(&[
+        "eval",
+        "--html",
+        "<canvas></canvas>",
+        "--script",
+        r#"
+        (()=>{
+          const matrix=new DOMMatrix("scale(2) translateX(calc(2 * 2.5px)) translateY(5px)");
+          const log=[matrix.a,matrix.e,matrix.f,new DOMMatrix(matrix).is2D];
+          const ctx=document.querySelector("canvas").getContext("2d");
+          const path=new Path2D();
+          const invalid=action=>{try{action();return "ok"}catch(e){return e.name}};
+          log.push(invalid(()=>ctx.setTransform({f:NaN,m42:NaN})));
+          log.push(invalid(()=>path.addPath(new Path2D(),{f:NaN,m42:NaN})));
+          log.push(invalid(()=>ctx.setTransform({f:NaN,m42:5})));
+          log.push(invalid(()=>new DOMQuad(1)),invalid(()=>DOMRect.fromRect(10)));
+          return log;
+        })()
+    "#,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            2,
+            10,
+            10,
+            true,
+            "ok",
+            "ok",
+            "TypeError",
+            "TypeError",
+            "TypeError"
+        ])
+    );
+}
+
+#[test]
+fn absolute_stretch_resolves_both_axes_before_transferring_an_aspect_ratio() {
+    let html = r#"<!doctype html><style>
+body{margin:0}
+section{display:inline-block;position:relative;width:60px;height:60px;margin:10px;border:solid 2px}
+.ar{aspect-ratio:1;min-width:20px;min-height:20px}
+section>*{position:absolute;inset:5px 10px}
+.text:before{display:block;content:'';width:100%;height:100%;aspect-ratio:1;min-width:20px;min-height:20px}
+</style><body>"#;
+    let get = |script: &str| json(&["eval", "--html", html, "--script", script]);
+    let cases = get(r#"
+        (()=>{
+         const all=[];
+         for(const root of ["horizontal-tb","vertical-rl"]){
+           for(const mode of ["horizontal-tb","vertical-rl"]){
+             for(const kind of ["ar","text","canvas"]){
+               const row=[];
+               for(const [justify,align] of [["start","start"],["stretch","start"],["start","stretch"],["stretch","stretch"]]){
+                 const s=document.createElement('section'),n=document.createElement(kind==="canvas"?"canvas":"div");
+                 s.style.writingMode=root;n.style.writingMode=mode;n.style.justifySelf=justify;n.style.alignSelf=align;
+                 n.className=kind;
+                 if(kind==="canvas"){n.width=10;n.height=10}
+                 s.append(n);document.body.append(s);row.push(n);
+               }
+               all.push(row);
+             }
+           }
+         }
+         return all.map(r=>r.map(n=>n.offsetWidth+"x"+n.offsetHeight).join(" "));
+        })()
+    "#);
+    assert_eq!(
+        cases,
+        json!([
+            "20x20 40x40 50x50 40x50",
+            "20x20 40x40 50x50 40x50",
+            "10x10 40x40 50x50 40x50",
+            "20x20 40x40 50x50 40x50",
+            "20x20 40x40 50x50 40x50",
+            "10x10 40x40 50x50 40x50",
+            "20x20 50x50 40x40 40x50",
+            "20x20 50x50 40x40 40x50",
+            "10x10 50x50 40x40 40x50",
+            "20x20 50x50 40x40 40x50",
+            "20x20 50x50 40x40 40x50",
+            "10x10 50x50 40x40 40x50"
+        ])
+    );
+    let sizes = get(r#"
+        (()=>{
+         const out=[];
+         for(const kind of ["div","canvas"])for(const dims of ["","width:24px","height:16px"])for(const align of ["auto","stretch","start","stretch start","start stretch"]){
+          const c=document.createElement('section'),i=document.createElement(kind);
+          if(kind==="canvas"){i.width=12;i.height=12}
+          i.style.cssText="aspect-ratio:1;"+dims+";place-self:"+align;
+          c.append(i); document.body.append(c);
+          out.push(i.offsetWidth+"x"+i.offsetHeight);
+         }
+         return out;
+        })()
+    "#);
+    assert_eq!(
+        sizes,
+        json!([
+            "40x40", "40x50", "0x0", "50x50", "40x40", "24x24", "24x50", "24x24", "24x50", "24x24",
+            "16x16", "40x16", "16x16", "16x16", "40x16", "12x12", "40x50", "12x12", "50x50",
+            "40x40", "24x24", "24x50", "24x24", "24x50", "24x24", "16x16", "40x16", "16x16",
+            "16x16", "40x16"
+        ])
+    );
+}
+
+#[test]
+fn a_stretched_absolute_box_preserves_the_height_constraint_across_inline_content() {
+    let got = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+body{margin:0}
+section{display:inline-block;position:relative;width:60px;height:60px;margin:10px;border:solid 2px}
+.ar{aspect-ratio:1;min-width:20px;min-height:20px}
+section>*{position:absolute;inset:5px 10px}
+.text:before{display:block;content:'';width:100%;height:100%;aspect-ratio:1;min-width:20px;min-height:20px}
+</style><body><section style="display:inline-block"><div class=text style="justify-self:start;align-self:stretch"></div></section><section style="display:inline-block"> <div class=text style="justify-self:start;align-self:stretch"></div> </section><section style="display:inline-block">
+  <div class=text style="justify-self:start;align-self:stretch"></div>
+  </section><section style="display:inline-block">x<div class=text style="justify-self:start;align-self:stretch"></div>x</section><section style="display:inline-block"><br><div class=text style="justify-self:start;align-self:stretch"></div><br></section>"#,
+        "--script",
+        r#"Array.from(document.querySelectorAll(".text"),n=>[n.offsetWidth,n.offsetHeight])"#,
+    ]);
+    assert_eq!(
+        got,
+        json!([[50, 50], [50, 50], [50, 50], [50, 50], [50, 50]])
+    );
+}
+
+#[test]
+fn balanced_fragment_results_match_the_full_tree_builder_and_recover_on_invalid_input() {
+    let result = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><main></main>",
+        "--script",
+        r#"
+        (async()=>{
+          const main=document.querySelector("main"),template=document.createElement("template");
+          const cases=[
+            "text", "   <div></div>  ","<section><div lang='ja'>甲<span title='abc'>②</span></div></section>",
+            "<div id='a' id='b'>x</div>","<span class=x>test&amp;test</span>",
+            "<div>x\r\ny</div>","<div>one<div>two</div>","<section>1</span>",
+            "<article class='abc' title='value>value'>a</article>","<span>hi\0</span>",
+            "<div><svg><circle r='5'></circle></svg></div>","<main><br><em>ok</em></main>",
+            "<div data-x='v' id='a'>x</div><span></span><div class='hello'>",
+            "<section>inner</section>".repeat(100),
+            "<div>".repeat(150)+"text"+"</div>".repeat(150)
+          ];
+          for(let i=0;i<32;i++)cases.push("<section data-i='"+i+"'><span class='a' aria-hidden=\"true\"> "+i+"</span><div>next</div></section>");
+          for(const source of cases){
+            template.innerHTML=source;main.innerHTML=source;
+            if(main.innerHTML!==template.innerHTML)return [false,source];
+          }
+          const first=main.firstChild,changes=[];
+          new MutationObserver(items=>changes.push(...items.map(r=>[r.removedNodes.length,r.addedNodes.length])))
+            .observe(main,{childList:true});
+          main.innerHTML="<div>A</div><div>B</div>";
+          await Promise.resolve();
+          return [true,first!==main.firstChild,first.isConnected,first.textContent,changes,main.textContent];
+        })()
+    "#,
+    ]);
+    assert_eq!(
+        result,
+        json!([true, true, false, " 31next", [[1, 2]], "AB"])
+    );
+}
+
+#[test]
+fn guarded_direct_calls_keep_argument_order_fallbacks_and_return_values() {
+    let result = json(&[
+        "eval",
+        "--html",
+        "<body>",
+        "--script",
+        r#"
+        (()=>{
+         const log=[];
+         function id(x){return x}
+         function field(x){return x.amount}
+         function relation(a,b){return a==null ? b : a>=3 ? a+2 : a-2}
+         function inc(x){return x+1}
+         let n=0,expected=0;
+         for(let i=0;i<64;i++){
+           n+=relation(i%6,0);
+           expected+=(i%6>=3?i%6+2:i%6-2);
+         }
+         log.push(n===expected,relation(null,"fallback"),relation(undefined,7),relation(document.all,"legacy"));
+         const r={amount:3};
+         for(let i=0;i<10;i++)field(r);
+         Object.defineProperty(r,"amount",{get(){log.push("read");return 4}});
+         log.push(field(r),field(Object.create({amount:9})));
+         log.push(field(new Proxy(r,{get(t,k){log.push("proxy");return 6}})));
+         log.push(inc({valueOf(){log.push("coerce");return 8}}));
+         log.push(inc("a"),id(4,5),id()===undefined,id.call({},false),id.bind(null,123)());
+         class C{}
+         try{C()}catch(e){log.push(e.name)}
+         const nested=inc(inc(inc(40)));
+         return [log,nested,Reflect.apply(relation,null,[5,3]),new id({pass:true}).pass];
+        })()
+    "#,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            [
+                true,
+                "fallback",
+                7,
+                "legacy",
+                "read",
+                4,
+                9,
+                "proxy",
+                6,
+                "coerce",
+                9,
+                "a1",
+                4,
+                true,
+                false,
+                123,
+                "TypeError"
+            ],
+            43,
+            7,
+            true
+        ])
+    );
+}
+
+#[test]
+fn reflected_constructors_are_data_properties_and_reading_author_descriptors_runs_no_script() {
+    let result = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><body>",
+        "--script",
+        r#"
+        (()=>{
+          let seen=0;
+          const expected=[];
+          for(const name of ["DOMMatrix","DOMPoint","DOMRect","DOMRectReadOnly","IDBIndex","Node"]){
+            const d=Reflect.getOwnPropertyDescriptor(self,name);
+            expected.push(!!d && d.configurable && d.writable && !d.enumerable && !d.get &&
+                d.value===self[name] && d.value===Object.getOwnPropertyDescriptor(self,name).value);
+          }
+          Object.defineProperty(self,"DOMQuad",{get(){seen++;return null},configurable:true});
+          const desc=Object.getOwnPropertyDescriptor(self,"DOMQuad");
+          const getter=Object.getOwnPropertyDescriptor(DOMPoint.prototype,"x");
+          const mk=DOMMatrix.fromMatrix;
+          const m=mk({a:3});
+          return [expected,seen,typeof desc.get,getter.get.name,getter.set.name,
+            getter.enumerable,m.a,m instanceof DOMMatrix,DOMMatrixReadOnly.length];
+        })()
+    "#,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            [true, true, true, true, true, true],
+            0,
+            "function",
+            "get x",
+            "set x",
+            true,
+            3,
+            true,
+            0
+        ])
+    );
+}
+
+#[test]
+fn affine_matrix_inversion_preserves_the_homogeneous_entries_and_small_nonzero_values() {
+    let result = json(&[
+        "eval",
+        "--html",
+        "<body>",
+        "--script",
+        r#"
+        (()=>{
+          const a=new DOMMatrix([1,-0.5,0.5,0, 0.5,2,-0.5,0, 0,0,1,0, 10,20,10,1]);
+          const tiny=new DOMMatrix([1,0,0,1,1e-20,0]);
+          const flat=new DOMMatrix().rotate(126).inverse();
+          return [a.multiply(a.inverse()).isIdentity, tiny.isIdentity, tiny.inverse().e,
+            flat.m33,flat.m44,flat.is2D,Number.isNaN(new DOMMatrix().scale(0).inverse().a)];
+        })()
+    "#,
+    ]);
+    assert_eq!(result, json!([true, false, -1e-20, 1, 1, true, true]));
+}
+
+#[test]
+fn repeated_regexp_clones_preserve_slash_and_line_escapes() {
+    let result = json(&[
+        "eval",
+        "--html",
+        "<body>",
+        "--script",
+        r#"
+        (()=>{
+          const sources=["/","a/b","\\/","a\\/b","[/]","[\\/]","\\[a/b","\\\\/","x\ny","x\\\ny","\u2028","\u2029"];
+          return sources.map(s=>{
+            const re=new RegExp(s,"ig");re.lastIndex=4;
+            const copy=structuredClone(structuredClone(re));
+            return re.source===copy.source && re.flags===copy.flags && copy.lastIndex===0?copy.source:false;
+          });
+        })()
+    "#,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            r"\/", r"a\/b", r"\/", r"a\/b", "[/]", r"[\/]", r"\[a\/b", r"\\\/", r"x\ny", r"x\ny",
+            r"\u2028", r"\u2029"
+        ])
+    );
+}
+
+#[test]
+fn queued_microtasks_report_the_thrown_object_and_keep_draining_jobs() {
+    let result = json(&[
+        "eval",
+        "--html",
+        "<body>",
+        "--script",
+        r#"
+        (async()=>{
+          const value=new Error('microtask'), seen=[];
+          addEventListener("error",e=>{
+            seen.push(e.error===value,e.cancelable);
+            e.preventDefault();
+          },{once:true});
+          queueMicrotask(()=>{throw value});
+          queueMicrotask(()=>seen.push("next"));
+          await Promise.resolve();
+          return seen;
+        })()
+    "#,
+    ]);
+    assert_eq!(result, json!([true, true, "next"]));
+}

@@ -626,22 +626,30 @@ struct Shaped {
     from: BoxId,
 }
 
-/// The shaped text of the last layout's inline contexts, by what was
-/// pushed to Parley for them.
-#[derive(Default)]
+/// The previous layout's inline contexts occupy a single allocation.
+/// Hash collisions form short index chains. No comparison assumes that
+/// equal hashes imply equal styles, text, owners, or break opportunities.
+struct CachedText {
+    ops: Ops,
+    shaped: Option<Shaped>,
+    next: Option<usize>,
+}
+
 pub(crate) struct ShapedCache {
-    /// By hash of the record; `None` stands for records that several
-    /// contexts had.
-    entries: HashMap<u64, Vec<(Ops, Option<Shaped>)>>,
-    /// Unique plain text candidates only. Equal hashes are never proof
-    /// of equal input and ambiguous labels cannot take another line.
+    entries: Vec<CachedText>,
+    heads: HashMap<u64, usize>,
     by_text: HashMap<u64, Option<u64>>,
 }
 
 impl ShapedCache {
-    /// Keeps the shaped text of the context of box `from`. Contexts with
-    /// equal records (which only identical content can make) are all
-    /// passed over, so that none takes another's lines.
+    pub(crate) fn with_capacity(count: usize) -> Self {
+        Self {
+            entries: Vec::with_capacity(count),
+            heads: HashMap::with_capacity(count),
+            by_text: HashMap::new(),
+        }
+    }
+
     pub(crate) fn insert(&mut self, from: BoxId, context: InlineContext) {
         if let Some(key) = context.ops.content_hash() {
             self.by_text
@@ -649,10 +657,17 @@ impl ShapedCache {
                 .and_modify(|v| *v = None)
                 .or_insert(Some(context.ops.hash));
         }
-        let list = self.entries.entry(context.ops.hash).or_default();
-        if let Some((_, shaped)) = list.iter_mut().find(|(ops, _)| *ops == context.ops) {
-            *shaped = None;
-            return;
+        let key = context.ops.hash;
+        let head = self.heads.get(&key).copied();
+        let mut current = head;
+        while let Some(index) = current {
+            let old = &mut self.entries[index];
+            if old.ops == context.ops {
+                // Ambiguous records must not borrow one another's lines.
+                old.shaped = None;
+                return;
+            }
+            current = old.next;
         }
         let shaped = Shaped {
             layout: context.layout,
@@ -661,27 +676,37 @@ impl ShapedCache {
             line_inputs: context.line_inputs,
             from,
         };
-        list.push((context.ops, Some(shaped)));
+        self.heads.insert(key, self.entries.len());
+        self.entries.push(CachedText {
+            ops: context.ops,
+            shaped: Some(shaped),
+            next: head,
+        });
     }
 
     fn take(&mut self, ops: &Ops) -> Option<(Shaped, bool)> {
-        if let Some(list) = self.entries.get_mut(&ops.hash) {
-            if let Some((_, entry)) = list.iter_mut().find(|(old, _)| old == ops) {
-                return entry.take().map(|shaped| (shaped, true));
+        if let Some(&head) = self.heads.get(&ops.hash) {
+            let mut next = Some(head);
+            while let Some(i) = next {
+                let candidate = &mut self.entries[i];
+                if candidate.ops == *ops {
+                    return candidate.shaped.take().map(|value| (value, true));
+                }
+                next = candidate.next;
             }
-            // Ambiguous records must not borrow one another's runs.
-            if let [(old, entry)] = list.as_mut_slice()
-                && old.same_shaping(ops)
-            {
-                return entry.take().map(|shaped| (shaped, false));
+            let candidate = &mut self.entries[head];
+            if candidate.next.is_none() && candidate.ops.same_shaping(ops) {
+                return candidate.shaped.take().map(|value| (value, false));
             }
         }
-        let key = self.by_text.get(&ops.content_hash()?)?.as_ref()?;
-        let [(old, entry)] = self.entries.get_mut(key)?.as_mut_slice() else {
-            return None;
-        };
-        if old.rebind(ops, &mut entry.as_mut()?.layout) {
-            return entry.take().map(|shaped| (shaped, false));
+        let hash = self.by_text.get(&ops.content_hash()?)?.as_ref()?;
+        let candidate = &mut self.entries[*self.heads.get(hash)?];
+        if candidate.next.is_none()
+            && candidate
+                .ops
+                .rebind(ops, &mut candidate.shaped.as_mut()?.layout)
+        {
+            return candidate.shaped.take().map(|value| (value, false));
         }
         None
     }

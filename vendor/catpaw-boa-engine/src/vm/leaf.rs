@@ -93,6 +93,8 @@ enum Step {
     Binary(Opcode, Reg, Reg, Reg),
     Not(Reg),
     Branch(Reg, bool, usize),
+    IntBranch(Reg, Opcode, i8, bool, usize),
+    NullBranch(Reg, bool, bool, usize),
     Jump(usize),
     Accumulate(Reg),
     CheckReturn,
@@ -178,6 +180,28 @@ impl Program {
                 I::JumpIfTrue { address, value } | I::LogicalOr { address, value } => {
                     Step::Branch(value, true, raw(address))
                 }
+                I::JumpIfInteger {
+                    address,
+                    value,
+                    comparison,
+                    literal,
+                    expected,
+                } => Step::IntBranch(
+                    value,
+                    Opcode::decode(comparison),
+                    literal,
+                    expected != 0,
+                    raw(address),
+                ),
+                I::JumpIfNull { address, value }
+                | I::JumpIfNotNull { address, value }
+                | I::JumpIfLooseNull { address, value }
+                | I::JumpIfNotLooseNull { address, value } => Step::NullBranch(
+                    value,
+                    matches!(opcode, Opcode::JumpIfNull | Opcode::JumpIfNotNull),
+                    matches!(opcode, Opcode::JumpIfNull | Opcode::JumpIfLooseNull),
+                    raw(address),
+                ),
                 I::Jump { address } => Step::Jump(raw(address)),
                 I::SetAccumulator { src } => Step::Accumulate(src),
                 I::CheckReturn => Step::CheckReturn,
@@ -189,7 +213,11 @@ impl Program {
             return None;
         }
         for (i, step) in steps.iter_mut().enumerate() {
-            if let Step::Jump(target) | Step::Branch(_, _, target) = step {
+            if let Step::Jump(target)
+            | Step::Branch(_, _, target)
+            | Step::IntBranch(_, _, _, _, target)
+            | Step::NullBranch(_, _, _, target) = step
+            {
                 let index = offsets
                     .binary_search_by_key(target, |&(address, _)| address)
                     .ok()?;
@@ -275,6 +303,29 @@ impl Program {
                         pc = target;
                     }
                 }
+                Step::IntBranch(r, op, n, wanted, target) => {
+                    let left = &regs[usize::from(r)];
+                    let right = JsValue::from(i32::from(n));
+                    let yes = if op == Opcode::Eq {
+                        left.equal_without_conversion(&right)?
+                    } else {
+                        Self::binary(op, left, &right)?.as_boolean()?
+                    };
+                    if yes == wanted {
+                        pc = target;
+                    }
+                }
+                Step::NullBranch(r, strict, wanted, target) => {
+                    let left = &regs[usize::from(r)];
+                    let yes = if strict {
+                        left.is_null()
+                    } else {
+                        left.equal_without_conversion(&JsValue::null())?
+                    };
+                    if yes == wanted {
+                        pc = target;
+                    }
+                }
                 Step::Jump(target) => pc = target,
                 Step::Accumulate(r) => result = regs[usize::from(r)].clone(),
                 Step::CheckReturn => {} // Not called for constructors.
@@ -286,6 +337,40 @@ impl Program {
 }
 
 impl Context {
+    /// Try the same guarded program for an ordinary JS-to-JS call. The
+    /// caller has checked the runtime limits and supplied the full stack
+    /// prologue. A miss must leave every input available for normal entry.
+    #[inline]
+    pub(crate) fn try_leaf_stacked(&mut self, code: &CodeBlock, argc: usize) -> bool {
+        if cfg!(any(
+            feature = "trace",
+            feature = "fuzz",
+            feature = "native-backtrace"
+        )) || self.vm.journal.is_some()
+            || self.deadline.is_some() && self.deadline_countdown < MAX_STEPS as u32
+        {
+            return false;
+        }
+        let Some(program) = code.leaf.get_or_init(|| Program::decode(code)).as_ref() else {
+            return false;
+        };
+        let stack = &self.vm.stack.stack;
+        let first = stack.len() - argc;
+        let Some((result, cost)) = program.evaluate(code, &stack[first..]) else {
+            return false;
+        };
+        if self.deadline.is_some() {
+            self.deadline_countdown -= cost;
+        }
+        self.vm
+            .stack
+            .stack
+            .truncate(first - CallFrame::FUNCTION_PROLOGUE as usize);
+        self.vm.stack.push(result);
+        self.vm.set_return_value(JsValue::undefined());
+        true
+    }
+
     /// Called before pushing the arguments of a synchronous host call.
     /// Check the same prospective frame boundary as the normal call.
     /// The full interpreter handles deadline polls, coverage and tracing.

@@ -1,4 +1,4 @@
-(DOMException, objectToString, errors, unused, pipes, wasm, canvas, files) => {
+(DOMException, objectToString, errors, unused, pipes, wasm, canvas, files, geometry) => {
   "use strict";
   // Only the record graph and raw byte payloads cross an engine boundary.
   // Keep one record per object; references use indexes even for cycles.
@@ -96,14 +96,10 @@
             Object.hasOwn(item, "cause"), typeof item.stack === "string" ? item.stack : null]);
           break;
         }
-        case "DOMRect": case "DOMRectReadOnly":
-          records.push([kind,[item.x,item.y,item.width,item.height].map(ref)]); break;
-        case "DOMMatrix": case "DOMMatrixReadOnly": {
-          const matrix=item.is2D?[item.a,item.b,item.c,item.d,item.e,item.f]:Array.from(item.toFloat64Array());
-          records.push([kind,matrix.map(ref)]); break;
-        }
+        case "DOMRect": case "DOMRectReadOnly": case "DOMQuad":
+        case "DOMMatrix": case "DOMMatrixReadOnly":
         case "DOMPoint": case "DOMPointReadOnly":
-          records.push([kind,[item.x,item.y,item.z,item.w].map(ref)]); break;
+          records.push([kind,geometry(item).map(ref)]); break;
         case "DOMException": records.push([kind, item.message, item.name]); break;
         case "ArrayBuffer":
           if (item.detached) fail();
@@ -195,6 +191,11 @@
         case "Error": {
           const Ctor = Object.hasOwn(errors, a) ? errors[a] : Error;
           objects[i] = new Ctor(b); break;
+        }
+        case "DOMQuad": {
+          const p=a.map(deref);
+          objects[i]=new DOMQuad(...[0,4,8,12].map(i=>({x:p[i],y:p[i+1],z:p[i+2],w:p[i+3]})));
+          break;
         }
         case "DOMRect": objects[i]=new DOMRect(...a.map(deref)); break;
         case "DOMRectReadOnly": objects[i]=new DOMRectReadOnly(...a.map(deref)); break;

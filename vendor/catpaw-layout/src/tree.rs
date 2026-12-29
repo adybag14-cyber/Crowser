@@ -1225,20 +1225,44 @@ impl LayoutTree {
             let margin = style
                 .margin()
                 .resolve_or_zero(Some(padding_box.width), resolve_calc_value);
+            let basis = padding_box.map(Some);
+            let edges = (style
+                .padding()
+                .resolve_or_zero(basis.width, resolve_calc_value)
+                + style
+                    .border()
+                    .resolve_or_zero(basis.width, resolve_calc_value))
+            .sum_axes();
             let extra = if style.box_sizing() == BoxSizing::ContentBox {
-                let basis = Some(padding_box.width);
-                (style.padding().resolve_or_zero(basis, resolve_calc_value)
-                    + style.border().resolve_or_zero(basis, resolve_calc_value))
-                .sum_axes()
+                edges
             } else {
                 Size::ZERO
             };
-            let basis = padding_box.map(Some);
-            let size = style
-                .size()
+            let ratio_edges = if style.ratio_uses_content_box() {
+                edges
+            } else {
+                Size::ZERO
+            };
+            let dimensions = style.size();
+            let mut preferred = dimensions
                 .maybe_resolve(basis, resolve_calc_value)
-                .maybe_apply_aspect_ratio(style.aspect_ratio())
-                .maybe_add(extra)
+                .maybe_add(extra);
+            if dimensions.width.is_auto()
+                && justify.is_some_and(|a| a.stretch)
+                && let (Some(left), Some(right)) = (inset.left, inset.right)
+            {
+                preferred.width =
+                    Some((padding_box.width - left - right - margin.left - margin.right).max(0.));
+            }
+            if dimensions.height.is_auto()
+                && align.is_some_and(|a| a.stretch)
+                && let (Some(top), Some(bottom)) = (inset.top, inset.bottom)
+            {
+                preferred.height =
+                    Some((padding_box.height - top - bottom - margin.top - margin.bottom).max(0.));
+            }
+            let size = preferred
+                .ratio_with_insets(style.aspect_ratio(), ratio_edges)
                 .maybe_clamp(
                     style
                         .min_size()
@@ -1264,10 +1288,16 @@ impl LayoutTree {
                             self.compute_child_layout(
                                 child.to_taffy(),
                                 LayoutInput {
-                                    known_dimensions: Size::NONE,
+                                    // Intrinsic inline sizing of absolute children in an
+                                    // inline formatting context must retain a definite
+                                    // block constraint for percentages and ratios.
+                                    known_dimensions: Size {
+                                        width: None,
+                                        height: size.height,
+                                    },
                                     known_dimensions_are_definite: Size {
                                         width: false,
-                                        height: false,
+                                        height: size.height.is_some(),
                                     },
                                     parent_size: padding_box.map(Some),
                                     available_space: Size {

@@ -17,6 +17,7 @@ const TRANSFORMS: &[&str] = &[
 ];
 const GEOMETRY: &[&str] = &[
     "DOMMatrix",
+    "WebKitCSSMatrix",
     "DOMMatrixReadOnly",
     "DOMPoint",
     "DOMPointReadOnly",
@@ -29,9 +30,11 @@ fn module(ctx: &mut Context, index: usize) -> JsResult<JsObject> {
         return Ok(api);
     }
     let value = match index {
-        1 => ctx.eval(boa_engine::Source::from_bytes(include_str!(
-            "extensions/geometry.js"
-        )))?,
+        1 => extension_call(
+            ctx,
+            include_str!("extensions/geometry.js"),
+            &[matches!(rt.realm.get(), Realm::Worker).into()],
+        )?,
         2 => {
             let core = module(ctx, 0)?;
             extension_call(
@@ -71,6 +74,11 @@ pub(super) fn member(ctx: &mut Context, key: &str) -> JsResult<JsValue> {
     } else {
         0
     };
+    let key = if key == "WebKitCSSMatrix" {
+        "DOMMatrix"
+    } else {
+        key
+    };
     module(ctx, index)?.get(JsString::from(key), ctx)
 }
 
@@ -104,14 +112,16 @@ pub(super) fn globals(ctx: &mut Context, realm: Realm) {
     .chain(GEOMETRY.iter().copied())
     .chain(TRANSFORMS.iter().copied())
     {
-        if (matches!(realm, Realm::Worker) && name.starts_with("StylePropertyMap"))
+        if (matches!(realm, Realm::Worker)
+            && (name.starts_with("StylePropertyMap") || name == "WebKitCSSMatrix"))
             || global
                 .has_own_property(JsString::from(name), ctx)
                 .unwrap_or(true)
         {
             continue;
         }
-        let get = NativeFunction::from_copy_closure(move |_, _, ctx| member(ctx, name));
+        let get =
+            NativeFunction::from_copy_closure(move |_, _, ctx| member(ctx, name)).deferred_global();
         let set = NativeFunction::from_copy_closure(move |this, args, ctx| {
             let receiver = this.as_object().unwrap_or_else(|| ctx.global_object());
             receiver.define_property_or_throw(
@@ -123,6 +133,25 @@ pub(super) fn globals(ctx: &mut Context, realm: Realm) {
         });
         lazy_property(ctx, &global, JsString::from(name), get, set);
     }
+}
+
+pub(super) fn geometry_codec(ctx: &mut Context) -> JsValue {
+    let helper = NativeFunction::from_copy_closure(|_, args, ctx| {
+        let input = arg(args, 0);
+        if let Ok(rect) = object_from_js(input, I::DOMRectReadOnly, ctx) {
+            let values = runtime(ctx)
+                .page
+                .with::<catpaw_web::element::RectObject, _>(rect, |r| [r.x, r.y, r.width, r.height])
+                .map_err(|err| exception_to_js(err, ctx))?;
+            return Ok(JsArray::from_iter(values.into_iter().map(JsValue::from), ctx).into());
+        }
+        let capture = module(ctx, 1)?
+            .get(js_string!("snapshot"), ctx)?
+            .as_callable()
+            .ok_or_else(illegal_invocation)?;
+        capture.call(&JsValue::undefined(), std::slice::from_ref(input), ctx)
+    });
+    helper.to_js_function(ctx.realm()).into()
 }
 
 pub(super) fn factories(ctx: &Context, css: &JsObject) {

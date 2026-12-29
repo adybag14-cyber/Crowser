@@ -995,6 +995,9 @@ pub(crate) fn function_call(
     let function = function_object
         .downcast_ref::<OrdinaryFunction>()
         .js_expect("not a function")?;
+    if context.try_leaf_stacked(function.codeblock(), argument_count) {
+        return Ok(CallValue::Complete);
+    }
     let realm = function.realm().clone();
 
     if function.code.is_class_constructor() {

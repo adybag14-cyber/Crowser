@@ -2096,6 +2096,19 @@ fn rect<R>(cx: &Cx<'_>, this: ObjectId, f: impl FnOnce(&mut RectObject) -> R) ->
     cx.page.with::<RectObject, _>(this, f)
 }
 
+// DOMRect sides propagate invalid dimensions. f64::min and max would
+// discard a single NaN and report a finite, but incorrect, endpoint.
+fn rect_edge(start: f64, delta: f64, high: bool) -> f64 {
+    if delta.is_nan() {
+        return f64::NAN;
+    }
+    if (delta < 0.) != high {
+        start + delta
+    } else {
+        start
+    }
+}
+
 impl web::DOMRectReadOnlyImpl for Web {
     fn x(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<f64> {
         rect(cx, this, |r| r.x)
@@ -2114,19 +2127,19 @@ impl web::DOMRectReadOnlyImpl for Web {
     }
 
     fn top(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<f64> {
-        rect(cx, this, |r| r.y.min(r.y + r.height))
+        rect(cx, this, |r| rect_edge(r.y, r.height, false))
     }
 
     fn right(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<f64> {
-        rect(cx, this, |r| r.x.max(r.x + r.width))
+        rect(cx, this, |r| rect_edge(r.x, r.width, true))
     }
 
     fn bottom(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<f64> {
-        rect(cx, this, |r| r.y.max(r.y + r.height))
+        rect(cx, this, |r| rect_edge(r.y, r.height, true))
     }
 
     fn left(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<f64> {
-        rect(cx, this, |r| r.x.min(r.x + r.width))
+        rect(cx, this, |r| rect_edge(r.x, r.width, false))
     }
 
     fn to_json(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<Value> {
@@ -2137,10 +2150,10 @@ impl web::DOMRectReadOnlyImpl for Web {
                 ("y".to_string(), n(r.y)),
                 ("width".to_string(), n(r.width)),
                 ("height".to_string(), n(r.height)),
-                ("top".to_string(), n(r.y.min(r.y + r.height))),
-                ("right".to_string(), n(r.x.max(r.x + r.width))),
-                ("bottom".to_string(), n(r.y.max(r.y + r.height))),
-                ("left".to_string(), n(r.x.min(r.x + r.width))),
+                ("top".to_string(), n(rect_edge(r.y, r.height, false))),
+                ("right".to_string(), n(rect_edge(r.x, r.width, true))),
+                ("bottom".to_string(), n(rect_edge(r.y, r.height, true))),
+                ("left".to_string(), n(rect_edge(r.x, r.width, false))),
             ])
         })
     }

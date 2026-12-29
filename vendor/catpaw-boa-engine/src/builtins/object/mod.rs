@@ -479,6 +479,56 @@ impl OrdinaryObject {
         Ok(obj.into())
     }
 
+    /// A host may defer creating a global constructor. Accept only its
+    /// own native initializer under the original name and recheck after
+    /// initialization. Neither proxies nor properties supplied by script
+    /// should execute a getter during descriptor inspection.
+    fn inspect_own(
+        obj: &JsObject,
+        key: &PropertyKey,
+        context: &mut Context,
+    ) -> JsResult<Option<PropertyDescriptor>> {
+        let original =
+            obj.__get_own_property__(key, &mut InternalMethodPropertyContext::new(context))?;
+        let Some(desc) = &original else {
+            return Ok(None);
+        };
+        let Some(getter) = desc.get().and_then(JsValue::as_object) else {
+            return Ok(original);
+        };
+        if !JsObject::equals(obj, &context.global_object())
+            || desc.configurable() != Some(true)
+            || desc.enumerable() != Some(false)
+            || !getter
+                .downcast_ref::<crate::native_function::NativeFunctionObject>()
+                .is_some_and(|native| {
+                    native.f.is_deferred_global()
+                        && matches!(key,PropertyKey::String(s) if *s==native.name)
+                })
+        {
+            return Ok(original);
+        }
+        let value = getter.call(&obj.clone().into(), &[], context)?;
+        let current =
+            obj.__get_own_property__(key, &mut InternalMethodPropertyContext::new(context))?;
+        if current.as_ref().is_some_and(|d| {
+            d.configurable() == Some(true)
+                && d.enumerable() == Some(false)
+                && d.get().is_some_and(|g| Some(g) == desc.get())
+                && d.set() == desc.set()
+        }) {
+            let data = PropertyDescriptor::builder()
+                .value(value)
+                .writable(true)
+                .enumerable(false)
+                .configurable(true)
+                .build();
+            obj.define_property_or_throw(key.clone(), data.clone(), context)?;
+            return Ok(Some(data));
+        }
+        Ok(current)
+    }
+
     /// `Object.getOwnPropertyDescriptor( object, property )`
     ///
     /// Returns an object describing the configuration of a specific property on a given object.
@@ -502,8 +552,7 @@ impl OrdinaryObject {
 
         // 3. Let desc be ? obj.[[GetOwnProperty]](key).
 
-        let desc =
-            obj.__get_own_property__(&key, &mut InternalMethodPropertyContext::new(context))?;
+        let desc = Self::inspect_own(&obj, &key, context)?;
 
         // 4. Return FromPropertyDescriptor(desc).
         Self::from_property_descriptor(desc, context)
@@ -538,8 +587,7 @@ impl OrdinaryObject {
         for key in own_keys {
             // a. Let desc be ? obj.[[GetOwnProperty]](key).
 
-            let desc =
-                obj.__get_own_property__(&key, &mut InternalMethodPropertyContext::new(context))?;
+            let desc = Self::inspect_own(&obj, &key, context)?;
 
             // b. Let descriptor be FromPropertyDescriptor(desc).
             let descriptor = Self::from_property_descriptor(desc, context)?;

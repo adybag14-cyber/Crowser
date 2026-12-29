@@ -792,7 +792,7 @@ fn f(v: f64) -> f32 {
 fn matrix(init: &web::DOMMatrix2DInit) -> Option<Transform> {
     let pick = |a: Option<f64>, m: Option<f64>, default: f64| -> Option<f64> {
         match (a, m) {
-            (Some(a), Some(m)) if a != m => None,
+            (Some(a), Some(m)) if a != m && !(a.is_nan() && m.is_nan()) => None,
             (Some(a), _) => Some(a),
             (None, Some(m)) => Some(m),
             (None, None) => Some(default),

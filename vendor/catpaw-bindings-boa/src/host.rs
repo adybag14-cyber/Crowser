@@ -38,17 +38,6 @@ pub struct BoaHost<'a> {
     rt: Rc<Runtime>,
 }
 
-/// Logs an exception nothing caught.
-fn report_uncaught(ctx: &mut Context, rt: &Runtime, error: JsError, prefix: &str) {
-    let text = match error.into_opaque(ctx) {
-        Ok(value) => inspect::describe_thrown(&value, ctx, &rt::describe_native),
-        Err(_) => "an error that could not be described".to_string(),
-    };
-    let text = format!("{prefix}{text}");
-    rt.page.errors.borrow_mut().push(text.clone());
-    rt.page.log(ConsoleLevel::Error, text);
-}
-
 /// Performs a microtask checkpoint and the housekeeping that follows a task.
 /// Does nothing if script is still on the stack or a checkpoint is already
 /// running.
@@ -246,10 +235,11 @@ impl<'a> BoaHost<'a> {
             let wasm = rt::wasm::clone_helper(self.ctx);
             let canvas = rt::canvas_codec(self.ctx);
             let files = rt::files_codec(self.ctx);
+            let geometry = rt::geometry_codec(self.ctx);
             let function = self
                 .prelude_call(
                     |p| &p.make_cloner,
-                    &[factory, port.into(), pipes, wasm, canvas, files],
+                    &[factory, port.into(), pipes, wasm, canvas, files, geometry],
                 )?
                 .as_object()
                 .ok_or_else(|| rt::type_error("Missing clone algorithm"))?;
@@ -297,10 +287,19 @@ impl<'a> BoaHost<'a> {
         let wasm = rt::wasm::clone_helper(self.ctx);
         let canvas = rt::canvas_codec(self.ctx);
         let files = rt::files_codec(self.ctx);
+        let geometry = rt::geometry_codec(self.ctx);
         let codec = self
             .prelude_call(
                 |p| &p.make_cloner,
-                &[factory, JsValue::undefined(), pipes, wasm, canvas, files],
+                &[
+                    factory,
+                    JsValue::undefined(),
+                    pipes,
+                    wasm,
+                    canvas,
+                    files,
+                    geometry,
+                ],
             )?
             .as_object()
             .ok_or_else(|| rt::type_error("Message codec unavailable"))?;
@@ -732,8 +731,11 @@ impl ScriptHost for BoaHost<'_> {
                 return Ok(JsValue::undefined());
             };
             if let Err(e) = function.call(&JsValue::undefined(), &[], ctx) {
-                let rt = rt::runtime(ctx);
-                report_uncaught(ctx, &rt, e, "Uncaught ");
+                // A queueMicrotask callback reports to the event target,
+                // unlike an unhandled promise rejection. Retain the thrown
+                // value so event.error is the original object.
+                let exception = rt::exception_from_js(e, ctx);
+                rt::with_cx(ctx, |cx| cx.report_exception(&exception));
             }
             Ok(JsValue::undefined())
         });

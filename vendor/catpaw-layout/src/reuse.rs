@@ -32,6 +32,7 @@ pub(crate) struct Reuse {
     /// The last tree's boxes by fingerprint; `None` where several shared
     /// one.
     by_fingerprint: HashMap<u64, Option<BoxId>>,
+    root_only: bool,
 }
 
 /// The boxes laid out from the top: the root, and those positioned
@@ -97,7 +98,7 @@ fn same_box(new: &LayoutTree, n: BoxId, old: &LayoutTree, o: BoxId) -> bool {
     // in a neighboring cell's winning borders.
     !old.has_collapsed_border(o)
         && old.columns(o).is_empty()
-        && a.fingerprint == b.fingerprint
+        && (!new.fingerprints_current || a.fingerprint == b.fingerprint)
         && a.node == b.node
         && a.kind == b.kind
         && a.positioning == b.positioning
@@ -169,13 +170,24 @@ impl Reuse {
     }
 
     pub(crate) fn new(mut old: LayoutTree) -> Self {
-        let mut shaped = ShapedCache::default();
+        // Independent descendants are candidates only below a flex,
+        // grid or atomic-inline container, or when out of flow. A plain
+        // block tree needs just one direct comparison of the root subtree.
+        let mut root_only = old.oof_root.is_empty() && old.column_fragments.is_empty();
+        let mut contexts = 0;
+        for b in old.boxes.values() {
+            contexts += usize::from(b.inline.is_some());
+            root_only &= (b.kind == BoxKind::Block
+                || (b.kind == BoxKind::InlineRoot && b.children.is_empty()))
+                && matches!(b.positioning, Positioning::Static | Positioning::Relative);
+        }
+        let mut shaped = ShapedCache::with_capacity(contexts);
         // Fragmentation shifts are post-layout. Do not carry the already
         // shifted coordinates into a second expansion pass.
-        let fragmented = !old.column_fragments.is_empty();
+        let skip_index = root_only || !old.column_fragments.is_empty();
         // Compute while all inline contexts (and their hashes) are still
         // present. No work is needed for trees that cannot transfer layout.
-        let mut by_fingerprint: HashMap<u64, Option<BoxId>> = if fragmented {
+        let mut by_fingerprint: HashMap<u64, Option<BoxId>> = if skip_index {
             HashMap::new()
         } else {
             fingerprint(&mut old);
@@ -185,7 +197,7 @@ impl Reuse {
             if let Some(context) = b.inline.take() {
                 shaped.insert(id, context);
             }
-            if fragmented {
+            if skip_index {
                 continue;
             }
             by_fingerprint
@@ -197,6 +209,7 @@ impl Reuse {
             shaped,
             old,
             by_fingerprint,
+            root_only,
         }
     }
 
@@ -204,6 +217,20 @@ impl Reuse {
     /// fingerprints) that the last tree had too and that lay out on their
     /// own.
     pub(crate) fn transplant(self, tree: &mut LayoutTree) {
+        if self.root_only {
+            if let (Some(next), Some(old)) = (tree.root, self.old.root)
+                && tree.oof_root.is_empty()
+                && same_subtree(tree, next, &self.old, old)
+            {
+                self.copy_subtree(tree, next, old);
+                tree.boxes[next].transplanted = true;
+            }
+            return;
+        }
+        if self.by_fingerprint.is_empty() {
+            return;
+        }
+        fingerprint(tree);
         let mut stack: Vec<(BoxId, bool)> = tops(tree).into_iter().map(|id| (id, true)).collect();
         while let Some((id, independent)) = stack.pop() {
             if independent

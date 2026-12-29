@@ -1,4 +1,4 @@
-(DOMException, objectToString, errorConstructors, port, pipes, wasm, canvas, files) => {
+(DOMException, objectToString, errorConstructors, port, pipes, wasm, canvas, files, geometry) => {
   "use strict";
   // The structured clone algorithm for values that stay in this realm.
   const transfer = ArrayBuffer.prototype.transfer;
@@ -123,14 +123,16 @@
         }
         case "ImageBitmap":
           return remember(canvas("clone",input));
-        case "DOMRect":
-          return remember(new DOMRect(input.x,input.y,input.width,input.height));
-        case "DOMRectReadOnly":
-          return remember(new DOMRectReadOnly(input.x,input.y,input.width,input.height));
-        case "DOMMatrix": return remember(DOMMatrix.fromMatrix(input));
-        case "DOMMatrixReadOnly": return remember(DOMMatrixReadOnly.fromMatrix(input));
-        case "DOMPoint": return remember(DOMPoint.fromPoint(input));
-        case "DOMPointReadOnly": return remember(DOMPointReadOnly.fromPoint(input));
+        case "DOMRect": return remember(new DOMRect(...geometry(input)));
+        case "DOMRectReadOnly": return remember(new DOMRectReadOnly(...geometry(input)));
+        case "DOMMatrix": return remember(new DOMMatrix(geometry(input)));
+        case "DOMMatrixReadOnly": return remember(new DOMMatrixReadOnly(geometry(input)));
+        case "DOMPoint": return remember(new DOMPoint(...geometry(input)));
+        case "DOMPointReadOnly": return remember(new DOMPointReadOnly(...geometry(input)));
+        case "DOMQuad": {
+          const p=geometry(input);
+          return remember(new DOMQuad(...[0,4,8,12].map(i=>({x:p[i],y:p[i+1],z:p[i+2],w:p[i+3]}))));
+        }
         case "DOMException":
           return remember(new DOMException(input.message, input.name));
         case "FileList":

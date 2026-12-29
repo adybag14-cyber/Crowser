@@ -467,7 +467,6 @@ impl LayoutTree {
         if let Some(reuse) = reuse
             && !vertical
         {
-            reuse::fingerprint(&mut tree);
             reuse.transplant(&mut tree);
         }
         tree::perform_layout(&mut tree);

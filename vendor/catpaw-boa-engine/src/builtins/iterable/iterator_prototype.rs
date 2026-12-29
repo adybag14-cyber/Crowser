@@ -327,12 +327,12 @@ impl Iterator {
             _ => {
                 // a. Let error be ThrowCompletion(a newly created RangeError object).
                 // b. Return ? IteratorClose(iterated, error).
-                return iterated.close(
-                    Err(js_error!(
-                        RangeError: "Iterator.prototype.take: limit out of range"
-                    )),
-                    context,
-                );
+                let error = if num_limit < 0. {
+                    js_error!(RangeError: "Iterator.prototype.take: limit cannot be negative")
+                } else {
+                    js_error!(RangeError: "Iterator.prototype.take: limit out of range")
+                };
+                return iterated.close(Err(error), context);
             }
         };
 
@@ -390,12 +390,12 @@ impl Iterator {
             _ => {
                 // a. Let error be ThrowCompletion(a newly created RangeError object).
                 // b. Return ? IteratorClose(iterated, error).
-                return iterated.close(
-                    Err(js_error!(
-                        RangeError: "Iterator.prototype.drop: limit out of range"
-                    )),
-                    context,
-                );
+                let error = if num_limit < 0. {
+                    js_error!(RangeError: "Iterator.prototype.drop: limit cannot be negative")
+                } else {
+                    js_error!(RangeError: "Iterator.prototype.drop: limit out of range")
+                };
+                return iterated.close(Err(error), context);
             }
         };
         // 9. Set iterated to ? GetIteratorDirect(O).

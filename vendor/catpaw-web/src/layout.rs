@@ -2132,12 +2132,31 @@ fn render_tree_checked(
 
 /// A `DOMRectList`.
 pub struct RectListObject {
-    pub rects: Vec<Rect>,
+    rects: Vec<RectEntry>,
 }
-crate::platform_object!(RectListObject, DOMRectList);
+
+#[derive(Clone, Copy)]
+enum RectEntry {
+    Pending(Rect),
+    Live(ObjectId),
+}
+crate::platform_object!(
+    RectListObject,
+    DOMRectList,
+    pinned = |list| list
+        .rects
+        .iter()
+        .filter_map(|slot| match *slot {
+            RectEntry::Pending(_) => None,
+            RectEntry::Live(id) => Some(id),
+        })
+        .collect()
+);
 
 pub(crate) fn rect_list(page: &PageState, rects: Vec<Rect>) -> ObjectId {
-    page.alloc(RectListObject { rects })
+    page.alloc(RectListObject {
+        rects: rects.into_iter().map(RectEntry::Pending).collect(),
+    })
 }
 
 pub(crate) fn rect_object(page: &PageState, rect: Rect) -> ObjectId {
@@ -2160,7 +2179,21 @@ impl web::DOMRectListImpl for crate::Web {
         let rect = cx
             .page
             .with::<RectListObject, _>(this, |l| l.rects.get(index as usize).copied())?;
-        Ok(rect.map(|r| rect_object(cx.page, r)))
+        let Some(entry) = rect else {
+            return Ok(None);
+        };
+        let id = match entry {
+            RectEntry::Live(id) => id,
+            RectEntry::Pending(bounds) => {
+                let id = rect_object(cx.page, bounds);
+                cx.pin(id);
+                cx.page.with::<RectListObject, _>(this, |list| {
+                    list.rects[index as usize] = RectEntry::Live(id)
+                })?;
+                id
+            }
+        };
+        Ok(Some(id))
     }
 
     fn indexed_get(

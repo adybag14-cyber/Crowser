@@ -1765,10 +1765,25 @@ fn perform_absolute_layout_on_absolute_children(
 
         // Compute known dimensions from min/max/inherent size styles
         let size_style = child_style.size();
-        let style_size = size_style
+        let justify = item.inline_alignment;
+        let align = child_style.block_alignment(false, direction.is_rtl());
+        let ratio_insets = if child_style.ratio_uses_content_box() { padding_border_sum } else { Size::ZERO };
+        // Explicit stretch establishes both inset-modified axes before a
+        // preferred or natural ratio can supply a missing dimension. This also
+        // makes block size available during fit-content inline measurement.
+        let mut style_size = size_style
             .maybe_resolve(area_size, |val, basis| tree.calc(val, basis))
-            .maybe_apply_aspect_ratio(aspect_ratio)
             .maybe_add(box_sizing_adjustment);
+        if size_style.width.is_auto() && justify.is_some_and(|a| a.stretch) {
+            if let (Some(l), Some(r)) = (left, right) {
+                style_size.width = Some(f32_max(0., area_width.maybe_sub(margin.left).maybe_sub(margin.right) - l - r));
+            }
+        }
+        if size_style.height.is_auto() && align.is_some_and(|a| a.stretch) {
+            if let (Some(t), Some(b)) = (top, bottom) {
+                style_size.height = Some(f32_max(0., area_height.maybe_sub(margin.top).maybe_sub(margin.bottom) - t - b));
+            }
+        }
         let min_size = child_style
             .min_size()
             .maybe_resolve(area_size, |val, basis| tree.calc(val, basis))
@@ -1781,9 +1796,10 @@ fn perform_absolute_layout_on_absolute_children(
             .maybe_resolve(area_size, |val, basis| tree.calc(val, basis))
             .maybe_apply_aspect_ratio(aspect_ratio)
             .maybe_add(box_sizing_adjustment);
-        let mut known_dimensions = style_size.maybe_clamp(min_size, max_size);
-        let justify = item.inline_alignment;
-        let align = child_style.block_alignment(false, direction.is_rtl());
+        let mut known_dimensions = style_size
+            .maybe_clamp(min_size, max_size)
+            .ratio_with_insets(aspect_ratio, ratio_insets)
+            .maybe_clamp(min_size, max_size);
 
         drop(child_style);
 
@@ -1801,13 +1817,13 @@ fn perform_absolute_layout_on_absolute_children(
                 margin,
                 SizingMode::ContentSize,
             );
-            known_dimensions = known_dimensions.maybe_apply_aspect_ratio(aspect_ratio).maybe_clamp(min_size, max_size);
+            known_dimensions = known_dimensions.ratio_with_insets(aspect_ratio, ratio_insets).maybe_clamp(min_size, max_size);
         }
 
         // Fill in width from left/right and reapply aspect ratio if:
         //   - Width is not already known
         //   - Item has both left and right inset properties set
-        if let (None, Some(left), Some(right)) = (known_dimensions.width, left, right) {
+        if let (None, Some(left), Some(right), false) = (known_dimensions.width, left, right, item.is_replaced) {
             let new_width_raw = area_width.maybe_sub(margin.left).maybe_sub(margin.right) - left - right;
             known_dimensions.width = if justify.is_some_and(|a| !a.stretch) {
                 let mut measure = |width| {
@@ -1830,18 +1846,18 @@ fn perform_absolute_layout_on_absolute_children(
             } else {
                 Some(f32_max(new_width_raw, 0.0))
             };
-            known_dimensions = known_dimensions.maybe_apply_aspect_ratio(aspect_ratio).maybe_clamp(min_size, max_size);
+            known_dimensions = known_dimensions.ratio_with_insets(aspect_ratio, ratio_insets).maybe_clamp(min_size, max_size);
         }
 
         // Fill in height from top/bottom and reapply aspect ratio if:
         //   - Height is not already known
         //   - Item has both top and bottom inset properties set
-        if let (None, Some(top), Some(bottom)) = (known_dimensions.height, top, bottom) {
+        if let (None, Some(top), Some(bottom), false) = (known_dimensions.height, top, bottom, item.is_replaced) {
             let new_height_raw = area_height.maybe_sub(margin.top).maybe_sub(margin.bottom) - top - bottom;
             if !align.is_some_and(|a| !a.stretch) {
                 known_dimensions.height = Some(f32_max(new_height_raw, 0.0));
             }
-            known_dimensions = known_dimensions.maybe_apply_aspect_ratio(aspect_ratio).maybe_clamp(min_size, max_size);
+            known_dimensions = known_dimensions.ratio_with_insets(aspect_ratio, ratio_insets).maybe_clamp(min_size, max_size);
         }
 
         let final_size = match (known_dimensions.width, known_dimensions.height) {

@@ -7,6 +7,7 @@
 //! pauses at every `</script>` so the script can run before parsing resumes.
 
 mod patch;
+mod simple;
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::fmt;
@@ -670,6 +671,9 @@ pub fn parse_fragment_with_shadow(
     scripting_enabled: bool,
     declarative: bool,
 ) -> NodeId {
+    if !declarative && let Some(root) = simple::parse(&mut dom.borrow_mut(), input, context) {
+        return root;
+    }
     let (root, form) = {
         let mut d = dom.borrow_mut();
         let form = std::iter::once(context)

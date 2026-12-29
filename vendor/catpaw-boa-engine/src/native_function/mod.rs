@@ -135,13 +135,14 @@ pub struct NativeFunction {
 enum Inner {
     PointerFn(NativeFunctionPointer),
     Closure(Gc<dyn TraceableClosure>),
+    DeferredGlobal(Gc<dyn TraceableClosure>),
 }
 
 // Manual implementation because deriving `Trace` triggers the `single_use_lifetimes` lint.
 // SAFETY: Only closures can contain `Trace` captures, so this implementation is safe.
 unsafe impl Trace for NativeFunction {
     custom_trace!(this, mark, {
-        if let Inner::Closure(c) = &this.inner {
+        if let Inner::Closure(c) | Inner::DeferredGlobal(c) = &this.inner {
             mark(c);
         }
     });
@@ -291,6 +292,24 @@ impl NativeFunction {
         }
     }
 
+    /// Mark an embedder closure that constructs a configurable global
+    /// data property on demand. Reflection materializes its actual value.
+    /// Ordinary ECMAScript and native getters are never initialized this way.
+    #[must_use]
+    pub fn deferred_global(self) -> Self {
+        if let Inner::Closure(c) = &self.inner {
+            Self {
+                inner: Inner::DeferredGlobal(c.clone()),
+            }
+        } else {
+            self
+        }
+    }
+
+    pub(crate) fn is_deferred_global(&self) -> bool {
+        matches!(self.inner, Inner::DeferredGlobal(_))
+    }
+
     /// Calls this `NativeFunction`, forwarding the arguments to the corresponding function.
     #[inline]
     pub fn call(
@@ -301,7 +320,7 @@ impl NativeFunction {
     ) -> JsResult<JsValue> {
         match self.inner {
             Inner::PointerFn(f) => f(this, args, context),
-            Inner::Closure(ref c) => c.call(this, args, context),
+            Inner::Closure(ref c) | Inner::DeferredGlobal(ref c) => c.call(this, args, context),
         }
     }
 

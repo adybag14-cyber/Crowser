@@ -4350,6 +4350,37 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
     {
         constructor.set_prototype(Some(parent_constructor));
     }
+    if matches!(def.id, I::DOMRect | I::DOMRectReadOnly) {
+        let iface = def.id;
+        let from_rect = NativeFunction::from_copy_closure(move |_, args, ctx| {
+            let init = arg(args, 0);
+            let mut dims = [0.; 4];
+            if !init.is_null_or_undefined() {
+                let dict = init
+                    .as_object()
+                    .ok_or_else(|| type_error("Expected a DOMRectInit dictionary"))?;
+                for (name, dest) in ["height", "width", "x", "y"].into_iter().zip(&mut dims) {
+                    let value = dict.get(JsString::from(name), ctx)?;
+                    if !value.is_undefined() {
+                        *dest = value.to_number(ctx)?;
+                    }
+                }
+            }
+            let [height, width, x, y] = dims;
+            let id = runtime(ctx).page.alloc(catpaw_web::element::RectObject {
+                iface,
+                x,
+                y,
+                width,
+                height,
+            });
+            id.into_js(ctx)
+        });
+        constructor.insert_property(
+            js_string!("fromRect"),
+            method_descriptor(function(ctx, from_rect, "fromRect", 0, false)),
+        );
+    }
     if def.id == I::Document {
         define_op(
             ctx,
@@ -6376,6 +6407,10 @@ fn group_class(ctx: &mut Context, name: &'static str) -> JsResult<JsValue> {
 
 /// Access the private canvas transfer slots without publishing a helper
 /// to page script. Loading the clone codec alone does not load canvas.
+pub(crate) fn geometry_codec(ctx: &mut Context) -> JsValue {
+    typed::geometry_codec(ctx)
+}
+
 pub(crate) fn files_codec(ctx: &mut Context) -> JsValue {
     let helper = NativeFunction::from_copy_closure(|_, args, ctx| {
         let data = arg(args, 0);
@@ -6986,11 +7021,16 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
         );
         return;
     }
+    let initializer = if key != "indexedDB" && indexed_db::NAMES.contains(&key) {
+        getter.deferred_global()
+    } else {
+        getter
+    };
     lazy_property(
         ctx,
         &ctx.global_object(),
         JsString::from(key),
-        getter,
+        initializer,
         setter,
     );
 }
@@ -7046,7 +7086,7 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
             )?;
             Ok(JsValue::undefined())
         });
-        lazy_property(ctx, &global, key, getter, setter);
+        lazy_property(ctx, &global, key, getter.deferred_global(), setter);
     }
     for def in crate::generated::NAMESPACES {
         if def.exposed.includes(realm) {

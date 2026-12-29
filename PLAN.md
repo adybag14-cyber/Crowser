@@ -850,3 +850,12 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Retain the [dev.9 regression](bench/js/0.3.1-dev.9/PAIRED-INTERACTIONS.md). Verify the repaired lowering with a guarded numeric comparator and rerun native sorted-output measurements on dev.10.
 
 - [x] Publish [dev.9 WPT and timings](bench/wpt/0.3.1-dev.9/README.md) and all ten [lost-file checks](bench/wpt/0.3.1-dev.9/REGRESSIONS.md). Confirm main advanced only through dev.8 while testing the sorter repair.
+
+- [x] Check DOM geometry, direct calls and script exception reporting, and compare the restricted HTML parser against the normal tree builder. Verify the whitespace-sensitive absolute layout case against Chrome and the original WPT IDs.
+
+### Final five hours
+
+- [ ] Verify dev.10's repaired numeric comparison and text reflow against both dev.8 and dev.9. Record all native timings and the remaining per-file Blood and Chrome gaps, including the IndexedDB supplement.
+- [ ] Compare dev.11's direct JavaScript calls, fragment parsing, CSS positioning and geometry on the unchanged applications, script selections and WPT lists. Retain all failed IDs even when a replay passes.
+- [ ] Measure standard DOM collection iteration and weak symbol references. Preserve author-defined accessors, dynamic mutations and normal proxy behavior. Check the remaining visual corner and database misses with the same deadlines.
+- [ ] Prioritize the slowest interactions on the final native build. Repeat the controller, command-line, framework, browser and coverage reports. Verify the final fast-forward on GitHub. Remove temporary profiling and build files while retaining source, raw results and the portable release.

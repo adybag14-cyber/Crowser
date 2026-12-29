@@ -1,6 +1,6 @@
 // Column-major homogeneous transforms. DOMMatrix and DOMMatrixReadOnly share
 // the same storage representation, with setters only on the mutable prototype.
-(() => {
+((worker) => {
   "use strict";
   const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
   const affine = [0, 1, 4, 5, 12, 13];
@@ -16,7 +16,13 @@
     storage.set(target, { m, flat });
     return target;
   };
+  function dictionary(input) {
+    if(input==null)return {};
+    if(typeof input!=="object" && typeof input!=="function")throw new TypeError("Expected a dictionary");
+    return input;
+  }
   function read(init) {
+    init=dictionary(init);
     if (storage.has(init)) {
       const { m, flat } = data(init);
       return { m: m.slice(), flat };
@@ -51,9 +57,10 @@
   };
   const copy = (a) => DOMMatrix.fromMatrix(a);
   function parse(value) {
-    const text = value.trim();
-    if (!text || text.toLowerCase() === "none") return read({});
-    const expr = /([a-z][a-z0-9]*)\(([^()]*)\)/gi;
+    if(worker)throw new TypeError("CSS transform strings require a window");
+    const text = value.replace(/\/\*[\s\S]*?\*\//g," ").trim();
+    if (value==="" || text.toLowerCase() === "none") return read({});
+    const expr = /([a-z][a-z0-9]*)\(((?:[^()]|\([^()]*\))*)\)/gi;
     let end = 0,
       match;
     const target = new DOMMatrix();
@@ -64,7 +71,7 @@
       if (text.slice(end, match.index).trim()) fail();
       end = expr.lastIndex;
       const fn = match[1].toLowerCase(),
-        args = match[2].trim().split(/\s*,\s*|\s+/);
+        args = match[2].trim().split(/\s*,\s*/);
       const num = (index, unit) => {
         const token = args[index];
         if (token === undefined) fail();
@@ -176,10 +183,12 @@
     return read(target);
   }
   class DOMMatrixReadOnly {
-    constructor(init) {
+    constructor(init=undefined) {
       if (init === undefined) assign(this, identity.slice(), true);
-      else if (typeof init === "string") {
-        const { m, flat } = parse(init);
+      else if (init===null || (typeof init!=="object" && typeof init!=="function") ||
+          init[Symbol.iterator]==null) {
+        if(typeof init==="symbol")throw new TypeError("Cannot convert a symbol to a string");
+        const { m, flat } = parse(String(init));
         assign(this, m, flat);
       } else {
         const values = Array.from(init, Number);
@@ -334,7 +343,7 @@
           0,
           x * z * t + y * s,
           y * z * t - x * s,
-          z * z * t + c,
+          !x && !y ? 1 : z * z * t + c,
           0,
           0,
           0,
@@ -355,6 +364,31 @@
     }
     invertSelf() {
       const { m, flat } = data(this);
+      // For an affine transform the inverse rows are cross products
+      // of the linear columns. Compute the translation from the same
+      // cofactors before scaling, with no epsilon or rounding of results.
+      if(m[3]===0 && m[7]===0 && m[11]===0 && m[15]===1) {
+        const cofactor=(a,b)=>[
+          m[a+1]*m[b+2]-m[a+2]*m[b+1],
+          m[a+2]*m[b]-m[a]*m[b+2],
+          m[a]*m[b+1]-m[a+1]*m[b]
+        ];
+        const dot=(a,col)=>a[0]*m[col]+a[1]*m[col+1]+a[2]*m[col+2];
+        const x=cofactor(4,8),y=cofactor(8,0),z=cofactor(0,4);
+        const factor=1/dot(x,0);
+        if(Number.isFinite(factor) && factor!==0) {
+          const result=identity.slice();
+          for(let r=0;r<(flat?2:3);++r){
+            const row=r===0?x:r===1?y:z;
+            result[r]=row[0]*factor;
+            result[4+r]=row[1]*factor;
+            if(!flat)result[8+r]=row[2]*factor;
+            result[12+r]=-dot(row,12)*factor;
+          }
+          if(result.every(Number.isFinite))return assign(this,result,flat);
+        }
+      }
+      // General projective transforms and extreme scales use pivoting.
       const rows = [0, 1, 2, 3].map((r) =>
         Array.from({ length: 8 }, (_, i) => (i < 4 ? m[4 * i + r] : Number(i - 4 === r))),
       );
@@ -406,7 +440,8 @@
     constructor(x = 0, y = 0, z = 0, w = 1) {
       points.set(this, [+x, +y, +z, +w]);
     }
-    static fromPoint({ x = 0, y = 0, z = 0, w = 1 } = {}) {
+    static fromPoint(init = {}) {
+      const {w=1,x=0,y=0,z=0}=dictionary(init);
       return new this(x, y, z, w);
     }
     matrixTransform(matrix = {}) {
@@ -434,19 +469,23 @@
       },
     });
   });
+  const quads=new WeakMap();
   class DOMQuad {
     constructor(p1 = {}, p2 = {}, p3 = {}, p4 = {}) {
-      [p1, p2, p3, p4].forEach((v, i) =>
-        Object.defineProperty(this, "p" + (i + 1), { value: DOMPoint.fromPoint(v) }),
-      );
+      quads.set(this,[p1,p2,p3,p4].map(p=>DOMPoint.fromPoint(p)));
     }
-    static fromRect({ x = 0, y = 0, width = 0, height = 0 } = {}) {
-      const r = +x + +width,
-        b = +y + +height;
-      return new DOMQuad({ x, y }, { x: r, y }, { x: r, y: b }, { x, y: b });
+    get p1(){return quads.get(this)[0]}
+    get p2(){return quads.get(this)[1]}
+    get p3(){return quads.get(this)[2]}
+    get p4(){return quads.get(this)[3]}
+    static fromRect(init={}) {
+      const {height=0,width=0,x=0,y=0}=dictionary(init);
+      const r=+x + +width,b=+y + +height;
+      return new DOMQuad({x,y},{x:r,y},{x:r,y:b},{x,y:b});
     }
-    static fromQuad({ p1, p2, p3, p4 } = {}) {
-      return new DOMQuad(p1, p2, p3, p4);
+    static fromQuad(init={}) {
+      const {p1,p2,p3,p4}=dictionary(init);
+      return new DOMQuad(p1,p2,p3,p4);
     }
     getBounds() {
       const ps = [this.p1, this.p2, this.p3, this.p4];
@@ -461,8 +500,40 @@
       return { p1, p2, p3, p4 };
     }
   }
+  if(worker){
+    delete DOMMatrixReadOnly.prototype.toString;
+    delete DOMMatrix.prototype.setMatrixValue;
+  }
   const api = { DOMMatrix, DOMMatrixReadOnly, DOMPoint, DOMPointReadOnly, DOMQuad };
-  for (const [name, ctor] of Object.entries(api))
-    Object.defineProperty(ctor.prototype, Symbol.toStringTag, { value: name, configurable: true });
+  // Web IDL regular operations and attributes are enumerable. Both
+  // mutable and read-only interfaces have their own static factories.
+  for(const [name,ctor] of Object.entries(api)){
+    Object.defineProperty(ctor.prototype,Symbol.toStringTag,{value:name,configurable:true});
+    for(const key of Object.getOwnPropertyNames(ctor.prototype)){
+      if(key==="constructor")continue;
+      const desc=Object.getOwnPropertyDescriptor(ctor.prototype,key);
+      for(const kind of ["get","set"]){
+        if(desc[kind])Object.defineProperty(desc[kind],"name",{value:kind+" "+key});
+      }
+      Object.defineProperty(ctor.prototype,key,{enumerable:true});
+    }
+    const factories=name.startsWith("DOMMatrix")?["fromMatrix","fromFloat32Array","fromFloat64Array"]:
+      name.startsWith("DOMPoint")?["fromPoint"]:["fromRect","fromQuad"];
+    for(const key of factories){
+      const method=ctor[key].bind(ctor);
+      Object.defineProperty(method,"name",{value:key,configurable:true});
+      Object.defineProperty(ctor,key,{value:method,writable:true,enumerable:true,configurable:true});
+    }
+  }
+  // Capture internal values without invoking getters shadowed by authors.
+  api.snapshot=object=>{
+    if(storage.has(object)){
+      const {m,flat}=data(object);
+      return flat?affine.map(i=>m[i]):m.slice();
+    }
+    if(points.has(object))return points.get(object).slice();
+    if(quads.has(object))return quads.get(object).flatMap(p=>points.get(p));
+    throw new DOMException("Invalid geometry","DataCloneError");
+  };
   return api;
-})();
+})

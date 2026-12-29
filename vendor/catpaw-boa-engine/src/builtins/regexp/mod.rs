@@ -443,13 +443,16 @@ impl RegExp {
                 }
                 match char::from_u32(u32::from(unit)) {
                     Some('\\') => escaped = true,
-                    Some('[') if classes == 0 || flags.contains(RegExpFlags::UNICODE_SETS) => classes += 1,
+                    Some('[') if classes == 0 || flags.contains(RegExpFlags::UNICODE_SETS) => {
+                        classes += 1
+                    }
                     Some(']') => classes = classes.saturating_sub(1),
                     Some('(') if classes == 0 => {
                         depth += 1;
                         if depth > limit {
                             return Err(JsNativeError::range()
-                                .with_message("Regular expression nesting limit exceeded").into());
+                                .with_message("Regular expression nesting limit exceeded")
+                                .into());
                         }
                     }
                     Some(')') if classes == 0 => depth = depth.saturating_sub(1),
@@ -973,19 +976,46 @@ impl RegExp {
     ///  - [ECMAScript reference][spec]
     ///
     /// [spec]: https://tc39.es/ecma262/#sec-escaperegexppattern
-    fn escape_pattern(src: &JsString, _flags: &JsString) -> JsValue {
+    fn escape_pattern(src: &JsString, flags: &JsString) -> JsValue {
         if src.is_empty() {
             js_string!("(?:)").into()
         } else {
             let mut s = Vec::with_capacity(src.len());
             let mut buf = [0; 2];
-            for c in src.code_points() {
-                match c {
-                    CodePoint::Unicode('/') => s.extend_from_slice(utf16!(r"\/")),
-                    CodePoint::Unicode('\n') => s.extend_from_slice(utf16!(r"\n")),
-                    CodePoint::Unicode('\r') => s.extend_from_slice(utf16!(r"\r")),
-                    CodePoint::Unicode('\u{2028}') => s.extend_from_slice(utf16!(r"\u2028")),
-                    CodePoint::Unicode('\u{2029}') => s.extend_from_slice(utf16!(r"\u2029")),
+            // An escaped slash is already safe in a RegExp literal.
+            // Inside a character class a slash cannot end the literal.
+            let nested = flags.iter().any(|c| c == u16::from(b'v'));
+            let mut depth = 0usize;
+            let mut escaped = false;
+            for cp in src.code_points() {
+                if !escaped && matches!(cp, CodePoint::Unicode('\\')) {
+                    escaped = true;
+                    continue;
+                }
+                if let CodePoint::Unicode(ch) = cp
+                    && Self::is_line_terminator(ch)
+                {
+                    match ch {
+                        '\n' => s.extend_from_slice(utf16!(r"\n")),
+                        '\r' => s.extend_from_slice(utf16!(r"\r")),
+                        '\u{2028}' => s.extend_from_slice(utf16!(r"\u2028")),
+                        _ => s.extend_from_slice(utf16!(r"\u2029")),
+                    }
+                    escaped = false;
+                    continue;
+                }
+                if escaped {
+                    s.push(u16::from(b'\\'));
+                    escaped = false;
+                } else {
+                    match cp {
+                        CodePoint::Unicode('[') if depth == 0 || nested => depth += 1,
+                        CodePoint::Unicode(']') => depth = depth.saturating_sub(1),
+                        CodePoint::Unicode('/') if depth == 0 => s.push(u16::from(b'\\')),
+                        _ => {}
+                    }
+                }
+                match cp {
                     CodePoint::Unicode(c) => s.extend_from_slice(c.encode_utf16(&mut buf)),
                     CodePoint::UnpairedSurrogate(surr) => s.push(surr),
                 }

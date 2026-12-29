@@ -114,7 +114,7 @@
     QuotaExceededError,
     makeEditor: factory => factory(editingSet, intrinsicString),
     evaluateJson: source => apply(then, resolve(indirect(source)), [encodeResult]),
-    makeCloner: (factory, port, pipes, wasm, canvas, files) => factory(DOMException, objectToString, errorConstructors, port, pipes, wasm, canvas, files),
+    makeCloner: (factory, port, pipes, wasm, canvas, files, geometry) => factory(DOMException, objectToString, errorConstructors, port, pipes, wasm, canvas, files, geometry),
     jsonParse: JSON.parse,
     jsonStringify: JSON.stringify,
   };
