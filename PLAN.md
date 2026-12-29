@@ -815,3 +815,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Publish [100 pairs](bench/dev/0.3.1-dev.5.md), [1,000 pairs](bench/dev/0.3.1-dev.5-repeat.md) and the quiet [long-page baseline](bench/js/0.3.1-dev.5/REPLACEMENT.md) at a verified WPT binary hash.
 
 - [x] Verify the compact style store through repeated detach, reinsertion and journal rollover. Check 6/6 empty-URL history files, the complete 505-test build, formatting and Clippy before the native timing pass.
+
+- [x] Record dev.6 [paired interactions](bench/js/0.3.1-dev.6/PAIRED-INTERACTIONS.md), [frameworks](bench/js/0.3.1-dev.6/PAIRED.md), [replacement memory](bench/js/0.3.1-dev.6/REPLACEMENT.md) and all controller checks. Keep optimizing the five slower Blood interactions and all four frameworks.

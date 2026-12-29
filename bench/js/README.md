@@ -120,3 +120,18 @@ python3 -B bench/js/async_report.py "$VERSION" --check
 ```
 
 [The dev.5 baseline](0.3.1-dev.5/ASYNC.md) used the browser before the asynchronous constructor was enabled. The checker matches every file and mode to an async exclusion in the primary script group and verifies both driver hashes and the browser hash.
+
+## Alternating interaction builds
+
+This diagnostic compares two native Crowser builds under the same system conditions. The driver generator verifies the hash of [interactions.mjs](interactions.mjs), reuses the same input generator, timer boundaries and output checks, and substitutes the two paths, an independent seed sequence and the order of each pair. A four-round block uses the older, newer, newer and older build first so each build starts on both parities of the alternating fixtures. Each browser uses its own process. The report checks the executable and fixture hashes against both three-browser studies. Keep it separate from the comparison to Blood and Chrome.
+
+```sh
+before=0.3.1-dev.5
+after=0.3.1-dev.6
+python3 -B bench/js/paired_interactions.py --generate bench/js/compare-interactions.mjs
+node bench/js/compare-interactions.mjs "$OLD" "$NEW" "$PNG" "bench/js/$after/paired-interactions.json" 48
+python3 -B bench/js/paired_interactions.py --before "$before" --after "$after"
+python3 -B bench/js/paired_interactions.py --before "$before" --after "$after" --check
+```
+
+Use the isolated loopback lab with [transport.mjs](transport.mjs), [workloads.mjs](workloads.mjs) and the original [interactions.mjs](interactions.mjs) alongside the generated driver. The generator and runner require new output paths.

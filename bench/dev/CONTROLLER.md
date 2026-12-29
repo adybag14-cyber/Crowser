@@ -1,5 +1,11 @@
 # Browser client compatibility
 
+## 0.3.1-dev.6
+
+In the [native 5eea85c run](https://github.com/adybag14-cyber/Crowser/commit/5eea85c3cc94599792392c09ea58fcc398dc42a1), Crowser passed 356 of 360 checks with default access. Opting into local files in an isolated group raised it to 359. Both policies matched [the original 0.3.0 result per case](0.3.1-dev.6-protocol.json). Blood and Chrome passed 345 and 359 respectively in the pinned control runs. The file-enabled run retains Crowser’s product identity, which differs from the Puppeteer assertion.
+
+The [interaction pairs](../js/0.3.1-dev.6/PAIRED-INTERACTIONS.md) and [keyed application pairs](../js/0.3.1-dev.6/PAIRED.md) compare dev.6 with dev.5. The [48-replacement study](../js/0.3.1-dev.6/REPLACEMENT.md) tracks the memory of one browser process.
+
 ## 0.3.1-dev.5
 
 The [5620e95 native binary](https://github.com/adybag14-cyber/Crowser/commit/5620e95ec7f6efee9e9e1ae2c1f0125f2ef69679) retained the [same result on every controller check](0.3.1-dev.5-protocol.json) as 0.3.0. It passed 356 of 360 with default access and 359 with local files enabled in a separate run. Its product identification remains distinct from Chrome. The reference runs passed 345 in Blood and 359 in Chrome.
