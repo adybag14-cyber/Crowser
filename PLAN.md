@@ -792,3 +792,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Check [dev.4 JavaScript](bench/js/0.3.1-dev.4/README.md), [paired builds](bench/js/0.3.1-dev.4/PAIRED.md) and [selected Test262](bench/js/0.3.1-dev.4/TEST262.md). Profile the remaining React, Preact, Vue and Svelte costs.
 
 - [x] Preserve line, node and object identity across supported updates. Reproduce and repair both outstanding dev.3 repeat failures in isolation. Confirm after the next native build.
+
+- [x] Compare [dev.4 controller behavior](bench/dev/0.3.1-dev.4-protocol.json) with the pinned controls, including default and opt-in file access.
