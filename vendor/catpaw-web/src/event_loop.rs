@@ -75,14 +75,17 @@ pub struct Timers {
     index: HashMap<i32, (u64, u64)>,
 }
 
-fn micros(ms: f64) -> u64 {
-    (ms.max(0.0) * 1000.0).round() as u64
+/// Nonnegative finite f64 values sort in bit order. Preserve the exact
+/// page deadline. Rounding to a microsecond could run a timer just before
+/// a cache or cookie lifetime expired after a fractional network wait.
+fn time_key(ms: f64) -> u64 {
+    if ms > 0.0 { ms.to_bits() } else { 0 }
 }
 
 impl Timers {
     fn insert(&mut self, deadline_ms: f64, timer: Timer) {
         self.seq += 1;
-        let key = (micros(deadline_ms), self.seq);
+        let key = (time_key(deadline_ms), self.seq);
         self.index.insert(timer.id, key);
         self.by_time.insert(key, timer);
     }
@@ -95,17 +98,17 @@ impl Timers {
 
     /// The earliest deadline, in milliseconds since the time origin.
     pub fn next_deadline(&self) -> Option<f64> {
-        self.by_time.keys().next().map(|(t, _)| *t as f64 / 1000.0)
+        self.by_time.keys().next().map(|(t, _)| f64::from_bits(*t))
     }
 
     fn pop_due(&mut self, now_ms: f64) -> Option<(f64, Timer)> {
         let (&key, _) = self.by_time.iter().next()?;
-        if key.0 > micros(now_ms) {
+        if key.0 > time_key(now_ms) {
             return None;
         }
         let timer = self.by_time.remove(&key)?;
         self.index.remove(&timer.id);
-        Some((key.0 as f64 / 1000.0, timer))
+        Some((f64::from_bits(key.0), timer))
     }
 
     pub fn len(&self) -> usize {
@@ -117,7 +120,7 @@ impl Timers {
     pub fn iter(&self) -> impl Iterator<Item = (f64, &Timer)> {
         self.by_time
             .iter()
-            .map(|((t, _), timer)| (*t as f64 / 1000.0, timer))
+            .map(|((t, _), timer)| (f64::from_bits(*t), timer))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -597,7 +600,12 @@ pub fn run(cx: &mut Cx<'_>, limits: &LoopLimits) -> LoopReport {
             // clock follows real time instead of jumping ahead: timers then
             // neither overtake a response that is about to arrive nor stall
             // behind one that never does.
-            let share_turn = parser_waiting || cx.page.frames.child_count() != 0;
+            // A leaf frame can be waiting for a resource that its parent
+            // requests, releases or cancels after a message from this realm.
+            // Keep giving the parent turns after the child parser finishes.
+            let share_turn = parser_waiting
+                || cx.page.frames.child_count() != 0
+                || cx.page.frames.parent().is_some();
             let mut wait = Duration::from_millis(if share_turn { 8 } else { 50 }).min(remaining);
             if let Some(t) = next {
                 wait = wait.min(Duration::from_secs_f64(((t - now) / 1000.0).max(0.0)));

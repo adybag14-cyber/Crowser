@@ -3523,7 +3523,7 @@ impl Page {
     /// a rejection, or says that the promise never settled.
     pub fn eval_awaited(&mut self, source: &str, limits: &LoopLimits) -> Result<String, String> {
         let value = self.current_boa().eval(source)?;
-        self.await_value(value, limits)
+        self.await_value(value, limits, limits.virtual_ms)
     }
 
     /// Serialize the completion value with the selected document's
@@ -3534,7 +3534,19 @@ impl Page {
         limits: &LoopLimits,
     ) -> Result<String, String> {
         let value = self.current_boa().eval_json(source)?;
-        self.await_value(value, limits)
+        self.await_value(value, limits, limits.virtual_ms)
+    }
+
+    /// Keep ordinary evaluation on the navigation settle policy. Only an
+    /// unresolved promise requested by the caller may receive more turns.
+    pub fn eval_json_with_await_budget(
+        &mut self,
+        source: &str,
+        limits: &LoopLimits,
+        virtual_ms: f64,
+    ) -> Result<String, String> {
+        let value = self.current_boa().eval_json(source)?;
+        self.await_value(value, limits, virtual_ms)
     }
 
     pub fn select_inspector_world(&mut self, name: Option<&str>) -> Result<(), String> {
@@ -3924,15 +3936,53 @@ impl Page {
         }
     }
 
-    fn await_value(&mut self, value: Value, limits: &LoopLimits) -> Result<String, String> {
+    fn await_value(
+        &mut self,
+        value: Value,
+        limits: &LoopLimits,
+        await_ms: f64,
+    ) -> Result<String, String> {
         let outcome: Rc<RefCell<Option<Result<Value, Value>>>> = Rc::default();
         let slot = outcome.clone();
-        self.current_boa().with_cx(|cx| {
-            promises::when_settled(cx, value, move |_, result| {
+        let page = self.current_boa().page().clone();
+        let token = self.current_boa().with_cx(|cx| {
+            promises::watch(cx, value, move |_, result| {
                 *slot.borrow_mut() = Some(result);
-            });
+            })
         });
+        let started = Instant::now();
         self.settle(limits);
+        let mut remaining_ms = await_ms - limits.virtual_ms;
+        let mut steps = limits.max_steps;
+        while remaining_ms > 0. && outcome.borrow().is_none() && !self.is_idle() {
+            let wall = limits.wall.saturating_sub(started.elapsed());
+            if wall.is_zero() || self.report.stop == StopReason::Navigation {
+                break;
+            }
+            for report in std::iter::once(&self.report)
+                .chain(self.frames.iter().map(|f| &f.report))
+                .chain(self.workers.iter().map(|w| &w.report))
+            {
+                steps = steps.saturating_sub(report.steps);
+                if matches!(report.stop, StopReason::StepBudget | StopReason::WallBudget) {
+                    steps = 0;
+                }
+            }
+            if steps == 0 {
+                break;
+            }
+            let virtual_ms = remaining_ms.min(100.);
+            self.settle(&LoopLimits {
+                wall,
+                virtual_ms,
+                max_steps: steps,
+                settle: None,
+            });
+            remaining_ms -= virtual_ms;
+        }
+        if outcome.borrow().is_none() {
+            promises::unwatch(&page, token);
+        }
         let settled = outcome.borrow_mut().take();
         match settled {
             Some(Ok(value)) => Ok(self.current_boa().with_cx(|cx| cx.script.display(&[value]))),

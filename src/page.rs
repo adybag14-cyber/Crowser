@@ -562,7 +562,9 @@ impl Tab {
     pub fn eval(&mut self, src: &str) -> Result<V> {
         let limits = self.options.limits.clone();
         let page = self.live()?;
-        let value = page.eval_json_awaited(src, &limits).map_err(script_error)?;
+        let value = page
+            .eval_json_with_await_budget(src, &limits, limits.wall.as_secs_f64() * 1000.)
+            .map_err(script_error)?;
         let v = serde_json::from_str(&value)
             .map_err(|e| script_error(format!("invalid script result: {e}")))?;
         page.follow_navigations().map_err(script_error)?;

@@ -674,6 +674,20 @@ impl NanBoxedValue {
         }
     }
 
+    /// Borrow the object as long as this value is rooted. The result
+    /// cannot contain a reference into the temporary handle.
+    #[inline(always)]
+    pub(crate) fn with_object<R>(&self, read: impl FnOnce(&JsObject) -> R) -> Option<R> {
+        if !self.is_object() {
+            return None;
+        }
+        // SAFETY: the tag identifies an object and the original value
+        // owns its reference throughout this call. as_object_unchecked
+        // reconstructs a ManuallyDrop handle, so the loan has no drop.
+        let borrowed = unsafe { self.as_object_unchecked() };
+        Some(read(&borrowed))
+    }
+
     /// Returns the value as a boxed [`JsObject`] without checking the inner tag.
     ///
     /// # Safety

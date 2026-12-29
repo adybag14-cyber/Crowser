@@ -1,4 +1,4 @@
-"""Check that a blocked child parser yields to its parent on loopback."""
+"""Check parent scheduling during child parser and network waits on loopback."""
 import json
 from pathlib import Path
 import subprocess
@@ -19,6 +19,46 @@ class ParserHandler(Handler):
         elif self.path == "/release":
             self.server.release.set()
             kind, text = "text/plain", "ok"
+        elif self.path == "/waiting":
+            text = """<!doctype html><script>
+              const x = new XMLHttpRequest();
+              for(const name of ['load','error','abort']) {
+                x.addEventListener(name, () => parent.postMessage(name,'*'));
+              }
+              x.open('GET','/delayed');
+              x.send();
+              parent.postMessage('sent','*');
+            </script>"""
+        elif self.path == "/delayed":
+            if not self.server.release.wait(timeout=3):
+                self.server.stalled.set()
+            text = "complete"
+        elif self.path == "/finished":
+            text = "<!doctype html><title>finished</title>"
+        elif self.path in ("/navigate", "/continue"):
+            text = """<!doctype html><body><script>
+              const results=[], frame=document.createElement('iframe');
+              window.done=false;
+              onmessage=e=>{
+                if(e.source!==frame.contentWindow)return;
+                results.push(e.data);
+                if(e.data==='sent'){
+                  setTimeout(()=>{
+                    results.push('timer');
+                    if(location.pathname==='/navigate'){
+                      frame.onload=()=>{
+                        if(frame.contentDocument.title!=='finished')return;
+                        results.push('changed');
+                        fetch('/release').then(()=>setTimeout(()=>window.done=true,40));
+                      };
+                      frame.src='/finished';
+                    }else fetch('/release');
+                  },45);
+                }else window.done=true;
+              };
+              frame.src='/waiting';
+              document.body.appendChild(frame);
+            </script>"""
         elif self.path == "/child":
             text = """<!doctype html><head>
             <script>parent.postMessage('starting','*')</script>
@@ -70,12 +110,21 @@ class ParserHandler(Handler):
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):
+            if self.path != "/delayed":
+                raise
 
 
 if __name__ == "__main__":
     with origin(ParserHandler) as (server, base):
-        for route, expected in [("keep", "inserted"), ("adopt", None)]:
+        for route, expected in [
+            ("keep", ["loading", "before", True, True, True, "after", "inserted"]),
+            ("adopt", ["loading", "before", True, True, True, "after", None]),
+            ("continue", ["sent", "timer", "load"]),
+            ("navigate", ["sent", "timer", "changed"]),
+        ]:
             server.release = Event()
             server.stalled = Event()
             p = subprocess.run(
@@ -87,5 +136,5 @@ if __name__ == "__main__":
                 raise RuntimeError((p.stdout, p.stderr))
             seen = json.loads(p.stdout)["data"]
             assert not server.stalled.is_set(), (route, "blocked parent", seen)
-            assert seen == ["loading", "before", True, True, True, "after", expected], (route, seen)
+            assert seen == expected, (route, seen)
             print(route, seen)

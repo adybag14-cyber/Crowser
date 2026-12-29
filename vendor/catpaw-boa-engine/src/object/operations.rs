@@ -446,6 +446,9 @@ impl JsObject {
         // NOTE(HalidOdat): For object's that are not callable we implement a special __call__ internal method
         //                  that throws on call.
 
+        if let Some(value) = context.try_leaf_callback(self, args) {
+            return Ok(value);
+        }
         context.vm.stack.push(this.clone()); // this
         context.vm.stack.push(self.clone()); // func
         let argument_count = args.len();
@@ -462,6 +465,9 @@ impl JsObject {
         args: [JsValue; N],
         context: &mut Context,
     ) -> JsResult<JsValue> {
+        if let Some(value) = context.try_leaf_callback(self, &args) {
+            return Ok(value);
+        }
         context.vm.stack.push(this.clone());
         context.vm.stack.push(self.clone());
         for arg in args {
@@ -471,9 +477,6 @@ impl JsObject {
     }
 
     fn call_stacked(&self, argument_count: usize, context: &mut Context) -> JsResult<JsValue> {
-        if let Some(value) = context.try_leaf_callback(self, argument_count) {
-            return Ok(value);
-        }
         // 3. Return ? F.[[Call]](V, argumentsList).
         let frame_index = context.vm.frames.len();
         if self.__call__(argument_count).resolve(context)? {

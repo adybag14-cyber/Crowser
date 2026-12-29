@@ -23,12 +23,35 @@ class Handler(BaseHTTPRequestHandler):
         n=self.server.hits[self.path]
         validated = self.path=="/stale" and self.headers.get("If-None-Match")=='"record"'
         text=("<!doctype html><body>" if self.path=="/" else self.path+"."+str(n)).encode()
+        if self.path == "/boundary":
+            text = b"""<!doctype html><body><script>
+              self.receipts=[];
+              (async()=>{
+                for(let i=0;i<4;i++){
+                  // Leave a fractional network timestamp before each
+                  // pair of same-origin, private-cache fetches.
+                  const el=document.createElement('script');
+                  el.src='/task/'+i;
+                  await new Promise(resolve=>{el.onload=resolve;document.body.append(el)});
+                  const read=async()=>receipts.push(await (await fetch('/expiring/'+i)).text());
+                  await read();
+                  await new Promise(resolve=>setTimeout(resolve,1000));
+                  await read();
+                }
+                self.finished=true;
+              })();
+            </script>"""
+        elif self.path.startswith("/task/"):
+            text=b"/* independent network task */"
         self.send_response(304 if validated else 200)
-        self.send_header("Content-Type","text/html" if self.path=="/" else "text/plain")
+        self.send_header("Content-Type","text/html" if self.path in ("/","/boundary") else
+                         "application/javascript" if self.path.startswith("/task/") else "text/plain")
         if self.path=="/stale":
             self.send_header("ETag",'"record"')
             self.send_header("Cache-Control","max-age=60" if validated else "max-age=0")
             self.send_header("X-Version",str(n))
+        elif self.path.startswith("/expiring/"):
+            self.send_header("Cache-Control","max-age=1, s-maxage=120")
         elif self.path=="/no-store":
             self.send_header("Cache-Control","no-store")
         else:
@@ -84,6 +107,11 @@ with ThreadingHTTPServer(("127.0.0.1",0),Handler) as server:
         assert server.hits=={"/":1,"/fresh":3,"/stale":2,"/vary":2,"/no-store":2,"/mutate":2,"/cookie":2}
         fresh=[h for m,p,h in server.seen if p=="/fresh"]
         assert fresh[-1].get("cache-control")=="no-cache" and fresh[-1].get("pragma")=="no-cache"
-        print("Private cache freshness, validators, Vary, bypass, reload, invalidation and cookie checks passed")
+        result=subprocess.run([exe,"eval",url+"boundary","--json","--wait-function","self.finished===true",
+                               "--script","receipts","--timeout","13000"],
+                              capture_output=True,timeout=20,text=True,check=True)
+        receipts=json.loads(result.stdout)["data"]
+        assert receipts==[f"/expiring/{n}.{hit}" for n in range(4) for hit in (1,2)], receipts
+        print("Private cache freshness, boundary timers, validators, Vary, bypass, reload, invalidation and cookie checks passed")
     finally:
         server.shutdown()

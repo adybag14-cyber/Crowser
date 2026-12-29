@@ -20,6 +20,7 @@ mod containment;
 pub use containment::ContainmentState;
 pub use tree::ColumnFragment;
 mod anchor_position;
+mod flow_text;
 pub mod gaps;
 mod generated;
 mod inline;

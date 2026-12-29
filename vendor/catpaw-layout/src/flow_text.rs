@@ -1,0 +1,345 @@
+//! A text edit need not discard every existing block and inline context.
+//! Validate the entire change set first. If any invariant fails the caller
+//! builds a new box tree with the usual shaping and subtree caches.
+
+use super::{BoxKind, BuildInput, ContainmentState, LayoutTree, Positioning, Reused};
+use crate::inline::{InlineContext, InlineItem};
+use catpaw_dom::{Change, NodeId, NodeKind};
+use catpaw_style::Pseudo;
+use std::collections::HashSet;
+use style::servo_arc::Arc;
+use style::values::specified::box_::DisplayInside;
+
+impl LayoutTree {
+    /// Keep block identities for direct text replacements and text-node
+    /// edits. Styles, participating boxes and the formatting context must
+    /// be unchanged. Layout itself still computes sizes and positions.
+    pub fn update_flow_text(
+        &mut self,
+        input: &BuildInput<'_>,
+        state: &ContainmentState,
+        since: u64,
+        restyled: &[NodeId],
+    ) -> bool {
+        if self.viewport != input.viewport
+            || self.window_scroll != input.window_scroll
+            || self.scroll_offsets != *input.scroll_offsets
+            || &self.containment != state
+            || !std::sync::Arc::ptr_eq(&self.fonts, input.fonts)
+            || !self.top_layer.is_empty()
+            || !self.oof_root.is_empty()
+            || !self.transformed_branches.is_empty()
+            || !self.column_fragments.is_empty()
+            || !self.snap_containers.is_empty()
+            || self.has_text_trim
+            || !self.generated.is_empty()
+            || !self.first_letters.is_empty()
+            || !self.ruby.is_empty()
+            || !self.graphics.is_empty()
+            || !self.clip_text.is_empty()
+            || !self.skipping.is_empty()
+            || !self.auto_candidates.is_empty()
+            || !self.size_candidates.is_empty()
+            || input.styles.has_size_containers()
+        {
+            return false;
+        }
+        let dom = input.dom;
+        let Some(changes) = dom.changes_since(since) else {
+            return false;
+        };
+        if changes.is_empty() {
+            return false;
+        }
+        let mut affected = HashSet::new();
+        for change in changes {
+            let parent = match *change {
+                Change::Inserted { parent, node } | Change::Removed { parent, node } => {
+                    if !dom.contains(node) || !matches!(dom.kind(node), NodeKind::Text(_)) {
+                        return false;
+                    }
+                    parent
+                }
+                Change::Data(node) if dom.contains(node) => match dom.kind(node) {
+                    NodeKind::Text(_) => {
+                        let Some(parent) = dom.parent(node) else {
+                            return false;
+                        };
+                        parent
+                    }
+                    NodeKind::Element(_) => node,
+                    _ => return false,
+                },
+                _ => return false,
+            };
+            affected.insert(parent);
+        }
+        if affected.is_empty()
+            || affected.len() >= self.boxes.len()
+            || restyled.iter().any(|node| !affected.contains(node))
+        {
+            return false;
+        }
+        let mut replacements = Vec::with_capacity(affected.len());
+        for element in affected {
+            let Some(el) = dom.element(element) else {
+                return false;
+            };
+            if !el.is_html()
+                || el.shadow_root.is_some()
+                || el.template_contents.is_some()
+                || !dom.is_connected(element)
+            {
+                return false;
+            }
+            let Some(&id) = self.node_box.get(element) else {
+                return false;
+            };
+            let b = &self.boxes[id];
+            let Some(context) = &b.inline else {
+                return false;
+            };
+            let Some(old) = context.direct_text_node() else {
+                return false;
+            };
+            let Some(new) = dom.first_child(element) else {
+                return false;
+            };
+            if dom.last_child(element) != Some(new)
+                || !dom
+                    .node(new)
+                    .as_text()
+                    .is_some_and(|s| s.chars().any(|c| !c.is_whitespace()))
+                || !b.children.is_empty()
+                || self.inline_owner.get(old) != Some(&id)
+                || !input
+                    .styles
+                    .primary_style(element)
+                    .is_some_and(|v| Arc::ptr_eq(&v, &b.style))
+                || [Pseudo::Before, Pseudo::After, Pseudo::FirstLetter]
+                    .into_iter()
+                    .any(|pseudo| input.styles.pseudo_style(element, pseudo).is_some())
+            {
+                return false;
+            }
+            replacements.push((id, old, new));
+        }
+        // The block layouter may consult neighboring floats, column
+        // offsets or adjusted physical axes. Do not retain those states.
+        let mut reused = Reused::default();
+        for b in self.boxes.values() {
+            if !matches!(b.kind, BoxKind::Block | BoxKind::InlineRoot)
+                || !matches!(
+                    b.style.clone_display().inside(),
+                    DisplayInside::Flow | DisplayInside::FlowRoot
+                )
+                || !matches!(b.positioning, Positioning::Static | Positioning::Relative)
+                || b.style.writing_mode.is_vertical()
+                || b.style.get_box().float.is_floating()
+                || b.style.get_column().is_multicol()
+                || b.has_legend
+                || !b.style.clone_contain().is_empty()
+                || crate::anchor_position::has_references(b)
+            {
+                return false;
+            }
+            if let Some(text) = &b.inline {
+                if !text.boxes.is_empty() {
+                    return false;
+                }
+                reused.shaped += 1;
+                reused.kept_lines += usize::from(text.line_inputs.is_some());
+            }
+        }
+        // Remove all old keys before adding the new ones. Moving two text
+        // nodes in the same update must not erase an already rebound key.
+        for &(id, old, _) in &replacements {
+            self.inline_owner.remove(old);
+            self.inline_styles.remove(old);
+            if self.boxes[id]
+                .inline
+                .take()
+                .is_some_and(|text| text.line_inputs.is_some())
+            {
+                reused.kept_lines -= 1;
+            }
+            reused.shaped -= 1;
+            reused.reshaped += 1;
+        }
+        for (id, _, new) in replacements {
+            self.inline_owner.insert(new, id);
+            let context = InlineContext::build(
+                self,
+                dom,
+                input.styles,
+                id,
+                vec![InlineItem::Text(new)],
+                None,
+            );
+            self.boxes[id].inline = Some(context);
+            let mut at = Some(id);
+            while let Some(current) = at {
+                let b = &mut self.boxes[current];
+                b.transplanted = false;
+                b.cache.clear();
+                at = b.parent;
+            }
+        }
+        crate::reuse::fingerprint(self);
+        crate::tree::perform_layout(self);
+        crate::query::place(self);
+        self.reused = reused;
+        true
+    }
+
+    /// Resize existing plain flow boxes or repaint a changed background
+    /// without recompiling the box hierarchy. No mutation is applied until
+    /// all affected style comparisons and structural checks have succeeded.
+    pub fn update_box_styles(
+        &mut self,
+        input: &BuildInput<'_>,
+        state: &ContainmentState,
+        since: u64,
+        restyled: &[NodeId],
+    ) -> bool {
+        if restyled.is_empty()
+            || self.viewport != input.viewport
+            || self.window_scroll != input.window_scroll
+            || self.scroll_offsets != *input.scroll_offsets
+            || &self.containment != state
+            || !std::sync::Arc::ptr_eq(&self.fonts, input.fonts)
+            || !self.top_layer.is_empty()
+            || !self.generated.is_empty()
+            || !self.transformed_branches.is_empty()
+            || !self.column_fragments.is_empty()
+            || !self.snap_containers.is_empty()
+            || self.has_text_trim
+            || self.needs_backdrop
+            || !self.first_letters.is_empty()
+            || !self.ruby.is_empty()
+            || !self.graphics.is_empty()
+            || !self.clip_text.is_empty()
+            || !self.skipping.is_empty()
+            || !self.auto_candidates.is_empty()
+            || !self.size_candidates.is_empty()
+            || input.styles.has_size_containers()
+        {
+            return false;
+        }
+        let dom = input.dom;
+        let Some(changes) = dom.changes_since(since) else {
+            return false;
+        };
+        if changes.is_empty() {
+            return false;
+        }
+        let mut nodes = restyled.to_vec();
+        for change in changes {
+            let Change::Data(node) = *change else {
+                return false;
+            };
+            nodes.push(node);
+        }
+        nodes.sort_unstable();
+        nodes.dedup();
+        let mut updates = Vec::with_capacity(nodes.len());
+        let mut geometry = false;
+        for node in nodes {
+            if !dom.contains(node) {
+                return false;
+            }
+            let Some(&id) = self.node_box.get(node) else {
+                return false;
+            };
+            let Some(element) = dom.element(node) else {
+                return false;
+            };
+            if !element.is_html()
+                || element.shadow_root.is_some()
+                || element.template_contents.is_some()
+                || !dom.is_connected(node)
+                || [Pseudo::Before, Pseudo::After, Pseudo::FirstLetter]
+                    .into_iter()
+                    .any(|p| input.styles.pseudo_style(node, p).is_some())
+            {
+                return false;
+            }
+            let Some(style) = input.styles.primary_style(node) else {
+                return false;
+            };
+            let b = &self.boxes[id];
+            if !matches!(b.kind, BoxKind::Block | BoxKind::InlineRoot)
+                || !matches!(
+                    style.clone_display().inside(),
+                    DisplayInside::Flow | DisplayInside::FlowRoot
+                )
+                || style.clone_display().is_list_item()
+            {
+                return false;
+            }
+            if !Arc::ptr_eq(&b.style, &style) {
+                let Some(resize) = b.style.compatible_box_update(&style) else {
+                    return false;
+                };
+                geometry |= resize;
+                updates.push((id, style));
+            }
+        }
+        if updates.is_empty() {
+            return false;
+        }
+        if geometry
+            && (!self.oof_root.is_empty()
+                || self.boxes.values().any(|b| {
+                    !matches!(b.kind, BoxKind::Block | BoxKind::InlineRoot)
+                        || !matches!(
+                            b.style.clone_display().inside(),
+                            DisplayInside::Flow | DisplayInside::FlowRoot
+                        )
+                        || !matches!(b.positioning, Positioning::Static | Positioning::Relative)
+                        || b.style.writing_mode.is_vertical()
+                        || b.style.get_box().float.is_floating()
+                        || b.style.get_column().is_multicol()
+                        || b.has_legend
+                        || b.inline.as_ref().is_some_and(|ic| !ic.boxes.is_empty())
+                        || !b.style.clone_contain().is_empty()
+                        || crate::anchor_position::has_references(b)
+                }))
+        {
+            return false;
+        }
+        for (id, style) in updates {
+            self.boxes[id].style = style;
+            if geometry {
+                let mut next = Some(id);
+                while let Some(key) = next {
+                    let b = &mut self.boxes[key];
+                    b.transplanted = false;
+                    b.cache.clear();
+                    next = b.parent;
+                }
+            }
+        }
+        let mut reused = Reused::default();
+        for b in self.boxes.values_mut() {
+            if let Some(text) = &mut b.inline {
+                reused.shaped += 1;
+                text.kept_lines = text.line_inputs.is_some();
+            }
+        }
+        crate::reuse::fingerprint(self);
+        if geometry {
+            crate::tree::perform_layout(self);
+            crate::query::place(self);
+        } else {
+            reused.laid_out = self.boxes.len();
+        }
+        reused.kept_lines = self
+            .boxes
+            .values()
+            .filter(|b| b.inline.as_ref().is_some_and(|i| i.kept_lines))
+            .count();
+        self.reused = reused;
+        true
+    }
+}

@@ -537,6 +537,11 @@ impl ShapedCache {
 }
 
 impl InlineContext {
+    pub(crate) fn direct_text_node(&self) -> Option<NodeId> {
+        let (brush, _) = self.ops.plain_text()?;
+        Some(node_of_brush(brush))
+    }
+
     /// Records what `items` push to Parley and shapes it, or takes the
     /// shaped text of an equal record from `shaped`.
     pub(crate) fn build(

@@ -130,6 +130,10 @@ impl State {
 }
 
 impl Generated {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.content.is_empty() && self.markers.is_empty()
+    }
+
     pub fn text(&self, el: NodeId, pseudo: Pseudo) -> Option<String> {
         self.content
             .get(&(el, pseudo == Pseudo::After))

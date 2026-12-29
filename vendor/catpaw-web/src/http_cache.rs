@@ -256,8 +256,19 @@ pub(crate) fn lookup(page: &PageState, request: &mut NetRequest, mut mode: Reque
             let entry = cache.remove(index);
             // Timers can advance a headless page's clock without an
             // equivalent sleep. Never let that prolong freshness.
-            let elapsed = (entry.received.elapsed().as_secs() as i64)
-                .max(((page.clock.peek() - entry.page_time) / 1000.) as i64);
+            let now = page.clock.peek();
+            let whole = ((now - entry.page_time) / 1000.).max(0.).floor();
+            // If subtraction rounded a complete second just below an
+            // integer, compare the next deadline on the same clock used
+            // by setTimeout. Never count a second before that instant.
+            let seconds = if now >= entry.page_time + (whole + 1.) * 1000. {
+                whole + 1.
+            } else if whole > 0. && now < entry.page_time + whole * 1000. {
+                whole - 1.
+            } else {
+                whole
+            };
+            let elapsed = (entry.received.elapsed().as_secs() as i64).max(seconds as i64);
             let age = entry.initial_age.saturating_add(elapsed);
             let seconds = |name| {
                 directive(&request.headers, name)

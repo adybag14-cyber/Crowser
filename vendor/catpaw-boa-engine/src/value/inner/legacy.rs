@@ -247,6 +247,16 @@ impl EnumBasedValue {
         }
     }
 
+    /// Borrow the object as long as this value is rooted. The result
+    /// cannot contain a reference into the temporary handle.
+    #[inline(always)]
+    pub(crate) fn with_object<R>(&self, read: impl FnOnce(&JsObject) -> R) -> Option<R> {
+        match self {
+            Self::Object(object) => Some(read(object)),
+            _ => None,
+        }
+    }
+
     /// Returns the value as a boxed `[JsSymbol]`.
     #[must_use]
     #[inline]

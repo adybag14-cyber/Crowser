@@ -53,6 +53,7 @@ mod concat;
 mod drop;
 mod filter;
 mod flat_map;
+mod grouped;
 mod map;
 mod take;
 
@@ -60,6 +61,7 @@ pub(crate) use concat::{Concat, IterableRecord};
 pub(crate) use drop::Drop;
 pub(crate) use filter::Filter;
 pub(crate) use flat_map::FlatMap;
+pub(crate) use grouped::grouped;
 pub(crate) use map::Map;
 pub(crate) use take::Take;
 
@@ -71,7 +73,16 @@ pub(crate) use take::Take;
 /// [spec]: https://tc39.es/ecma262/#sec-iterator-helper-objects
 #[derive(Debug, Finalize, Trace, JsData)]
 pub(crate) struct IteratorHelper {
-    pub(crate) coroutine: Option<NativeCoroutine>,
+    state: HelperState,
+}
+
+#[derive(Debug, Finalize, Trace)]
+#[boa_gc(unsafe_no_drop)]
+enum HelperState {
+    Start(NativeCoroutine),
+    Yield(NativeCoroutine),
+    Executing,
+    Completed,
 }
 
 impl IntrinsicObject for IteratorHelper {
@@ -105,67 +116,7 @@ impl IteratorHelper {
         _args: &[JsValue],
         context: &mut Context,
     ) -> JsResult<JsValue> {
-        // 1. Return ? GeneratorResume(this value, undefined, "Iterator Helper").
-
-        // `GeneratorResume ( generator, value, generatorBrand )`
-        // <https://tc39.es/ecma262/#sec-generatorresume>
-        //
-        // NOTE: This function might not map directly to the spec, since we're
-        // converting generators into state machines
-
-        // 1. Let state be ? GeneratorValidate(generator, generatorBrand).
-        let helper = Self::generator_validate(this)?;
-
-        // `GeneratorValidate ( generator, generatorBrand )`
-        // <https://tc39.es/ecma262/#sec-generatorvalidate>
-        //
-        // 4. Assert: generator has a [[GeneratorContext]] internal slot.
-        // 5. Let state be generator.[[GeneratorState]].
-        // 6. If state is executing, throw a TypeError exception.
-        // 7. Return state.
-        let coroutine = helper
-            .borrow_mut()
-            .data_mut()
-            .coroutine
-            .take()
-            .ok_or_else(|| {
-                js_error!(
-                    TypeError: "Iterator Helper is already executing"
-                )
-            })?;
-
-        // 3. Assert: state is either suspended-start or suspended-yield.
-        // 4. Let genContext be generator.[[GeneratorContext]].
-        // 5. Let methodContext be the running execution context.
-        // 6. Suspend methodContext.
-        // 7. Set generator.[[GeneratorState]] to executing.
-        // 8. Push genContext onto the execution context stack; genContext is now
-        //    the running execution context.
-        // 9. Resume the suspended evaluation of genContext using NormalCompletion(value)
-        //    as the result of the operation that suspended it. Let result be the
-        //    value returned by the resumed computation.
-        // 10. Assert: When we return here, genContext has already been removed
-        //     from the execution context stack and methodContext is the currently
-        //     running execution context.
-        //
-        // All these steps don't map directly to the spec, but we can consider
-        // the code below as "suspending" the underlying generator or returning
-        // if the result is available.
-        let result = match coroutine.call(CompletionRecord::Normal(JsValue::undefined()), context) {
-            ControlFlow::Continue(value) => Ok(create_iter_result_object(value, false, context)),
-            // 2. If state is completed, return CreateIteratorResultObject(undefined, true).
-            ControlFlow::Break(Ok(())) => Ok(create_iter_result_object(
-                JsValue::undefined(),
-                true,
-                context,
-            )),
-            ControlFlow::Break(Err(err)) => Err(err),
-        };
-
-        helper.borrow_mut().data_mut().coroutine = Some(coroutine);
-
-        // 11. Return ? result.
-        result
+        Self::resume(this, false, context)
     }
 
     /// `%IteratorHelperPrototype%.return ( )`
@@ -179,92 +130,68 @@ impl IteratorHelper {
         _args: &[JsValue],
         context: &mut Context,
     ) -> JsResult<JsValue> {
-        // 1. Let O be this value.
-        // 2. Perform ? RequireInternalSlot(O, [[UnderlyingIterators]]).
-        // 3. Assert: O has a [[GeneratorState]] internal slot.
-        // 4. If O.[[GeneratorState]] is suspended-start, then
-        //        a. Set O.[[GeneratorState]] to completed.
-        //        b. NOTE: Once a generator enters the completed state it never leaves it and its associated execution context is never resumed. Any execution state associated with O can be discarded at this point.
-        //        c. Perform ? IteratorCloseAll(O.[[UnderlyingIterators]], NormalCompletion(unused)).
-        //        d. Return CreateIteratorResultObject(undefined, true).
-        // 5. Let C be ReturnCompletion(undefined).
-        // 6. Return ? GeneratorResumeAbrupt(O, C, "Iterator Helper").
+        Self::resume(this, true, context)
+    }
 
-        // `GeneratorResumeAbrupt ( generator, abruptCompletion, generatorBrand )`
-        // <https://tc39.es/ecma262/#sec-generatorresumeabrupt>
-        //
-        // NOTE: This function might not map directly to the spec, since we're
-        // converting generators into state machines
-
-        // 1. Let state be ? GeneratorValidate(generator, generatorBrand).
+    /// Run the transformer without holding an object borrow across any
+    /// user call. An unstarted helper is already closed when return on
+    /// its underlying iterator runs. After the first yield the same call
+    /// runs with the helper executing and must reject reentrancy.
+    fn resume(this: &JsValue, closing: bool, context: &mut Context) -> JsResult<JsValue> {
         let helper = Self::generator_validate(this)?;
-
-        // `GeneratorValidate ( generator, generatorBrand )`
-        // <https://tc39.es/ecma262/#sec-generatorvalidate>
-        //
-        // 4. Assert: generator has a [[GeneratorContext]] internal slot.
-        // 5. Let state be generator.[[GeneratorState]].
-        // 6. If state is executing, throw a TypeError exception.
-        // 7. Return state.
-        let coroutine = helper
-            .borrow_mut()
-            .data_mut()
-            .coroutine
-            .take()
-            .ok_or_else(|| {
-                js_error!(
-                    TypeError: "Iterator Helper is already executing"
-                )
-            })?;
-
-        // 2. If state is suspended-start, then
-        //    a. Set generator.[[GeneratorState]] to completed.
-        //    b. NOTE: Once a generator enters the completed state it never leaves
-        //       it and its associated execution context is never resumed. Any
-        //       execution state associated with generator can be discarded at this point.
-        //    c. Set state to completed.
-        // 3. If state is completed, then
-        //    a. If abruptCompletion is a return completion, then
-        //       i. Return CreateIteratorResultObject(abruptCompletion.[[Value]], true).
-        //    b. Return ? abruptCompletion.
-        // 4. Assert: state is suspended-yield.
-        // 5. Let genContext be generator.[[GeneratorContext]].
-        // 6. Let methodContext be the running execution context.
-        // 7. Suspend methodContext.
-        // 8. Set generator.[[GeneratorState]] to executing.
-        // 9. Push genContext onto the execution context stack; genContext is now
-        //    the running execution context.
-        // 10. Resume the suspended evaluation of genContext using
-        //     abruptCompletion as the result of the operation that suspended it.
-        //     Let result be the Completion Record returned by the resumed
-        //     computation.
-        // 11. Assert: When we return here, genContext has already been removed
-        //     from the execution context stack and methodContext is the currently
-        //     running execution context.
-        //
-        // ... Delegate status tracking to each transformer.
-        let result = match coroutine.call(CompletionRecord::Return(JsValue::undefined()), context) {
-            // We technically would need to follow step 3.b here and return
-            // the yielded value, but our transformers shouldn't keep executing
-            // after calling `return`, so it's better to panic here to catch bugs.
+        let coroutine = {
+            let mut object = helper.borrow_mut();
+            let slot = &mut object.data_mut().state;
+            match slot {
+                HelperState::Completed => {
+                    return Ok(create_iter_result_object(
+                        JsValue::undefined(),
+                        true,
+                        context,
+                    ));
+                }
+                HelperState::Executing => {
+                    return Err(js_error!(TypeError: "Iterator Helper is already executing"));
+                }
+                _ => {}
+            }
+            let active = if closing && matches!(slot, HelperState::Start(_)) {
+                HelperState::Completed
+            } else {
+                HelperState::Executing
+            };
+            match std::mem::replace(slot, active) {
+                HelperState::Start(op) | HelperState::Yield(op) => op,
+                _ => unreachable!(),
+            }
+        };
+        let request = if closing {
+            CompletionRecord::Return(JsValue::undefined())
+        } else {
+            CompletionRecord::Normal(JsValue::undefined())
+        };
+        let response = coroutine.call(request, context);
+        let yielded = !closing && matches!(&response, ControlFlow::Continue(_));
+        helper.borrow_mut().data_mut().state = if yielded {
+            HelperState::Yield(coroutine)
+        } else {
+            HelperState::Completed
+        };
+        match response {
+            ControlFlow::Continue(value) if !closing => {
+                Ok(create_iter_result_object(value, false, context))
+            }
             ControlFlow::Continue(_) => Err(PanicError::new(
                 "an iterator helper cannot yield after a return request",
             )
             .into()),
-            // Step 3.a
             ControlFlow::Break(Ok(())) => Ok(create_iter_result_object(
                 JsValue::undefined(),
                 true,
                 context,
             )),
-            // Step 3.b
-            ControlFlow::Break(Err(err)) => Err(err),
-        };
-
-        helper.borrow_mut().data_mut().coroutine = Some(coroutine);
-
-        // 12. Return ? result.
-        result
+            ControlFlow::Break(Err(error)) => Err(error),
+        }
     }
 
     /// [`GeneratorValidate ( generator, generatorBrand )`][spec]
@@ -279,8 +206,7 @@ impl IteratorHelper {
         // 2. Perform ? RequireInternalSlot(generator, [[GeneratorBrand]]).
         // 3. If generator.[[GeneratorBrand]] is not generatorBrand, throw a TypeError exception.
         //
-        // Slightly differs from the spec since we don't have a `[[GeneratorState]]`,
-        // and we defer checking for `Executing` to `Self::next` and `Self::return`.
+        // The state check runs in resume, before invoking user code.
         this.as_object()
             .and_then(|o| o.downcast::<Self>().ok())
             .ok_or_else(|| js_error!(TypeError: "Iterator Helper method called on non-object"))
@@ -303,7 +229,7 @@ impl IteratorHelper {
                 .iterator_prototypes()
                 .iterator_helper(),
             Self {
-                coroutine: Some(op),
+                state: HelperState::Start(op),
             },
         )
         .upcast()

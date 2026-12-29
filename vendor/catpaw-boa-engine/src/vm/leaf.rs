@@ -19,7 +19,69 @@ const MAX_STEPS: usize = 32;
 
 /// Contains only operands and numeric literals, never JavaScript heap data.
 #[derive(Debug, Clone)]
-pub(crate) struct Program(Box<[Step]>);
+pub(crate) struct Program(Box<[Step]>, Option<Direct>);
+
+/// A complete return expression over arguments, with no intermediate
+/// side effects. A failed guard falls back to the ordinary interpreter.
+#[derive(Debug, Clone, Copy)]
+enum Direct {
+    Argument(usize),
+    Field(usize, usize),
+    Binary(Opcode, usize, usize),
+    Constant(f64),
+}
+
+impl Direct {
+    fn lower(steps: &[Step]) -> Option<Self> {
+        let mut arguments = [None; MAX_REGS];
+        let mut i = 0;
+        while let Some(&Step::Arg(r, n)) = steps.get(i) {
+            arguments[usize::from(r)] = Some(n);
+            i += 1;
+        }
+        let rest = &steps[i..];
+        let (expression, tail) = if matches!(rest.first(), Some(Step::Accumulate(_))) {
+            (None, rest)
+        } else {
+            let (step, tail) = rest.split_first()?;
+            (Some(*step), tail)
+        };
+        let [
+            Step::Accumulate(result),
+            Step::CheckReturn,
+            Step::Return,
+            ..,
+        ] = tail
+        else {
+            return None;
+        };
+        let result = usize::from(*result);
+        match expression {
+            None => Some(Self::Argument(arguments[result]?)),
+            Some(Step::Read(dst, src, key)) if usize::from(dst) == result => {
+                Some(Self::Field(arguments[usize::from(src)]?, key))
+            }
+            Some(Step::Binary(op, dst, a, b)) if usize::from(dst) == result => Some(Self::Binary(
+                op,
+                arguments[usize::from(a)]?,
+                arguments[usize::from(b)]?,
+            )),
+            Some(Step::Number(dst, n)) if usize::from(dst) == result => Some(Self::Constant(n)),
+            _ => None,
+        }
+    }
+
+    fn evaluate(self, code: &CodeBlock, args: &[JsValue]) -> Option<JsValue> {
+        let undefined = JsValue::undefined();
+        let get = |n| args.get(n).unwrap_or(&undefined);
+        match self {
+            Self::Argument(n) => Some(get(n).clone()),
+            Self::Field(n, key) => Program::read(code, get(n), key),
+            Self::Binary(op, a, b) => Program::binary(op, get(a), get(b)),
+            Self::Constant(n) => Some(n.into()),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 enum Step {
@@ -115,24 +177,26 @@ impl Program {
                 }
             }
         }
-        Some(Self(steps.into_boxed_slice()))
+        let direct = Direct::lower(&steps);
+        Some(Self(steps.into_boxed_slice(), direct))
     }
 
     /// Early exits here can only drop local values. A cache miss, getter,
     /// proxy, exotic object or primitive receiver goes through normal Get.
     fn read(code: &CodeBlock, receiver: &JsValue, index: usize) -> Option<JsValue> {
-        let obj = receiver.as_object()?;
-        if !obj.is_ordinary() {
-            return None;
-        }
-        let obj = obj.try_borrow().ok()?;
-        let (_, slot) = code.ic.get(index)?.get(obj.shape())?;
-        if slot.attributes.contains(SlotAttributes::PROTOTYPE)
-            || slot.attributes.is_accessor_descriptor()
-        {
-            return None;
-        }
-        obj.properties().storage.get(slot.index as usize).cloned()
+        receiver.with_object(|obj| {
+            if !obj.is_ordinary() {
+                return None;
+            }
+            let obj = obj.try_borrow().ok()?;
+            let (_, slot) = code.ic.get(index)?.get(obj.shape())?;
+            if slot.attributes.contains(SlotAttributes::PROTOTYPE)
+                || slot.attributes.is_accessor_descriptor()
+            {
+                return None;
+            }
+            obj.properties().storage.get(slot.index as usize).cloned()
+        })?
     }
 
     fn binary(op: Opcode, lhs: &JsValue, rhs: &JsValue) -> Option<JsValue> {
@@ -159,6 +223,9 @@ impl Program {
     }
 
     fn evaluate(&self, code: &CodeBlock, args: &[JsValue]) -> Option<(JsValue, u32)> {
+        if let Some(expr) = self.1 {
+            return Some((expr.evaluate(code, args)?, self.0.len() as u32));
+        }
         let mut regs = [const { JsValue::undefined() }; MAX_REGS];
         let mut result = JsValue::undefined();
         let mut pc = 0;
@@ -197,12 +264,13 @@ impl Program {
 }
 
 impl Context {
-    /// Called only for synchronous host-to-JS calls with arguments in place.
+    /// Called before pushing the arguments of a synchronous host call.
+    /// Check the same prospective frame boundary as the normal call.
     /// The full interpreter handles deadline polls, coverage and tracing.
     pub(crate) fn try_leaf_callback(
         &mut self,
         function: &JsObject,
-        count: usize,
+        args: &[JsValue],
     ) -> Option<JsValue> {
         if cfg!(any(feature = "trace", feature = "fuzz"))
             || self.vm.journal.is_some()
@@ -214,14 +282,21 @@ impl Context {
         let code = function.codeblock();
         let program = code.leaf.get_or_init(|| Program::decode(code)).as_ref()?;
         self.check_runtime_limits().ok()?;
-        let stack = &mut self.vm.stack.stack;
-        let start = stack.len().checked_sub(count)?;
-        let base = start.checked_sub(CallFrame::FUNCTION_PROLOGUE as usize)?;
-        let (value, used) = program.evaluate(code, &stack[start..])?;
+        if self
+            .vm
+            .stack
+            .stack
+            .len()
+            .saturating_add(args.len())
+            .saturating_add(CallFrame::FUNCTION_PROLOGUE as usize)
+            >= self.vm.runtime_limits.stack_size_limit()
+        {
+            return None;
+        }
+        let (value, used) = program.evaluate(code, args)?;
         if self.deadline.is_some() {
             self.deadline_countdown -= used;
         }
-        stack.truncate(base);
         self.vm.set_return_value(JsValue::undefined());
         Some(value)
     }

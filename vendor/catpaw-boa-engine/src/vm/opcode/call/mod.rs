@@ -189,11 +189,12 @@ impl Call {
             .stack
             .calling_convention_get_function(argument_count.into());
 
-        let Some(object) = func.as_object() else {
-            return Err(Self::handle_not_callable());
-        };
-
-        object.__call__(argument_count.into()).resolve(context)?;
+        // The pending call owns the function before the interpreter
+        // can grow or replace the operand stack.
+        let pending = func
+            .with_object(|object| object.__call__(argument_count.into()))
+            .ok_or_else(Self::handle_not_callable)?;
+        pending.resolve(context)?;
 
         Ok(())
     }

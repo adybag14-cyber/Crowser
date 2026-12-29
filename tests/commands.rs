@@ -12517,3 +12517,289 @@ fn explicit_line_height_is_preserved_on_lines_with_only_inline_blocks() {
         json!([[0, 96], [81, 15], [96, 192], [177, 15], [273, 15]])
     );
 }
+
+#[test]
+fn cached_receiver_reads_finish_before_nested_getters_and_proxy_calls() {
+    let got = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><body>",
+        "--script",
+        r#"
+      const out=[];
+      let hits=0;
+      const base={get field(){
+        ++hits;
+        const target=this;
+        const nested=Array.from({length:100},(_,i)=>({i,owner:target}));
+        return nested.every(v=>v.owner===this)?this.value:-1;
+      }};
+      const middle=Object.create(base), object=Object.create(middle);
+      object.value=12;
+      function read(x){return x.field}
+      for(let i=0;i<100;i++){if(read(object)!==12)throw Error('stale receiver')}
+      const proxied=new Proxy(object,{get(t,k,r){if(k==='value')return 19;return Reflect.get(t,k,r)}});
+      out.push(read(proxied),hits);
+      Object.defineProperty(middle,'field',{get(){
+        delete middle.field;
+        return read(this)+1
+      },configurable:true});
+      out.push(read(object),read(object),hits);
+      function call(f,x){return f(x)}
+      const func=new Proxy(x=>x+1,{apply(t,self,args){
+        args.push(...new Array(8192).fill(2));
+        return Reflect.apply(t,self,args);
+      }});
+      out.push(call(func,14));
+      let failed=false;try{call(1,2)}catch(e){failed=e instanceof TypeError}
+      function size(x){return x.length}
+      out.push(failed,size("abc"),size([1,2,3,4]),size({length:5}),"k".toUpperCase());
+      out"#,
+    ]);
+    assert_eq!(got, json!([19, 101, 13, 12, 103, 15, true, 3, 4, 5, "K"]));
+}
+
+#[test]
+fn live_text_replacement_recomputes_heights_overflow_and_text_ownership() {
+    let output = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+    body{margin:0}main{position:relative;width:87px}p{margin:0;font:16px/20px monospace;overflow-wrap:anywhere}
+    .short p{width:55px}p[data-wide]{font-size:24px}
+    </style><main><p>alpha</p><p>beta</p><p>gamma</p></main>"#,
+        "--script",
+        r#"
+    const [a,b,c]=document.querySelectorAll("p"),host=a.parentNode;
+    const info=()=>[a.offsetHeight,b.getBoundingClientRect().top,c.offsetTop,host.offsetHeight];
+    const out=[info()];
+    a.textContent="abcdefghijabcdefghij";out.push(info());
+    const old=a.firstChild, other=b.firstChild;
+    b.replaceChildren(old);a.append(other);out.push(info(),a.textContent,b.textContent);
+    const r=new Range();r.selectNodeContents(old);
+    out.push(r.getBoundingClientRect().top>=b.getBoundingClientRect().top);
+    old.data="ok";out.push(info());
+    b.textContent="";out.push(info());
+    b.innerHTML="<span>two words</span>";a.textContent="hello";out.push(info());
+    host.className='short';a.textContent="abcdefghij";out.push(a.offsetHeight>=40);
+    a.setAttribute("data-wide","");out.push(getComputedStyle(a).fontSize);
+    out"#,
+    ]);
+    assert_eq!(
+        output,
+        json!([
+            [20, 20, 40, 60],
+            [60, 60, 80, 100],
+            [20, 20, 80, 100],
+            "beta",
+            "abcdefghijabcdefghij",
+            true,
+            [20, 20, 40, 60],
+            [20, 20, 20, 40],
+            [20, 20, 40, 60],
+            true,
+            "24px"
+        ])
+    );
+}
+
+#[test]
+fn simple_returns_and_array_like_reads_preserve_late_bindings() {
+    let got = json(&[
+        "eval",
+        "--html",
+        "<body>",
+        "--script",
+        r#"
+      const out=[];
+      const source={length:5};
+      let hits=0;
+      const keys=Array.from(source,(value,i)=>{
+        if(i===0){source[1]=3;Object.setPrototypeOf(source,{get 2(){hits++;return 4}})}
+        if(i===2)Object.setPrototypeOf(source,new Proxy({}, {get(t,k){return +k+10}}));
+        return value??'empty'
+      });
+      out.push(keys,hits);
+      let probes=0;
+      const values=Array.from({length:128},(_,i)=>({field:i+5}));
+      const read=v=>v.field;
+      values.map(read);
+      Object.defineProperty(values[19],'field',{get(){probes++;return 7}});
+      out.push(values.map(read).reduce((sum,n)=>sum+n,0),probes);
+      const take=(a,b=9)=>b;
+      out.push([1,2,3].map(take),[1,2,3].map((_,i)=>i),[1,2,3].map(()=>19));
+      let called=0;const numeric={valueOf(){called++;return 11}};
+      out.push([numeric,1].reduce((a,b)=>a+b),called);
+      let finish=0;try{[{}].map(x=>x.unknown.field)}catch(e){finish+=e instanceof TypeError}
+      out.push(finish);out"#,
+    ]);
+    assert_eq!(
+        got,
+        json!([
+            ["empty", 3, 4, 13, 14],
+            1,
+            8751,
+            1,
+            [0, 1, 2],
+            [0, 1, 2],
+            [19, 19, 19],
+            12,
+            1,
+            1
+        ])
+    );
+}
+
+#[test]
+fn repeated_box_style_updates_keep_line_breaks_and_offsets_fresh() {
+    let got = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+*{margin:0;padding:0}main{width:100px}p{width:10ch;font:16px/20px monospace;overflow-wrap:anywhere;background:blue}
+.narrow{width:5ch;background:red}.tall{min-height:70px}.gone{display:none}
+.inline{font-size:22px;background:green}.marker::after{content:'!'}
+</style><main><p>abcdeabcde</p><p>ok</p><p>end</p></main>"#,
+        "--script",
+        r#"const [a,b,c]=document.querySelectorAll("p"),host=a.parentNode;
+const geom=()=>[a.offsetHeight,b.offsetTop,c.offsetTop,host.offsetHeight];
+const out=[geom()];a.className="narrow";out.push(geom(),getComputedStyle(a).backgroundColor);
+b.style.height="36px";out.push(geom());a.className="tall";out.push(geom());
+b.style.backgroundColor="orange";out.push(geom(),getComputedStyle(b).backgroundColor);
+a.textContent="a";b.style.height="25px";a.className="";out.push(geom());
+a.className="gone";out.push(geom());a.className="narrow";out.push(geom());
+a.className="inline";out.push(getComputedStyle(a).fontSize);
+a.className="marker";out.push(getComputedStyle(a,"::after").content);
+a.className="";b.innerHTML="<span>words</span>";b.style.height="";out.push(geom());out"#,
+    ]);
+    assert_eq!(
+        got,
+        json!([
+            [20, 20, 40, 60],
+            [40, 40, 60, 80],
+            "rgb(255, 0, 0)",
+            [40, 40, 76, 96],
+            [70, 70, 106, 126],
+            [70, 70, 106, 126],
+            "rgb(255, 165, 0)",
+            [20, 20, 45, 65],
+            [0, 0, 25, 45],
+            [20, 20, 45, 65],
+            "22px",
+            "\"!\"",
+            [20, 20, 40, 60]
+        ])
+    );
+}
+
+#[test]
+fn iterator_consumers_validate_close_and_release_at_the_right_step() {
+    let got = json(&[
+        "eval",
+        "--html",
+        "<body>",
+        "--script",
+        r#"
+      const out=[], traced=[];
+      function source(values){
+        let i=0;
+        return {__proto__:Iterator.prototype,
+          get next(){traced.push('get'); return function(){return i>=values.length?{done:true}:{value:values[i++]}}},
+          return(){traced.push('close');return {}}
+        };
+      }
+      out.push(source([null,3,undefined,'x']).join({toString(){traced.push('string');return '|'}}));
+      out.push(source([NaN,0,NaN]).includes(NaN,1),source([1,2]).includes(1,Infinity));
+      try{source([]).includes(0,1.5)}catch(e){out.push(e.name)}
+      try{source([]).take(2**53)}catch(e){out.push(e.name)}
+      try{source([Symbol()]).join()}catch(e){out.push(e.name)}
+      out.push(source([])[Symbol.dispose]()===undefined,traced);
+      out.push([1,2,3].values().chunks(2).toArray());
+      out.push([1,2,3].values().windows(2,'allow-partial').toArray());
+      out.push([1,2,3].values().windows(4294967295,'allow-partial').toArray());
+      let x,closed=[];
+      const wrap=()=>Iterator.prototype.map.call({next(){return {value:1}},return(){
+          try{closed.push(x.next().done)}catch(e){closed.push(e.name)}return {}
+      }},v=>v);
+      x=wrap();x.return();x=wrap();x.next();x.return();out.push(closed,x.next().done);out"#,
+    ]);
+    assert_eq!(
+        got,
+        json!([
+            "|3||x",
+            true,
+            false,
+            "TypeError",
+            "RangeError",
+            "TypeError",
+            true,
+            [
+                "string", "get", "get", "close", "get", "close", "close", "get", "close", "close"
+            ],
+            [[1, 2], [3]],
+            [[1, 2], [2, 3]],
+            [[1, 2, 3]],
+            [true, "TypeError"],
+            true
+        ])
+    );
+}
+
+#[test]
+fn repeated_field_writes_observe_late_changes_to_ancestor_descriptors() {
+    let got = json(&[
+        "eval",
+        "--html",
+        "<body>",
+        "--script",
+        r#"
+      'use strict';
+      const out=[], a={}, b=Object.create(a);
+      function store(obj, value) {obj.token=value;return obj;}
+      function write(v) {const o=store(Object.create(b),v);return [o.token,Object.hasOwn(o,'token')];}
+      for(let n=0;n<64;n++)write(n);
+      const x=store(Object.create(b),1);
+      out.push(write('ok'),Object.keys(x),Object.getOwnPropertyDescriptor(x,'token'));
+      Object.defineProperty(a,'token',{set(v){out.push(['set',v,Object.hasOwn(this,'token')])},configurable:true});
+      out.push(write(2),store(x,3).token);
+      Object.defineProperty(a,'token',{value:4,writable:false,configurable:true});
+      try{write(5)}catch(e){out.push(e.name)}
+      delete a.token;out.push(write(6));
+      try{store(Object.preventExtensions(Object.create(b)),7)}catch(e){out.push(e.name)}
+      Object.setPrototypeOf(b,new Proxy({},{set(t,k,v,r){out.push([k,v]);return true}}));out.push(write(8));
+      const y={}; Object.freeze(y);try{store(y,9)}catch(e){out.push(e.name)}
+      const z=Object.create(null);out.push(store(z,10).token);out"#,
+    ]);
+    assert_eq!(
+        got,
+        json!([["ok",true],["token"],{"value":1,"writable":true,"enumerable":true,"configurable":true},
+        ["set",2,false],[null,false],3,"TypeError",[6,true],"TypeError",["token",8],[null,false],"TypeError",10])
+    );
+}
+
+#[test]
+fn eval_can_await_distant_timers_within_the_settle_budget() {
+    let value = json(&[
+        "eval",
+        "--html",
+        "<body>",
+        "--wait-until",
+        "load",
+        "--script",
+        r#"(async()=>{
+          const start=performance.now();
+          await new Promise(resolve=>setTimeout(resolve,1000));
+          await new Promise(resolve=>setTimeout(resolve,420));
+          return [42,performance.now()-start>=1420];
+        })()"#,
+    ]);
+    assert_eq!(value, json!([42, true]));
+    let got = json(&[
+        "eval",
+        "--html",
+        "<body><script>window.flag=false;setTimeout(()=>flag=true,1234)</script>",
+        "--script",
+        "flag",
+    ]);
+    assert_eq!(got, false);
+}

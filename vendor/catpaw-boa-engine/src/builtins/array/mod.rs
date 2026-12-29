@@ -565,6 +565,30 @@ impl Array {
         Ok(())
     }
 
+    /// A plain array-like object may have a length but no indexed
+    /// properties. Check again on every iteration: the mapper can add a
+    /// property or replace the prototype, including with a proxy.
+    fn from_index(source: &JsObject, index: u64, ctx: &mut Context) -> JsResult<JsValue> {
+        if index < u64::from(u32::MAX) && source.is_ordinary() {
+            let empty = |object: &JsObject| {
+                object
+                    .borrow()
+                    .properties()
+                    .index_property_keys()
+                    .next()
+                    .is_none()
+            };
+            if empty(source)
+                && source.prototype().is_none_or(|proto| {
+                    proto.is_ordinary() && proto.prototype().is_none() && empty(&proto)
+                })
+            {
+                return Ok(JsValue::undefined());
+            }
+        }
+        source.get(index, ctx)
+    }
+
     /// `Array.from(arrayLike)`
     ///
     /// The `Array.from()` static method creates a new,
@@ -632,7 +656,7 @@ impl Array {
             for k in 0..len {
                 // a. Let Pk be ! ToString(𝔽(k)).
                 // b. Let kValue be ? Get(arrayLike, Pk).
-                let k_value = array_like.get(k, context)?;
+                let k_value = Self::from_index(&array_like, k, context)?;
 
                 let mapped_value = if let Some(ref mapfn) = mapping {
                     // c. If mapping is true, then

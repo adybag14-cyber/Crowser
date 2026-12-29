@@ -18,6 +18,41 @@ fn set_by_name(
     context: &mut Context,
 ) -> JsResult<()> {
     let base_value = context.vm.get_register(base.into());
+    if u32::from(base) == u32::from(receiver)
+        && base_value.with_object(|object| {
+            if !object.is_ordinary() {
+                return false;
+            }
+            let ic = &context.vm.frame().code_block().ic[usize::from(index)];
+            let borrowed = object.borrow();
+            let shape = borrowed.shape();
+            let input = context.vm.get_register(value.into());
+            if let Some((_, slot)) = ic.get(shape) {
+                if slot.attributes.is_accessor_descriptor()
+                    || slot.attributes.contains(SlotAttributes::PROTOTYPE)
+                    || !slot.attributes.contains(SlotAttributes::WRITABLE)
+                {
+                    return false;
+                }
+                drop(borrowed);
+                object.borrow_mut().properties_mut().storage[slot.index as usize] = input.clone();
+                return true;
+            }
+            if borrowed.extensible
+                && let Some(shape) = ic.append_shape(shape)
+            {
+                drop(borrowed);
+                let mut data = object.borrow_mut();
+                let properties = data.properties_mut();
+                properties.shape = shape;
+                properties.storage.push(input.clone());
+                return true;
+            }
+            false
+        }) == Some(true)
+    {
+        return Ok(());
+    }
     let object = if let Some(object) = base_value.as_object() {
         object
     } else {
@@ -41,19 +76,6 @@ fn set_by_name(
                 setter.call_owned(&this, [arg], context)?;
                 return Ok(());
             }
-        } else if u32::from(base) == u32::from(receiver)
-            && !slot.attributes.is_accessor_descriptor()
-            && !slot.attributes.contains(SlotAttributes::PROTOTYPE)
-            && slot.attributes.contains(SlotAttributes::WRITABLE)
-            && object.is_ordinary()
-        {
-            // An own, writable data slot on an ordinary receiver needs no
-            // descriptor or transient copy of the receiver. In particular,
-            // an inherited data slot or super assignment must use [[Set]].
-            drop(object_borrowed);
-            object.borrow_mut().properties_mut().storage[slot_index] =
-                context.vm.get_register(value.into()).clone();
-            return Ok(());
         }
     }
     drop(object_borrowed);

@@ -312,12 +312,32 @@ pub(crate) fn update_layout(page: &PageState, engine: &mut StyleEngine, dom: &Do
                     scroll_offsets: &scroll_offsets,
                 };
                 // What did not change is taken from the last tree.
-                let previous = page.layouts.tree.borrow_mut().take();
-                let mut tree = LayoutTree::build_with_containment(
-                    input,
-                    previous,
-                    &page.layouts.containment.borrow(),
-                );
+                let mut previous = page.layouts.tree.borrow_mut().take();
+                let mut reused_flow = false;
+                let mut reused_style = false;
+                if pass == 0
+                    && !restyled.full
+                    && let Some((since, edits, scroll)) = current
+                    && edits == stamp.1
+                    && scroll == stamp.2
+                    && let Some(tree) = previous.as_mut()
+                {
+                    let state = page.layouts.containment.borrow();
+                    reused_flow = tree.update_flow_text(&input, &state, since, &restyled.elements);
+                    if !reused_flow {
+                        reused_style =
+                            tree.update_box_styles(&input, &state, since, &restyled.elements);
+                    }
+                }
+                let mut tree = if reused_flow || reused_style {
+                    previous.expect("updated live layout")
+                } else {
+                    LayoutTree::build_with_containment(
+                        input,
+                        previous,
+                        &page.layouts.containment.borrow(),
+                    )
+                };
                 if pass < 11 {
                     let states = tree.auto_visibility(
                         dom,
@@ -357,7 +377,7 @@ pub(crate) fn update_layout(page: &PageState, engine: &mut StyleEngine, dom: &Do
                 log_step("layout", started);
                 if stats_enabled() {
                     eprintln!(
-                        "[render] layout-reuse text-shaped={} text-kept={} boxes-kept={} lines-kept={}",
+                        "[render] layout-reuse text-shaped={} text-kept={} boxes-kept={} lines-kept={} flow-text={reused_flow} box-styles={reused_style}",
                         reused.reshaped, reused.shaped, reused.laid_out, reused.kept_lines
                     );
                 }

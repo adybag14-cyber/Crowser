@@ -323,6 +323,12 @@ impl JsValue {
         self.0.as_object()
     }
 
+    /// Inspect an object without acquiring another owning handle.
+    #[inline]
+    pub(crate) fn with_object<R>(&self, read: impl FnOnce(&JsObject) -> R) -> Option<R> {
+        self.0.with_object(read)
+    }
+
     /// Consumes the value and return the inner object if it was an object.
     ///
     /// # Examples
@@ -366,7 +372,7 @@ impl JsValue {
     #[inline]
     #[must_use]
     pub fn is_callable(&self) -> bool {
-        self.as_object().as_ref().is_some_and(JsObject::is_callable)
+        self.with_object(JsObject::is_callable).unwrap_or(false)
     }
 
     /// Returns the callable value if the value is callable, otherwise `None`.
@@ -431,9 +437,7 @@ impl JsValue {
     #[inline]
     #[must_use]
     pub fn is_constructor(&self) -> bool {
-        self.as_object()
-            .as_ref()
-            .is_some_and(JsObject::is_constructor)
+        self.with_object(JsObject::is_constructor).unwrap_or(false)
     }
 
     /// Returns the constructor if the value is a constructor, otherwise `None`.

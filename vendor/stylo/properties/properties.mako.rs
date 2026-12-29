@@ -1830,6 +1830,45 @@ impl ComputedValues {
         set
     }
 
+    /// Classify a restricted update to an existing CSS box. Compare all
+    /// physical longhands, including any added to this build in the future.
+    /// Only color of the background and size constraints may differ.
+    /// Some(true) needs layout, Some(false) can retain the existing geometry.
+    #[cfg(feature = "servo")]
+    pub fn compatible_box_update(&self, other: &Self) -> Option<bool> {
+        if self.writing_mode != other.writing_mode
+            || self.effective_zoom != other.effective_zoom
+            || self.flags != other.flags
+            || self.custom_properties() != other.custom_properties()
+            || self.visited_style().is_some() || other.visited_style().is_some()
+            || self.pseudo() != other.pseudo()
+        {
+            return None;
+        }
+        let mut resized = false;
+        <% dimensions = ("width", "height", "min_width", "max_width", "min_height", "max_height") %>
+        % for group in data.active_style_structs():
+        if !std::ptr::eq(self.get_${group.name_lower}(), other.get_${group.name_lower}()) {
+            % if any(p.ident in dimensions or p.ident == "background_color" for p in group.longhands):
+                % for p in group.longhands:
+                    % if not p.logical and p.ident in dimensions:
+            resized |= !self.${p.ident}_equals(other);
+                    % elif not p.logical and p.ident != "background_color":
+            if !self.${p.ident}_equals(other) { return None; }
+                    % endif
+                % endfor
+            % else:
+            if self.get_${group.name_lower}() != other.get_${group.name_lower}() {
+                return None;
+            }
+            % endif
+        }
+        % endfor
+        Some(resized)
+    }
+
+
+
     /// Create a `TransitionPropertyIterator` for this styles transition properties.
     pub fn transition_properties<'a>(&'a self) -> TransitionPropertyIterator<'a> {
         TransitionPropertyIterator::from_style(self)

@@ -67,6 +67,36 @@ struct PrototypePath {
     slot: Slot,
 }
 
+/// A repeated field initialization may reuse a shape transition, never
+/// the value being stored. Neither source nor destination roots an object.
+#[derive(Clone, Debug, Trace, Finalize)]
+struct Addition {
+    source: LayoutGuard,
+    parents: Vec<LayoutGuard>,
+    destination: WeakShape,
+}
+impl Addition {
+    fn parents_match(&self, shape: &Shape) -> bool {
+        let mut parent = shape.prototype();
+        for guard in &self.parents {
+            let Some(obj) = parent else {
+                return false;
+            };
+            if !obj.ordinary_set_path() {
+                return false;
+            }
+            let Ok(obj) = obj.try_borrow() else {
+                return false;
+            };
+            if !guard.matches(obj.shape()) {
+                return false;
+            }
+            parent = obj.shape().prototype();
+        }
+        parent.is_none()
+    }
+}
+
 /// An inline cache entry for a property access.
 #[derive(Clone, Debug, Trace, Finalize)]
 pub(crate) struct InlineCache {
@@ -80,6 +110,7 @@ pub(crate) struct InlineCache {
     #[unsafe_ignore_trace]
     pub(crate) megamorphic: Cell<bool>,
     path: GcRefCell<Option<Box<PrototypePath>>>,
+    addition: GcRefCell<Option<Box<Addition>>>,
     #[unsafe_ignore_trace]
     path_changes: Cell<u8>,
 }
@@ -106,8 +137,63 @@ impl InlineCache {
             entries: GcRefCell::new(ArrayVec::new()),
             megamorphic: Cell::new(false),
             path: GcRefCell::new(None),
+            addition: GcRefCell::new(None),
             path_changes: Cell::new(0),
         }
+    }
+
+    /// Return the shared shape for adding this name to an extensible
+    /// ordinary receiver. Its *whole* prototype chain must still agree
+    /// that the name is absent. Even a late non-writable property or
+    /// inherited setter must go through the regular Set algorithm.
+    pub(crate) fn append_shape(&self, shape: &Shape) -> Option<Shape> {
+        if !shape.is_shared() {
+            return None;
+        }
+        if let Some(guard) = self.addition.borrow().as_ref()
+            && guard.source.matches(shape)
+            && guard.parents_match(shape)
+            && let Some(result) = guard.destination.upgrade()
+        {
+            return Some(result);
+        }
+        if self.path_changes.get() >= 8 {
+            return None;
+        }
+        self.path_changes.set(self.path_changes.get() + 1);
+        let key: PropertyKey = self.name.clone().into();
+        if !matches!(key, PropertyKey::String(_)) || shape.lookup(&key).is_some() {
+            return None;
+        }
+        let mut parent = shape.prototype();
+        let mut parents = Vec::with_capacity(2);
+        while let Some(obj) = parent {
+            if parents.len() >= 6 || !obj.ordinary_set_path() {
+                return None;
+            }
+            let obj = obj.try_borrow().ok()?;
+            let ancestor = obj.shape();
+            if ancestor.lookup(&key).is_some() {
+                return None;
+            }
+            parents.push(LayoutGuard::capture(ancestor));
+            parent = ancestor.prototype();
+        }
+        let target =
+            shape.insert_property_transition(crate::object::shape::shared_shape::TransitionKey {
+                property_key: key,
+                attributes: SlotAttributes::WRITABLE
+                    | SlotAttributes::CONFIGURABLE
+                    | SlotAttributes::ENUMERABLE,
+            });
+        if target.is_shared() {
+            *self.addition.borrow_mut() = Some(Box::new(Addition {
+                source: LayoutGuard::capture(shape),
+                parents,
+                destination: (&target).into(),
+            }));
+        }
+        Some(target)
     }
 
     /// Capture a short ordinary chain after a slow lookup. Reread the

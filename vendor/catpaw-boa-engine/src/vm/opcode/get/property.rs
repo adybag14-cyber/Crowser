@@ -16,60 +16,53 @@ fn get_by_name<const LENGTH: bool>(
     ),
     context: &mut Context,
 ) -> JsResult<()> {
-    // Borrow the base register until the lookup is known to need JS.
-    // A data property hit never has to clone the receiver.
-    let object = context.vm.get_register(object.into());
-    if LENGTH {
-        if let Some(object) = object.as_object()
-            && object.is_array()
-        {
-            let value = object.borrow().properties().storage[0].clone();
-            context.vm.set_register(dst.into(), value);
-            return Ok(());
-        } else if let Some(string) = object.as_string() {
-            // NOTE: Since we’re using the prototype returned directly by `base_class()`,
-            //       we need to handle string primitives separately due to the
-            //       string exotic internal methods.
+    let base = context.vm.get_register(object.into());
+    let ic = &context.vm.frame().code_block.ic[usize::from(index)];
+    let cached = |object: &crate::JsObject| -> Option<(JsValue, bool)> {
+        let borrowed = object.borrow();
+        if LENGTH && object.is_array() {
+            return Some((borrowed.properties().storage[0].clone(), false));
+        }
+        if let Some((shape, slot)) = ic.get(borrowed.shape()) {
+            let value = if slot.attributes.contains(SlotAttributes::PROTOTYPE) {
+                let prototype = shape.prototype()?;
+                prototype
+                    .borrow()
+                    .properties()
+                    .storage
+                    .get(slot.index as usize)?
+                    .clone()
+            } else {
+                borrowed
+                    .properties()
+                    .storage
+                    .get(slot.index as usize)?
+                    .clone()
+            };
+            return Some((value, slot.attributes.has_get()));
+        }
+        ic.read_path(object, borrowed.shape())
+    };
+
+    // On a data hit the stack register keeps the receiver alive. A
+    // getter or ordinary slow lookup executes only after this loan ends.
+    let primitive;
+    let hit = if let Some(value) = base.with_object(cached) {
+        primitive = None;
+        value
+    } else {
+        if LENGTH && let Some(text) = base.as_string() {
             context
                 .vm
-                .set_register(dst.into(), (string.len() as u32).into());
+                .set_register(dst.into(), (text.len() as u32).into());
             return Ok(());
         }
-    }
-
-    // OPTIMIZATION:
-    //    Instead of calling `to_object()`, which creates a temporary wrapper object for primitive
-    //    values (e.g., numbers, strings, booleans) just to query their prototype chain.
-    //
-    //    To prevent the creation of a temporary JsObject, we directly retrieve the prototype that
-    //    `to_object()` would produce, such as `Number.prototype`, `String.prototype`, etc.
-    let object = object.base_class(context)?;
-
-    let ic = &context.vm.frame().code_block().ic[usize::from(index)];
-    let object_borrowed = object.borrow();
-    if let Some((shape, slot)) = ic.get(object_borrowed.shape()) {
-        let mut result = if slot.attributes.contains(SlotAttributes::PROTOTYPE) {
-            let prototype = shape.prototype().expect("prototype should have value");
-            let prototype = prototype.borrow();
-            prototype.properties().storage[slot.index as usize].clone()
-        } else {
-            object_borrowed.properties().storage[slot.index as usize].clone()
-        };
-
-        drop(object_borrowed);
-        if slot.attributes.has_get() && result.is_object() {
-            result = result.as_object().expect("should contain getter").call(
-                &context.vm.get_register(receiver.into()).clone(),
-                &[],
-                context,
-            )?;
-        }
-        context.vm.set_register(dst.into(), result);
-        return Ok(());
-    }
-
-    if let Some((mut value, is_getter)) = ic.read_path(&object, object_borrowed.shape()) {
-        drop(object_borrowed);
+        let proto = base.base_class(context)?;
+        let value = cached(&proto);
+        primitive = Some(proto);
+        value
+    };
+    if let Some((mut value, is_getter)) = hit {
         if is_getter && let Some(getter) = value.as_object() {
             let this = context.vm.get_register(receiver.into()).clone();
             value = getter.call(&this, &[], context)?;
@@ -77,8 +70,7 @@ fn get_by_name<const LENGTH: bool>(
         context.vm.set_register(dst.into(), value);
         return Ok(());
     }
-    drop(object_borrowed);
-
+    let object = primitive.unwrap_or_else(|| base.as_object().expect("checked object receiver"));
     let key: PropertyKey = ic.name.clone().into();
 
     let receiver = context.vm.get_register(receiver.into()).clone();

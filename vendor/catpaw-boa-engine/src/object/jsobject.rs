@@ -1099,6 +1099,14 @@ impl<T: NativeObject> JsObject<T> {
             )
     }
 
+    /// Prototype traversal for a new data property can only skip
+    /// objects implementing ordinary property lookup and assignment.
+    #[inline]
+    pub(crate) fn ordinary_set_path(&self) -> bool {
+        self.ordinary_name_lookup()
+            && fn_addr_eq(self.vtable().__set__, ORDINARY_INTERNAL_METHODS.__set__)
+    }
+
     pub(crate) fn vtable(&self) -> &'static InternalObjectMethods {
         self.inner.vtable
     }

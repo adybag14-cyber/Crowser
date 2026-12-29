@@ -8,6 +8,7 @@ use crate::{
             IteratorRecord, get_iterator_direct, if_abrupt_close_iterator,
             iterator_helper::{self, IteratorHelper},
         },
+        number::Number,
     },
     context::intrinsics::Intrinsics,
     js_error, js_string,
@@ -52,6 +53,11 @@ impl IntrinsicObject for Iterator {
             .static_method(Self::some, js_string!("some"), 1)
             .static_method(Self::every, js_string!("every"), 1)
             .static_method(Self::find, js_string!("find"), 1)
+            .static_method(Self::dispose, JsSymbol::dispose(), 0)
+            .static_method(Self::includes, js_string!("includes"), 1)
+            .static_method(Self::join, js_string!("join"), 1)
+            .static_method(Self::chunks, js_string!("chunks"), 1)
+            .static_method(Self::windows, js_string!("windows"), 1)
             .static_accessor(
                 JsSymbol::to_string_tag(),
                 Some(get_to_string_tag),
@@ -64,9 +70,6 @@ impl IntrinsicObject for Iterator {
                 Some(set_constructor),
                 Attribute::CONFIGURABLE,
             );
-
-        #[cfg(feature = "experimental")]
-        let builder = builder.static_method(Self::includes, js_string!("includes"), 1);
 
         builder.build();
     }
@@ -315,16 +318,18 @@ impl Iterator {
         // 7. Let integerLimit be ! ToIntegerOrInfinity(numLimit).
         let integer_limit = IntegerOrInfinity::from(num_limit);
 
-        // 8. If integerLimit < 0, then
+        // 8. Reject negative or unsafe finite integer limits.
         let integer_limit = match integer_limit {
-            IntegerOrInfinity::Integer(n) if n >= 0 => Some(n as u64),
+            IntegerOrInfinity::Integer(n) if (0..=Number::MAX_SAFE_INTEGER as i64).contains(&n) => {
+                Some(n as u64)
+            }
             IntegerOrInfinity::PositiveInfinity => None,
             _ => {
                 // a. Let error be ThrowCompletion(a newly created RangeError object).
                 // b. Return ? IteratorClose(iterated, error).
                 return iterated.close(
                     Err(js_error!(
-                        RangeError: "Iterator.prototype.take: limit cannot be negative"
+                        RangeError: "Iterator.prototype.take: limit out of range"
                     )),
                     context,
                 );
@@ -376,16 +381,18 @@ impl Iterator {
         // 7. Let integerLimit be ! ToIntegerOrInfinity(numLimit).
         let integer_limit = IntegerOrInfinity::from(num_limit);
 
-        // 8. If integerLimit < 0, then
+        // 8. Reject negative or unsafe finite integer limits.
         let integer_limit = match integer_limit {
-            IntegerOrInfinity::Integer(n) if n >= 0 => Some(n as u64),
+            IntegerOrInfinity::Integer(n) if (0..=Number::MAX_SAFE_INTEGER as i64).contains(&n) => {
+                Some(n as u64)
+            }
             IntegerOrInfinity::PositiveInfinity => None,
             _ => {
                 // a. Let error be ThrowCompletion(a newly created RangeError object).
                 // b. Return ? IteratorClose(iterated, error).
                 return iterated.close(
                     Err(js_error!(
-                        RangeError: "Iterator.prototype.drop: limit cannot be negative"
+                        RangeError: "Iterator.prototype.drop: limit out of range"
                     )),
                     context,
                 );
@@ -442,72 +449,129 @@ impl Iterator {
         Ok(helper.into())
     }
 
-    // ==================== Prototype Methods — Eager (Consuming) ====================
+    fn chunks(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+        Self::grouped(this, args, false, context)
+    }
 
-    /// `Iterator.prototype.includes ( searchElement [, skippedElements ] )`
-    #[cfg(feature = "experimental")] // Stage 2.7 iterator-includes proposal
-    fn includes(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-        // 1. Let O be the this value.
-        // 2. If O is not an Object, throw a TypeError exception.
-        let obj = this.as_object().ok_or_else(
-            || js_error!(TypeError: "Iterator.prototype.includes called on non-object"),
-        )?;
+    fn windows(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+        Self::grouped(this, args, true, context)
+    }
 
-        // 3. Let iterated be the Iterator Record { [[Iterator]]: O, [[NextMethod]]: undefined, [[Done]]: false }.
-        let iterated = IteratorRecord::new(obj.clone(), JsValue::undefined());
-
-        let search_element = args.get_or_undefined(0);
-
-        // 4. If skippedElements is undefined, then
-        // a. Let toSkip be 0.
-        // 5. Else,
-        // a. If skippedElements is not one of +∞𝔽, -∞𝔽, or an integral Number, then
-        // i. Let error be ThrowCompletion(a newly created TypeError object).
-        // ii. Return ? IteratorClose(iterated, error).
-        // b. Let toSkip be the extended mathematical value of skippedElements.
-        let to_skip = match args.get_or_undefined(1).map(JsValue::as_number) {
-            // Step 4.a
-            None => 0,
-            // Step 5.b
-            Some(Some(number)) if !number.is_nan() => {
-                number.clamp(i64::MIN as f64, i64::MAX as f64) as i64
-            }
-            // Step 5.a
-            _ => {
-                let error = js_error!(TypeError: "skippedElements must be a number");
-                return iterated.close(Err(error), context);
-            }
+    fn grouped(
+        this: &JsValue,
+        args: &[JsValue],
+        sliding: bool,
+        context: &mut Context,
+    ) -> JsResult<JsValue> {
+        let source = this
+            .as_object()
+            .ok_or_else(|| js_error!(TypeError: "expected an iterator"))?;
+        let record = IteratorRecord::new(source, JsValue::undefined());
+        let Some(size) = args
+            .get_or_undefined(0)
+            .as_number()
+            .filter(|n| n.fract() == 0.)
+        else {
+            return record.close(
+                Err(js_error!(TypeError: "size must be an integer")),
+                context,
+            );
         };
-
-        // 6. If toSkip < 0, then
-        if to_skip < 0 {
-            // a. Let error be ThrowCompletion(a newly created RangeError object).
-            let error = js_error!(RangeError: "skippedElements must be a positive number");
-            // b. Return ? IteratorClose(iterated, error).
-            return iterated.close(Err(error), context);
+        if !(1.0..=f64::from(u32::MAX)).contains(&size) {
+            return record.close(Err(js_error!(RangeError: "size out of range")), context);
         }
-
-        // 7. Let skipped be 0.
-        let mut skipped = 0;
-
-        // 8. Set iterated to ? GetIteratorDirect(O).
-        let mut iterated = get_iterator_direct(&obj, context)?;
-
-        // 9. Repeat,
-        while let Some(value) = iterated.step_value(context)? {
-            // a. Let value be ? IteratorStepValue(iterated).
-            // b. If value is done, return false.
-            // c. If skipped < toSkip, then
-            if skipped < to_skip {
-                // i. Set skipped to skipped + 1.
-                skipped += 1;
-            // d. Else if SameValueZero(value, searchElement) is true, then
-            } else if JsValue::same_value_zero(&value, search_element) {
-                // i. Return ? IteratorClose(iterated, NormalCompletion(true)).
-                return iterated.close(Ok(true.into()), context);
+        let mut partial = !sliding;
+        if sliding {
+            let option = args.get_or_undefined(1);
+            if option == &JsValue::from(js_string!("allow-partial")) {
+                partial = true;
+            } else if !option.is_undefined() && option != &JsValue::from(js_string!("only-full")) {
+                return record.close(
+                    Err(js_error!(TypeError: "invalid undersized window policy")),
+                    context,
+                );
             }
         }
-        // Step 9.b. return false
+        let iter = get_iterator_direct(record.iterator(), context)?;
+        let op = iterator_helper::grouped(iter, size as usize, sliding, partial);
+        Ok(IteratorHelper::create(op, context).into())
+    }
+
+    /// Invoke return with the original receiver and no arguments. Unlike
+    /// IteratorClose, disposal ignores the result, even a primitive one.
+    fn dispose(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+        if let Some(f) = this.get_method(js_string!("return"), context)? {
+            f.call(this, &[], context)?;
+        }
+        Ok(JsValue::undefined())
+    }
+
+    /// String conversion can run user code. Close when converting the
+    /// separator or a value fails, but not on an error from the iterator.
+    fn join(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+        let source = this
+            .as_object()
+            .ok_or_else(|| js_error!(TypeError: "join requires an iterator"))?;
+        let record = IteratorRecord::new(source, JsValue::undefined());
+        let arg = args.get_or_undefined(0);
+        let separator = if arg.is_undefined() {
+            js_string!(",")
+        } else {
+            if_abrupt_close_iterator!(arg.to_string(context), record, context)
+        };
+        let mut iter = get_iterator_direct(record.iterator(), context)?;
+        let mut parts = Vec::new();
+        while let Some(value) = iter.step_value(context)? {
+            if !parts.is_empty() {
+                parts.push(separator.clone());
+            }
+            let part = if value.is_null_or_undefined() {
+                js_string!()
+            } else {
+                if_abrupt_close_iterator!(value.to_string(context), iter, context)
+            };
+            parts.push(part);
+        }
+        Ok(js_string!(&parts[..]).into())
+    }
+
+    /// Search a direct iterator using SameValueZero. Validate the optional
+    /// skip count without coercion before fetching next.
+    fn includes(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+        let source = this
+            .as_object()
+            .ok_or_else(|| js_error!(TypeError: "includes requires an iterator"))?;
+        let record = IteratorRecord::new(source, JsValue::undefined());
+        let target = args.get_or_undefined(0);
+        let skip = args.get_or_undefined(1);
+        let mut left = if skip.is_undefined() {
+            0.
+        } else {
+            let Some(n) = skip
+                .as_number()
+                .filter(|n| n.is_infinite() || n.fract() == 0.)
+            else {
+                return record.close(
+                    Err(js_error!(TypeError: "skip count must be an integer or infinity")),
+                    context,
+                );
+            };
+            if n < 0. || n.is_finite() && n > Number::MAX_SAFE_INTEGER {
+                return record.close(
+                    Err(js_error!(RangeError: "skip count out of range")),
+                    context,
+                );
+            }
+            n
+        };
+        let mut iter = get_iterator_direct(record.iterator(), context)?;
+        while let Some(value) = iter.step_value(context)? {
+            if left > 0. {
+                left -= 1.;
+            } else if JsValue::same_value_zero(&value, target) {
+                return iter.close(Ok(true.into()), context);
+            }
+        }
         Ok(false.into())
     }
 
