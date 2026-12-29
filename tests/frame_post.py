@@ -13,10 +13,10 @@ class FramePost(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
-    def respond(self, text, media="text/html"):
+    def respond(self, text, media="text/html", charset="utf-8"):
         data=text.encode()
         self.send_response(200)
-        self.send_header("Content-Type",media+"; charset=utf-8")
+        self.send_header("Content-Type",media+"; charset="+charset)
         self.send_header("Content-Length",str(len(data)))
         self.end_headers()
         try:
@@ -25,6 +25,19 @@ class FramePost(BaseHTTPRequestHandler):
             pass
 
     def do_GET(self):
+        if self.path=="/encoded":
+            self.respond(r"""<!doctype html><body>
+              <form method=post target=output accept-charset=UTF-8>
+                <input name=q value="&#229;"><button type=submit>Send</button>
+              </form><script>
+               const dest=document.createElement('iframe');
+               dest.name='output';
+               document.body.append(dest);
+               document.querySelector("button").formAction='/check?value=\u00e5';
+               document.querySelector("button").click();
+               dest.onload=()=>{window.reply=dest.contentDocument.body.textContent.trim()};
+              </script>""",charset="windows-1252")
+            return
         if self.path=="/replace":
             self.respond("""<!doctype html><body><script>
               window.observed=[];
@@ -93,6 +106,9 @@ class FramePost(BaseHTTPRequestHandler):
 
     def do_POST(self):
         self.server.payload=self.rfile.read(int(self.headers["Content-Length"]))
+        if self.path.startswith("/check?"):
+            self.respond(self.path,"text/plain")
+            return
         if not self.server.release.wait(2):
             self.server.stalled=True
         self.respond("received &#9733; <b>literal</b> &amp;","text/plain")
@@ -123,4 +139,10 @@ if __name__=="__main__":
             raise RuntimeError((run.stdout[:256],run.stderr[-256:]))
         seen=json.loads(run.stdout)["data"]
         assert not server.stalled and seen==["finished"],seen
+        run=subprocess.run([str(Path(sys.argv[1]).resolve()),"eval",base+"/encoded","--json",
+                            "--wait-function","self.reply!==undefined","--timeout","6100","--script","reply"],
+                           capture_output=True,timeout=10,check=True)
+        assert json.loads(run.stdout)["data"]=="/check?value=%E5",run.stdout[:256]
+        assert server.payload==b"q=%C3%A5",server.payload
+        print("Action URL and request body follow their respective encodings")
         print("Named POST target and pre-load GET replacement each reported exactly one response")

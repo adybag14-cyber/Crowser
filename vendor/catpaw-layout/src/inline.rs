@@ -10,7 +10,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use slotmap::SecondaryMap;
+use crate::node_table::NodeTable;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
@@ -822,8 +822,8 @@ struct Pusher<'a> {
     styles: &'a StyleEngine,
     /// The boxes made so far: an element in here met inside an inline
     /// element is an atomic box to place on the line.
-    inline_styles: &'a mut SecondaryMap<NodeId, Arc<ComputedValues>>,
-    first_letters: &'a mut SecondaryMap<NodeId, Arc<ComputedValues>>,
+    inline_styles: &'a mut NodeTable<Arc<ComputedValues>>,
+    first_letters: &'a mut NodeTable<Arc<ComputedValues>>,
     first: Option<Arc<ComputedValues>>,
     boxes: &'a mut Vec<BoxId>,
     /// What is pushed to Parley.

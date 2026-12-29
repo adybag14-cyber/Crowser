@@ -25,6 +25,8 @@ pub mod gaps;
 mod generated;
 mod inline;
 mod motion;
+mod node_table;
+use node_table::NodeTable;
 pub mod projection;
 mod query;
 mod reuse;
@@ -260,16 +262,16 @@ pub struct LayoutTree {
     needs_backdrop: bool,
     has_text_trim: bool,
     /// The principal box of each element that has one.
-    pub(crate) node_box: SecondaryMap<NodeId, BoxId>,
+    pub(crate) node_box: NodeTable<BoxId>,
     /// The inline formatting context each inline element and text node
     /// takes part in.
-    pub(crate) inline_owner: SecondaryMap<NodeId, BoxId>,
+    pub(crate) inline_owner: NodeTable<BoxId>,
     /// In-flow blocks can split an inline element across formatting contexts.
     pub(crate) split_inlines: HashMap<NodeId, Vec<BoxId>>,
     /// The computed style each inline element and text node was shaped
     /// with (a text node's is its parent's), for painting.
-    pub(crate) inline_styles: SecondaryMap<NodeId, Arc<ComputedValues>>,
-    pub(crate) first_letters: SecondaryMap<NodeId, Arc<ComputedValues>>,
+    pub(crate) inline_styles: NodeTable<Arc<ComputedValues>>,
+    pub(crate) first_letters: NodeTable<Arc<ComputedValues>>,
     pub(crate) generated: generated::Generated,
     pub(crate) viewport: Viewport,
     pub(crate) fonts: StdArc<Mutex<Fonts>>,
@@ -354,7 +356,11 @@ impl LayoutTree {
             auto_candidates: Vec::new(),
             size_candidates: Vec::new(),
             axes: stylo_taffy::Axes::Horizontal,
-            boxes: SlotMap::with_key(),
+            // A replacement often has the same number of boxes. Cap the
+            // reservation so a single large document cannot dictate capacity.
+            boxes: SlotMap::with_capacity_and_key(
+                reuse.as_ref().map_or(0, |r| r.box_count().min(4096)),
+            ),
             root: None,
             propagated_body: None,
             oof_root: Vec::new(),
@@ -378,11 +384,11 @@ impl LayoutTree {
             transformed_branches: Default::default(),
             needs_backdrop: false,
             has_text_trim: false,
-            node_box: SecondaryMap::new(),
-            inline_owner: SecondaryMap::new(),
+            node_box: NodeTable::default(),
+            inline_owner: NodeTable::default(),
             split_inlines: HashMap::new(),
-            inline_styles: SecondaryMap::new(),
-            first_letters: SecondaryMap::new(),
+            inline_styles: NodeTable::default(),
+            first_letters: NodeTable::default(),
             generated: generated::Generated::default(),
             viewport: input.viewport,
             fonts: input.fonts.clone(),

@@ -121,6 +121,8 @@ pub struct Event {
     pub canceled: bool,
     pub in_passive_listener: bool,
     pub dispatching: bool,
+    /// Whether a listener threw during the current or most recent dispatch.
+    listener_failed: bool,
     pub initialized: bool,
     pub trusted: bool,
     /// Milliseconds since the time origin.
@@ -167,6 +169,7 @@ impl Event {
             canceled: false,
             in_passive_listener: false,
             dispatching: false,
+            listener_failed: false,
             initialized: true,
             trusted: false,
             time_stamp,
@@ -860,7 +863,12 @@ fn invoke(
                 let _ = cx.page.with::<Event, _>(event, Event::cancel);
             }
             Ok(_) => {}
-            Err(e) => cx.report_exception(&e),
+            Err(e) => {
+                let _ = cx
+                    .page
+                    .with::<Event, _>(event, |e| e.listener_failed = true);
+                cx.report_exception(&e);
+            }
         }
         cx.page.current_event.set(previous);
         let stop = cx
@@ -875,8 +883,40 @@ fn invoke(
 
 /// Dispatches `event` at `target`. Returns `false` if it was canceled.
 pub fn dispatch(cx: &mut Cx<'_>, target: EventTargetRef, event: ObjectId) -> bool {
+    dispatch_path(cx, target, event, &[])
+}
+
+/// Requests retain their original target while propagating through their
+/// transaction and connection. A thrown listener has a distinct default
+/// action from an uncanceled constraint error.
+pub fn dispatch_database_event(
+    cx: &mut Cx<'_>,
+    target: ObjectId,
+    event: ObjectId,
+    parents: &[ObjectId],
+) -> (bool, bool) {
+    let parents: Vec<_> = parents
+        .iter()
+        .copied()
+        .map(EventTargetRef::Object)
+        .collect();
+    let proceed = dispatch_path(cx, EventTargetRef::Object(target), event, &parents);
+    let threw = cx
+        .page
+        .try_with::<Event, _>(event, |e| e.listener_failed)
+        .unwrap_or(false);
+    (proceed, threw)
+}
+
+fn dispatch_path(
+    cx: &mut Cx<'_>,
+    target: EventTargetRef,
+    event: ObjectId,
+    parents: &[EventTargetRef],
+) -> bool {
     let Ok((type_, bubbles, composed)) = cx.page.with::<Event, _>(event, |e| {
         e.dispatching = true;
+        e.listener_failed = false;
         e.target = Some(target);
         (e.type_.clone(), e.bubbles, e.composed)
     }) else {
@@ -906,6 +946,7 @@ pub fn dispatch(cx: &mut Cx<'_>, target: EventTargetRef, event: ObjectId) -> boo
         &mut closed_ranges,
         &mut shadows,
     );
+    path.extend(parents.iter().copied().map(|ancestor| (ancestor, target)));
     if composed && let EventTargetRef::Node(node) = target {
         let source =
             cx.page

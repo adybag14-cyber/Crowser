@@ -1,4 +1,4 @@
-(DOMException, objectToString, errorConstructors, port, pipes, wasm, canvas) => {
+(DOMException, objectToString, errorConstructors, port, pipes, wasm, canvas, files) => {
   "use strict";
   // The structured clone algorithm for values that stay in this realm.
   const transfer = ArrayBuffer.prototype.transfer;
@@ -123,8 +123,18 @@
         }
         case "ImageBitmap":
           return remember(canvas("clone",input));
+        case "DOMRect":
+          return remember(new DOMRect(input.x,input.y,input.width,input.height));
+        case "DOMRectReadOnly":
+          return remember(new DOMRectReadOnly(input.x,input.y,input.width,input.height));
+        case "DOMMatrix": return remember(DOMMatrix.fromMatrix(input));
+        case "DOMMatrixReadOnly": return remember(DOMMatrixReadOnly.fromMatrix(input));
+        case "DOMPoint": return remember(DOMPoint.fromPoint(input));
+        case "DOMPointReadOnly": return remember(DOMPointReadOnly.fromPoint(input));
         case "DOMException":
           return remember(new DOMException(input.message, input.name));
+        case "FileList":
+          return remember(files(files(input).map(clone)));
         case "File":
           return remember(new File([input], input.name, {type: input.type, lastModified: input.lastModified}));
         case "WebAssembly.Module":

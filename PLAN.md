@@ -832,3 +832,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [ ] Recheck timing with balanced browser order, paired build comparisons, full WPT and control-only counts. Verify scope, storage use and fast-forward history.
 
 - [x] Record [dev.7 timings and outputs](bench/js/0.3.1-dev.7/README.md), [direct build comparison](bench/js/0.3.1-dev.7/PAIRED.md) and [the async supplement](bench/js/0.3.1-dev.7/ASYNC.md). Keep the Vue move regression visible.
+
+- [x] Test ephemeral IndexedDB and file and geometry cloning across origins and workers. Check sparse layout storage on replaced and reattached rows before benchmarking.

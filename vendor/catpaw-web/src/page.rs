@@ -435,6 +435,7 @@ pub struct PageState {
 
     /// `localStorage` and `sessionStorage` contents.
     pub(crate) storage: [Rc<crate::storage::Area>; 2],
+    pub(crate) indexed: Rc<crate::indexed_db::Catalog>,
     pub(crate) storage_origin: Option<String>,
     pub(crate) storage_denied: bool,
     /// Identity of a standalone initial blank document inherited by
@@ -630,6 +631,7 @@ impl PageState {
             background_requests: Cell::new(0),
             scripts: ScriptState::default(),
             storage: Default::default(),
+            indexed: Default::default(),
             storage_origin: None,
             storage_denied: false,
             inherited_blank: None,

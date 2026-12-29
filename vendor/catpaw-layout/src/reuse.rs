@@ -164,6 +164,10 @@ pub(crate) fn count_reused(tree: &mut LayoutTree) {
 }
 
 impl Reuse {
+    pub(crate) fn box_count(&self) -> usize {
+        self.old.boxes.len()
+    }
+
     pub(crate) fn new(mut old: LayoutTree) -> Self {
         let mut shaped = ShapedCache::default();
         // Fragmentation shifts are post-layout. Do not carry the already

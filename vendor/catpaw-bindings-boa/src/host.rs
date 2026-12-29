@@ -245,10 +245,11 @@ impl<'a> BoaHost<'a> {
             )))?;
             let wasm = rt::wasm::clone_helper(self.ctx);
             let canvas = rt::canvas_codec(self.ctx);
+            let files = rt::files_codec(self.ctx);
             let function = self
                 .prelude_call(
                     |p| &p.make_cloner,
-                    &[factory, port.into(), pipes, wasm, canvas],
+                    &[factory, port.into(), pipes, wasm, canvas, files],
                 )?
                 .as_object()
                 .ok_or_else(|| rt::type_error("Missing clone algorithm"))?;
@@ -295,10 +296,11 @@ impl<'a> BoaHost<'a> {
         )))?;
         let wasm = rt::wasm::clone_helper(self.ctx);
         let canvas = rt::canvas_codec(self.ctx);
+        let files = rt::files_codec(self.ctx);
         let codec = self
             .prelude_call(
                 |p| &p.make_cloner,
-                &[factory, JsValue::undefined(), pipes, wasm, canvas],
+                &[factory, JsValue::undefined(), pipes, wasm, canvas, files],
             )?
             .as_object()
             .ok_or_else(|| rt::type_error("Message codec unavailable"))?;
@@ -389,7 +391,14 @@ impl ScriptHost for BoaHost<'_> {
             this_js = target;
         }
         let Some(function) = function.as_callable() else {
-            // A non-callable event handler object is silently skipped.
+            // Web IDL callback interfaces must supply a callable operation.
+            // An IDL event-handler property can instead hold a non-function
+            // object that should simply be ignored.
+            if let CallbackKind::Interface(method) = callback.kind {
+                return Err(Exception::type_error(format!(
+                    "The callback's {method} method is not callable"
+                )));
+            }
             return Ok(Value::Undefined);
         };
 

@@ -472,7 +472,7 @@ The HTML tokenizer distinguishes processing instructions from ordinary comments.
 
 ## 0.3.0-dev.81 development
 
-[StorageManager](https://storage.spec.whatwg.org/#storagemanager) reports the local storage area's actual UTF-16 usage and its 5 MiB limit. Workers can inspect the same origin's usage. The ephemeral profile denies persistent storage requests. Session storage has a separate allowance. Quota failures expose the [Web IDL exception type](https://webidl.spec.whatwg.org/#quotaexceedederror) with optional limits. IndexedDB and persistent storage buckets remain unsupported.
+[StorageManager](https://storage.spec.whatwg.org/#storagemanager) reports the local storage area's actual UTF-16 usage and its 5 MiB limit. Workers can inspect the same origin's usage. The ephemeral profile denies persistent storage requests. Session storage has a separate allowance. Quota failures expose the [Web IDL exception type](https://webidl.spec.whatwg.org/#quotaexceedederror) with optional limits. IndexedDB adds an ephemeral 64 MiB budget to the estimate once data is committed. Persistent storage buckets remain unsupported.
 
 ## 0.3.0-dev.82 development
 
@@ -975,3 +975,11 @@ A small generational index maps a live DOM ID to a packed style record. Removal 
 The named-call operations save a live receiver before reading a getter and read a simple local argument afterwards. Computed, private, optional and super access retain their normal paths. The shared property table now supplies the live key order and descriptor bits after an earlier slot is removed or changes width. Legacy caller reflection is limited to eligible non-strict functions in the same realm, with no access across host call boundaries. Directly invoking the prototype's original restricted getter still throws. The browser compiles the array implementation and Promise continuation without enabling unrelated experimental features.
 
 Raised and lowered text runs extend a line only beyond existing space, preserving the original selection and inline offsets. Subsequent lines inherit the total change. In-place text and size edits defer subtree fingerprinting until a future structural rebuild needs it. A pending document notification gets an embedding turn before due refresh timers. The original navigation, refresh, frame and upload probes stay independent of the WPT runner.
+
+### IndexedDB and replacement layout
+
+The in-memory catalog holds committed structured data per top-level origin and document origin. Related frames and workers share the same catalog when permitted. Standalone HTML uses a private catalog. Opaque worker and sandbox origins cannot open it. Catalog entries do not select a filesystem path and are discarded with the browsing context. Connection requests wait in arrival order. A database grants one transaction at a time, including readers. A commit publishes the whole image within a 64 MiB partition budget. This is a conservative scheduler. It does not provide disk durability or parallel reads from disjoint stores.
+
+Realm-local wrappers handle store and index metadata, key ranges, unique and multi-entry indexes, ordered reads and cursor continuation. Key comparisons use a Rust ordering for numbers, dates, UTF-16 strings, bytes and nested arrays. A cursor reuses its ordered view until a write changes the transaction image. Request events use the normal capture, target and bubble phases with a transaction and connection as ancestors. Thrown listeners and canceled errors take separate default actions. Transaction activity spans the microtask checkpoint. Geometry and file-list values cross the structured message boundary as data with their types preserved.
+
+Layout indexes box ownership and inline style by small pages of generational DOM keys. A detached list no longer determines the capacity of every subsequent box index. The owner table releases empty pages after text replacement. When rebuilding common lists, reserve at most 4,096 boxes based on the previous live tree and continue growing normally if needed.

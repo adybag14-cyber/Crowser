@@ -1,4 +1,4 @@
-(DOMException, objectToString, errors, unused, pipes, wasm, canvas) => {
+(DOMException, objectToString, errors, unused, pipes, wasm, canvas, files) => {
   "use strict";
   // Only the record graph and raw byte payloads cross an engine boundary.
   // Keep one record per object; references use indexes even for cycles.
@@ -87,6 +87,14 @@
             Object.hasOwn(item, "cause"), typeof item.stack === "string" ? item.stack : null]);
           break;
         }
+        case "DOMRect": case "DOMRectReadOnly":
+          records.push([kind,[item.x,item.y,item.width,item.height].map(ref)]); break;
+        case "DOMMatrix": case "DOMMatrixReadOnly": {
+          const matrix=item.is2D?[item.a,item.b,item.c,item.d,item.e,item.f]:Array.from(item.toFloat64Array());
+          records.push([kind,matrix.map(ref)]); break;
+        }
+        case "DOMPoint": case "DOMPointReadOnly":
+          records.push([kind,[item.x,item.y,item.z,item.w].map(ref)]); break;
         case "DOMException": records.push([kind, item.message, item.name]); break;
         case "ArrayBuffer":
           if (item.detached) fail();
@@ -110,6 +118,7 @@
           hasModule = true;
           records.push([kind, bytes.push(wasm(item,false)) - 1]);
           break;
+        case "FileList": records.push([kind,files(item).map(ref)]); break;
         case "Blob": case "File":
           records.push([kind, bytes.push(item) - 1, item.type, item.name, item.lastModified]);
           break;
@@ -178,6 +187,12 @@
           const Ctor = Object.hasOwn(errors, a) ? errors[a] : Error;
           objects[i] = new Ctor(b); break;
         }
+        case "DOMRect": objects[i]=new DOMRect(...a.map(deref)); break;
+        case "DOMRectReadOnly": objects[i]=new DOMRectReadOnly(...a.map(deref)); break;
+        case "DOMPoint": objects[i]=new DOMPoint(...a.map(deref)); break;
+        case "DOMPointReadOnly": objects[i]=new DOMPointReadOnly(...a.map(deref)); break;
+        case "DOMMatrix": objects[i]=new DOMMatrix(a.map(deref)); break;
+        case "DOMMatrixReadOnly": objects[i]=new DOMMatrixReadOnly(a.map(deref)); break;
         case "DOMException": objects[i] = new DOMException(a,b); break;
         case "ArrayBuffer": {
           const data = bytes[a];
@@ -194,7 +209,7 @@
         case "WebAssembly.Module": objects[i] = wasm(bytes[a],true); break;
         case "Blob": objects[i] = new Blob([bytes[a]], {type:b}); break;
         case "File": objects[i] = new File([bytes[a]], c, {type:b, lastModified:d}); break;
-        case "ImageData": case "view": break;
+        case "FileList": case "ImageData": case "view": break;
         default: fail();
       }
     }
@@ -209,6 +224,7 @@
     // the graph. Reuse that view after the backing buffers are decoded.
     for (let i = 0; i < records.length; i++) {
       const [kind, view, width, height, colorSpace, pixelFormat] = records[i];
+      if (kind === "FileList") objects[i]=files(view.map(deref));
       if (kind === "ImageData") objects[i] = canvas("image", deref(view), width, height, {colorSpace,pixelFormat});
     }
     for (let i = 0; i < records.length; i++) {

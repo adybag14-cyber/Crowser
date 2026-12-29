@@ -44,7 +44,9 @@ impl PageState {
         if self.storage_denied || self.storage_origin.is_none() {
             return None;
         }
-        Some((self.storage[0].bytes.get(), BUDGET))
+        let (usage, quota) = self.indexed.usage();
+        let budget = if usage == 0 { BUDGET } else { BUDGET + quota };
+        Some((self.storage[0].bytes.get() + usage, budget))
     }
 
     pub fn inherit_worker_storage(&mut self, owner: &Self) {
@@ -52,6 +54,7 @@ impl PageState {
             self.storage_origin = owner.storage_origin.clone();
             self.storage_denied = owner.storage_denied;
             self.storage[0] = owner.storage[0].clone();
+            self.indexed = owner.indexed.clone();
         }
     }
 }
@@ -79,6 +82,7 @@ impl Area {
 #[derive(Debug, Default)]
 pub(crate) struct Namespace {
     local: HashMap<String, Rc<Area>>,
+    indexed: HashMap<(String, String), Rc<crate::indexed_db::Catalog>>,
     broadcast: HashMap<(String, String), Rc<crate::channels::BroadcastGroup>>,
     session: HashMap<(FrameId, String), Rc<Area>>,
     documents: HashMap<FrameId, Weak<PageState>>,
@@ -183,6 +187,12 @@ impl FrameTree {
                     .and_then(|p| p.storage_origin.clone())
             };
             if let Some(partition) = partition {
+                page.indexed = self
+                    .storage
+                    .indexed
+                    .entry((partition.clone(), key.clone()))
+                    .or_default()
+                    .clone();
                 page.channels.group = self
                     .storage
                     .broadcast

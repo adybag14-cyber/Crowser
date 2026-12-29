@@ -110,6 +110,20 @@ impl web::FileListImpl for Web {
     }
 }
 
+/// Snapshot the internal entries, even when the script has shadowed item or length.
+pub fn snapshot_files(cx: &Cx<'_>, list: ObjectId) -> Fallible<Vec<ObjectId>> {
+    cx.page
+        .with::<FileListObject, _>(list, |list| list.files.clone())
+}
+
+/// The clone owns its own list and pins each already cloned File.
+pub fn cloned_file_list(cx: &mut Cx<'_>, files: Vec<ObjectId>) -> ObjectId {
+    for file in &files {
+        cx.pin(*file);
+    }
+    cx.page.alloc(FileListObject { files })
+}
+
 /// A `FileList` with no files (what a drag of an element carries).
 pub(crate) fn empty_file_list(cx: &Cx<'_>) -> ObjectId {
     cx.page.alloc(FileListObject { files: Vec::new() })

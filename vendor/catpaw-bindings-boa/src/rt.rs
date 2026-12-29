@@ -34,6 +34,8 @@ use catpaw_web::generated::InterfaceId as I;
 use catpaw_web::{Cx, PageState};
 
 use crate::host::BoaHost;
+#[path = "indexed_db.rs"]
+mod indexed_db;
 #[path = "internals.rs"]
 mod internals_api;
 #[path = "overlays.rs"]
@@ -307,6 +309,8 @@ pub struct Runtime {
     peers: peer::Registry,
     validation: RefCell<Option<JsObject>>,
     html_all: RefCell<Option<JsObject>>,
+    indexed_api: RefCell<Option<JsObject>>,
+    indexed_turn: Cell<u64>,
     /// The key under which a proxy's `get` trap hands out its target.
     target_symbol: JsSymbol,
     /// How deeply Rust is nested inside calls into script.
@@ -473,6 +477,8 @@ impl Runtime {
             peers: peer::Registry::default(),
             validation: RefCell::new(None),
             html_all: RefCell::new(None),
+            indexed_api: RefCell::new(None),
+            indexed_turn: Cell::new(0),
             target_symbol: JsSymbol::new(Some(js_string!("catpaw.target")))
                 .expect("symbol allocation cannot fail this early"),
             depth: Cell::new(0),
@@ -948,6 +954,9 @@ impl Runtime {
 
     /// Housekeeping between tasks, with no script on the stack.
     pub(crate) fn between_tasks(&self, ctx: &mut Context) {
+        // Transactions stay active until the outermost microtask checkpoint.
+        self.indexed_turn
+            .set(self.indexed_turn.get().wrapping_add(1));
         release_roots();
         ctx.clear_kept_objects();
         if self.objects.borrow().len() >= self.sweep_at.get() {
@@ -4301,6 +4310,25 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
         ctx,
         NativeFunction::from_fn_ptr(if def.id == I::ImageData {
             image_data_ctor
+        } else if def.id == I::DOMRectReadOnly {
+            |target, args, ctx| {
+                require_new(target, "DOMRectReadOnly")?;
+                let mut dimensions = [0.0; 4];
+                for (dest, arg) in dimensions.iter_mut().zip(args) {
+                    if !arg.is_undefined() {
+                        *dest = arg.to_number(ctx)?;
+                    }
+                }
+                let [x, y, width, height] = dimensions;
+                let id = runtime(ctx).page.alloc(catpaw_web::element::RectObject {
+                    iface: I::DOMRectReadOnly,
+                    x,
+                    y,
+                    width,
+                    height,
+                });
+                wrap_constructed_object(id, target, I::DOMRectReadOnly, ctx)
+            }
         } else if def.id == I::Headers {
             headers_ctor
         } else if def.id == I::CustomElementRegistry {
@@ -6347,6 +6375,21 @@ fn group_class(ctx: &mut Context, name: &'static str) -> JsResult<JsValue> {
 
 /// Access the private canvas transfer slots without publishing a helper
 /// to page script. Loading the clone codec alone does not load canvas.
+pub(crate) fn files_codec(ctx: &mut Context) -> JsValue {
+    let helper = NativeFunction::from_copy_closure(|_, args, ctx| {
+        let data = arg(args, 0);
+        if let Ok(list) = object_from_js(data, I::FileList, ctx) {
+            let ids = with_cx(ctx, |cx| catpaw_web::snapshot_files(cx, list))
+                .map_err(|e| exception_to_js(e, ctx))?;
+            return Value::Array(ids.into_iter().map(Value::Object).collect()).into_js(ctx);
+        }
+        let files = sequence_from_js(data, ctx, |v, ctx| object_from_js(v, I::File, ctx))?;
+        let list = with_cx(ctx, |cx| catpaw_web::cloned_file_list(cx, files));
+        runtime(ctx).wrap_object(list, ctx)
+    });
+    helper.to_js_function(ctx.realm()).into()
+}
+
 pub(crate) fn canvas_codec(ctx: &mut Context) -> JsValue {
     let helper = NativeFunction::from_copy_closure(|_, args, ctx| {
         let rt = runtime(ctx);
@@ -6663,6 +6706,7 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
                     .cloned()
                     .ok_or_else(illegal_invocation);
             }
+            key if indexed_db::NAMES.contains(&key) => indexed_db::get(ctx, key)?,
             "MathMLElement" => math_element_class(ctx)?,
             key if BAR_PROPERTIES.contains(&key) => {
                 let read = NativeFunction::from_copy_closure(|_, _, ctx| {
@@ -7078,6 +7122,9 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
         for name in ["StorageManager", "Permissions", "PermissionStatus"] {
             lazy_builtin(ctx, name);
         }
+    }
+    for &name in indexed_db::NAMES {
+        lazy_builtin(ctx, name);
     }
     lazy_builtin(ctx, "SharedWorker");
     if rt.realm.get() == Realm::Window {

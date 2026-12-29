@@ -14,6 +14,7 @@ use crate::settle::{self, Initiator, PendingReport, SettlePolicy};
 /// A unit of work run by the event loop with script quiescent.
 pub struct Task {
     pub label: &'static str,
+    interleave: bool,
     pub run: Box<dyn FnOnce(&mut Cx<'_>)>,
 }
 
@@ -41,6 +42,21 @@ fn run_task(cx: &mut Cx<'_>, task: Task) {
 pub fn queue_task(page: &PageState, label: &'static str, f: impl FnOnce(&mut Cx<'_>) + 'static) {
     page.tasks.borrow_mut().push_back(Task {
         label,
+        interleave: false,
+        run: Box::new(f),
+    });
+}
+
+/// Long sequences of independent requests can keep themselves alive. Yield
+/// periodically to a due timer or rendering opportunity, including in CLI runs.
+pub fn queue_request_task(
+    page: &PageState,
+    label: &'static str,
+    f: impl FnOnce(&mut Cx<'_>) + 'static,
+) {
+    page.tasks.borrow_mut().push_back(Task {
+        label,
+        interleave: true,
         run: Box::new(f),
     });
 }
@@ -500,16 +516,19 @@ pub fn run(cx: &mut Cx<'_>, limits: &LoopLimits) -> LoopReport {
 
         // A channel can continuously repost itself. Let due timers and
         // rendering work run even while the task queue stays nonempty.
-        let yield_to_clock = cx.page.config.controller_poll && steps.is_multiple_of(16) && {
-            let now = cx.page.clock.peek();
-            cx.page
-                .timers
-                .borrow()
-                .next_deadline()
-                .is_some_and(|t| t <= now)
-                || (cx.page.raf.borrow().deadline.is_some_and(|t| t <= now)
-                    && !crate::view_transitions::holding(cx.page))
-        };
+        let yield_to_clock = steps.is_multiple_of(16)
+            && (cx.page.config.controller_poll
+                || cx.page.tasks.borrow().front().is_some_and(|t| t.interleave))
+            && {
+                let now = cx.page.clock.peek();
+                cx.page
+                    .timers
+                    .borrow()
+                    .next_deadline()
+                    .is_some_and(|t| t <= now)
+                    || (cx.page.raf.borrow().deadline.is_some_and(|t| t <= now)
+                        && !crate::view_transitions::holding(cx.page))
+            };
         let task = if yield_to_clock {
             None
         } else {

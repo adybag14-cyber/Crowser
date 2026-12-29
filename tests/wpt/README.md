@@ -309,3 +309,35 @@ python3 -B tests/wpt/download.py --check
 The report generator compares the package and selection hashes against the archived release evidence, validates each raw outcome and matches every ID. The checker reads the saved files offline.
 
 For the missed SVG crash check, a separate single-worker run selected the full path as a prefix with `./isolate.sh independent301musl crashtest pkg301-crash-repeat 1 0 css/filter-effects/crashtests/fecomponenttransfer-tablevalues-crash.html`. The subsequent diagnostic passed the unmodified file through `--html` inside a disposable network namespace with the same 800 × 600 viewport, 6,000 ms browser timeout, running animations and a 30-second external deadline. The 1 GiB and 2 GiB caps applied to the process address space. These diagnostics do not change the file inventory or results.
+
+## Supplementary IndexedDB files
+
+IndexedDB lies outside the historical selection. Generate its separate list from the same upstream tree using the standard exclusion rules. Use an already prepared lab and a candidate with a verified primary WPT report. Run the exact same harness and isolation settings with only the test list changed in a private mount namespace. The following commands run from the Crowser root. Set `VERSION` and `BINARY` to the primary report version and executable name.
+
+```sh
+set -eu
+mkdir -p "$TESTROOT/js301/manifest-cache"
+(
+  cd "$TESTROOT/suite"
+  ./_venv3/bin/python3 wpt manifest --no-download --no-parallel --rebuild \
+    --cache-root ../js301/manifest-cache --tests-root "$PWD" \
+    -p ../js301/manifest-indexed.json IndexedDB
+)
+python3 -B tests/wpt/choose_indexed.py "$TESTROOT/js301/manifest-indexed.json" "$TESTROOT/js301/indexed-list.json"
+chmod 644 "$TESTROOT/js301/indexed-list.json"
+(
+  cd "$TESTROOT"
+  echo '1163e7eb10372789711fbb2ffd59702c735990c1d313d0949ea359f57dd244d6  js301/indexed-list.json' | sha256sum -c -
+  for engine in "$BINARY" blood-browser chromium; do
+    sudo unshare --mount --propagation private bash -ec '
+      mount --bind "$PWD/js301/indexed-list.json" "$PWD/list.json"
+      exec ./isolate.sh "$1" testharness "$2" 5 0 IndexedDB/
+    ' _ "$engine" "indexed-$engine"
+  done
+)
+python3 -B tests/wpt/indexed_report.py --version "$VERSION" --lab "$TESTROOT" \
+  --binary "$BINARY" --runs "indexed-$BINARY" indexed-blood-browser indexed-chromium
+python3 -B tests/wpt/indexed_report.py --version "$VERSION" --check
+```
+
+The raw comparison includes the subtest counts, outcome and elapsed milliseconds for all 829 files. A higher total and full coverage of each control's passes are distinct checks. Use `--require-blood-lead` or `--require-parity` respectively. The latter requires passing every file that either control passed.

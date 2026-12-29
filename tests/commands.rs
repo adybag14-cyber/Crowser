@@ -13791,3 +13791,337 @@ host.className='';c.before(a);out.push(snap());out"#,
         ])
     );
 }
+
+fn indexed_db_script(body: &str) -> serde_json::Value {
+    let script = r#"(async()=>{
+const result=r=>new Promise((resolve,reject)=>{
+  r.onsuccess=()=>resolve(r.result);
+  r.onerror=()=>reject(r.error);
+});
+const done=t=>new Promise((resolve,reject)=>{
+  t.oncomplete=()=>resolve();t.onabort=()=>reject(t.error);
+});
+const open=(version,upgrade)=>{
+  const r=indexedDB.open("catalog",version);
+  r.onupgradeneeded=()=>upgrade(r.result,r.transaction);
+  return result(r);
+};
+$body
+})()"#
+        .replace("$body", body);
+    json(&[
+        "eval",
+        "--html",
+        "<!doctype html><body>",
+        "--script",
+        &script,
+    ])
+}
+
+#[test]
+fn indexed_db_orders_keys_and_copies_values_at_submission() {
+    let got = indexed_db_script(
+        r#"
+        const circular=[];circular.push(circular);
+        const codes=[undefined,NaN,new Date(NaN),circular,[,1]].map(v=>{
+          try{indexedDB.cmp(v,0);return "accepted"}catch(e){return e.name}
+        });
+        const sequence=[-Infinity,-2,0,Infinity,new Date(-1),"a","\ud800","\ue000",new Uint8Array([1]),[],[0],[0,1]];
+        const ordered=sequence.slice(1).every((k,i)=>indexedDB.cmp(sequence[i],k)===-1);
+        const bytes=new Uint8Array([8,3,9]);
+        const bound=IDBKeyRange.bound(bytes.subarray(1,2),[],false,true);
+        bytes[1]=4;
+        const db=await open(1,(d)=>{
+          const s=d.createObjectStore("books",{autoIncrement:true,keyPath:"meta.id"});
+          s.createIndex("tags","tags",{multiEntry:true});
+        });
+        const tx=db.transaction("books","readwrite");
+        const s=tx.objectStore("books");
+        const item={name:"first",tags:["one","one","two"],day:new Date(135),bytes,blob:new Blob(["rust"])};
+        const first=s.add(item);
+        item.name="changed";bytes[0]=2;
+        s.add({name:"second",tags:["one"]});
+        s.add({name:"third",tags:["zero","one"]});
+        await done(tx);
+        const index=db.transaction("books").objectStore("books").index("tags");
+        const got=await result(index.getAllRecords({query:"one",count:2,direction:"prev"}));
+        const record=await result(index.get("two"));
+        const ids=await result(index.getAllKeys({direction:"nextunique"}));
+        db.close();
+        return [codes.every(e=>e==="DataError"),ordered,bound.includes(new Uint8Array([3])),bound.includes([]),
+         first.result,!item.meta,got[0] instanceof IDBRecord,got.map(r=>[r.key,r.primaryKey,r.value.name]),
+         record.meta.id,record.name,record.day.getTime(),record.bytes[0],await record.blob.text(),ids];
+    "#,
+    );
+    assert_eq!(
+        got,
+        json!([
+            true,
+            true,
+            true,
+            false,
+            1,
+            true,
+            true,
+            [["one", 3, "third"], ["one", 2, "second"]],
+            1,
+            "first",
+            135,
+            8,
+            "rust",
+            [1, 1, 3]
+        ])
+    );
+}
+
+#[test]
+fn indexed_db_rolls_back_schema_and_routes_request_failures() {
+    let got = indexed_db_script(
+        r#"
+        const db=await open(1,d=>{
+          const s=d.createObjectStore("books");
+          s.createIndex("name","name",{unique:true});
+          s.add({name:"A"},1);
+        });
+        const log=[];
+        const tx=db.transaction("books","readwrite");
+        const store=tx.objectStore("books");
+        const q=store.add({name:"A"},2);
+        db.addEventListener("error",e=>log.push(["db",e.eventPhase,e.target===q,e.defaultPrevented]));
+        tx.addEventListener("error",e=>log.push(["tx",e.eventPhase,e.target===q]),true);
+        q.onerror=e=>{
+          log.push(["q",q.error.name,e.composedPath()[2]===db]);
+          e.preventDefault();
+          store.put({name:"B"},3);
+        };
+        await done(tx);
+        const bad=db.transaction("books","readwrite");
+        const target=bad.objectStore("books");
+        target.put({name:"C"},4);
+        const dup=target.add({name:"A"},5);
+        dup.onerror=e=>e.stopPropagation();
+        try{await done(bad)}catch(e){log.push(e.name)}
+        db.close();
+        try{
+          await open(2,(d,t)=>{
+            const s=t.objectStore("books"), idx=s.index("name");
+            s.name="modified";idx.name="changed";
+            d.createObjectStore("other");
+            t.abort();
+            log.push([s.name,idx.name,d.version,Array.from(d.objectStoreNames)]);
+          });
+        }catch(e){log.push(e.name)}
+        const fresh=await open(1);
+        log.push(await result(fresh.transaction("books").objectStore("books").getAllKeys()));
+        fresh.close();return log;
+    "#,
+    );
+    assert_eq!(
+        got,
+        json!([
+            ["tx", 1, true],
+            ["q", "ConstraintError", true],
+            ["db", 3, true, true],
+            "ConstraintError",
+            ["books", "name", 1, ["books"]],
+            "AbortError",
+            [1, 3]
+        ])
+    );
+}
+
+#[test]
+fn indexed_db_serializes_writers_and_resumes_cursors_after_edits() {
+    let got = indexed_db_script(
+        r#"
+        const db=await open(1,d=>d.createObjectStore("books"));
+        const one=db.transaction("books","readwrite");
+        const two=db.transaction("books","readwrite");
+        const a=one.objectStore("books"),b=two.objectStore("books");
+        for(let i=1;i<=6;i++)a.put(i*10,i);
+        const seen=b.get(2);
+        b.put(25,2);
+        await Promise.all([done(one),done(two)]);
+        const log=[seen.result];
+        const tx=db.transaction("books","readwrite");
+        const s=tx.objectStore("books");
+        const req=s.openCursor(IDBKeyRange.bound(2,5));
+        req.onsuccess=()=>{
+          const c=req.result;
+          if(!c)return;
+          log.push(c.key,c.value);
+          if(c.key===2){
+            s.put(35,3.5);
+            c.advance(2);
+          }else if(c.key===3.5){
+            c.update(37);
+            c.continue(5);
+          }else{c.delete();c.continue()}
+        };
+        await done(tx);
+        try{s.get(1)}catch(e){log.push(e.name)}
+        log.push(await result(db.transaction("books").objectStore("books").getAll()));
+        db.close();
+        return log;
+    "#,
+    );
+    assert_eq!(
+        got,
+        json!([
+            20,
+            2,
+            25,
+            3.5,
+            35,
+            5,
+            50,
+            "TransactionInactiveError",
+            [10, 25, 30, 37, 40, 60]
+        ])
+    );
+}
+
+#[test]
+fn indexed_db_listener_exceptions_abort_only_automatic_commits() {
+    let got = indexed_db_script(
+        r#"
+        const log=[];
+        self.addEventListener("error",e=>e.preventDefault());
+        const db=await open(1,d=>d.createObjectStore("books"));
+        for(const explicit of [false,true]){
+          const tx=db.transaction("books","readwrite");
+          const s=tx.objectStore("books");
+          const q=s.put(42,1);
+          q.addEventListener("success",{handleEvent:null});
+          q.addEventListener("success",()=>{log.push("listener")});
+          if(explicit)tx.commit();
+          try{await done(tx);log.push("committed")}catch(e){log.push(e.name)}
+          log.push(await result(db.transaction("books").objectStore("books").count()));
+        }
+        db.close();return log;
+    "#,
+    );
+    assert_eq!(
+        got,
+        json!(["listener", "AbortError", 0, "listener", "committed", 1])
+    );
+}
+
+#[test]
+fn indexed_db_connection_requests_remain_in_arrival_order() {
+    let got = indexed_db_script(
+        r#"
+        const events=[];
+        const first=await open(1,d=>d.createObjectStore("books"));
+        first.onversionchange=e=>events.push(["version",e.oldVersion,e.newVersion]);
+        const upgrade=indexedDB.open("catalog",2);
+        upgrade.onblocked=e=>{events.push(["blocked",e.oldVersion,e.newVersion]);first.close()};
+        upgrade.onupgradeneeded=e=>events.push(["change",e.oldVersion,e.newVersion]);
+        const deletion=indexedDB.deleteDatabase("catalog");
+        const deleted=result(deletion);
+        const next=indexedDB.open("catalog");
+        next.onupgradeneeded=e=>events.push(["fresh",e.oldVersion,e.newVersion]);
+        const last=result(next);
+        const second=await result(upgrade);
+        events.push(["open",second.version]);
+        second.onversionchange=e=>{events.push(["close",e.newVersion]);second.close()};
+        await deleted;
+        events.push("deleted");
+        const empty=await last;
+        events.push([empty.version,empty.objectStoreNames.length]);
+        empty.close();
+        return events;
+    "#,
+    );
+    assert_eq!(
+        got,
+        json!([
+            ["version", 1, 2],
+            ["blocked", 1, 2],
+            ["change", 1, 2],
+            ["open", 2],
+            ["close", null],
+            "deleted",
+            ["fresh", 0, 1],
+            [1, 0]
+        ])
+    );
+}
+
+#[test]
+fn indexed_db_activity_is_scoped_to_handler_and_microtasks() {
+    let got = indexed_db_script(
+        r#"
+        const db=await open(1,d=>d.createObjectStore("books"));
+        const tx=db.transaction("books");
+        const s=tx.objectStore("books");
+        let alive=true;
+        function keepAlive(){if(alive)s.get(1).onsuccess=keepAlive}
+        keepAlive();
+        const completed=done(tx);
+        const q=await result(s.count());
+        await Promise.resolve().then(()=>Promise.resolve());
+        const second=s.count();
+        const inactive=await new Promise(resolve=>setTimeout(()=>{
+          alive=false;
+          try{s.get(1);resolve(false)}catch(e){resolve(e.name)}
+        },0));
+        await completed;db.close();return [q,second.result,inactive];
+    "#,
+    );
+    assert_eq!(got, json!([0, 0, "TransactionInactiveError"]));
+}
+
+#[test]
+fn cloned_file_lists_keep_their_type_aliases_and_file_contents() {
+    let got = indexed_db_script(
+        r#"
+        const dt=new DataTransfer();
+        dt.items.add(new File(["payload"], "sample.txt", {lastModified:25}));
+        const copy=structuredClone({list:dt.files,file:dt.files[0]});
+        dt.items.clear();
+        const db=await open(1,d=>d.createObjectStore("books"));
+        const tx=db.transaction("books","readwrite");
+        tx.objectStore("books").put(copy,1);
+        await done(tx);
+        const obj=await result(db.transaction("books").objectStore("books").get(1));
+        db.close();
+        return [dt.files.length,copy.list instanceof FileList,copy.list[0]===copy.file,
+          obj.list instanceof FileList,obj.list!==copy.list,obj.list.item(0)===obj.file,
+          obj.file.name,obj.file.lastModified,await obj.file.text()];
+    "#,
+    );
+    assert_eq!(
+        got,
+        json!([0, true, true, true, true, true, "sample.txt", 25, "payload"])
+    );
+}
+
+#[test]
+fn rebuilt_layout_maps_only_current_boxes_after_many_detached_generations() {
+    let got = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><style>body{margin:0}main>div{height:12px}</style><main></main>",
+        "--script",
+        r#"
+        (()=>{
+        const main=document.querySelector("main");
+        const saved=[];
+        for(let i=0;i<20;i++){
+          main.innerHTML=("<div><em>text</em></div>").repeat(61);
+          saved.push(main.lastElementChild);
+          if(main.offsetHeight!==732 || saved[i].getBoundingClientRect().top!==720)return false;
+        }
+        const old=saved[1];
+        if(old.getBoundingClientRect().height!==0)return false;
+        main.prepend(old);
+        old.firstElementChild.textContent="new";
+        const r=old.getBoundingClientRect();
+        return [r.top,r.height,old.firstElementChild.getBoundingClientRect().width>0,
+          main.lastElementChild.getBoundingClientRect().top,main.offsetHeight];
+        })()
+    "#,
+    ]);
+    assert_eq!(got, json!([0, 12, true, 732, 744]));
+}

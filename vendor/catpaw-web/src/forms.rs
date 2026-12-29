@@ -807,10 +807,10 @@ pub(crate) fn submit(cx: &mut Cx<'_>, form: NodeId, submitter: Option<NodeId>, h
     let action = submitter_attr(cx, form, submitter, "action")
         .filter(|a| !a.trim().is_empty())
         .and_then(|a| {
-            node::base_url(cx, form)
-                .unwrap_or_else(|| cx.page.base_url())
-                .join(a.trim())
-                .ok()
+            // Query bytes in the action URL always use the document's
+            // encoding. The entry list can have a different accept-charset.
+            let base = node::base_url(cx, form).unwrap_or_else(|| cx.page.base_url());
+            crate::hyperlink::resolve(&base, a.trim(), crate::hyperlink::document_encoding(cx))
         })
         .unwrap_or_else(|| cx.page.url.borrow().clone());
 
