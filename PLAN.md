@@ -985,3 +985,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Exercise data access, sharing, species construction and transfer semantics on immutable buffers in development builds.
 
 - [x] Check all 70 Uint8Array pages and repeat the immutable buffer diagnostic after the resize fix.
+
+- [x] Verify dev.7 and both controls on all Test262 URLs. Recheck each development prefix with fixed selection, binary and runner hashes.

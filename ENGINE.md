@@ -1099,3 +1099,7 @@ A single backing-store flag controls transfer, slicing and writes through typed 
 ### Native byte conversions
 
 The Uint8Array methods accept standard and URL-safe Base64, three final chunk policies and hexadecimal input. Destination methods use the target view bounds, commit complete chunks directly to ordinary or shared storage, and report both consumed and written lengths. Option access can resize or detach a target, so native bounds are checked after reading the options. A fixed ArrayBuffer fails the resize brand check before the length is converted.
+
+### Focused Test262 comparisons
+
+`tests/wpt/dashboard_js_checks.py` compares literal URL prefixes to complete unfiltered Test262 runs. It rejects partial runs, duplicate or overlapping inputs, a different binary or reporter and any mismatch in the pinned source or inventory. Development results are retained alongside the original statuses. The full suite is always scored on a single executable.

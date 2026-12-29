@@ -82,10 +82,10 @@ def inventory(lab):
     return expected,json.loads((lab/"list.json").read_bytes())["tests"]
 
 
-def validate_meta(meta,kind,selection,binary,version,*,paths=()):
+def validate_meta(meta,kind,selection,binary,version,*,paths=(),prefix=""):
     if (meta["run"],meta["group"],meta["selection"],meta["binary"])!=(RUN,kind,selection,binary):
         raise ValueError(f"Mismatched {kind} identity")
-    if tuple(meta.get("paths",()))!=tuple(paths) or meta.get("prefix") or meta.get("limit"):
+    if tuple(meta.get("paths",()))!=tuple(paths) or meta.get("prefix","")!=prefix or meta.get("limit"):
         raise ValueError("Unexpected filter or sample in the result metadata")
     if kind in PYTEST:
         if meta["version"]!=version or meta["manifest"]!=json.loads((DEST/"reference.json").read_bytes())["files"]["manifest-retained"]:
