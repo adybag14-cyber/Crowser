@@ -26,6 +26,10 @@ The [50,743-ID comparison](tests/wpt/README.md) follows Blood’s directory sele
 
 The Linux musl release passed **1,554,071 of 1,606,669 reported functional subtests**. The encoding directory contributed 1,152,453 of those reports. The [subtest breakdown](bench/wpt/0.3.1/SUBTESTS-MUSL.md) explains why each browser reported a different total and how missing results affect comparisons. A single failed subtest makes its whole file a miss.
 
+The [CPU-specific 0.3.1 build](bench/wpt/0.3.1/RECHECK.md) passed 16,610 functional pages, 19,384 visual comparisons and 1,681 crash checks. Compared with the repeated runs of Blood 0.1.1 and Chrome 151, Crowser led Blood by 1,744 functional pages and trailed Chrome by 2,113. See the [subtest counts](bench/wpt/0.3.1/SUBTESTS.md), [specific gaps](bench/wpt/0.3.1/COVERAGE.md), [repeated losses](bench/wpt/0.3.1/REGRESSIONS.md) and [separate IndexedDB results](bench/wpt/0.3.1/indexed-db/README.md).
+
+The same build completed [92 application checks](bench/js/0.3.1/README.md). The [memory measurements](bench/js/0.3.1/MEMORY.md) show how repeated list replacements affect resident memory. [Repeated interactions](bench/js/0.3.1/REPEAT.md) and [DevTools timings](bench/dev/0.3.1-cdp-latency.md) use separate workloads.
+
 ## Measurements leading up to 0.3.1
 
 The [comparison with Blood and Chrome](bench/README.md) covers dev.16. The [CSS follow-up](bench/wpt/0.3.1-dev.17-focused/README.md) covers the subsequent changes included in 0.3.1. Its six recovered files stay separate from the earlier full run.

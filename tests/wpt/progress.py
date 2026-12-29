@@ -128,6 +128,10 @@ def main():
     before,latest,control=previous[0],current[0],blood[0]
     gaps=any(row["need"] for row in results.values())
     extra=[]
+    if args.version=="0.3.1":
+        extra.append('- Native bd005ab is the stable release with the follow-up changes to specified URLs, table baselines, slot styles and pending stylesheet imports.')
+        extra.append('- See [same-file gaps](COVERAGE.md), [repeated controls](RECHECK.md), [separate repeats](REGRESSIONS.md), [memory](../../js/0.3.1/MEMORY.md), [application checks](../../js/0.3.1/README.md) and [DevTools](../../dev/0.3.1-cdp-latency.md).')
+        extra.append('- The [packaged Linux musl run](MUSL.md) uses portable flags and has a separate score.')
     if args.version=="0.3.1-dev.16":
         extra.append('- Native 71e26cd adds literal numeric operations, DOM read reuse, live style and event changes, contextual scripts and complete large JSON results.')
         extra.append('- See [repeated controls](RECHECK.md), [same-file coverage](COVERAGE.md), [retries](REGRESSIONS.md), [IndexedDB](indexed-db/README.md), [JavaScript](../../js/0.3.1-dev.16/README.md) and [DevTools](../../dev/0.3.1-dev.16-cdp-latency.md).')

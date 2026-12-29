@@ -951,3 +951,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Collect [baseline memory](bench/js/0.3.1/MEMORY.md), [three-way timings](bench/js/0.3.1/REPEAT.md) and the [92-app comparison](bench/js/0.3.1/README.md). Keep observed DOM wrapper state through task and collection boundaries.
 
 - [x] Publish [package WPT results](bench/wpt/0.3.1/MUSL.md) and [subtest counts](bench/wpt/0.3.1/SUBTESTS-MUSL.md). Audit the full pinned manifest against the primary selection.
+
+- [x] Repeat the CPU-specific 0.3.1 [comparison](bench/wpt/0.3.1/RECHECK.md), retain [the gaps](bench/wpt/0.3.1/COVERAGE.md) and verify both WebDriver product handshakes.
