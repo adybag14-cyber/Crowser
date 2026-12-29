@@ -55,6 +55,10 @@ def since_preview(version, number):
 
 def test(exe, version):
     assert run(str(exe),"version").strip() == "crowser " + version
+    if tuple(map(int, version.partition('-')[0].split('.'))) >= (0, 3, 1):
+        large = "Promise.resolve(Array.from({length:3000},(_,i)=>[i,'row '+i]))"
+        rows = json.loads(run(str(exe),"eval","--html","<body>","--script",large))
+        assert rows == [[i, "row " + str(i)] for i in range(3000)]
     assert run(str(exe),"markdown","--html","<h1>Mint</h1>").strip() == "# Mint"
     doc = "<h1>Early</h1><script>document.querySelector('h1').textContent='Late'</script>"
     result = json.loads(run(str(exe),"render","--outputs","text,data","--html",doc,

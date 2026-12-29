@@ -3534,7 +3534,10 @@ impl Page {
     /// a rejection, or says that the promise never settled.
     pub fn eval_awaited(&mut self, source: &str, limits: &LoopLimits) -> Result<String, String> {
         let value = self.current_boa().eval(source)?;
-        self.await_value(value, limits, limits.virtual_ms)
+        let result = self.await_value(value, limits, limits.virtual_ms)?;
+        Ok(self
+            .current_boa()
+            .with_cx(|cx| cx.script.display(&[result])))
     }
 
     /// Serialize the completion value with the selected document's
@@ -3544,8 +3547,7 @@ impl Page {
         source: &str,
         limits: &LoopLimits,
     ) -> Result<String, String> {
-        let value = self.current_boa().eval_json(source)?;
-        self.await_value(value, limits, limits.virtual_ms)
+        self.eval_json_with_await_budget(source, limits, limits.virtual_ms)
     }
 
     /// Keep ordinary evaluation on the navigation settle policy. Only an
@@ -3557,7 +3559,12 @@ impl Page {
         virtual_ms: f64,
     ) -> Result<String, String> {
         let value = self.current_boa().eval_json(source)?;
-        self.await_value(value, limits, virtual_ms)
+        // The realm already serialized this payload. Console formatting
+        // truncates long strings and would split a JSON token or UTF-8 text.
+        match self.await_value(value, limits, virtual_ms)? {
+            Value::String(json) => Ok(json),
+            _ => Err("the JSON bridge returned a non-string result".to_owned()),
+        }
     }
 
     pub fn select_inspector_world(&mut self, name: Option<&str>) -> Result<(), String> {
@@ -3952,7 +3959,7 @@ impl Page {
         value: Value,
         limits: &LoopLimits,
         await_ms: f64,
-    ) -> Result<String, String> {
+    ) -> Result<Value, String> {
         let outcome: Rc<RefCell<Option<Result<Value, Value>>>> = Rc::default();
         let slot = outcome.clone();
         let page = self.current_boa().page().clone();
@@ -3996,7 +4003,7 @@ impl Page {
         }
         let settled = outcome.borrow_mut().take();
         match settled {
-            Some(Ok(value)) => Ok(self.current_boa().with_cx(|cx| cx.script.display(&[value]))),
+            Some(Ok(value)) => Ok(value),
             Some(Err(reason)) => Err(self.current_boa().with_cx(|cx| {
                 format!("the promise was rejected: {}", cx.script.display(&[reason]))
             })),

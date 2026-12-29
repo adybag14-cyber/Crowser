@@ -16468,3 +16468,22 @@ fn only_event_handler_attributes_create_inline_listeners() {
         ])
     );
 }
+
+#[test]
+fn awaited_script_results_are_not_truncated_by_the_console_formatter() {
+    let data = json(&[
+        "eval",
+        "--html",
+        "<body>",
+        "--script",
+        r#"Promise.resolve({text:'a'.repeat(19990)+'🌱'.repeat(11000),
+            rows:Array.from({length:3000},(_,i)=>[i,'row '+i]),end:42n})"#,
+    ]);
+    assert_eq!(data["text"], "a".repeat(19990) + &"🌱".repeat(11000));
+    let rows = data["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 3000);
+    for (i, row) in rows.iter().enumerate() {
+        assert_eq!(*row, json!([i, format!("row {i}")]));
+    }
+    assert_eq!(data["end"], "42");
+}
