@@ -128,6 +128,11 @@ def main():
     before,latest,control=previous[0],current[0],blood[0]
     gaps=any(row["need"] for row in results.values())
     extra=[]
+    if args.version=="0.3.1-dev.8":
+        extra.append('- All 113 corner-shape pairs were white passes in dev.7. With DOMRectReadOnly available the pages draw. Six pass and 107 fail. A [pixel audit](CORNERS.md) verifies that both sides contain visible content. The full-run outcomes stand.')
+        extra.append('- Native eac4a84 adds ephemeral IndexedDB, geometry and file-list cloning, sparse layout indexes and separate URL and POST encodings.')
+        extra.append('- The [coverage comparison](COVERAGE.md) tracks passes missed from either control. The [IndexedDB supplement](indexed-db/README.md) uses an additional 829 IDs. These do not contribute to the historical totals.')
+        extra.append('- See [the repeated controls](RECHECK.md), [lost-file replays](REGRESSIONS.md), [JavaScript results](../../js/0.3.1-dev.8/README.md) and [DevTools measurements](../../dev/0.3.1-dev.8-cdp-latency.md).')
     if args.version=="0.3.1-dev.7":
         extra.append('- Native 5672dbe includes call dispatch, asynchronous array construction, line box alignment, frame properties and refresh scheduling changes.')
         extra.append('- [Second control runs](RECHECK.md) reuse the same pinned files and deadlines. See [JavaScript and application results](../../js/0.3.1-dev.7/README.md) and [DevTools timing](../../dev/0.3.1-dev.7-cdp-latency.md).')

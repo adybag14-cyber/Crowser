@@ -96,7 +96,7 @@ def report(rows, version, meta):
         lines.append(f"| {engine} | {len(both)} | {matching} | {len(mine-theirs)} | {len(theirs-mine)} |")
     lines += ["", "Equal subtest counts do not establish that every subtest had the same identity. "
               "The same Linux x64 harness ran the [selected IDs](ids.json.gz) separately in each browser. "
-              "See [results by ID](per-file.csv.gz), [method](../../../tests/wpt/README.md) and the [main comparison](../README.md).",
+              "See [results by ID](per-file.csv.gz), [method](../../../../tests/wpt/README.md) and the [main comparison](../README.md).",
               "", "## Executable SHA-256", "",
               "- Crowser `"+meta["crowser_sha256"]+"`", "- Blood 0.1.1 `"+BLOOD+"`",
               "- Chrome "+meta["chromium"]+" `"+CHROME+"`", ""]

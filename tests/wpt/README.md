@@ -352,3 +352,32 @@ python3 -B tests/wpt/same_files.py --version 0.3.1-dev.7 --previous 0.3.1-dev.6 
 ```
 
 Add `--require-coverage blood`, `--require-coverage chrome` or `--require-coverage either` to check whether Crowser passed every file that passed in the specified control or union. Each comparison includes all three groups.
+
+## Corner shape pixel audit
+
+This diagnostic checks the 113 corner-shape pairs that used to produce two blank images. Use the prepared Linux lab and the exact executable hashes in the two WPT reports. The diagnostic serves only the local checkout. The UI output and reference pixels are counted separately whether the images match or differ.
+
+```sh
+set -eu
+mkdir -p "$TESTROOT/js301/runner"
+cp tests/wpt/corner_pixels.mjs bench/js/transport.mjs "$TESTROOT/js301/runner/"
+(
+  cd "$TESTROOT"
+  for number in 07 08; do
+    sudo unshare --mount --net --pid --fork --mount-proc bash -ec '
+      test "$BASHPID" -eq 1
+      mount --make-rprivate /
+      for p in /mnt /home /tmp /run/user; do
+        if test -d "$p"; then mount -t tmpfs -o size=768m,mode=1777 tmpfs "$p"; fi
+      done
+      ip link set lo up
+      ulimit -c 0
+      exec setpriv --reuid=nobody --regid=nogroup --clear-groups --no-new-privs env -i \
+        PATH="$PWD:/usr/bin:/bin" HOME=/tmp TMPDIR=/tmp LANG=C.UTF-8 ./node \
+        js301/runner/corner_pixels.mjs "./independentjs$1"
+    ' _ "$number" > "js301/corner16native$number.log"
+  done
+)
+python3 -B tests/wpt/corner_report.py --lab "$TESTROOT"
+python3 -B tests/wpt/corner_report.py --check
+```

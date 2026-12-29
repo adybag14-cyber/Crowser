@@ -844,3 +844,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Measure the [dev.8 interaction](bench/js/0.3.1-dev.8/README.md), [keyed application](bench/js/0.3.1-dev.8/FRAMEWORKS.md) and [long-lived page](bench/js/0.3.1-dev.8/REPLACEMENT.md) outcomes with the new layout maps and IndexedDB.
 
 - [x] Implement targeted text reflow, per-record IndexedDB snapshots and cross-frame cloning. Expose the white corner-shape matches in the published audit and test visible contours against the original references.
+
+- [x] Record dev.8 [WPT](bench/wpt/0.3.1-dev.8/README.md), [remaining gaps](bench/wpt/0.3.1-dev.8/COVERAGE.md), [IndexedDB](bench/wpt/0.3.1-dev.8/indexed-db/README.md) and [corner pixels](bench/wpt/0.3.1-dev.8/CORNERS.md). Check the independent painter on the next build that contains it.
