@@ -35,6 +35,22 @@ node tests/cdp_remote.mjs "$CROWSER"
 
 Use [the WPT lab](tests/wpt/README.md) to recreate the anchored manifest, origin setup and controls. Run the client matrix once with the default options and separately with `--allow-local-files` in a disposable environment. Keep the two results distinct. The CLI and HTTP repeat uses 100 and 1,000 measurement pairs per job after four warmups. The persistent browser comparison uses 12 warmups and 300 rounds in balanced order. Portable builds use the same release profile with generic CPU targets. See the [archive checks](packaging/README.md).
 
+### Linux release downloads
+
+Run `packaging/verify.py` on the ten downloads with their original checksum sidecars. Keep each extracted Linux x64 executable in a separate directory. Use the same lab, Python environment, Blood binary and loopback setup for both. The 0.3.0 trials run inside private Linux mount and network namespaces with glibc 2.35 and loopback enabled. The libc6 package came from the signed Ubuntu jammy-updates index. Its version is 2.35-0ubuntu3.20 and its SHA-256 is `14ab238f55befd2808dad0a9b6ac1b2de5217fcd0ec9ea437b46c78de7bcf0c5`. The host retained its original glibc 2.31 for the native run.
+
+```sh
+for platform in linux-x64 linux-musl-x64
+do
+    python3 -B bench/compare.py "$BLOOD" "$LAB/crowser-0.3.0-$platform/crowser" \
+        --runs 100 --warmup 4 --output "bench/dev/0.3.0-$platform.json" || exit 1
+done
+python3 -B bench/dev/portable.py 0.3.0 --archives "$DOWNLOADS"
+python3 -B bench/dev/portable.py 0.3.0 --check
+```
+
+The generator reads the checksum manifest, two BUILD.json records and binaries from the archives. It ties both trial binaries to the WPT source revision and verifies the same 26 jobs, case ordering, normalized output digests, confidence intervals and winners. The second command verifies the saved results without requiring the downloads. Supply `--archives` with `--check` to recheck their bytes as well.
+
 ## Client libraries
 
 The following setup keeps Node modules and the Python environment outside the repository. Use Python 3.12 and Node 24. No Chrome or driver download is needed.
@@ -83,7 +99,9 @@ python "$UP/tests/service/check.py" "$CROWSER"
 python "$UP/tests/mcp/rpc.py" "$CROWSER"
 python "$UP/tests/agent/scripts.py" "$CROWSER"
 cp "$UP/tests/mcp/client.mjs" "$LAB/client.mjs"
+cp "$UP/tests/mcp/transport.py" "$LAB/transport.py"
 node "$LAB/client.mjs" "$CROWSER"
+python3 -B "$LAB/transport.py" "$CROWSER"
 node "$UP/tests/smoke/smoke.mjs" "$CROWSER" --js
 cp -R "$UP/tests/cdp" "$LAB/cdp"
 mkdir -p "$LAB/lab"

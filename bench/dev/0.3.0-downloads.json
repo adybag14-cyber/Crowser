@@ -1,0 +1,24 @@
+{
+  "linux-x64": {
+    "platform": "linux-x64",
+    "target": "x86_64-unknown-linux-gnu",
+    "version": "0.3.0",
+    "source": "4865f40ccf38f4ac743affdcefbc20fcd239fff4",
+    "binary_sha256": "cc64e3c92d27880ddeb0c961f39a22e508402555d9b8a3f337f0c9c8a4c27ba4",
+    "archive_sha256": "5c35ddaa7e5458b70e19c47890b8694128ee1f10c5b8f9ff3d2cba7655e0b12a",
+    "bytes": 68353880,
+    "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)\nbinary: rustc\ncommit-hash: 58cf8f9c35b355199727627d07ae34a4e2846d67\ncommit-date: 2026-10-13\nhost: x86_64-unknown-linux-gnu\nrelease: 1.99.1\nLLVM version: 23.1.1\n",
+    "rustflags": "-C debuginfo=0"
+  },
+  "linux-musl-x64": {
+    "platform": "linux-musl-x64",
+    "target": "x86_64-unknown-linux-musl",
+    "version": "0.3.0",
+    "source": "4865f40ccf38f4ac743affdcefbc20fcd239fff4",
+    "binary_sha256": "53e88b59ddeda2c874a86304cac3da35d5a04bb39bd5744a7f8e5fded01112d8",
+    "archive_sha256": "42a061e1dfbfa334367ed3aaa266596853da69175b66ebcb39badc677f655b79",
+    "bytes": 68495224,
+    "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)\nbinary: rustc\ncommit-hash: 58cf8f9c35b355199727627d07ae34a4e2846d67\ncommit-date: 2026-10-13\nhost: x86_64-unknown-linux-gnu\nrelease: 1.99.1\nLLVM version: 23.1.1\n",
+    "rustflags": "-C debuginfo=0"
+  }
+}

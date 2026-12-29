@@ -114,8 +114,8 @@ def visual_sensitivity(current, blood):
 
 def main():
     p=argparse.ArgumentParser()
-    p.add_argument("--version",default="0.3.0-dev.135")
-    p.add_argument("--previous",default="0.3.0-dev.133")
+    p.add_argument("--version",default="0.3.0")
+    p.add_argument("--previous",default="0.3.0-dev.135")
     p.add_argument("--require-parity",action="store_true",help="Exit unsuccessfully when a Chromium pass is missing")
     p.add_argument("--require-functional-lead", action="store_true",
                    help="Require a strict lead over Blood on all 21,686 functional files")
@@ -128,6 +128,12 @@ def main():
     before,latest,control=previous[0],current[0],blood[0]
     gaps=any(row["need"] for row in results.values())
     extra=[]
+    if args.version=="0.3.0":
+        extra.append("- The 0.3.0 release uses the independent Rust engine. This full run uses the same source as the portable packages, built separately for the local CPU.")
+        extra.append("- [Fresh Blood and Chrome comparisons](RECHECK.md) keep every outcome of the new control runs. The tables here retain the archived controls to support comparisons with dev.135.")
+        extra.append("- Download the [offline file explorer](explore.html) to search all 50,743 IDs. The [separate repeat of lost passes](REGRESSIONS.md) leaves this comparison unchanged.")
+        extra.append("- The [earlier full preflight](../preflight-fb2153d/README.md) records the preceding binary, before fixes to MCP, iframe text, popovers and stylesheet redirects. Every file here ran again on the final release binary.")
+        extra.append("- This build adds changes to form controls, observers, cross-document transitions, canvas, line breaking, rendered text, frame documents, workers, modules and browser control since [rc.7](../0.3.0-rc.7/README.md).")
     if args.version=="0.3.0-rc.7":
         extra.append("- The optimized build at 499fef5 includes SVG and CSS effects, anchor positioning, highlight painting, progressive responses and worker imports. Concurrent development can affect deadlines.")
         extra.append("- This [comparison with fresh controls](RECHECK.md) predates the latest input, select, observer, event dispatch and module changes.")

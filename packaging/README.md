@@ -38,6 +38,10 @@ On macOS, select macos-arm64 or macos-x64 and use `shasum -a 256 -c -` in place 
 
 ## Release evidence
 
+[Workflow 52413597289](https://github.com/adybag14-cyber/Crowser/actions/runs/52413597289) completed all ten archive jobs and both Bionic runs for [4865f40](https://github.com/adybag14-cyber/Crowser/commit/4865f40ccf38f4ac743affdcefbc20fcd239fff4). All ten platform identifiers, architectures, source revisions, license inventories and SHA-256 digests were verified. The SHA-256 of the [combined checksum file](https://github.com/adybag14-cyber/Crowser/releases/download/v0.3.0/SHA256SUMS) is `e8dd1fb9715350039e9f0bc9df71675aef37e61cefc5632534c431ea581e3699`. The first preflight workflow at fb2153d was superseded before publication.
+
+Both x64 Linux downloads passed all 49 Blood smoke tests and agreed with Blood on all 364 extraction inputs. Each engine met 359 of the original expectations. The Windows x64 download passed the direct CDP, Playwright, Puppeteer and MCP checks locally. See [Linux x64 package timings](../bench/dev/0.3.0-portable.md) for measurements on the actual distributions.
+
 The [packaging workflow](../.github/workflows/platforms.yml) uses Rust 1.99.1. The eight desktop builds check the version, Markdown extraction, JavaScript DOM mutation, typed CSS, matrix operations, structured cloning, image construction and PNG capture. Android builds receive ELF checks and run under the Android linker with libraries from checksum-verified API 28 system images.
 
 The [archive verifier](verify.py) checks target, source, required notices, executable bits, binary architecture and checksums before writing SHA256SUMS. The [upload check](check_upload.py) compares every filename, size and SHA-256 digest against the GitHub API and checks the published tag. To repeat these checks from the repository with Python 3.12, Git and the GitHub CLI, use the commands below while the original workflow artifacts remain available. For published downloads the archive hashes remain available in SHA256SUMS after workflow artifacts expire.

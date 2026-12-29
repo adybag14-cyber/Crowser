@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Crowser · Web Platform Tests</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --paper: #f6f7f7; --surface: #fff; --ink: #15272d; --dim: #53636b; --line: #d6dedf;
+    --track: #e9eeee; --key: #006956; --blood: #ae4357; --chrome: #4064ac; --prior: #76848c;
+    --wash: #e3f2ee; --error: #963b24; --warning: #8a5900;
+    font: 15px/1.45 system-ui, sans-serif; color: var(--ink); background: var(--paper);
+    font-variant-numeric: tabular-nums;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper: #10191c; --surface: #162226; --ink: #edf3f2; --dim: #b0bfc3; --line: #37474b;
+      --track: #27383c; --key: #70d8c2; --blood: #f390a8; --chrome: #8fb6ff; --prior: #9dabb2;
+      --wash: #203d38; --error: #ffab8e; --warning: #ffd076;
+    }
+  }
+  * {box-sizing:border-box}
+  body {max-width:1160px; margin:auto; padding:32px 4% 48px}
+  h1,h2,p {margin:0}
+  h1 {font-size:clamp(1.8rem,4vw,2.65rem); letter-spacing:-.045em; line-height:1.16}
+  h2 {font-size:1.05rem; font-weight:650}
+  .brand {color:var(--key);font-size:.82rem;letter-spacing:.105em;font-weight:720;text-transform:uppercase;margin-bottom:9px}
+  #source {color:var(--dim); margin:9px 0 24px}
+  .toolbar, .pager, .heading {display:flex; align-items:center; flex-wrap:wrap; gap:10px; justify-content:space-between}
+  button, input, select {font:inherit;color:inherit;min-height:42px;border:1px solid var(--line);
+    background:var(--surface);padding:7px 12px;border-radius:7px;max-width:100%}
+  button,select,summary {cursor:pointer}
+  button {font-weight:550}
+  button:disabled {opacity:.53; cursor:default}
+  button:enabled:hover {border-color:var(--key)}
+  .groups {display:flex; flex-wrap:wrap; gap:5px}
+  .groups button {font-size:.93rem}
+  button[aria-pressed="true"] {color:var(--paper);background:var(--key);border-color:var(--key)}
+  label {display:grid;gap:5px;font-size:.86rem;font-weight:600;min-width:0}
+  input, select {font-size:1rem;font-weight:400;width:100%}
+  .mode {display:flex;align-items:center;gap:8px}
+  .mode select {font-size:.93rem;width:auto}
+  .figure {padding:20px 24px 17px;background:var(--surface);margin:13px 0;
+    border:1px solid var(--line);border-radius:12px}
+  #scale, #subtotal, .sub, .count, details, #status {font-size:.88rem;color:var(--dim)}
+  .series {display:grid;align-items:center;grid-template-columns:125px minmax(0,1fr) 75px 64px;gap:13px;margin:13px 0}
+  .track {background:var(--track); border-radius:3px;overflow:hidden}
+  .bar {height:14px;border-radius:3px;background:var(--key)}
+  .value, .rate {text-align:right}
+  .rate {font-size:.88rem;color:var(--dim)}
+  .note {border-top:1px solid var(--line);padding-top:13px;font-size:.96rem}
+  .note strong {color:var(--key)}
+  .filters {display:grid;gap:12px;grid-template-columns:minmax(180px,1.5fr) minmax(190px,1fr) minmax(176px,1fr);margin:24px 0 16px}
+  .pager {font-size:.91rem;margin:12px 0}
+  .pager button {min-height:34px;padding:4px 12px;margin-left:4px}
+  #matches {font-weight:650}
+  table {background:var(--surface);border-collapse:collapse;width:100%;table-layout:fixed;font-size:.88rem}
+  th,td {border-bottom:1px solid var(--line);text-align:right;padding:11px 8px;vertical-align:top}
+  th {font-weight:600;overflow-wrap:anywhere}
+  th:first-child,td:first-child {text-align:left;width:52%;padding-left:15px}
+  th:last-child,td:last-child {padding-right:14px}
+  td:first-child {font: .86rem/1.5 ui-monospace,Consolas,monospace;overflow-wrap:anywhere}
+  th:nth-child(2),td:nth-child(2) {background:var(--wash);font-weight:650}
+  .pass {color:var(--key)}
+  .fail {color:var(--error)}
+  .warning {color:var(--warning)}
+  .count {display:block;font-weight:400;font-size:.78rem}
+  details {margin:24px 0 0;max-width:86ch;overflow-wrap:anywhere}
+  details p {margin-top:12px}
+  summary {font-weight:650;color:var(--ink)}
+  #empty {margin:28px 0}
+  @media(max-width:760px){
+    .filters {grid-template-columns:1fr 1fr}
+    .filters label:first-child {grid-column:1/-1}
+    .figure {padding:16px}
+    .series {grid-template-columns:109px 1fr 55px 54px;gap:8px}
+    th:first-child,td:first-child {width:45%}
+    th,td {padding:10px 5px}
+    th:last-child,td:last-child {padding-right:7px}
+  }
+  @media(max-width:570px){
+    body {padding:21px 13px}
+    .filters {grid-template-columns:1fr}
+    .series {grid-template-columns:1fr 60px 56px;gap:4px 8px}
+    .track {grid-column:1/-1;grid-row:2}
+    .bar {height:9px}
+    .groups button {padding:7px 9px}
+    table, tbody {display:block}
+    thead {position:absolute;clip-path:inset(100%);width:1px;height:1px;overflow:hidden}
+    tr {display:grid;grid-template-columns:repeat(4,1fr);border-bottom:1px solid var(--line);padding:10px}
+    td {border:none;text-align:center;padding:8px 1px}
+    td:first-child {width:100%;grid-column:1/-1;padding:0 0 9px}
+    td:last-child {padding-right:1px}
+    td:not(:first-child)::before {content:attr(data-label);display:block;font-size:.76rem;color:var(--dim);font-weight:500}
+  }
+  @media(pointer:coarse){button,.pager button,input,select {min-height:44px} input,select {font-size:16px}}
+</style>
+<main>
+  <header>
+    <p class="brand" id="brand">Crowser</p>
+    <h1>Web Platform Tests</h1>
+    <p id="source"></p>
+  </header>
+  <p id="status" role="status">Opening the recorded comparison…</p>
+  <div id="view" hidden>
+    <div class="toolbar">
+      <div class="groups" role="group" aria-label="Test group">
+        <button aria-pressed="true">Functional</button>
+        <button aria-pressed="false">Visual</button>
+        <button aria-pressed="false">Crash checks</button>
+      </div>
+      <label class="mode">Controls
+        <select id="control"><option value="fresh">Fresh runs</option><option value="fixed">Archived runs</option></select>
+      </label>
+    </div>
+    <section class="figure" aria-labelledby="title">
+      <div class="heading"><h2 id="title">Files passed</h2><span id="scale"></span></div>
+      <div id="bars"></div>
+      <p class="note" id="overlap" aria-live="polite"></p>
+    </section>
+    <div class="filters">
+      <label>Find a test ID<input type="search" id="search" placeholder="Path or file name" autocomplete="off" spellcheck="false"></label>
+      <label>Directory<select id="directory"></select></label>
+      <label>File list<select id="filter">
+        <option value="all">All outcomes</option>
+        <option value="chrome">Missed Chrome passes</option>
+        <option value="blood">Missed Blood passes</option>
+        <option value="gained">New Crowser passes</option>
+        <option value="lost">Crowser regressions</option>
+        <option value="lead">Only Crowser passed</option>
+        <option value="timeout">Crowser timeouts</option>
+        <option value="error">Crowser errors</option>
+        <option value="blank">All-white Crowser passes</option>
+      </select></label>
+    </div>
+    <div class="pager">
+      <p id="matches" role="status"></p>
+      <div><button id="prev">Previous</button><button id="next">Next</button></div>
+    </div>
+    <table aria-label="Individual test files">
+      <thead><tr><th scope="col">Test ID</th><th scope="col">Crowser</th><th scope="col" id="previous"></th>
+        <th scope="col">Blood</th><th scope="col">Chrome</th></tr></thead>
+      <tbody id="cases"></tbody>
+    </table>
+    <p id="empty" hidden>No files match. Try a different path or outcome.</p>
+    <details>
+      <summary>How to read these results</summary>
+      <p>The chart includes every file in the selected group, directory and search. The outcome filter narrows only the file list. Gains and regressions compare the two Crowser versions. Each browser comparison uses the same file IDs.</p>
+      <p>Functional files must finish the harness and pass all reported subtests. A fraction gives passed and reported subtests. Different browsers can report different counts. Visual files compare each browser’s rendering with its own reference image. White means both images were all white. Crash checks measure completion within the deadline.</p>
+      <p>Fresh controls were rerun for this release. Archived controls hold Blood and Chrome fixed for comparisons across Crowser versions. Extra passes on other files cannot cancel a missed Chrome pass. This selection covers part of WPT.</p>
+      <p id="evidence"></p>
+    </details>
+  </div>
+</main>
+<script id="record" type="application/octet-stream">@@WPT_RESULTS@@</script>
+<script>
+  "use strict";
+  const byId = id => document.getElementById(id);
+  const fmt = n => n.toLocaleString("en-US");
+  const elem = (tag, text, cls) => {
+    const e = document.createElement(tag);
+    e.textContent = text;
+    if (cls) e.className = cls;
+    return e;
+  };
+  async function openResults() {
+    const bytes = Uint8Array.from(atob(byId("record").textContent), ch => ch.charCodeAt(0));
+    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+    const data = await new Response(stream).json();
+    const groups = [...document.querySelectorAll(".groups button")];
+    const control = byId("control"), directory = byId("directory");
+    const search = byId("search"), filter = byId("filter");
+    const prior = data.previous.replace(/^0\.3\.0-/, "");
+    const heads = ["Crowser", prior, "Blood", "Chrome"];
+    const colors = ["var(--key)", "var(--prior)", "var(--blood)", "var(--chrome)"];
+    const groupRows = groups.map((_, i) => data.rows.filter(r => r[0] === i));
+    const passed = code => code === 0 || code === 1;
+    const pageSize = 25;
+    let group = 0, page = 0, shown = [], indices = [], rows = [];
+    byId("brand").textContent = "Crowser " + data.version + "  /  " + data.revision.slice(0,7);
+    byId("previous").textContent = prior;
+    byId("source").textContent = fmt(data.rows.length) + " files  ·  Blood 0.1.1  ·  Chrome " + data.chrome + "  ·  Linux x64";
+    byId("evidence").textContent = "Source " + data.revision + " · Native executable SHA-256 " + data.binary;
+    function listPage(n) {
+      page = n;
+      const start = page * pageSize, end = Math.min(start + pageSize, shown.length);
+      byId("matches").textContent = shown.length ? fmt(start+1) + "–" + fmt(end) + " of " + fmt(shown.length) + " files" : "0 files";
+      byId("prev").disabled = !page;
+      byId("next").disabled = end >= shown.length;
+      byId("empty").hidden = shown.length !== 0;
+      const fragment = document.createDocumentFragment();
+      for (const row of shown.slice(start, end)) {
+        const tr = document.createElement("tr");
+        tr.append(elem("td", row[1]));
+        indices.forEach((index,i) => {
+          const state = data.states[row[index]];
+          const labels = {"pass":"Pass","pass-blank":"White","timeout":"Timeout","error":"Error","fail":"Fail"};
+          const cell = elem("td", labels[state], passed(row[index]) ? "pass" : state === "fail" ? "fail" : "warning");
+          cell.dataset.label = heads[i];
+          const count = row[index+6];
+          if (count) cell.append(elem("span",count,"count"));
+          tr.append(cell);
+        });
+        fragment.append(tr);
+      }
+      byId("cases").replaceChildren(fragment);
+    }
+    function filterFiles() {
+      const [, , blood, chrome] = indices;
+      const keep = {
+        all: () => true,
+        chrome: r => !passed(r[2]) && passed(r[chrome]),
+        blood: r => !passed(r[2]) && passed(r[blood]),
+        gained: r => passed(r[2]) && !passed(r[3]),
+        lost: r => !passed(r[2]) && passed(r[3]),
+        lead: r => passed(r[2]) && !passed(r[blood]) && !passed(r[chrome]),
+        timeout: r => data.states[r[2]] === "timeout",
+        error: r => data.states[r[2]] === "error",
+        blank: r => data.states[r[2]] === "pass-blank",
+      };
+      shown = rows.filter(keep[filter.value]);
+      listPage(0);
+    }
+    function compare() {
+      indices = control.value === "fresh" ? [2,3,4,5] : [2,3,6,7];
+      const text = search.value.trim().toLowerCase();
+      rows = groupRows[group].filter(r => r[1].startsWith(directory.value) && r[1].toLowerCase().includes(text));
+      byId("title").textContent = groups[group].textContent + " · Files passed";
+      byId("scale").textContent = fmt(rows.length) + " files in scope";
+      const bars = byId("bars");
+      bars.replaceChildren();
+      for (const i of [0,2,3,1]) {
+        const total = rows.reduce((n,r) => n + Number(passed(r[indices[i]])),0);
+        const pct = rows.length ? total * 100 / rows.length : 0;
+        const bar = elem("div","","bar");
+        bar.style.width = pct + "%";
+        bar.style.background = colors[i];
+        const track = elem("div","","track");
+        track.append(bar);
+        const series = elem("div","","series");
+        series.append(elem("span",heads[i]),track,elem("strong",fmt(total),"value"),
+                      elem("span",rows.length ? pct.toFixed(1)+"%" : "—","rate"));
+        bars.append(series);
+      }
+      const misses = i => rows.filter(r => !passed(r[2]) && passed(r[indices[i]])).length;
+      const other = rows.filter(r => passed(r[2]) && !passed(r[indices[3]])).length;
+      byId("overlap").replaceChildren("Crowser missed ",elem("strong",fmt(misses(3)))," Chrome passes and ",
+        elem("strong",fmt(misses(2)))," Blood passes. It passed ",elem("strong",fmt(other))," files that Chrome missed.");
+      filterFiles();
+    }
+    function chooseGroup(i) {
+      group = i;
+      groups.forEach((button,j) => button.setAttribute("aria-pressed",String(i===j)));
+      const dirs = Array.from(new Set(groupRows[group].map(r => r[1].split("/")[0] + "/"))).sort();
+      directory.replaceChildren(new Option("All directories",""),...dirs.map(s=>new Option(s,s)));
+      filter.querySelector('[value="blank"]').disabled = group !== 1;
+      if (group !== 1 && filter.value === "blank") filter.value = "all";
+      compare();
+    }
+    groups.forEach((button,i) => button.addEventListener("click",()=>chooseGroup(i)));
+    byId("next").onclick = () => listPage(page+1);
+    byId("prev").onclick = () => listPage(page-1);
+    control.onchange = directory.onchange = search.oninput = compare;
+    filter.onchange = filterFiles;
+    chooseGroup(0);
+    byId("view").hidden = false;
+    byId("status").hidden = true;
+  }
+  openResults().catch(() => {
+    byId("status").textContent = "Unable to open this report. Check the download and use a browser with gzip DecompressionStream support.";
+  });
+</script>
+</html>

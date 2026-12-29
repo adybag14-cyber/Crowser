@@ -1,5 +1,20 @@
 # Browser client compatibility
 
+## 0.3.0
+
+The [release source](https://github.com/adybag14-cyber/Crowser/tree/4865f40ccf38f4ac743affdcefbc20fcd239fff4) gained **51 cases** over dev.135 with the default policy and lost none. The [360 paired outcomes](0.3.0-protocol.json) retain repeated names by occurrence. Blood and Chrome were both rerun using the same pinned upstream cases. Crowser, built with native CPU settings on Linux x64, used the same executable as [WPT](../wpt/0.3.0/README.md).
+
+| Client | Cases | Dev.135 | Crowser | With local files | Blood | Chrome |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Playwright | 163 | 126 | 162 | 163 | 156 | 163 |
+| Puppeteer | 157 | 139 | 154 | 156 | 157 | 157 |
+| Direct CDP | 40 | 40 | 40 | 40 | 32 | 39 |
+| Total | 360 | 305 | 356 | 359 | 345 | 359 |
+
+With default settings Crowser and Blood both passed 341 cases. File URLs, the file chooser and uploadFile require `--allow-local-files` in this test setup. Leave that option off for ordinary untrusted web content. The opt-in run still failed the Puppeteer version and user-agent assertion because Crowser identifies itself. The Chrome run missed a direct CDP case for child counts on collapsed DOM parents. Equal totals therefore cover different cases.
+
+The [client setup](../../TESTING.md) and [matrix driver](../../tests/cdp_matrix.py) describe the test environment. The [300-round latency study](0.3.0-cdp-latency.md) measures response times separately from this compatibility inventory.
+
 ## Dev.135
 
 The [native build at 6942aa0](https://github.com/adybag14-cyber/Crowser/commit/6942aa028377f062368e60b0ce3ef07164153718) passed **305 of 360** upstream automation cases. Blood 0.1.1 passed **345**. Every case name and Blood result matches the previous report. The upstream scripts matched the pinned checkout byte for byte.

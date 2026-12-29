@@ -10,11 +10,22 @@ The sprint runs from 13:48 UTC to 01:48 UTC. Keep the Rust engine independent. T
 - [x] Improve same-origin frames, navigation, script execution and event delivery. Keep cross-origin restrictions and verify the upstream recursion cases.
 - [x] Cover more functional files in forms, CSSOM, Fetch, workers, canvas and layout. Track individual Chromium passes missed by Crowser.
 - [x] Improve visual rendering in the largest gaps. Include the all-white reference checks.
-- [ ] Retest all 50,743 IDs with the final CPU-specific Rust binary. Report the previous and current comparison on matching files, including lost passes and crashes.
-- [ ] Verify the full client matrix, extraction corpus and original smoke suites. Run 100 and 1,000 alternating timing pairs for each browser job.
+- [x] Retest all 50,743 IDs with the final CPU-specific Rust binary. Report the previous and current comparison on matching files, including lost passes and crashes.
+- [x] Verify the full client matrix, extraction corpus and original smoke suites. Run 100 and 1,000 alternating timing pairs for each browser job.
 - [ ] Verify Windows, macOS, Linux glibc, Linux musl and Android CLI on both x64 and ARM64. Publish one full release with the verified archives and SHA256SUMS. Keep the operating system and user tool caches intact.
 
-The [seventh checkpoint](bench/wpt/0.3.0-rc.7/README.md) passed 16,024 functional, 19,150 visual and 1,682 crash files. The [fresh per-file comparison](bench/wpt/0.3.0-rc.7/RECHECK.md) counts 3,602 functional and 5,287 visual Chrome passes still missing. The final source will include further changes to controls, events, observers and modules.
+The [release measurements](bench/wpt/0.3.0/RECHECK.md) use source 4865f40. Crowser passed 16,390 functional files, 19,160 visual references and all 1,682 crash checks. Both Blood lead checks passed. The parity checks still fail, with 3,349 functional and 5,279 visual Chrome passes missing in the fresh runs. Keep the [47 lost passes](bench/wpt/0.3.0/REGRESSIONS.md) in the published scores. The repeat passed six of them.
+
+### Remaining compatibility work
+
+- [ ] Resolve the six repeatable functional losses in content visibility, scroll markers and WebSocket navigation. Keep the origin and generation checks on callbacks across frames.
+- [ ] Inspect the 35 repeatable visual losses, including fragmented decoration, layout under vertical writing modes, and backdrop filters. Check pixels on both sides of references.
+- [ ] Prioritize embedded content, scripting and navigation in the [directory inventory](bench/wpt/PROGRESS.md). Retain separate checks for default and explicitly enabled local files.
+- [ ] Require a pass on every matched Chrome success in both control sets. Matching a total on this selection cannot establish browser-wide parity.
+
+### Previous checkpoints
+
+The [seventh checkpoint](bench/wpt/0.3.0-rc.7/README.md) passed 16,024 functional, 19,150 visual and 1,682 crash files. The [fresh per-file comparison](bench/wpt/0.3.0-rc.7/RECHECK.md) counts 3,602 functional and 5,287 visual Chrome passes still missing. This checkpoint preceded changes to controls, events, observers and modules.
 
 The [sixth native checkpoint](bench/wpt/0.3.0-rc.6/README.md) reached 15,902 functional, 18,885 visual and 1,682 crash passes. [Fresh controls](bench/wpt/0.3.0-rc.6/RECHECK.md) leave 3,719 functional and 5,528 visual Chrome passes unmatched. This binary predates the changes to masks, anchors, highlights and resource policies.
 
@@ -724,3 +735,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Freeze 0.3.0 after checking the rendered text rules, live frame differences on two origins, client integrations, Rust tests and the release notices.
 
 - [x] Exercise the separate upstream MCP transport test with its original TypeScript SDK clients. Record initial gate failures and keep the first full run separate from the release.
+
+- [x] Compare the two Linux x64 release downloads with Blood. Retain both raw timing sets and the separate 5,000-pair follow-up for the inconclusive native Markdown case.

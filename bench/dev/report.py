@@ -75,6 +75,12 @@ def main():
         for one, two in zip(original["jobs"],run["jobs"]):
             lines.append(f"| {one['mode']} | {one['name']} | {one['winner']} | {two['winner']} | {one['ratio']:.3f} | {two['ratio']:.3f} |")
         lines.extend(["",f"[100-pair results]({label}.md) · [100-pair samples]({label}.json)", ""])
+    if label == "0.3.0":
+        lines.extend(["## Other release measurements", "",
+            "The [download tests](0.3.0-portable.md) compare the Linux glibc and musl archives separately. "
+            "The [persistent controller test](0.3.0-cdp-latency.md) includes Chrome. "
+            "The [Markdown follow-up](0.3.0-markdown.md) measures the only uncertain result of the 1,000-pair trial. "
+            "Each report keeps its own samples and conclusions.", ""])
     (ROOT / f"{stem}.md").write_text("\n".join(lines),encoding="utf8")
     print(lines[2])
 

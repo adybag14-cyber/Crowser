@@ -14,23 +14,36 @@ Crowser offers eleven page commands, a local HTTP service and automation interfa
 
 ### Web Platform Tests
 
-The complete [preflight at fb2153d](bench/wpt/preflight-fb2153d/README.md) and [fresh controls](bench/wpt/preflight-fb2153d/RECHECK.md) use the same 50,743 IDs on Linux x64. The final release includes subsequent changes to focus order, frame text, stylesheet redirects and MCP transport. The [release results on main](https://github.com/adybag14-cyber/Crowser#web-platform-tests) identify the measured source and binary.
+The [0.3.0 release source](https://github.com/adybag14-cyber/Crowser/tree/4865f40ccf38f4ac743affdcefbc20fcd239fff4) gained **931 functional and 562 visual passes** over dev.135. Crowser leads Blood in both groups. It still misses 3,349 functional and 5,279 visual files that Chrome passes.
 
-| Group | Files | Preflight | Blood 0.1.1 | Chrome 151 | Chrome passes missed |
+| Group | Files | Crowser 0.3.0 | Blood 0.1.1 | Chrome 151 | Crowser minus Blood |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Functional | 21,686 | 16,390 | 14,866 | 18,723 | 3,349 |
-| Visual | 27,375 | 19,160 | 17,768 | 23,530 | 5,279 |
+| Functional | 21,686 | 16,390 | 14,866 | 18,723 | +1,524 |
+| Visual | 27,375 | 19,160 | 17,768 | 23,530 | +1,392 |
 | Crash checks | 1,682 | 1,682 | 1,682 | 1,639 | 0 |
 
-A functional pass requires a successful harness and all reported subtests passing. Each engine renders both sides of its own visual comparisons. Crash checks require capture to finish within budget. The [method](tests/wpt/README.md) explains the exclusions, time limits and all-white image audit. Chromium parity remains open.
+These [fresh runs](bench/wpt/0.3.0/RECHECK.md) use the same 50,743 IDs on Linux x64. A functional file needs a successful harness and all reported subtests passing. Each engine renders both sides of its visual comparisons. Crash checks require a capture to finish within budget. Removing all files with a white-only match in any engine leaves Crowser ahead of Blood by 1,253 visual passes. See the [method and limits](tests/wpt/README.md).
+
+[Search the results offline](bench/wpt/0.3.0/explore.html) by opening the downloaded file in a modern browser. Compare the [archived controls](bench/wpt/0.3.0/README.md), [repeat of lost passes](bench/wpt/0.3.0/REGRESSIONS.md) and [progress by release](bench/wpt/PROGRESS.md). Repeat passes never replace original failures.
 
 ### Browser clients
 
-The [preflight](bench/wpt/preflight-fb2153d/protocol.json) passed 356 of 360 upstream client cases under the default policy. Three cases need an explicit `--allow-local-files` opt-in, and one Puppeteer assertion checks for a Chrome-branded product. The [controller report](https://github.com/adybag14-cyber/Crowser/blob/main/bench/dev/CONTROLLER.md) keeps the default and file-enabled results separate.
+Crowser passed **356 of 360** upstream client cases by default, up from 305 in dev.135. Blood passed 345 and Chrome passed 359. Crowser reached 359 with `--allow-local-files` in the isolated lab. The remaining case expects Chrome branding. Chrome and Crowser missed different files in that configuration. The [controller report](bench/dev/CONTROLLER.md) lists each result and separates the two access policies.
 
-### Native Linux performance
+### Linux x64 performance
 
-The [benchmark directory](https://github.com/adybag14-cyber/Crowser/tree/main/bench/dev) contains reports and individual samples. The fixed CLI and HTTP comparisons cover 24 comparable jobs. Two more jobs validate PDF structure and remain unranked because the outputs differ. A separate DevTools test measures eight operations over persistent connections to all three browsers.
+On an Intel Core i9-10980HK the [native build](bench/dev/0.3.0-repeat.md) was faster than Blood on **23 of 24 comparable CLI and HTTP jobs** at 1,000 pairs per job. The other result was inconclusive. Neither PDF job has equivalent output, so both are unranked.
+
+| Crowser build | Pairs per job | Faster | Slower | Inconclusive |
+| --- | ---: | ---: | ---: | ---: |
+| [Native CPU](bench/dev/0.3.0.md) | 100 | 21 | 0 | 3 |
+| [Native CPU](bench/dev/0.3.0-repeat.md) | 1,000 | 23 | 0 | 1 |
+| [Linux glibc download](bench/dev/0.3.0-portable.md) | 100 | 23 | 0 | 1 |
+| [Linux musl download](bench/dev/0.3.0-portable.md) | 100 | 24 | 0 | 0 |
+
+Fetching HTML from loopback in a new process took 5.155 ms for Crowser and 6.578 ms for Blood in the 1,000-pair run. That job had favored Blood in dev.135. A [separate 5,000-pair follow-up](bench/dev/0.3.0-markdown.md) on Markdown startup favored Crowser by a smaller margin.
+
+In the [three-way DevTools study](bench/dev/0.3.0-cdp-latency.md), Crowser was faster than Chrome on all eight operations and faster than Blood on one. Blood led on the other seven. The 300 rounds measured local navigation, JS, DOM, layout and screenshot operations with persistent connections. These results describe those workloads on one machine.
 
 ## Downloads
 

@@ -8,12 +8,14 @@ The [engine guide](ENGINE.md) maps implemented features to source files and iden
 
 ### 0.3.0
 
-The [preflight comparison](bench/wpt/preflight-fb2153d/RECHECK.md) measures an earlier checkpoint from this development cycle. The [release results on main](https://github.com/adybag14-cyber/Crowser/tree/main/bench/wpt) include the binary hash for each complete run.
+The [release at 4865f40](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0) passed 16,390 functional files, 19,160 visual files and all 1,682 crash checks. It led [fresh Blood runs](bench/wpt/0.3.0/RECHECK.md) by 1,524 functional and 1,392 visual passes. It missed 8,628 files Chrome passed. The [per-file results](bench/wpt/0.3.0/explore.html) distinguish genuine overlap from offsetting gains. The [retained preflight](bench/wpt/preflight-fb2153d/README.md) has the same totals, with six functional outcomes changing in each direction.
+
+All 49 upstream smoke checks passed. Crowser and Blood agreed on all 364 extraction inputs, meeting 359 stored expectations each. The [client matrix](bench/dev/CONTROLLER.md) passed 356 cases by default or 359 with local files. The server also passed the upstream service, script and MCP HTTP transport suites. The [measured CPU build](bench/dev/0.3.0-repeat.md), [portable downloads](bench/dev/0.3.0-portable.md) and [warm controller operations](bench/dev/0.3.0-cdp-latency.md) have separate results. The [five-burst check](bench/dev/0.3.0-burst.json) completed 5,000 loopback requests with 200 clients.
 
 | Area | Implemented in this cycle | Important limits |
 | --- | --- | --- |
 | DOM and layout | Stateful input cloning, form ownership, selected content, focus retargeting and observer delivery | Mixed writing modes, fragmented boxes and scoped custom elements still differ |
-| Painting | SVG effects, backdrop filtering, clip shapes, shadows and text highlights | Animated effects, more complex nested SVG and glyph selection can render differently |
+| Painting | SVG effects, backdrop filtering, clip shapes, shadows, text highlights and half-float canvas surfaces | HDR tone mapping, animated effects, more complex nested SVG and glyph selection can render differently |
 | Network and scripts | CORS and resource-policy checks, integrity metadata, worker errors, modulepreload and typed modules | Incomplete embedder policy, upload streaming, speculative loading and script scheduling |
 | Automation | Independent settings per tab, isolated globals, drag and drop, worker targets and coverage | Limited debugging domains, persistent profiles and remote file access |
 | Navigation | Same-origin transition snapshots with swap and reveal events | Partial history activation information and no back-forward page cache |

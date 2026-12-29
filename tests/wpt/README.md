@@ -131,6 +131,8 @@ For the next two checkpoints keep the same three commands and concurrency counts
 | a4e483a | 0.3.0-dev.116 | independent116 | ind116 |
 | 6a9031c | 0.3.0-dev.133 | independent133 | ind133 |
 | 6942aa0 | 0.3.0-dev.135 | independent135 | ind135 |
+| 499fef5 | 0.3.0-rc.7 | independentrc07 | indrc07 |
+| 4865f40 | 0.3.0 | independent301 | ind301 |
 
 The dev.5 controller and streaming run uses additional workers to shorten the overall run. This changes scheduling pressure and can affect timeouts. The case list, per-file limits, flags, references and controls are unchanged. The 0.3.0-dev.4 build is used for the separate 360-case protocol matrix.
 
@@ -148,24 +150,25 @@ The subsequent e876c6f change to same-document traversal and modal dialogs was c
 
 The progress report compares the previous Rust result, current Rust result, Blood and Chromium by exact file ID. It verifies the control selection, Chromium binary, per-file outcome and subtest counts before counting gains and losses. Pass `--require-parity` to return a failing status if even one Chromium file pass is missing. A clean result on this selection would still require checking subtest identity and the rest of WPT before making a browser-wide claim.
 
-## Reproducing the native comparisons from dev.98 through dev.135
+## Reproducing the native comparisons from dev.98 through 0.3.0
 
-Use the source commit, binary name and output prefix from the table. Copy the corresponding native binary into the prepared private lab. These runs use 12 functional workers, eight visual workers and three crash workers. The following example compares dev.135 with dev.133, assuming the older reports and pinned controls are already present. Use fresh result paths. The shell waits for all three processes.
+Build [the release source](https://github.com/adybag14-cyber/Crowser/tree/4865f40ccf38f4ac743affdcefbc20fcd239fff4) on Linux x64 with `cargo +1.99.0 build --release --locked`. Use the measurement scripts from main. The table maps each source commit to its binary name and output prefix. Copy the corresponding native binary into the prepared private lab. These runs use 12 functional workers, eight visual workers and three crash workers. The following example compares 0.3.0 with dev.135, assuming the older reports and pinned controls are already present. Use fresh result paths. The shell waits for all three processes.
 
 ~~~sh
 (
   cd "$TESTROOT" || exit 1
-  sudo ./isolate.sh independent135 testharness ind135-harness 12 & a=$!
-  sudo ./isolate.sh independent135 reftest ind135-ref 8 & b=$!
-  sudo ./isolate.sh independent135 crashtest ind135-crash 3 & c=$!
+  sudo ./isolate.sh independent301 testharness ind301-harness 12 & a=$!
+  sudo ./isolate.sh independent301 reftest ind301-ref 8 & b=$!
+  sudo ./isolate.sh independent301 crashtest ind301-crash 3 & c=$!
   status=0
   for worker in "$a" "$b" "$c"; do wait "$worker" || status=1; done
   exit "$status"
 ) || exit 1
-python3 tests/wpt/report.py "$TESTROOT" --secure-controls --version 0.3.0-dev.135 \
-  --binary independent135 --prefix ind135 --out bench/wpt/0.3.0-dev.135
-python3 tests/wpt/progress.py --version 0.3.0-dev.135 --previous 0.3.0-dev.133
-python3 tests/wpt/history.py --through 0.3.0-dev.135
+python3 tests/wpt/report.py "$TESTROOT" --secure-controls --version 0.3.0 \
+  --binary independent301 --prefix ind301 --out bench/wpt/0.3.0
+python3 tests/wpt/progress.py --version 0.3.0 --previous 0.3.0-dev.135
+python3 tests/wpt/history.py --through 0.3.0
+python3 tests/wpt/progress.py --check-only --require-blood-lead
 ~~~
 
 The [browser client matrix](../../bench/dev/CONTROLLER.md) uses the upstream automation clients and a separate set of 360 named cases. Directory diagnostics never replace cases in a full run.
@@ -244,7 +247,7 @@ The Chrome helper takes cumulative prefixes in the runner’s deterministic hash
 After generating the 0.3.0 fixed-control report, run these commands at the repository root. The first command verifies the inventory and all three executable hashes before writing a fresh paired report. The last two verify the saved data without needing the browser lab. The parity gate fails for any missing Chrome pass, including cases where Crowser leads in total passes.
 
 ```sh
-python3 tests/wpt/recheck.py --lab /var/local/crowser-wpt --version 0.3.0 --binary independent300
+python3 tests/wpt/recheck.py --lab /var/local/crowser-wpt --version 0.3.0 --binary independent301
 python3 tests/wpt/recheck.py --check --require-blood-lead
 python3 tests/wpt/recheck.py --check --require-parity
 ```
@@ -254,9 +257,33 @@ python3 tests/wpt/recheck.py --check --require-parity
 Use the same Linux lab and pinned binaries for the additional [CDP timing driver](../../bench/cdp_latency.mjs). Copy it and Blood’s unmodified `tests/lab/png.mjs` into the lab. The browser commands run in the same private network and mount namespaces as the client tests, with loopback enabled, a temporary home and no external route. Run as the lab’s unprivileged account. Chrome is a dedicated headless test shell in this isolated environment. Its full launch flags are stored with the timings.
 
 ```sh
-./node cdp_latency.mjs ./independent300 ./blood-browser \
+./node cdp_latency.mjs ./independent301 ./blood-browser \
   ./chrome-headless-shell-linux64/chrome-headless-shell ./png.mjs \
   ./results/0.3.0-cdp-latency.json 300 12
 ```
 
 Copy the resulting JSON file into `bench/dev` and run `python3 -B bench/cdp_latency.py 0.3.0`. Add `--check` to verify the checked-in medians, paired intervals, sample counts, browser hashes and report text. These operations use persistent browser processes. The separate CLI repeat measures fresh processes.
+
+The earlier [preflight](../../bench/wpt/preflight-fb2153d/README.md) used a different native executable at fb2153d, internally labeled 0.3.0. Its raw logs begin with `ind300`. The release measurements at 4865f40 use `ind301`. The two runs are independent and no earlier Crowser file outcome is substituted.
+
+## Inspecting individual files
+
+Open [the 0.3.0 file explorer](../../bench/wpt/0.3.0/explore.html) from a local checkout in a browser with gzip DecompressionStream support. All 50,743 IDs are embedded. It works offline. The control selector switches between archived and fresh measurements, while the previous Crowser column always uses dev.135. The directory and path filters update the chart. The outcome selector filters individual rows. White indicates a passing reference pair with both images all white.
+
+After producing both comparison reports, regenerate the page and verify the embedded records with the following commands.
+
+```sh
+python3 -B tests/wpt/explorer.py
+python3 -B tests/wpt/explorer.py --check
+```
+
+## Repeating lost passes
+
+Use a separate output name and run every loss relative to dev.135. The [diagnostic](../../bench/wpt/0.3.0/REGRESSIONS.md) records a second result for each of those files. It never substitutes a passing repeat for a failure in the full run. The script checks the selection, binary and controls, creates a separate temporary directory inside the lab and links the existing runner and fixtures there. Run with the same permissions and namespace support used for the primary tests.
+
+```sh
+sudo python3 -B tests/wpt/lost.py --lab "$TESTROOT" --binary independent301 --name losses301
+python3 -B tests/wpt/lost.py --check
+```
+
+The lab retains the original JSONL under the diagnostic name for each nonempty group. Existing complete results for that name are reused. The checker verifies the exact set of lost files against the two full runs, the saved repeat inventory and the report.

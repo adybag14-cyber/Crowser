@@ -61,8 +61,13 @@ def render(data, version):
         lines.append("| " + " | ".join([job["label"], *(f"{n:.3f}" for n in medians), *results]) + " |")
     lines.append("")
     for name, outcomes in zip(("Blood", "Chrome"), verdicts):
-        lines.append(f"Against {name}, Crowser was faster in {outcomes.count('Faster')} operations and "
-                     f"slower in {outcomes.count('Slower')}. The remaining {outcomes.count('Unclear')} were inconclusive.")
+        faster, slower, unclear = (outcomes.count(x) for x in ("Faster", "Slower", "Unclear"))
+        statement = f"Crowser was faster than {name} on **{faster} of {len(outcomes)}** operations."
+        if slower:
+            statement += f" {name} was faster on {slower}."
+        if unclear:
+            statement += f" The comparison was inconclusive on {unclear}."
+        lines.append(statement)
         lines.append("")
     lines.extend([
         "## What the intervals measure", "",

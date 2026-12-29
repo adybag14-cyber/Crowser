@@ -147,7 +147,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--lab", type=Path)
     parser.add_argument("--version", default="0.3.0")
-    parser.add_argument("--binary", default="independent300")
+    parser.add_argument("--binary", default="independent301")
     parser.add_argument("--chrome", default="fresh030chrome")
     parser.add_argument("--blood", default="full030blood")
     parser.add_argument("--check", action="store_true")
