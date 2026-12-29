@@ -1,0 +1,11 @@
+kind,id,previous,full,repeat,ms
+testharness,css/css-align/content-distribution/baseline/align-content-table-cell.html,pass,fail,fail,153
+testharness,fetch/api/basic/response-null-body.any.worker.html,pass,fail,pass,498
+testharness,html/cross-origin-opener-policy/javascript-url.https.html?3-4,pass,timeout,pass,8982
+testharness,html/semantics/document-metadata/interactions-of-styling-and-scripting/dynamic-render-blocking-style-element-does-not-block-script.html,pass,fail,fail,1136
+testharness,html/semantics/document-metadata/interactions-of-styling-and-scripting/script-created-style-element-does-not-block-script.html,pass,fail,fail,1109
+testharness,html/semantics/document-metadata/interactions-of-styling-and-scripting/style-element-media-not-match-does-not-block-script.html,pass,fail,fail,1079
+testharness,html/semantics/document-metadata/the-style-element/style-load-after-mutate.html,pass,timeout,timeout,131
+testharness,xhr/split-byte-order-mark.any.html,pass,timeout,pass,911
+crashtest,fetch/api/response/many-empty-chunks-crash.html,pass,timeout,pass,3188
+crashtest,html/syntax/parsing/crashtests/reconstruct-active-formatting-elements-001.html,pass,timeout,pass,3521

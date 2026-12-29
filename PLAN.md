@@ -907,3 +907,7 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Reproduce large JSON truncation on the Windows and Linux dev.15 archives. Preserve the original failure, correct the JSON bridge and add full list validation to packaging.
 
 - [x] Check [portable JavaScript output](bench/js/0.3.1-dev.16/PORTABLE.md) across Windows and Linux x64, including large results and pixel equality. Capture [framework CPU samples](bench/js/0.3.1-dev.14/CPU.md).
+
+- [x] Publish [dev.14 native WPT](bench/wpt/0.3.1-dev.14/RECHECK.md), [same-file results](bench/wpt/0.3.1-dev.14/COVERAGE.md), [loss repeats](bench/wpt/0.3.1-dev.14/REGRESSIONS.md), [IndexedDB](bench/wpt/0.3.1-dev.14/indexed-db/README.md) and [controller timings](bench/dev/0.3.1-dev.14-cdp-latency.md).
+
+- [x] Verify all portable archives and both Android runtimes for the dev.16 preview. Retain 0.3.0 as the stable download.

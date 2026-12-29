@@ -128,6 +128,10 @@ def main():
     before,latest,control=previous[0],current[0],blood[0]
     gaps=any(row["need"] for row in results.values())
     extra=[]
+    if args.version=="0.3.1-dev.14":
+        extra.append('- Native cbda005 adds live stylesheet imports, history event ordering, positioned control sizing and typed array writes.')
+        extra.append('- See [repeated controls](RECHECK.md), [same-file coverage](COVERAGE.md), [retries](REGRESSIONS.md), [IndexedDB](indexed-db/README.md), [JavaScript](../../js/0.3.1-dev.14/README.md) and [DevTools](../../dev/0.3.1-dev.14-cdp-latency.md).')
+        extra.append('- The [additional numeric checks](../../js/0.3.1-dev.14/NUMERIC.md) use a separate set of variants.')
     if args.version=="0.3.1-dev.13":
         extra.append('- Native cbc8121 improves DOM text replacement and event bindings, reuses complete line records, preserves XML namespace declarations and corrects the order of observer callbacks and sibling mutations.')
         extra.append('- See [repeated controls](RECHECK.md), [same-file coverage](COVERAGE.md), [retries](REGRESSIONS.md), [IndexedDB](indexed-db/README.md), [JavaScript](../../js/0.3.1-dev.13/README.md) and [DevTools](../../dev/0.3.1-dev.13-cdp-latency.md).')
