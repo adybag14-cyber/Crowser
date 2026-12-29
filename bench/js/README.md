@@ -75,3 +75,14 @@ The [diagnostic profiler](paint-profile.mjs) attaches Linux perf only to the new
 node bench/js/paint-profile.mjs "$CROWSER" "$PNG" "$PERF" repaint.data repaint 165
 node bench/js/paint-profile.mjs "$CROWSER" "$PNG" "$PERF" capture.data capture 520
 ```
+
+## Comparing two Crowser builds
+
+The [paired framework check](0.3.1-dev.3/PAIRED.md) uses the unchanged rendering and result checks from the pinned three-browser driver. Its generator changes the command arguments, the two launch slots, alternating order and input seeds. A different series of inputs helps check whether differences persist. The separate three-browser measurements still determine standings against Blood and Chrome.
+
+```sh
+python3 -B bench/js/paired_builds.py --generate bench/js/pair.mjs
+node bench/js/pair.mjs "$BEFORE" "$AFTER" "$BB_LAB/rendering" paired-frameworks.json 12
+```
+
+Place the JSON in the newer version directory and run `python3 -B bench/js/paired_builds.py --before 0.3.1-dev.2 --after 0.3.1-dev.3`. Repeat with `--check` to verify the report against the run. The generator verifies the original driver digest and expects an unused output path.
