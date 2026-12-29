@@ -301,6 +301,7 @@ impl Session {
     pub fn options(&self, j: &Job, url: &Url) -> Result<PageOptions> {
         let mut opt = PageOptions::default();
         opt.page.inspector_console = j.observe_http;
+        opt.inspector_start.clone_from(&j.inspector_start);
         opt.page.permissions.clone_from(&j.permissions);
         opt.page.controller_poll = j.observe_http;
         opt.page.track_scripts = j.observe_http && j.track_scripts;

@@ -71,6 +71,7 @@ pub struct Browser {
     pub tabs: BTreeMap<String, Tab>,
     pub current: String,
     pub config: Job,
+    pub(crate) bidi_preloads: Vec<crate::driver::Preload>,
     pub contexts: BTreeMap<String, Session>,
     pub groups: HashMap<String, String>,
     pub devices: HashMap<String, V>,
@@ -93,6 +94,7 @@ impl Browser {
             popups: BTreeMap::new(),
             current: String::new(),
             config: Job::default(),
+            bidi_preloads: Vec::new(),
             contexts: BTreeMap::from([(String::new(), default)]),
             groups: HashMap::new(),
             devices: HashMap::new(),
@@ -442,6 +444,24 @@ impl Browser {
                 .unwrap_or(&self.config.language)
                 .to_owned(),
             emulation: device,
+            inspector_start: self.config.inspector_start.as_ref().map(|base| {
+                let scripts = self
+                    .bidi_preloads
+                    .iter()
+                    .filter(|script| {
+                        script.sandbox.is_none() && script.applies(&self.current, &group)
+                    })
+                    .map(|script| script.compile(&self.current))
+                    .collect::<Vec<_>>();
+                if scripts.is_empty() {
+                    base.clone()
+                } else {
+                    std::sync::Arc::new(catpaw_engine::page::InspectorStartup {
+                        mapper: base.mapper,
+                        scripts,
+                    })
+                }
+            }),
             permissions: if self.config.observe_http {
                 self.tabs
                     .get(&self.current)

@@ -1,5 +1,6 @@
 //! WebDriver Classic and BiDi project a shared browser session onto two transports.
 mod capabilities;
+mod protocol;
 use crate::{
     browser::{Browser, name_of, role_of},
     job::Job,
@@ -12,12 +13,13 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use catpaw_dom::{NodeId, xpath};
 use catpaw_web::{agent, input};
+pub(crate) use protocol::Preload;
 use serde_json::{Value as V, json};
 use std::{
     net::TcpStream,
     time::{Duration, Instant},
 };
-use tungstenite::{Message, WebSocket};
+use tungstenite::WebSocket;
 enum Navigation {
     Goto(String),
     Travel(isize),
@@ -38,6 +40,7 @@ pub(crate) struct Session {
     strict_files: bool,
     defer_loads: bool,
     pending: Option<Navigation>,
+    connection: protocol::Connection,
 }
 
 impl Default for Session {
@@ -48,6 +51,7 @@ impl Default for Session {
             strict_files: false,
             defer_loads: false,
             pending: None,
+            connection: protocol::Connection::default(),
         }
     }
 }
@@ -113,6 +117,9 @@ pub fn request(state: &State, r: &Request) -> Result<Response> {
         let result = actor.call(move |tools| {
             tools.webdriver.timeouts = options["timeouts"].clone();
             tools.webdriver.prompt_behavior = options["unhandledPromptBehavior"].clone();
+            if options.get("webSocketUrl").is_some() {
+                protocol::initialize(&mut tools.browser);
+            }
             // Session creation is independent of the requested navigation timeout.
             if let Err(error) = tools.browser.ensure_tab() {
                 return fail("session not created", &error.to_string());
@@ -500,16 +507,7 @@ fn classic(tools: &mut Tools, method: &str, path: &str, p: &V) -> Result<V> {
         (_, ["screenshot"]) => {
             return Ok(STANDARD.encode(b.tab()?.snapshot(&b.config)?.bytes).into());
         }
-        (_, ["print"]) => {
-            let mut j = b.config.clone();
-            j.landscape = s("orientation") == "landscape";
-            j.print_background = p["background"] == true;
-            if let (Some(w), Some(h)) = (p["page"]["width"].as_f64(), p["page"]["height"].as_f64())
-            {
-                j.paper = format!("{w}cmx{h}cm")
-            }
-            return Ok(STANDARD.encode(crate::pdf::print(b.tab()?, &j)?).into());
-        }
+        ("POST", ["print"]) => return Ok(protocol::capture::print(b, p)?.into()),
         (_, ["frame", "parent"]) => {
             b.tab_mut()?.live()?.select_parent_frame();
         }
@@ -672,83 +670,14 @@ fn perform(b: &mut Browser, actions: &V) -> Result<()> {
     }
     Ok(())
 }
-fn remote(v: &V) -> V {
-    match v {
-        V::Null => json!({"type":"null"}),
-        V::Bool(_) => json!({"type":"boolean","value":v}),
-        V::Number(_) => json!({"type":"number","value":v}),
-        V::String(_) => json!({"type":"string","value":v}),
-        V::Array(a) => json!({"type":"array","value":a.iter().map(remote).collect::<Vec<_>>()}),
-        V::Object(m) => {
-            json!({"type":"object","value":m.iter().map(|(k,v)|json!([k,remote(v)])).collect::<Vec<_>>()})
-        }
-    }
-}
 fn bidi_cmd(t: &mut Tools, name: &str, p: &V) -> Result<V> {
     let b = &mut t.browser;
-    b.ensure_tab()?;
-    if let Some(id) = p["context"].as_str().or(p["target"]["context"].as_str()) {
+    if !name.starts_with("browsingContext.")
+        && let Some(id) = p["context"].as_str().or(p["target"]["context"].as_str())
+    {
         b.switch(id)?
     }
     match name {
-        "session.status" => Ok(json!({"ready":true,"message":"Crowser"})),
-        "session.subscribe" => Ok(json!({"subscription":b.id("sub-")})),
-        "session.unsubscribe" | "session.end" | "browser.close" => Ok(json!({})),
-        "browsingContext.getTree" => Ok(
-            json!({"contexts":b.tabs.iter().map(|(id,t)|json!({"context":id,"url":t.url.as_str(),"children":[],"parent":null,"userContext":"default","clientWindow":"1","originalOpener":null})).collect::<Vec<_>>()}),
-        ),
-        "browsingContext.create" => Ok(json!({"context":b.create("about:blank","")?})),
-        "browsingContext.close" => {
-            b.close(&b.current.clone())?;
-            Ok(json!({}))
-        }
-        "browsingContext.navigate" | "browsingContext.reload" => {
-            if name.ends_with("navigate") {
-                b.goto(p["url"].as_str().context("URL required")?, None)?
-            } else {
-                b.travel(0)?
-            }
-            Ok(json!({"navigation":b.id("nav-"),"url":b.tab()?.url.as_str()}))
-        }
-        "browsingContext.traverseHistory" => {
-            b.travel(p["delta"].as_i64().unwrap_or_default() as _)?;
-            Ok(json!({}))
-        }
-        "browsingContext.captureScreenshot" => {
-            Ok(json!({"data":STANDARD.encode(b.tab()?.snapshot(&b.config)?.bytes)}))
-        }
-        "browsingContext.print" => {
-            Ok(json!({"data":STANDARD.encode(crate::pdf::print(b.tab()?,&b.config)?)}))
-        }
-        "browsingContext.setViewport" => {
-            classic(t, "POST", "window/rect", &p["viewport"])?;
-            Ok(json!({}))
-        }
-        "browsingContext.activate" => Ok(json!({})),
-        "script.getRealms" => Ok(
-            json!({"realms":b.tabs.iter().map(|(id,t)|json!({"realm":id,"context":id,"type":"window","origin":t.url.origin().ascii_serialization()})).collect::<Vec<_>>()}),
-        ),
-        "script.evaluate" | "script.callFunction" => {
-            let expr = if let Some(e) = p["expression"].as_str() {
-                e.into()
-            } else {
-                let args = p["arguments"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|v| v["value"].clone())
-                    .collect::<Vec<_>>();
-                format!(
-                    "({})(...{})",
-                    p["functionDeclaration"]
-                        .as_str()
-                        .context("function required")?,
-                    json!(args)
-                )
-            };
-            let v = b.tab_mut()?.eval(&expr)?;
-            Ok(json!({"realm":b.current,"type":"success","result":remote(&v)}))
-        }
         "storage.getCookies" => Ok(json!({"cookies":b.cookie_list()?,"partitionKey":{}})),
         "storage.deleteCookies" => {
             b.tab_mut()?.live()?.net().client().cookies().clear();
@@ -762,36 +691,6 @@ fn bidi_cmd(t: &mut Tools, name: &str, p: &V) -> Result<V> {
         _ => bail!("unsupported: {name}"),
     }
 }
-pub fn bidi(state: &State, r: &Request, mut socket: WebSocket<TcpStream>) -> Result<()> {
-    let (id, actor) = if let Some(id) = r.path.strip_prefix("/session/") {
-        (id.to_owned(), state.session(id).filter_wd(id)?)
-    } else {
-        state.new_session("wd-")?
-    };
-    while let Ok(msg) = socket.read() {
-        if msg.is_close() {
-            break;
-        }
-        if !msg.is_text() {
-            continue;
-        }
-        let v: V = serde_json::from_str(msg.to_text()?)?;
-        let name = v["method"].as_str().unwrap_or_default().to_owned();
-        let params = v["params"].clone();
-        let end = matches!(name.as_str(), "session.end" | "browser.close");
-        let session = id.clone();
-        let resp=actor.call(move|t|{
-            let answer=if name=="session.new"{Ok(json!({"sessionId":session,"capabilities":{"browserName":"crowser","browserVersion":env!("CARGO_PKG_VERSION"),"platformName":std::env::consts::OS}}))}else{bidi_cmd(t,&name,&params)};
-            match answer{Ok(result)=>json!({"type":"success","id":v["id"],"result":result}),Err(e)=>json!({"type":"error","id":v["id"],"error":"unknown command","message":e.to_string()})}
-        })?;
-        socket.send(Message::Text(resp.to_string().into()))?;
-        if end {
-            state.remove(&id);
-            break;
-        }
-    }
-    if r.path == "/session" {
-        state.remove(&id)
-    }
-    Ok(())
+pub fn bidi(state: &State, r: &Request, socket: WebSocket<TcpStream>) -> Result<()> {
+    protocol::serve(state, r, socket)
 }

@@ -213,6 +213,7 @@ pub(crate) struct Prelude {
     pub editor: Option<JsObject>,
     pub structured_clone: Option<JsObject>,
     pub message_codec: Option<JsObject>,
+    pub descriptors: JsObject,
     pub json_parse: JsObject,
     pub json_stringify: JsObject,
 }
@@ -5307,11 +5308,30 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
     } else {
         JsValue::undefined()
     };
-    extension_call(
-        ctx,
-        extra,
-        &[proto.into(), JsString::from(def.name).into(), info],
-    )?;
+    let args = [proto.into(), JsString::from(def.name).into(), info];
+    if matches!(
+        def.id,
+        I::HTMLCanvasElement
+            | I::HTMLImageElement
+            | I::HTMLLabelElement
+            | I::HTMLLinkElement
+            | I::HTMLMediaElement
+            | I::HTMLScriptElement
+            | I::HTMLSourceElement
+    ) {
+        // Lazy IDL setup must use the realm's original descriptor functions,
+        // even if the page has installed its own Object.defineProperty.
+        let descriptors = runtime(ctx)
+            .prelude
+            .borrow()
+            .as_ref()
+            .map(|p| p.descriptors.clone().into())
+            .unwrap_or_default();
+        let [proto, name, info] = args;
+        extension_call(ctx, extra, &[proto, name, info, descriptors])?;
+    } else {
+        extension_call(ctx, extra, &args)?;
+    }
     Ok(())
 }
 

@@ -549,6 +549,10 @@ pub fn shot(tab: &Tab, j: &Job) -> Result<Shot> {
         Some(img) => img,
         None => paint(tab, j, None)?,
     };
+    encode_shot(img, j)
+}
+
+pub(crate) fn encode_shot(img: RgbaImage, j: &Job) -> Result<Shot> {
     let (width, height) = img.dimensions();
     let mut bytes = Vec::new();
     let mime = if matches!(j.format.as_str(), "jpeg" | "jpg") {

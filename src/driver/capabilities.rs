@@ -27,7 +27,7 @@ pub(super) fn timeouts(current: &V, input: &V) -> Result<V> {
     Ok(next)
 }
 
-fn validate(input: &V) -> Result<Fields> {
+pub(super) fn validate(input: &V) -> Result<Fields> {
     let mut fields = Fields::new();
     for (name, value) in input
         .as_object()

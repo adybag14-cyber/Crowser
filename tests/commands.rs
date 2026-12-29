@@ -17236,3 +17236,26 @@ fn frame_references_keep_identity_across_registry_sweeps_and_round_trips() {
     ]);
     assert_eq!(result, json!([640, 640, false, 0]));
 }
+
+#[test]
+fn lazy_element_properties_do_not_invoke_page_descriptor_wrappers() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (() => {
+          let calls=[];
+          const define = Object.defineProperty;
+          Object.defineProperty=(target,key,desc)=>{calls.push(key);return define(target,key,desc)};
+          const script=document.createElement("script");
+          script.fetchPriority="HIGH";
+          const image=document.createElement("img");
+          image.crossOrigin="anonymous";
+          return [script.fetchPriority,image.crossOrigin,calls];
+        })()
+    "###,
+    ]);
+    assert_eq!(result, json!(["high", "anonymous", []]));
+}

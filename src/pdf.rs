@@ -29,7 +29,11 @@ fn selected(ranges: &str, count: usize) -> Result<Vec<usize>> {
     let mut pages = std::collections::BTreeSet::new();
     for r in ranges.split(',') {
         let (lo, hi) = r.trim().split_once('-').unwrap_or((r.trim(), r.trim()));
-        let a: usize = lo.parse().context("bad_request: invalid page range")?;
+        let a: usize = if lo.is_empty() && !hi.is_empty() {
+            1
+        } else {
+            lo.parse().context("bad_request: invalid page range")?
+        };
         let b = if hi.is_empty() {
             count
         } else {
@@ -48,6 +52,14 @@ fn stream(attrs: &str, data: &[u8]) -> Vec<u8> {
     buf
 }
 pub fn print(tab: &Tab, j: &Job) -> Result<Vec<u8>> {
+    print_scaled(tab, j, 1.0, true)
+}
+
+pub(crate) fn print_scaled(tab: &Tab, j: &Job, scale: f32, shrink: bool) -> Result<Vec<u8>> {
+    ensure!(
+        (0.1..=2.0).contains(&scale),
+        "bad_request: invalid PDF scale"
+    );
     let (mut w, mut h) = match j.paper.trim().to_ascii_lowercase().as_str() {
         "letter" => (612., 792.),
         "legal" => (612., 1008.),
@@ -91,13 +103,22 @@ pub fn print(tab: &Tab, j: &Job) -> Result<Vec<u8>> {
         "bad_request: invalid printable area"
     );
     let mut job = j.clone();
-    job.width = (iw / 0.75).round() as u32;
-    job.height = (ih / 0.75).round() as u32;
+    job.width = (iw / (0.75 * scale)).round().max(1.0) as u32;
+    job.height = (ih / (0.75 * scale)).round().max(1.0) as u32;
+    ensure!(
+        job.width <= 32768 && job.height <= 32768,
+        "bad_request: PDF surface too large"
+    );
     job.full_page = true;
     job.transparent = false;
     job.kind = "pdf".into();
     let mut lines = Vec::new();
-    let img = capture::paint(tab, &job, Some(&mut lines))?;
+    let mut img = capture::paint(tab, &job, Some(&mut lines))?;
+    let page_width = (job.width as f32 * job.scale).round().max(1.0) as u32;
+    if !shrink && img.width() > page_width {
+        let height = img.height();
+        img = image::imageops::crop_imm(&img, 0, 0, page_width, height).to_image();
+    }
     let slice = (ih / iw * img.width() as f32).round().max(1.) as u32;
     let count = img.height().div_ceil(slice) as usize;
     let pages = selected(&j.page_ranges, count)?;

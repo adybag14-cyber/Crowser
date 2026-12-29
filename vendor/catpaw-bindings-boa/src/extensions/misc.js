@@ -1,7 +1,7 @@
-(proto, name, imageInfo) => {
+(proto, name, imageInfo, descriptors = Object) => {
   const define = (prototype, name, get, set) => {
     if (prototype && !(name in prototype))
-      Object.defineProperty(prototype, name, { configurable: true, get, set });
+      descriptors.defineProperty(prototype, name, { configurable: true, get, set });
   };
   const reflect = (prototype, name, attr = name) => {
     define(
@@ -34,7 +34,7 @@
   if (name === "HTMLCanvasElement")
     define(canvasProto, "transferControlToOffscreen", function () {
       void globalThis.OffscreenCanvas;
-      return Object.getOwnPropertyDescriptor(canvasProto, "transferControlToOffscreen")?.value;
+      return descriptors.getOwnPropertyDescriptor(canvasProto, "transferControlToOffscreen")?.value;
     });
 
   if (name === "HTMLLabelElement") reflect(proto, "htmlFor", "for");
@@ -86,8 +86,8 @@
       return v === "sync" || v === "async" ? v : "auto";
     }, function (v) { this.setAttribute("decoding", String(v)); });
     for (const [i, k] of ["width", "height"].entries()) {
-      const original = Object.getOwnPropertyDescriptor(proto, k);
-      Object.defineProperty(proto, k, {
+      const original = descriptors.getOwnPropertyDescriptor(proto, k);
+      descriptors.defineProperty(proto, k, {
         configurable: true, enumerable: true, set: original?.set,
         get() { return imageInfo(this, true)[i]; },
       });

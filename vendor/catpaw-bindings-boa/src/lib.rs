@@ -264,6 +264,7 @@ impl BoaPage {
             editor: None,
             structured_clone: None,
             message_codec: None,
+            descriptors: export("descriptors")?,
             json_parse: export("jsonParse")?,
             json_stringify: export("jsonStringify")?,
         });

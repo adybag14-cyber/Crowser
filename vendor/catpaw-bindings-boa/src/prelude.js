@@ -115,6 +115,7 @@
     makeEditor: factory => factory(editingSet, intrinsicString),
     evaluateJson: source => apply(then, resolve(indirect(source)), [encodeResult]),
     makeCloner: (factory, port, pipes, wasm, canvas, files, geometry) => factory(DOMException, objectToString, errorConstructors, port, pipes, wasm, canvas, files, geometry),
+    descriptors: {defineProperty: Object.defineProperty, getOwnPropertyDescriptor: Object.getOwnPropertyDescriptor},
     jsonParse: JSON.parse,
     jsonStringify: JSON.stringify,
   };

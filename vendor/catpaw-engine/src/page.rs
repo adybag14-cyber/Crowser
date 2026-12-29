@@ -49,10 +49,26 @@ pub const PAGE_STACK_SIZE: usize = 256 * 1024 * 1024;
 /// popup's document may take its time.
 const FRAME_DOCUMENT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
 
+/// Per-navigation controller initialization. Capture the serializer at
+/// realm creation, before site code can change the language intrinsics.
+#[derive(Clone, Debug)]
+pub struct InspectorStartup {
+    pub mapper: &'static str,
+    pub scripts: Vec<InspectorScript>,
+}
+
+#[derive(Clone, Debug)]
+pub struct InspectorScript {
+    pub id: String,
+    pub source: String,
+    pub arguments: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct PageOptions {
     /// Host-provided platform extensions run before the parser and outside the DOM.
     pub document_start: Option<std::sync::Arc<str>>,
+    pub inspector_start: Option<std::sync::Arc<InspectorStartup>>,
     pub net: NetConfig,
     /// The page's view of itself. Its user agent is taken from `net`.
     pub page: PageConfig,
@@ -70,6 +86,7 @@ impl Default for PageOptions {
     fn default() -> Self {
         Self {
             document_start: None,
+            inspector_start: None,
             net: NetConfig::default(),
             page: PageConfig::default(),
             limits: LoopLimits::default(),
@@ -658,6 +675,7 @@ fn load(
     if !state.config.sandbox_origin && !state.config.sandbox_scripts {
         let network = Rc::downgrade(net);
         let document_start = options.document_start.clone();
+        let inspector_start = options.inspector_start.clone();
         state
             .frames
             .set_initial_factory(Box::new(move |parent, frame, element, count, depth| {
@@ -689,6 +707,7 @@ fn load(
                         ..Default::default()
                     },
                     document_start: document_start.clone(),
+                    inspector_start: inspector_start.clone(),
                     ..Default::default()
                 };
                 let info = DocumentInfo::local(&url, "");
@@ -724,6 +743,37 @@ fn load(
     }
     if let Some(source) = &options.document_start {
         boa.eval(source).map_err(EngineError::Script)?;
+    }
+    if let Some(start) = &options.inspector_start {
+        let controller = boa.with_cx(|cx| {
+            let function = cx
+                .script
+                .eval_script(start.mapper, "crowser:inspector", 1)
+                .map_err(|e| EngineError::Script(cx.script.describe_exception(&e)))?;
+            let controller = cx
+                .script
+                .as_callback(&function)
+                .ok_or_else(|| EngineError::Script("Missing controller".to_string()))?;
+            for script in &start.scripts {
+                // An exception in one registered script must not cancel the
+                // navigation or prevent later initializers from running.
+                if let Ok(function) = cx.script.eval_script(&script.source, "crowser:preload", 1) {
+                    let _ = cx.script.call(
+                        &controller,
+                        &Value::Undefined,
+                        &[
+                            function,
+                            Value::Bool(false),
+                            Value::String("crowser:preload".to_string()),
+                            Value::String(script.id.clone()),
+                            Value::String(script.arguments.clone()),
+                        ],
+                    );
+                }
+            }
+            Ok::<_, EngineError>(controller)
+        })?;
+        boa.inspector_mapper = Some((start.mapper.to_string(), controller));
     }
     boa.with_cx(|cx| scripting::load_document(cx, html));
     Ok(boa)

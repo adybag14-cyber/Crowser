@@ -38,6 +38,8 @@ pub struct Job {
     #[serde(skip)]
     pub inspector_bindings: Vec<String>,
     #[serde(skip)]
+    pub inspector_start: Option<std::sync::Arc<catpaw_engine::page::InspectorStartup>>,
+    #[serde(skip)]
     pub track_scripts: bool,
     #[serde(skip)]
     pub ignore_source_policy: bool,
@@ -127,6 +129,7 @@ impl Default for Job {
             javascript: true,
             observe_http: false,
             inspector_bindings: Vec::new(),
+            inspector_start: None,
             track_scripts: false,
             ignore_source_policy: false,
             routes: Vec::new(),
