@@ -1115,3 +1115,7 @@ Numeric function imports suspend the interpreter and invoke the JavaScript calla
 ### Linked WebAssembly memory
 
 Crowser exchanges bytes between a page-visible ArrayBuffer and the interpreter store when entering the module and when control returns, including calls back into JavaScript. Growth updates the exposed buffer. A re-export keeps the imported memory object. Cross-module calls pass numeric values directly to preserve payload bits and check the function signature before linking. This path still copies visible memory between the two representations. The 64 MiB per-memory cap applies to the Wasmi store and exposed buffers, superseding the earlier 32 MiB limit. Unshared buffers allocate the requested pages. Shared buffers reserve up to their bounded maximum. The interpreter does not yet link shared memories, tables or mutable global imports.
+
+### Locale preferences
+
+The native Intl.Locale methods expose calendars, collations, hour cycles, numbering systems, regional time zones, text direction and week information. Calendar aliases and valid first-day overrides are normalized while preserving the option access order. The record stores longer primary languages separately from ICU’s narrow language field. Direct string representations and canonical locale lists preserve the complete tag. Service-specific ICU data lookups still use the undetermined-language fallback for an unregistered extended language. CLDR table generation checks the three archive digests and compares the local license files.

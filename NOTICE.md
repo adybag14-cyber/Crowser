@@ -28,4 +28,4 @@ The [Boa garbage collector](vendor/boa_gc/ABOUT.md) is derived from the locked `
 
 The [Unicode License v3](licenses/Unicode-3.0.txt) covers the ICU4X internationalization components and locale data used by the time-formatting APIs. The locked dependencies include `icu_experimental` and `icu_experimental_data` 0.6.0.
 
-The generated locale catalog uses the Unicode Common Locale Data Repository, version 48.2.0. The [CLDR license](licenses/Unicode-CLDR.txt) covers the code lists and currency fraction data. [The generator](packaging/intl_data.py) pins both input archives.
+The generated locale catalog uses the Unicode Common Locale Data Repository, version 48.2.0. The [CLDR license](licenses/Unicode-CLDR.txt) covers the code lists, regional preferences, script metadata and currency fraction data. [The generator](packaging/intl_data.py) pins the three input archives.

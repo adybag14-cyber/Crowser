@@ -41,8 +41,56 @@ pub(crate) fn default_locale(canonicalizer: &LocaleCanonicalizer) -> Locale {
         .unwrap_or(Locale::UNKNOWN)
 }
 
+/// ICU stores primary languages in at most three bytes. Retain longer
+/// structurally valid subtags outside that field, so that canonicalization
+/// still validates regions, scripts, variants and extensions normally.
+#[derive(Debug, Clone, Hash, PartialEq, Eq, boa_gc::Trace, boa_gc::Finalize, crate::JsData)]
+#[boa_gc(unsafe_empty_trace)]
+pub(in crate::builtins::intl) struct LocaleRecord {
+    pub(super) tag: Locale,
+    pub(super) extended: Option<String>,
+}
+
+impl std::ops::Deref for LocaleRecord {
+    type Target = Locale;
+    fn deref(&self) -> &Locale {
+        &self.tag
+    }
+}
+
+impl std::ops::DerefMut for LocaleRecord {
+    fn deref_mut(&mut self) -> &mut Locale {
+        &mut self.tag
+    }
+}
+
+impl LocaleRecord {
+    pub(super) fn language(&self) -> &str {
+        self.extended
+            .as_deref()
+            .unwrap_or_else(|| self.tag.id.language.as_str())
+    }
+    pub(super) fn with_language(&self, mut text: String) -> String {
+        if let Some(name) = &self.extended {
+            let end = text.find('-').unwrap_or(text.len());
+            text.replace_range(0..end, name);
+        }
+        text
+    }
+}
+
+impl std::fmt::Display for LocaleRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.with_language(self.tag.to_string()))
+    }
+}
+
+pub(super) fn extended_language(value: &str) -> bool {
+    (5..=8).contains(&value.len()) && value.bytes().all(|c| c.is_ascii_alphabetic())
+}
+
 /// Gets the `Locale` struct from a `JsValue`.
-pub(crate) fn locale_from_value(tag: &JsValue, context: &mut Context) -> JsResult<Locale> {
+pub(super) fn locale_from_value(tag: &JsValue, context: &mut Context) -> JsResult<LocaleRecord> {
     // ii. If Type(kValue) is not String or Object, throw a TypeError exception.
     if !(tag.is_object() || tag.is_string()) {
         return Err(JsNativeError::typ()
@@ -51,7 +99,10 @@ pub(crate) fn locale_from_value(tag: &JsValue, context: &mut Context) -> JsResul
     }
     // iii. If Type(kValue) is Object and kValue has an [[InitializedLocale]] internal slot, then
     let object = tag.as_object();
-    if let Some(tag) = object.as_ref().and_then(|obj| obj.downcast_ref::<Locale>()) {
+    if let Some(tag) = object
+        .as_ref()
+        .and_then(|obj| obj.downcast_ref::<LocaleRecord>())
+    {
         // 1. Let tag be kValue.[[Locale]].
         // No need to canonicalize since all `Locale` objects should already be canonicalized.
         return Ok(tag.clone());
@@ -66,6 +117,15 @@ pub(crate) fn locale_from_value(tag: &JsValue, context: &mut Context) -> JsResul
             .into());
     }
 
+    let language = tag.split('-').next().unwrap_or_default();
+    let (tag, extended) = if extended_language(language) {
+        (
+            format!("und{}", &tag[language.len()..]),
+            Some(language.to_ascii_lowercase()),
+        )
+    } else {
+        (tag, None)
+    };
     let mut tag = tag
         .parse()
         // v. If IsStructurallyValidLanguageTag(tag) is false, throw a RangeError exception.
@@ -103,7 +163,24 @@ pub(crate) fn locale_from_value(tag: &JsValue, context: &mut Context) -> JsResul
             _ => {}
         }
     }
-    Ok(tag)
+    canonicalize_calendar(&mut tag);
+    Ok(LocaleRecord { tag, extended })
+}
+
+pub(super) fn canonicalize_calendar(tag: &mut Locale) {
+    if let Some(ca) = tag
+        .extensions
+        .unicode
+        .keywords
+        .get_mut(&icu_locale::extensions_unicode_key!("ca"))
+    {
+        let name = match ca.to_string().as_str() {
+            "islamicc" => "islamic-civil",
+            "ethiopic-amete-alem" => "ethioaa",
+            _ => return,
+        };
+        *ca = name.parse().expect("Unicode calendar alias");
+    }
 }
 
 /// Abstract operation `CanonicalizeLocaleList ( locales )`
@@ -125,6 +202,16 @@ pub(crate) fn canonicalize_locale_list(
     locales: &JsValue,
     context: &mut Context,
 ) -> JsResult<Vec<Locale>> {
+    Ok(canonicalize_records(locales, context)?
+        .iter()
+        .map(|v| v.tag.clone())
+        .collect())
+}
+
+pub(in crate::builtins::intl) fn canonicalize_records(
+    locales: &JsValue,
+    context: &mut Context,
+) -> JsResult<Vec<LocaleRecord>> {
     // 1. If locales is undefined, then
     if locales.is_undefined() {
         // a. Return a new empty List.
@@ -135,7 +222,7 @@ pub(crate) fn canonicalize_locale_list(
     let mut seen = IndexSet::new();
 
     // 3. If Type(locales) is String or Type(locales) is Object and locales has an [[InitializedLocale]] internal slot, then
-    let o = if locales.is_string() || locales.as_object().is_some_and(|o| o.is::<Locale>()) {
+    let o = if locales.is_string() || locales.as_object().is_some_and(|o| o.is::<LocaleRecord>()) {
         // a. Let O be CreateArrayFromList(« locales »).
         Array::create_array_from_list([locales.clone()], context)
     } else {

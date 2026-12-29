@@ -993,3 +993,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Compare the complete reftest group and verify that a lead over Blood survives removal of every all-white pass from both inventories.
 
 - [x] Verify all seven selected memory files after direct Wasm linking and bounded memory growth.
+
+- [x] Reproduce the region and script preferences from pinned Unicode archives and test canonicalization, subdivision overrides, text direction and week information.

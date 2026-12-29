@@ -282,7 +282,7 @@ impl Intl {
         let locales = args.get_or_undefined(0);
 
         // 1. Let ll be ? CanonicalizeLocaleList(locales).
-        let ll = locale::canonicalize_locale_list(locales, context)?;
+        let ll = locale::canonicalize_records(locales, context)?;
 
         // 2. Return CreateArrayFromList(ll).
         Ok(JsValue::new(Array::create_array_from_list(

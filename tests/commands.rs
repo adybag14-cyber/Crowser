@@ -18308,3 +18308,112 @@ fn wasm_to_wasm_calls_preserve_float_bits_and_reject_type_mismatches() {
     ]);
     assert_eq!(result, json!([2141266757, true, true]));
 }
+
+#[test]
+fn locale_info_uses_preferences_region_overrides_and_fresh_arrays() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (() => {
+          const gb=new Intl.Locale("en-GB");
+          const us=new Intl.Locale("en-US"), fr=new Intl.Locale("fr-CA");
+          const thai=new Intl.Locale("th-TH"), de=new Intl.Locale("de");
+          const fw=new Intl.Locale("en-GB-u-fw-thu",{firstDayOfWeek:0,hourCycle:"h24"});
+          const x=gb.getWeekInfo(); x.weekend.length=0;
+          return [gb.getWeekInfo(),us.getWeekInfo().firstDay,fr.getHourCycles(),gb.getHourCycles(),
+            new Intl.Locale("en-GB-u-rg-uszzzz").getHourCycles(),fw.firstDayOfWeek,fw.getWeekInfo().firstDay,
+            fw.hourCycle,fw.getHourCycles(),thai.getCalendars().includes("buddhist"),
+            de.getCollations().includes("phonebk"),us.getTimeZones().includes("America/New_York"),
+            gb.getTimeZones().includes("Europe/London"),de.getTimeZones()===undefined,
+            new Intl.Locale("en-u-nu-arab").getNumberingSystems(),
+            new Intl.Locale("ar").getTextInfo().direction,
+            new Intl.Locale("ar-Latn").getTextInfo().direction,
+            new Intl.Locale("en-Brai").getTextInfo().direction===undefined];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([{"firstDay":1,"weekend":[6,7]},7,["h23"],["h23"],["h12"],"sun",7,"h24",["h24"],true,true,true,true,true,["arab"],"rtl","ltr",true])
+    );
+}
+
+#[test]
+fn locale_info_observes_option_order_calendar_aliases_and_receiver_checks() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (() => {
+          const calls=[];
+          const obj=new Intl.Locale("und",{get collation(){calls.push("co")},get firstDayOfWeek(){calls.push("fw");return "FRI"},
+            get hourCycle(){calls.push("hc");return "h24"}});
+          const result=[calls,obj.firstDayOfWeek,obj.hourCycle,new Intl.Locale("und").maximize().baseName,
+             new Intl.Locale("en-u-ca-islamicc").calendar,
+             new Intl.Locale("en",{calendar:"ethiopic-amete-alem"}).calendar];
+          try{new Intl.Locale("en",{firstDayOfWeek:8})}catch(e){result.push(e.name)}
+          try{Intl.Locale.prototype.getTimeZones.call({region:"US"})}catch(e){result.push(e.name)}
+          return result;
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            ["co", "fw", "hc"],
+            "fri",
+            "h24",
+            "en-Latn-US",
+            "islamic-civil",
+            "ethioaa",
+            "RangeError",
+            "TypeError"
+        ])
+    );
+}
+
+#[test]
+fn locale_retains_long_primary_languages_and_reports_numbering_preferences() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (() => {
+         const l=new Intl.Locale("ABCdefgh-Latn-CA-u-nu-arab");
+         const other=new Intl.Locale(l,{language:"EXAMPLE"});
+         const out=[l.language,l.baseName,l.toString(),other.toString(),l.getTextInfo().direction,
+             new Intl.Locale("abcdefgh").maximize().script===undefined,
+             new Intl.Locale("abcdefgh").getTextInfo().direction===undefined,
+             Intl.getCanonicalLocales([l,"abcdefgh-Latn-CA-u-nu-arab","ABCDEF"]),
+             new Intl.Locale("hi").getNumberingSystems(),new Intl.Locale("ar").getNumberingSystems(),
+             new Intl.Locale("ar-SA").getNumberingSystems()];
+         try{new Intl.Locale("xxxx")}catch(e){out.push(e.name)}
+         return out;
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            "abcdefgh",
+            "abcdefgh-Latn-CA",
+            "abcdefgh-Latn-CA-u-nu-arab",
+            "example-Latn-CA-u-nu-arab",
+            "ltr",
+            true,
+            true,
+            ["abcdefgh-Latn-CA-u-nu-arab", "abcdef"],
+            ["latn", "deva"],
+            ["latn", "arab"],
+            ["arab"],
+            "RangeError"
+        ])
+    );
+}
