@@ -1,0 +1,69 @@
+{
+  "version": "0.3.1",
+  "platform": "linux",
+  "arch": "x64",
+  "sha256": "49807c4035e0b334c1bcf39e33503fef63bfb2a57674558a2f9714b2dfb6548a",
+  "seeds": [
+    1001,
+    1074,
+    1147
+  ],
+  "jobs": [
+    {
+      "id": "mount",
+      "values": "9870e718e95b63ef4c8764ddc7aab7c00ad190b8e8dfd219134c89e17a7b092d"
+    },
+    {
+      "id": "template",
+      "values": "9870e718e95b63ef4c8764ddc7aab7c00ad190b8e8dfd219134c89e17a7b092d"
+    },
+    {
+      "id": "patch",
+      "values": "7457cef0da9deb348abb7a112ab5ad52b9668519e12ae47d12fed6aa86762534"
+    },
+    {
+      "id": "query",
+      "values": "24af240d07c7f63aa3ad4f33bf1a38a57b2cf1f5ebf693960f46af1d4bb0908a"
+    },
+    {
+      "id": "events",
+      "values": "bcadef2b6f87ad85220e1e7e8bce0bbbbb7a6d88522d525c8396185363af5041"
+    },
+    {
+      "id": "layout",
+      "values": "ec769df776823c4a2d03d342eaddd1d605fee921ed626ced2d7b9b064edf90f6"
+    },
+    {
+      "id": "json",
+      "values": "4cbf920646a55d37e77e1561f73276fb81b43d3f9f83ea556038e341722d7a99"
+    },
+    {
+      "id": "models",
+      "values": "2bb2d215c741e472fab5403ac0f8b19c3d38d5edf6f320bac3b01a73ac95875e"
+    },
+    {
+      "id": "paint",
+      "values": "90b8ae4396e4ab5004fde451228ff0cbd93bdad379622f521f53b61f9ea76ebc"
+    }
+  ],
+  "frames": [
+    {
+      "seed": 1001,
+      "width": 640,
+      "height": 480,
+      "rgba": "113670ef9829d923f3617f6b4535d18e2455de28502424c766b36e38f9fcd874"
+    },
+    {
+      "seed": 1074,
+      "width": 640,
+      "height": 480,
+      "rgba": "c08e7eeba642341adab7b6cd7aa6f60e73f568570ce371c280b7c1c23d32031d"
+    },
+    {
+      "seed": 1147,
+      "width": 640,
+      "height": 480,
+      "rgba": "113670ef9829d923f3617f6b4535d18e2455de28502424c766b36e38f9fcd874"
+    }
+  ]
+}

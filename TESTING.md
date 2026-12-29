@@ -20,6 +20,20 @@ python3 -B tests/indexed_db.py "$CROWSER"
 
 The Rust tests launch the compiled binary and check DOM changes, timers, forms, metadata, nested extraction, link resolution, Markdown, CSV, screenshots, PDF structure, batch order and failure codes. The Python script uses loopback fixtures, a test-only bearer token and a simulated compatible API endpoint. It needs no model account.
 
+## 0.3.1 stable verification
+
+Start with the commands above. Use Rust 1.99, the locked dependencies and the release commit. Test the browser and the Web, DOM, layout and style component libraries separately. Verify the packaged executables with their matching version, commit and archive checksums before executing them.
+
+```sh
+cargo test --locked -p catpaw-web -p catpaw-dom -p catpaw-layout -p catpaw-style --lib
+python3 -B packaging/verify.py "$DOWNLOADS" "$(git rev-list -n 1 v0.3.1)" --version 0.3.1
+python3 -B packaging/check_upload.py "$DOWNLOADS" "$(git rev-list -n 1 v0.3.1)" --version 0.3.1
+node bench/js/portable_check.mjs bench/js/0.3.1/portable-windows-x64.json bench/js/0.3.1/portable-linux-musl-x64.json
+python3 -B tests/wpt/release_css.py --check
+```
+
+The first packaging command reads per-archive checksum sidecars from Actions. The second checks the ten verified archives and combined SHA256SUMS against the published release. The two portable JavaScript records are used by the last two checks. [Release results](bench/js/0.3.1/PORTABLE.md) and [test origins](tests/wpt/README.md) give the scope of these checks.
+
 ## 0.3.0 release verification
 
 Use the same native Linux x64 executable for WPT, extraction, the controller matrix and timing. Record its checksum before running the tests. These additional integration suites serve their own local documents.

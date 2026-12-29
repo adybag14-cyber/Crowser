@@ -290,6 +290,28 @@ The lab retains the original JSONL under the diagnostic name for each nonempty g
 
 ## Linux musl download
 
+### Stable 0.3.1
+
+Install the verified executable in the private lab as `cli-musl031`. Keep the same manifest and browser budgets as in the main comparison. The package report uses the pinned control outcomes from the previous preview. It counts only package outcomes for Crowser. The 32-case diagnostic uses its own result name and never replaces results in the full run.
+
+```sh
+python3 -B tests/wpt/release_css.py --lab "$TESTROOT" --binary cli-musl031 --name stable031-css
+python3 -B tests/wpt/release_css.py --check
+(
+  cd "$TESTROOT" || exit 1
+  sudo ./isolate.sh cli-musl031 testharness ind031musl-harness 12 & a=$!
+  sudo ./isolate.sh cli-musl031 reftest ind031musl-ref 8 & b=$!
+  sudo ./isolate.sh cli-musl031 crashtest ind031musl-crash 3 & c=$!
+  status=0
+  for worker in "$a" "$b" "$c"; do wait "$worker" || status=1; done
+  exit "$status"
+) || exit 1
+python3 -B tests/wpt/download.py --version 0.3.1 --lab "$TESTROOT" --binary cli-musl031 --prefix ind031musl
+python3 -B tests/wpt/download.py --version 0.3.1 --check
+```
+
+### Stable 0.3.0
+
 This [separate comparison](../../bench/wpt/0.3.0/MUSL.md) uses the executable extracted from the verified archive for the Linux musl x64 release. Verify the archive and BUILD.json before installing the executable into the lab as `independent301musl`. Keep the native CPU run and the [fresh browser controls](../../bench/wpt/0.3.0/RECHECK.md) intact.
 
 ```sh

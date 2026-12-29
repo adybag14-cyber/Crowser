@@ -6,6 +6,12 @@ Baseline source [7930f96](https://github.com/context-dot-dev/blood-browser/tree/
 
 The [engine guide](ENGINE.md) maps implemented features to source files and identifies which features shipped in each preview. The [WPT progress report](bench/wpt/PROGRESS.md) compares the complete selected files against Blood and Chromium. Its missing-pass counts exclude extra passes on different tests.
 
+### 0.3.1
+
+The [stable release](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.1) includes the JavaScript and rendering changes through dev.17. The [Windows and Linux x64 rendering checks](bench/js/0.3.1/PORTABLE.md) verified full list responses, layout and pixel output. The optimized Linux musl package passed 19 of 32 targeted CSS cases including both image interpolation tests that exceeded their deadlines on the dev.17 debug build.
+
+IndexedDB remains ephemeral. Large framework updates are a performance gap. The [previous three-engine comparison](bench/js/0.3.1-dev.16/FRAMEWORKS.md) still favored both reference browsers across all 20 operations. See the [versioned benchmark history](bench/js/SPRINT.md) for the tested workloads and scope.
+
 ### 0.3.0
 
 The [release at 4865f40](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0) passed 16,390 functional files, 19,160 visual files and all 1,682 crash checks. It led [fresh Blood runs](bench/wpt/0.3.0/RECHECK.md) by 1,524 functional and 1,392 visual passes. It missed 8,628 files Chrome passed. The [per-file results](bench/wpt/0.3.0/explore.html) distinguish genuine overlap from offsetting gains. The [retained preflight](bench/wpt/preflight-fb2153d/README.md) has the same totals, with six functional outcomes changing in each direction.

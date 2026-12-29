@@ -937,3 +937,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Publish [dev.16 repeated WPT controls](bench/wpt/0.3.1-dev.16/RECHECK.md), [all remaining IDs](bench/wpt/0.3.1-dev.16/missing.csv.gz), [coverage since 0.3.0](bench/wpt/0.3.1-dev.16/SPRINT.md), [DevTools measurements](bench/dev/0.3.1-dev.16-cdp-latency.md) and [JavaScript history](bench/js/SPRINT.md).
 
 - [x] Verify [100 pairs](bench/dev/0.3.1-dev.16.md), [1,000 pairs](bench/dev/0.3.1-dev.16-repeat.md) and the [combined comparison](bench/README.md) with matching build hashes.
+
+- [x] Verify the 0.3.1 Linux musl and Windows x64 archives on the [repeated page fixtures](bench/js/0.3.1/PORTABLE.md). Keep the CSS and full WPT selections separate.

@@ -836,3 +836,5 @@
 ## 0.3.1 stable release · 29 December 2026
 
 - 18:04 UTC. Began with a clean main at b7df89c and verified 0.3.0 was the latest stable release. The source includes the dev.17 CSS corrections. Keep its focused checks and the broader dev.16 results separately labeled. The 12-hour development window follows publication and verification.
+
+- 18:06–18:32 UTC. Staged 0.3.1 at bd005ab with updated package smoke checks. Local formatting, 585 project tests, 70 component tests and Clippy passed. GitHub could not allocate the first Apple silicon runner. The native retry started on macOS 26. Stopped the redundant cross-build once the native job reached compilation. The separate Android workflow verified both architectures with the API 28 Bionic linker. Windows and Linux musl x64 matched all 27 individual results, 12,000 rows and 921,600 pixels per package. Linux musl passed 49/49 smoke checks and matched all 364 Blood extractions, including five shared misses. It recovered both previously timed-out interpolation tests in the separate CSS check. The larger WPT run is in progress.

@@ -38,7 +38,7 @@ On macOS, select macos-arm64 or macos-x64 and use `shasum -a 256 -c -` in place 
 
 ## Previous 0.3.1-dev.16 preview
 
-[Get the preview](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.1-dev.16) for x64 or ARM64 on Windows, macOS, Linux GNU, Linux musl or Android. The platform table below also applies to this preview. Use the version from your archive in the commands.
+[Get the preview](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.1-dev.16) for x64 or ARM64 on Windows, macOS, Linux GNU, Linux musl or Android. The platform table above also applies to this preview. Use the version from your archive in the commands.
 
 All 12 jobs in [the portable workflow](https://github.com/adybag14-cyber/Crowser/actions/runs/52562842022) passed at [71e26cd](https://github.com/adybag14-cyber/Crowser/commit/71e26cdd3c886f165eb8789c1d81e5cd51a29514). Each desktop package passed a local CLI check that returns a complete 3,000-row JavaScript result. Windows x64 and Linux musl x64 also passed the [three-input rendering checks](../bench/js/0.3.1-dev.16/PORTABLE.md). Android verification used the API 28 Bionic linker on Linux hosts. It does not cover a physical device.
 

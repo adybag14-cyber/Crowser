@@ -65,6 +65,7 @@ def summarize(raw, reference):
         one["blood"] += other["blood"] in PASS
         one["chrome"] += other["chromium"] in PASS
         one["missed"] += not ok and other["chromium"] in PASS
+        one["missed_blood"] += not ok and other["blood"] in PASS
         one["only_native"] += native and not ok
         one["only_musl"] += ok and not native
         one["blank"] += status == "pass-blank"
@@ -123,24 +124,64 @@ def render(package, counts):
     return "\n".join(lines)
 
 
+def package_report(package, groups, control):
+    """Report the download alone. The reference supplies control outcomes only."""
+    v = package["version"]
+    lines = [
+        f"# Crowser {v} Linux musl x64 release checks", "",
+        f"The [portable package](https://github.com/adybag14-cyber/Crowser/releases/download/v{v}/crowser-{v}-linux-musl-x64.tar.gz) "
+        "ran all 50,743 selected WPT files. The "
+        f"[repeated controls](../{control}/RECHECK.md) supply Blood and Chrome results for the same IDs. "
+        "All Crowser numbers in this table come from the packaged executable.", "",
+        "| Group | Files | Crowser package | Blood 0.1.1 | Chrome 151 | Missed vs Blood | Missed vs Chrome |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for kind, label in LABELS.items():
+        row = groups[kind]
+        fields = [row[key] for key in ("files", "musl", "blood", "chrome", "missed_blood", "missed")]
+        lines.append(f"| {label} | " + " | ".join(f"{n:,}" for n in fields) + " |")
+    lines += ["", "| Group | White passes | Timeouts | Errors |", "| --- | ---: | ---: | ---: |"]
+    for kind, label in LABELS.items():
+        row = groups[kind]
+        lines.append(f"| {label} | {row['blank']:,} | {row['timeouts']:,} | {row['errors']:,} |")
+    lines += [
+        "", "A miss means that the reference passed a file and the package did not. "
+        "Visual matches include all-white images. Crash checks require a capture within the original limits. "
+        "The isolated Linux x64 lab uses an 800 × 600 viewport. File errors and timeouts stay in the denominators. "
+        "The native CPU build is measured separately.", "",
+        "## Verified input", "",
+        f"- Source `{package['source']}`",
+        f"- Archive SHA-256 `{package['archive_sha256']}`",
+        f"- Executable SHA-256 `{package['binary_sha256']}`", "",
+        f"[Per-file results](musl.csv.gz) · [Package records](../../dev/{v}-downloads.json) · "
+        "[Reproduction](../../../tests/wpt/README.md#linux-musl-download)", "",
+    ]
+    return "\n".join(lines)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--version", choices=("0.3.0", "0.3.1"), default="0.3.0")
     p.add_argument("--binary", default="independent301musl")
     p.add_argument("--prefix", default="ind301musl")
     mode = p.add_mutually_exclusive_group(required=True)
     mode.add_argument("--lab", type=Path)
     mode.add_argument("--check", action="store_true")
     args = p.parse_args()
-    folder = ROOT / "0.3.0"
-    packages = json.loads((ROOT.parent / "dev" / "0.3.0-downloads.json").read_text())
+    version = args.version
+    folder = ROOT / version
+    packages = json.loads((ROOT.parent / "dev" / f"{version}-downloads.json").read_text())
     package = packages["linux-musl-x64"]
-    current = read("0.3.0")
+    control = "0.3.1-dev.16" if version == "0.3.1" else version
+    current = read(control)
     old = read("blood-0.1.1")
     validate_controls(old, current)
-    if (package["source"] != current[0]["revision"] or package["version"] != "0.3.0"
+    revision = ("bd005ab2f24b6c761b5279341513ce72752b49a9"
+                if version == "0.3.1" else current[0]["revision"])
+    if (package["source"] != revision or package["version"] != version
             or package["target"] != "x86_64-unknown-linux-musl"):
         raise ValueError("Wrong release package")
-    with gzip.open(folder / "recheck.csv.gz", "rt", encoding="utf8", newline="") as f:
+    with gzip.open(ROOT / control / "recheck.csv.gz", "rt", encoding="utf8", newline="") as f:
         controls = list(csv.DictReader(f))
     count_cases(controls, current[1], old[1])
     reference = {(r["kind"], r["id"]): r for r in controls}
@@ -148,7 +189,9 @@ def main():
     target = folder / "MUSL.md"
     data = (rows.read_bytes() if args.check else
             collect(args.lab, args.binary, args.prefix, package, current[0]))
-    text = render(package, summarize(data, reference))
+    counts = summarize(data, reference)
+    text = (render(package, counts) if version == "0.3.0"
+            else package_report(package, counts, control))
     if args.check:
         if text != target.read_text(encoding="utf8"):
             raise ValueError("Package comparison differs")
