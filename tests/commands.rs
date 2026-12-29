@@ -17006,3 +17006,118 @@ fn frame_constructors_use_the_same_intrinsics_as_their_dynamic_functions() {
     ]);
     assert_eq!(result, json!([]));
 }
+
+#[test]
+fn json_parsing_handles_latin1_utf16_and_extreme_exponents_without_widening() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (() => {
+          const values=[];
+          for(const letter of ['é','Ω','\ud800']) {
+            const source = '[{"'+letter+'":-0,"text":"'+letter+'\\u00ff","r":1.2e+4},'
+              +'{"'+letter+'":-123456789,"text":"escaped\\tline","r":9999999999}]';
+            const parsed = JSON.parse(source);
+            const tokens = [];
+            JSON.parse(source,(k,v,context)=>{ if (k==='r') tokens.push(context.source);return v; });
+            values.push(Object.is(parsed[0][letter],-0), parsed[0].text === letter+'ÿ',
+              parsed[1][letter],parsed[1].text==='escaped\tline',parsed[0].r, parsed[1].r, tokens);
+            if (!['01','-','-01','2.e2','1e','1e-','0e2e','1.2.3','2 '+letter].every(n=>{
+              try { JSON.parse('{"'+letter+'":'+n+'}');return false; } catch(e) {return e instanceof SyntaxError;}
+            })) return false;
+          }
+          return [values, JSON.parse('1.' + '2'.repeat(100)) === Number('1.'+'2'.repeat(100)),
+            JSON.parse('{"Ω":1e400}').Ω === Infinity,Object.is(JSON.parse('{"Ω":-1e-400}').Ω,-0)];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            [
+                true,
+                true,
+                -123456789,
+                true,
+                12000,
+                9999999999_i64,
+                ["1.2e+4", "9999999999"],
+                true,
+                true,
+                -123456789,
+                true,
+                12000,
+                9999999999_i64,
+                ["1.2e+4", "9999999999"],
+                true,
+                true,
+                -123456789,
+                true,
+                12000,
+                9999999999_i64,
+                ["1.2e+4", "9999999999"]
+            ],
+            true,
+            true,
+            true
+        ])
+    );
+}
+
+#[test]
+fn dense_index_updates_keep_coercion_receiver_and_object_rest_keys() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (() => {
+          const out = [], dense=[100,2,3], typed = new Uint8Array([255,3]);
+          const key={ [Symbol.toPrimitive](){ out.push('convert');return '1'; }};
+          dense[key] += 4;
+          const before = dense[1]++;
+          typed[0] += 1;
+          typed[1] *= 3;
+          const {[1]:one,...rest}=dense;
+          out.push(before,one,Object.keys(rest),typed[0],typed[1]);
+          const base=[3,5,7];
+          const receiver={__proto__:base, add(i,v){super[i] += v;}};
+          receiver.add(0, 5);
+          out.push(base[0],receiver[0],Object.hasOwn(receiver,0));
+          const trace=[];
+          const proxy=new Proxy([9],{
+            get(a,k){trace.push(['get',typeof k,k]);return a[k];},
+            set(a,k,v){trace.push(['set',typeof k,k]);a[k]=v;return true;}
+          });
+          proxy[0] += 2;
+          const frozen=Object.freeze([99]);
+          try{(function(){'use strict';frozen[0]++;})()}catch(e){out.push(e.name);}
+          const a=[1], alias=a;
+          a[0] += (Object.defineProperty(alias,0,{value:10,writable:false}),2);
+          out.push(a[0],trace);
+          return out;
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            "convert",
+            6,
+            7,
+            ["0", "2"],
+            0,
+            9,
+            3,
+            8,
+            true,
+            "TypeError",
+            10,
+            [["get", "string", "0"], ["set", "string", "0"]]
+        ])
+    );
+}

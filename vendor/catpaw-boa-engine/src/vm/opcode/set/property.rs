@@ -186,16 +186,30 @@ impl SetPropertyByValue {
         ),
         context: &mut Context,
     ) -> JsResult<()> {
-        if u32::from(object) == u32::from(receiver)
+        // A direct write to an existing dense element never calls user code.
+        // A hole, a non-writable descriptor or a distinct receiver (super)
+        // still needs the complete ordinary assignment algorithm.
+        let direct = u32::from(object) == u32::from(receiver);
+        if direct
             && let Some(index) = context.vm.get_register(key.into()).as_i32()
             && index >= 0
-            && let Some(number) = context.vm.get_register(value.into()).as_i32()
             && context.vm.get_register(object.into()).with_object(|array| {
-                crate::builtins::typed_array::TypedArray::register_write(
-                    array,
-                    index as u32,
-                    number,
-                )
+                let input = context.vm.get_register(value.into());
+                if array.is_array() {
+                    let mut data = array.borrow_mut();
+                    return data.extensible
+                        && data
+                            .properties_mut()
+                            .set_dense_property(index as u32, input);
+                }
+                if let Some(number) = input.as_i32() {
+                    return crate::builtins::typed_array::TypedArray::register_write(
+                        array,
+                        index as u32,
+                        number,
+                    );
+                }
+                false
             }) == Some(true)
         {
             return Ok(());
@@ -210,7 +224,8 @@ impl SetPropertyByValue {
 
         // Fast Path:
         'fast_path: {
-            if object.is_array()
+            if direct
+                && object.is_array()
                 && let PropertyKey::Index(index) = &key
             {
                 let mut object_borrowed = object.borrow_mut();

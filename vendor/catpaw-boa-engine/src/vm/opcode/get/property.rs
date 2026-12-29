@@ -187,8 +187,11 @@ fn get_by_value<const PUSH_KEY: bool>(
     // A nonnegative int32 already is an array index. Borrow the receiver
     // in its register instead of cloning a key and two object handles.
     // A hole or sparse descriptor must still search the prototype chain.
-    if !PUSH_KEY
-        && let Some(index) = context.vm.get_register(key.into()).as_i32()
+    // For compound updates and object-rest exclusions the key lives in a
+    // private temporary until SetPropertyByValue or CopyDataProperties.
+    // Both consume a property key. An already integral index can stay there
+    // as a number. Keys requiring user conversion take the ordinary path.
+    if let Some(index) = context.vm.get_register(key.into()).as_i32()
         && index >= 0
         && let Some(Some(value)) = context.vm.get_register(object.into()).with_object(|array| {
             if array.is_array() {

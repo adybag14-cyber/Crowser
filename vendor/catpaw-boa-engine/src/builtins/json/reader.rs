@@ -1,4 +1,4 @@
-//! Read JSON directly from ECMAScript UTF-16 code units. Literal and
+//! Read JSON from borrowed Latin-1 or UTF-16 code units. Literal and
 //! escaped surrogates are valid code units, including unmatched ones.
 //! Produces ordinary data properties without compiling the input as JS.
 use super::JsonNode;
@@ -8,15 +8,61 @@ use crate::{
     object::{JsObject, builtins::JsArray, shape::shared_shape::template::ObjectTemplate},
     property::{Attribute, PropertyKey},
 };
+use boa_string::{JsStr, JsStrVariant};
 
 pub(super) fn read(
     text: &JsString,
     track: bool,
     ctx: &mut Context,
 ) -> JsResult<(JsValue, Option<JsonNode>)> {
-    let units = text.as_str().iter().collect::<Vec<_>>();
+    match text.as_str().variant() {
+        JsStrVariant::Latin1(bytes) => read_units(bytes, track, ctx),
+        JsStrVariant::Utf16(words) => read_units(words, track, ctx),
+    }
+}
+
+// JSON syntax is ASCII, but strings may use either internal encoding. Do
+// not materialize a second, widened copy of the input for every parse.
+trait Unit: Copy + Eq + Into<u16> {
+    fn text(units: &[Self]) -> JsString;
+    fn float(units: &[Self]) -> Option<f64>;
+}
+
+impl Unit for u8 {
+    fn text(units: &[Self]) -> JsString {
+        JsString::from(JsStr::latin1(units))
+    }
+
+    fn float(units: &[Self]) -> Option<f64> {
+        std::str::from_utf8(units).ok()?.parse().ok()
+    }
+}
+
+impl Unit for u16 {
+    fn text(units: &[Self]) -> JsString {
+        JsString::from(units)
+    }
+
+    fn float(units: &[Self]) -> Option<f64> {
+        // This span has already been checked for JSON's ASCII number syntax.
+        let mut inline = [0u8; 64];
+        if let Some(buf) = inline.get_mut(..units.len()) {
+            for (byte, &word) in buf.iter_mut().zip(units) {
+                *byte = word as u8;
+            }
+            return u8::float(buf);
+        }
+        u8::float(&units.iter().map(|&word| word as u8).collect::<Vec<_>>())
+    }
+}
+
+fn read_units<U: Unit>(
+    units: &[U],
+    track: bool,
+    ctx: &mut Context,
+) -> JsResult<(JsValue, Option<JsonNode>)> {
     let mut reader = Reader {
-        units: &units,
+        units,
         pos: 0,
         track,
         records: Vec::new(),
@@ -30,14 +76,14 @@ pub(super) fn read(
     Ok(value)
 }
 
-struct Reader<'a> {
-    units: &'a [u16],
+struct Reader<'a, U> {
+    units: &'a [U],
     pos: usize,
     track: bool,
     // Reuse only within the current parse and realm. Repeated rows often
     // have the same field sequence. Bound the number and width of shapes
     // so arbitrary dictionaries cannot keep growing the shared shape tree.
-    records: Vec<Option<Record>>,
+    records: Vec<Option<Box<Record>>>,
     remaining: usize,
 }
 
@@ -64,7 +110,7 @@ impl Record {
     }
 }
 
-impl Reader<'_> {
+impl<U: Unit> Reader<'_, U> {
     fn invalid(&self) -> JsError {
         if self.pos == 0 {
             return JsNativeError::syntax()
@@ -77,7 +123,9 @@ impl Reader<'_> {
     }
 
     fn peek(&self) -> Option<u8> {
-        self.units.get(self.pos).and_then(|&c| u8::try_from(c).ok())
+        self.units
+            .get(self.pos)
+            .and_then(|&c| u8::try_from(c.into()).ok())
     }
 
     fn eat(&mut self, byte: u8) -> bool {
@@ -113,25 +161,36 @@ impl Reader<'_> {
         Ok(())
     }
 
+    #[inline]
     fn number(&mut self) -> JsResult<JsValue> {
-        let from = self.pos;
+        let start = self.pos;
         let negative = self.eat(b'-');
         let first = self.pos;
+        let mut integer = 0i32;
         if !self.eat(b'0') {
-            self.digits()?;
+            while let Some(digit @ b'0'..=b'9') = self.peek() {
+                if self.pos - first < 9 {
+                    integer = integer * 10 + i32::from(digit - b'0');
+                }
+                self.pos += 1;
+            }
+            if first == self.pos {
+                return Err(self.invalid());
+            }
         }
         if self.pos - first <= 9 && !matches!(self.peek(), Some(b'.' | b'e' | b'E')) {
-            let number = self.units[first..self.pos]
-                .iter()
-                .fold(0i32, |v, &c| v * 10 + i32::from(c) - 48);
-            return Ok(if negative && number == 0 {
+            return Ok(if negative && integer == 0 {
                 JsValue::from(-0.0)
             } else if negative {
-                (-number).into()
+                (-integer).into()
             } else {
-                number.into()
+                integer.into()
             });
         }
+        self.long_number(start)
+    }
+
+    fn long_number(&mut self, from: usize) -> JsResult<JsValue> {
         if self.eat(b'.') {
             self.digits()?;
         }
@@ -141,11 +200,7 @@ impl Reader<'_> {
             }
             self.digits()?;
         }
-        let digits: String = self.units[from..self.pos]
-            .iter()
-            .map(|&u| char::from(u as u8))
-            .collect();
-        let number = digits.parse::<f64>().map_err(|_| self.invalid())?;
+        let number = U::float(&self.units[from..self.pos]).ok_or_else(|| self.invalid())?;
         Ok(JsValue::from(number))
     }
 
@@ -155,14 +210,20 @@ impl Reader<'_> {
         }
         let mut start = self.pos;
         let mut buf = Vec::new();
-        while let Some(&c) = self.units.get(self.pos) {
+        while let Some(&unit) = self.units.get(self.pos) {
+            let c: u16 = unit.into();
             let end = self.pos;
             self.pos += 1;
             if c == u16::from(b'"') {
                 if buf.is_empty() {
-                    return Ok(JsString::from(&self.units[start..end]));
+                    return Ok(U::text(&self.units[start..end]));
                 }
-                buf.extend_from_slice(&self.units[start..end]);
+                buf.extend(
+                    self.units[start..end]
+                        .iter()
+                        .copied()
+                        .map(Into::<u16>::into),
+                );
                 return Ok(JsString::from(buf.as_slice()));
             }
             if c < 0x20 {
@@ -171,7 +232,12 @@ impl Reader<'_> {
             if c != u16::from(b'\\') {
                 continue;
             }
-            buf.extend_from_slice(&self.units[start..end]);
+            buf.extend(
+                self.units[start..end]
+                    .iter()
+                    .copied()
+                    .map(Into::<u16>::into),
+            );
             let Some(escaped) = self.peek() else {
                 return Err(self.invalid());
             };
@@ -201,6 +267,18 @@ impl Reader<'_> {
             start = self.pos;
         }
         Err(self.invalid())
+    }
+
+    #[inline]
+    fn primitive(&mut self) -> JsResult<JsValue> {
+        Ok(match self.peek() {
+            Some(b'"') => self.string()?.into(),
+            Some(b't') => self.word(b"true", true.into())?,
+            Some(b'f') => self.word(b"false", false.into())?,
+            Some(b'n') => self.word(b"null", JsValue::null())?,
+            Some(b'-' | b'0'..=b'9') => self.number()?,
+            _ => return Err(self.invalid()),
+        })
     }
 
     fn object(&mut self, ctx: &mut Context, depth: usize) -> JsResult<(JsValue, Option<JsonNode>)> {
@@ -248,7 +326,15 @@ impl Reader<'_> {
             if !self.eat(b':') {
                 return Err(self.invalid());
             }
-            let (value, node) = self.value(ctx, depth + 1)?;
+            self.whitespace();
+            // Common flat records can bypass the recursive container reader.
+            // Track reviver source and enforce the same depth bound on its normal path.
+            let (value, node) =
+                if !self.track && depth < 512 && !matches!(self.peek(), Some(b'{' | b'[')) {
+                    (self.primitive()?, None)
+                } else {
+                    self.value(ctx, depth + 1)?
+                };
             values.push(value);
             if let Some(node) = node {
                 let names = cached.as_ref().map_or(&keys, |r| &r.keys);
@@ -272,7 +358,7 @@ impl Reader<'_> {
         if cached.is_none() && self.remaining != 0 && keys.len() <= 32 {
             self.remaining -= 1;
             match Record::new(std::mem::take(&mut keys), ctx) {
-                Ok(record) => cached = Some(record),
+                Ok(record) => cached = Some(Box::new(record)),
                 Err(names) => keys = names,
             }
         }
@@ -324,17 +410,10 @@ impl Reader<'_> {
             return self.object(ctx, depth);
         }
         let start = self.pos;
-        let value = match self.peek() {
-            Some(b'"') => self.string()?.into(),
-            Some(b't') => self.word(b"true", true.into())?,
-            Some(b'f') => self.word(b"false", false.into())?,
-            Some(b'n') => self.word(b"null", JsValue::null())?,
-            Some(b'-' | b'0'..=b'9') => self.number()?,
-            _ => return Err(self.invalid()),
-        };
-        let source = self.track.then(|| {
-            JsonNode::Primitive(JsString::from(&self.units[start..self.pos]), value.clone())
-        });
+        let value = self.primitive()?;
+        let source = self
+            .track
+            .then(|| JsonNode::Primitive(U::text(&self.units[start..self.pos]), value.clone()));
         Ok((value, source))
     }
 }
