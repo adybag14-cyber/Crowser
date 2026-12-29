@@ -1,5 +1,11 @@
 # Browser client compatibility
 
+## 0.3.1-dev.7
+
+[Native 5672dbe](https://github.com/adybag14-cyber/Crowser/commit/5672dbead84634157fccd5dd0947775f4a1d3683) passed 356 of 360 with default local file restrictions and 359 with explicit local file access. All [case outcomes](0.3.1-dev.7-protocol.json) held steady against 0.3.0. Blood passed 345 and Chrome passed 359. Crowser still identifies itself in the one Puppeteer assertion missed with explicit file access.
+
+[Direct interaction results](../js/0.3.1-dev.7/PAIRED-INTERACTIONS.md) include all 48 pairs. The [keyed application results](../js/0.3.1-dev.7/PAIRED.md) show a slower Vue move and 19 inconclusive comparisons against dev.6.
+
 ## 0.3.1-dev.6
 
 In the [native 5eea85c run](https://github.com/adybag14-cyber/Crowser/commit/5eea85c3cc94599792392c09ea58fcc398dc42a1), Crowser passed 356 of 360 checks with default access. Opting into local files in an isolated group raised it to 359. Both policies matched [the original 0.3.0 result per case](0.3.1-dev.6-protocol.json). Blood and Chrome passed 345 and 359 respectively in the pinned control runs. The file-enabled run retains Crowser’s product identity, which differs from the Puppeteer assertion.

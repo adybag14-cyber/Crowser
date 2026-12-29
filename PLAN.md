@@ -821,3 +821,14 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Verify the revised call path and property descriptors, 18 additional line-box passes, and the named navigation and refresh behavior. Run separate async checks without changing historical Test262 counts.
 
 - [x] Record [dev.6 WPT](bench/wpt/0.3.1-dev.6/RECHECK.md), [all losses](bench/wpt/0.3.1-dev.6/REGRESSIONS.md) and [controller timing](bench/dev/0.3.1-dev.6-cdp-latency.md). Check the refresh fix again on the successor before promoting main.
+
+- [x] Complete the first independent IndexedDB diagnostic without changing the primary 50,743 IDs. Track misses by ID, including control-only passes.
+
+### Second half of the JavaScript rendering sprint
+
+- [ ] Recheck dev.7 in the full WPT, script, live browser and framework suites. Repeat each newly lost file. Promote the verified state after the refresh regression clears.
+- [ ] Verify IndexedDB origin isolation, error propagation, upgrade rollback, active transactions, ordered requests, clone types and cursor movement. Compare all 829 supplementary IDs on native Linux builds with the two controls. Keep these counts separate.
+- [ ] Profile row construction and template layout separately. Reduce setup costs for keyed updates, styles, event dispatch, selectors and captures without skipping geometry, text shaping or user handlers.
+- [ ] Recheck timing with balanced browser order, paired build comparisons, full WPT and control-only counts. Verify scope, storage use and fast-forward history.
+
+- [x] Record [dev.7 timings and outputs](bench/js/0.3.1-dev.7/README.md), [direct build comparison](bench/js/0.3.1-dev.7/PAIRED.md) and [the async supplement](bench/js/0.3.1-dev.7/ASYNC.md). Keep the Vue move regression visible.
