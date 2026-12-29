@@ -40,6 +40,8 @@ use crate::{
 };
 use crate::{js_error, value::JsVariant};
 
+mod measure;
+mod money;
 mod options;
 pub(crate) use options::*;
 
@@ -48,6 +50,8 @@ mod tests;
 
 pub(crate) enum FormattedNumber<'a, T> {
     Decimal(FormattedDecimal<'a>),
+    Currency(money::Rendered<'a>),
+    Unit(icu_experimental::dimension::units::format::FormattedUnit<'a>),
     Compact(T),
 }
 
@@ -55,6 +59,8 @@ impl<T: Writeable> Writeable for FormattedNumber<'_, T> {
     fn write_to<W: core::fmt::Write + ?Sized>(&self, sink: &mut W) -> core::fmt::Result {
         match self {
             FormattedNumber::Decimal(d) => d.write_to(sink),
+            FormattedNumber::Currency(d) => d.write_to(sink),
+            FormattedNumber::Unit(d) => d.write_to(sink),
             FormattedNumber::Compact(c) => c.write_to(sink),
         }
     }
@@ -62,6 +68,8 @@ impl<T: Writeable> Writeable for FormattedNumber<'_, T> {
     fn write_to_parts<S: writeable::PartsWrite + ?Sized>(&self, sink: &mut S) -> core::fmt::Result {
         match self {
             FormattedNumber::Decimal(d) => d.write_to_parts(sink),
+            FormattedNumber::Currency(d) => d.write_to_parts(sink),
+            FormattedNumber::Unit(d) => d.write_to_parts(sink),
             FormattedNumber::Compact(c) => c.write_to_parts(sink),
         }
     }
@@ -69,6 +77,8 @@ impl<T: Writeable> Writeable for FormattedNumber<'_, T> {
     fn writeable_length_hint(&self) -> writeable::LengthHint {
         match self {
             FormattedNumber::Decimal(d) => d.writeable_length_hint(),
+            FormattedNumber::Currency(d) => d.writeable_length_hint(),
+            FormattedNumber::Unit(d) => d.writeable_length_hint(),
             FormattedNumber::Compact(c) => c.writeable_length_hint(),
         }
     }
@@ -76,6 +86,8 @@ impl<T: Writeable> Writeable for FormattedNumber<'_, T> {
     fn writeable_borrow(&self) -> Option<&str> {
         match self {
             FormattedNumber::Decimal(d) => d.writeable_borrow(),
+            FormattedNumber::Currency(d) => d.writeable_borrow(),
+            FormattedNumber::Unit(d) => d.writeable_borrow(),
             FormattedNumber::Compact(c) => c.writeable_borrow(),
         }
     }
@@ -83,6 +95,8 @@ impl<T: Writeable> Writeable for FormattedNumber<'_, T> {
     fn write_to_string(&self) -> std::borrow::Cow<'_, str> {
         match self {
             FormattedNumber::Decimal(d) => d.write_to_string(),
+            FormattedNumber::Currency(d) => d.write_to_string(),
+            FormattedNumber::Unit(d) => d.write_to_string(),
             FormattedNumber::Compact(c) => c.write_to_string(),
         }
     }
@@ -91,6 +105,8 @@ impl<T: Writeable> Writeable for FormattedNumber<'_, T> {
 #[derive(Debug)]
 enum Formatter {
     Standard(DecimalFormatter),
+    Unit(Box<measure::Measure>),
+    Currency(Box<money::Money>),
     Scientific(DecimalFormatter),
     Engineering(DecimalFormatter),
     Compact {
@@ -105,6 +121,8 @@ impl Formatter {
             Formatter::Standard(fmt) | Formatter::Scientific(fmt) | Formatter::Engineering(fmt) => {
                 FormattedNumber::Decimal(fmt.format(decimal))
             }
+            Formatter::Unit(fmt) => FormattedNumber::Unit(fmt.format(decimal)),
+            Formatter::Currency(fmt) => FormattedNumber::Currency(money::Rendered(fmt, decimal)),
             Formatter::Compact { inner, .. } => FormattedNumber::Compact(inner.format(decimal)),
         }
     }
@@ -145,7 +163,7 @@ impl NumberFormat {
         &'l self,
         value: &'l mut Decimal,
     ) -> FormattedNumber<'l, impl Writeable> {
-        // TODO: Missing support from ICU4X for Percent/Currency/Unit formatting.
+        // Additional styles require their own patterns and rounding rules.
         // TODO: Missing support from ICU4X for Scientific/Engineering notation.
 
         self.digit_options.format_fixed_decimal(value);
@@ -184,6 +202,7 @@ impl IntrinsicObject for NumberFormat {
                 None,
                 Attribute::CONFIGURABLE,
             )
+            .method(Self::format_to_parts, js_string!("formatToParts"), 1)
             .method(Self::resolved_options, js_string!("resolvedOptions"), 0)
             .build();
     }
@@ -199,7 +218,7 @@ impl BuiltInObject for NumberFormat {
 
 impl BuiltInConstructor for NumberFormat {
     const CONSTRUCTOR_ARGUMENTS: usize = 0;
-    const PROTOTYPE_STORAGE_SLOTS: usize = 4;
+    const PROTOTYPE_STORAGE_SLOTS: usize = 5;
     const CONSTRUCTOR_STORAGE_SLOTS: usize = 1;
 
     const STANDARD_CONSTRUCTOR: fn(&StandardConstructors) -> &StandardConstructor =
@@ -298,6 +317,10 @@ impl BuiltInConstructor for NumberFormat {
 }
 
 impl NumberFormat {
+    pub(super) fn resolved_numbering_system(&self) -> NumberingSystem {
+        self.numbering_system
+    }
+
     /// Creates a new instance of `NumberFormat`.
     pub(crate) fn new(
         locales: &JsValue,
@@ -325,8 +348,7 @@ impl NumberFormat {
         // 7. If numberingSystem is not undefined, then
         //     a. If numberingSystem cannot be matched by the type Unicode locale nonterminal, throw a RangeError exception.
         // 8. Set opt.[[nu]] to numberingSystem.
-        let numbering_system =
-            get_option::<NumberingSystem>(&options, js_string!("numberingSystem"), context)?;
+        let numbering_system = numbering_option(&options, context)?;
 
         let mut intl_options = IntlOptions {
             matcher,
@@ -354,29 +376,26 @@ impl NumberFormat {
 
         // 15. Let style be numberFormat.[[Style]].
         // 16. If style is "currency", then
-        let (min_fractional, max_fractional) = if unit_options.style() == Style::Currency {
-            // TODO: Missing support from ICU4X
-            // a. Let currency be numberFormat.[[Currency]].
-            // b. Let cDigits be CurrencyDigits(currency).
-            // c. Let mnfdDefault be cDigits.
-            // d. Let mxfdDefault be cDigits.
-            return Err(JsNativeError::typ().with_message("unimplemented").into());
-        } else {
-            // 17. Else,
-            (
-                // a. Let mnfdDefault be 0.
-                0,
-                // b. If style is "percent", then
-                if unit_options.style() == Style::Percent {
-                    // i. Let mxfdDefault be 0.
-                    0
-                } else {
-                    // c. Else,
-                    //    i. Let mxfdDefault be 3.
-                    3
-                },
-            )
-        };
+        let (min_fractional, max_fractional) =
+            if let UnitFormatOptions::Currency { currency, .. } = &unit_options {
+                let digits = super::catalogue::currency_digits(currency.as_str());
+                (digits, digits)
+            } else {
+                // 17. Else,
+                (
+                    // a. Let mnfdDefault be 0.
+                    0,
+                    // b. If style is "percent", then
+                    if unit_options.style() == Style::Percent {
+                        // i. Let mxfdDefault be 0.
+                        0
+                    } else {
+                        // c. Else,
+                        //    i. Let mxfdDefault be 3.
+                        3
+                    },
+                )
+            };
 
         // 18. Let notation be ? GetOption(options, "notation", string, « "standard", "scientific", "engineering", "compact" », "standard").
         // 19. Set numberFormat.[[Notation]] to notation.
@@ -486,12 +505,14 @@ impl NumberFormat {
                 nu: Cell::new(None),
             };
 
+            let mut decimal_prefs = DecimalFormatterPreferences::from(&locale);
+            decimal_prefs.numbering_system = intl_options.preferences.numbering_system;
             let formatter = match (notation, compact_display) {
                 // TODO: change when scientific/engineering have their own formatters.
                 (NotationKind::Standard, _) => Formatter::Standard(
                     DecimalFormatter::try_new_with_buffer_provider(
                         &inspector,
-                        (&locale).into(),
+                        decimal_prefs,
                         options,
                     )
                     .map_err(|err| js_error!(TypeError: "{}", err.to_string()))?,
@@ -499,7 +520,7 @@ impl NumberFormat {
                 (NotationKind::Scientific, _) => Formatter::Scientific(
                     DecimalFormatter::try_new_with_buffer_provider(
                         &inspector,
-                        (&locale).into(),
+                        decimal_prefs,
                         options,
                     )
                     .map_err(|err| js_error!(TypeError: "{}", err.to_string()))?,
@@ -507,7 +528,7 @@ impl NumberFormat {
                 (NotationKind::Engineering, _) => Formatter::Engineering(
                     DecimalFormatter::try_new_with_buffer_provider(
                         &inspector,
-                        (&locale).into(),
+                        decimal_prefs,
                         options,
                     )
                     .map_err(|err| js_error!(TypeError: "{}", err.to_string()))?,
@@ -546,6 +567,29 @@ impl NumberFormat {
             (formatter, nu)
         };
 
+        let formatter = if matches!(formatter, Formatter::Standard(_))
+            && let Some(measure) = measure::Measure::new(&locale, numbering_system, &unit_options)?
+        {
+            Formatter::Unit(measure)
+        } else {
+            formatter
+        };
+        let formatter = if let UnitFormatOptions::Currency {
+            currency,
+            sign,
+            display,
+        } = &unit_options
+        {
+            Formatter::Currency(Box::new(money::new(
+                &locale,
+                numbering_system,
+                currency.as_str(),
+                *sign,
+                *display,
+            )?))
+        } else {
+            formatter
+        };
         Ok(NumberFormat {
             locale,
             numbering_system,
@@ -582,6 +626,38 @@ impl NumberFormat {
 
         // 3. Return ? FilterLocales(availableLocales, requestedLocales, options).
         filter_locales::<Self>(requested_locales, options, context).map(JsValue::from)
+    }
+
+    fn format_to_parts(
+        this: &JsValue,
+        args: &[JsValue],
+        context: &mut Context,
+    ) -> JsResult<JsValue> {
+        let object = this
+            .as_object()
+            .and_then(|obj| obj.downcast::<Self>().ok())
+            .ok_or_else(|| {
+                JsNativeError::typ().with_message("Expected an Intl.NumberFormat instance")
+            })?;
+        let mut number = to_intl_mathematical_value(args.get_or_undefined(0), context)?;
+        let mut parts = super::time_format::Parts::default();
+        {
+            let data = object.borrow();
+            let nf = data.data();
+            let unit = matches!(nf.formatter, Formatter::Unit(_) | Formatter::Currency(_));
+            parts.write(&nf.format(&mut number), unit.then_some(""))?;
+            if matches!(nf.formatter, Formatter::Currency(_)) {
+                for (kind, _, _) in &mut parts.items {
+                    if *kind == "unit" {
+                        *kind = "currency";
+                    }
+                }
+            }
+        }
+        for (_, _, label) in &mut parts.items {
+            *label = None;
+        }
+        parts.array(context)
     }
 
     /// [`get Intl.NumberFormat.prototype.format`][spec].
@@ -768,7 +844,9 @@ impl NumberFormat {
         options.property(js_string!("useGrouping"), use_grouping, Attribute::all());
 
         let (notation, compact_display) = match &nf.formatter {
-            Formatter::Standard(_) => (NotationKind::Standard, None),
+            Formatter::Standard(_) | Formatter::Unit(_) | Formatter::Currency(_) => {
+                (NotationKind::Standard, None)
+            }
             Formatter::Scientific(_) => (NotationKind::Scientific, None),
             Formatter::Engineering(_) => (NotationKind::Engineering, None),
             Formatter::Compact { display, .. } => (NotationKind::Compact, Some(*display)),

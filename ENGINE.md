@@ -1079,3 +1079,7 @@ The external wptrunner product starts Crowser’s WebDriver process and dispatch
 The separate process tree runner uses each process’s Linux start time and parent to verify membership. It sums PSS over the browser and its descendants at each verification point. It reports summed RSS separately because shared mappings can be counted more than once. An observed peak describes those samples. Single-process high-water marks are comparable within the Crowser series only.
 
 In the cross-window registry, private indices refer to weak imports and leases. Lookups still confirm the original live object before returning it. A navigation changes the active realm. Cross-window calls continue to validate access and the document epoch. Bytecode stores small register and cache indices compactly. Branch targets, table lengths and jump table selectors retain fixed widths so later patches cannot move instructions.
+
+### Detached DOM attribute storage
+
+When an element leaves the mounted tree, the arena may share its attribute data with equivalent detached nodes. A matching fingerprint triggers an equality check. Externally visible changes copy shared data before mutation. The lookup table holds weak references with a fixed capacity, so it cannot keep dead attributes alive. Native node identities and attribute order stay independent.

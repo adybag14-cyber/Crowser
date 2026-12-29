@@ -180,6 +180,10 @@ pub struct StandardConstructors {
     #[cfg(feature = "intl")]
     list_format: StandardConstructor,
     #[cfg(feature = "intl")]
+    duration_format: StandardConstructor,
+    #[cfg(feature = "intl")]
+    relative_time_format: StandardConstructor,
+    #[cfg(feature = "intl")]
     locale: StandardConstructor,
     #[cfg(feature = "intl")]
     segmenter: StandardConstructor,
@@ -278,6 +282,10 @@ impl Default for StandardConstructors {
             collator: StandardConstructor::default(),
             #[cfg(feature = "intl")]
             list_format: StandardConstructor::default(),
+            #[cfg(feature = "intl")]
+            duration_format: StandardConstructor::default(),
+            #[cfg(feature = "intl")]
+            relative_time_format: StandardConstructor::default(),
             #[cfg(feature = "intl")]
             locale: StandardConstructor::default(),
             #[cfg(feature = "intl")]
@@ -905,6 +913,20 @@ impl StandardConstructors {
     #[cfg(feature = "intl")]
     pub const fn collator(&self) -> &StandardConstructor {
         &self.collator
+    }
+
+    /// Returns the `Intl.RelativeTimeFormat` constructor.
+    #[must_use]
+    #[cfg(feature = "intl")]
+    pub const fn relative_time_format(&self) -> &StandardConstructor {
+        &self.relative_time_format
+    }
+
+    /// Returns the `Intl.DurationFormat` constructor.
+    #[must_use]
+    #[cfg(feature = "intl")]
+    pub const fn duration_format(&self) -> &StandardConstructor {
+        &self.duration_format
     }
 
     /// Returns the `Intl.ListFormat` constructor.

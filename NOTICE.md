@@ -25,3 +25,7 @@ The HTTP/1 client uses [Hyper 1.13.1](vendor/hyper) with a local extension that 
 The [Boa syntax tree](vendor/catpaw-boa-ast/CATPAW.md) is the corresponding CatPaw 0.22.0 fork. The local copy adds scope relocation for browser setup code. It is available under the [MIT license](vendor/catpaw-boa-ast/LICENSE-MIT) or the [Unlicense](vendor/catpaw-boa-ast/LICENSE-UNLICENSE).
 
 The [Boa garbage collector](vendor/boa_gc/ABOUT.md) is derived from the locked `boa_gc` 0.22.0 release (crate SHA-256 `af82119558ab1002d1978c8459b53a3ebb506177d29a3aca37c07c1777b1d966`). The local copy records whether a handle has ever been a weak key for conservative browser wrapper caching. See the included [MIT license](vendor/boa_gc/LICENSE-MIT) and [Unlicense](vendor/boa_gc/LICENSE-UNLICENSE).
+
+The [Unicode License v3](licenses/Unicode-3.0.txt) covers the ICU4X internationalization components and locale data used by the time-formatting APIs. The locked dependencies include `icu_experimental` and `icu_experimental_data` 0.6.0.
+
+The generated locale catalog uses the Unicode Common Locale Data Repository, version 48.2.0. The [CLDR license](licenses/Unicode-CLDR.txt) covers the code lists and currency fraction data. [The generator](packaging/intl_data.py) pins both input archives.

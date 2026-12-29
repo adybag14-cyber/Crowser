@@ -333,6 +333,8 @@ impl Realm {
             intl::Intl::init(self);
             intl::Collator::init(self);
             intl::ListFormat::init(self);
+            intl::DurationFormat::init(self);
+            intl::RelativeTimeFormat::init(self);
             intl::Locale::init(self);
             intl::DateTimeFormat::init(self);
             intl::Segmenter::init(self);

@@ -78,9 +78,15 @@ macro_rules! impl_service_preferences {
     };
 }
 
+mod catalogue;
 pub(crate) mod collator;
 pub(crate) mod date_time_format;
+mod duration_format;
 pub(crate) mod list_format;
+pub(crate) use duration_format::DurationFormat;
+mod relative_time_format;
+mod time_format;
+pub(crate) use relative_time_format::RelativeTimeFormat;
 pub(crate) mod locale;
 pub(crate) mod number_format;
 pub(crate) mod plural_rules;
@@ -132,6 +138,24 @@ impl IntrinsicObject for Intl {
                 Collator::ATTRIBUTE,
             )
             .static_property(
+                RelativeTimeFormat::NAME,
+                realm
+                    .intrinsics()
+                    .constructors()
+                    .relative_time_format()
+                    .constructor(),
+                RelativeTimeFormat::ATTRIBUTE,
+            )
+            .static_property(
+                DurationFormat::NAME,
+                realm
+                    .intrinsics()
+                    .constructors()
+                    .duration_format()
+                    .constructor(),
+                DurationFormat::ATTRIBUTE,
+            )
+            .static_property(
                 ListFormat::NAME,
                 realm
                     .intrinsics()
@@ -178,6 +202,11 @@ impl IntrinsicObject for Intl {
                 NumberFormat::ATTRIBUTE,
             )
             .static_method(
+                Self::supported_values_of,
+                js_string!("supportedValuesOf"),
+                1,
+            )
+            .static_method(
                 Self::get_canonical_locales,
                 js_string!("getCanonicalLocales"),
                 1,
@@ -195,6 +224,46 @@ impl BuiltInObject for Intl {
 }
 
 impl Intl {
+    fn supported_values_of(
+        _: &JsValue,
+        args: &[JsValue],
+        context: &mut Context,
+    ) -> JsResult<JsValue> {
+        use icu_decimal::provider::DecimalDigitsV1;
+        let category = args
+            .get_or_undefined(0)
+            .to_string(context)?
+            .to_std_string_escaped();
+        let names: &[&str] = match category.as_str() {
+            "calendar" => catalogue::CALENDARS,
+            "collation" => catalogue::COLLATIONS,
+            "currency" => catalogue::CURRENCIES,
+            "numberingSystem" => catalogue::NUMBERING_SYSTEMS,
+            "timeZone" => catalogue::TIME_ZONES,
+            "unit" => &number_format::SANCTIONED_UNITS,
+            _ => {
+                return Err(crate::JsNativeError::range()
+                    .with_message("Unrecognized Intl value category")
+                    .into());
+            }
+        };
+        let values = names
+            .iter()
+            .copied()
+            .filter(|key| match category.as_str() {
+                "numberingSystem" => locale::validate_extension::<DecimalDigitsV1>(
+                    &LanguageIdentifier::UNKNOWN,
+                    DataMarkerAttributes::from_str_or_panic(key),
+                    context.intl_provider(),
+                ),
+                "timeZone" => context.timezone_provider().get(key.as_bytes()).is_ok(),
+                _ => true,
+            })
+            .map(|name| JsValue::from(JsString::from(name)))
+            .collect::<Vec<_>>();
+        Ok(crate::object::builtins::JsArray::from_iter(values, context).into())
+    }
+
     /// `Intl.getCanonicalLocales ( locales )`
     ///
     /// Returns an array containing the canonical locale names.

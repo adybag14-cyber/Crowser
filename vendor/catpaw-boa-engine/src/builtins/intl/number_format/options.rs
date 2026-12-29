@@ -7,7 +7,7 @@ use fixed_decimal::{
 
 use boa_macros::js_str;
 use icu_decimal::{
-    DecimalFormatterPreferences, preferences::NumberingSystem, provider::DecimalSymbolsV1,
+    DecimalFormatterPreferences, preferences::NumberingSystem, provider::DecimalDigitsV1,
 };
 use icu_locale::extensions::unicode::Value;
 use icu_provider::{
@@ -51,19 +51,28 @@ impl OptionType for SignedRoundingMode {
     }
 }
 
-impl OptionType for NumberingSystem {
-    fn from_value(value: JsValue, context: &mut Context) -> JsResult<Self> {
-        let s = value.to_string(context)?.to_std_string_escaped();
-        Value::try_from_str(&s)
-            .ok()
-            .and_then(|v| NumberingSystem::try_from(v).ok())
-            .filter(|nu| nu.as_str().len() >= 3)
-            .ok_or_else(|| {
-                JsNativeError::range()
-                    .with_message(format!("provided numbering system `{s}` is invalid"))
-                    .into()
-            })
+/// An unsupported, well-formed Unicode locale type falls back to the
+/// locale preference. Values with malformed subtags throw before resolution.
+pub(in crate::builtins::intl) fn numbering_option(
+    options: &JsObject,
+    context: &mut Context,
+) -> JsResult<Option<NumberingSystem>> {
+    let option = options.get(js_string!("numberingSystem"), context)?;
+    if option.is_undefined() {
+        return Ok(None);
     }
+    let text = option.to_string(context)?.to_std_string_escaped();
+    if !text
+        .split('-')
+        .all(|s| (3..=8).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+    {
+        return Err(JsNativeError::range()
+            .with_message("Invalid numbering system")
+            .into());
+    }
+    Ok(Value::try_from_str(&text)
+        .ok()
+        .and_then(|v| NumberingSystem::try_from(v).ok()))
 }
 
 #[derive(Debug, Copy, Clone, Default, Eq, PartialEq)]
@@ -244,6 +253,9 @@ pub(crate) struct Currency {
 }
 
 impl Currency {
+    pub(super) fn as_str(&self) -> &str {
+        self.inner.as_str()
+    }
     pub(crate) fn to_js_string(self) -> JsString {
         let bytes = self.inner.as_bytes();
         js_string!(&[
@@ -325,6 +337,54 @@ impl fmt::Display for ParseUnitError {
     }
 }
 
+pub(in crate::builtins::intl) const SANCTIONED_UNITS: [&str; 45] = [
+    "acre",
+    "bit",
+    "byte",
+    "celsius",
+    "centimeter",
+    "day",
+    "degree",
+    "fahrenheit",
+    "fluid-ounce",
+    "foot",
+    "gallon",
+    "gigabit",
+    "gigabyte",
+    "gram",
+    "hectare",
+    "hour",
+    "inch",
+    "kilobit",
+    "kilobyte",
+    "kilogram",
+    "kilometer",
+    "liter",
+    "megabit",
+    "megabyte",
+    "meter",
+    "microsecond",
+    "mile",
+    "mile-scandinavian",
+    "milliliter",
+    "millimeter",
+    "millisecond",
+    "minute",
+    "month",
+    "nanosecond",
+    "ounce",
+    "percent",
+    "petabyte",
+    "pound",
+    "second",
+    "stone",
+    "terabit",
+    "terabyte",
+    "week",
+    "yard",
+    "year",
+];
+
 impl std::str::FromStr for Unit {
     type Err = ParseUnitError;
 
@@ -332,54 +392,6 @@ impl std::str::FromStr for Unit {
     ///
     /// [spec]: https://tc39.es/ecma402/#sec-iswellformedunitidentifier
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        const SANCTIONED_UNITS: [&str; 45] = [
-            "acre",
-            "bit",
-            "byte",
-            "celsius",
-            "centimeter",
-            "day",
-            "degree",
-            "fahrenheit",
-            "fluid-ounce",
-            "foot",
-            "gallon",
-            "gigabit",
-            "gigabyte",
-            "gram",
-            "hectare",
-            "hour",
-            "inch",
-            "kilobit",
-            "kilobyte",
-            "kilogram",
-            "kilometer",
-            "liter",
-            "megabit",
-            "megabyte",
-            "meter",
-            "microsecond",
-            "mile",
-            "mile-scandinavian",
-            "milliliter",
-            "millimeter",
-            "millisecond",
-            "minute",
-            "month",
-            "nanosecond",
-            "ounce",
-            "percent",
-            "petabyte",
-            "pound",
-            "second",
-            "stone",
-            "terabit",
-            "terabyte",
-            "week",
-            "yard",
-            "year",
-        ];
-
         let (num, den) = s
             .split_once("-per-")
             .filter(|(_, den)| !den.is_empty())
@@ -1249,10 +1261,10 @@ impl RoundingType {
 }
 
 impl ServicePreferences for DecimalFormatterPreferences {
-    fn validate(&mut self, id: &LanguageIdentifier, provider: &IntlProvider) {
+    fn validate(&mut self, _id: &LanguageIdentifier, provider: &IntlProvider) {
         self.numbering_system = self.numbering_system.take().filter(|nu| {
             let attr = DataMarkerAttributes::from_str_or_panic(nu.as_str());
-            validate_extension::<DecimalSymbolsV1>(id, attr, provider)
+            validate_extension::<DecimalDigitsV1>(&LanguageIdentifier::UNKNOWN, attr, provider)
         });
     }
 

@@ -17259,3 +17259,195 @@ fn lazy_element_properties_do_not_invoke_page_descriptor_wrappers() {
     ]);
     assert_eq!(result, json!(["high", "anonymous", []]));
 }
+
+#[test]
+fn relative_time_uses_localized_units_parts_and_observable_option_order() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (() => {
+          const seen=[], opts=new Proxy({numeric:'always'}, {get(o,k){seen.push(k);return o[k];}});
+          const f = new Intl.RelativeTimeFormat("en",opts);
+          const pieces=f.formatToParts(12345.125,"minutes");
+          const es=new Intl.RelativeTimeFormat("es",{numeric:"auto"});
+          const errors=[];
+          for(const op of [()=>Intl.RelativeTimeFormat(),()=>f.format(NaN,"day"),()=>f.format(1,"hoursX"),
+            ()=>Intl.RelativeTimeFormat.prototype.format.call({},1,"year"),
+            ()=>new Intl.RelativeTimeFormat("en",{style:"digital"})]) {
+            try {op()} catch(e){errors.push(e.name)}
+          }
+          return [seen,f.format(-0,"day"), f.format(2,"days"),es.format(-1,"day"),
+             f.resolvedOptions().numberingSystem, f.resolvedOptions().numeric, f.resolvedOptions().style,
+             pieces.map(p=>p.type),pieces.map(p=>p.value).join('')===f.format(12345.125,"minute"),
+             pieces.every(p=>p.type==="literal"?!("unit"in p):p.unit==="minute"),errors];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            ["localeMatcher", "numberingSystem", "style", "numeric"],
+            "0 days ago",
+            "in 2 days",
+            "ayer",
+            "latn",
+            "always",
+            "long",
+            [
+                "literal", "integer", "group", "integer", "decimal", "fraction", "literal"
+            ],
+            true,
+            true,
+            [
+                "TypeError",
+                "RangeError",
+                "RangeError",
+                "TypeError",
+                "RangeError"
+            ]
+        ])
+    );
+}
+
+#[test]
+fn duration_options_precision_and_validation_follow_the_unit_sequence() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (() => {
+          const d = new Intl.DurationFormat("en", {style:"digital",fractionalDigits:3});
+          const values={hours:1,minutes:2,seconds:3,microseconds:456789};
+          const seen=[];
+          const text=d.format(new Proxy(values,{get(o,k){seen.push(k);return o[k];}}));
+          const parts=d.formatToParts(values);
+          const choices=d.resolvedOptions();
+          const errors=[];
+          for(const input of [{},{minutes:0.2},{years:2**32},{days:-2,hours:3},{seconds:2**53},"not-a-duration",null]){
+            try{d.format(input);}catch(e){errors.push(e.name);}
+          }
+          try{new Intl.DurationFormat("en",{hours:"numeric",minutes:"long"});}catch(e){errors.push(e.name);}
+          return [seen,text,parts.map(x=>x.value).join("")===text,choices.minutes,
+             choices.hoursDisplay,choices.fractionalDigits,errors];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            [
+                "days",
+                "hours",
+                "microseconds",
+                "milliseconds",
+                "minutes",
+                "months",
+                "nanoseconds",
+                "seconds",
+                "weeks",
+                "years"
+            ],
+            "1:02:03.456",
+            true,
+            "2-digit",
+            "always",
+            3,
+            [
+                "TypeError",
+                "RangeError",
+                "RangeError",
+                "RangeError",
+                "RangeError",
+                "RangeError",
+                "TypeError",
+                "RangeError"
+            ]
+        ])
+    );
+}
+
+#[test]
+fn relative_numbering_and_duration_unit_parts_preserve_locale_fallback() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (() => {
+          const r=new Intl.RelativeTimeFormat("en-u-nu-arab",{numberingSystem:"invalid"});
+          const o=r.resolvedOptions();
+          const n=new Intl.NumberFormat("en",{style:"unit",unit:"minute",unitDisplay:"long"});
+          const d=new Intl.DurationFormat("en",{style:"long"});
+          return [Object.keys(o),o.locale,o.numberingSystem,r.format(3,"days"),
+            new Intl.RelativeTimeFormat("en",{numberingSystem:"unknown-abc"}).resolvedOptions().numberingSystem,
+            n.format(3),n.formatToParts(3).map(p=>[p.type,p.value]),
+            d.formatToParts({minutes:3}).map(p=>[p.type,p.value,p.unit])];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            ["locale", "style", "numeric", "numberingSystem"],
+            "en-u-nu-arab",
+            "arab",
+            "in ٣ days",
+            "latn",
+            "3 minutes",
+            [["integer", "3"], ["literal", " "], ["unit", "minutes"]],
+            [
+                ["integer", "3", "minute"],
+                ["literal", " ", "minute"],
+                ["unit", "minutes", "minute"]
+            ]
+        ])
+    );
+}
+
+#[test]
+fn time_formatting_localizes_currency_and_accepts_temporal_values() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (() => {
+          const d=new Intl.DurationFormat('en',{style:'digital',fractionalDigits:3});
+          const f=new Intl.DurationFormat('en',{style:'short'});
+          const usd=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'});
+          const jpy=new Intl.NumberFormat('ja',{style:'currency',currency:'JPY'});
+          const large=f.format({nanoseconds:100000000000000000000});
+          const codes=Intl.supportedValuesOf("currency");
+          const digits=Intl.supportedValuesOf("numberingSystem");
+          return [d.format("PT2H1.56S"),d.format({hours:1234}),
+            f.format(Temporal.Duration.from('P1D'))===f.format({days:1}),large.includes('100,000,000,000,000,000,000'),
+            codes.includes("USD"),digits.includes("latn"),digits.includes("arab"),
+            new Set(codes).size===codes.length,usd.format(5.5),jpy.resolvedOptions().maximumFractionDigits,
+            usd.formatToParts(5.5).map(p=>p.value).join("")===usd.format(5.5)];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            "2:00:01.560",
+            "1234:00:00.000",
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            "$5.50",
+            0,
+            true
+        ])
+    );
+}
