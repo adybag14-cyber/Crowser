@@ -897,3 +897,7 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Exercise contextual scripts, overlapping navigation, inline style updates, form event constructors and browser default styles against Chrome and the original focused WPT groups. Keep the native deadline check open.
 
 - [x] Validate the dev.15 source in the project and four component suites, profile event dispatch, keep custom events observable to registered listeners and check automatic inline handler registration against Chrome.
+
+- [x] Verify dev.14 against the original numeric variants, all 829 IndexedDB files and the 360 controller checks with and without local files. Launch the portable CLI build for the final sprint source.
+
+- [x] Publish [dev.13 WPT](bench/wpt/0.3.1-dev.13/RECHECK.md), [same-file coverage](bench/wpt/0.3.1-dev.13/COVERAGE.md), [retries](bench/wpt/0.3.1-dev.13/REGRESSIONS.md) and [DevTools timing](bench/dev/0.3.1-dev.13-cdp-latency.md).

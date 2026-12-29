@@ -400,3 +400,17 @@ python3 -B tests/wpt/indexed_repeat.py --version "$VERSION" --lab "$TESTROOT" --
   --group idb12multi IndexedDB/idbindex-multientry --group idb12small IndexedDB/interleaved-cursors-small
 python3 -B tests/wpt/indexed_repeat.py --version "$VERSION" --check
 ```
+
+## Coverage since 0.3.0
+
+The sprint comparison reads the committed inventories for the release and every numbered development build through the specified number. It checks identical file IDs and the same Blood and Chrome outcomes before summarizing gains, losses, visible matches and misses common to both controls. The compressed CSV keeps every remaining reference miss, both Crowser endpoint results and how many builds passed the file.
+
+Run from the repository root. Replace 15 with the latest complete build number to compare a different endpoint.
+
+```sh
+python3 -B tests/wpt/sprint.py --through 15 --preview
+python3 -B tests/wpt/sprint.py --through 15
+python3 -B tests/wpt/sprint.py --through 15 --check
+```
+
+The first command only prints the result. The second writes `SPRINT.md` and `missing.csv.gz` beside the latest full report. The third verifies both files from the underlying runs. A file passing on an earlier build still counts as a miss if it failed at the endpoint. Separate retries are excluded.
