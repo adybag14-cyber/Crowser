@@ -47,3 +47,16 @@ node bench/js/frameworks.mjs "$CROWSER" "$BLOOD" "$CHROME" "$BB_LAB/rendering" f
 Each measured round starts with a new context. The load time covers navigation, bundle evaluation and initial rendering through the first geometry check. The other tasks update 100 rows, rotate the keyed list, filter one third of the records and restore all records. The driver restores the initial order and data before rotating and filtering. It checks every key, class, label and quantity outside the timer, and the last row’s geometry and list height inside the timer. Failed output checks disqualify that workload. A new context does not guarantee a new OS process.
 
 The [stable framework report](0.3.0/FRAMEWORKS.md) includes 12 rounds. Save the output as `bench/js/<version>/frameworks.json`, then run `python3 -B bench/js/framework_report.py <version>` to summarize the validated rounds. Repeat with `--check` to detect a stale report. The [profiling driver](framework-profile.mjs) isolates a single operation for sampling. Its runs do not enter either comparison.
+
+## Additional Test262 groups
+
+The [expanded baseline](0.3.0/TEST262.md) joins the original script results with two further runs. Use the same checkout, isolated account and binary. Save the three gzip files in the matching version directory next to `interactions.json`. For example, for a measured version in `$VERSION`, run the following after the default script group.
+
+```sh
+python3 -B bench/js/test262_scripts.py "$CROWSER" "$TEST262" "bench/js/$VERSION/language-262.json.gz" language/statements/for-in built-ins/Proxy language/statements/function language/expressions/function language/expressions/arrow-function built-ins/Function
+python3 -B bench/js/test262_scripts.py "$CROWSER" "$TEST262" "bench/js/$VERSION/records-262.json.gz" language/expressions/object language/expressions/super built-ins/Object/defineProperty built-ins/Object/freeze built-ins/Reflect/set built-ins/Object/defineProperties built-ins/Proxy/set built-ins/WeakRef
+python3 -B bench/js/test262_report.py "$VERSION"
+python3 -B bench/js/test262_report.py "$VERSION" --check
+```
+
+A shared file and mode must have the same result in both groups. The checker rejects missing cases and differences in the executable, script driver, Test262 revision or exclusions. The trial is separate from the three-browser timings.
