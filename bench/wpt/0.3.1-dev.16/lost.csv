@@ -1,0 +1,7 @@
+kind,id,previous,full,repeat,ms
+testharness,css/css-borders/animations/border-image-source-interpolation.html,pass,fail,fail,749
+testharness,css/css-masking/animations/mask-image-interpolation.html,pass,fail,fail,1111
+testharness,css/css-shadow/slot-non-html-display-value.html,pass,fail,fail,112
+testharness,css/css-syntax/url-whitespace-consumption.html,pass,fail,fail,69
+testharness,html/cross-origin-embedder-policy/credentialless/iframe-coep-none.https.window.html?5-last,pass,fail,pass,1654
+testharness,html/cross-origin-opener-policy/iframe-popup-same-origin-allow-popups-to-unsafe-none.https.html?9-last,pass,timeout,pass,5593

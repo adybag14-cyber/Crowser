@@ -4,6 +4,24 @@ Crowser is an independent Rust port of [Blood Browser](https://github.com/contex
 
 [Download 0.3.0](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0) · [Build](#build) · [Read a page](#read-a-page) · [Capture](#capture) · [Automate](#automate) · [Test results](https://github.com/adybag14-cyber/Crowser/tree/main/bench)
 
+## Development preview
+
+The [0.3.1-dev.16 prerelease](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.1-dev.16) includes ten archives for x64 and ARM64. It adds JavaScript engine and layout improvements, ephemeral IndexedDB, live CSS imports and complete large JSON responses. [0.3.0](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0) remains stable. See [packaging and checksums](packaging/README.md).
+
+[All nine heavy interactions improved over 0.3.0](bench/js/0.3.1-dev.16/PAIRED-0.3.0.md) in 48 direct pairs. Restyling 1,000 rows fell from 18.09 to 3.78 ms and updating 100 rows from 11.97 to 2.68 ms. In [two three-browser trials](bench/js/0.3.1-dev.16/REPEAT.md), Crowser consistently led Blood on JSON aggregation and record processing and led Chrome on five of nine interactions. Both references were faster on [all 20 framework operations](bench/js/0.3.1-dev.16/FRAMEWORKS.md).
+
+The [native dev.16 comparison](bench/README.md) uses repeated Blood and Chrome runs on the same 50,743 selected WPT files. Crowser leads Blood by 1,762 functional and 1,616 visual passes. It still misses 1,526 functional and 2,454 visual files that Blood passes. Chrome passes 3,125 functional and 5,069 visual files that Crowser misses. The [same-file report](bench/wpt/0.3.1-dev.16/SPRINT.md) keeps the full-run timeouts and 301 white visual passes.
+
+| WPT group | Crowser dev.16 | Blood 0.1.1 | Chrome 151 |
+| --- | ---: | ---: | ---: |
+| Functional / 21,686 | 16,628 | 14,866 | 18,723 |
+| Visual / 27,375 | 19,384 | 17,768 | 23,530 |
+| Crash checks / 1,682 | 1,682 | 1,682 | 1,639 |
+
+Crowser won all 24 comparable [CLI and HTTP jobs](bench/dev/0.3.1-dev.16-repeat.md) against Blood in the 1,000-pair repeat. The two PDF jobs produced different documents and remain unranked.
+
+The dev.17 source on main has six more passing files in a [focused 32-file CSS check](bench/wpt/0.3.1-dev.17-focused/README.md). The full WPT and timing results above describe dev.16.
+
 ## Crowser 0.3.0
 
 Crowser offers eleven page commands, a local HTTP service and automation interfaces. It uses the Rust CatPaw components, including Boa for JavaScript and Stylo for CSS. The [engine guide](ENGINE.md) explains the architecture and the differences between extraction tests and browser conformance. See [capabilities and limits](COVERAGE.md), [test instructions](TESTING.md), [plan](PLAN.md) and [work log](WORKLOG.md).

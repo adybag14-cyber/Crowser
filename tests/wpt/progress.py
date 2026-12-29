@@ -128,6 +128,10 @@ def main():
     before,latest,control=previous[0],current[0],blood[0]
     gaps=any(row["need"] for row in results.values())
     extra=[]
+    if args.version=="0.3.1-dev.16":
+        extra.append('- Native 71e26cd adds literal numeric operations, DOM read reuse, live style and event changes, contextual scripts and complete large JSON results.')
+        extra.append('- See [repeated controls](RECHECK.md), [same-file coverage](COVERAGE.md), [retries](REGRESSIONS.md), [IndexedDB](indexed-db/README.md), [JavaScript](../../js/0.3.1-dev.16/README.md) and [DevTools](../../dev/0.3.1-dev.16-cdp-latency.md).')
+        extra.append('- The dev.15 portable run exposed truncated CLI responses before its full trial. Dev.14 is the preceding full build. See [portable checks](../../js/0.3.1-dev.16/PORTABLE.md), [direct measurements against 0.3.0](../../js/0.3.1-dev.16/PAIRED-0.3.0.md) and [coverage since 0.3.0](SPRINT.md).')
     if args.version=="0.3.1-dev.14":
         extra.append('- Native cbda005 adds live stylesheet imports, history event ordering, positioned control sizing and typed array writes.')
         extra.append('- See [repeated controls](RECHECK.md), [same-file coverage](COVERAGE.md), [retries](REGRESSIONS.md), [IndexedDB](indexed-db/README.md), [JavaScript](../../js/0.3.1-dev.14/README.md) and [DevTools](../../dev/0.3.1-dev.14-cdp-latency.md).')

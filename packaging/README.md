@@ -1,5 +1,13 @@
 # Crowser downloads
 
+## 0.3.1-dev.16 preview
+
+[Get the preview](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.1-dev.16) for x64 or ARM64 on Windows, macOS, Linux GNU, Linux musl or Android. [0.3.0](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0) remains the stable release. The platform table below also applies to this preview. Use the version from your archive in the commands.
+
+All 12 jobs in [the portable workflow](https://github.com/adybag14-cyber/Crowser/actions/runs/52562842022) passed at [71e26cd](https://github.com/adybag14-cyber/Crowser/commit/71e26cdd3c886f165eb8789c1d81e5cd51a29514). Each desktop package passed a local CLI check that returns a complete 3,000-row JavaScript result. Windows x64 and Linux musl x64 also passed the [three-input rendering checks](../bench/js/0.3.1-dev.16/PORTABLE.md). Android verification used the API 28 Bionic linker on Linux hosts. It does not cover a physical device.
+
+The [SHA256SUMS](https://github.com/adybag14-cyber/Crowser/releases/download/v0.3.1-dev.16/SHA256SUMS) file has SHA-256 `da3e4aa99368b871bb10d538eb9c57ab812e4ce12d8564cad11b95ecb0ea7335`. The archives are unsigned. Use trusted content in isolation.
+
 ## 0.3.0
 
 The [GitHub release](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0) has ten archives. Choose the operating system and processor of the machine where Crowser will run. Intel and AMD desktop PCs usually use x64. Apple silicon uses arm64.

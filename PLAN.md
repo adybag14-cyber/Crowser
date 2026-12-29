@@ -10,7 +10,7 @@ The follow-up runs from 01:51 to 17:51 UTC. Keep the Rust browser independent, a
 - [x] Establish script-heavy browser workloads that run unchanged on all three engines, including pinned framework applications.
 - [x] Measure JavaScript execution separately from navigation, parsing, DOM wrappers, event delivery, layout, rendering and image encoding. Use profiles and scaling measurements to choose changes.
 - [x] Improve the most expensive paths in the independent engine. Retain realm isolation, getters, event order, mutation observers and page budgets. Validate speedups with changed inputs and repeat use.
-- [ ] Recheck the eight existing controller operations, comparable CLI and HTTP jobs, application outcomes, image equality, upstream clients and the 50,743 selected WPT IDs. Keep clear gains, regressions and remaining Blood and Chrome advantages visible.
+- [x] Recheck the eight existing controller operations, comparable CLI and HTTP jobs, application outcomes, image equality, upstream clients and the 50,743 selected WPT IDs. Keep clear gains, regressions and remaining Blood and Chrome advantages visible.
 - [ ] Use one reusable build directory, push measured checkpoints, clear generated build storage and leave source and evidence available.
 
 Blood leads the initial build in seven persistent browser operations. Crowser leads on the eight-operation latency study against Chrome in that first trial, but misses 3,349 functional and 5,279 visual files from Chrome’s fresh run. Improving both performance and per-file compatibility remains the target.
@@ -885,7 +885,7 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Complete the matched dev.12 and dev.13 comparisons, keeping the original attempts and all repeats. Verify the dev.12 corner diagnostic against both versions that drew visible output.
 - [x] Compare the typed-array and assignment paths in the optimized dev.14 browser. Verify the restored styling, navigation and import cases in the full run.
 - [x] Measure the cost of repeated commands and one batched script with the same inputs. Use the observations and framework profiles for the final performance changes.
-- [ ] Check the current engine on all controller, interaction and framework operations. Run independent 100-pair and 1,000-pair command-line and HTTP comparisons. Report the remaining individual Blood and Chrome passes.
+- [x] Check the current engine on all controller, interaction and framework operations. Run independent 100-pair and 1,000-pair command-line and HTTP comparisons. Report the remaining individual Blood and Chrome passes.
 - [ ] Publish the final results and fast-forward the verified source on main. Remove only generated caches and obsolete diagnostic binaries and remeasure available storage.
 
 - [x] Validate the final dev.14 source under both the root suite and 68 DOM, style, layout and web library tests. Keep style invalidation for actual upgrades and compare their geometry to Chrome.
@@ -915,3 +915,7 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Compare [dev.16 with 0.3.0](bench/js/0.3.1-dev.16/PAIRED-0.3.0.md), [dev.14](bench/js/0.3.1-dev.16/PAIRED-INTERACTIONS.md), [Blood and Chrome](bench/js/0.3.1-dev.16/REPEAT.md) on the same interaction inputs, and validate [all framework operations](bench/js/0.3.1-dev.16/FRAMEWORKS.md).
 
 - [x] Check [32 CSS files on dev.17](bench/wpt/0.3.1-dev.17-focused/README.md), separate from the dev.16 portable preview. Retain both interpolation timeouts.
+
+- [x] Publish [dev.16 repeated WPT controls](bench/wpt/0.3.1-dev.16/RECHECK.md), [all remaining IDs](bench/wpt/0.3.1-dev.16/missing.csv.gz), [coverage since 0.3.0](bench/wpt/0.3.1-dev.16/SPRINT.md), [DevTools measurements](bench/dev/0.3.1-dev.16-cdp-latency.md) and [JavaScript history](bench/js/SPRINT.md).
+
+- [x] Verify [100 pairs](bench/dev/0.3.1-dev.16.md), [1,000 pairs](bench/dev/0.3.1-dev.16-repeat.md) and the [combined comparison](bench/README.md) with matching build hashes.
