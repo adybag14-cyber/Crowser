@@ -1,0 +1,66 @@
+{
+  "sha256": "7528cd143ebaf9e2b214b33c55c189a6261adcfd53d4057b4086f0c5dd33cda8",
+  "driver": "ae3de7d352418c34f7981d42a6af9b820a47cd8818dd2573da4f88c60a139768",
+  "profiles": [
+    {
+      "app": "preact",
+      "operation": "move",
+      "loops": 7,
+      "samples": 3477,
+      "counts": {
+        "VM run": 1158,
+        "Properties": 543,
+        "Other VM": 1166,
+        "Other": 330,
+        "GC": 67,
+        "Rendering": 128,
+        "Web": 85
+      }
+    },
+    {
+      "app": "react",
+      "operation": "update",
+      "loops": 8,
+      "samples": 2333,
+      "counts": {
+        "VM run": 621,
+        "Properties": 317,
+        "Other VM": 972,
+        "Other": 270,
+        "GC": 49,
+        "Rendering": 79,
+        "Web": 25
+      }
+    },
+    {
+      "app": "vue",
+      "operation": "move",
+      "loops": 12,
+      "samples": 1830,
+      "counts": {
+        "VM run": 468,
+        "Other": 223,
+        "Other VM": 835,
+        "Properties": 147,
+        "GC": 54,
+        "Rendering": 82,
+        "Web": 21
+      }
+    },
+    {
+      "app": "svelte",
+      "operation": "filter",
+      "loops": 48,
+      "samples": 6732,
+      "counts": {
+        "VM run": 1129,
+        "Other": 1223,
+        "Properties": 528,
+        "Other VM": 2705,
+        "GC": 261,
+        "Rendering": 562,
+        "Web": 324
+      }
+    }
+  ]
+}

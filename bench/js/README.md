@@ -178,3 +178,24 @@ Each of the nine checked pages runs three inputs. For the four list operations t
 ## Comparing the sprint
 
 Run `python3 -B bench/js/sprint_report.py --through 16 --preview` to print the history from 0.3.0 through the requested complete build. Omit `--preview` to write `SPRINT.md`, then use `--check` to verify it. Each version must use the matching WPT executable and the same controls and fixtures. The portable dev.15 failure occurred before a complete native run, so the comparison moves directly from dev.14 to dev.16.
+
+## Framework CPU profiles
+
+These samples use the same four production bundles as the timing lab. Keep profiler recordings outside the repository. With the unprivileged loopback lab, installed Linux perf and Rust symbol demangler, set `N` to 14 or 16. The following commands use the lab directory as the working directory and assume the driver and transport in `js301/runner` are copies from this checkout.
+
+```sh
+set -euo pipefail
+export LC_ALL=C
+for job in 'preact move 7' 'react update 8' 'vue move 12' 'svelte filter 48'
+do
+  set -- $job
+  name="details$N$1$2"
+  ./node js301/runner/framework-profile.mjs "./independentjs$N" js301 "$1" "$2" "$3" \
+    "js301/scratch/$name.data" dwarf,8192 >"js301/$name.log" 2>&1
+  LD_LIBRARY_PATH="$PWD/js301" js301/perf report --stdio --show-nr-samples --no-call-graph \
+    --no-children -i "js301/scratch/$name.data" --sort symbol --percent-limit 0 |
+    rustfilt | sed 's/ *$//' >"js301/$name.self"
+done
+```
+
+In the checkout run `python3 -B bench/js/cpu_report.py "$N" --lab "$TESTROOT/js301"`. Use `--check` in place of `--lab "$TESTROOT/js301"` for a check from the committed counts. The driver records the CLI process and verifies the final row count and geometry before producing the success line. This is an attribution study. A sample can land inside an inlined routine, and operation loops with different lengths have different startup fractions. The timings use separate runs without profiling.

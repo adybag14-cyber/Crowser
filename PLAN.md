@@ -905,3 +905,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Publish [dev.14 JavaScript comparisons](bench/js/0.3.1-dev.14/README.md), [direct framework changes](bench/js/0.3.1-dev.14/PAIRED.md), [additional numeric cases](bench/js/0.3.1-dev.14/NUMERIC.md) and [controller results](bench/dev/0.3.1-dev.14-protocol.json).
 
 - [x] Reproduce large JSON truncation on the Windows and Linux dev.15 archives. Preserve the original failure, correct the JSON bridge and add full list validation to packaging.
+
+- [x] Check [portable JavaScript output](bench/js/0.3.1-dev.16/PORTABLE.md) across Windows and Linux x64, including large results and pixel equality. Capture [framework CPU samples](bench/js/0.3.1-dev.14/CPU.md).

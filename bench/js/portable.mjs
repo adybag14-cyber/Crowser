@@ -34,12 +34,9 @@ for (const [id] of cases) {
   const script = JSON.stringify(seeds)+'.map(seed=>[runTask(seed),'+(read?'readRows()':'null')+'])';
   const actual = JSON.parse(run('eval','--html',bytes,'--script',script,'--timeout','20000','--json')).data;
   assert.equal(actual.length, seeds.length);
-  let total = 0;
   seeds.forEach((seed,index)=>{
     const value = reference(id, seed);
-    // The event listener adds to its retained count until a page is replaced.
-    if (id==='events') total += value;
-    assert.deepEqual(actual[index][0], id==='events'?total:value, id+' value, seed '+seed);
+    assert.deepEqual(actual[index][0], value, id+' value, seed '+seed);
     if (read) assert.deepEqual(actual[index][1],expectedRows(id,seed),id+' row data, seed '+seed);
   });
   result.jobs.push({id, values:digest(JSON.stringify(actual))});
