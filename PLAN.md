@@ -774,3 +774,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Validate all three script groups by binary, driver, revision, status and test identity. Retain the [expanded baseline](bench/js/0.3.0/TEST262.md).
 
 - [x] Verify all 56 script-movement WPT files and five frame and parser loopback suites on the scheduler changes. Preserve the partial-response limitation in the engine notes.
+
+- [x] Run [dev.2 interaction](bench/js/0.3.1-dev.2/README.md), [framework](bench/js/0.3.1-dev.2/FRAMEWORKS.md) and [language](bench/js/0.3.1-dev.2/TEST262.md) checks. Keep the Svelte regression visible.
