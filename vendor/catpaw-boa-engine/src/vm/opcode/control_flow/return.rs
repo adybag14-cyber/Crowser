@@ -192,3 +192,45 @@ impl Operation for SetRegisterFromAccumulator {
     const INSTRUCTION: &'static str = "INST - SetRegisterFromAccumulator";
     const COST: u8 = 2;
 }
+
+/// Transfer a dead compiler temporary to the value stack. Never emitted
+/// for a local variable, a shared constant or an environment binding.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TakeToStack;
+
+impl TakeToStack {
+    #[inline(always)]
+    pub(crate) fn operation(src: RegisterOperand, context: &mut Context) {
+        let value = context.vm.take_register(src.into());
+        context.vm.stack.push(value);
+    }
+}
+impl Operation for TakeToStack {
+    const NAME: &'static str = "TakeToStack";
+    const INSTRUCTION: &'static str = "INST - TakeToStack";
+    const COST: u8 = 2;
+}
+
+/// A method call consumes both temporaries before argument evaluation.
+/// Keep receiver and function in stack order even if argument evaluation
+/// reenters the VM, changes the property or throws.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TakeCallTarget;
+
+impl TakeCallTarget {
+    #[inline(always)]
+    pub(crate) fn operation(
+        (receiver, function): (RegisterOperand, RegisterOperand),
+        context: &mut Context,
+    ) {
+        let this = context.vm.take_register(receiver.into());
+        let callee = context.vm.take_register(function.into());
+        context.vm.stack.push(this);
+        context.vm.stack.push(callee);
+    }
+}
+impl Operation for TakeCallTarget {
+    const NAME: &'static str = "TakeCallTarget";
+    const INSTRUCTION: &'static str = "INST - TakeCallTarget";
+    const COST: u8 = 4;
+}

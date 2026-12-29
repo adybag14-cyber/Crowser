@@ -573,8 +573,6 @@ dependencies = [
 [[package]]
 name = "catpaw-fetch"
 version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e5079e4185bd6ba5e3ff1a6739809b00f4a88dbaa9653bb7fbcfcbf20f16dc81"
 dependencies = [
  "catpaw-net",
  "encoding_rs",
@@ -1011,7 +1009,7 @@ checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
 name = "crowser"
-version = "0.3.1-dev.4"
+version = "0.3.1-dev.5"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

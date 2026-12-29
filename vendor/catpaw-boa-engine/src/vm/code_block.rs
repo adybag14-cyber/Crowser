@@ -799,7 +799,11 @@ impl CodeBlock {
             } => {
                 format!("has_exception:{has_exception}, exception:{exception}")
             }
-            Instruction::SetAccumulator { src }
+            Instruction::TakeCallTarget { receiver, function } => {
+                format!("receiver:{receiver}, function:{function}")
+            }
+            Instruction::TakeToStack { src }
+            | Instruction::SetAccumulator { src }
             | Instruction::PushFromRegister { src }
             | Instruction::Throw { src }
             | Instruction::SetNameByLocator { src }
@@ -937,9 +941,7 @@ impl CodeBlock {
             | Instruction::Reserved53
             | Instruction::Reserved54
             | Instruction::Reserved55
-            | Instruction::Reserved56
-            | Instruction::Reserved57
-            | Instruction::Reserved58 => unreachable!("Reserved opcodes are unreachable"),
+            | Instruction::Reserved56 => unreachable!("Reserved opcodes are unreachable"),
         }
     }
 }

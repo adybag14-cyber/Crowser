@@ -12803,3 +12803,201 @@ fn eval_can_await_distant_timers_within_the_settle_budget() {
     ]);
     assert_eq!(got, false);
 }
+
+#[test]
+fn joint_iteration_handles_padding_symbols_and_closes_remaining_inputs() {
+    let got = json(&[
+        "eval",
+        "--html",
+        "<body>",
+        "--script",
+        r#"
+        const out=[];
+        out.push(Iterator.zip([[1,2],[3,4,5]]).toArray());
+        out.push(Iterator.zip([[1],[],[2,3]],{mode:'longest',padding:[7,8]}).toArray());
+        const k=Symbol(), inputs={a:[1,2],__proto__:null,[k]:[9],absent:undefined};
+        const rows=Iterator.zipKeyed(inputs,{mode:'longest',padding:{[k]:-1}}).toArray();
+        out.push(Object.getPrototypeOf(rows[0])===null, rows[0][k],rows[1][k],Object.keys(rows[0]));
+        const calls=[];
+        function* source(n){try{for(let i=0;i<n;i++)yield i}finally{calls.push(n)}}
+        try{Iterator.zip([source(3),source(1),source(4)],{mode:'strict'}).toArray()}
+        catch(e){out.push(e.name,calls)}
+        const counted={next(){return {done:false}},return(){calls.push('return');return {done:true}}};
+        Iterator.zip([counted]).return();
+        out.push(Iterator.zip([]).next().done);out"#,
+    ]);
+    assert_eq!(
+        got,
+        json!([
+            [[1, 3], [2, 4]],
+            [[1, 8, 2], [7, 8, 3]],
+            true,
+            9,
+            -1,
+            ["a"],
+            "TypeError",
+            [1, 4, 3, "return"],
+            true
+        ])
+    );
+}
+
+#[test]
+fn line_edge_aligned_spans_keep_their_inline_block_offsets() {
+    let value = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>body{margin:0}p{line-height:100px;margin:0}i{display:inline-block;height:10px;width:10px}b{font:0/0 sans-serif}b i{vertical-align:50px}</style><p><i></i><b style="vertical-align:top"><i></i></b></p><p><i></i><b style="vertical-align:bottom"><i></i></b></p><p><i></i><b style="vertical-align:top;line-height:20px;font-size:16px"><i></i></b></p>"#,
+        "--script",
+        r#"Array.from(document.querySelectorAll("p,i"),t=>{let r=t.getBoundingClientRect();return [t.localName,r.top,r.height]})"#,
+    ]);
+    assert_eq!(
+        value,
+        json!([
+            ["p", 0, 100],
+            ["i", 45, 10],
+            ["i", 0, 10],
+            ["p", 100, 100],
+            ["i", 145, 10],
+            ["i", 140, 10],
+            ["p", 200, 100],
+            ["i", 245, 10],
+            ["i", 200, 10]
+        ])
+    );
+}
+
+#[test]
+fn transformed_ancestor_localizes_descendant_fixed_backgrounds() {
+    let html = r#"<!doctype html><style>
+      body{margin:0;padding-top:24px}section{width:48px;height:48px}
+      div{width:40px;height:40px;background:blue linear-gradient(red,red) fixed no-repeat left top/40px 15px}
+      section+section{transform:translateX(8px)}
+    </style><section><div></div></section><section><div></div></section>"#;
+    let bytes = run(&["screenshot", "--html", html, "--viewport", "160x140"]);
+    let image = image::load_from_memory(&bytes).unwrap().to_rgb8();
+    assert_eq!(image.get_pixel(24, 29).0, [0, 0, 255]);
+    assert_eq!(image.get_pixel(24, 77).0, [255, 0, 0]);
+    assert_eq!(image.get_pixel(24, 102).0, [0, 0, 255]);
+}
+
+#[test]
+fn call_temporaries_live_through_reentrant_arguments_and_unwind() {
+    let value = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><body>",
+        "--script",
+        r#"
+        const out=[], saved=[];
+        function make(id){
+            return {id, get callMe(){
+                saved.push('read'+this.id);
+                return function(x,y){return [this.id,x.name,y,saved.length]};
+            }};
+        }
+        let a=make(1), b=make(2);
+        const arg={name:'value'};
+        out.push(a.callMe(arg,(a=b,3)),arg.name);
+        out.push(b?.callMe?.({name:'kept'},a.callMe({name:'inner'},5)));
+        out.push(make(4).callMe(...[{name:'spread'},8]));
+        try{a.callMe({name:'discarded'},(()=>{throw new Error('caught')})())}catch(e){out.push(e.message)}
+        function* generator(){
+            return make(9).callMe({name:'held'},yield 11);
+        }
+        const g=generator();out.push(g.next().value,g.next(12).value,saved);
+        function recurse(n){return n===0?7:make(n).callMe({name:'more'},recurse(n-1))[2]}
+        out.push(recurse(18),arg.name);out[7]=saved.slice(0,6);out"#,
+    ]);
+    assert_eq!(
+        value,
+        json!([
+            [1, "value", 3, 1],
+            "value",
+            [2, "kept", [2, "inner", 5, 3], 3],
+            [4, "spread", 8, 4],
+            "caught",
+            11,
+            [9, "held", 12, 6],
+            ["read1", "read2", "read2", "read4", "read2", "read9"],
+            7,
+            "value"
+        ])
+    );
+}
+
+#[test]
+fn text_trim_measures_the_font_strut_on_lines_with_only_atomic_children() {
+    let value = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>body{margin:0} div,button{font:32px/96px serif;margin:0;border:0;padding:0;appearance:none;text-box-trim:trim-both;text-box-edge:ex alphabetic}section{display:inline-block;width:20px;height:35px} .plain{ text-box-trim:none }</style><div><button>label</button></div><div><section></section></div><div class=plain><section></section></div><div><button>label</button><button>another</button></div>"#,
+        "--script",
+        r#"
+     const [a,b,c,d]=document.querySelectorAll("div");
+     const rect=e=>e.getBoundingClientRect();
+     const rows=[a,b,d];
+     [rows.every(e=>rect(e).height>0&&rect(e).height<30),rect(c).height,
+      Math.abs(rect(a).height-rect(a.firstChild).height)<1,
+      Math.abs(rect(a).top-rect(a.firstChild).top)<1,
+      Math.abs(rect(d).height-rect(a).height)<1]"#,
+    ]);
+    assert_eq!(value, json!([true, 96, true, true, true]));
+}
+
+#[test]
+fn zero_height_root_can_paint_fixed_size_canvas_tiles() {
+    for html in [
+        r#"<!doctype html><style>body{margin:0}html{background:linear-gradient(red,red) 0 0/16px 16px}</style>"#,
+        r#"<!doctype html><style>body{margin:0;background:linear-gradient(red,red) 0 0/16px 16px}</style>"#,
+    ] {
+        let image = image::load_from_memory(&run(&[
+            "screenshot",
+            "--html",
+            html,
+            "--viewport",
+            "120x120",
+        ]))
+        .unwrap()
+        .to_rgb8();
+        for (x, y) in [(0, 0), (35, 78), (119, 119)] {
+            assert_eq!(image.get_pixel(x, y).0, [255, 0, 0]);
+        }
+    }
+}
+
+#[test]
+fn html_encoding_prescan_respects_comments_attributes_and_precedence() {
+    use catpaw_fetch::{EncodingSource, decode_document};
+    for raw in [
+        r#"<!--<meta charset="iso-8859-8">--><META CHARSET = 'ISO-8859-5'>"#,
+        r#"<div data-label="> <meta charset=GBK>"><meta content="text/html; charset=ISO-8859-5" http-equiv="Content-Type">"#,
+        r#"<meta content="charset=GBK"><meta charset="bogus"><metadata charset=gbk><meta charset=iso-8859-5 charset=gbk>"#,
+        r#"<meta http-equiv=content-type content="text/html; charset = 'iso-8859-5'">"#,
+    ] {
+        let doc = decode_document(raw.as_bytes(), None);
+        assert_eq!(doc.encoding, "ISO-8859-5", "{raw}");
+        assert_eq!(doc.source, EncodingSource::MetaPrescan);
+    }
+    assert_eq!(
+        decode_document(b"<meta charset=x-user-defined>", None).encoding,
+        "windows-1252"
+    );
+    assert_eq!(
+        decode_document(b"<meta charset=utf-16>", None).encoding,
+        "UTF-8"
+    );
+    assert_eq!(
+        decode_document(b"<meta charset=gbk>", Some("utf-8")).source,
+        EncodingSource::Transport
+    );
+    assert_eq!(
+        decode_document(b"\xef\xbb\xbf<meta charset=gbk>", Some("windows-1252")).source,
+        EncodingSource::Bom
+    );
+    let beyond = format!("{}<meta charset=gbk>", " ".repeat(1024));
+    assert_eq!(
+        decode_document(beyond.as_bytes(), None).source,
+        EncodingSource::Default
+    );
+}

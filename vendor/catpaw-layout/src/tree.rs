@@ -579,11 +579,20 @@ impl LayoutTree {
             TextBoxEdge::Auto => (Edge::Text, Edge::Text),
             TextBoxEdge::TextEdge(edge) => (edge.over, edge.under),
         };
+        // Atomic-only lines still have the container's font strut.
+        // Measure its metrics separately without inserting visible text
+        // or changing the shaping and caret indices of the real line.
+        let atomic_only = !layout.inline_boxes().is_empty()
+            && layout.lines().all(|line| line.runs().next().is_none());
+        let sample = atomic_only.then(|| {
+            crate::inline::shape_label(&self.boxes[id].style, "x", None, self.fonts.clone())
+        });
+        let strut = || sample.as_ref()?.lines().next()?.runs().next();
         let mut start = 0.;
         let mut end = 0.;
         if trim.contains(TextBoxTrim::TRIM_START)
             && let Some(line) = layout.lines().next()
-            && let Some(run) = line.runs().next()
+            && let Some(run) = line.runs().next().or_else(strut)
         {
             let metrics = run.metrics();
             let top = match over {
@@ -592,18 +601,29 @@ impl LayoutTree {
                 _ => metrics.ascent,
             };
             let m = line.metrics();
-            start = m.ascent + m.leading * 0.5 - top;
+            start = if atomic_only {
+                m.baseline - m.block_min_coord
+            } else {
+                m.ascent + m.leading * 0.5
+            } - top;
         }
         if trim.contains(TextBoxTrim::TRIM_END)
-            && let Some(line) = layout.lines().filter(|l| !l.text_range().is_empty()).last()
-            && let Some(run) = line.runs().next()
+            && let Some(line) = layout
+                .lines()
+                .filter(|l| atomic_only || !l.text_range().is_empty())
+                .last()
+            && let Some(run) = line.runs().next().or_else(strut)
         {
             let bottom = match under {
                 Edge::Alphabetic => 0.,
                 _ => run.metrics().descent,
             };
             let m = line.metrics();
-            end = m.descent + m.leading * 0.5 - bottom;
+            end = if atomic_only {
+                m.block_max_coord - m.baseline
+            } else {
+                m.descent + m.leading * 0.5
+            } - bottom;
         }
         (start, end)
     }
@@ -908,7 +928,7 @@ impl LayoutTree {
                     align_when_overflowing: false,
                 },
             );
-            if self.has_text_trim && !context.text.is_empty() {
+            if self.has_text_trim && (!context.text.is_empty() || !atomic.is_empty()) {
                 let (start, end) = self.trim_line_edges(id, &context.layout, pb);
                 if start != 0. || end != 0. {
                     context.layout.trim_edges(start, end);
@@ -968,28 +988,15 @@ impl LayoutTree {
 
         if inputs.run_mode == RunMode::PerformLayout {
             // Place the atomic boxes, then let them lay out their insides.
-            let mut placed = Vec::new();
-            if !atomic.is_empty() {
-                for line in context.layout.lines() {
-                    for item in line.items() {
-                        if let parley::PositionedLayoutItem::InlineBox(inline_box) = item {
-                            if inline_box.id != 0 {
-                                let metrics = line.metrics();
-                                placed.push((
-                                    inline_box.id,
-                                    inline_box.x,
-                                    inline_box.y,
-                                    metrics.block_min_coord,
-                                    metrics.block_max_coord,
-                                ));
-                            }
-                        }
-                    }
-                }
-            }
-            for (ffi, x, y, line_top, line_bottom) in placed {
-                let child = BoxId::from_taffy(NodeId::from(ffi));
-                let index = atomic.iter().position(|c| *c == child).unwrap_or(0);
+            for item in context.place_atomic(self) {
+                let crate::inline::PlacedAtomic {
+                    index,
+                    x,
+                    y,
+                    line_top,
+                    line_bottom,
+                } = item;
+                let child = atomic[index];
                 let margin = margins.get(index).copied().unwrap_or(taffy::Rect::ZERO);
                 let output = self.compute_child_layout(
                     child.to_taffy(),

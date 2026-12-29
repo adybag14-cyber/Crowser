@@ -1918,7 +1918,6 @@ generate_opcodes! {
     /// - Registers:
     ///   - Input: src
     PushFromRegister { src: RegisterOperand },
-
     /// Push a declarative environment.
     ///
     /// - Operands:
@@ -2264,10 +2263,12 @@ generate_opcodes! {
     Reserved55 => Reserved,
     /// Reserved [`Opcode`].
     Reserved56 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved57 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved58 => Reserved,
+    /// Transfer a temporary to the stack, consuming the register.
+    TakeToStack { src: RegisterOperand },
+
+    /// Transfer a receiver and callee from two dead temporaries.
+    TakeCallTarget { receiver: RegisterOperand, function: RegisterOperand },
+
     /// Assemble an ordinary object with fixed named fields from temporaries.
     StoreRecord {dst:RegisterOperand,index:IndexOperand},
     /// Declare `var` type variable during eval declaration instantiation.

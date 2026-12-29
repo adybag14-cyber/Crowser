@@ -54,6 +54,7 @@ mod drop;
 mod filter;
 mod flat_map;
 mod grouped;
+mod joint;
 mod map;
 mod take;
 
@@ -62,6 +63,7 @@ pub(crate) use drop::Drop;
 pub(crate) use filter::Filter;
 pub(crate) use flat_map::FlatMap;
 pub(crate) use grouped::grouped;
+pub(crate) use joint::{zip, zip_keyed};
 pub(crate) use map::Map;
 pub(crate) use take::Take;
 

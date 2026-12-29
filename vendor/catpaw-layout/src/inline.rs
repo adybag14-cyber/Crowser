@@ -183,6 +183,146 @@ impl PartialEq for Ops {
     }
 }
 
+/// A line-edge-aligned inline is moved as a unit. Track distances
+/// relative to its baseline before applying the line's final offset.
+#[derive(Clone, Copy)]
+struct EdgeGroup {
+    span: usize,
+    bottom: bool,
+    above: f32,
+    below: f32,
+    shift: f32,
+}
+
+pub(crate) struct PlacedAtomic {
+    pub index: usize,
+    pub x: f32,
+    pub y: f32,
+    pub line_top: f32,
+    pub line_bottom: f32,
+}
+
+impl InlineContext {
+    /// Resolve a nested inline's top or bottom alignment per line.
+    /// Atomic descendants keep their baseline offsets relative to one
+    /// another within the spanning fragment.
+    pub(crate) fn place_atomic(&self, tree: &LayoutTree) -> Vec<PlacedAtomic> {
+        use style::values::generics::box_::{BaselineShift as Shift, BaselineShiftKeyword as K};
+        fn offset(style: &ComputedValues) -> Option<f32> {
+            match style.clone_baseline_shift() {
+                Shift::Length(v) => Some(
+                    -v.resolve(style::values::computed::Length::new(
+                        crate::construct::line_height_px(style),
+                    ))
+                    .px(),
+                ),
+                Shift::Keyword(K::Sub) => Some(style.get_font().font_size.used_size.0.px() * 0.2),
+                Shift::Keyword(K::Super) => {
+                    Some(-style.get_font().font_size.used_size.0.px() * 0.34)
+                }
+                _ => None,
+            }
+        }
+        let mut placed = Vec::with_capacity(self.boxes.len());
+        if self.boxes.is_empty() {
+            return placed;
+        }
+        let mut groups = Vec::new();
+        let mut stack = Vec::new();
+        let mut current: Option<EdgeGroup> = None;
+        for (span, op) in self.ops.items.iter().enumerate() {
+            match op {
+                Op::Span(style, _, _) => {
+                    stack.push(current);
+                    if let Shift::Keyword(key @ (K::Top | K::Bottom)) = style.clone_baseline_shift()
+                    {
+                        let half = crate::construct::line_height_px(style) * 0.5;
+                        let middle = style.get_font().font_size.used_size.0.px() * 0.3;
+                        current = Some(EdgeGroup {
+                            span,
+                            bottom: matches!(key, K::Bottom),
+                            above: half + middle,
+                            below: half - middle,
+                            shift: 0.,
+                        });
+                    } else if let Some(group) = &mut current {
+                        group.shift += offset(style).unwrap_or(0.);
+                    }
+                }
+                Op::BrushSpan(_) => stack.push(current),
+                Op::Pop => current = stack.pop().flatten(),
+                Op::InlineBox(_) => groups.push(current),
+                _ => {}
+            }
+        }
+        // Visual order can differ from DOM order. Avoid a quadratic search
+        // for the original child and its margins on long inline lists.
+        let index = if self.boxes.len() > 8 {
+            Some(
+                self.boxes
+                    .iter()
+                    .enumerate()
+                    .map(|(i, key)| (slotmap::Key::data(key).as_ffi(), i))
+                    .collect::<HashMap<_, _>>(),
+            )
+        } else {
+            None
+        };
+        let mut limits = HashMap::<usize, (f32, f32)>::new();
+        let mut aligned = Vec::new();
+        for line in self.layout.lines() {
+            limits.clear();
+            let metrics = line.metrics();
+            for item in line.items() {
+                let parley::PositionedLayoutItem::InlineBox(b) = item else {
+                    continue;
+                };
+                if b.id == 0 {
+                    continue;
+                }
+                let Some(i) = (match &index {
+                    Some(map) => map.get(&b.id).copied(),
+                    None => self
+                        .boxes
+                        .iter()
+                        .position(|key| slotmap::Key::data(key).as_ffi() == b.id),
+                }) else {
+                    continue;
+                };
+                let mut y = b.y;
+                if let Some(Some(group)) = groups.get(i)
+                    && let Some(delta) = offset(&tree.boxes[self.boxes[i]].style)
+                {
+                    let bottom = group.shift + delta;
+                    y = bottom - b.height;
+                    let bounds = limits
+                        .entry(group.span)
+                        .or_insert((-group.above, group.below));
+                    bounds.0 = bounds.0.min(y);
+                    bounds.1 = bounds.1.max(bottom);
+                    aligned.push((placed.len(), *group));
+                }
+                placed.push(PlacedAtomic {
+                    index: i,
+                    x: b.x,
+                    y,
+                    line_top: metrics.block_min_coord,
+                    line_bottom: metrics.block_max_coord,
+                });
+            }
+            for (i, group) in aligned.drain(..) {
+                let (top, bottom) = limits[&group.span];
+                placed[i].y += if group.bottom {
+                    metrics.block_max_coord - bottom
+                } else {
+                    metrics.block_min_coord - top
+                };
+            }
+        }
+        placed
+    }
+}
+
 impl Ops {
     fn new(style: Arc<ComputedValues>, brush: Brush) -> Self {
         Self {

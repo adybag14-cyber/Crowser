@@ -361,16 +361,28 @@ fn gradient_image(
     Some(image)
 }
 
+enum LayerTarget {
+    Canvas(Rect),
+    Box(BoxId, Option<Rect>),
+}
+
 impl Painter<'_> {
     pub(super) fn background_layers(
         &mut self,
+        owner: BoxId,
         style: &ComputedValues,
         border: Rect,
         padding: Rect,
         content: Rect,
         scrolled: Option<Rect>,
     ) {
-        self.layers(style, border, padding, content, scrolled, None)
+        self.layers(
+            style,
+            border,
+            padding,
+            content,
+            LayerTarget::Box(owner, scrolled),
+        )
     }
 
     pub(super) fn canvas_layers(
@@ -381,7 +393,7 @@ impl Painter<'_> {
         content: Rect,
         area: Rect,
     ) {
-        self.layers(style, border, padding, content, None, Some(area))
+        self.layers(style, border, padding, content, LayerTarget::Canvas(area))
     }
 
     fn layers(
@@ -390,9 +402,12 @@ impl Painter<'_> {
         border: Rect,
         padding: Rect,
         content: Rect,
-        scrolled: Option<Rect>,
-        canvas: Option<Rect>,
+        target: LayerTarget,
     ) {
+        let (scrolled, canvas) = match target {
+            LayerTarget::Box(_, scroll) => (scroll, None),
+            LayerTarget::Canvas(area) => (None, Some(area)),
+        };
         let bg = style.get_background();
         for (i, image) in bg.background_image.0.iter().enumerate().rev() {
             if matches!(image, Image::None) {
@@ -428,8 +443,10 @@ impl Painter<'_> {
             let origin = if matches!(
                 *layer!(background_attachment),
                 style::computed_values::background_attachment::single_value::T::Fixed
-            ) && (canvas.is_some() || style.get_box().transform.0.is_empty())
-            {
+            ) && match target {
+                LayerTarget::Canvas(_) => true,
+                LayerTarget::Box(owner, _) => !self.tree.inside_transform(owner),
+            } {
                 let view = self.tree.viewport();
                 self.to_output(Rect::new(0., 0., view.width, view.height), true)
             } else {
@@ -463,7 +480,10 @@ impl Painter<'_> {
         let Some(area) = self.intersect_clip(area) else {
             return;
         };
-        if origin.width <= 0. || origin.height <= 0. || self.off_output(area) {
+        // The canvas is painted even when an empty document has a
+        // zero-height root. Natural or explicitly sized tiles can still
+        // cover the viewport. Test the resolved tile size below.
+        if origin.width < 0. || origin.height < 0. || self.off_output(area) {
             return;
         }
         // Stylo has already discarded unsupported MIME types, resolved
@@ -560,6 +580,9 @@ impl Painter<'_> {
             } else if round_y && !round_x && matches!(width, LengthPercentageOrAuto::Auto) {
                 w = h * r;
             }
+        }
+        if !w.is_finite() || !h.is_finite() || w <= 0. || h <= 0. {
+            return;
         }
         let x = origin.x + used(position_x, origin.width - w, self.scale);
         let y = origin.y + used(position_y, origin.height - h, self.scale);

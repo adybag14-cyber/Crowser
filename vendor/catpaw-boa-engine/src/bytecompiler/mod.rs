@@ -1824,10 +1824,16 @@ impl<'ctx> ByteCompiler<'ctx> {
             Expression::Parenthesized(parenthesized) => {
                 self.compile_expr_to_stack(parenthesized.expression());
             }
-            _ => {
+            Expression::Identifier(_) => {
                 self.compile_expr_operand(expr, |this, op| {
                     this.bytecode.emit_push_from_register(op);
                 });
+            }
+            _ => {
+                let temporary = self.register_allocator.alloc();
+                self.compile_expr(expr, &temporary);
+                self.bytecode.emit_take_to_stack(temporary.variable());
+                self.register_allocator.dealloc(temporary);
             }
         }
     }
@@ -2152,8 +2158,8 @@ impl<'ctx> ByteCompiler<'ctx> {
                 );
             }
             OptionalOperationKind::Call { args } => {
-                self.push_from_register(this);
-                self.push_from_register(value);
+                self.bytecode
+                    .emit_take_call_target(this.variable(), value.variable());
 
                 let args = &**args;
                 let contains_spread = args.iter().any(|arg| matches!(arg, Expression::Spread(_)));
@@ -2669,8 +2675,8 @@ impl<'ctx> ByteCompiler<'ctx> {
                 let this = self.register_allocator.alloc();
                 let dst = self.register_allocator.alloc();
                 self.compile_access_preserve_this(access, &this, &dst);
-                self.push_from_register(&this);
-                self.push_from_register(&dst);
+                self.bytecode
+                    .emit_take_call_target(this.variable(), dst.variable());
                 self.register_allocator.dealloc(this);
                 self.register_allocator.dealloc(dst);
             }
@@ -2678,8 +2684,8 @@ impl<'ctx> ByteCompiler<'ctx> {
                 let this = self.register_allocator.alloc();
                 let dst = self.register_allocator.alloc();
                 self.compile_optional_preserve_this(opt, &this, &dst);
-                self.push_from_register(&this);
-                self.push_from_register(&dst);
+                self.bytecode
+                    .emit_take_call_target(this.variable(), dst.variable());
                 self.register_allocator.dealloc(this);
                 self.register_allocator.dealloc(dst);
             }
@@ -2749,7 +2755,7 @@ impl<'ctx> ByteCompiler<'ctx> {
                 }
             }
 
-            compiler.push_from_register(&array);
+            compiler.bytecode.emit_take_to_stack(array.variable());
             compiler.register_allocator.dealloc(array);
         } else {
             for arg in call.args() {

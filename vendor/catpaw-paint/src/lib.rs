@@ -1206,7 +1206,14 @@ impl Painter<'_> {
                 }
                 if b.node.is_some() || tree.is_backdrop(id) {
                     if !propagated {
-                        painter.background_layers(style, border_box, padding_box, content, scroll);
+                        painter.background_layers(
+                            id,
+                            style,
+                            border_box,
+                            padding_box,
+                            content,
+                            scroll,
+                        );
                     }
                     painter.box_shadows(style, border_box, padding_box, true);
                 }

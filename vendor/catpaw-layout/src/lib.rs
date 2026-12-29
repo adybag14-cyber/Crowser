@@ -499,6 +499,23 @@ impl LayoutTree {
         tree
     }
 
+    /// A transformed element and its descendants establish a local
+    /// coordinate space for otherwise viewport-fixed backgrounds.
+    pub fn inside_transform(&self, id: BoxId) -> bool {
+        if self.transformed_branches.is_empty() {
+            return false;
+        }
+        let mut next = Some(id);
+        while let Some(node) = next {
+            let b = &self.boxes[node];
+            if query::transformed(&b.style) {
+                return true;
+            }
+            next = b.parent;
+        }
+        false
+    }
+
     /// What this tree took from the last one, when it was rebuilt.
     pub fn reused(&self) -> Reused {
         self.reused

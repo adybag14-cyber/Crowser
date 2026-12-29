@@ -47,6 +47,8 @@ impl IntrinsicObject for IteratorConstructor {
             // Static methods
             .static_method(Self::from, js_string!("from"), 1)
             .static_method(Self::concat, js_string!("concat"), 0)
+            .static_method(iterator_helper::zip, js_string!("zip"), 1)
+            .static_method(iterator_helper::zip_keyed, js_string!("zipKeyed"), 1)
             .static_property(PROTOTYPE, iterator_prototype, Attribute::empty())
             .build_without_prototype();
     }
