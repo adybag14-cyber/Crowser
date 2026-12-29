@@ -21,9 +21,14 @@ def load(version):
     results = read(folder / "memory.json")
     interactions = result_check(folder / "interactions.json")
     frameworks = read(folder / "frameworks.json")
-    identity = interactions["browsers"]["crowser"]
-    if not (results["browser"] == frameworks["browsers"]["crowser"] == identity
-            and identity["product"] == "Crowser/" + version):
+    if interactions["browsers"]["crowser"]["product"] != "Crowser/" + version:
+        raise ValueError("Unexpected Crowser version")
+    return validate(results, interactions, frameworks, "crowser")
+
+
+def validate(results, interactions, frameworks, engine):
+    identity = interactions["browsers"][engine]
+    if not results["browser"] == frameworks["browsers"][engine] == identity:
         raise ValueError("Browser differs between trials")
     if results["runs"] != 3 or results["units"] != "KiB":
         raise ValueError("Expected three runs per case in KiB")

@@ -215,3 +215,20 @@ Use the same unprivileged Linux namespace and production bundles as the interact
 Keep the driver, transport, workload scripts and framework manifest unchanged. Copy the JSON into the matching build directory as `memory.json`, next to the interaction and framework records from the same executable. From the checkout run `python3 -B bench/js/memory_report.py 0.3.1`, then verify with `--check`. For later builds use their version to include the comparison with 0.3.1.
 
 Each trial starts a new browser and a new target. The list tests replace all rows 96 times. The framework tests run eight cycles of update, move, filter and restore in one tab. The driver reads the whole row set after every operation. Process samples come from `/proc/PID/status`. Peak tracks the high-water mark, RSS includes shared pages and anonymous memory reflects private mappings. Navigation to a blank local page and context disposal are measured separately. Timing comparisons use the other, order-balanced drivers.
+
+### Updating the Blood control
+
+The historical series uses Blood 0.1.1. A separate local trial can use the pinned Linux x64 Blood 0.1.12 executable from the [full-suite setup](../wpt/dashboard/README.md) and the same Chrome 151 headless shell. Keep older measurements and their identities intact. This local Chrome executable is distinct from the published Chrome 159 reference used for web tests.
+
+Run `interactions.mjs` for 48 rounds and `frameworks.mjs` for 12 rounds with the new control. Save the results as `interactions.json` and `frameworks.json` in a separate directory. For memory comparisons use the process tree measurement below. Measuring the launcher alone undercounts multiprocess browsers. Application checks use `crowser-apps.json`, `blood-apps.json` and `chrome-apps.json`. The Crowser and Chrome binaries and every fixture must match the ordinary run for that version. The report verifies the executable hashes and the inputs before it ranks timings.
+
+```sh
+python3 -B bench/js/current_controls.py "$version" "$directory"
+python3 -B bench/js/current_controls.py "$version" "$directory" --check
+```
+
+### Process tree memory
+
+The original Crowser series uses single-process RSS. For a comparison between browsers, generate a second driver with `python3 -B bench/js/tree_memory.py --generate "$runner/measure_tree.mjs"`. Put `memory.mjs`, `transport.mjs`, `workloads.mjs` and `process_tree.mjs` in the same directory. In an isolated lab, invoke the generated file with Node, the browser name (`crowser`, `blood` or `chrome`), its executable, the framework directory, the destination JSON file and three repetitions. Use `crowser-tree.json`, `blood-tree.json` and `chrome-tree.json` next to the matched timing trials. Verify the output with `python3 -B bench/js/tree_memory.py --folder "$directory"` and repeat with `--check`.
+
+The sampler walks live descendants using the Linux task lists, including children started by other threads. It checks process IDs and start times on both sides of a sample. PSS apportions shared memory across processes. The largest observed sample can miss a short spike between operations. Keep the host quiet and close unrelated instances of each benchmark executable before making comparisons.
