@@ -1,7 +1,7 @@
 //! Events: the `Event` object, listener lists, event handler attributes and
 //! the dispatch algorithm (<https://dom.spec.whatwg.org/#dispatching-events>).
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use catpaw_dom::{FragmentKind, NodeId, NodeKind};
@@ -192,9 +192,9 @@ platform_object!(EventTargetObject, EventTarget);
 pub(crate) enum ListenerKind {
     /// Added with `addEventListener`.
     Listener(Callback),
-    /// The slot of an event handler attribute (`onclick`); `None` while the
-    /// handler is unset.
-    Handler(Option<Callback>),
+    /// Shared with dispatch snapshots so changing the handler in place
+    /// affects the next invocation without changing its order.
+    Handler(HandlerSlot),
 }
 
 #[derive(Clone)]
@@ -274,42 +274,135 @@ fn handler_owner(page: &PageState, target: EventTargetRef, type_: &str) -> Event
     }
 }
 
-/// The source of the `on<type>` content attribute that applies to `owner`.
-fn content_handler_source(page: &PageState, owner: EventTargetRef, type_: &str) -> Option<String> {
-    if page.config.sandbox_scripts {
-        return None;
+#[derive(Clone)]
+pub(crate) struct HandlerSlot(Rc<RefCell<Handler>>);
+
+enum Handler {
+    /// Associated with the content attribute. Compile at invocation time.
+    Pending(NodeId),
+    Compiled(Callback),
+    /// A syntax error leaves the listener at its original position.
+    Invalid,
+    /// Clearing the IDL value also suppresses the old content attribute.
+    Disabled,
+}
+
+impl HandlerSlot {
+    pub(crate) fn is_some(&self) -> bool {
+        matches!(*self.0.borrow(), Handler::Compiled(_) | Handler::Pending(_))
     }
-    let dom = page.dom.borrow();
-    let attr = |node| {
-        dom.element(node)?.attrs.iter().find_map(|a| {
-            if !a.name.ns.is_empty() {
+
+    fn resolve(&self, cx: &mut Cx<'_>, owner: EventTargetRef, type_: &str) -> Option<Callback> {
+        let node = match &*self.0.borrow() {
+            Handler::Compiled(callback) => return Some(callback.clone()),
+            Handler::Pending(node) => *node,
+            Handler::Disabled | Handler::Invalid => return None,
+        };
+        if cx.page.config.sandbox_scripts {
+            return None;
+        }
+        let (source, scope) = {
+            let dom = cx.dom();
+            if !dom.contains(node) || dom.owner_document(node) != dom.document() {
                 return None;
             }
-            let suffix = a.name.local.strip_prefix("on")?;
-            // Attribute lookup was by the ASCII-lowercase event name.
-            // In XML, differently cased attribute names remain distinct.
-            (suffix.eq_ignore_ascii_case(type_) && !suffix.bytes().any(|b| b.is_ascii_uppercase()))
-                .then(|| a.value.as_str().to_owned())
-        })
-    };
-    match owner {
-        EventTargetRef::Node(n) => attr(n),
-        EventTargetRef::Window if WINDOW_FORWARDED.contains(&type_) => {
-            let html = dom.child_elements(dom.document()).next()?;
-            let body = dom
-                .child_elements(html)
-                .find(|&c| dom.is_html_element(c, "body") || dom.is_html_element(c, "frameset"))?;
-            attr(body)
+            let element = dom.element(node)?;
+            let attr = format!("on{}", type_.to_ascii_lowercase());
+            let source = element.attr(&attr)?.to_owned();
+            let mut scope = Vec::new();
+            if matches!(owner, EventTargetRef::Node(_)) {
+                scope.push(Value::Node(dom.document()));
+                if element.is_html()
+                    && (element.form_associated
+                        || matches!(
+                            &*element.name.local,
+                            "button"
+                                | "fieldset"
+                                | "img"
+                                | "input"
+                                | "object"
+                                | "output"
+                                | "select"
+                                | "textarea"
+                        ))
+                    && let Some(form) = crate::forms::form_owner(&dom, node)
+                {
+                    scope.push(Value::Node(form));
+                }
+                scope.push(Value::Node(node));
+            }
+            (source, scope)
+        };
+        // Reentrant lookup during error reporting must not compile twice.
+        *self.0.borrow_mut() = Handler::Invalid;
+        if !crate::csp::inline(cx.page, "script-src-attr", &source, None) {
+            return None;
         }
-        _ => None,
+        let params: &[&str] = if owner == EventTargetRef::Window && type_ == "error" {
+            &["event", "source", "lineno", "colno", "error"]
+        } else {
+            &["event"]
+        };
+        let url = cx.page.url.borrow().to_string();
+        let name = format!("on{}", type_.to_ascii_lowercase());
+        match cx
+            .script
+            .compile_event_handler(&name, params, &source, &url, &scope)
+        {
+            Ok(callback) => {
+                *self.0.borrow_mut() = Handler::Compiled(callback.clone());
+                Some(callback)
+            }
+            Err(e) => {
+                cx.report_exception(&e);
+                None
+            }
+        }
     }
 }
 
-fn has_handler_slot(page: &PageState, owner: EventTargetRef, type_: &str) -> bool {
-    page.listeners.borrow().get(&owner).is_some_and(|list| {
-        list.iter()
-            .any(|l| &*l.type_ == type_ && matches!(l.kind, ListenerKind::Handler(_)))
-    })
+fn set_handler_slot(page: &PageState, owner: EventTargetRef, type_: &str, next: Option<Handler>) {
+    let mut listeners = page.listeners.borrow_mut();
+    if let Some(list) = listeners.get_mut(&owner)
+        && let Some(index) = list
+            .iter()
+            .position(|item| &*item.type_ == type_ && matches!(item.kind, ListenerKind::Handler(_)))
+    {
+        if let ListenerKind::Handler(slot) = &list[index].kind
+            && !matches!(*slot.0.borrow(), Handler::Disabled)
+            && matches!(next, Some(Handler::Pending(_) | Handler::Compiled(_)))
+        {
+            *slot.0.borrow_mut() = next.expect("active handler");
+            return;
+        }
+        list.remove(index).removed.set(true);
+    }
+    drop(listeners);
+    if let Some(handler) = next {
+        push_listener(
+            page,
+            owner,
+            Listener {
+                type_: Rc::from(type_),
+                kind: ListenerKind::Handler(HandlerSlot(Rc::new(RefCell::new(handler)))),
+                capture: false,
+                once: false,
+                passive: false,
+                removed: Rc::new(Cell::new(false)),
+            },
+        );
+    }
+}
+
+fn windowless_forwarded(page: &PageState, target: EventTargetRef, type_: &str) -> bool {
+    if let EventTargetRef::Node(node) = target
+        && WINDOW_FORWARDED.contains(&type_)
+        && is_body_like(page, target)
+    {
+        let dom = page.dom.borrow();
+        return dom.owner_document(node) != dom.document();
+    }
+    false
 }
 
 fn push_listener(page: &PageState, target: EventTargetRef, listener: Listener) {
@@ -321,63 +414,69 @@ fn push_listener(page: &PageState, target: EventTargetRef, listener: Listener) {
         .push(listener);
 }
 
-/// Compiles the `on<type>` content attribute into the handler slot if the
-/// slot does not exist yet.
-fn activate_content_handler(cx: &mut Cx<'_>, owner: EventTargetRef, type_: &str) {
-    if has_handler_slot(cx.page, owner, type_) {
+/// A fragment can acquire listeners without passing through the document
+/// parser. Register its attribute before the next listener is appended.
+/// Do not compile source until the handler is read or invoked.
+fn discover_content_handler(page: &PageState, owner: EventTargetRef, type_: &str) {
+    if page.config.sandbox_scripts || matches!(owner, EventTargetRef::Object(_)) {
         return;
     }
-    let Some(source) = content_handler_source(cx.page, owner, type_) else {
-        return;
-    };
-    let url = cx.page.url.borrow().to_string();
-    if !crate::csp::inline(cx.page, "script-src-attr", &source, None) {
-        return;
-    }
-    let params: &[&str] = if owner == EventTargetRef::Window && type_ == "error" {
-        &["event", "source", "lineno", "colno", "error"]
-    } else {
-        &["event"]
-    };
-    let compiled = match cx.script.compile_function(params, &source, &url) {
-        Ok(callback) => Some(callback),
-        Err(e) => {
-            cx.report_exception(&e);
-            None
+    let node = {
+        let dom = page.dom.borrow();
+        let node = match owner {
+            EventTargetRef::Node(node) => node,
+            EventTargetRef::Window if WINDOW_FORWARDED.contains(&type_) => {
+                let Some(body) = crate::document::body(&dom, dom.document()) else {
+                    return;
+                };
+                body
+            }
+            _ => return,
+        };
+        let Some(el) = dom.element(node) else {
+            return;
+        };
+        if !el.attrs.iter().any(|a| {
+            a.name.ns.is_empty()
+                && a.name.local.strip_prefix("on").is_some_and(|suffix| {
+                    handler_type(suffix) == type_ && !suffix.bytes().any(|b| b.is_ascii_uppercase())
+                })
+        }) {
+            return;
         }
+        node
     };
-    push_listener(
-        cx.page,
-        owner,
-        Listener {
-            type_: Rc::from(type_),
-            kind: ListenerKind::Handler(compiled),
-            capture: false,
-            once: false,
-            passive: false,
-            removed: Rc::new(Cell::new(false)),
-        },
-    );
+    if handler_owner(page, EventTargetRef::Node(node), type_) != owner {
+        return;
+    }
+    if !page.listeners.borrow().get(&owner).is_some_and(|list| {
+        list.iter()
+            .any(|l| &*l.type_ == type_ && matches!(l.kind, ListenerKind::Handler(_)))
+    }) {
+        set_handler_slot(page, owner, type_, Some(Handler::Pending(node)));
+    }
 }
 
-/// Drops the compiled handler for an `on*` content attribute that changed,
-/// so the next dispatch (or read of the IDL attribute) recompiles it.
-pub(crate) fn content_handler_changed(page: &PageState, node: catpaw_dom::NodeId, attr: &str) {
-    let Some(type_) = attr.strip_prefix("on") else {
+pub(crate) fn content_handler_changed(page: &PageState, node: NodeId, attr: &str) {
+    let Some(suffix) = attr.strip_prefix("on") else {
         return;
     };
-    let type_ = handler_type(type_);
-    crate::css_events::observe(page, type_);
-    let owner = handler_owner(page, EventTargetRef::Node(node), type_);
-    if let Some(list) = page.listeners.borrow_mut().get_mut(&owner) {
-        list.retain(|l| {
-            let stale = &*l.type_ == type_ && matches!(l.kind, ListenerKind::Handler(_));
-            if stale {
-                l.removed.set(true);
-            }
-            !stale
-        });
+    if suffix.is_empty() || suffix.bytes().any(|b| b.is_ascii_uppercase()) {
+        return;
     }
+    let type_ = handler_type(suffix);
+    let target = EventTargetRef::Node(node);
+    if windowless_forwarded(page, target, type_) {
+        return;
+    }
+    let owner = handler_owner(page, target, type_);
+    let present = page.dom.borrow().attr(node, attr).is_some();
+    set_handler_slot(
+        page,
+        owner,
+        type_,
+        present.then_some(Handler::Pending(node)),
+    );
 }
 
 /// The getter of an event handler IDL attribute (`el.onclick`).
@@ -387,15 +486,18 @@ pub fn event_handler(
     type_: &str,
 ) -> Fallible<Option<Callback>> {
     let type_ = handler_type(type_);
+    if windowless_forwarded(cx.page, target, type_) {
+        return Ok(None);
+    }
     let owner = handler_owner(cx.page, target, type_);
-    activate_content_handler(cx, owner, type_);
-    let listeners = cx.page.listeners.borrow();
-    Ok(listeners.get(&owner).and_then(|list| {
+    discover_content_handler(cx.page, owner, type_);
+    let slot = cx.page.listeners.borrow().get(&owner).and_then(|list| {
         list.iter().find_map(|l| match &l.kind {
-            ListenerKind::Handler(h) if &*l.type_ == type_ => h.clone(),
+            ListenerKind::Handler(slot) if &*l.type_ == type_ => Some(slot.clone()),
             _ => None,
         })
-    }))
+    });
+    Ok(slot.and_then(|slot| slot.resolve(cx, owner, type_)))
 }
 
 /// The setter of an event handler IDL attribute.
@@ -406,31 +508,17 @@ pub fn set_event_handler(
     handler: Option<Callback>,
 ) -> Fallible<()> {
     let type_ = handler_type(type_);
+    if windowless_forwarded(cx.page, target, type_) {
+        return Ok(());
+    }
     let owner = handler_owner(cx.page, target, type_);
     crate::channels::handler_set(cx.page, target, type_);
-    if handler.is_some() {
-        crate::css_events::observe(cx.page, type_);
-    }
-    let mut listeners = cx.page.listeners.borrow_mut();
-    let list = listeners.entry(owner).or_default();
-    for l in list.iter_mut() {
-        if &*l.type_ == type_
-            && let ListenerKind::Handler(slot) = &mut l.kind
-        {
-            *slot = handler;
-            return Ok(());
-        }
-    }
-    // The slot is created on first use, even when set to null: it then
-    // shadows the content attribute, as in browsers.
-    list.push(Listener {
-        type_: Rc::from(type_),
-        kind: ListenerKind::Handler(handler),
-        capture: false,
-        once: false,
-        passive: false,
-        removed: Rc::new(Cell::new(false)),
-    });
+    set_handler_slot(
+        cx.page,
+        owner,
+        type_,
+        Some(handler.map_or(Handler::Disabled, Handler::Compiled)),
+    );
     Ok(())
 }
 
@@ -487,6 +575,7 @@ pub fn add_listener(
     {
         return None;
     }
+    discover_content_handler(cx.page, target, type_);
     let removed = Rc::new(Cell::new(false));
     push_listener(
         cx.page,
@@ -539,10 +628,15 @@ pub fn remove_listener(
 
 /// Whether anything listens for `type_` on `target` itself.
 pub fn has_listeners(page: &PageState, target: EventTargetRef, type_: &str) -> bool {
-    page.listeners
-        .borrow()
-        .get(&target)
-        .is_some_and(|list| list.iter().any(|l| &*l.type_ == type_))
+    page.listeners.borrow().get(&target).is_some_and(|list| {
+        list.iter().any(|l| {
+            &*l.type_ == type_
+                && match &l.kind {
+                    ListenerKind::Listener(_) => true,
+                    ListenerKind::Handler(slot) => slot.is_some(),
+                }
+        })
+    })
 }
 
 /// The targets an event dispatched at `target` visits, innermost first,
@@ -633,6 +727,28 @@ fn invoke(
     capture: bool,
     endpoint: DispatchEndpoint,
 ) {
+    if !capture {
+        discover_content_handler(cx.page, current, type_);
+    }
+    let listeners: smallvec::SmallVec<[Listener; 1]> = cx
+        .page
+        .listeners
+        .borrow()
+        .get(&current)
+        .map(|list| {
+            list.iter()
+                .filter(|l| &*l.type_ == type_ && l.capture == capture)
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+
+    // During a phase with no matching listener there is nobody to
+    // observe currentTarget or eventPhase. The final target is restored
+    // explicitly at dispatch completion, including retargeting.
+    if listeners.is_empty() && prefixed(type_).is_none() {
+        return;
+    }
     let stopped = cx
         .page
         .with::<Event, _>(event, |e| {
@@ -653,15 +769,12 @@ fn invoke(
     if stopped {
         return;
     }
-    if !capture {
-        activate_content_handler(cx, current, type_);
-    }
     if let Some(legacy) = prefixed(type_)
         && !has_listeners(cx.page, current, type_)
         && cx.page.try_with::<Event, _>(event, |e| e.trusted) == Some(true)
     {
         if !capture {
-            activate_content_handler(cx, current, legacy);
+            discover_content_handler(cx.page, current, legacy);
         }
         if has_listeners(cx.page, current, legacy) {
             let _ = cx
@@ -674,27 +787,18 @@ fn invoke(
             return;
         }
     }
-    let listeners: smallvec::SmallVec<[Listener; 1]> = cx
-        .page
-        .listeners
-        .borrow()
-        .get(&current)
-        .map(|list| {
-            list.iter()
-                .filter(|l| &*l.type_ == type_ && l.capture == capture)
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default();
-
     for listener in listeners {
         if listener.removed.get() {
             continue;
         }
         let (callback, is_handler) = match listener.kind {
             ListenerKind::Listener(c) => (c, false),
-            ListenerKind::Handler(Some(c)) => (c, true),
-            ListenerKind::Handler(None) => continue,
+            ListenerKind::Handler(slot) => {
+                let Some(callback) = slot.resolve(cx, current, type_) else {
+                    continue;
+                };
+                (callback, true)
+            }
         };
         if listener.once {
             listener.removed.set(true);
@@ -915,6 +1019,14 @@ pub fn dispatch(cx: &mut Cx<'_>, target: EventTargetRef, event: ObjectId) -> boo
         .with::<Event, _>(event, |e| {
             e.phase = PHASE_NONE;
             e.current_target = None;
+            if let Some(&(_, seen)) = path.last() {
+                e.target = Some(legacy_target.unwrap_or(seen));
+            }
+            if let Some(&related) = adjusted.last()
+                && let EventData::Ui(state) = &mut e.data
+            {
+                state.related_target = Some(related);
+            }
             e.path.clear();
             e.closed_ranges.clear();
             if in_shadow {

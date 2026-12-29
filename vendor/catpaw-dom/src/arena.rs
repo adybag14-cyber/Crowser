@@ -443,6 +443,11 @@ impl Dom {
             && self.owner_document(id) == self.document
     }
 
+    pub fn has_fragment_target(&self) -> bool {
+        self.fragment_target
+            .is_some_and(|node| self.is_fragment_target(node))
+    }
+
     pub fn set_default_language(&mut self, language: String) {
         if self.default_language.as_ref() == Some(&language) {
             return;

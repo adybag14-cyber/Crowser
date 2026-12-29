@@ -186,6 +186,19 @@ impl Default for Context {
 
 // ==== Public API ====
 impl Context {
+    /// Parse the complete source of an HTML event attribute with the
+    /// FunctionBody grammar before constructing the containing scopes.
+    pub fn validate_event_body(&mut self, body: &str) -> JsResult<()> {
+        let units = body.encode_utf16().collect::<Vec<_>>();
+        builtins::eval::check_source_depth(&units, self)?;
+        let mut parser = boa_parser::Parser::new(Source::from_utf16(&units));
+        parser.set_identifier(self.next_parser_identifier());
+        parser
+            .parse_function_body(self.interner_mut(), false, false)
+            .map(|_| ())
+            .map_err(|err| JsNativeError::syntax().with_message(err.to_string()).into())
+    }
+
     /// Create a new [`ContextBuilder`] to specify the [`Interner`] and/or
     /// the icu data provider.
     #[must_use]
@@ -478,8 +491,11 @@ impl Context {
 
     /// Replace the optional cancellation flag checked at the same safe
     /// points as the script deadline. The controller never touches VM data.
-    pub fn replace_host_interrupt(&mut self, request:Option<std::sync::Arc<std::sync::atomic::AtomicBool>>)->Option<std::sync::Arc<std::sync::atomic::AtomicBool>>{
-        std::mem::replace(&mut self.host_interrupt,request)
+    pub fn replace_host_interrupt(
+        &mut self,
+        request: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    ) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+        std::mem::replace(&mut self.host_interrupt, request)
     }
 
     /// CatPaw: the deadline set with [`Context::set_deadline`], if any.

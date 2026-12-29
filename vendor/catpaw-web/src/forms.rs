@@ -639,6 +639,7 @@ pub(crate) fn construct_data(
     cx: &mut Cx<'_>,
     form: NodeId,
     submitter: Option<NodeId>,
+    encoding: &'static encoding_rs::Encoding,
 ) -> Fallible<ObjectId> {
     if !cx
         .page
@@ -651,7 +652,7 @@ pub(crate) fn construct_data(
             "Form data is already being constructed",
         ));
     }
-    let result = file_api::entry_list(cx, form, submitter).map(|entries| {
+    let result = file_api::entry_list(cx, form, submitter, encoding).map(|entries| {
         let form_data = file_api::form_data_object(cx.page, entries);
         cx.pin(form_data);
         let mut event = Event::new("formdata", true, false, cx.page.clock.peek());
@@ -760,7 +761,19 @@ pub(crate) fn submit(cx: &mut Cx<'_>, form: NodeId, submitter: Option<NodeId>, h
         }
     }
 
-    let Ok(form_data) = construct_data(cx, form, submitter) else {
+    // Use the first supported label. Choose once, before firing formdata, using
+    // HTML's pick-an-encoding algorithm, including numeric references.
+    let encoding = cx
+        .dom()
+        .attr(form, "accept-charset")
+        .and_then(|labels| {
+            labels
+                .split_ascii_whitespace()
+                .find_map(|s| encoding_rs::Encoding::for_label(s.as_bytes()))
+        })
+        .unwrap_or_else(|| crate::hyperlink::document_encoding(cx))
+        .output_encoding();
+    let Ok(form_data) = construct_data(cx, form, submitter, encoding) else {
         return;
     };
 
@@ -801,18 +814,6 @@ pub(crate) fn submit(cx: &mut Cx<'_>, form: NodeId, submitter: Option<NodeId>, h
         })
         .unwrap_or_else(|| cx.page.url.borrow().clone());
 
-    // Use the first supported label. Both GET and URL-encoded POST follow
-    // HTML's pick-an-encoding algorithm, including numeric references.
-    let encoding = cx
-        .dom()
-        .attr(form, "accept-charset")
-        .and_then(|labels| {
-            labels
-                .split_ascii_whitespace()
-                .find_map(|s| encoding_rs::Encoding::for_label(s.as_bytes()))
-        })
-        .unwrap_or_else(|| crate::hyperlink::document_encoding(cx))
-        .output_encoding();
     let target = submitter_attr(cx, form, submitter, "target").unwrap_or_default();
     let request = match (action.scheme(), method) {
         ("javascript", _) => Some(NavigationRequest::get(action.clone(), true)),
@@ -824,8 +825,10 @@ pub(crate) fn submit(cx: &mut Cx<'_>, form: NodeId, submitter: Option<NodeId>, h
         }
         (_, _) => {
             let body = match enctype.as_str() {
-                "multipart/form-data" => file_api::multipart_body(cx, form_data).ok(),
-                "text/plain" => file_api::text_plain_body(cx, form_data)
+                "multipart/form-data" => {
+                    file_api::multipart_with_encoding(cx, form_data, encoding).ok()
+                }
+                "text/plain" => file_api::text_plain_body(cx, form_data, encoding)
                     .ok()
                     .map(|b| (b, "text/plain".to_string())),
                 _ => file_api::urlencoded_body(cx, form_data, encoding)

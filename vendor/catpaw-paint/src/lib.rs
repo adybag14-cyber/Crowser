@@ -302,11 +302,18 @@ fn paint_surface(
             painter.inline_backgrounds(id, fixed);
             painter.paint_inline(id, content.x, content.y);
         }
-    } else {
-        painter.paint_canvas();
-        if let Some(root) = tree.root() {
-            painter.paint_box(root);
+    } else if let Some(root) = tree.root() {
+        // A filter on the document element includes the canvas
+        // background, including one propagated from body. Defer that
+        // paint until the filter group exists. Keep a transformed root's
+        // untransformed canvas in its own coordinate space.
+        let in_group = !tree.get(root).style.get_effects().filter.0.is_empty()
+            && tree.local_projection(root).is_none()
+            && u64::from(width) * u64::from(height) <= 32 * 1024 * 1024;
+        if !in_group {
+            painter.paint_canvas();
         }
+        painter.paint_box(root);
     }
     let mut stats = painter.stats;
     stats.masks_made = painter.clip_mask.made;
@@ -1059,6 +1066,16 @@ impl Painter<'_> {
         let clip = self.clip.take();
         self.layer_pixels += pixels;
         std::mem::swap(&mut layer, self.pixmap);
+        if filtered
+            && tree.root() == Some(id)
+            && self.canvas_source.is_none()
+            && self
+                .layer
+                .as_ref()
+                .is_none_or(|layer| layer.owner.is_none())
+        {
+            self.paint_canvas();
+        }
         self.paint_subtree(id);
         std::mem::swap(&mut layer, self.pixmap);
         self.layer_pixels -= pixels;

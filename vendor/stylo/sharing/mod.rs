@@ -774,6 +774,15 @@ impl<E: TElement> StyleSharingCache<E> {
             return None;
         }
 
+        // The class lists are cached for both sides of the comparison.
+        // Reject alternating sibling classes before querying slots, shadow
+        // trees and animation state. All positive matches still go through
+        // the full set of checks below.
+        if !checks::have_same_class(target, candidate) {
+            trace!("Miss: Class");
+            return None;
+        }
+
         // We do not ignore visited state here, because Gecko needs to store
         // extra bits on visited styles, so these contexts cannot be shared.
         if target.element.state() != candidate.state() {
@@ -844,11 +853,6 @@ impl<E: TElement> StyleSharingCache<E> {
 
         if !checks::have_same_style_attribute(target, candidate, shared_context) {
             trace!("Miss: Style Attr");
-            return None;
-        }
-
-        if !checks::have_same_class(target, candidate) {
-            trace!("Miss: Class");
             return None;
         }
 

@@ -54,6 +54,8 @@ pub struct Proxy {
     // (target, handler)
     data: Option<(JsObject, JsObject)>,
     native_lookup: Option<NativeLookup>,
+    #[cfg(feature = "annex-b")]
+    html_all: bool,
 }
 
 impl JsData for Proxy {
@@ -151,7 +153,37 @@ impl Proxy {
         Self {
             data: Some((target, handler)),
             native_lookup: None,
+            #[cfg(feature = "annex-b")]
+            html_all: false,
         }
+    }
+
+    /// Create the web host's callable HTMLAllCollection. The marker
+    /// belongs to this object and is never inherited by a JS Proxy.
+    #[cfg(feature = "annex-b")]
+    pub fn html_all_collection(
+        target: JsObject,
+        handler: JsObject,
+        context: &mut Context,
+    ) -> JsResult<JsObject> {
+        if !target.is_callable() || target.is_constructor() {
+            return Err(JsNativeError::typ()
+                .with_message("expected a non-constructible caller")
+                .into());
+        }
+        let mut data = Self::new(target, handler);
+        data.html_all = true;
+        Ok(JsObject::from_proto_and_data_with_shared_shape(
+            context.root_shape(),
+            context.intrinsics().constructors().object().prototype(),
+            data,
+        )
+        .upcast())
+    }
+
+    #[cfg(feature = "annex-b")]
+    pub(crate) fn is_html_all(&self) -> bool {
+        self.html_all
     }
 
     pub(crate) fn host_lookup(mut self, lookup: Option<HostLookup>, realm: &Realm) -> Self {

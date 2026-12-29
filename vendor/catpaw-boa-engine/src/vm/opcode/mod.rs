@@ -510,6 +510,35 @@ macro_rules! generate_opcodes {
     }
 }
 
+/// Keep the common, short transfer operations in the interpreter loop.
+/// The same handlers decode every operand and advance the PC on both
+/// paths. The enclosing execute_one retains trace, step and interrupt checks.
+#[inline(always)]
+pub(crate) fn dispatch_sync(
+    context: &mut Context,
+    pc: usize,
+    op: Opcode,
+) -> ControlFlow<CompletionRecord> {
+    match op {
+        Opcode::Move => handle_move(context, pc),
+        Opcode::GetArgument => handle_get_argument(context, pc),
+        Opcode::PushFromRegister => handle_push_from_register(context, pc),
+        Opcode::PopIntoRegister => handle_pop_into_register(context, pc),
+        Opcode::TakeToStack => handle_take_to_stack(context, pc),
+        Opcode::TakeCallTarget => handle_take_call_target(context, pc),
+        Opcode::StoreNull => handle_store_null(context, pc),
+        Opcode::StoreUndefined => handle_store_undefined(context, pc),
+        Opcode::StoreZero => handle_store_zero(context, pc),
+        Opcode::StoreInt8 => handle_store_int8(context, pc),
+        Opcode::JumpIfFalse => handle_jump_if_false(context, pc),
+        Opcode::JumpIfTrue => handle_jump_if_true(context, pc),
+        Opcode::Jump => handle_jump(context, pc),
+        Opcode::CheckReturn => handle_check_return(context, pc),
+        Opcode::Return => handle_return(context, pc),
+        _ => OPCODE_HANDLERS[op as usize](context, pc),
+    }
+}
+
 /// Iterator over the instructions in the compact bytecode.
 // #[derive(Debug, Clone)]
 pub(crate) struct InstructionIterator<'bytecode> {
@@ -2257,12 +2286,12 @@ generate_opcodes! {
     Reserved52 => Reserved,
     /// Reserved [`Opcode`].
     Reserved53 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved54 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved55 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved56 => Reserved,
+    /// Jump when the operands are strictly unequal.
+    JumpIfStrictDifferent { address: Address, lhs: RegisterOperand, rhs: RegisterOperand },
+    /// Jump on successful abstract equality.
+    JumpIfLooseEqual { address: Address, lhs: RegisterOperand, rhs: RegisterOperand },
+    /// Jump on failed abstract equality.
+    JumpIfLooseDifferent { address: Address, lhs: RegisterOperand, rhs: RegisterOperand },
     /// Transfer a temporary to the stack, consuming the register.
     TakeToStack { src: RegisterOperand },
 

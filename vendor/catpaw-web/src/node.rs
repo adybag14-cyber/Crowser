@@ -523,6 +523,7 @@ pub(crate) fn remove(cx: &mut Cx<'_>, node: NodeId, suppress_observers: bool) {
         return;
     }
     {
+        crate::frames::embedding_removed(cx.page, node);
         crate::traversal::before_removal(cx.page, node);
         crate::forms::leaving_options(cx, node);
         crate::forms::options_changed(cx.page, &[node]);
@@ -1313,6 +1314,14 @@ impl web::ParentNodeImpl for Web {
     ) -> Fallible<Option<NodeId>> {
         check(cx, this)?;
         crate::frames::refresh_query(cx.page, this);
+        if let Some(list) = cx
+            .page
+            .query_cache
+            .borrow()
+            .get(&cx.dom(), this, &selectors)
+        {
+            return Ok(list.first().copied());
+        }
         let parsed = parse_selectors(&selectors)?;
         crate::validation::before_selector(cx, this, &selectors);
         Ok(catpaw_style::query::query_first(&cx.dom(), this, &parsed))
@@ -1321,10 +1330,82 @@ impl web::ParentNodeImpl for Web {
     fn query_selector_all(cx: &mut Cx<'_>, this: NodeId, selectors: String) -> Fallible<ObjectId> {
         check(cx, this)?;
         crate::frames::refresh_query(cx.page, this);
+        let cached = cx
+            .page
+            .query_cache
+            .borrow()
+            .get(&cx.dom(), this, &selectors)
+            .map(<[_]>::to_vec);
+        if let Some(items) = cached {
+            return Ok(collections::static_node_list(cx.page, items));
+        }
         let parsed = parse_selectors(&selectors)?;
         crate::validation::before_selector(cx, this, &selectors);
         let items = catpaw_style::query::query_all(&cx.dom(), this, &parsed);
+        cx.page
+            .query_cache
+            .borrow_mut()
+            .record(&cx.dom(), this, selectors, &items);
         Ok(collections::static_node_list(cx.page, items))
+    }
+}
+
+/// Static selector snapshots share IDs only within the current DOM revision.
+/// The platform still allocates a distinct NodeList for each call. Skip all
+/// pseudo-classes, escapes and dynamic validation states. A colon inside a
+/// quoted attribute can also conservatively take the full path.
+#[derive(Default)]
+pub(crate) struct QueryCache {
+    revision: Option<(u64, catpaw_dom::QuirksMode)>,
+    entries: Vec<QuerySnapshot>,
+    nodes: usize,
+}
+
+struct QuerySnapshot {
+    root: NodeId,
+    selector: String,
+    matches: Vec<NodeId>,
+}
+
+impl QueryCache {
+    const MAX_NODES: usize = 8192;
+    const MAX_ENTRIES: usize = 12;
+
+    fn get(&self, dom: &Dom, root: NodeId, selector: &str) -> Option<&[NodeId]> {
+        if self.revision != Some((dom.version(), dom.quirks_mode())) {
+            return None;
+        }
+        self.entries
+            .iter()
+            .rev()
+            .find(|s| s.root == root && s.selector == selector)
+            .map(|s| s.matches.as_slice())
+    }
+
+    fn record(&mut self, dom: &Dom, root: NodeId, selector: String, matches: &[NodeId]) {
+        if selector.len() > 512
+            || selector.contains([':', '\\'])
+            || matches.len() > Self::MAX_NODES / 2
+        {
+            return;
+        }
+        let revision = Some((dom.version(), dom.quirks_mode()));
+        if self.revision != revision {
+            self.revision = revision;
+            self.nodes = 0;
+            self.entries.clear();
+        }
+        while self.entries.len() >= Self::MAX_ENTRIES
+            || self.nodes + matches.len() > Self::MAX_NODES
+        {
+            self.nodes -= self.entries.remove(0).matches.len();
+        }
+        self.entries.push(QuerySnapshot {
+            root,
+            selector,
+            matches: matches.to_vec(),
+        });
+        self.nodes += matches.len();
     }
 }
 

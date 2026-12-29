@@ -344,7 +344,9 @@ fn push_or_replace(
 ) -> Fallible<()> {
     let state = cx.script.structured_clone(&data)?;
     let current = cx.page.url.borrow().clone();
-    let new_url = match url {
+    // An absent, null or empty URL keeps the complete active URL,
+    // including its fragment. Only a nonempty value uses the base URL.
+    let new_url = match url.filter(|input| !input.is_empty()) {
         None => current.clone(),
         Some(input) => {
             let parsed = cx.page.resolve_document_url(&input).ok_or_else(|| {

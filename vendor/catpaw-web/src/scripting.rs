@@ -1407,6 +1407,9 @@ fn parse<R>(cx: &mut Cx<'_>, run: impl FnOnce() -> R) -> R {
             }
             if let Some(el) = page.dom.borrow().element(node) {
                 for attr in &el.attrs {
+                    if attr.name.ns.is_empty() && &*attr.name.local == "autofocus" {
+                        crate::autofocus::connected(page, node);
+                    }
                     if attr.name.local.starts_with("on") {
                         events::content_handler_changed(page, node, &attr.name.local);
                     }
@@ -1984,6 +1987,9 @@ pub(crate) fn nodes_inserted(cx: &mut Cx<'_>, parent: NodeId, inserted: &[NodeId
         }
         for &node in inserted {
             for n in dom.traverse(node) {
+                if dom.attr(n, "autofocus").is_some() {
+                    crate::autofocus::connected(cx.page, n);
+                }
                 crate::csp::meta(cx.page, n);
                 crate::refresh::meta(cx.page, n);
                 crate::referrer::meta(cx.page, n);

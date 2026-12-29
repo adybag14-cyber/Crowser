@@ -315,3 +315,43 @@ impl Operation for JumpTable {
     const INSTRUCTION: &'static str = "INST - JumpTable";
     const COST: u8 = 5;
 }
+
+/// Branch directly on the comparison instead of first writing a
+/// temporary boolean. Conversion can invoke JS. Hold owned values across
+/// that call and do not update the jump target if it throws.
+macro_rules! equality_branch {
+    ($op:ident, $strict:expr, $expected:expr) => {
+        #[derive(Debug, Clone, Copy)]
+        pub(crate) struct $op;
+        impl $op {
+            #[inline(always)]
+            pub(crate) fn operation(
+                (address, lhs, rhs): (Address, RegisterOperand, RegisterOperand),
+                context: &mut Context,
+            ) -> JsResult<()> {
+                let a = context.vm.get_register(lhs.into());
+                let b = context.vm.get_register(rhs.into());
+                let equal = if $strict {
+                    a.strict_equals(b)
+                } else if let Some(result) = a.equal_without_conversion(b) {
+                    result
+                } else {
+                    let (x, y) = (a.clone(), b.clone());
+                    x.equals(&y, context)?
+                };
+                if equal == $expected {
+                    context.vm.frame_mut().pc = u32::from(address);
+                }
+                Ok(())
+            }
+        }
+        impl Operation for $op {
+            const NAME: &'static str = stringify!($op);
+            const INSTRUCTION: &'static str = concat!("INST - ", stringify!($op));
+            const COST: u8 = 3;
+        }
+    };
+}
+equality_branch!(JumpIfStrictDifferent, true, false);
+equality_branch!(JumpIfLooseEqual, false, true);
+equality_branch!(JumpIfLooseDifferent, false, false);

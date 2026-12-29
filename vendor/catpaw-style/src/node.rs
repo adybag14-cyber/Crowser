@@ -531,10 +531,13 @@ impl Element for CatNode {
     }
 
     fn has_class(&self, search_name: &AtomIdent, case_sensitivity: CaseSensitivity) -> bool {
+        // Selector names are already interned. Comparing the live class
+        // tokens directly avoids interning every candidate on each query.
+        let needle: &str = &search_name.0;
         self.element().is_some_and(|e| {
-            e.classes().any(|class| {
-                let atom = Atom::from(class);
-                case_sensitivity.eq_atom(&atom, search_name)
+            e.classes().any(|class| match case_sensitivity {
+                CaseSensitivity::CaseSensitive => class == needle,
+                CaseSensitivity::AsciiCaseInsensitive => class.eq_ignore_ascii_case(needle),
             })
         })
     }

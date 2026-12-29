@@ -625,6 +625,53 @@ impl ScriptHost for BoaHost<'_> {
         out
     }
 
+    fn compile_event_handler(
+        &mut self,
+        name: &str,
+        params: &[&str],
+        body: &str,
+        url: &str,
+        scope: &[Value],
+    ) -> Fallible<Callback> {
+        let _span = profile::span_bytes("compile", || url.to_string(), body.len());
+        // Parse the attribute as a standalone FunctionBody before putting
+        // it in an expression. The handler can return but cannot terminate
+        // the surrounding factory or run code at registration time.
+        self.ctx
+            .validate_event_body(body)
+            .map_err(|e| rt::exception_from_js(e, self.ctx))?;
+        let name = if name.starts_with("on")
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            name
+        } else {
+            "onhandler"
+        };
+        let mut source = format!("function {name}({}) {{\n{body}\n}}", params.join(", "));
+        // The lexical environment is captured at compilation. The actual
+        // this value still comes from dispatch (or Function.prototype.call).
+        for _ in scope {
+            source = format!("function(){{with(this){{return {source}\n}}}}");
+        }
+        let source = format!("({source})");
+        let mut function = self
+            .ctx
+            .eval(Source::from_bytes(&source).with_path(Path::new(url)))
+            .map_err(|e| rt::exception_from_js(e, self.ctx))?;
+        for object in scope {
+            let this = self.js_value(object);
+            function = function
+                .as_callable()
+                .ok_or_else(|| catpaw_js::Exception::type_error("Invalid event handler"))?
+                .call(&this, &[], self.ctx)
+                .map_err(|e| rt::exception_from_js(e, self.ctx))?;
+        }
+        Ok(Callback {
+            root: rt::root(function),
+            kind: CallbackKind::Function,
+        })
+    }
+
     fn compile_function(&mut self, params: &[&str], body: &str, url: &str) -> Fallible<Callback> {
         // Event handler content attributes see the element's and the
         // document's properties as variables.

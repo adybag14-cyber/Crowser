@@ -495,6 +495,9 @@ impl CodeBlock {
             | Instruction::JumpIfNotLessThanOrEqual { address, lhs, rhs }
             | Instruction::JumpIfNotGreaterThan { address, lhs, rhs }
             | Instruction::JumpIfNotGreaterThanOrEqual { address, lhs, rhs }
+            | Instruction::JumpIfStrictDifferent { address, lhs, rhs }
+            | Instruction::JumpIfLooseEqual { address, lhs, rhs }
+            | Instruction::JumpIfLooseDifferent { address, lhs, rhs }
             | Instruction::JumpIfNotEqual { address, lhs, rhs } => {
                 format!("lhs:{lhs}, rhs:{rhs}, address:{address}")
             }
@@ -938,10 +941,7 @@ impl CodeBlock {
             | Instruction::Reserved50
             | Instruction::Reserved51
             | Instruction::Reserved52
-            | Instruction::Reserved53
-            | Instruction::Reserved54
-            | Instruction::Reserved55
-            | Instruction::Reserved56 => unreachable!("Reserved opcodes are unreachable"),
+            | Instruction::Reserved53 => unreachable!("Reserved opcodes are unreachable"),
         }
     }
 }

@@ -786,7 +786,7 @@ impl Page {
             load(
                 &net,
                 &info,
-                fetched.html(),
+                &fetched.document_markup(),
                 None,
                 options,
                 &options.storage,
@@ -1319,7 +1319,7 @@ impl Page {
         }
         self.install_top_document(
             DocumentInfo::from_fetch(&fetched),
-            fetched.html(),
+            &fetched.document_markup(),
             method,
             target,
             request.replace || request.reload,
@@ -2098,7 +2098,7 @@ impl Page {
     /// Opens the document a load brought in its frame.
     fn load_done(&mut self, load: DocumentLoad, fetched: FetchedDocument) {
         let info = DocumentInfo::from_fetch(&fetched);
-        self.commit_frame_response(load, info, fetched.html().to_string());
+        self.commit_frame_response(load, info, fetched.document_markup().into_owned());
     }
 
     fn commit_frame_response(&mut self, load: DocumentLoad, mut info: DocumentInfo, html: String) {
@@ -3145,6 +3145,17 @@ impl Page {
         // parents.
         let mut loaded = Vec::new();
         for frame in self.frames.iter_mut().filter(|f| !f.load_reported) {
+            // A form can target an initial blank frame or replace a
+            // document during its first load. A network poll can yield to
+            // the parent in either case. Wait to report load until the
+            // replacement commits, leaving the old document eligible if
+            // the request is cancelled or fails without replacing it.
+            if frame.element.is_some() && self.loading.iter().any(|load|{
+                load.frame==frame.id && matches!(&load.purpose,LoadPurpose::Navigate(request)
+                    if request.replace || (frame.navigations==0 && frames::is_initial_blank(&frame.boa.page().url.borrow())))
+            }){
+                continue;
+            }
             let complete = frame.boa.page().document_state.borrow().ready_state
                 == DocumentReadyState::Complete;
             if complete || scripting::take_partial_view(frame.boa.page()) {

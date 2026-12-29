@@ -80,7 +80,11 @@ impl Default for StyleSlot {
 /// shadow roots that have style sheets of their own, and the document's
 /// shared lock for stylesheet data.
 pub struct StyleTable {
-    slots: SecondaryMap<NodeId, StyleSlot>,
+    // Keep large Stylo records packed by current element count. A page
+    // that repeatedly replaces its children can have many old node IDs.
+    // A generational map translates these IDs to compact live offsets.
+    indices: SecondaryMap<NodeId, u32>,
+    slots: Vec<(NodeId, StyleSlot)>,
     shadows: SecondaryMap<NodeId, Arc<CascadeData>>,
     lock: SharedRwLock,
 }
@@ -88,7 +92,8 @@ pub struct StyleTable {
 impl StyleTable {
     pub fn new(lock: SharedRwLock) -> Self {
         Self {
-            slots: SecondaryMap::new(),
+            indices: SecondaryMap::new(),
+            slots: Vec::new(),
             shadows: SecondaryMap::new(),
             lock,
         }
@@ -120,41 +125,90 @@ impl StyleTable {
         &self.lock
     }
 
+    #[inline]
     pub fn slot(&self, id: NodeId) -> Option<&StyleSlot> {
-        self.slots.get(id)
+        self.slots
+            .get(*self.indices.get(id)? as usize)
+            .map(|(_, slot)| slot)
     }
 
+    #[inline]
     pub fn slot_mut(&mut self, id: NodeId) -> Option<&mut StyleSlot> {
-        self.slots.get_mut(id)
+        self.slots
+            .get_mut(*self.indices.get(id)? as usize)
+            .map(|(_, slot)| slot)
     }
 
     pub(crate) fn element_ids(&self) -> impl Iterator<Item = NodeId> + '_ {
-        self.slots.keys()
+        self.slots.iter().map(|&(id, _)| id)
     }
 
     pub fn contains(&self, id: NodeId) -> bool {
-        self.slots.contains_key(id)
+        self.indices.contains_key(id)
     }
 
-    /// Returns the slot for `id`, creating an empty one if needed. The bool
-    /// tells whether it was just created.
+    /// Ensure the element has one dense record. A recycled DOM index
+    /// can have a newer generation if the change journal rolled over.
     pub fn ensure(&mut self, id: NodeId) -> (&mut StyleSlot, bool) {
-        let created = !self.slots.contains_key(id);
-        if created {
-            self.slots.insert(id, StyleSlot::default());
+        if let Some(&pos) = self.indices.get(id) {
+            return (&mut self.slots[pos as usize].1, false);
         }
-        (self.slots.get_mut(id).expect("just inserted"), created)
+        let pos = self.slots.len();
+        self.indices.insert(id, pos as u32);
+        self.slots.push((id, StyleSlot::default()));
+        if self.indices.len() != self.slots.len() {
+            // A generation was replaced before we saw its removal.
+            self.slots
+                .retain(|(key, _)| self.indices.contains_key(*key));
+            self.reindex();
+        }
+        let pos = self.indices[id] as usize;
+        (&mut self.slots[pos].1, true)
+    }
+
+    fn reindex(&mut self) {
+        for (i, (id, _)) in self.slots.iter().enumerate() {
+            self.indices[*id] = i as u32;
+        }
     }
 
     pub fn remove(&mut self, id: NodeId) {
-        self.slots.remove(id);
+        if let Some(pos) = self.indices.remove(id) {
+            self.slots.swap_remove(pos as usize);
+            if let Some((moved, _)) = self.slots.get(pos as usize) {
+                self.indices[*moved] = pos;
+            }
+        }
     }
 
-    /// Forgets every computed style, so that the next restyle starts from
-    /// scratch.
+    /// When mutations exceed the journal, reconcile with the current
+    /// document before clearing styles. Keep live slots and their measured
+    /// query sizes. Detached DOM wrappers retain their own DOM identity.
+    pub(crate) fn retain_connected(&mut self, dom: &catpaw_dom::Dom) {
+        let length = self.slots.len();
+        self.slots.retain(|(id, _)| {
+            if dom.contains(*id) && dom.is_connected(*id) {
+                true
+            } else {
+                self.indices.remove(*id);
+                false
+            }
+        });
+        if self.slots.len() != length {
+            self.reindex();
+        }
+    }
+
+    /// Forget computed style without visiting unused arena indices.
     pub fn clear_data(&mut self) {
-        for slot in self.slots.values_mut() {
-            slot.clear_data();
+        for (_, slot) in &mut self.slots {
+            if *slot.has_data.get_mut()
+                || *slot.dirty_descendants.get_mut()
+                || *slot.has_snapshot.get_mut()
+                || *slot.snapshot_handled.get_mut()
+            {
+                slot.clear_data();
+            }
         }
     }
 

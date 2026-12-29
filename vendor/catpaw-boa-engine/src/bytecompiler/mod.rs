@@ -1364,6 +1364,10 @@ impl<'ctx> ByteCompiler<'ctx> {
 
         let emit_fn: fn(&mut BytecodeEmitter, Address, RegisterOperand, RegisterOperand) = match op
         {
+            RelationalOp::StrictEqual => BytecodeEmitter::emit_jump_if_strict_different,
+            RelationalOp::StrictNotEqual => BytecodeEmitter::emit_case,
+            RelationalOp::Equal => BytecodeEmitter::emit_jump_if_loose_different,
+            RelationalOp::NotEqual => BytecodeEmitter::emit_jump_if_loose_equal,
             RelationalOp::LessThan => BytecodeEmitter::emit_jump_if_not_less_than,
             RelationalOp::LessThanOrEqual => BytecodeEmitter::emit_jump_if_not_less_than_or_equal,
             RelationalOp::GreaterThan => BytecodeEmitter::emit_jump_if_not_greater_than,

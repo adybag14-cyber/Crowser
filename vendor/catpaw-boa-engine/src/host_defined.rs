@@ -13,12 +13,16 @@ pub struct HostDefined<T: ?Sized = dyn NativeObject> {
     // INVARIANT: All key-value pairs `(id, obj)` satisfy:
     //  `id == TypeId::of::<T>() && obj.is::<T>()`
     // for some type `T : NativeObject`.
+    // Most contexts hold just the browser runtime. Store that value
+    // directly until another type or a disjoint borrow needs the map.
+    single: Option<(TypeId, Box<T>)>,
     types: HashMap<TypeId, Box<T>>,
 }
 
 impl<T: ?Sized> Default for HostDefined<T> {
     fn default() -> Self {
         Self {
+            single: None,
             types: HashMap::default(),
         }
     }
@@ -28,6 +32,9 @@ impl<T: ?Sized> Default for HostDefined<T> {
 // safe.
 unsafe impl<T: ?Sized + Trace> Trace for HostDefined<T> {
     custom_trace!(this, mark, {
+        if let Some((_, value)) = &this.single {
+            mark(value);
+        }
         for value in this.types.values() {
             mark(value);
         }
@@ -37,20 +44,32 @@ unsafe impl<T: ?Sized + Trace> Trace for HostDefined<T> {
 impl<T: ?Sized + Finalize> Finalize for HostDefined<T> {}
 
 impl HostDefined<dyn Any> {
+    fn promote(&mut self) {
+        if let Some((id, value)) = self.single.take() {
+            self.types.insert(id, value);
+        }
+    }
+
     /// Insert a type into the [`HostDefined`].
     #[track_caller]
     pub fn insert_default<T: Any + Default>(&mut self) -> Option<Box<T>> {
-        self.types
-            .insert(TypeId::of::<T>(), Box::<T>::default())
-            .and_then(|t| t.downcast().ok())
+        self.insert(T::default())
     }
 
     /// Insert a type into the [`HostDefined`].
     #[track_caller]
     pub fn insert<T: Any>(&mut self, value: T) -> Option<Box<T>> {
+        let id = TypeId::of::<T>();
+        if self.types.is_empty() && self.single.as_ref().is_none_or(|(key, _)| *key == id) {
+            return self
+                .single
+                .replace((id, Box::new(value)))
+                .and_then(|(_, v)| v.downcast().ok());
+        }
+        self.promote();
         self.types
-            .insert(TypeId::of::<T>(), Box::new(value))
-            .and_then(|t| t.downcast().ok())
+            .insert(id, Box::new(value))
+            .and_then(|v| v.downcast().ok())
     }
 
     /// Remove type T from [`HostDefined`], if it exists.
@@ -58,6 +77,12 @@ impl HostDefined<dyn Any> {
     /// Returns [`Some`] with the object if it exits, [`None`] otherwise.
     #[track_caller]
     pub fn remove<T: Any>(&mut self) -> Option<Box<T>> {
+        if let Some((key, _)) = &self.single {
+            if *key != TypeId::of::<T>() {
+                return None;
+            }
+            return self.single.take().and_then(|(_, v)| v.downcast().ok());
+        }
         self.types
             .remove(&TypeId::of::<T>())
             .and_then(|t| t.downcast().ok())
@@ -65,7 +90,11 @@ impl HostDefined<dyn Any> {
 
     /// Get type T from [`HostDefined`], if it exists.
     #[track_caller]
+    #[inline]
     pub fn get<T: Any>(&self) -> Option<&T> {
+        if let Some((_, item)) = &self.single {
+            return item.downcast_ref::<T>();
+        }
         self.types
             .get(&TypeId::of::<T>())
             .map(Box::as_ref)
@@ -75,6 +104,9 @@ impl HostDefined<dyn Any> {
     /// Get type T from [`HostDefined`], if it exists.
     #[track_caller]
     pub fn get_mut<T: Any>(&mut self) -> Option<&mut T> {
+        if let Some((_, item)) = &mut self.single {
+            return item.downcast_mut::<T>();
+        }
         self.types
             .get_mut(&TypeId::of::<T>())
             .map(Box::as_mut)
@@ -87,6 +119,7 @@ impl HostDefined<dyn Any> {
     where
         T: NativeTuple<SIZE>,
     {
+        self.promote();
         let ids = T::as_type_ids();
         let refs: [&TypeId; SIZE] = std::array::from_fn(|i| &ids[i]);
         let anys = self
@@ -177,12 +210,14 @@ impl<T: ?Sized> HostDefined<T> {
     #[must_use]
     #[track_caller]
     pub fn has<U: 'static>(&self) -> bool {
-        self.types.contains_key(&TypeId::of::<U>())
+        let id = TypeId::of::<U>();
+        self.single.as_ref().is_some_and(|(key, _)| *key == id) || self.types.contains_key(&id)
     }
 
     /// Clears all the objects.
     #[track_caller]
     pub fn clear(&mut self) {
+        self.single = None;
         self.types.clear();
     }
 }

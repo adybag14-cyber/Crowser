@@ -707,6 +707,7 @@ pub(crate) fn entry_list(
     cx: &mut Cx<'_>,
     form: NodeId,
     submitter: Option<NodeId>,
+    encoding: &'static encoding_rs::Encoding,
 ) -> Fallible<Vec<(String, Entry)>> {
     let controls: Vec<NodeId> = {
         let dom = cx.dom();
@@ -818,7 +819,7 @@ pub(crate) fn entry_list(
                     _ => {}
                 }
                 if type_ == "hidden" && name.eq_ignore_ascii_case("_charset_") {
-                    out.push((name, Entry::Text("UTF-8".to_string())));
+                    out.push((name, Entry::Text(encoding.name().to_owned())));
                     continue;
                 }
                 let value = <Web as web::HTMLInputElementImpl>::value(cx, control)?;
@@ -881,7 +882,7 @@ impl web::FormDataImpl for Web {
         if let Some(button) = submitter {
             crate::forms::check_submitter(&cx.dom(), form, button)?;
         }
-        let id = crate::forms::construct_data(cx, form, submitter)?;
+        let id = crate::forms::construct_data(cx, form, submitter, encoding_rs::UTF_8)?;
         // The constructor takes a copy of the list after listeners ran.
         let entries = form_data(cx, id, |f| f.entries.clone())?;
         for (_, entry) in &entries {
@@ -1001,24 +1002,27 @@ fn set_entry(cx: &mut Cx<'_>, this: ObjectId, name: String, entry: Entry) -> Fal
 
 // ------------------------------------------------------ bodies and parsing
 
-fn escape_field(name: &str) -> String {
-    // Field names, unlike filenames, undergo newline normalization first.
-    escape_name(
-        &name
-            .replace("\r\n", "\n")
-            .replace('\r', "\n")
-            .replace('\n', "\r\n"),
-    )
+fn normalized_lines(value: &str) -> String {
+    value
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace('\n', "\r\n")
 }
 
-fn escape_name(name: &str) -> String {
-    name.replace('\r', "%0D")
-        .replace('\n', "%0A")
-        .replace('"', "%22")
+/// Encode each field individually so a stateful encoding returns to its
+/// initial state before the next header. Escape delimiters in the encoded
+/// name. Filenames keep original line breaks while field names use CRLF.
+fn quoted_parameter(output: &mut Vec<u8>, name: &str, encoding: &'static encoding_rs::Encoding) {
+    for &byte in encoding.encode(name).0.iter() {
+        match byte {
+            b'\r' => output.extend_from_slice(b"%0D"),
+            b'\n' => output.extend_from_slice(b"%0A"),
+            b'"' => output.extend_from_slice(b"%22"),
+            _ => output.push(byte),
+        }
+    }
 }
 
-/// <https://html.spec.whatwg.org/#multipart/form-data-encoding-algorithm>:
-/// the body a `FormData` is sent as, and its Content-Type.
 /// A `FormData` holding `entries`.
 pub(crate) fn form_data_object(page: &PageState, entries: Vec<(String, Entry)>) -> ObjectId {
     page.alloc(FormDataObject { entries })
@@ -1060,7 +1064,11 @@ pub(crate) fn urlencoded_body(
 }
 
 /// The entries as `text/plain`: `name=value` lines.
-pub(crate) fn text_plain_body(cx: &Cx<'_>, this: ObjectId) -> Fallible<Vec<u8>> {
+pub(crate) fn text_plain_body(
+    cx: &Cx<'_>,
+    this: ObjectId,
+    encoding: &'static encoding_rs::Encoding,
+) -> Fallible<Vec<u8>> {
     let entries = form_data(cx, this, |f| f.entries.clone())?;
     let mut out = String::new();
     for (name, entry) in &entries {
@@ -1075,10 +1083,19 @@ pub(crate) fn text_plain_body(cx: &Cx<'_>, this: ObjectId) -> Fallible<Vec<u8>> 
         out.push_str(&value);
         out.push_str("\r\n");
     }
-    Ok(out.into_bytes())
+    Ok(encoding.encode(&normalized_lines(&out)).0.into_owned())
 }
 
+/// The Fetch and XHR algorithms always serialize standalone FormData as UTF-8.
 pub(crate) fn multipart_body(cx: &Cx<'_>, this: ObjectId) -> Fallible<(Vec<u8>, String)> {
+    multipart_with_encoding(cx, this, encoding_rs::UTF_8)
+}
+
+pub(crate) fn multipart_with_encoding(
+    cx: &Cx<'_>,
+    this: ObjectId,
+    encoding: &'static encoding_rs::Encoding,
+) -> Fallible<(Vec<u8>, String)> {
     let entries = form_data(cx, this, |f| f.entries.clone())?;
     let boundary = format!(
         "----CatPawFormBoundary{}",
@@ -1087,19 +1104,13 @@ pub(crate) fn multipart_body(cx: &Cx<'_>, this: ObjectId) -> Fallible<(Vec<u8>, 
     let mut out = Vec::new();
     for (name, entry) in &entries {
         out.extend(format!("--{boundary}\r\n").into_bytes());
+        out.extend_from_slice(b"Content-Disposition: form-data; name=\"");
+        quoted_parameter(&mut out, &normalized_lines(name), encoding);
         match entry {
             Entry::Text(value) => {
-                let value = value
-                    .replace("\r\n", "\n")
-                    .replace('\r', "\n")
-                    .replace('\n', "\r\n");
-                out.extend(
-                    format!(
-                        "Content-Disposition: form-data; name=\"{}\"\r\n\r\n{value}\r\n",
-                        escape_field(name)
-                    )
-                    .into_bytes(),
-                );
+                out.extend_from_slice(b"\"\r\n\r\n");
+                out.extend_from_slice(&encoding.encode(&normalized_lines(value)).0);
+                out.extend_from_slice(b"\r\n");
             }
             Entry::File(id) => {
                 let (bytes, type_) = blob_contents(cx, *id)?;
@@ -1111,14 +1122,11 @@ pub(crate) fn multipart_body(cx: &Cx<'_>, this: ObjectId) -> Fallible<(Vec<u8>, 
                 } else {
                     type_
                 };
-                out.extend(
-                    format!(
-                        "Content-Disposition: form-data; name=\"{}\"; filename=\"{}\"\r\nContent-Type: {type_}\r\n\r\n",
-                        escape_field(name),
-                        escape_name(&filename)
-                    )
-                    .into_bytes(),
-                );
+                out.extend_from_slice(b"\"; filename=\"");
+                quoted_parameter(&mut out, &filename, encoding);
+                out.extend_from_slice(b"\"\r\nContent-Type: ");
+                out.extend_from_slice(type_.as_bytes());
+                out.extend_from_slice(b"\r\n\r\n");
                 out.extend(bytes.iter());
                 out.extend(b"\r\n");
             }

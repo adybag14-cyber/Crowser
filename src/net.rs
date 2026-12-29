@@ -541,13 +541,7 @@ impl Session {
                 // A generated text document uses a UA presentation hint.
                 // Its line wrapping must not depend on author style permission.
                 content_type = mime;
-                format!(
-                    "<pre wrap>{}</pre>",
-                    decoded
-                        .replace('&', "&amp;")
-                        .replace('<', "&lt;")
-                        .replace('>', "&gt;")
-                )
+                catpaw_fetch::document_markup(&decoded, &content_type).into_owned()
             } else {
                 decoded
             }

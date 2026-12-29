@@ -306,6 +306,7 @@ pub struct Runtime {
     string_lists: RefCell<Option<JsObject>>,
     peers: peer::Registry,
     validation: RefCell<Option<JsObject>>,
+    html_all: RefCell<Option<JsObject>>,
     /// The key under which a proxy's `get` trap hands out its target.
     target_symbol: JsSymbol,
     /// How deeply Rust is nested inside calls into script.
@@ -337,11 +338,13 @@ thread_local! {
 }
 
 /// The runtime of the page `ctx` belongs to, if it has been attached yet.
+#[inline]
 pub fn try_runtime(ctx: &Context) -> Option<Rc<Runtime>> {
     ctx.get_data::<RuntimeHandle>().map(|h| h.0.clone())
 }
 
 /// The runtime of the page `ctx` belongs to.
+#[inline]
 pub fn runtime(ctx: &Context) -> Rc<Runtime> {
     ctx.get_data::<RuntimeHandle>()
         .expect("the context was not set up by catpaw-bindings-boa")
@@ -469,6 +472,7 @@ impl Runtime {
             string_lists: Default::default(),
             peers: peer::Registry::default(),
             validation: RefCell::new(None),
+            html_all: RefCell::new(None),
             target_symbol: JsSymbol::new(Some(js_string!("catpaw.target")))
                 .expect("symbol allocation cannot fail this early"),
             depth: Cell::new(0),
@@ -3295,7 +3299,46 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
             },
         );
     }
+    if def.id == I::HTMLFieldSetElement {
+        for key in ["elements", "form", "type"] {
+            let get = NativeFunction::from_copy_closure(move |this, _, ctx| {
+                let id = this_node(this, I::HTMLFieldSetElement, ctx)?;
+                let rt = runtime(ctx);
+                match key {
+                    "form" => Ok(catpaw_web::fieldset_form(&rt.page, id)
+                        .map_or_else(JsValue::null, |owner| rt.wrap_node(owner, ctx))),
+                    "type" => Ok(js_string!("fieldset").into()),
+                    _ => {
+                        if let Some(value) = cached(this, "elements", ctx) {
+                            return Ok(value);
+                        }
+                        let list =
+                            rt.wrap_object(catpaw_web::fieldset_elements(&rt.page, id), ctx)?;
+                        cache(this, "elements", &list, ctx);
+                        Ok(list)
+                    }
+                }
+            });
+            member_holder.insert_property(
+                JsString::from(key),
+                PropertyDescriptor::builder()
+                    .get(function(ctx, get, &format!("get {key}"), 0, false))
+                    .enumerable(true)
+                    .configurable(true)
+                    .build(),
+            );
+        }
+    }
     if def.id == I::Document {
+        let all = NativeFunction::from_fn_ptr(document_all);
+        member_holder.insert_property(
+            js_string!("all"),
+            PropertyDescriptor::builder()
+                .get(function(ctx, all, "get all", 0, false))
+                .enumerable(true)
+                .configurable(true)
+                .build(),
+        );
         let make = NativeFunction::from_copy_closure(|this, args, ctx| {
             let document = this_node(this, I::Document, ctx)?;
             require_args(args, 1, "createCDATASection")?;
@@ -4967,6 +5010,76 @@ fn legacy_constructor(ctx: &mut Context, key: &'static str) -> JsResult<JsValue>
 
 // Resolve independently to avoid touching an unrelated global if the page
 // has already replaced it. Each factory runs in its own document realm.
+fn html_all_api(ctx: &mut Context) -> JsResult<JsObject> {
+    let rt = runtime(ctx);
+    if let Some(api) = rt.html_all.borrow().clone() {
+        return Ok(api);
+    }
+    let lookup = NativeFunction::from_copy_closure(|_, args, ctx| {
+        let root = this_node(arg(args, 0), I::Document, ctx)?;
+        let rt = runtime(ctx);
+        if args.len() == 1 {
+            let names = catpaw_web::all_element_keys(&rt.page, root);
+            return Ok(JsArray::from_iter(
+                names.into_iter().map(|s| JsValue::from(JsString::from(s))),
+                ctx,
+            )
+            .into());
+        }
+        let key = string_from_js(arg(args, 1), ctx)?;
+        match catpaw_web::all_named(&rt.page, root, key) {
+            catpaw_web::AllResult::Empty => Ok(JsValue::null()),
+            catpaw_web::AllResult::Single(id) => Ok(rt.wrap_node(id, ctx)),
+            catpaw_web::AllResult::Many(id) => rt.wrap_object(id, ctx),
+        }
+    });
+    let args = [function(ctx, lookup, "lookup", 2, false).into()];
+    let api = extension_call(ctx, include_str!("extensions/all.js"), &args)?
+        .as_object()
+        .ok_or_else(illegal_invocation)?;
+    *rt.html_all.borrow_mut() = Some(api.clone());
+    Ok(api)
+}
+
+fn document_all(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let document = this_node(this, I::Document, ctx)?;
+    if let Some(value) = cached(this, "all", ctx) {
+        return Ok(value);
+    }
+    let rt = runtime(ctx);
+    let api = html_all_api(ctx)?;
+    let make = api
+        .get(js_string!("make"), ctx)?
+        .as_callable()
+        .ok_or_else(illegal_invocation)?;
+    let list = rt.wrap_object(catpaw_web::all_elements(&rt.page, document), ctx)?;
+    let parts = make
+        .call(&JsValue::undefined(), &[this.clone(), list], ctx)?
+        .as_object()
+        .ok_or_else(illegal_invocation)?;
+    let target = parts
+        .get(js_string!("caller"), ctx)?
+        .as_object()
+        .ok_or_else(illegal_invocation)?;
+    let handler = parts
+        .get(js_string!("handler"), ctx)?
+        .as_object()
+        .ok_or_else(illegal_invocation)?;
+    let collection: JsValue =
+        boa_engine::builtins::proxy::Proxy::html_all_collection(target, handler, ctx)?.into();
+    parts
+        .get(js_string!("register"), ctx)?
+        .as_callable()
+        .ok_or_else(illegal_invocation)?
+        .call(
+            &JsValue::undefined(),
+            std::slice::from_ref(&collection),
+            ctx,
+        )?;
+    cache(this, "all", &collection, ctx);
+    Ok(collection)
+}
+
 fn validation_api(ctx: &mut Context) -> JsResult<JsObject> {
     let rt = runtime(ctx);
     if let Some(api) = rt.validation.borrow().clone() {
@@ -6656,6 +6769,7 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
             "ServiceWorker" | "ServiceWorkerContainer" | "ServiceWorkerRegistration" => {
                 service_api(ctx)?.get(JsString::from(key), ctx)?
             }
+            "HTMLAllCollection" => html_all_api(ctx)?.get(js_string!("HTMLAllCollection"), ctx)?,
             "ValidityState" => validation_api(ctx)?.get(js_string!("ValidityState"), ctx)?,
             "EventSource" => {
                 // Fresh browser events in the receiving realm. The factory
@@ -6893,6 +7007,7 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
     lazy_builtin(ctx, "SharedWorker");
     if rt.realm.get() == Realm::Window {
         lazy_builtin(ctx, "ValidityState");
+        lazy_builtin(ctx, "HTMLAllCollection");
         lazy_builtin(ctx, "DOMStringList");
         lazy_builtin(ctx, "MathMLElement");
     }

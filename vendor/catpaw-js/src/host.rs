@@ -95,6 +95,19 @@ pub trait ScriptHost {
     /// handlers).
     fn compile_function(&mut self, params: &[&str], body: &str, url: &str) -> Fallible<Callback>;
 
+    /// Compile a content event handler in the document, optional form
+    /// owner, and element scopes, ordered from outermost to innermost.
+    fn compile_event_handler(
+        &mut self,
+        _name: &str,
+        params: &[&str],
+        body: &str,
+        url: &str,
+        _scope: &[Value],
+    ) -> Fallible<Callback> {
+        self.compile_function(params, body, url)
+    }
+
     /// Performs a microtask checkpoint.
     fn run_microtasks(&mut self);
 

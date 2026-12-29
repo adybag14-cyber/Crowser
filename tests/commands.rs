@@ -13001,3 +13001,471 @@ fn html_encoding_prescan_respects_comments_attributes_and_precedence() {
         EncodingSource::Default
     );
 }
+
+#[test]
+fn root_filter_includes_body_canvas_and_descendants_once() {
+    let output = run(&[
+        "screenshot",
+        "--html",
+        r#"<!doctype html><style>
+        html{filter:invert(1)}body{margin:0;background:linear-gradient(white,white) fixed}
+        div{width:20px;height:20px;background:blue}
+        </style><div></div>"#,
+        "--viewport",
+        "100x80",
+    ]);
+    let image = image::load_from_memory(&output).unwrap().to_rgb8();
+    assert_eq!(image.get_pixel(25, 35).0, [0, 0, 0]);
+    assert_eq!(image.get_pixel(10, 10).0, [255, 255, 0]);
+}
+
+#[test]
+fn typed_comparisons_keep_nan_signed_zero_and_uncoerced_identity() {
+    let got = json(&[
+        "eval",
+        "--html",
+        "<body>",
+        "--script",
+        r#"
+        const sym=Symbol('x'),ref={};
+        const xs=[null,undefined,NaN,0,-0,1,Infinity,false,"one",0n,sym,ref];
+        const out=xs.map(v=>[v===v,Object.is(v,v),xs.includes(v)]);
+        const {proxy,revoke}=Proxy.revocable(ref,{});
+        revoke();let ticks=0;const obj={valueOf(){ticks++;return 3}};
+        [out.every((a,i)=>a[0]===(i!==2)&&a[1]&&a[2]), Object.is(-0,0),0===-0,
+         sym===Symbol('x'),ref===proxy,proxy===proxy,proxy==null,
+         obj==null,3==obj,3===obj,ticks,document.all==null,document.all===undefined,
+         new Set([NaN,NaN,-0,0,ref,ref,proxy]).size,1n==1,Boolean(1n===1)]"#,
+    ]);
+    assert_eq!(
+        got,
+        json!([
+            true, false, true, false, false, true, false, false, true, false, 1, true, false, 4,
+            true, false
+        ])
+    );
+}
+
+#[test]
+fn document_all_is_a_live_callable_with_a_host_only_legacy_slot() {
+    let got = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><html id=root><body><a name=n></a><i id=n></i><div name=miss></div><b id=32></b><p id=043></p>"#,
+        "--script",
+        r#"(()=>{const a=document.all;if(a===undefined)return null;const list=a('n'),out=[a===document.all,a instanceof HTMLAllCollection,typeof a,a==null,Boolean(a),Object.prototype.toString.call(a),a.length,Array.from(a).length,a[0]===document.documentElement,a.root===a[0],a.miss===undefined,a[32]===undefined,a.namedItem(32).id,a['043'].id,list instanceof HTMLCollection,list.length,list!==a.n,a()===null,typeof new Proxy(a,{})];document.querySelector('a').name='third';out.push(list.length,a.n.localName);const host=document.createElement('div');document.body.append(host);host.attachShadow({mode:'open'}).innerHTML='<span id=n></span>';out.push(list.length,a.n.localName,a.length);document.querySelector('i').remove();out.push(list.length,a.n===undefined);return out})()"#,
+    ]);
+    assert_eq!(
+        got,
+        json!([
+            true,
+            true,
+            "undefined",
+            true,
+            false,
+            "[object HTMLAllCollection]",
+            8,
+            8,
+            true,
+            true,
+            true,
+            true,
+            "32",
+            "043",
+            true,
+            2,
+            true,
+            true,
+            "function",
+            1,
+            "i",
+            1,
+            "i",
+            9,
+            0,
+            true
+        ])
+    );
+}
+
+#[test]
+fn positional_argument_transfers_preserve_arguments_rest_defaults_and_resumption() {
+    let got = json(&[
+        "eval",
+        "--html",
+        "<body>",
+        "--script",
+        r#"
+        const v={n:2},out=[];
+        function sloppy(a,b){const p=arguments[0];a=b;arguments[1]=19;return [p===v,arguments[0],a,b]}
+        function strict(a){'use strict';a=4;return [arguments[0]===v,a]}
+        function def(a,b=arguments[0],...rest){return [a===v,b===v,rest.length,rest[1],arguments[2]]}
+        function* g(a,b){yield a;return [arguments[0]===a,b]}
+        const it=g(v,7);
+        class A{constructor(x,y){this.list=[x===v,y,arguments[0]===v]}}
+        class B extends A{}
+        const f=(a,b)=>()=>[a===v,b===undefined];
+        out.push(sloppy(v,8),strict(v),def(v,undefined,1,3),it.next().value===v,it.next().value,new B(v,11).list,f(v)());
+        (async()=>{async function h(a,b){await 0;return [arguments[0]===v,a.n,b]}out.push(await h(v,'done'));return out})()"#,
+    ]);
+    assert_eq!(
+        got,
+        json!([
+            [true, 8, 8, 19],
+            [true, 4],
+            [true, true, 2, 3, 1],
+            true,
+            [true, 7],
+            [true, 11, true],
+            [true, true],
+            [true, 2, "done"]
+        ])
+    );
+}
+
+#[test]
+fn comparison_branches_keep_conversion_order_and_side_effects() {
+    let got = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><body>",
+        "--script",
+        r#"
+       const out=[];
+       function branch(x,y){
+          let b=0;
+          if(x==y)b|=1;
+          if(x!=y)b|=2;
+          if(x===y)b|=4;
+          if(x!==y)b|=8;
+          return b;
+       }
+       let calls=0;
+       const n={valueOf(){calls++;return 3}};
+       out.push(branch(n,3),calls,branch(0,-0),branch(NaN,NaN),branch(n,n),calls,
+          branch(null,undefined),branch(3n,3),branch(3n,'3'),branch(document.all,undefined));
+       try{branch({[Symbol.toPrimitive](){throw new TypeError("bad")}},2)}catch(e){out.push(e.message)}
+       function side(x){let k=0;if(x===(x=2))k=1;return [k,x]}
+       out.push(side(1));
+       for(let i=0;i!==5;i++){if(i==3)continue;out.push(i)}
+       out"#,
+    ]);
+    assert_eq!(
+        got,
+        json!([9, 2, 5, 10, 5, 2, 9, 9, 9, 9, "bad", [0, 2], 0, 1, 2, 4])
+    );
+}
+
+#[test]
+fn style_candidates_preserve_class_case_scope_and_sibling_rules() {
+    for (doctype, expected) in [("<!doctype html>", 1), ("", 2)] {
+        let html = format!(
+            r#"{doctype}<style>
+            main div{{height:10px}}.selected{{height:16px}}main>div.selected:nth-child(2n+1){{height:24px}}
+            main.active>div:not(.selected){{height:30px}}
+        </style><main><div class=selected></div><div class=SELECTED></div><div class=Selected2></div></main>"#
+        );
+        let out = json(&[
+            "eval",
+            "--html",
+            &html,
+            "--script",
+            r#"
+           const host=document.querySelector('main'), kids=Array.from(host.children);
+           const count=()=>host.querySelectorAll('.selected').length;
+           const result=[count(),kids[0].offsetHeight,kids[2].offsetHeight];
+           host.className='active';kids[1].className='selected';
+           result.push(count(),...kids.map(n=>n.offsetHeight));
+           kids[0].classList.remove('selected');host.append(kids[0]);
+           result.push(count(),...Array.from(host.children,n=>n.offsetHeight));
+           const root=document.body.attachShadow({mode:'open'});
+           root.innerHTML='<style>div.selected{height:37px}</style><div class=selected></div><slot></slot>';
+           result.push(root.querySelector('.selected').offsetHeight);result"#,
+        ]);
+        assert_eq!(
+            out,
+            json!([expected, 24, 10, 2, 24, 16, 30, 1, 24, 30, 30, 37])
+        );
+    }
+}
+
+#[test]
+fn fieldset_elements_follow_descendants_even_with_different_form_owners() {
+    let got = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><form id=f><fieldset name=g><input name=a><input type=image name=b><select name=a form=other></select><fieldset name=h><object name=o></object><output name=v></output></fieldset></fieldset></form><form id=other></form>"#,
+        "--script",
+        r#"(()=>{let group=document.querySelector("fieldset"),items=group.elements;if(!items)return null;let radios=items.namedItem('a');const out=[group.type,group.form===document.querySelector('form'),items===group.elements,items instanceof HTMLFormControlsCollection,Array.from(items,x=>x.name),radios instanceof RadioNodeList,radios.length,items.b===group.children[1]];group.querySelector('select').name='x';out.push(radios.length,items.a===group.firstElementChild);group.remove();out.push(group.form===null,items.length);group.firstElementChild.remove();out.push(items.length,radios.length);return out})()"#,
+    ]);
+    assert_eq!(
+        got,
+        json!([
+            "fieldset",
+            true,
+            true,
+            false,
+            ["a", "b", "a", "h", "o", "v"],
+            false,
+            null,
+            true,
+            null,
+            true,
+            true,
+            6,
+            5,
+            null
+        ])
+    );
+}
+
+#[test]
+fn handler_slots_keep_order_when_updated_and_reorder_after_being_cleared() {
+    let got = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><body><button></button>",
+        "--script",
+        r#"
+      window.logs=[];
+      const b=document.querySelector('button');
+      b.addEventListener('click',()=>logs.push('a'));
+      b.setAttribute('onclick',"logs.push('orig')");
+      b.addEventListener('click',()=>logs.push('b'));
+      b.setAttribute('onclick',"logs.push('new')");
+      b.click();
+      b.onclick=null;
+      b.addEventListener('click',()=>logs.push('c'));
+      b.onclick=()=>logs.push('last');
+      b.click();
+      const d=document.createElement('button');
+      d.addEventListener('click',()=>{d.onclick=()=>logs.push('replaced')});
+      d.onclick=()=>logs.push('stale');
+      d.click();
+      const doc=document.implementation.createHTMLDocument("");
+      const el=doc.createElement("input");el.setAttribute("onclick","logs.push('disabled')");
+      el.dispatchEvent(new Event("click"));logs.push(el.onclick===null);
+      el.onclick=()=>logs.push('assigned');el.dispatchEvent(new Event("click"));logs"#,
+    ]);
+    assert_eq!(
+        got,
+        json!([
+            "a", "new", "b", "a", "b", "c", "last", "replaced", true, "assigned"
+        ])
+    );
+}
+
+#[test]
+fn content_handler_resolves_scopes_without_leaking_the_factory_in_source() {
+    let got = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><form><input id=field><div></div></form>"#,
+        "--script",
+        r#"
+      window.elements="outer";
+      const f=document.querySelector('form'), el=f.firstElementChild;
+      el.setAttribute("onclick","return [id, elements===this.form.elements, event.type]");
+      const cb=el.onclick;
+      const other=f.lastElementChild;
+      other.setAttribute("onclick","return elements");
+      [cb.call(el,new Event("click")),cb.name,cb.length,cb.toString(),other.onclick()]"#,
+    ]);
+    assert_eq!(
+        got,
+        json!([
+            ["field", true, "click"],
+            "onclick",
+            1,
+            "function onclick(event) {\nreturn [id, elements===this.form.elements, event.type]\n}",
+            "outer"
+        ])
+    );
+}
+
+#[test]
+fn single_runtime_slot_keeps_host_type_identity_across_promotion() {
+    let mut data = boa_engine::HostDefined::<dyn std::any::Any>::default();
+    assert!(data.insert(5_u32).is_none());
+    assert_eq!(data.get::<u32>(), Some(&5));
+    assert!(data.remove::<i32>().is_none());
+    assert!(data.has::<u32>());
+    assert_eq!(data.insert(9_u32).as_deref(), Some(&5));
+    *data.get_mut::<u32>().unwrap() += 1;
+    assert_eq!(data.remove::<u32>().as_deref(), Some(&10));
+    data.insert_default::<String>();
+    data.get_mut::<String>().unwrap().push('a');
+    let (s, n) = data.get_many_mut::<(String, u8), 2>();
+    assert!(n.is_none());
+    s.unwrap().push('b');
+    data.insert(3_u8);
+    assert_eq!(data.get::<String>().map(String::as_str), Some("ab"));
+    data.clear();
+    assert!(!data.has::<u8>());
+    data.insert(true);
+    data.insert(2.5_f64);
+    let (b, n) = data.get_many_mut::<(bool, f64), 2>();
+    assert!(b.is_some_and(|v| *v));
+    assert_eq!(n.map(|v| *v), Some(2.5));
+}
+
+#[test]
+fn repeated_queries_return_independent_snapshots_after_reorder_adoption_and_state_changes() {
+    let got = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><main><i id=a class=x></i><i id=b class=x></i></main><article></article><input type=checkbox>",
+        "--script",
+        r#"
+      const root=document.querySelector('main'),other=document.querySelector('article');
+      const all=(el=root)=>el.querySelectorAll('i.x'),a=all(),b=all();
+      const ids=list=>Array.from(list,e=>e.id).join('');
+      a.marker=7;
+      const out=[a!==b,b.marker===undefined,ids(a),ids(all()),all(other).length,root.querySelector('i.x')===a[0]];
+      root.prepend(a[1]);out.push(ids(all()),ids(a));
+      other.append(a[0]);out.push(ids(all()),ids(all(other)));
+      a[1].className='y';out.push(ids(all()),root.querySelector('i.x')===null,ids(a));
+      const shadow=other.attachShadow({mode:'open'});
+      shadow.innerHTML='<i id=c class=x></i>';out.push(ids(all(shadow)),ids(all(other)),ids(all(document)));
+      const check=document.querySelector('input'),checked=()=>document.querySelectorAll(':checked').length;
+      out.push(checked());check.checked=true;out.push(checked());
+      try{root.querySelectorAll('[')}catch(e){out.push(e.name)}
+      for(let i=0;i<22;i++)root.querySelectorAll('i[data-index="'+i+'"]');
+      out.push(ids(all(other)));out"#,
+    ]);
+    assert_eq!(
+        got,
+        json!([
+            true,
+            true,
+            "ab",
+            "ab",
+            0,
+            true,
+            "ba",
+            "ab",
+            "b",
+            "a",
+            "",
+            true,
+            "ab",
+            "c",
+            "a",
+            "a",
+            0,
+            1,
+            "SyntaxError",
+            "a"
+        ])
+    );
+}
+
+#[test]
+fn autofocus_uses_connection_order_and_rechecks_eligibility_before_frame_callbacks() {
+    let value = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html>
+        <style>.hidden{display:none}</style>
+        <input autofocus id=hidden class=hidden><input autofocus id=first>
+        <input autofocus id=second disabled><input autofocus id=third>
+        <script>
+        let firstNode=document.getElementById('first'),secondNode=document.getElementById('second');
+        firstNode.remove();document.body.prepend(firstNode);secondNode.disabled=false;
+        const late=document.createElement('input');late.autofocus=true;late.id='late';document.body.prepend(late);
+        requestAnimationFrame(()=>{self.selected=document.activeElement.id;});
+        </script>"#,
+        "--script",
+        "[self.selected,document.activeElement.id]",
+    ]);
+    assert_eq!(value, json!(["second", "second"]));
+    let value = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><body><input id=a><input id=b autofocus><script>document.getElementById('a').focus()</script>"#,
+        "--script",
+        "document.activeElement.id",
+    ]);
+    assert_eq!(value, "a");
+    let value = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><body>",
+        "--script",
+        r#"
+      (async()=>{const f=document.createElement('input');f.autofocus=true;document.body.append(f);
+      await new Promise(requestAnimationFrame);return document.activeElement===f})()"#,
+    ]);
+    assert_eq!(value, true);
+}
+
+#[test]
+fn style_storage_follows_connected_elements_through_replacement_and_journal_rollover() {
+    use catpaw_dom::{HtmlParseOptions, parse_html};
+    use catpaw_style::{StyleEngine, StyleOptions};
+    let mut dom = parse_html(
+        "<!doctype html><main><p>kept</p><b>remove</b><article></article></main>",
+        &HtmlParseOptions::default(),
+    )
+    .dom;
+    let root = dom
+        .descendants(dom.document())
+        .find(|&n| dom.is_html_element(n, "main"))
+        .unwrap();
+    let p = dom.first_child(root).unwrap();
+    let b = dom.next_sibling(p).unwrap();
+    let article = dom.last_child(root).unwrap();
+    let mut engine = StyleEngine::new(&StyleOptions::default());
+    engine.add_author_stylesheet("main:has(b) p{color:green} b + article{height:47px}");
+    engine.restyle(&dom);
+    let original = engine.table().len();
+    dom.detach(b);
+    engine.restyle(&dom);
+    assert_eq!(engine.table().len(), original - 1);
+    assert!(engine.table().slot(b).is_none());
+    assert!(engine.primary_style(p).is_some() && engine.primary_style(article).is_some());
+    dom.insert_before(root, b, Some(article));
+    engine.restyle(&dom);
+    assert_eq!(engine.table().len(), original);
+    assert!(engine.primary_style(b).is_some());
+    let mut removed = Vec::new();
+    for _ in 0..3 {
+        for _ in 0..180 {
+            let child = dom.create_html_element("div", vec![]);
+            dom.append_child(root, child);
+            removed.push(child);
+        }
+        engine.restyle(&dom);
+        assert_eq!(engine.table().len(), original + 180);
+        for id in removed.drain(..) {
+            dom.detach(id);
+        }
+        for _ in 0..4300 {
+            let _ = dom.element_mut(p);
+        }
+        engine.restyle(&dom);
+        assert_eq!(engine.table().len(), original);
+        assert!(engine.primary_style(article).is_some());
+    }
+}
+
+#[test]
+fn history_state_empty_url_preserves_both_document_and_fragment() {
+    let got = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><body>",
+        "--script",
+        r#"
+        location.hash='kept';
+        const before=location.href;
+        const base=document.createElement('base');base.href="https://example.com/elsewhere";document.head.append(base);
+        const len=history.length;
+        history.pushState({marker:1},'','');
+        const out=[location.href===before,history.length-len,history.state.marker];
+        history.replaceState({marker:2},'','');
+        out.push(location.href===before,history.length-len,history.state.marker);
+        try{history.replaceState(null,'','relative')}catch(e){out.push(e.name)}out"#,
+    ]);
+    assert_eq!(got, json!([true, 1, 1, true, 1, 2, "SecurityError"]));
+}

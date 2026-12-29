@@ -104,6 +104,9 @@ impl CodeBlock {
                 | Instruction::JumpIfNotLessThanOrEqual { address, .. }
                 | Instruction::JumpIfNotGreaterThan { address, .. }
                 | Instruction::JumpIfNotGreaterThanOrEqual { address, .. }
+                | Instruction::JumpIfStrictDifferent { address, .. }
+                | Instruction::JumpIfLooseEqual { address, .. }
+                | Instruction::JumpIfLooseDifferent { address, .. }
                 | Instruction::JumpIfNotEqual { address, .. } => {
                     graph.add_node(previous_pc, NodeShape::Diamond, label.into(), Color::None);
                     graph.add_edge(
@@ -430,10 +433,7 @@ impl CodeBlock {
                 | Instruction::Reserved50
                 | Instruction::Reserved51
                 | Instruction::Reserved52
-                | Instruction::Reserved53
-                | Instruction::Reserved54
-                | Instruction::Reserved55
-                | Instruction::Reserved56 => unreachable!("Reserved opcodes are unreachable"),
+                | Instruction::Reserved53 => unreachable!("Reserved opcodes are unreachable"),
             }
         }
 

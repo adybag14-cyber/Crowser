@@ -441,6 +441,8 @@ pub struct PageState {
     /// Element ids and names of the document tree, for `getElementById`
     /// and the window's named properties.
     pub(crate) id_index: RefCell<crate::node::NameIndex>,
+    pub(crate) autofocus: RefCell<crate::autofocus::Candidates>,
+    pub(crate) query_cache: RefCell<crate::node::QueryCache>,
     /// The document base URL, and what it was found from.
     base_url_cache: RefCell<Option<BaseUrl>>,
     /// Current value and checkedness of form controls whose state has
@@ -630,6 +632,8 @@ impl PageState {
             storage_denied: false,
             inherited_blank: None,
             id_index: Default::default(),
+            autofocus: Default::default(),
+            query_cache: Default::default(),
             base_url_cache: RefCell::new(None),
             form_state: RefCell::new(HashMap::new()),
             file_lists: RefCell::new(HashMap::new()),

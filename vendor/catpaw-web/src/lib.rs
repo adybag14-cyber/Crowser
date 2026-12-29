@@ -15,6 +15,7 @@ mod abort;
 pub mod activation;
 pub mod agent;
 mod attributes;
+mod autofocus;
 mod beacon;
 pub mod canvas;
 pub mod channels;
@@ -110,7 +111,10 @@ mod xhr;
 pub use xhr::{response_document, response_generation};
 mod xpath;
 
-pub use collections::{options_owner, table_collection};
+pub use collections::{
+    AllResult, all_element_keys, all_elements, all_named, options_owner, table_collection,
+};
+pub use collections::{fieldset_elements, fieldset_form};
 pub use document::create_cdata_section;
 pub use element::{TokenListObject, interface_for_node};
 pub use fetch::{clone_with_tee, existing_body_stream, set_body_stream};

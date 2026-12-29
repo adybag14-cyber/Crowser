@@ -131,6 +131,7 @@ impl StyleEngine {
     /// when the journal no longer reaches back to the last sync. Styles
     /// start over.
     fn refresh_all(&mut self, dom: &Dom) {
+        self.table.retain_connected(dom);
         if self.styled {
             self.invalidate();
         }
@@ -149,7 +150,7 @@ impl StyleEngine {
             Change::Inserted { parent, node } => self.inserted(dom, parent, node),
             Change::Removed { parent, node } => self.removed(dom, parent, node),
             Change::Data(node) => self.data_changed(dom, node),
-            Change::Freed(_) => {}
+            Change::Freed(id) => self.table.remove(id),
         }
     }
 
@@ -247,9 +248,7 @@ impl StyleEngine {
     fn removed(&mut self, dom: &Dom, parent: NodeId, node: NodeId) {
         if dom.contains(node) && !dom.is_connected(node) {
             for id in dom.shadow_including_tree(node) {
-                if let Some(slot) = self.table.slot_mut(id) {
-                    slot.clear_data();
-                }
+                self.table.remove(id);
             }
         }
         self.children_changed(dom, parent, node, false);

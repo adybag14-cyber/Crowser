@@ -305,6 +305,7 @@ fn run_frame_callbacks(cx: &mut Cx<'_>) {
         raf.cancelled.clear();
         std::mem::take(&mut raf.callbacks)
     };
+    crate::autofocus::flush(cx);
     crate::layout::advance_scrolls(cx);
     let scripted = !callbacks.is_empty();
     let timestamp = Value::Number(cx.page.clock.peek());

@@ -352,6 +352,10 @@ type InitialWindowFactory =
 /// waiting for the embedder.
 #[derive(Default)]
 pub struct FrameState {
+    // A parent-document view is local to this realm. Retain the exact
+    // embedding node and parent generation, never a selector or index.
+    embedding_view: Cell<Option<(NodeId, NodeId, u64)>>,
+    removing_embedding: Cell<bool>,
     viewport: Cell<Option<(u32, u32)>>,
     measured_parent: Cell<Option<(u64, u64, u32, u32)>>,
     resize_pending: Cell<bool>,
@@ -1981,10 +1985,69 @@ pub(crate) fn embedding_element(cx: &mut Cx<'_>) -> Fallible<Option<NodeId>> {
     };
     // Return the corresponding element in this realm's document view.
     let local = cx.dom();
-    Ok(local
+    let found = local
         .descendants(view)
         .nth(pos)
-        .filter(|&n| is_frame_element(&local, n)))
+        .filter(|&n| is_frame_element(&local, n));
+    if let Some(id) = found {
+        cx.page
+            .frames
+            .embedding_view
+            .set(Some((id, el, active.epoch)));
+    }
+    Ok(found)
+}
+
+/// Removing the permitted view of this frame's embedding element must
+/// also remove the actual element. Perform that mutation on the parent's
+/// next turn. A replacement realm or a changed origin invalidates it.
+pub(crate) fn embedding_removed(page: &PageState, node: NodeId) {
+    let Some((local, actual, parent_epoch)) = page.frames.embedding_view.get() else {
+        return;
+    };
+    if local != node || page.frames.removing_embedding.get() {
+        return;
+    }
+    let (Some(me), Some(parent)) = (page.frames.id(), page.frames.parent()) else {
+        return;
+    };
+    let tree = page.frames.tree();
+    let Some(outer) = tree.borrow().active_document(parent) else {
+        return;
+    };
+    if outer.epoch != parent_epoch
+        || !tree.borrow().may_read(page, parent)
+        || outer.frames.child_of(actual) != Some(me)
+    {
+        return;
+    }
+    let child_epoch = page.epoch;
+    page.frames.removing_embedding.set(true);
+    event_loop::queue_task(&outer, "remove embedding element", move |cx| {
+        if cx.page.epoch != parent_epoch || cx.page.frames.child_of(actual) != Some(me) {
+            return;
+        }
+        let tree = cx.page.frames.tree();
+        let Some(child) = tree.borrow().active_document(me) else {
+            return;
+        };
+        if child.epoch != child_epoch {
+            return;
+        }
+        if !tree.borrow().may_read(&child, parent) {
+            child.frames.removing_embedding.set(false);
+            return;
+        }
+        if cx.dom().contains(actual) && cx.dom().is_connected(actual) {
+            crate::node::remove(cx, actual, false);
+        }
+    });
+}
+
+impl FrameState {
+    pub(crate) fn removing_embedding(&self) -> bool {
+        self.removing_embedding.get()
+    }
 }
 
 pub fn window_document(cx: &Cx<'_>, window: ObjectId) -> Fallible<Option<NodeId>> {

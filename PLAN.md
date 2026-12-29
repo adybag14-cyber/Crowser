@@ -813,3 +813,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [ ] Preserve portable builds, minimize accumulated local build files, and fast-forward main only after verification. Keep the Chromium parity check open while any Chrome passes are missing.
 
 - [x] Publish [100 pairs](bench/dev/0.3.1-dev.5.md), [1,000 pairs](bench/dev/0.3.1-dev.5-repeat.md) and the quiet [long-page baseline](bench/js/0.3.1-dev.5/REPLACEMENT.md) at a verified WPT binary hash.
+
+- [x] Verify the compact style store through repeated detach, reinsertion and journal rollover. Check 6/6 empty-URL history files, the complete 505-test build, formatting and Clippy before the native timing pass.

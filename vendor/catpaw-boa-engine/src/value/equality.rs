@@ -1,6 +1,4 @@
 use super::{JsBigInt, JsObject, JsResult, JsValue, PreferredType};
-#[cfg(feature = "annex-b")]
-use crate::builtins::is_html_dda::IsHTMLDDA;
 use crate::{Context, JsVariant, builtins::Number};
 use std::collections::HashSet;
 
@@ -33,29 +31,65 @@ impl JsValue {
     /// For more information, check <https://tc39.es/ecma262/#sec-strict-equality-comparison>.
     #[must_use]
     pub fn strict_equals(&self, other: &Self) -> bool {
-        // 1. If Type(x) is different from Type(y), return false.
-        if self.get_type() != other.get_type() {
+        Self::compare_typed(self, other, Number::equal, JsBigInt::equal)
+    }
+
+    // Avoid building two owned object variants (and cloning their GC
+    // handles again) just to check identity. The three ECMAScript equality
+    // operations differ only in their numeric treatment of signed zero/NaN.
+    #[inline]
+    fn compare_typed(
+        x: &Self,
+        y: &Self,
+        number: impl FnOnce(f64, f64) -> bool,
+        bigint: impl FnOnce(&JsBigInt, &JsBigInt) -> bool,
+    ) -> bool {
+        use super::Type;
+        let kind = x.get_type();
+        if kind != y.get_type() {
             return false;
         }
-
-        match (self.variant(), other.variant()) {
-            // 2. If Type(x) is Number or BigInt, then
-            //    a. Return ! Type(x)::equal(x, y).
-            (JsVariant::BigInt(x), JsVariant::BigInt(y)) => JsBigInt::equal(&x, &y),
-            (JsVariant::Float64(x), JsVariant::Float64(y)) => Number::equal(x, y),
-            (JsVariant::Float64(x), JsVariant::Integer32(y)) => Number::equal(x, f64::from(y)),
-            (JsVariant::Integer32(x), JsVariant::Float64(y)) => Number::equal(f64::from(x), y),
-            (JsVariant::Integer32(x), JsVariant::Integer32(y)) => x == y,
-
-            //Null has to be handled specially because "typeof null" returns object and if we managed
-            //this without a special case we would compare self and other as if they were actually
-            //objects which unfortunately fails
-            //Specification Link: https://tc39.es/ecma262/#sec-typeof-operator
-            (JsVariant::Null, JsVariant::Null) => true,
-
-            // 3. Return ! SameValueNonNumeric(x, y).
-            (_, _) => Self::same_value_non_numeric(self, other),
+        match kind {
+            Type::Object => {
+                x.with_object(|a| y.with_object(|b| JsObject::equals(a, b))) == Some(Some(true))
+            }
+            Type::Number => number(
+                x.as_number().expect("number"),
+                y.as_number().expect("number"),
+            ),
+            Type::Undefined | Type::Null => true,
+            Type::Boolean => x.as_boolean() == y.as_boolean(),
+            Type::BigInt => bigint(
+                &x.as_bigint().expect("bigint"),
+                &y.as_bigint().expect("bigint"),
+            ),
+            Type::String => x.as_string() == y.as_string(),
+            Type::Symbol => x.as_symbol() == y.as_symbol(),
         }
+    }
+
+    /// These comparisons cannot invoke a getter or conversion hook.
+    #[inline]
+    pub(crate) fn equal_without_conversion(&self, other: &Self) -> Option<bool> {
+        if self.is_null_or_undefined() || other.is_null_or_undefined() {
+            let target = if self.is_null_or_undefined() {
+                other
+            } else {
+                self
+            };
+            #[cfg(feature = "annex-b")]
+            if target.with_object(|o| o.is_html_dda()) == Some(true) {
+                return Some(true);
+            }
+            return Some(target.is_null_or_undefined());
+        }
+        // 1. If Type(x) is the same as Type(y), then
+        //     a. Return the result of performing Strict Equality Comparison x === y.
+        if self.get_type() == other.get_type() {
+            return Some(self.strict_equals(other));
+        }
+
+        None
     }
 
     /// Abstract equality comparison.
@@ -64,34 +98,10 @@ impl JsValue {
     ///  For more information, check <https://tc39.es/ecma262/#sec-abstract-equality-comparison>
     #[allow(clippy::float_cmp)]
     pub fn equals(&self, other: &Self, context: &mut Context) -> JsResult<bool> {
-        // 1. If Type(x) is the same as Type(y), then
-        //     a. Return the result of performing Strict Equality Comparison x === y.
-        if self.get_type() == other.get_type() {
-            return Ok(self.strict_equals(other));
+        if let Some(result) = self.equal_without_conversion(other) {
+            return Ok(result);
         }
-
         Ok(match (self.variant(), other.variant()) {
-            // 2. If x is null and y is undefined, return true.
-            // 3. If x is undefined and y is null, return true.
-            (JsVariant::Null, JsVariant::Undefined) | (JsVariant::Undefined, JsVariant::Null) => {
-                true
-            }
-
-            // B.3.6.2: Objects with [[IsHTMLDDA]] are loosely equal to null and undefined.
-            #[cfg(feature = "annex-b")]
-            (JsVariant::Object(ref obj), JsVariant::Null | JsVariant::Undefined)
-                if obj.is::<IsHTMLDDA>() =>
-            {
-                true
-            }
-            #[cfg(feature = "annex-b")]
-            (JsVariant::Null | JsVariant::Undefined, JsVariant::Object(ref obj))
-                if obj.is::<IsHTMLDDA>() =>
-            {
-                true
-            }
-
-            // 3. If Type(x) is Number and Type(y) is String, return the result of the comparison x == ! ToNumber(y).
             // 4. If Type(x) is String and Type(y) is Number, return the result of the comparison ! ToNumber(x) == y.
             //
             // https://github.com/rust-lang/rust/issues/54883
@@ -184,23 +194,7 @@ impl JsValue {
     /// [spec]: https://tc39.es/ecma262/#sec-samevalue
     #[must_use]
     pub fn same_value(x: &Self, y: &Self) -> bool {
-        // 1. If Type(x) is different from Type(y), return false.
-        if x.get_type() != y.get_type() {
-            return false;
-        }
-
-        match (x.variant(), y.variant()) {
-            // 2. If Type(x) is Number or BigInt, then
-            //    a. Return ! Type(x)::SameValue(x, y).
-            (JsVariant::BigInt(x), JsVariant::BigInt(y)) => JsBigInt::same_value(&x, &y),
-            (JsVariant::Float64(x), JsVariant::Float64(y)) => Number::same_value(x, y),
-            (JsVariant::Float64(x), JsVariant::Integer32(y)) => Number::same_value(x, f64::from(y)),
-            (JsVariant::Integer32(x), JsVariant::Float64(y)) => Number::same_value(f64::from(x), y),
-            (JsVariant::Integer32(x), JsVariant::Integer32(y)) => x == y,
-
-            // 3. Return ! SameValueNonNumeric(x, y).
-            (_, _) => Self::same_value_non_numeric(x, y),
-        }
+        Self::compare_typed(x, y, Number::same_value, JsBigInt::same_value)
     }
 
     /// The internal comparison abstract operation `SameValueZero(x, y)`,
@@ -214,40 +208,6 @@ impl JsValue {
     /// [spec]: https://tc39.es/ecma262/#sec-samevaluezero
     #[must_use]
     pub fn same_value_zero(x: &Self, y: &Self) -> bool {
-        if x.get_type() != y.get_type() {
-            return false;
-        }
-
-        match (x.variant(), y.variant()) {
-            // 2. If Type(x) is Number or BigInt, then
-            //    a. Return ! Type(x)::SameValueZero(x, y).
-            (JsVariant::BigInt(x), JsVariant::BigInt(y)) => JsBigInt::same_value_zero(&x, &y),
-
-            (JsVariant::Float64(x), JsVariant::Float64(y)) => Number::same_value_zero(x, y),
-            (JsVariant::Float64(x), JsVariant::Integer32(y)) => {
-                Number::same_value_zero(x, f64::from(y))
-            }
-            (JsVariant::Integer32(x), JsVariant::Float64(y)) => {
-                Number::same_value_zero(f64::from(x), y)
-            }
-            (JsVariant::Integer32(x), JsVariant::Integer32(y)) => x == y,
-
-            // 3. Return ! SameValueNonNumeric(x, y).
-            (_, _) => Self::same_value_non_numeric(x, y),
-        }
-    }
-
-    fn same_value_non_numeric(x: &Self, y: &Self) -> bool {
-        debug_assert_eq!(x.get_type(), y.get_type());
-        match (x.variant(), y.variant()) {
-            (JsVariant::Null, JsVariant::Null) | (JsVariant::Undefined, JsVariant::Undefined) => {
-                true
-            }
-            (JsVariant::String(x), JsVariant::String(y)) => x == y,
-            (JsVariant::Boolean(x), JsVariant::Boolean(y)) => x == y,
-            (JsVariant::Object(x), JsVariant::Object(y)) => JsObject::equals(&x, &y),
-            (JsVariant::Symbol(x), JsVariant::Symbol(y)) => x == y,
-            _ => false,
-        }
+        Self::compare_typed(x, y, Number::same_value_zero, JsBigInt::same_value_zero)
     }
 }

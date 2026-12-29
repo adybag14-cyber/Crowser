@@ -8,6 +8,37 @@ pub use encoding::{DecodedDocument, EncodingSource, decode_document};
 
 use catpaw_net::{NetClient, NetError, Response, Url};
 
+/// Build the parser input for a decoded text navigation. This applies
+/// equally to top-level requests and embedded HTTP responses. Preserve
+/// the original decoded bytes for inspection and downloads.
+pub fn document_markup<'a>(text: &'a str, mime: &str) -> std::borrow::Cow<'a, str> {
+    if !matches!(
+        mime,
+        "text/plain" | "text/markdown" | "text/csv" | "application/json"
+    ) {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut html = String::with_capacity(text.len().saturating_add(24));
+    html.push_str("<pre wrap>\n");
+    // The parser consumes the first newline after a pre start tag.
+    // Copy the document's own first line break as normal text.
+    let mut start = 0;
+    for (i, b) in text.bytes().enumerate() {
+        let entity = match b {
+            b'&' => "&amp;",
+            b'<' => "&lt;",
+            b'>' => "&gt;",
+            _ => continue,
+        };
+        html.push_str(&text[start..i]);
+        html.push_str(entity);
+        start = i + 1;
+    }
+    html.push_str(&text[start..]);
+    html.push_str("</pre>");
+    std::borrow::Cow::Owned(html)
+}
+
 /// A fetched, decoded HTML document.
 #[derive(Debug)]
 pub struct FetchedDocument {
@@ -19,6 +50,13 @@ impl FetchedDocument {
     /// The final URL after redirects.
     pub fn url(&self) -> &Url {
         &self.response.url
+    }
+
+    pub fn document_markup(&self) -> std::borrow::Cow<'_, str> {
+        document_markup(
+            self.html(),
+            self.response.mime_essence().as_deref().unwrap_or_default(),
+        )
     }
 
     pub fn html(&self) -> &str {

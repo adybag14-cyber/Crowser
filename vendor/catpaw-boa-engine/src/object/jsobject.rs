@@ -122,6 +122,17 @@ pub(crate) struct VTableObject<T: NativeObject + ?Sized> {
 }
 
 impl JsObject {
+    /// Test the Annex B slot without invoking any user-defined property.
+    #[cfg(feature = "annex-b")]
+    #[inline]
+    pub(crate) fn is_html_dda(&self) -> bool {
+        self.is_callable()
+            && (self.is::<crate::builtins::is_html_dda::IsHTMLDDA>()
+                || self
+                    .downcast_ref::<crate::builtins::proxy::Proxy>()
+                    .is_some_and(|data| data.is_html_all()))
+    }
+
     /// Converts the `JsObject` into a raw pointer to its inner `GcBox<ErasedVTableObject>`.
     #[cfg(not(feature = "jsvalue-enum"))]
     pub(crate) fn into_raw(self) -> NonNull<GcBox<ErasedVTableObject>> {

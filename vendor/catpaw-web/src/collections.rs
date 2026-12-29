@@ -42,6 +42,11 @@ pub enum ListSource {
         root: NodeId,
         kind: DocumentKind,
     },
+    /// A live multi-match from HTMLAllCollection.
+    AllNamed {
+        root: NodeId,
+        name: String,
+    },
     /// `document[name]` when several elements share the name.
     DocumentNamed {
         root: NodeId,
@@ -49,6 +54,8 @@ pub enum ListSource {
     },
     /// `form.elements`.
     FormControls(NodeId),
+    /// Every listed descendant of a fieldset, irrespective of form owner.
+    FieldsetControls(NodeId),
     /// Labels for an individual form-associated control.
     Labels(NodeId),
     /// `select.options`.
@@ -148,6 +155,88 @@ fn table_items(dom: &Dom, root: NodeId, bodies: bool) -> Vec<NodeId> {
     head
 }
 
+/// Legacy document-wide lookup never descends into shadow trees.
+/// Only the historical name-bearing HTML element types expose names.
+/// All elements, including foreign content, expose nonempty ids.
+fn all_element_name(element: &catpaw_dom::ElementData) -> Option<&str> {
+    if element.is_html()
+        && matches!(
+            &*element.name.local,
+            "a" | "button"
+                | "embed"
+                | "form"
+                | "frame"
+                | "frameset"
+                | "iframe"
+                | "img"
+                | "input"
+                | "map"
+                | "meta"
+                | "object"
+                | "select"
+                | "textarea"
+        )
+    {
+        element.attr("name")
+    } else {
+        None
+    }
+}
+
+pub fn fieldset_elements(page: &PageState, root: NodeId) -> ObjectId {
+    html_collection(page, ListSource::FieldsetControls(root))
+}
+
+pub fn fieldset_form(page: &PageState, root: NodeId) -> Option<NodeId> {
+    crate::forms::form_owner(&page.dom.borrow(), root)
+}
+
+pub fn all_elements(page: &PageState, root: NodeId) -> ObjectId {
+    html_collection(
+        page,
+        ListSource::TagName {
+            root,
+            name: "*".into(),
+        },
+    )
+}
+
+pub fn all_element_keys(page: &PageState, root: NodeId) -> Vec<String> {
+    let dom = page.dom.borrow();
+    if !dom.contains(root) {
+        return Vec::new();
+    }
+    let mut keys = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for el in dom.descendants(root).filter_map(|id| dom.element(id)) {
+        for name in [el.id(), all_element_name(el)].into_iter().flatten() {
+            if !name.is_empty() && seen.insert(name) {
+                keys.push(name.into());
+            }
+        }
+    }
+    keys
+}
+
+pub enum AllResult {
+    Empty,
+    Single(NodeId),
+    Many(ObjectId),
+}
+
+pub fn all_named(page: &PageState, root: NodeId, name: String) -> AllResult {
+    if name.is_empty() {
+        return AllResult::Empty;
+    }
+    let source = ListSource::AllNamed { root, name };
+    let items = compute(&page.dom.borrow(), &source);
+    match items.as_slice() {
+        [] => AllResult::Empty,
+        [id] => AllResult::Single(*id),
+        _ => AllResult::Many(html_collection(page, source)),
+    }
+}
+
 fn compute(dom: &Dom, source: &ListSource) -> Vec<NodeId> {
     match source {
         ListSource::Static | ListSource::SelectedOptions(_) => Vec::new(),
@@ -242,6 +331,19 @@ fn compute(dom: &Dom, source: &ListSource) -> Vec<NodeId> {
                 .filter(|&n| dom.element(n).is_some_and(|el| kind.matches(el)))
                 .collect()
         }
+        ListSource::AllNamed { root, name } => {
+            if !dom.contains(*root) || name.is_empty() {
+                return Vec::new();
+            }
+            dom.descendants(*root)
+                .filter(|&id| {
+                    dom.element(id).is_some_and(|el| {
+                        el.id() == Some(name.as_str())
+                            || all_element_name(el) == Some(name.as_str())
+                    })
+                })
+                .collect()
+        }
         ListSource::DocumentNamed { root, name } => {
             crate::document::named_elements(dom, *root, name)
         }
@@ -253,6 +355,29 @@ fn compute(dom: &Dom, source: &ListSource) -> Vec<NodeId> {
                 .filter(|&n| {
                     dom.is_html_element(n, "label")
                         && crate::forms::labeled_control(dom, n) == Some(*el)
+                })
+                .collect()
+        }
+        ListSource::FieldsetControls(root) => {
+            if !dom.contains(*root) {
+                return Vec::new();
+            }
+            dom.descendants(*root)
+                .filter(|&id| {
+                    dom.element(id).is_some_and(|el| {
+                        el.is_html()
+                            && (el.form_associated
+                                || matches!(
+                                    &*el.name.local,
+                                    "button"
+                                        | "fieldset"
+                                        | "input"
+                                        | "object"
+                                        | "output"
+                                        | "select"
+                                        | "textarea"
+                                ))
+                    })
                 })
                 .collect()
         }
