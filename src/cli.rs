@@ -43,7 +43,7 @@ Browser
 Capture
   --viewport WIDTHxHEIGHT  --width N  --height N  --scale N  --full-page
   --format png|jpeg|csv|json  --quality 1..100  --transparent  --fixed-font NAME
-  --paper letter|legal|A4|A3|WxH  --margin LENGTHS  --page-ranges RANGES
+  --paper letter|legal|A4|A3|WxH|'W H'  --margin LENGTHS  --page-ranges RANGES
   --landscape  --print-background  --header-footer  --outline"#;
 fn cookie_input(raw: &str) -> Result<V> {
     if let Ok(v) = serde_json::from_str(raw) {

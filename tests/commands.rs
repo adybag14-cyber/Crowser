@@ -16807,3 +16807,202 @@ fn literal_switch_keeps_strict_keys_default_fallthrough_and_nonliteral_order() {
         ])
     );
 }
+
+#[test]
+fn disposable_stacks_capture_methods_move_resources_and_preserve_suppression() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (() => {
+          const log = [], source = new DisposableStack(), old = { [Symbol.dispose]() {
+            log.push(this === old ? 'old' : 'wrong'); throw 'outer';
+          }};
+          const same = source.use(old) === old;
+          old[Symbol.dispose] = () => log.push('new');
+          const value = source.adopt(6, v => { log.push(v); throw undefined; });
+          source.defer(() => { log.push('inner'); throw 'first'; });
+          const live = source.move();
+          const disposed = [source.disposed, live.disposed];
+          let error;
+          try { live[Symbol.dispose](); } catch(e) { error = e; }
+          live.dispose();
+          try { source.defer(9); } catch(e) { log.push(e.name); }
+          try { DisposableStack.prototype.dispose.call({}); } catch(e) { log.push(e.name); }
+          const custom = SuppressedError(2, 3, {toString(){return 'example'}}, {cause:'ignore'});
+          return [same, value, disposed, live.disposed, log, error instanceof SuppressedError,
+            error.error, error.suppressed.error === undefined, error.suppressed.suppressed,
+            custom instanceof Error, custom.message, custom.error, custom.suppressed, 'cause' in custom,
+            Object.keys(custom), DisposableStack.prototype.dispose === DisposableStack.prototype[Symbol.dispose]];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            true,
+            6,
+            [true, false],
+            true,
+            ["inner", 6, "old", "ReferenceError", "TypeError"],
+            true,
+            "outer",
+            true,
+            "first",
+            true,
+            "example",
+            2,
+            3,
+            false,
+            [],
+            true
+        ])
+    );
+}
+
+#[test]
+fn async_stack_awaits_in_reverse_order_and_does_not_assimilate_sync_return() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (async () => {
+          const out = [], stack = new AsyncDisposableStack();
+          stack.use(null);
+          stack.use({[Symbol.dispose](){out.push("sync");return {then(){throw "unexpected";}}}});
+          stack.adopt(12, async x => {out.push(x); await 0; out.push(-x); throw 'second';});
+          stack.use({[Symbol.asyncDispose](){out.push('called'); return Promise.reject('first');}});
+          const moved = stack.move(), promise = moved[Symbol.asyncDispose]();
+          out.push(moved.disposed, stack.disposed);
+          try {await promise;} catch(e) {out.push(e instanceof SuppressedError, e.error, e.suppressed);}
+          await moved.disposeAsync();
+          const rejected = AsyncDisposableStack.prototype.disposeAsync.call(new DisposableStack());
+          try {await rejected;}catch(e) {out.push(e.name);}
+          return out;
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            "called",
+            true,
+            true,
+            12,
+            -12,
+            "sync",
+            true,
+            "second",
+            "first",
+            "TypeError"
+        ])
+    );
+}
+
+#[test]
+fn disposable_method_getters_can_reenter_and_move_the_original_stack() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (() => {
+          const log = [], holder = new DisposableStack();
+          let moved;
+          holder.use({get [Symbol.dispose]() {
+            moved = holder.move();
+            return function(){log.push('moved');};
+          }});
+          moved.dispose();
+          const a = new DisposableStack();
+          a.defer(() => {a.dispose(); log.push(a.disposed);});
+          a.dispose();
+          return log;
+        })()
+    "###,
+    ]);
+    assert_eq!(result, json!(["moved", true]));
+}
+
+#[test]
+fn iterator_disposal_forwards_return_without_exposing_the_result() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (async () => {
+          const log = [], iterator = (function*(){try {yield 2;} finally {log.push(3);}})();
+          log.push(iterator.next().value);
+          const a = iterator[Symbol.dispose]();
+          const async = (async function*(){try {yield 4;} finally {await 1; log.push(5);}})();
+          log.push((await async.next()).value);
+          const b = await async[Symbol.asyncDispose]();
+          try {await async[Symbol.asyncDispose].call({return(){throw 'oops'}});} catch(e) {log.push(e);}
+          return [a === undefined, b === undefined, log];
+        })()
+    "###,
+    ]);
+    assert_eq!(result, json!([true, true, [2, 3, 4, 5, "oops"]]));
+}
+
+#[test]
+fn custom_paper_accepts_css_lengths_including_px_before_a_separator() {
+    for size in [
+        "5in 3in",
+        "  5in   3in ",
+        "360pt x 216pt",
+        "480px 288px",
+        "480pxx288px",
+        "480x288",
+    ] {
+        let bytes = run(&[
+            "pdf",
+            "--html",
+            "<p>Page</p>",
+            "--paper",
+            size,
+            "--margin",
+            "0.5in",
+            "--print-background",
+        ]);
+        let body = String::from_utf8_lossy(&bytes);
+        assert!(body.contains("/MediaBox [0 0 360 216]"), "{size}");
+    }
+}
+
+#[test]
+fn frame_constructors_use_the_same_intrinsics_as_their_dynamic_functions() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (() => {
+          const frame = document.body.appendChild(document.createElement("iframe"));
+          const child = frame.contentWindow;
+          const NewTarget = new child.Function();
+          NewTarget.prototype = undefined;
+          const mismatches = [];
+          for (const name of ["AsyncDisposableStack","DisposableStack","SuppressedError","EvalError",
+                "FinalizationRegistry","WeakRef","Proxy","Iterator","Atomics","Temporal","SharedArrayBuffer"]) {
+            const intrinsic = child.Function("return " + name)();
+            if (intrinsic === window[name] || intrinsic !== child[name]) mismatches.push(name);
+          }
+          for (const name of ["DisposableStack","AsyncDisposableStack","SuppressedError","EvalError"]) {
+            const value = Reflect.construct(window[name], [], NewTarget);
+            if (Object.getPrototypeOf(value) !== child[name].prototype) mismatches.push("proto " + name);
+          }
+          return mismatches;
+        })()
+    "###,
+    ]);
+    assert_eq!(result, json!([]));
+}

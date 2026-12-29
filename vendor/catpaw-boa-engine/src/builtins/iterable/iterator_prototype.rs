@@ -42,6 +42,11 @@ impl IntrinsicObject for Iterator {
             .build();
         let builder = BuiltInBuilder::with_intrinsic::<Self>(realm)
             .static_method(|v, _, _| Ok(v.clone()), JsSymbol::iterator(), 0)
+            .static_method(
+                crate::builtins::disposable::iterator_dispose,
+                JsSymbol::dispose(),
+                0,
+            )
             .static_method(Self::map, js_string!("map"), 1)
             .static_method(Self::filter, js_string!("filter"), 1)
             .static_method(Self::take, js_string!("take"), 1)

@@ -48,15 +48,24 @@ fn stream(attrs: &str, data: &[u8]) -> Vec<u8> {
     buf
 }
 pub fn print(tab: &Tab, j: &Job) -> Result<Vec<u8>> {
-    let (mut w, mut h) = match j.paper.to_ascii_lowercase().as_str() {
+    let (mut w, mut h) = match j.paper.trim().to_ascii_lowercase().as_str() {
         "letter" => (612., 792.),
         "legal" => (612., 1008.),
         "a4" => (595.28, 841.89),
         "a3" => (841.89, 1190.55),
         other => {
-            let (a, b) = other
-                .split_once('x')
-                .context("bad_request: invalid paper size")?;
+            // A CSS pair may use whitespace. In WxH form, the x in a px
+            // suffix belongs to the unit, never to the separator.
+            let (a, b) = if let Some((offset, _)) = other
+                .match_indices('x')
+                .find(|(i, _)| !other[..*i].ends_with('p'))
+            {
+                (&other[..offset], &other[offset + 1..])
+            } else {
+                other
+                    .split_once(char::is_whitespace)
+                    .context("bad_request: invalid paper size")?
+            };
             (length(a)?, length(b)?)
         }
     };
