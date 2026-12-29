@@ -884,10 +884,12 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 
 - [ ] Complete the matched dev.12 and dev.13 comparisons, keeping the original attempts and all repeats. Verify the dev.12 corner diagnostic against both versions that drew visible output.
 - [ ] Compare the typed-array and assignment paths in the optimized dev.14 browser. Verify the restored styling, navigation and import cases in the full run.
-- [ ] Measure the cost of repeated commands and one batched script with the same inputs. Use the observations and framework profiles for the final performance changes.
+- [x] Measure the cost of repeated commands and one batched script with the same inputs. Use the observations and framework profiles for the final performance changes.
 - [ ] Check the current engine on all controller, interaction and framework operations. Run independent 100-pair and 1,000-pair command-line and HTTP comparisons. Report the remaining individual Blood and Chrome passes.
 - [ ] Publish the final results and fast-forward the verified source on main. Remove only generated caches and obsolete diagnostic binaries and remeasure available storage.
 
 - [x] Validate the final dev.14 source under both the root suite and 68 DOM, style, layout and web library tests. Keep style invalidation for actual upgrades and compare their geometry to Chrome.
 
 - [x] Publish [dev.12 WPT](bench/wpt/0.3.1-dev.12/RECHECK.md), [retries](bench/wpt/0.3.1-dev.12/REGRESSIONS.md), [visible corner results](bench/wpt/0.3.1-dev.12/CORNERS.md), [IndexedDB repeats](bench/wpt/0.3.1-dev.12/indexed-db/REPEAT.md) and [DevTools timing](bench/dev/0.3.1-dev.12-cdp-latency.md). Compare main with the measured source.
+
+- [x] Publish [dev.13 heavy interactions](bench/js/0.3.1-dev.13/README.md), [paired changes](bench/js/0.3.1-dev.13/PAIRED.md), [controller compatibility](bench/dev/0.3.1-dev.13-protocol.json) and the [batching experiment](bench/js/0.3.1-dev.13/ROUND-TRIPS.md).

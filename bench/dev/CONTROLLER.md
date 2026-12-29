@@ -1,5 +1,11 @@
 # Browser client compatibility
 
+## 0.3.1-dev.13
+
+[Native cbc8121](https://github.com/adybag14-cyber/Crowser/commit/cbc81213e4fef841010e6808f54c09bc3d52db25) preserved [every controller outcome](0.3.1-dev.13-protocol.json). It passed 356/360 by default and 359 with explicit local file access, compared with 345 for Blood and 359 for Chrome. The remaining assertion checks the browser identity.
+
+[Creating and laying out 1,000 rows](../js/0.3.1-dev.13/PAIRED-INTERACTIONS.md) improved from 16.69 to 15.25 ms over 48 pairs with dev.12. In [paired framework measurements](../js/0.3.1-dev.13/PAIRED.md), Svelte filtering was slower at 29.88 ms against 25.33 ms. The other 19 pairs were inconclusive. The [round-trip study](../js/0.3.1-dev.13/ROUND-TRIPS.md) shows how batching the same script operations affected measured times.
+
 ## 0.3.1-dev.12
 
 [Native d879a36](https://github.com/adybag14-cyber/Crowser/commit/d879a36eb24ea3b34825eb978fd04fa55f58dac6) preserved all [360 controller outcomes](0.3.1-dev.12-protocol.json) from 0.3.0. Default settings passed 356. Explicit file access passed 359. Blood passed 345 and Chrome passed 359. The remaining assertion with file access checks browser identity.

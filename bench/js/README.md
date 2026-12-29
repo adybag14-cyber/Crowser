@@ -161,4 +161,6 @@ Use the same isolated loopback lab and dependencies as the interaction trial. Th
 
 ```sh
 node bench/js/round_trips.mjs "$BINARY" "bench/js/$VERSION/round-trips.json" 1001 12 6
+python3 -B bench/js/round_trip_report.py "$VERSION"
+python3 -B bench/js/round_trip_report.py "$VERSION" --check
 ```
