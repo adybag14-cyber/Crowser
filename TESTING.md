@@ -276,3 +276,7 @@ The direct wire test now exercises failed and successful requests, restricted an
 Run the dev.133 verification commands above with version `0.3.0-dev.135`. The native WPT, client and timing executable has SHA-256 `b0c99a0198a9afaeeabef4c536e7f4ae5f0787f674eb05302bb625b60bc4ad8f`. It was compiled from 6942aa0 using the same Rust 1.99.0 toolchain and CPU-specific settings as dev.133.
 
 The dev.134 directory results remain available for diagnostics. That candidate failed the upstream depth test during native parsing. It was excluded from release and full WPT history. Dev.135 also checks nested dynamic scripts and regular expressions. The native and musl Linux x64 executables both passed 45/49 upstream smoke checks. All five depth modes completed without a timeout or stack overflow. The screenshot succeeded. Four checks still reported TypeError during cross-frame calls in CLI evaluation, HTTP, WebDriver and CDP.
+
+## Second timing trial
+
+The [repeat](bench/dev/0.3.0-recheck.md) uses the same binaries, 26 CLI and HTTP jobs, 1,000 pairs per job and four warmups. Run `bench/compare.py` with these settings and write `bench/dev/0.3.0-recheck.json`. Repeat [the DevTools procedure](tests/wpt/README.md#three-way-cdp-timing) under a separate label for 300 rounds and 12 warmups. Copy the results to `bench/dev/0.3.0-cdp-recheck.json`. Generate the comparison with `python3 -B bench/dev/timing_recheck.py` and add `--check` to validate the saved report. Keep the original timing files for comparison.

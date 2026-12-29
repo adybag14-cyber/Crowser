@@ -2,6 +2,19 @@
 
 Source snapshot [7930f96](https://github.com/context-dot-dev/blood-browser/tree/7930f96fe879378198cea02b83ea434246986418), reference executable v0.1.1 on Linux x86-64. Target a standalone Cargo build with no runtime dependency on Blood, Node or Chromium.
 
+## Heavy JavaScript rendering · 29 December 2026
+
+The follow-up runs from 01:51 to 17:51 UTC. Keep the Rust browser independent, and compare it to the published Blood 0.1.1 binary and Chrome for Testing 151.0.7922.108. Preserve v0.3.0 as a measured baseline. Test local applications and real script work, checking the resulting DOM, text, geometry and pixels before ranking speed. A timeout, error, missing frame or incorrect result cannot win a job.
+
+- [x] Keep the [post-sprint 0.3.0 timing repeat](bench/dev/0.3.0-recheck.md) with its original measurements.
+- [ ] Establish script-heavy browser workloads that run unchanged on all three engines, including pinned framework applications.
+- [ ] Measure JavaScript execution separately from navigation, parsing, DOM wrappers, event delivery, layout, rendering and image encoding. Use profiles and scaling measurements to choose changes.
+- [ ] Improve the most expensive paths in the independent engine. Retain realm isolation, getters, event order, mutation observers and page budgets. Validate speedups with changed inputs and repeat use.
+- [ ] Recheck the eight existing controller operations, comparable CLI and HTTP jobs, application outcomes, image equality, upstream clients and the 50,743 selected WPT IDs. Keep clear gains, regressions and remaining Blood and Chrome advantages visible.
+- [ ] Use one reusable build directory, push measured checkpoints, clear generated build storage and leave source and evidence available.
+
+Blood leads the initial build in seven persistent browser operations. Crowser leads on the eight-operation latency study against Chrome in that first trial, but misses 3,349 functional and 5,279 visual files from Chrome’s fresh run. Improving both performance and per-file compatibility remains the target.
+
 ## 0.3.0 sprint · 28–29 December 2026
 
 The sprint runs from 13:48 UTC to 01:48 UTC. Keep the Rust engine independent. The target for a full release is 0.3.0. Reuse one mutable build tree for development and retire intermediate binaries once their results have been recorded.

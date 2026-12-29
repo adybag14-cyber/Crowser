@@ -34,18 +34,19 @@ Crowser passed **356 of 360** upstream client cases by default, up from 305 in d
 
 ### Linux x64 performance
 
-On an Intel Core i9-10980HK the [native build](bench/dev/0.3.0-repeat.md) was faster than Blood on **23 of 24 comparable CLI and HTTP jobs** at 1,000 pairs per job. The other result was inconclusive. Neither PDF job has equivalent output, so both are unranked.
+On an Intel Core i9-10980HK, Crowser won **24 of 24 comparable CLI and HTTP jobs** in the [post-sprint timing repeat](bench/dev/0.3.0-recheck.md). The first [1,000-pair trial](bench/dev/0.3.0-repeat.md) gave Crowser 23 wins, with Markdown startup inconclusive. Neither PDF job has equivalent output, so both are unranked.
 
 | Crowser build | Pairs per job | Faster | Slower | Inconclusive |
 | --- | ---: | ---: | ---: | ---: |
 | [Native CPU](bench/dev/0.3.0.md) | 100 | 21 | 0 | 3 |
-| [Native CPU](bench/dev/0.3.0-repeat.md) | 1,000 | 23 | 0 | 1 |
+| [Native CPU, first trial](bench/dev/0.3.0-repeat.md) | 1,000 | 23 | 0 | 1 |
+| [Native CPU, repeat](bench/dev/0.3.0-recheck.md) | 1,000 | 24 | 0 | 0 |
 | [Linux glibc download](bench/dev/0.3.0-portable.md) | 100 | 23 | 0 | 1 |
 | [Linux musl download](bench/dev/0.3.0-portable.md) | 100 | 24 | 0 | 0 |
 
-Fetching HTML from loopback in a new process took 5.155 ms for Crowser and 6.578 ms for Blood in the 1,000-pair run. That job had favored Blood in dev.135. A [separate 5,000-pair follow-up](bench/dev/0.3.0-markdown.md) on Markdown startup favored Crowser by a smaller margin.
+Fetching HTML from loopback in a new process took 5.155 ms for Crowser and 6.578 ms for Blood in the first 1,000-pair run. The repeat measured 5.096 and 6.470 ms respectively. That job had favored Blood in dev.135. A [separate 5,000-pair follow-up](bench/dev/0.3.0-markdown.md) on Markdown startup favored Crowser by a smaller margin.
 
-In the [three-way DevTools study](bench/dev/0.3.0-cdp-latency.md), Crowser was faster than Chrome on all eight operations and faster than Blood on one. Blood led on the other seven. The 300 rounds measured local navigation, JS, DOM, layout and screenshot operations with persistent connections. These results describe those workloads on one machine.
+In the [three-way DevTools study](bench/dev/0.3.0-cdp-latency.md), Crowser was faster than Chrome on all eight operations and faster than Blood on one. Blood led on the other seven. The [second trial](bench/dev/0.3.0-recheck.md) confirmed all eight advantages over Chrome and seven losses to Blood. Expression evaluation was inconclusive against Blood. Each set of 300 rounds measured local navigation, JS, DOM, layout and screenshot operations with persistent connections. These results describe those workloads on one machine.
 
 ## Downloads
 
