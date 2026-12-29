@@ -449,6 +449,13 @@ impl SharedShape {
         None
     }
 
+    pub(crate) fn has_enumerable_string(&self) -> bool {
+        self.property_table()
+            .inner()
+            .borrow()
+            .has_enumerable_string(self.property_count() as usize)
+    }
+
     /// Gets all keys first strings then symbols in creation order.
     pub(crate) fn keys(&self) -> Vec<PropertyKey> {
         let property_table = self.property_table().inner().borrow();

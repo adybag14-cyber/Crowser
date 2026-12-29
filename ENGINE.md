@@ -903,3 +903,11 @@ JSON object templates are local to a single parse and bounded by record count an
 ### Array sorting and callbacks
 
 Dense arrays can be read as ordinary own values. The engine checks storage again after comparator calls before using a bulk writeback. A sparse array, accessor or proxy follows property semantics. Stable merging reorders indices in one reusable workspace. The final permutation moves each JavaScript value without repeatedly cloning the entire list. Array callbacks keep the usual argument order and receiver.
+
+### Framework performance baseline
+
+The framework harness compares the production releases in the pinned dependency tree using CDP and a fixed local origin. It verifies 1,000 keyed items through updating, moving, filtering and restoring rows. [Stable results](bench/js/0.3.0/FRAMEWORKS.md) record the complete first pass. Profiling uses a different binary with frame pointers and a separate path, so profiling overhead never enters the ranked table.
+
+### Property enumeration
+
+The iterator record holds private state over the current receiver. Suspending a generator keeps that state alive. Enumeration reads the current descriptor before yielding a key, including inherited keys behind proxies. Enumerable indices are ordered by the property map. The ordinary shape path skips a terminal prototype only if it has no enumerable string or indexed properties. Breaking out of the loop does not call a page-defined iterator return method.

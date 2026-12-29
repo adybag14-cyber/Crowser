@@ -310,7 +310,7 @@ impl IteratorReturn {
             return Ok(());
         };
 
-        if record.done() {
+        if record.done() || record.is_for_in() {
             context.vm.set_register(called.into(), false.into());
             return Ok(());
         }

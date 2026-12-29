@@ -228,6 +228,12 @@ impl UniqueShape {
         Self::new(prototype, property_table)
     }
 
+    pub(crate) fn has_enumerable_string(&self) -> bool {
+        self.property_table()
+            .borrow()
+            .has_enumerable_string(usize::MAX)
+    }
+
     /// Gets all keys first strings then symbols in creation order.
     pub(crate) fn keys(&self) -> Vec<PropertyKey> {
         self.property_table().borrow().keys()

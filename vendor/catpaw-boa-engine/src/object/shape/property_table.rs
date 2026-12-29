@@ -21,6 +21,13 @@ impl PropertyTableInner {
         }
     }
 
+    pub(crate) fn has_enumerable_string(&self, limit: usize) -> bool {
+        self.keys.iter().take(limit).any(|(key, slot)| {
+            matches!(key, PropertyKey::String(_))
+                && slot.attributes.contains(SlotAttributes::ENUMERABLE)
+        })
+    }
+
     /// Returns all the keys, in insertion order.
     pub(crate) fn keys(&self) -> Vec<PropertyKey> {
         self.keys_cloned_n(self.keys.len() as u32)

@@ -6,16 +6,14 @@
 //! [spec]: https://tc39.es/ecma262/#sec-for-in-iterator-objects
 
 use crate::{
-    Context, JsData, JsResult, JsString, JsValue, NativeFunction,
-    builtins::iterable::create_iter_result_object,
-    error::JsNativeError,
-    js_string,
-    object::{FunctionObjectBuilder, JsObject, internal_methods::InternalMethodPropertyContext},
+    Context, JsResult, JsValue,
+    object::{
+        JsObject, internal_methods::InternalMethodPropertyContext, shape::slot::SlotAttributes,
+    },
     property::PropertyKey,
 };
 use boa_gc::{Finalize, Trace};
 use rustc_hash::FxHashSet;
-use std::collections::VecDeque;
 
 /// The `ForInIterator` object represents an iteration over some specific object.
 /// It implements the iterator protocol.
@@ -24,115 +22,95 @@ use std::collections::VecDeque;
 ///  - [ECMAScript reference][spec]
 ///
 /// [spec]: https://tc39.es/ecma262/#sec-for-in-iterator-objects
-#[derive(Debug, Clone, Finalize, Trace, JsData)]
+#[derive(Debug, Default, Clone, Finalize, Trace)]
 pub(crate) struct ForInIterator {
-    object: JsValue,
-    visited_keys: FxHashSet<JsString>,
-    remaining_keys: VecDeque<JsString>,
-    object_was_visited: bool,
+    // PropertyKey holds only a ref-counted string, symbol or integer.
+    // The receiver and its prototypes below are GC-managed and traced.
+    #[unsafe_ignore_trace]
+    visited_keys: FxHashSet<PropertyKey>,
+    #[unsafe_ignore_trace]
+    remaining_keys: Vec<PropertyKey>,
+    snapshot: bool,
+    prototypes: FxHashSet<JsObject>,
 }
 
 impl ForInIterator {
-    fn new(object: JsValue) -> Self {
-        Self {
-            object,
-            visited_keys: FxHashSet::default(),
-            remaining_keys: VecDeque::default(),
-            object_was_visited: false,
-        }
-    }
-
-    /// `CreateForInIterator( object )`
-    ///
-    /// Creates a new iterator over the given object.
-    ///
-    /// Returns the iterator object and its `next` method as a pair,
-    /// avoiding the need to look up `next` through the prototype chain.
-    ///
-    /// More information:
-    ///  - [ECMA reference][spec]
-    ///
-    /// [spec]: https://tc39.es/ecma262/#sec-createforiniterator
-    pub(crate) fn create_for_in_iterator(
-        object: JsValue,
-        context: &Context,
-    ) -> (JsObject, JsValue) {
-        let iterator = JsObject::from_proto_and_data_with_shared_shape(
-            context.root_shape(),
-            context.intrinsics().constructors().iterator().prototype(),
-            Self::new(object),
-        )
-        .upcast();
-
-        let next_method =
-            FunctionObjectBuilder::new(context.realm(), NativeFunction::from_fn_ptr(Self::next))
-                .name(js_string!("next"))
-                .length(0)
-                .build();
-
-        (iterator, next_method.into())
-    }
-
-    /// %ForInIteratorPrototype%.next( )
-    ///
-    /// Gets the next result in the object.
-    ///
-    /// More information:
-    ///  - [ECMA reference][spec]
-    ///
-    /// [spec]: https://tc39.es/ecma262/#sec-%foriniteratorprototype%.next
-    pub(crate) fn next(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-        let object = this.as_object();
-        let mut iterator = object
-            .as_ref()
-            .and_then(|o| o.downcast_mut::<Self>())
-            .ok_or_else(|| JsNativeError::typ().with_message("`this` is not a ForInIterator"))?;
-        let mut object = iterator.object.to_object(context)?;
+    /// Enumerate the keys of each object once, but reread whether each
+    /// property exists and is enumerable as the loop advances. This keeps
+    /// deletions, non-enumerable shadows and proxy traps observable.
+    pub(crate) fn advance(
+        &mut self,
+        object: &mut JsObject,
+        context: &mut Context,
+    ) -> JsResult<Option<JsValue>> {
         loop {
-            if !iterator.object_was_visited {
-                let keys = object
-                    .__own_property_keys__(&mut InternalMethodPropertyContext::new(context))?;
-                for k in keys {
-                    match k {
-                        PropertyKey::String(ref k) => {
-                            iterator.remaining_keys.push_back(k.clone());
-                        }
-                        PropertyKey::Index(i) => {
-                            iterator.remaining_keys.push_back(i.get().into());
-                        }
-                        PropertyKey::Symbol(_) => {}
-                    }
-                }
-                iterator.object_was_visited = true;
-            }
-            while let Some(r) = iterator.remaining_keys.pop_front() {
-                if !iterator.visited_keys.contains(&r)
-                    && let Some(desc) = object.__get_own_property__(
-                        &PropertyKey::from(r.clone()),
-                        &mut InternalMethodPropertyContext::new(context),
-                    )?
+            if !self.snapshot {
+                let keys = if object.is_ordinary()
+                    && object
+                        .borrow()
+                        .properties()
+                        .index_property_keys()
+                        .next()
+                        .is_none()
                 {
-                    iterator.visited_keys.insert(r.clone());
-                    if desc.expect_enumerable() {
-                        return Ok(create_iter_result_object(JsValue::new(r), false, context));
+                    object.borrow().shape().keys()
+                } else {
+                    object
+                        .__own_property_keys__(&mut InternalMethodPropertyContext::new(context))?
+                };
+                self.remaining_keys = keys;
+                self.remaining_keys.reverse();
+                self.snapshot = true;
+            }
+            while let Some(key) = self.remaining_keys.pop() {
+                if matches!(key, PropertyKey::Symbol(_)) || self.visited_keys.contains(&key) {
+                    continue;
+                }
+                let enumerable = if object.is_ordinary() && matches!(key, PropertyKey::String(_)) {
+                    object
+                        .borrow()
+                        .shape()
+                        .lookup(&key)
+                        .map(|s| s.attributes.contains(SlotAttributes::ENUMERABLE))
+                } else {
+                    object
+                        .__get_own_property__(
+                            &key,
+                            &mut InternalMethodPropertyContext::new(context),
+                        )?
+                        .map(|d| d.expect_enumerable())
+                };
+                if let Some(enumerable) = enumerable {
+                    self.visited_keys.insert(key.clone());
+                    if enumerable {
+                        return Ok(Some(key.into()));
                     }
                 }
             }
-            let proto = object.prototype().clone();
-            match proto {
-                Some(o) => {
-                    object = o;
-                }
-                _ => {
-                    return Ok(create_iter_result_object(
-                        JsValue::undefined(),
-                        true,
-                        context,
-                    ));
+            let Some(proto) = object.__get_prototype_of__(context)? else {
+                return Ok(None);
+            };
+            // A plain terminal prototype often has only non-enumerable
+            // built-ins. There is no ancestor for these properties to hide.
+            if proto.is_ordinary() && proto.prototype().is_none() {
+                let object = proto.borrow();
+                if object.properties().index_property_keys().next().is_none()
+                    && !object.shape().has_enumerable_string()
+                {
+                    return Ok(None);
                 }
             }
-            iterator.object = JsValue::new(object.clone());
-            iterator.object_was_visited = false;
+            if JsObject::equals(&proto, object) || self.prototypes.contains(&proto) {
+                return Ok(None);
+            }
+            // A proxy may keep supplying a different prototype even when
+            // none of them has a single enumerable key.
+            if self.prototypes.len() as u64 >= context.runtime_limits().loop_iteration_limit() {
+                return Err(crate::error::RuntimeLimitError::LoopIteration.into());
+            }
+            let previous = std::mem::replace(object, proto);
+            self.prototypes.insert(previous);
+            self.snapshot = false;
         }
     }
 }

@@ -393,7 +393,10 @@ pub struct IteratorRecord {
     done: bool,
 
     /// The result of the last call to `next`.
-    last_result: IteratorResult,
+    last_result: Option<IteratorResult>,
+    // Private enumeration state stays with the VM record, including when
+    // a generator suspends. It has no JS next or return property.
+    enumeration: Option<Box<super::object::for_in_iterator::ForInIterator>>,
     /// An unobserved result of the current realm's builtin array next.
     /// Exposing a result (e.g. through yield*) materializes it exactly once.
     direct_value: Option<JsValue>,
@@ -409,10 +412,19 @@ impl IteratorRecord {
             next_method,
             done: false,
             direct_value: None,
-            last_result: IteratorResult {
-                object: JsObject::with_null_proto(),
-            },
+            last_result: None,
+            enumeration: None,
         }
+    }
+
+    pub(crate) fn for_in(iterator: JsObject) -> Self {
+        let mut record = Self::new(iterator, JsValue::undefined());
+        record.enumeration = Some(Box::default());
+        record
+    }
+
+    pub(crate) fn is_for_in(&self) -> bool {
+        self.enumeration.is_some()
     }
 
     /// Get the `[[Iterator]]` field of the `IteratorRecord`.
@@ -428,13 +440,15 @@ impl IteratorRecord {
     /// Gets the last result object of the iterator record.
     pub(crate) fn last_result(&mut self, context: &mut Context) -> &IteratorResult {
         if let Some(value) = self.direct_value.take() {
-            self.last_result = IteratorResult {
+            self.last_result = Some(IteratorResult {
                 object: create_iter_result_object(value, self.done, context)
                     .into_object()
                     .expect("iterator result is an object"),
-            };
+            });
         }
-        &self.last_result
+        self.last_result.get_or_insert_with(|| IteratorResult {
+            object: JsObject::with_null_proto(),
+        })
     }
 
     /// Runs `f`, setting the `done` field of this `IteratorRecord` to `true` if `f` returns
@@ -455,7 +469,10 @@ impl IteratorRecord {
         if let Some(value) = &self.direct_value {
             return Ok(value.clone());
         }
-        self.set_done_on_err(|iter| iter.last_result.value(context))
+        self.set_done_on_err(|iter| match &iter.last_result {
+            Some(result) => result.value(context),
+            None => Ok(JsValue::undefined()),
+        })
     }
 
     /// Get the `[[Done]]` field of the `IteratorRecord`.
@@ -480,7 +497,7 @@ impl IteratorRecord {
             iter.done = result.complete(context)?;
 
             iter.direct_value = None;
-            iter.last_result = result;
+            iter.last_result = Some(result);
 
             Ok(())
         })
@@ -538,6 +555,13 @@ impl IteratorRecord {
     /// [spec]: https://tc39.es/ecma262/#sec-iteratorstep
     pub(crate) fn step(&mut self, context: &mut Context) -> JsResult<bool> {
         self.set_done_on_err(|iter| {
+            if let Some(state) = &mut iter.enumeration {
+                context.check_runtime_limits()?;
+                let value = state.advance(&mut iter.iterator, context)?;
+                iter.done = value.is_none();
+                iter.direct_value = Some(value.unwrap_or_default());
+                return Ok(iter.done);
+            }
             // Preserve the captured next method, including replacements,
             // proxies, and other realms. Only a builtin array iterator can
             // omit its ordinary, otherwise-unobservable {value, done} object.
@@ -564,7 +588,7 @@ impl IteratorRecord {
             iter.done = result.complete(context)?;
 
             iter.direct_value = None;
-            iter.last_result = result;
+            iter.last_result = Some(result);
 
             // 6. Return result.
             Ok(iter.done)
@@ -633,6 +657,9 @@ impl IteratorRecord {
         completion: JsResult<JsValue>,
         context: &mut Context,
     ) -> JsResult<JsValue> {
+        if self.is_for_in() {
+            return completion;
+        }
         // 1. Assert: Type(iteratorRecord.[[Iterator]]) is Object.
 
         // 2. Let iterator be iteratorRecord.[[Iterator]].

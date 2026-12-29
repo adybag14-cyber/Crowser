@@ -45,3 +45,5 @@ node bench/js/frameworks.mjs "$CROWSER" "$BLOOD" "$CHROME" "$BB_LAB/rendering" f
 ```
 
 Each measured round starts with a new context. The load time covers navigation, bundle evaluation and initial rendering through the first geometry check. The other tasks update 100 rows, rotate the keyed list, filter one third of the records and restore all records. The driver restores the initial order and data before rotating and filtering. It checks every key, class, label and quantity outside the timer, and the last row’s geometry and list height inside the timer. Failed output checks disqualify that workload. A new context does not guarantee a new OS process.
+
+The [stable framework report](0.3.0/FRAMEWORKS.md) includes 12 rounds. Save the output as `bench/js/<version>/frameworks.json`, then run `python3 -B bench/js/framework_report.py <version>` to summarize the validated rounds. Repeat with `--check` to detect a stale report. The [profiling driver](framework-profile.mjs) isolates a single operation for sampling. Its runs do not enter either comparison.

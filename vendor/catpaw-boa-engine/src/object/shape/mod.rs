@@ -193,6 +193,13 @@ impl Shape {
         }
     }
 
+    pub(crate) fn has_enumerable_string(&self) -> bool {
+        match &self.inner {
+            Inner::Shared(s) => s.has_enumerable_string(),
+            Inner::Unique(s) => s.has_enumerable_string(),
+        }
+    }
+
     /// Returns the keys of the [`Shape`], in insertion order.
     #[inline]
     #[must_use]

@@ -11486,3 +11486,48 @@ fn sorting_keeps_equal_records_stable_and_rechecks_mutated_properties() {
         ])
     );
 }
+
+#[test]
+fn for_in_checks_deletions_shadows_indices_and_proxy_prototypes() {
+    let got = json(&[
+        "eval",
+        "--html",
+        "<body>",
+        "--script",
+        r#"
+    const parent={shared:10,later:2},obj=Object.create(parent);
+    Object.defineProperty(obj,"shared",{value:22});
+    obj[4]=1;obj.x=2;obj.stale=3;obj[Symbol('secret')]=4;
+    Object.defineProperty(obj,'cost',{enumerable:true,get(){throw new Error("read accessor")}});
+    const first=[];for(const k in obj){first.push(k);if(k==='x')delete obj.stale}
+    const calls=[],proxy=new Proxy({a:2,b:4},{
+      getPrototypeOf(){calls.push('prototype');return {last:5}},
+      ownKeys(target){calls.push('own');return Reflect.ownKeys(target)}
+    });
+    const second=[];for(const k in proxy)second.push(k);
+    const final=[];Object.defineProperty(Object.prototype,'visible',{configurable:true,enumerable:true,value:3});
+    try{for(const key in {foo:2})final.push(key)}finally{delete Object.prototype.visible}
+    const custom={a:1,b:2,return(){throw new Error('wrong close target')}};
+    const proto=Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]()));
+    Object.defineProperty(proto,'return',{configurable:true,get(){throw Error('leaked iterator')}});
+    try {for(const k in custom)break} finally {delete proto.return}
+    function* entries(o){for(const k in o)yield k}
+    const suspended=entries(custom);const a=suspended.next().value;delete custom.b;
+    const cyclic=new Proxy({z:1},{getPrototypeOf(){return cyclic}});
+    const keys=[];for(const k in cyclic)keys.push(k);
+    [first,second,calls.includes("own"),calls.includes("prototype"),final,a,suspended.next().value,keys]"#,
+    ]);
+    assert_eq!(
+        got,
+        json!([
+            ["4", "x", "cost", "later"],
+            ["a", "b", "last"],
+            true,
+            true,
+            ["foo", "visible"],
+            "a",
+            "return",
+            ["z"]
+        ])
+    );
+}

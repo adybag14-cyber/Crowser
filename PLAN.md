@@ -7,7 +7,7 @@ Source snapshot [7930f96](https://github.com/context-dot-dev/blood-browser/tree/
 The follow-up runs from 01:51 to 17:51 UTC. Keep the Rust browser independent, and compare it to the published Blood 0.1.1 binary and Chrome for Testing 151.0.7922.108. Preserve v0.3.0 as a measured baseline. Test local applications and real script work, checking the resulting DOM, text, geometry and pixels before ranking speed. A timeout, error, missing frame or incorrect result cannot win a job.
 
 - [x] Keep the [post-sprint 0.3.0 timing repeat](bench/dev/0.3.0-recheck.md) with its original measurements.
-- [ ] Establish script-heavy browser workloads that run unchanged on all three engines, including pinned framework applications.
+- [x] Establish script-heavy browser workloads that run unchanged on all three engines, including pinned framework applications.
 - [ ] Measure JavaScript execution separately from navigation, parsing, DOM wrappers, event delivery, layout, rendering and image encoding. Use profiles and scaling measurements to choose changes.
 - [ ] Improve the most expensive paths in the independent engine. Retain realm isolation, getters, event order, mutation observers and page budgets. Validate speedups with changed inputs and repeat use.
 - [ ] Recheck the eight existing controller operations, comparable CLI and HTTP jobs, application outcomes, image equality, upstream clients and the 50,743 selected WPT IDs. Keep clear gains, regressions and remaining Blood and Chrome advantages visible.
@@ -758,3 +758,7 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Test input-driven array iteration, record shapes, class reentry and text geometry. Check 2,374 text/layout and 633 collection/DOM files before the first heavy-script build.
 
 - [x] Check stable sorting and callback behavior against sparse arrays, comparator mutations and exceptions. Generate equivalent keyed React, Preact, Svelte and Vue workloads.
+
+- [x] Record 240 framework measurements per engine, including row verification and per-round measurements. Profile repeated React and Preact updates and keep profiling samples separate from release timings.
+
+- [x] Verify enumeration changes against deletion, masking, proxy traps, generator suspension and 641 executable language cases.
