@@ -307,8 +307,9 @@ impl ArrayBuffer {
         .into())
     }
 
-    // Match the embedding's Wasmi store resource limit.
-    const WASM_LIMIT: u64 = 32 * 1024 * 1024;
+    /// Per-memory growth limit, shared with the embedding's Wasmi store.
+    /// Fixed unshared buffers allocate only the requested number of pages.
+    pub const WASM_LIMIT: u64 = 64 * 1024 * 1024;
 
     pub(crate) fn from_data(data: AlignedVec<u8>, detach_key: JsValue) -> Self {
         Self {

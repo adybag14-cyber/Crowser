@@ -21,11 +21,30 @@ struct Compiled {
 
 #[derive(Trace, Finalize, JsData)]
 struct Running {
-    imports: Vec<JsValue>,
+    memory: Option<MemoryView>,
+    imports: Vec<Option<CallTarget>>,
     #[unsafe_ignore_trace]
     store: RefCell<Store<Execution>>,
     #[unsafe_ignore_trace]
     instance: Instance,
+}
+
+#[derive(Clone, Trace, Finalize)]
+enum CallTarget {
+    JavaScript(JsObject),
+    WebAssembly(JsObject, String),
+}
+
+fn guest_function(object: &JsObject, name: &str) -> JsResult<(wasmi::Func, wasmi::FuncType)> {
+    let running = object
+        .downcast_ref::<Running>()
+        .ok_or_else(illegal_invocation)?;
+    let store = running.store.borrow();
+    let func = running
+        .instance
+        .get_func(&*store, name)
+        .ok_or_else(illegal_invocation)?;
+    Ok((func, func.ty(&*store)))
 }
 
 struct Execution {
@@ -67,6 +86,11 @@ fn record(name: &str, ty: &ExternType, module: Option<&str>, ctx: &mut Context) 
         }
         _ => ("", false),
     };
+    let (minimum, maximum, wide) = if let ExternType::Memory(memory) = ty {
+        (memory.minimum(), memory.maximum(), memory.is_64())
+    } else {
+        (0, None, false)
+    };
     let (kind, arity) = signature(ty);
     JsArray::from_iter(
         [
@@ -76,6 +100,9 @@ fn record(name: &str, ty: &ExternType, module: Option<&str>, ctx: &mut Context) 
             JsString::from(module.unwrap_or("")).into(),
             JsString::from(contents).into(),
             mutable.into(),
+            minimum.into(),
+            maximum.map_or_else(JsValue::undefined, JsValue::from),
+            wide.into(),
         ],
         ctx,
     )
@@ -120,7 +147,7 @@ fn callback_results(v: &JsValue, types: &[ValType], ctx: &mut Context) -> JsResu
     }
 }
 
-fn runtime_error(ctor: &JsValue, message: &str, ctx: &mut Context) -> JsResult<JsValue> {
+fn runtime_error<T>(ctor: &JsValue, message: &str, ctx: &mut Context) -> JsResult<T> {
     let ctor = ctor.as_object().ok_or_else(illegal_invocation)?;
     let exception = ctor.construct(&[JsString::from(message).into()], None, ctx)?;
     Err(boa_engine::JsError::from_opaque(exception.into()))
@@ -130,23 +157,39 @@ fn evaluate(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsV
     let object = this.as_object().ok_or_else(illegal_invocation)?;
     let name = string_from_js(arg(args, 0), ctx)?;
     let runtime_error_ctor = arg(args, 1);
-    let (func, ty) = {
-        let running = object
-            .downcast_ref::<Running>()
-            .ok_or_else(illegal_invocation)?;
-        let store = running.store.borrow();
-        let f = running
-            .instance
-            .get_func(&*store, &name)
-            .ok_or_else(illegal_invocation)?;
-        (f, f.ty(&*store))
-    };
+    let (func, ty) = guest_function(&object, &name)?;
     let params = ty
         .params()
         .iter()
         .enumerate()
         .map(|(i, &t)| into_wasm(arg(args, i + 2), t, ctx))
         .collect::<JsResult<Vec<_>>>()?;
+    let results = execute(&object, func, &ty, &params, runtime_error_ctor, 0, ctx)?;
+    let mut values = results
+        .into_iter()
+        .map(from_wasm)
+        .collect::<JsResult<Vec<JsValue>>>()?;
+    Ok(match values.len() {
+        0 => JsValue::undefined(),
+        1 => values.pop().expect("one result"),
+        _ => JsArray::from_iter(values, ctx).into(),
+    })
+}
+
+fn execute(
+    object: &JsObject,
+    func: wasmi::Func,
+    ty: &wasmi::FuncType,
+    params: &[Val],
+    runtime_error_ctor: &JsValue,
+    depth: u16,
+    ctx: &mut Context,
+) -> JsResult<Vec<Val>> {
+    if depth >= 64 {
+        return Err(JsNativeError::range()
+            .with_message("Maximum WebAssembly link depth exceeded")
+            .into());
+    }
     let mut results: Vec<_> = ty
         .results()
         .iter()
@@ -158,6 +201,7 @@ fn evaluate(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsV
         // The interpreter stores only a numeric import index and unboxed
         // arguments. Drop all store and GC borrows before invoking author
         // code. A callback can synchronously reenter this same instance.
+        synchronize(object, true, ctx)?;
         let (call, request, fuel) = {
             let running = object
                 .downcast_ref::<Running>()
@@ -172,14 +216,14 @@ fn evaluate(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsV
                 store
                     .set_fuel(FUEL)
                     .map_err(|e| type_error(&e.to_string()))?;
-                func.call_resumable(&mut *store, &params, &mut results)
+                func.call_resumable(&mut *store, params, &mut results)
             };
             let pending = store.data_mut().callback.take();
             let request = if let Some((index, inputs)) = pending {
                 let target = running
                     .imports
                     .get(index)
-                    .cloned()
+                    .and_then(Clone::clone)
                     .ok_or_else(illegal_invocation)?;
                 let signature = match &call {
                     Ok(ResumableCall::HostTrap(trap)) => trap.host_func().ty(&*store),
@@ -192,14 +236,32 @@ fn evaluate(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsV
             let fuel = store.get_fuel().map_err(|e| type_error(&e.to_string()))?;
             (call, request, fuel)
         };
+        synchronize(object, false, ctx)?;
         if let Some((target, params, signature)) = request {
-            let params = params
-                .into_iter()
-                .map(from_wasm)
-                .collect::<JsResult<Vec<_>>>()?;
-            let target = target.as_object().ok_or_else(illegal_invocation)?;
-            let value = target.call(&JsValue::undefined(), &params, ctx)?;
-            let values = callback_results(&value, signature.results(), ctx)?;
+            let values = match &target {
+                CallTarget::JavaScript(target) => {
+                    let params = params
+                        .into_iter()
+                        .map(from_wasm)
+                        .collect::<JsResult<Vec<_>>>()?;
+                    let value = target.call(&JsValue::undefined(), &params, ctx)?;
+                    callback_results(&value, signature.results(), ctx)?
+                }
+                CallTarget::WebAssembly(callee, name) => {
+                    // Do not round an f32 through a JS number, canonicalize
+                    // NaNs, or try to represent a vector as a JS value.
+                    let (func, ty) = guest_function(callee, name)?;
+                    execute(
+                        callee,
+                        func,
+                        &ty,
+                        &params,
+                        runtime_error_ctor,
+                        depth + 1,
+                        ctx,
+                    )?
+                }
+            };
             if let Ok(ResumableCall::HostTrap(trap)) = call {
                 continuation = Some((trap, values, fuel));
                 continue;
@@ -229,15 +291,7 @@ fn evaluate(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsV
             Err(e) => return runtime_error(runtime_error_ctor, &e.to_string(), ctx),
         }
     }
-    let mut values = results
-        .into_iter()
-        .map(from_wasm)
-        .collect::<JsResult<Vec<JsValue>>>()?;
-    Ok(match values.len() {
-        0 => JsValue::undefined(),
-        1 => values.pop().expect("one result"),
-        _ => JsArray::from_iter(values, ctx).into(),
-    })
+    Ok(results)
 }
 
 fn global_access(
@@ -272,9 +326,116 @@ fn global_access(
     }
 }
 
-fn instantiate(module: &Module, bindings: &JsValue, ctx: &mut Context) -> JsResult<JsValue> {
+/// Shared between the page's memory object and a single Wasmi instance.
+/// No raw Wasmi memory pointer can outlive the store borrow. JS can grow
+/// or replace its exposed buffer during a callback.
+#[derive(Trace, Finalize)]
+struct MemoryView {
+    #[unsafe_ignore_trace]
+    memory: wasmi::Memory,
+    state: JsObject,
+}
+
+fn state_buffer(state: &JsObject, ctx: &mut Context) -> JsResult<JsArrayBuffer> {
+    let buffer = state
+        .get(js_string!("buffer"), ctx)?
+        .as_object()
+        .ok_or_else(illegal_invocation)?;
+    JsArrayBuffer::from_object(buffer)
+}
+
+fn import_memory(
+    state: &JsObject,
+    store: &mut Store<Execution>,
+    wide: bool,
+    ctx: &mut Context,
+) -> JsResult<wasmi::Memory> {
+    let data = state_buffer(state, ctx)?;
+    let length = (data.byte_length() / 65536) as u64;
+    let max = state
+        .get(js_string!("maximum"), ctx)?
+        .as_number()
+        .map(|n| n as u64);
+    let mut builder = wasmi::MemoryType::builder();
+    builder.memory64(wide).min(length).max(max);
+    let ty = builder.build().map_err(|e| type_error(&e.to_string()))?;
+    let memory = wasmi::Memory::new(&mut *store, ty).map_err(|e| type_error(&e.to_string()))?;
+    let bytes = data.data().ok_or_else(illegal_invocation)?;
+    memory.data_mut(store).copy_from_slice(&bytes);
+    Ok(memory)
+}
+
+/// Transfer bytes at language boundaries including traps and pauses for host
+/// functions. A module with no externally visible memory incurs no copies.
+fn synchronize(obj: &JsObject, to_guest: bool, ctx: &mut Context) -> JsResult<()> {
+    let (memory, state, size) = {
+        let running = obj
+            .downcast_ref::<Running>()
+            .ok_or_else(illegal_invocation)?;
+        let Some(view) = &running.memory else {
+            return Ok(());
+        };
+        let store = running.store.borrow();
+        (
+            view.memory,
+            view.state.clone(),
+            view.memory.data_size(&*store),
+        )
+    };
+    let mut buffer = state_buffer(&state, ctx)?;
+    if !to_guest && size > buffer.byte_length() {
+        let max = state
+            .get(js_string!("maximum"), ctx)?
+            .as_number()
+            .map(|n| n as u64 * 65536);
+        let resizable = state.get(js_string!("resizable"), ctx)?.to_boolean();
+        let new = boa_engine::builtins::array_buffer::ArrayBuffer::wasm_buffer(
+            &buffer.into(),
+            size as u64,
+            max,
+            false,
+            resizable,
+            ctx,
+        )?;
+        state.set(js_string!("buffer"), new.clone(), true, ctx)?;
+        buffer = JsArrayBuffer::from_object(new.as_object().ok_or_else(illegal_invocation)?)?;
+    }
+    let running = obj
+        .downcast_ref::<Running>()
+        .ok_or_else(illegal_invocation)?;
+    let mut store = running.store.borrow_mut();
+    if to_guest {
+        let bytes = buffer.data().ok_or_else(illegal_invocation)?;
+        if bytes.len() > size {
+            let delta = (bytes.len() - size) / 65536;
+            memory
+                .grow(&mut *store, delta as u64)
+                .map_err(|e| type_error(&e.to_string()))?;
+        }
+        let target = memory.data_mut(&mut *store);
+        if target.len() != bytes.len() {
+            return Err(type_error("Mismatched WebAssembly memory size"));
+        }
+        target.copy_from_slice(&bytes);
+    } else {
+        let mut bytes = buffer.data_mut().ok_or_else(illegal_invocation)?;
+        let src = memory.data(&*store);
+        if bytes.len() != src.len() {
+            return Err(type_error("Mismatched WebAssembly buffer size"));
+        }
+        bytes.copy_from_slice(src);
+    }
+    Ok(())
+}
+
+fn instantiate(
+    module: &Module,
+    bindings: &JsValue,
+    memory_state: &JsValue,
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
     let limits = StoreLimitsBuilder::new()
-        .memory_size(32 * 1024 * 1024)
+        .memory_size(boa_engine::builtins::array_buffer::ArrayBuffer::WASM_LIMIT as usize)
         .table_elements(65536)
         .instances(1)
         .memories(1)
@@ -293,14 +454,38 @@ fn instantiate(module: &Module, bindings: &JsValue, ctx: &mut Context) -> JsResu
         .map_err(|e| type_error(&e.to_string()))?;
     let mut imports = Vec::new();
     let mut externals = Vec::new();
+    let mut exposed_memory = None;
     let bindings = bindings.as_object().ok_or_else(illegal_invocation)?;
     for (index, import) in module.imports().enumerate() {
         let value = bindings.get(index, ctx)?;
+        let mut call_target = None;
         let external = match import.ty() {
             ExternType::Func(signature) => {
-                if !value.is_callable() {
-                    return Err(type_error("Expected a callable import"));
-                }
+                let target = value.as_object().ok_or_else(illegal_invocation)?;
+                call_target = Some(if target.is_callable() {
+                    CallTarget::JavaScript(target)
+                } else {
+                    let callee = target
+                        .get(js_string!("instance"), ctx)?
+                        .as_object()
+                        .ok_or_else(illegal_invocation)?;
+                    let name = target
+                        .get(js_string!("name"), ctx)?
+                        .as_string()
+                        .ok_or_else(illegal_invocation)?
+                        .to_std_string_lossy();
+                    let (_, actual) = guest_function(&callee, &name)?;
+                    if actual != *signature
+                        || actual
+                            .params()
+                            .iter()
+                            .chain(actual.results())
+                            .any(|ty| matches!(ty, ValType::FuncRef | ValType::ExternRef))
+                    {
+                        return Err(type_error("Incompatible WebAssembly function signature"));
+                    }
+                    CallTarget::WebAssembly(callee, name)
+                });
                 let func = wasmi::Func::new(
                     &mut store,
                     signature.clone(),
@@ -311,6 +496,12 @@ fn instantiate(module: &Module, bindings: &JsValue, ctx: &mut Context) -> JsResu
                 );
                 wasmi::Extern::Func(func)
             }
+            ExternType::Memory(ty) => {
+                let state = value.as_object().ok_or_else(illegal_invocation)?;
+                let memory = import_memory(&state, &mut store, ty.is_64(), ctx)?;
+                exposed_memory = Some(memory);
+                wasmi::Extern::Memory(memory)
+            }
             ExternType::Global(g) if g.mutability().is_const() => {
                 let initial = into_wasm(&value, g.content(), ctx)?;
                 wasmi::Extern::Global(wasmi::Global::new(&mut store, initial, g.mutability()))
@@ -318,19 +509,39 @@ fn instantiate(module: &Module, bindings: &JsValue, ctx: &mut Context) -> JsResu
             _ => return Err(type_error("Unsupported WebAssembly import type")),
         };
         externals.push(external);
-        imports.push(value);
+        imports.push(call_target);
     }
-    let instance =
-        Instance::new(&mut store, module, &externals).map_err(|e| type_error(&e.to_string()))?;
-    Ok(JsObject::from_proto_and_data(
+    let instance = Instance::new(&mut store, module, &externals).map_err(|e| {
+        if e.as_trap_code().is_some() {
+            JsNativeError::range().with_message(e.to_string()).into()
+        } else {
+            type_error(&e.to_string())
+        }
+    })?;
+    let memory = if let Some(state) = memory_state.as_object() {
+        let memory = exposed_memory
+            .or_else(|| {
+                module
+                    .exports()
+                    .find_map(|export| instance.get_memory(&store, export.name()))
+            })
+            .ok_or_else(illegal_invocation)?;
+        Some(MemoryView { memory, state })
+    } else {
+        None
+    };
+    let obj = JsObject::from_proto_and_data(
         None,
         Running {
             instance,
             imports,
             store: RefCell::new(store),
+            memory,
         },
-    )
-    .into())
+    );
+    // Active data segments and the module's start routine can both write.
+    synchronize(&obj, false, ctx)?;
+    Ok(obj.into())
 }
 
 fn dispatch(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -419,7 +630,7 @@ fn dispatch(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
                 .collect::<JsResult<Vec<_>>>()?;
             Ok(JsArray::from_iter(sections, ctx).into())
         }
-        "instantiate" => instantiate(module, arg(args, 2), ctx),
+        "instantiate" => instantiate(module, arg(args, 2), arg(args, 3), ctx),
         _ => Err(illegal_invocation()),
     }
 }

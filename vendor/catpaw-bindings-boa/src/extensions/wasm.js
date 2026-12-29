@@ -13,7 +13,7 @@
   }
 
   const memories = new WeakMap(), tables = new WeakMap(), globals = new WeakMap();
-  const functions = new WeakSet();
+  const functions = new WeakMap();
   const pageSize = 65536;
   function data(map, object) {
     const result = map.get(object);
@@ -59,7 +59,7 @@
     if (size === undefined) throw new TypeError("Missing initial size");
     if (shared && maximum === undefined) throw new TypeError("Shared memory needs a maximum");
     if (maximum !== undefined && size > maximum) throw new RangeError("Initial size exceeds maximum");
-    return {element,wide,size,maximum,shared};
+    return {__proto__:null,element,wide,size,maximum,shared};
   }
   function describe(state,length) {
     const result = {};
@@ -104,7 +104,7 @@
       const state = data(memories,this);
       const count = addressValue(delta,state.wide);
       const old = sizeOfMemory(state);
-      if (count + old > 512 || count + old > state.maximum) throw new RangeError("Memory growth failed");
+      if (count + old > state.maximum) throw new RangeError("Memory growth failed");
       exposeMemory(state, old + count, state.resizable);
       return address(old,state.wide);
     }
@@ -244,13 +244,23 @@
       const required = host("imports", module);
       if (required.length && imports === undefined) throw new TypeError("Missing import object");
       const bindings = [];
-      for (const [name,kind,,source,type,mutable] of required) {
+      let memory;
+      for (const [name,kind,,source,type,mutable,min,max,wide] of required) {
         const namespace = imports[source];
         if (Object(namespace) !== namespace) throw new TypeError("Missing WebAssembly import namespace");
         const value = namespace[name];
         if (kind === "function") {
           if (typeof value !== "function") throw new LinkError("Missing WebAssembly function import");
-          bindings.push(value);
+          bindings.push(functions.get(value) || value);
+        } else if (kind === "memory") {
+          const state = memories.get(value);
+          if (!state || state.shared || state.wide !== wide || sizeOfMemory(state) < min ||
+              (max !== undefined && (state.maximum === undefined || state.maximum > max))) {
+            throw new LinkError("Incompatible memory import");
+          }
+          if (memory) throw new LinkError("This interpreter store allows one memory");
+          memory = value;
+          bindings.push(state);
         } else if (kind === "global" && !mutable) {
           if (globals.has(value)) {
             const info=globals.get(value);
@@ -263,14 +273,30 @@
         } else throw new LinkError("Unsupported WebAssembly import");
       }
       const definitions = host("exports", module);
-      if (definitions.some(([,kind]) => kind !== "function" && kind !== "global")) {
+      for (const [name,kind,,,,,minimum,maximum,wide] of definitions) {
+        if (kind === "memory" && !memory) {
+          memory = new Memory({
+            address:wide ? "i64" : "i32",
+            initial:address(minimum,wide),
+            maximum:maximum === undefined ? undefined : address(maximum,wide)
+          });
+        }
+      }
+      if (definitions.some(([,kind]) => kind !== "function" && kind !== "global" && kind !== "memory")) {
         throw new LinkError("Unsupported export type");
       }
       let instance;
-      try { instance = host("instantiate",module,bindings); }
-      catch (e) { throw new RuntimeError(e.message); }
+      try { instance = host("instantiate",module,bindings,memory && memories.get(memory)); }
+      catch (e) {
+        if (e instanceof TypeError) throw new LinkError(e.message);
+        throw new RuntimeError(e.message);
+      }
       const exports = Object.create(null);
       for (const [name,kind,length,,type,mutable] of definitions) {
+        if (kind === "memory") {
+          Object.defineProperty(exports,name,{value:memory,enumerable:true});
+          continue;
+        }
         if (kind === "global") {
           const global = Object.create(Global.prototype);
           globals.set(global,{kind:type,mutable,instance,name});
@@ -278,7 +304,7 @@
           continue;
         }
         const fn = (...args) => invoke.call(instance,name,RuntimeError,...args);
-        functions.add(fn);
+        functions.set(fn,{__proto__:null,instance,name});
         Object.defineProperty(fn,"length",{value:length,configurable:true});
         Object.defineProperty(fn,"name",{value:name,configurable:true});
         Object.defineProperty(exports,name,{value:fn,enumerable:true});

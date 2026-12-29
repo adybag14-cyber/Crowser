@@ -18213,3 +18213,98 @@ fn wasm_distinguishes_stack_exhaustion_from_guest_runtime_traps() {
     ]);
     assert_eq!(result, json!([[true, false], [false, true]]));
 }
+
+#[test]
+fn wasm_exports_and_imports_share_memory_across_calls_growth_and_data_segments() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (() => {
+          function sec(id,...body){return [id,body.length,...body]}
+          function body(...b){return [b.length+2,0,...b,11]}
+          function make(imported) {
+            const header=[0,97,115,109,1,0,0,0];
+            const types=sec(1,3,96,0,1,127,96,1,127,0,96,1,127,1,127);
+            const funcs=sec(3,3,0,1,2);
+            const imports=imported ? sec(2,1,1,101,1,109,2,1,1,3) : [];
+            const memory=imported ? [] : sec(5,1,1,1,3);
+            const exports=sec(7,4,1,109,2,0,1,114,0,0,1,119,0,1,1,103,0,2);
+            const code=sec(10,3,...body(65,0,45,0,0),...body(65,0,32,0,58,0,0),...body(32,0,64,0));
+            const data=imported ? [] : sec(11,1,0,65,0,11,1,11);
+            return new WebAssembly.Module(Uint8Array.from([...header,...types,...imports,...funcs,...memory,...exports,...code,...data]));
+          }
+          const one=new WebAssembly.Instance(make(false)).exports;
+          const mem=one.m,first=mem.buffer,bytes=new Uint8Array(first);
+          const two=new WebAssembly.Instance(make(true),{e:{m:mem}}).exports;
+          const out=[mem instanceof WebAssembly.Memory,mem===two.m,bytes[0],one.r(),two.r()];
+          bytes[0]=3;out.push(two.r());two.w(22);out.push(one.r(),bytes[0]);
+          out.push(one.g(1),first.detached,mem.buffer.byteLength,two.r());
+          const dynamic=mem.toResizableBuffer();
+          out.push(mem.grow(1),dynamic===mem.buffer,two.g(1),two.r(),one.r());
+          try{new WebAssembly.Instance(make(true),{e:{m:new WebAssembly.Memory({initial:0})}})}
+          catch(e){out.push(e instanceof WebAssembly.LinkError)}
+          return out;
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            true, true, 11, 11, 11, 3, 22, 22, 1, true, 131072, 22, 2, true, -1, 22, 22, true
+        ])
+    );
+}
+
+#[test]
+fn wasm_host_callbacks_observe_partial_memory_writes_and_can_replace_them() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (() => {
+          const bytes=Uint8Array.of(0,97,115,109,1,0,0,0,1,8,2,96,0,0,96,0,1,127,
+            2,7,1,1,101,1,120,0,0,3,2,1,1,5,4,1,1,1,2,7,9,2,1,109,2,0,1,102,0,1,
+            10,18,1,16,0,65,0,65,19,58,0,0,16,0,65,0,45,0,0,11);
+          const mod=new WebAssembly.Module(bytes);
+          const seen=[];
+          const api=new WebAssembly.Instance(mod,{e:{x(){
+            const a=new Uint8Array(api.exports.m.buffer);
+            seen.push(a[0]);a[0]=54;
+          }}});
+          return [api.exports.f(),seen,new Uint8Array(api.exports.m.buffer)[0]];
+        })()
+    "###,
+    ]);
+    assert_eq!(result, json!([54, [19], 54]));
+}
+
+#[test]
+fn wasm_to_wasm_calls_preserve_float_bits_and_reject_type_mismatches() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (() => {
+          const header=[0,97,115,109,1,0,0,0];
+          const source=Uint8Array.of(...header,1,5,1,96,0,1,125,3,2,1,0,7,5,1,1,102,0,0,
+            10,9,1,7,0,67,69,35,161,127,11);
+          const reader=Uint8Array.of(...header,1,9,2,96,0,1,125,96,0,1,127,
+            2,7,1,1,101,1,102,0,0,3,2,1,1,7,5,1,1,114,0,1,10,7,1,5,0,16,0,188,11);
+          const first=new WebAssembly.Instance(new WebAssembly.Module(source));
+          const m=new WebAssembly.Module(reader);
+          const second=new WebAssembly.Instance(m,{e:first.exports});
+          let rejected=false;
+          try{new WebAssembly.Instance(m,{e:{f:second.exports.r}})}catch(e){rejected=e instanceof WebAssembly.LinkError}
+          return [second.exports.r(),rejected,Number.isNaN(first.exports.f())];
+        })()
+    "###,
+    ]);
+    assert_eq!(result, json!([2141266757, true, true]));
+}
