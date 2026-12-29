@@ -482,10 +482,23 @@ impl CodeBlock {
                 format!("pattern:{pattern_index}, flags:{flags_index}, dst:{dst}")
             }
             Instruction::Jump { address } => format!("address:{address}"),
+            Instruction::JumpIfInteger {
+                address,
+                value,
+                comparison,
+                literal,
+                expected,
+            } => format!(
+                "value:{value}, comparison:{comparison}, literal:{literal}, expected:{expected}, address:{address}"
+            ),
             Instruction::JumpIfTrue { address, value }
             | Instruction::JumpIfFalse { address, value }
             | Instruction::JumpIfNotUndefined { address, value }
             | Instruction::JumpIfNullOrUndefined { address, value }
+            | Instruction::JumpIfNull { address, value }
+            | Instruction::JumpIfNotNull { address, value }
+            | Instruction::JumpIfLooseNull { address, value }
+            | Instruction::JumpIfNotLooseNull { address, value }
             | Instruction::LogicalAnd { address, value }
             | Instruction::LogicalOr { address, value }
             | Instruction::Coalesce { address, value } => {
@@ -498,6 +511,10 @@ impl CodeBlock {
             | Instruction::JumpIfStrictDifferent { address, lhs, rhs }
             | Instruction::JumpIfLooseEqual { address, lhs, rhs }
             | Instruction::JumpIfLooseDifferent { address, lhs, rhs }
+            | Instruction::JumpIfLessThan { address, lhs, rhs }
+            | Instruction::JumpIfLessThanOrEqual { address, lhs, rhs }
+            | Instruction::JumpIfGreaterThan { address, lhs, rhs }
+            | Instruction::JumpIfGreaterThanOrEqual { address, lhs, rhs }
             | Instruction::JumpIfNotEqual { address, lhs, rhs } => {
                 format!("lhs:{lhs}, rhs:{rhs}, address:{address}")
             }
@@ -530,6 +547,18 @@ impl CodeBlock {
             | Instruction::PutLexicalValue { src, binding_index }
             | Instruction::SetName { src, binding_index } => {
                 format!("src:{src}, binding_index:{binding_index}")
+            }
+            Instruction::PushBinding {
+                binding_index,
+                callee,
+            } => format!("binding_index:{binding_index}, callee:{callee}"),
+            Instruction::GetArgumentPair {
+                index,
+                first,
+                second,
+            } => format!("index:{index}, first:{first}, second:{second}"),
+            Instruction::PushRegisterPair { first, second } => {
+                format!("first:{first}, second:{second}")
             }
             Instruction::GetName { dst, binding_index }
             | Instruction::GetNameAndLocator { dst, binding_index }
@@ -937,19 +966,7 @@ impl CodeBlock {
             | Instruction::Reserved35
             | Instruction::Reserved36
             | Instruction::Reserved37
-            | Instruction::Reserved38
-            | Instruction::Reserved39
-            | Instruction::Reserved40
-            | Instruction::Reserved41
-            | Instruction::Reserved42
-            | Instruction::Reserved43
-            | Instruction::Reserved44
-            | Instruction::Reserved45
-            | Instruction::Reserved46
-            | Instruction::Reserved47
-            | Instruction::Reserved48
-            | Instruction::Reserved49
-            | Instruction::Reserved50 => unreachable!("Reserved opcodes are unreachable"),
+            | Instruction::Reserved38 => unreachable!("Reserved opcodes are unreachable"),
         }
     }
 }

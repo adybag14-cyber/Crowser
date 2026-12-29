@@ -1767,13 +1767,20 @@ impl LayoutTree {
                 }
                 BaselineShift::Keyword(K::Bottom) => line.block_max_coord - descent - line.baseline,
             };
-            shift += offset
-                + match style.clone_alignment_baseline() {
-                    AlignmentBaseline::Middle => (ascent - descent) * 0.5 - em * 0.25,
-                    AlignmentBaseline::TextTop => ascent - line.ascent,
-                    AlignmentBaseline::TextBottom => line.descent - descent,
-                    _ => 0.,
-                };
+            // The containing line already includes any added height caused
+            // by raised and lowered text. Reusing that height as the parent's
+            // ascent would shift the same fragment a second time.
+            let alignment = match style.clone_alignment_baseline() {
+                AlignmentBaseline::Baseline => 0.,
+                _ => self.boxes[owner]
+                    .inline
+                    .as_ref()
+                    .and_then(|ic| ic.ops.shifts.as_ref())
+                    .and_then(|shifts| shifts.get(&n))
+                    .copied()
+                    .unwrap_or(0.),
+            };
+            shift += offset - alignment;
             current = dom.parent_element(n);
         }
         if mode.is_vertical_rl() {

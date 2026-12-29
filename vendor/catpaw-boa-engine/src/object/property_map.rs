@@ -717,6 +717,7 @@ impl PropertyMap {
         self.indexed_properties = IndexedProperties::DenseElement(properties);
     }
 
+    #[inline]
     pub(crate) fn get_dense_property(&self, index: u32) -> Option<JsValue> {
         let index = index as usize;
         match &self.indexed_properties {

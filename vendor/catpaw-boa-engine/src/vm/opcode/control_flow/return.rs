@@ -234,3 +234,22 @@ impl Operation for TakeCallTarget {
     const INSTRUCTION: &'static str = "INST - TakeCallTarget";
     const COST: u8 = 4;
 }
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PushRegisterPair;
+impl PushRegisterPair {
+    #[inline(always)]
+    pub(crate) fn operation(
+        (first, second): (RegisterOperand, RegisterOperand),
+        context: &mut Context,
+    ) {
+        let a = context.vm.get_register(first.into()).clone();
+        let b = context.vm.get_register(second.into()).clone();
+        context.vm.stack.stack.extend([a, b]);
+    }
+}
+impl Operation for PushRegisterPair {
+    const NAME: &'static str = "PushRegisterPair";
+    const INSTRUCTION: &'static str = "INST - PushRegisterPair";
+    const COST: u8 = 4;
+}

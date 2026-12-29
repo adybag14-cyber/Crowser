@@ -45,6 +45,7 @@ impl CodeBlock {
                 | Instruction::SetRegisterFromAccumulator { .. }
                 | Instruction::Move { .. }
                 | Instruction::PopIntoRegister { .. }
+                | Instruction::PushRegisterPair { .. }
                 | Instruction::PushFromRegister { .. }
                 | Instruction::TakeToStack { .. }
                 | Instruction::TakeCallTarget { .. }
@@ -101,6 +102,10 @@ impl CodeBlock {
                 | Instruction::JumpIfTrue { address, .. }
                 | Instruction::JumpIfNotUndefined { address, .. }
                 | Instruction::JumpIfNullOrUndefined { address, .. }
+                | Instruction::JumpIfNull { address, .. }
+                | Instruction::JumpIfNotNull { address, .. }
+                | Instruction::JumpIfLooseNull { address, .. }
+                | Instruction::JumpIfNotLooseNull { address, .. }
                 | Instruction::JumpIfNotLessThan { address, .. }
                 | Instruction::JumpIfNotLessThanOrEqual { address, .. }
                 | Instruction::JumpIfNotGreaterThan { address, .. }
@@ -108,6 +113,11 @@ impl CodeBlock {
                 | Instruction::JumpIfStrictDifferent { address, .. }
                 | Instruction::JumpIfLooseEqual { address, .. }
                 | Instruction::JumpIfLooseDifferent { address, .. }
+                | Instruction::JumpIfInteger { address, .. }
+                | Instruction::JumpIfLessThan { address, .. }
+                | Instruction::JumpIfLessThanOrEqual { address, .. }
+                | Instruction::JumpIfGreaterThan { address, .. }
+                | Instruction::JumpIfGreaterThanOrEqual { address, .. }
                 | Instruction::JumpIfNotEqual { address, .. } => {
                     graph.add_node(previous_pc, NodeShape::Diamond, label.into(), Color::None);
                     graph.add_edge(
@@ -166,6 +176,7 @@ impl CodeBlock {
                 | Instruction::New { .. }
                 | Instruction::SuperCall { .. }
                 | Instruction::ConcatToString { .. }
+                | Instruction::GetArgumentPair { .. }
                 | Instruction::GetArgument { .. } => {
                     graph.add_node(previous_pc, NodeShape::None, label.into(), Color::None);
                     graph.add_edge(previous_pc, pc, None, Color::None, EdgeStyle::Line);
@@ -197,6 +208,7 @@ impl CodeBlock {
                 | Instruction::DefEvalVar { .. }
                 | Instruction::DefInitVar { .. }
                 | Instruction::PutLexicalValue { .. }
+                | Instruction::PushBinding { .. }
                 | Instruction::GetName { .. }
                 | Instruction::GetNameGlobal { .. }
                 | Instruction::GetLocator { .. }
@@ -421,19 +433,7 @@ impl CodeBlock {
                 | Instruction::Reserved35
                 | Instruction::Reserved36
                 | Instruction::Reserved37
-                | Instruction::Reserved38
-                | Instruction::Reserved39
-                | Instruction::Reserved40
-                | Instruction::Reserved41
-                | Instruction::Reserved42
-                | Instruction::Reserved43
-                | Instruction::Reserved44
-                | Instruction::Reserved45
-                | Instruction::Reserved46
-                | Instruction::Reserved47
-                | Instruction::Reserved48
-                | Instruction::Reserved49
-                | Instruction::Reserved50 => unreachable!("Reserved opcodes are unreachable"),
+                | Instruction::Reserved38 => unreachable!("Reserved opcodes are unreachable"),
             }
         }
 

@@ -876,28 +876,30 @@ impl JsValue {
         Some(x >= y)
     }
 
-    /// Fast path for the `==` operator (numeric only).
+    /// Fast path for the `==` operator without coercion.
     #[inline]
     #[allow(clippy::float_cmp)]
     pub(crate) fn equals_fast(&self, other: &Self) -> Option<Self> {
         if let (Some(x), Some(y)) = (self.0.as_integer32(), other.0.as_integer32()) {
             return Some(Self::new(x == y));
         }
-        let x = self.as_number_cheap()?;
-        let y = other.as_number_cheap()?;
-        Some(Self::new(x == y))
+        if let (Some(x), Some(y)) = (self.as_number_cheap(), other.as_number_cheap()) {
+            return Some(Self::new(x == y));
+        }
+        self.equal_without_conversion(other).map(Self::new)
     }
 
-    /// Fast path for the `!=` operator (numeric only).
+    /// Fast path for the `!=` operator without coercion.
     #[inline]
     #[allow(clippy::float_cmp)]
     pub(crate) fn not_equals_fast(&self, other: &Self) -> Option<Self> {
         if let (Some(x), Some(y)) = (self.0.as_integer32(), other.0.as_integer32()) {
             return Some(Self::new(x != y));
         }
-        let x = self.as_number_cheap()?;
-        let y = other.as_number_cheap()?;
-        Some(Self::new(x != y))
+        if let (Some(x), Some(y)) = (self.as_number_cheap(), other.as_number_cheap()) {
+            return Some(Self::new(x != y));
+        }
+        self.equal_without_conversion(other).map(|v| Self::new(!v))
     }
 }
 

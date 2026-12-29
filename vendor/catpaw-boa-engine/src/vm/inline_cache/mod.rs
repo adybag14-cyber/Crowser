@@ -103,6 +103,10 @@ pub(crate) struct InlineCache {
     /// The property that is accessed.
     pub(crate) name: JsString,
 
+    /// Last ordinary own data slot. The stamp contains no pointer or value.
+    #[unsafe_ignore_trace]
+    direct: Cell<Option<(std::num::NonZeroU32, Slot)>>,
+
     /// Multiple cached shape-to-slot entries.
     pub(crate) entries: GcRefCell<ArrayVec<CacheEntry, PIC_CAPACITY>>,
 
@@ -134,6 +138,7 @@ impl InlineCache {
     pub(crate) fn new(name: JsString) -> Self {
         Self {
             name,
+            direct: Cell::new(None),
             entries: GcRefCell::new(ArrayVec::new()),
             megamorphic: Cell::new(false),
             path: GcRefCell::new(None),
@@ -277,6 +282,16 @@ impl InlineCache {
         None
     }
 
+    #[inline]
+    fn remember_data(&self, shape: &Shape, slot: Slot) {
+        if !slot.attributes.contains(SlotAttributes::PROTOTYPE)
+            && !slot.attributes.is_accessor_descriptor()
+            && let Some(id) = std::num::NonZeroU32::new(shape.shared_layout_id())
+        {
+            self.direct.set(Some((id, slot)));
+        }
+    }
+
     pub(crate) fn set(&self, shape: &Shape, slot: Slot) {
         if self.megamorphic.get() {
             return;
@@ -292,6 +307,7 @@ impl InlineCache {
         if slot.attributes.is_accessor_descriptor() && !self.valid_slot(shape, slot) {
             return;
         }
+        self.remember_data(shape, slot);
         let mut entries = self.entries.borrow_mut();
         let address = shape.to_addr_usize();
         entries.retain(|entry| entry.address != address && entry.shape.is_live());
@@ -307,6 +323,7 @@ impl InlineCache {
         {
             // Polymorphic cache is full, transition to megamorphic.
             self.megamorphic.set(true);
+            self.direct.set(None);
             entries.clear();
         }
     }
@@ -338,6 +355,11 @@ impl InlineCache {
     /// without cloning an upgraded GC handle on every property access.
     #[inline]
     pub(crate) fn get<'a>(&self, shape: &'a Shape) -> Option<(&'a Shape, Slot)> {
+        if let Some((id, slot)) = self.direct.get()
+            && id.get() == shape.shared_layout_id()
+        {
+            return Some((shape, slot));
+        }
         if self.megamorphic.get() {
             return None;
         }
@@ -350,6 +372,7 @@ impl InlineCache {
         if slot.attributes.contains(SlotAttributes::PROTOTYPE) && !self.valid_slot(shape, slot) {
             return None;
         }
+        self.remember_data(shape, slot);
         Some((shape, slot))
     }
 }

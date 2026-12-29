@@ -398,6 +398,14 @@ pub(crate) struct Label {
     index: Address,
 }
 
+/// All jumps to the same exit of a compound conditional. A single
+/// comparison needs no auxiliary allocation.
+#[must_use]
+pub(crate) struct ConditionExits {
+    last: Label,
+    earlier: Vec<Label>,
+}
+
 /// A loop-invariant operand that was hoisted out of a loop condition.
 ///
 /// When a loop condition like `i < 10` has a literal operand, we can compile
@@ -1215,7 +1223,7 @@ impl<'ctx> ByteCompiler<'ctx> {
         let jump_to_end = self.jump();
 
         // if false, we should be already at the end so no need to do anything.
-        self.patch_jump(jump_false);
+        self.patch_condition(jump_false);
         false_case(self);
         self.patch_jump(jump_to_end);
     }
@@ -1227,43 +1235,76 @@ impl<'ctx> ByteCompiler<'ctx> {
         Label { index }
     }
 
-    /// Compile a condition expression and emit a conditional jump.
-    ///
-    /// When the condition is a relational comparison (`<`, `<=`, `>`, `>=`),
-    /// emits a single fused comparison+branch opcode instead of separate
-    /// `LessThan` + `JumpIfFalse` instructions.
-    ///
-    /// If `hoisted` is provided, the pre-compiled register is used for one
-    /// operand of the comparison, avoiding a constant reload on every iteration.
+    /// Only control contexts use this path. A logical expression whose
+    /// result escapes must still return the actual selected operand.
     pub(crate) fn compile_condition_and_branch(
         &mut self,
         condition: &Expression,
         hoisted: Option<&HoistedOperand>,
-    ) -> Label {
-        // `flatten()` strips outer parentheses so that conditions like
-        // `(a < b)` (common in ternaries and hand-parenthesized code) still
-        // reach the fused comparison+branch path.
-        if let Expression::Binary(binary) = condition.flatten()
-            && let BinaryOp::Relational(op) = binary.op()
-            && let Some(label) = self.try_fused_comparison_branch(op, binary, hoisted)
-        {
-            return label;
+    ) -> ConditionExits {
+        let mut earlier = Vec::new();
+        let last = self.branch_on(condition, false, hoisted, &mut earlier);
+        ConditionExits { last, earlier }
+    }
+
+    fn patch_condition(&mut self, exits: ConditionExits) {
+        self.patch_jump(exits.last);
+        for label in exits.earlier {
+            self.patch_jump(label);
         }
-        // The branch consumes the operand immediately. A local value
-        // needs no temporary copy, and boolean negation can simply
-        // reverse the branch without writing to its input register.
+    }
+
+    fn branch_on(
+        &mut self,
+        condition: &Expression,
+        mut expected: bool,
+        hoisted: Option<&HoistedOperand>,
+        earlier: &mut Vec<Label>,
+    ) -> Label {
+        use boa_ast::expression::operator::binary::LogicalOp;
         let mut test = condition.flatten();
-        let mut inverted = false;
         while let Expression::Unary(unary) = test
             && unary.op() == boa_ast::expression::operator::unary::UnaryOp::Not
         {
-            inverted = !inverted;
+            expected = !expected;
             test = unary.target().flatten();
+        }
+
+        if let Expression::Binary(binary) = test {
+            match binary.op() {
+                BinaryOp::Logical(op @ (LogicalOp::And | LogicalOp::Or)) => {
+                    let stop = matches!(op, LogicalOp::Or);
+                    if stop == expected {
+                        // Both operands branch to the same destination.
+                        let left = self.branch_on(binary.lhs(), stop, None, earlier);
+                        earlier.push(left);
+                        return self.branch_on(binary.rhs(), expected, None, earlier);
+                    }
+                    // A short circuit skips the right operand and falls
+                    // through. Only the right operand can take the exit.
+                    let mut skip = Vec::new();
+                    let left = self.branch_on(binary.lhs(), stop, None, &mut skip);
+                    let right = self.branch_on(binary.rhs(), expected, None, earlier);
+                    self.patch_condition(ConditionExits {
+                        last: left,
+                        earlier: skip,
+                    });
+                    return right;
+                }
+                BinaryOp::Relational(op) => {
+                    if let Some(label) =
+                        self.try_fused_comparison_branch(op, binary, hoisted, expected)
+                    {
+                        return label;
+                    }
+                }
+                _ => {}
+            }
         }
         let mut index = Self::DUMMY_ADDRESS;
         self.compile_expr_operand(test, |compiler, value| {
             index = compiler.next_opcode_location();
-            if inverted {
+            if expected {
                 compiler
                     .bytecode
                     .emit_jump_if_true(Self::DUMMY_ADDRESS, value);
@@ -1359,23 +1400,97 @@ impl<'ctx> ByteCompiler<'ctx> {
         op: RelationalOp,
         binary: &Binary,
         hoisted: Option<&HoistedOperand>,
+        expected: bool,
     ) -> Option<Label> {
         use crate::vm::opcode::BytecodeEmitter;
+        use RelationalOp::{Equal, NotEqual, StrictEqual, StrictNotEqual};
+        use boa_ast::expression::literal::LiteralKind;
 
-        let emit_fn: fn(&mut BytecodeEmitter, Address, RegisterOperand, RegisterOperand) = match op
-        {
-            RelationalOp::StrictEqual => BytecodeEmitter::emit_jump_if_strict_different,
-            RelationalOp::StrictNotEqual => BytecodeEmitter::emit_case,
-            RelationalOp::Equal => BytecodeEmitter::emit_jump_if_loose_different,
-            RelationalOp::NotEqual => BytecodeEmitter::emit_jump_if_loose_equal,
-            RelationalOp::LessThan => BytecodeEmitter::emit_jump_if_not_less_than,
-            RelationalOp::LessThanOrEqual => BytecodeEmitter::emit_jump_if_not_less_than_or_equal,
-            RelationalOp::GreaterThan => BytecodeEmitter::emit_jump_if_not_greater_than,
-            RelationalOp::GreaterThanOrEqual => {
-                BytecodeEmitter::emit_jump_if_not_greater_than_or_equal
+        if matches!(op, StrictEqual | StrictNotEqual | Equal | NotEqual) {
+            let is_null = |e: &Expression| matches!(e.flatten(),Expression::Literal(l) if matches!(l.kind(),LiteralKind::Null));
+            let other = if is_null(binary.lhs()) {
+                Some(binary.rhs())
+            } else if is_null(binary.rhs()) {
+                Some(binary.lhs())
+            } else {
+                None
+            };
+            if let Some(other) = other {
+                let strict = matches!(op, StrictEqual | StrictNotEqual);
+                let equal = matches!(op, StrictEqual | Equal) == expected;
+                let emit: fn(&mut BytecodeEmitter, Address, RegisterOperand) = match (strict, equal)
+                {
+                    (true, true) => BytecodeEmitter::emit_jump_if_null,
+                    (true, false) => BytecodeEmitter::emit_jump_if_not_null,
+                    (false, true) => BytecodeEmitter::emit_jump_if_loose_null,
+                    (false, false) => BytecodeEmitter::emit_jump_if_not_loose_null,
+                };
+                let mut index = Self::DUMMY_ADDRESS;
+                self.compile_expr_operand(other, |compiler, operand| {
+                    index = compiler.next_opcode_location();
+                    emit(&mut compiler.bytecode, Self::DUMMY_ADDRESS, operand);
+                });
+                return Some(Label { index });
             }
-            _ => return None,
-        };
+        }
+        if hoisted.is_none()
+            && let Expression::Literal(literal) = binary.rhs().flatten()
+            && let LiteralKind::Int(number) = literal.kind()
+            && let Ok(number) = i8::try_from(*number)
+        {
+            use crate::vm::opcode::Opcode;
+            let (relation, wanted) = match op {
+                StrictEqual => (Opcode::StrictEq, expected),
+                StrictNotEqual => (Opcode::StrictEq, !expected),
+                Equal => (Opcode::Eq, expected),
+                NotEqual => (Opcode::Eq, !expected),
+                RelationalOp::GreaterThan => (Opcode::GreaterThan, expected),
+                RelationalOp::GreaterThanOrEqual => (Opcode::GreaterThanOrEq, expected),
+                RelationalOp::LessThan => (Opcode::LessThan, expected),
+                RelationalOp::LessThanOrEqual => (Opcode::LessThanOrEq, expected),
+                _ => return None,
+            };
+            let mut index = Self::DUMMY_ADDRESS;
+            self.compile_expr_operand(binary.lhs(), |compiler, operand| {
+                index = compiler.next_opcode_location();
+                compiler.bytecode.emit_jump_if_integer(
+                    Self::DUMMY_ADDRESS,
+                    operand,
+                    relation as u8,
+                    number,
+                    u8::from(wanted),
+                );
+            });
+            return Some(Label { index });
+        }
+        let emit_fn: fn(&mut BytecodeEmitter, Address, RegisterOperand, RegisterOperand) =
+            match (op, expected) {
+                (StrictEqual, false) | (StrictNotEqual, true) => {
+                    BytecodeEmitter::emit_jump_if_strict_different
+                }
+                (StrictNotEqual, false) | (StrictEqual, true) => BytecodeEmitter::emit_case,
+                (Equal, false) | (NotEqual, true) => BytecodeEmitter::emit_jump_if_loose_different,
+                (NotEqual, false) | (Equal, true) => BytecodeEmitter::emit_jump_if_loose_equal,
+                (RelationalOp::LessThan, false) => BytecodeEmitter::emit_jump_if_not_less_than,
+                (RelationalOp::LessThanOrEqual, false) => {
+                    BytecodeEmitter::emit_jump_if_not_less_than_or_equal
+                }
+                (RelationalOp::GreaterThan, false) => {
+                    BytecodeEmitter::emit_jump_if_not_greater_than
+                }
+                (RelationalOp::GreaterThanOrEqual, false) => {
+                    BytecodeEmitter::emit_jump_if_not_greater_than_or_equal
+                }
+                (RelationalOp::LessThan, true) => BytecodeEmitter::emit_jump_if_less_than,
+                (RelationalOp::LessThanOrEqual, true) => {
+                    BytecodeEmitter::emit_jump_if_less_than_or_equal
+                }
+                (RelationalOp::GreaterThan, true) => BytecodeEmitter::emit_jump_if_greater_than,
+                (RelationalOp::GreaterThanOrEqual, true) => {
+                    BytecodeEmitter::emit_jump_if_greater_than_or_equal
+                }
+                _ => return None,
+            };
         let mut label_index = Address::new(0);
         match hoisted {
             Some(h) if h.is_rhs => {
@@ -1525,6 +1640,20 @@ impl<'ctx> ByteCompiler<'ctx> {
                             });
                         }
                         PropertyAccessField::Expr(expr) => {
+                            // Reading a direct local key cannot reassign the
+                            // receiver before the VM snapshots both inputs.
+                            if !compiler.in_with
+                                && let Some(key) = compiler.local_operand(expr)
+                                && let Some(base) = compiler.local_operand(access.target())
+                            {
+                                compiler.bytecode.emit_get_property_by_value(
+                                    dst.variable(),
+                                    key,
+                                    base,
+                                    base,
+                                );
+                                return;
+                            }
                             // Evaluating the key may reassign the base, so
                             // preserve that value before evaluating the key.
                             let object = compiler.register_allocator.alloc();
@@ -1811,6 +1940,61 @@ impl<'ctx> ByteCompiler<'ctx> {
         }
     }
 
+    // A captured name can be read straight into a call's operand stack.
+    // Keep mapped environment receivers, global lookups and cached values
+    // on their existing paths.
+    fn push_captured(&mut self, ident: Identifier, callee: bool) -> bool {
+        if self.in_with {
+            return false;
+        }
+        let name = self.resolve_identifier_expect(ident);
+        let binding = self.lexical_scope.get_identifier_reference(name);
+        if binding.local()
+            || binding.is_global_object()
+            || self.const_binding_cache.contains_key(&binding.locator())
+        {
+            return false;
+        }
+        if let BindingKind::Stack(index) = self.get_binding(&binding) {
+            self.bytecode
+                .emit_push_binding(index.into(), u8::from(callee));
+            return true;
+        }
+        false
+    }
+
+    fn local_operand(&self, expr: &Expression) -> Option<RegisterOperand> {
+        let Expression::Identifier(ident) = expr.flatten() else {
+            return None;
+        };
+        let binding = self
+            .lexical_scope
+            .get_identifier_reference(self.resolve_identifier_expect(*ident));
+        if !binding.local() {
+            return None;
+        }
+        self.local_binding_registers
+            .get(&binding)
+            .copied()
+            .map(Into::into)
+    }
+
+    fn push_call_arguments(&mut self, mut args: &[Expression]) {
+        while let Some((first, rest)) = args.split_first() {
+            if !self.in_with
+                && let Some((second, tail)) = rest.split_first()
+                && let Some(a) = self.local_operand(first)
+                && let Some(b) = self.local_operand(second)
+            {
+                self.bytecode.emit_push_register_pair(a, b);
+                args = tail;
+            } else {
+                self.compile_expr_to_stack(first);
+                args = rest;
+            }
+        }
+    }
+
     /// Compile an expression and leave the result on the stack.
     ///
     /// For call/new expressions, this avoids the `PopIntoRegister` + `PushFromRegister`
@@ -1828,7 +2012,10 @@ impl<'ctx> ByteCompiler<'ctx> {
             Expression::Parenthesized(parenthesized) => {
                 self.compile_expr_to_stack(parenthesized.expression());
             }
-            Expression::Identifier(_) => {
+            Expression::Identifier(ident) => {
+                if self.push_captured(*ident, false) {
+                    return;
+                }
                 self.compile_expr_operand(expr, |this, op| {
                     this.bytecode.emit_push_from_register(op);
                 });
@@ -2193,9 +2380,7 @@ impl<'ctx> ByteCompiler<'ctx> {
 
                     self.bytecode.emit_call_spread();
                 } else {
-                    for arg in args {
-                        self.compile_expr_to_stack(arg);
-                    }
+                    self.push_call_arguments(args);
                     self.bytecode.emit_call((args.len() as u32).into());
                 }
 
@@ -2744,6 +2929,7 @@ impl<'ctx> ByteCompiler<'ctx> {
                     self.register_allocator.dealloc(dst);
                 }
                 expr if kind == CallKind::Call => {
+                    let mut prepared = false;
                     if let Expression::Identifier(ident) = expr {
                         if ident.sym() == Sym::EVAL {
                             kind = CallKind::CallEval;
@@ -2766,6 +2952,8 @@ impl<'ctx> ByteCompiler<'ctx> {
                             );
                             self.push_from_register(&value);
                             self.register_allocator.dealloc(value);
+                        } else if self.push_captured(*ident, true) {
+                            prepared = true;
                         } else {
                             self.push_from_register(&CallFrame::undefined_register());
                         }
@@ -2773,7 +2961,9 @@ impl<'ctx> ByteCompiler<'ctx> {
                         self.push_from_register(&CallFrame::undefined_register());
                     }
 
-                    self.compile_expr_to_stack(expr);
+                    if !prepared {
+                        self.compile_expr_to_stack(expr);
+                    }
                 }
                 expr => {
                     let value = self.register_allocator.alloc();
@@ -2815,9 +3005,7 @@ impl<'ctx> ByteCompiler<'ctx> {
             compiler.bytecode.emit_take_to_stack(array.variable());
             compiler.register_allocator.dealloc(array);
         } else {
-            for arg in call.args() {
-                compiler.compile_expr_to_stack(arg);
-            }
+            compiler.push_call_arguments(call.args());
         }
 
         match kind {

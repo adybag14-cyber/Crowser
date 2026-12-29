@@ -41,3 +41,23 @@ impl Operation for GetArgument {
     const INSTRUCTION: &'static str = "INST - GetArgument";
     const COST: u8 = 2;
 }
+
+// Adjacent plain parameters have no initializer or destructuring step
+// between them. Use the same argument rules for missing values and new.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct GetArgumentPair;
+impl GetArgumentPair {
+    #[inline(always)]
+    pub(crate) fn operation(
+        (index, first, second): (IndexOperand, RegisterOperand, RegisterOperand),
+        context: &mut Context,
+    ) {
+        GetArgument::operation((index, first), context);
+        GetArgument::operation(((u32::from(index) + 1).into(), second), context);
+    }
+}
+impl Operation for GetArgumentPair {
+    const NAME: &'static str = "GetArgumentPair";
+    const INSTRUCTION: &'static str = "INST - GetArgumentPair";
+    const COST: u8 = 4;
+}

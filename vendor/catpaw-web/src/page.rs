@@ -412,6 +412,11 @@ pub struct PageState {
     pub(crate) preflights: RefCell<Vec<(crate::cors::Preflight, std::time::Instant, f64)>>,
     /// The event currently being dispatched (`window.event`).
     pub(crate) current_event: Cell<Option<ObjectId>>,
+    /// Dispatch takes these buffers before calling script, so nested
+    /// dispatches receive independent storage.
+    pub(crate) event_route: Cell<Vec<(EventTargetRef, EventTargetRef)>>,
+    pub(crate) event_targets: Cell<Vec<EventTargetRef>>,
+    pub(crate) capture_registered: Cell<bool>,
 
     pub(crate) tasks: RefCell<VecDeque<Task>>,
     pub(crate) timers: RefCell<Timers>,
@@ -619,6 +624,9 @@ impl PageState {
             revealed: Cell::new(false),
             navigation_source: RefCell::default(),
             current_event: Cell::new(None),
+            event_route: Default::default(),
+            event_targets: Default::default(),
+            capture_registered: Cell::new(false),
             tasks: RefCell::new(VecDeque::new()),
             timers: RefCell::new(Timers::default()),
             timer_nesting: Cell::new(0),

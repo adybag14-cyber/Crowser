@@ -1,6 +1,6 @@
 use crate::{
     Context, JsBigInt, JsResult,
-    value::{JsValue, JsVariant, Numeric},
+    value::{JsValue, Numeric},
     vm::opcode::{Operation, RegisterOperand},
 };
 
@@ -17,19 +17,24 @@ impl Dec {
         (dst, src): (RegisterOperand, RegisterOperand),
         context: &mut Context,
     ) -> JsResult<()> {
-        let value = context.vm.take_register(src.into());
-
-        let (numeric, value) = match value.variant() {
-            JsVariant::Integer32(number) if number > i32::MIN => {
-                (JsValue::from(number), JsValue::from(number - 1))
-            }
-            _ => match value.to_numeric(context)? {
-                Numeric::Number(number) => (JsValue::from(number), JsValue::from(number - 1f64)),
-                Numeric::BigInt(bigint) => (
-                    JsValue::from(bigint.clone()),
-                    JsValue::from(JsBigInt::sub(&bigint, &JsBigInt::one())),
-                ),
-            },
+        let source = context.vm.get_register(src.into());
+        if let Some(number) = source.as_i32()
+            && number > i32::MIN
+        {
+            // The old numeric value is already in place. Writing only the
+            // result is valid even when both operands name the same register.
+            context
+                .vm
+                .set_register(dst.into(), JsValue::from(number - 1));
+            return Ok(());
+        }
+        let value = source.clone();
+        let (numeric, value) = match value.to_numeric(context)? {
+            Numeric::Number(number) => (JsValue::from(number), JsValue::from(number - 1f64)),
+            Numeric::BigInt(bigint) => (
+                JsValue::from(bigint.clone()),
+                JsValue::from(JsBigInt::sub(&bigint, &JsBigInt::one())),
+            ),
         };
         context.vm.set_register(src.into(), numeric);
         context.vm.set_register(dst.into(), value);

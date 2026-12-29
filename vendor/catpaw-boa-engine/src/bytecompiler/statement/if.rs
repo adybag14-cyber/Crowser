@@ -3,6 +3,12 @@ use boa_ast::statement::If;
 
 impl ByteCompiler<'_> {
     pub(crate) fn compile_if(&mut self, node: &If, use_expr: bool) {
+        if node.else_node().is_none() {
+            let end = self.compile_condition_and_branch(node.cond(), None);
+            self.compile_stmt(node.body(), use_expr, true);
+            self.patch_condition(end);
+            return;
+        }
         self.compile_if_else(
             node.cond(),
             |compiler| {

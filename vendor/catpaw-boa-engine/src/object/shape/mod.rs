@@ -210,6 +210,16 @@ impl Shape {
         }
     }
 
+    /// An immutable property layout can dispense with a weak upgrade when
+    /// checking the latest direct data-slot hit. Zero never identifies a slot.
+    #[inline]
+    pub(crate) fn shared_layout_id(&self) -> u32 {
+        match &self.inner {
+            Inner::Shared(shape) => shape.layout_id(),
+            Inner::Unique(_) => 0,
+        }
+    }
+
     /// Shared property sets are immutable. A unique set can grow
     /// without a transition to a different address.
     #[inline]

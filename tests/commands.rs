@@ -14125,3 +14125,336 @@ fn rebuilt_layout_maps_only_current_boxes_after_many_detached_generations() {
     ]);
     assert_eq!(got, json!([0, 12, true, 732, 744]));
 }
+
+#[test]
+fn compound_condition_branches_keep_short_circuits_nan_and_conversion_order() {
+    let result = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><body>",
+        "--script",
+        r#"
+        (()=>{
+          const marks=[];
+          function value(n,v){marks.push(n);return v}
+          let selected=0;
+          for(let i=0; i<8; ++i){
+            if(((i&1)!==0 && (i>5 || i<3)) || (!(i>=0) && value("never",true)))selected|=(1<<i);
+          }
+          const obj={valueOf(){marks.push("lhs");return 5}};
+          const rhs={valueOf(){marks.push("rhs");return 6}};
+          if(value("first",true) && obj<=rhs && value("ok",true))marks.push("done");
+          if(NaN>=0 || !(NaN<42) && (rhs>obj || value("unexpected",true)))marks.push("ordered");
+          if(NaN<4 || NaN>0 || NaN<=12 || NaN>=-1)marks.push("wrong");
+          if((null==document.all || value("bad",true)) && !(document.all===null))marks.push("legacy");
+          if((undefined!=null || null===undefined) && value("bad",false))marks.push("bad");
+          if((null!==undefined && true) && (document.all!=null || null!==document.all))marks.push("strict");
+          try{
+            if((value("test",0) || ({valueOf(){throw Error("stop")}})<1) && value("bad",true))marks.push("bad");
+          }catch(e){marks.push(e.message)}
+          let n=0;
+          while((n<1 || n<5) && n!==4){++n}
+          do{--n}while(n!==null && n>0 && n<4);
+          const ref={};
+          const f=x=>(x!==null && x>0 || x===-1)?"yes":"no";
+          return [selected,marks,n,f(1),f(0),f(-1),f(null),(false||ref&&ref)===ref, (null??"go")];
+        })()
+    "#,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            130,
+            [
+                "first", "lhs", "rhs", "ok", "done", "rhs", "lhs", "ordered", "legacy", "strict",
+                "test", "stop"
+            ],
+            0,
+            "yes",
+            "no",
+            "yes",
+            "no",
+            true,
+            "go"
+        ])
+    );
+}
+
+#[test]
+fn local_updates_convert_once_and_preserve_bindings_when_conversion_throws() {
+    let result = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><body>",
+        "--script",
+        r#"
+        (()=>{
+          function lexical(){
+            let a="41", b="41", n=2n, x=-0, big=2147483647;
+            const v=[a++,a,b--,b,String(n++),String(n),Object.is(x++,-0),x,big++,big];
+            let bad={valueOf(){throw Error("no")}},original=bad;
+            try{bad++}catch(e){v.push(e.message,bad===original)}
+            try{--bad}catch(e){v.push(e.message,bad===original)}
+            return v;
+          }
+          function vars(){
+            var v="8", total=0;
+            for(var i=0; i<5; i++)total+=i;
+            return [v++,++v,v,--v,v--,v,total];
+          }
+          return [lexical(),vars()];
+        })()
+    "#,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            [
+                41,
+                42,
+                41,
+                40,
+                "2",
+                "3",
+                true,
+                1,
+                2147483647,
+                2147483648u32,
+                "no",
+                true,
+                "no",
+                true
+            ],
+            [8, 10, 10, 9, 9, 8, 10]
+        ])
+    );
+}
+
+#[test]
+fn direct_data_reads_follow_transitions_index_holes_and_inherited_string_keys() {
+    let result = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><body>",
+        "--script",
+        r#"
+        (()=>{
+          function lookup(x,i){return x[i]}
+          function named(x){return x.name}
+          const log=[], a=[1,2,3];
+          const proto=Object.create(Array.prototype);
+          proto[1]=45;
+          Object.setPrototypeOf(a,proto);
+          log.push(lookup(a,1));delete a[1];log.push(lookup(a,1));
+          Object.defineProperty(a,1,{get(){return 33},configurable:true});
+          log.push(lookup(a,1));
+          a[-1]="negative";log.push(lookup(a,-1),lookup(a,-0));
+          String.prototype[7]="inherited";
+          try{log.push(lookup("short",7));}finally{delete String.prototype[7]}
+          const b={name:1};
+          for(let i=0;i<5;i++)log.push(named(b));
+          b.name=7;log.push(named(b));
+          Object.defineProperty(b,"name",{get(){return 9},configurable:true});
+          log.push(named(b));delete b.name;
+          Object.setPrototypeOf(b,{name:4});log.push(named(b));
+          log.push(named(new Proxy({name:1},{get(){return "trap"}})));
+          return log;
+        })()
+    "#,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            2,
+            45,
+            33,
+            "negative",
+            1,
+            "inherited",
+            1,
+            1,
+            1,
+            1,
+            1,
+            7,
+            9,
+            4,
+            "trap"
+        ])
+    );
+}
+
+#[test]
+fn pushing_local_and_captured_arguments_preserves_dynamic_environments_and_receivers() {
+    let result = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><body>",
+        "--script",
+        r#"
+        (()=>{
+          const log=[];
+          function use(k){
+            const pair=(a,b)=>[a,b,k];
+            function triple(a,b,c){return [a,b,c]}
+            function chain(x,y){return [pair(x,y),triple(x,y),pair(y,x),pair?.(x,y)]}
+            log.push(chain("a","b"));
+            function defaults(a,b,c=b,d=a+1,...rest){return [a,b,c,d,rest]}
+            log.push(defaults(3,4,undefined,undefined,8,9));
+            function init(a,b,c,d){this.v=[a,b,c,d]}
+            log.push(new init("x","y",1,2).v);
+            function cap(){return pair(9,10)}
+            k++;
+            log.push(cap());
+            function calls(fn,a,b){return fn(a,b)}
+            log.push(calls((a,b)=>a+b,3,4));
+          }
+          use(5);
+          function nested(){
+            const local=5;
+            function take(a,b){return a+b}
+            function inner(){return take(local, local)}
+            return inner();
+          }
+          log.push(nested());
+          function throughEval(){var hidden=1;function get(){return hidden}eval("hidden=3");return get()}
+          log.push(throughEval());
+          function missing(a,b){return [a,b]}
+          log.push(missing(1));
+          function withReceiver(){with({t:7,f(){return this.t}}){return f()}}
+          log.push(withReceiver());
+          function late(){return value}
+          try{late()}catch(e){log.push(e.name)}
+          let value=5;
+          return log;
+        })()
+    "#,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            [
+                ["a", "b", 5],
+                ["a", "b", null],
+                ["b", "a", 5],
+                ["a", "b", 5]
+            ],
+            [3, 4, 4, 4, [8, 9]],
+            ["x", "y", 1, 2],
+            [9, 10, 6],
+            7,
+            10,
+            3,
+            [1, null],
+            7,
+            "ReferenceError"
+        ])
+    );
+}
+
+#[test]
+fn branch_operands_are_snapshotted_before_later_mutation() {
+    let result = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><body>",
+        "--script",
+        r#"
+        (()=>{
+        function tricky(z){
+          let a=z;
+          const first=a===(a=3);
+          a=z;
+          const second=(a<(a=4))&&!!a;
+          a=z;
+          let res=0;
+          if(a<(a=5))res+=1;
+          if(a!==(a=6)|| (res+=8))res+=2;
+          a=z;
+          const obj=a+(a=7);
+          return [first,second,res,obj];
+        }
+        return tricky(2);
+        })()
+    "#,
+    ]);
+    assert_eq!(result, json!([false, true, 3, 9]));
+}
+
+#[test]
+fn fused_literal_branches_maintain_abstract_and_strict_comparisons() {
+    let result = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><body>",
+        "--script",
+        r#"
+        (()=>{
+         const seen=[];
+         for (const x of [0,1,-1,NaN,Infinity,"0","1",null,undefined,0n,1n,{},document.all]) {
+           let n=0;
+           if(x===0)n+=1;
+           if(x!==1)n+=2;
+           if(x==0)n+=4;
+           if(!(x!=1))n+=8;
+           if(x<1)n+=16;
+           if(x<=0)n+=32;
+           if(x>0)n+=64;
+           if(x>=1)n+=128;
+           seen.push(n);
+         }
+         let first={p:4},other={p:5},c=first;
+         const key={toString(){c=other;return 'p'}};
+         seen.push(c[key],c.p);
+         return seen;
+        })()
+    "#,
+    ]);
+    assert_eq!(
+        result,
+        json!([55, 200, 50, 2, 194, 54, 202, 50, 2, 54, 202, 2, 2, 4, 5])
+    );
+}
+
+#[test]
+fn nested_bubbling_events_do_not_reuse_live_paths_or_ignore_new_capture_listeners() {
+    let result = json(&[
+        "eval",
+        "--html",
+        "<main><button>a</button><i>b</i></main>",
+        "--script",
+        r#"
+        (()=>{
+          const outer=document.querySelector('main'), a=outer.firstChild,b=outer.lastChild;
+          const log=[];
+          const parent=e=>log.push([e.eventPhase,e.target.localName,e.composedPath()[0]===e.target]);
+          const event=new CustomEvent('ping',{bubbles:true});
+          outer.addEventListener('ping',parent);
+          a.addEventListener('ping',e=>{
+            outer.addEventListener('ping',parent,true);
+            log.push(e.composedPath()[0]===a);
+            b.dispatchEvent(new Event('ping',{bubbles:true}));
+            log.push(e.target===a,e.composedPath()[1]===outer);
+          },{once:true});
+          a.dispatchEvent(event);
+          log.push(event.composedPath().length);
+          a.dispatchEvent(event);
+          return log;
+        })()
+    "#,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            true,
+            [1, "i", true],
+            [3, "i", true],
+            true,
+            true,
+            [3, "button", true],
+            0,
+            [1, "button", true],
+            [3, "button", true]
+        ])
+    );
+}

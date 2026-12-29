@@ -907,14 +907,11 @@ impl Runtime {
     /// `Cx::unpin` reached zero: the wrapper decides the object's fate
     /// again. An object script never saw is freed right away.
     pub(crate) fn unroot_object(&self, id: ObjectId, ctx: &mut Context) {
-        let known = match self.objects.borrow_mut().get_mut(&id) {
-            Some(slot) => {
-                slot.strong = None;
-                true
-            }
-            None => false,
-        };
-        if !known || self.live_wrapper(id, ctx).is_none() {
+        let alive = self.objects.borrow_mut().get_mut(&id).is_some_and(|slot| {
+            slot.strong = None;
+            slot.weak.deref(ctx).is_some()
+        });
+        if !alive {
             self.objects.borrow_mut().remove(&id);
             self.free(id, ctx);
         }

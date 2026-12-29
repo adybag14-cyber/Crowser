@@ -450,6 +450,32 @@ impl<'a> Iterator for EnvironmentChainIter<'a> {
 }
 
 impl Context {
+    /// Read the compiled slot without copying the name or locator when
+    /// the resolution checks for an unmodified environment all succeed.
+    /// Missing values (including TDZ), dynamic scopes and global object
+    /// accesses go back through normal resolution and error construction.
+    #[inline]
+    pub(crate) fn direct_binding(&self, locator: &BindingLocator) -> Option<JsValue> {
+        let frame = self.vm.frame();
+        let global = frame.realm.environment();
+        let current = frame.environments.current_declarative_ref(global)?;
+        if current.with() || current.poisoned() {
+            return None;
+        }
+        let slot = locator.binding_index();
+        match locator.scope() {
+            BindingLocatorScope::GlobalObject => None,
+            BindingLocatorScope::GlobalDeclarative => global.get(slot),
+            BindingLocatorScope::Stack(index) => {
+                let env = frame.environments.get(index as usize)?.as_declarative()?;
+                if env.is_deleted_binding(slot) {
+                    return None;
+                }
+                env.get(slot)
+            }
+        }
+    }
+
     /// Gets the corresponding runtime binding of the provided `BindingLocator`, modifying
     /// its indexes in place.
     ///

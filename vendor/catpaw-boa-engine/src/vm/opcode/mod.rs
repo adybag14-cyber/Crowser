@@ -522,6 +522,8 @@ pub(crate) fn dispatch_sync(
     match op {
         Opcode::Move => handle_move(context, pc),
         Opcode::GetArgument => handle_get_argument(context, pc),
+        Opcode::GetArgumentPair => handle_get_argument_pair(context, pc),
+        Opcode::PushRegisterPair => handle_push_register_pair(context, pc),
         Opcode::PushFromRegister => handle_push_from_register(context, pc),
         Opcode::PopIntoRegister => handle_pop_into_register(context, pc),
         Opcode::TakeToStack => handle_take_to_stack(context, pc),
@@ -533,6 +535,12 @@ pub(crate) fn dispatch_sync(
         Opcode::JumpIfFalse => handle_jump_if_false(context, pc),
         Opcode::JumpIfTrue => handle_jump_if_true(context, pc),
         Opcode::Jump => handle_jump(context, pc),
+        Opcode::LogicalAnd => handle_logical_and(context, pc),
+        Opcode::LogicalOr => handle_logical_or(context, pc),
+        Opcode::JumpIfNull => handle_jump_if_null(context, pc),
+        Opcode::JumpIfNotNull => handle_jump_if_not_null(context, pc),
+        Opcode::JumpIfLooseNull => handle_jump_if_loose_null(context, pc),
+        Opcode::JumpIfNotLooseNull => handle_jump_if_not_loose_null(context, pc),
         Opcode::CheckReturn => handle_check_return(context, pc),
         Opcode::Return => handle_return(context, pc),
         _ => OPCODE_HANDLERS[op as usize](context, pc),
@@ -2256,30 +2264,30 @@ generate_opcodes! {
     Reserved37 => Reserved,
     /// Reserved [`Opcode`].
     Reserved38 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved39 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved40 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved41 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved42 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved43 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved44 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved45 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved46 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved47 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved48 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved49 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved50 => Reserved,
+    /// Test a small integer literal without loading it into a register.
+    JumpIfInteger {address:Address,value:RegisterOperand, comparison:u8, literal:i8, expected:u8},
+    /// Read a nonlocal binding into the operand stack for a call.
+    PushBinding { binding_index:IndexOperand, callee:u8 },
+    /// Initialize two consecutive simple parameters.
+    GetArgumentPair {index:IndexOperand, first:RegisterOperand,second:RegisterOperand},
+    /// Push two local arguments in source order.
+    PushRegisterPair {first:RegisterOperand,second:RegisterOperand},
+    /// Test null equality without allocating a literal register.
+    JumpIfNull { address:Address, value:RegisterOperand },
+    /// Test null equality without allocating a literal register.
+    JumpIfNotNull { address:Address, value:RegisterOperand },
+    /// Test null equality without allocating a literal register.
+    JumpIfLooseNull { address:Address, value:RegisterOperand },
+    /// Test null equality without allocating a literal register.
+    JumpIfNotLooseNull { address:Address, value:RegisterOperand },
+    /// Branch when the ordered comparison succeeds.
+    JumpIfLessThan { address:Address, lhs:RegisterOperand, rhs:RegisterOperand },
+    /// Branch when the ordered comparison succeeds.
+    JumpIfLessThanOrEqual { address:Address, lhs:RegisterOperand, rhs:RegisterOperand },
+    /// Branch when the ordered comparison succeeds.
+    JumpIfGreaterThan { address:Address, lhs:RegisterOperand, rhs:RegisterOperand },
+    /// Branch when the ordered comparison succeeds.
+    JumpIfGreaterThanOrEqual { address:Address, lhs:RegisterOperand, rhs:RegisterOperand },
     /// Read a property with its receiver for a call with arbitrary arguments.
     PrepareNamedCall { receiver:RegisterOperand,index:IndexOperand },
     /// Look up and invoke a named method without arguments.

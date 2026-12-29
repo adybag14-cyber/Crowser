@@ -19,16 +19,51 @@ impl GetName {
         (value, index): (RegisterOperand, IndexOperand),
         context: &mut Context,
     ) -> JsResult<()> {
-        let mut binding_locator =
-            context.vm.frame().code_block.bindings[usize::from(index)].clone();
-        context.find_runtime_binding(&mut binding_locator)?;
-        let result = context.get_binding(&binding_locator)?.ok_or_else(|| {
-            let name = binding_locator.name().to_std_string_escaped();
-            JsNativeError::reference().with_message(format!("{name} is not defined"))
-        })?;
+        let result = read_binding(context, index)?;
         context.vm.set_register(value.into(), result);
         Ok(())
     }
+}
+
+#[inline]
+fn read_binding(context: &mut Context, index: IndexOperand) -> JsResult<JsValue> {
+    let locator = &context.vm.frame().code_block.bindings[usize::from(index)];
+    if let Some(value) = context.direct_binding(locator) {
+        return Ok(value);
+    }
+    let mut binding_locator = locator.clone();
+    context.find_runtime_binding(&mut binding_locator)?;
+    context.get_binding(&binding_locator)?.ok_or_else(|| {
+        let name = binding_locator.name().to_std_string_escaped();
+        JsNativeError::reference()
+            .with_message(format!("{name} is not defined"))
+            .into()
+    })
+}
+
+/// Move a captured binding directly to the expression stack. Function calls
+/// need an undefined receiver. Object environments still emit the original
+/// ThisForObjectEnvironmentName lookup at their call site.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PushBinding;
+impl PushBinding {
+    #[inline(always)]
+    pub(crate) fn operation(
+        (index, callee): (IndexOperand, u8),
+        context: &mut Context,
+    ) -> JsResult<()> {
+        if callee != 0 {
+            context.vm.stack.push(JsValue::undefined());
+        }
+        let result = read_binding(context, index)?;
+        context.vm.stack.push(result);
+        Ok(())
+    }
+}
+impl Operation for PushBinding {
+    const NAME: &'static str = "PushBinding";
+    const INSTRUCTION: &'static str = "INST - PushBinding";
+    const COST: u8 = 6;
 }
 
 impl Operation for GetName {

@@ -1046,6 +1046,7 @@ impl ByteCompiler<'_> {
         //    a. Perform ? IteratorBindingInitialization of formals with arguments iteratorRecord and undefined.
         // 26. Else,
         //    a. Perform ? IteratorBindingInitialization of formals with arguments iteratorRecord and env.
+        let mut pending: Option<(u32, u32)> = None;
         for (i, parameter) in formals.as_ref().iter().enumerate() {
             // A plain, non-captured parameter is already a register. Load
             // directly into that slot, keeping defaults (including TDZ),
@@ -1059,10 +1060,21 @@ impl ByteCompiler<'_> {
                 if binding.local()
                     && let super::BindingKind::Local(Some(dst)) = self.insert_binding(binding)
                 {
-                    self.bytecode
-                        .emit_get_argument((i as u32).into(), dst.into());
+                    if let Some((position, first)) = pending.take() {
+                        self.bytecode.emit_get_argument_pair(
+                            position.into(),
+                            first.into(),
+                            dst.into(),
+                        );
+                    } else {
+                        pending = Some((i as u32, dst));
+                    }
                     continue;
                 }
+            }
+            if let Some((position, first)) = pending.take() {
+                self.bytecode
+                    .emit_get_argument(position.into(), first.into());
             }
             let value = self.register_allocator.alloc();
             if parameter.is_rest_param() {
@@ -1094,6 +1106,10 @@ impl ByteCompiler<'_> {
             self.register_allocator.dealloc(value);
         }
 
+        if let Some((position, first)) = pending {
+            self.bytecode
+                .emit_get_argument(position.into(), first.into());
+        }
         if generator {
             if self.is_async() {
                 self.bytecode.emit_async_generator();

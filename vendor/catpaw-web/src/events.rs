@@ -409,6 +409,9 @@ fn windowless_forwarded(page: &PageState, target: EventTargetRef, type_: &str) -
 }
 
 fn push_listener(page: &PageState, target: EventTargetRef, listener: Listener) {
+    if listener.capture {
+        page.capture_registered.set(true);
+    }
     crate::css_events::observe(page, &listener.type_);
     page.listeners
         .borrow_mut()
@@ -653,17 +656,17 @@ fn event_path(
     closed: &mut Vec<std::ops::Range<usize>>,
     shadows: &mut Vec<std::ops::Range<usize>>,
 ) -> Vec<(EventTargetRef, EventTargetRef)> {
+    let mut path = page.event_route.take();
+    path.push((target, target));
     let EventTargetRef::Node(node) = target else {
-        return vec![(target, target)];
+        return path;
     };
     let dom = page.dom.borrow();
     if !dom.contains(node) {
-        return vec![(target, target)];
+        return path;
     }
     let mut through_slots = Vec::new();
     let mut seen = target;
-    let mut path = Vec::with_capacity(8);
-    path.push((target, seen));
     let mut at = node;
     loop {
         if let Some(parent) = dom.parent(at) {
@@ -1016,7 +1019,7 @@ fn dispatch_path(
             .is_some_and(|s| s.contains(&index)),
     };
     let _ = cx.page.with::<Event, _>(event, |e| {
-        e.path.clear();
+        e.path = cx.page.event_targets.take();
         e.path.extend(path.iter().map(|(t, _)| *t));
         e.closed_ranges = closed_ranges;
     });
@@ -1031,13 +1034,18 @@ fn dispatch_path(
     // Capture: outermost to innermost. The target itself only runs its
     // capturing listeners here. At each step the target is the one seen
     // from there.
-    for (i, &(current, seen)) in path.iter().enumerate().rev() {
-        let phase = if seen == current {
-            PHASE_AT_TARGET
-        } else {
-            PHASE_CAPTURING
-        };
-        invoke(cx, current, event, &type_, phase, true, endpoint(i, seen));
+    // No script can install the first capturing listener until a handler
+    // runs. Once any has been registered, always check the live list at
+    // each endpoint, including any additions during propagation.
+    if cx.page.capture_registered.get() {
+        for (i, &(current, seen)) in path.iter().enumerate().rev() {
+            let phase = if seen == current {
+                PHASE_AT_TARGET
+            } else {
+                PHASE_CAPTURING
+            };
+            invoke(cx, current, event, &type_, phase, true, endpoint(i, seen));
+        }
     }
     // Bubble: innermost to outermost.
     for (i, &(current, seen)) in path.iter().enumerate() {
@@ -1068,7 +1076,11 @@ fn dispatch_path(
             {
                 state.related_target = Some(related);
             }
-            e.path.clear();
+            let mut targets = std::mem::take(&mut e.path);
+            if targets.capacity() <= 256 {
+                targets.clear();
+                cx.page.event_targets.set(targets);
+            }
             e.closed_ranges.clear();
             if in_shadow {
                 e.target = None;
@@ -1082,6 +1094,10 @@ fn dispatch_path(
             e.canceled
         })
         .unwrap_or(false);
+    if path.capacity() <= 256 {
+        path.clear();
+        cx.page.event_route.set(path);
+    }
     cx.unpin(event);
     !canceled
 }

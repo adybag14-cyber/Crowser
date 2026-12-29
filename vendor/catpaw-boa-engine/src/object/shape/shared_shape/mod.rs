@@ -77,9 +77,24 @@ unsafe impl Trace for ShapeFlags {
     empty_trace!();
 }
 
+// A shared layout never changes its existing slots. A nonzero stamp is
+// never recycled, even after the GC releases the shape. Gc objects cannot
+// move between threads. If the counter saturates, fall back to weak guards.
+fn next_layout_id() -> u32 {
+    thread_local! { static ISSUED: std::cell::Cell<u32> = const {std::cell::Cell::new(0)}; }
+    ISSUED.with(|last| {
+        let Some(id) = last.get().checked_add(1) else {
+            return 0;
+        };
+        last.set(id);
+        id
+    })
+}
+
 /// The internal representation of a [`SharedShape`].
 #[derive(Debug, Trace, Finalize)]
 struct Inner {
+    layout_id: u32,
     /// See [`ForwardTransition`].
     forward_transitions: ForwardTransition,
 
@@ -113,6 +128,11 @@ pub struct SharedShape {
 }
 
 impl SharedShape {
+    #[inline]
+    pub(crate) fn layout_id(&self) -> u32 {
+        self.inner.layout_id
+    }
+
     fn property_table(&self) -> &PropertyTable {
         &self.inner.property_table
     }
@@ -160,6 +180,7 @@ impl SharedShape {
     #[must_use]
     pub(crate) fn root() -> Self {
         Self::new(Inner {
+            layout_id: next_layout_id(),
             forward_transitions: ForwardTransition::default(),
             prototype: None,
             property_count: 0,
@@ -181,6 +202,7 @@ impl SharedShape {
             self.forward_transitions().prune_prototype_transitions();
         }
         let new_inner_shape = Inner {
+            layout_id: next_layout_id(),
             forward_transitions: ForwardTransition::default(),
             prototype: prototype.clone(),
             property_table: self.property_table().clone(),
@@ -215,6 +237,7 @@ impl SharedShape {
         );
         let new_inner_shape = Inner {
             prototype: self.prototype(),
+            layout_id: next_layout_id(),
             forward_transitions: ForwardTransition::default(),
             property_table,
             property_count: self.property_count() + 1,
@@ -264,6 +287,7 @@ impl SharedShape {
             let property_table = self.property_table().deep_clone_all();
             property_table.set_attributes_at_index(&key.property_key, key.attributes);
             let inner_shape = Inner {
+                layout_id: next_layout_id(),
                 forward_transitions: ForwardTransition::default(),
                 prototype: self.prototype(),
                 property_table,

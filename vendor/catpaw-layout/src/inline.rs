@@ -162,7 +162,9 @@ pub(crate) struct Ops {
     items: Vec<Op>,
     pub clear_breaks: Vec<(usize, taffy::Clear)>,
     pub annotated: bool,
-    // Signed offsets of text runs from their root baseline.
+    // Text nodes carry the cumulative raise from the root baseline.
+    // Inline elements carry their own alignment relative to the immediate
+    // parent. The two kinds use disjoint DOM keys.
     pub shifts: Option<Box<HashMap<NodeId, f32>>>,
     pub emphasis_under: HashMap<NodeId, bool>,
     /// The text of the `Text` items, end to end.
@@ -710,6 +712,7 @@ impl InlineContext {
         let mut inline_styles = std::mem::take(&mut tree.inline_styles);
         let mut boxes = Vec::new();
         let mut state = Pusher {
+            fonts: &tree.fonts,
             dom,
             styles,
             inline_styles: &mut inline_styles,
@@ -817,6 +820,7 @@ impl InlineContext {
 }
 
 struct Pusher<'a> {
+    fonts: &'a std::sync::Mutex<Fonts>,
     ruby: &'a HashMap<NodeId, crate::RubyNote>,
     dom: &'a Dom,
     styles: &'a StyleEngine,
@@ -924,6 +928,55 @@ fn bidi_controls(style: &ComputedValues) -> (&'static str, &'static str) {
 }
 
 impl Pusher<'_> {
+    /// Text top/bottom align the content edges of this font and its
+    /// parent's, independently of any excess line height or shifted siblings.
+    fn alignment_raise(&mut self, node: NodeId, style: &ComputedValues) -> f32 {
+        use style::values::specified::box_::AlignmentBaseline as Align;
+        let align = style.clone_alignment_baseline();
+        if align == Align::Baseline {
+            return 0.;
+        }
+        let parent = self
+            .dom
+            .parent_element(node)
+            .and_then(|id| self.inline_styles.get(id))
+            .unwrap_or(&self.ops.root.0);
+        let metrics = |fonts: &mut Fonts, computed: &ComputedValues| {
+            let font = computed.get_font();
+            let size = font.font_size.used_size.0.px();
+            fonts
+                .metrics(
+                    catpaw_style::fonts::query_families(font).into_iter(),
+                    catpaw_style::fonts::query_attributes(font),
+                    size,
+                )
+                .unwrap_or(catpaw_text::FontMetrics {
+                    ascent: size * 0.8,
+                    descent: size * 0.2,
+                    ..Default::default()
+                })
+        };
+        let mut fonts = self.fonts.lock().unwrap_or_else(|e| e.into_inner());
+        let outer = metrics(&mut fonts, parent);
+        let inner = metrics(&mut fonts, style);
+        let raise = match align {
+            Align::TextTop => outer.ascent - inner.ascent,
+            Align::TextBottom => inner.descent - outer.descent,
+            Align::Middle => {
+                let x = outer
+                    .x_height
+                    .unwrap_or_else(|| parent.get_font().font_size.used_size.0.px() * 0.5);
+                (x - inner.ascent + inner.descent) * 0.5
+            }
+            _ => 0.,
+        };
+        self.ops
+            .shifts
+            .get_or_insert_with(Default::default)
+            .insert(node, raise);
+        raise
+    }
+
     fn push_item(&mut self, item: InlineItem) {
         match item {
             InlineItem::Text(node) => {
@@ -991,7 +1044,9 @@ impl Pusher<'_> {
             } => {
                 self.inline_styles.insert(node, style.clone());
                 let parent_raise = self.raise;
-                if let Some(above) = parent_raise {
+                let alignment = self.alignment_raise(node, &style);
+                if let Some(parent) = parent_raise {
+                    let above = parent + alignment;
                     use style::values::generics::box_::{
                         BaselineShift as Shift, BaselineShiftKeyword as K,
                     };

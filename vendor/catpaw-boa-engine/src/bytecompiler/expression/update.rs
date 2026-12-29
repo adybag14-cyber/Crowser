@@ -30,55 +30,31 @@ impl ByteCompiler<'_> {
                 let is_lexical = binding.is_lexical();
                 let index = compiler.get_binding(&binding);
 
-                // Fast path: for mutable local bindings with (post/pre)-increment/decrement,
-                // use the local register directly to avoid unnecessary Move instructions.
-                //
-                // Pre-increment (++i):
-                //   Inc(dst, local); Move(local, dst) → 2 ops
-                //
-                // Post-increment (i++):
-                //   Move(dst, local); Inc(local, local) → 2 ops
-                //
-                // Inc(local, local) works because Inc writes new to dst AFTER old to src,
-                // so when dst==src the new value wins.
-                //
-                // Skip for const bindings — they must fall through to emit ThrowMutateImmutable.
-                if is_lexical
+                // A local var or lexical in a persistent register needs
+                // no locator. Keep the original binding unchanged if
+                // ToNumeric throws. The source receives the converted old
+                // value, which a postfix expression must return.
+                if !compiler.in_with
+                    && let BindingKind::Local(Some(local_reg)) = &index
                     && compiler
                         .lexical_scope
                         .set_mutable_binding(name.clone())
                         .is_ok()
-                    && let BindingKind::Local(Some(local_reg)) = &index
                 {
-                    let local_op = (*local_reg).into();
-
-                    if discard {
-                        // Result unused — just increment in-place.
-                        if increment {
-                            compiler.bytecode.emit_inc(local_op, local_op);
-                        } else {
-                            compiler.bytecode.emit_dec(local_op, local_op);
-                        }
-                        return;
-                    }
-
-                    if post {
-                        // Save old value to dst (post-increment returns old value).
-                        compiler.bytecode.emit_move(dst.variable(), local_op);
-                        // Increment in-place.
-                        if increment {
-                            compiler.bytecode.emit_inc(local_op, local_op);
-                        } else {
-                            compiler.bytecode.emit_dec(local_op, local_op);
-                        }
+                    let local = (*local_reg).into();
+                    let source = if post && !discard {
+                        compiler.bytecode.emit_move(dst.variable(), local);
+                        dst.variable()
                     } else {
-                        if increment {
-                            compiler.bytecode.emit_inc(dst.variable(), local_op);
-                        } else {
-                            compiler.bytecode.emit_dec(dst.variable(), local_op);
-                        }
-                        // Write the new value back to the local register.
-                        compiler.bytecode.emit_move(local_op, dst.variable());
+                        local
+                    };
+                    if increment {
+                        compiler.bytecode.emit_inc(local, source);
+                    } else {
+                        compiler.bytecode.emit_dec(local, source);
+                    }
+                    if !post && !discard {
+                        compiler.bytecode.emit_move(dst.variable(), local);
                     }
                     return;
                 }

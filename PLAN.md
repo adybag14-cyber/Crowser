@@ -838,3 +838,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Verify [dev.7 WPT totals](bench/wpt/0.3.1-dev.7/RECHECK.md), [losses](bench/wpt/0.3.1-dev.7/REGRESSIONS.md) and the [controller](bench/dev/0.3.1-dev.7-cdp-latency.md), then promote the source and application reports through fcf707a.
 
 - [x] Publish the [control coverage report](bench/wpt/0.3.1-dev.7/COVERAGE.md) with separate strict gates for Blood, Chrome and the union.
+
+- [x] Measure the interpreter’s common operations, check both positive and negative comparisons, preserve nested event paths and recover the shifted inline text regression before the next native timing pass.

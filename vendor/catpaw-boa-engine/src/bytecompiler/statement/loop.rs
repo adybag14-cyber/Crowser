@@ -139,7 +139,7 @@ impl ByteCompiler<'_> {
         self.bytecode.emit_jump(start_address);
 
         if let Some(exit) = exit {
-            self.patch_jump(exit);
+            self.patch_condition(exit);
         }
         self.pop_loop_control_info();
 
@@ -437,7 +437,7 @@ impl ByteCompiler<'_> {
 
         self.bytecode.emit_jump(start_address);
 
-        self.patch_jump(exit);
+        self.patch_condition(exit);
         self.pop_loop_control_info();
 
         if let Some(hoisted) = hoisted {
@@ -470,7 +470,7 @@ impl ByteCompiler<'_> {
         self.compile_stmt(do_while_loop.body(), use_expr, true);
 
         self.bytecode.emit_jump(condition_label_address);
-        self.patch_jump(exit);
+        self.patch_condition(exit);
 
         self.pop_loop_control_info();
 

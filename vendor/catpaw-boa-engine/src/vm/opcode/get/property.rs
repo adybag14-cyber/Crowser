@@ -183,6 +183,22 @@ fn get_by_value<const PUSH_KEY: bool>(
     ),
     context: &mut Context,
 ) -> JsResult<()> {
+    // A nonnegative int32 already is an array index. Borrow the receiver
+    // in its register instead of cloning a key and two object handles.
+    // A hole or sparse descriptor must still search the prototype chain.
+    if !PUSH_KEY
+        && let Some(index) = context.vm.get_register(key.into()).as_i32()
+        && index >= 0
+        && let Some(Some(value)) = context.vm.get_register(object.into()).with_object(|array| {
+            if !array.is_array() {
+                return None;
+            }
+            array.borrow().properties().get_dense_property(index as u32)
+        })
+    {
+        context.vm.set_register(dst.into(), value);
+        return Ok(());
+    }
     let key_value = context.vm.get_register(key.into()).clone();
     let base = context.vm.get_register(object.into()).clone();
     let object = base.base_class(context)?;
@@ -206,12 +222,11 @@ fn get_by_value<const PUSH_KEY: bool>(
                     context.vm.set_register(dst.into(), element);
                     return Ok(());
                 }
-            } else if let Some(string) = base.as_string() {
-                let value = string
-                    .code_unit_at(index.get() as usize)
-                    .map_or_else(JsValue::undefined, |char| {
-                        js_string!([char].as_slice()).into()
-                    });
+            } else if let Some(string) = base.as_string()
+                && let Some(unit) = string.code_unit_at(index.get() as usize)
+            {
+                // Out-of-range string indexes can still be inherited.
+                let value = js_string!([unit].as_slice()).into();
 
                 if PUSH_KEY {
                     context.vm.set_register(key.into(), key_value.into());

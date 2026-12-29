@@ -355,3 +355,123 @@ macro_rules! equality_branch {
 equality_branch!(JumpIfStrictDifferent, true, false);
 equality_branch!(JumpIfLooseEqual, false, true);
 equality_branch!(JumpIfLooseDifferent, false, false);
+
+// The loose test also recognizes undefined and the legacy HTMLDDA object.
+// Neither abstract equality with null nor strict equality can call user code.
+macro_rules! null_branch {
+    ($op:ident,$strict:expr,$expected:expr) => {
+        #[derive(Debug, Clone, Copy)]
+        pub(crate) struct $op;
+        impl $op {
+            #[inline(always)]
+            pub(crate) fn operation(
+                (address, value): (Address, RegisterOperand),
+                context: &mut Context,
+            ) {
+                let input = context.vm.get_register(value.into());
+                let equal = if $strict {
+                    input.is_null()
+                } else {
+                    input.equal_without_conversion(&crate::JsValue::null()) == Some(true)
+                };
+                if equal == $expected {
+                    context.vm.frame_mut().pc = address.as_u32();
+                }
+            }
+        }
+        impl Operation for $op {
+            const NAME: &'static str = stringify!($op);
+            const INSTRUCTION: &'static str = concat!("INST - ", stringify!($op));
+            const COST: u8 = 2;
+        }
+    };
+}
+null_branch!(JumpIfNull, true, true);
+null_branch!(JumpIfNotNull, true, false);
+null_branch!(JumpIfLooseNull, false, true);
+null_branch!(JumpIfNotLooseNull, false, false);
+
+// A positive branch must use the original comparison. Flipping the
+// operator would change the outcome for NaN and the order of conversions.
+macro_rules! ordered_branch {
+    ($op:ident,$fast:ident,$compare:ident) => {
+        #[derive(Debug, Clone, Copy)]
+        pub(crate) struct $op;
+        impl $op {
+            #[inline(always)]
+            pub(crate) fn operation(
+                (address, lhs, rhs): (Address, RegisterOperand, RegisterOperand),
+                context: &mut Context,
+            ) -> JsResult<()> {
+                let a = context.vm.get_register(lhs.into());
+                let b = context.vm.get_register(rhs.into());
+                let yes = if let Some(v) = a.$fast(b) {
+                    v
+                } else {
+                    let (x, y) = (a.clone(), b.clone());
+                    x.$compare(&y, context)?
+                };
+                if yes {
+                    context.vm.frame_mut().pc = address.as_u32();
+                }
+                Ok(())
+            }
+        }
+        impl Operation for $op {
+            const NAME: &'static str = stringify!($op);
+            const INSTRUCTION: &'static str = concat!("INST - ", stringify!($op));
+            const COST: u8 = 2;
+        }
+    };
+}
+ordered_branch!(JumpIfLessThan, lt_fast, lt);
+ordered_branch!(JumpIfLessThanOrEqual, le_fast, le);
+ordered_branch!(JumpIfGreaterThan, gt_fast, gt);
+ordered_branch!(JumpIfGreaterThanOrEqual, ge_fast, ge);
+
+/// Use the same relation as the original expression. In particular, an
+/// object can throw as it is converted and NaN is unordered.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct JumpIfInteger;
+impl JumpIfInteger {
+    #[inline(always)]
+    pub(crate) fn operation(
+        (address, value, comparison, literal, expected): (Address, RegisterOperand, u8, i8, u8),
+        context: &mut Context,
+    ) -> JsResult<()> {
+        use crate::vm::opcode::Opcode;
+        let relation = Opcode::decode(comparison);
+        let left = context.vm.get_register(value.into());
+        let rhs = i32::from(literal);
+        let yes = if let Some(a) = left.as_i32() {
+            match relation {
+                Opcode::StrictEq | Opcode::Eq => a == rhs,
+                Opcode::LessThan => a < rhs,
+                Opcode::LessThanOrEq => a <= rhs,
+                Opcode::GreaterThan => a > rhs,
+                Opcode::GreaterThanOrEq => a >= rhs,
+                _ => unreachable!("invalid literal comparison"),
+            }
+        } else {
+            let right = crate::JsValue::from(rhs);
+            match relation {
+                Opcode::StrictEq => left.strict_equals(&right),
+                Opcode::Eq => left.clone().equals(&right, context)?,
+                Opcode::LessThan => left.clone().lt(&right, context)?,
+                Opcode::LessThanOrEq => left.clone().le(&right, context)?,
+                Opcode::GreaterThan => left.clone().gt(&right, context)?,
+                Opcode::GreaterThanOrEq => left.clone().ge(&right, context)?,
+                _ => unreachable!("invalid literal comparison"),
+            }
+        };
+        if yes == (expected != 0) {
+            context.vm.frame_mut().pc = address.as_u32();
+        }
+        Ok(())
+    }
+}
+impl Operation for JumpIfInteger {
+    const NAME: &'static str = "JumpIfInteger";
+    const INSTRUCTION: &'static str = "INST - JumpIfInteger";
+    const COST: u8 = 3;
+}
