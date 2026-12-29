@@ -768,3 +768,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Verify function argument behavior, native wrapper identity, slot propagation and closed-root paths. Compare the 264 selected Shadow DOM and DOM events files to the stable release.
 
 - [x] Prepare 0.3.1-dev.2 with object, callback, property, collection, text and loading-document improvements. Verify updated frame ordering, same-width descriptor changes and exact paint on replacement.
+
+- [x] Complete [WPT on the first checkpoint](bench/wpt/0.3.1-dev.1/README.md), retain the [unmodified outcome and repeats](bench/wpt/0.3.1-dev.1/REGRESSIONS.md) and verify [live connections](bench/dev/0.3.1-dev.1-cdp-latency.md).

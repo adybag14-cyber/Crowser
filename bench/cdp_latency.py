@@ -83,8 +83,10 @@ def render(data, version):
         f"{meta['chromium']} under Linux x86-64 on {data['cpu']} with Node {data['node']}. The run used "
         "an unprivileged account with isolated loopback networking. Engine hashes match the WPT run. "
         "The release archives use portable CPU settings.", "",
-        "The [CLI and HTTP comparison](" + version + "-repeat.md) measures separate workloads. "
-        "These eight local jobs do not predict throughput on arbitrary websites.", "",
+        (f"The [JavaScript rendering comparison](../js/{version}/README.md) covers heavier workloads. "
+         if version.startswith("0.3.1-dev.") else
+         "The [CLI and HTTP comparison](" + version + "-repeat.md) measures separate workloads. ")
+        + "These eight local jobs do not predict throughput on arbitrary websites.", "",
         f"[Timings in nanoseconds]({version}-cdp-latency.json) · [Driver](../cdp_latency.mjs) · "
         "[Lab setup](../../tests/wpt/README.md) · [Report generator](../cdp_latency.py)", "",
     ])

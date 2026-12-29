@@ -1,0 +1,7 @@
+kind,id,previous,full,repeat,ms
+testharness,css/css-shadow/idlharness.html,pass,timeout,pass,6659
+testharness,html/browsers/browsing-the-web/unloading-documents/navigation-during-beforeunload.html,pass,fail,pass,205
+testharness,html/cross-origin-opener-policy/iframe-popup-same-origin-allow-popups-to-same-origin.https.html?9-last,pass,timeout,pass,10906
+testharness,html/cross-origin-opener-policy/iframe-popup-unsafe-none-to-same-origin.https.html?9-last,pass,timeout,pass,9235
+testharness,websockets/Send-0byte-data.any.html?wpt_flags=h2,pass,fail,pass,1041
+testharness,xhr/split-byte-order-mark.any.html,pass,timeout,pass,910

@@ -128,6 +128,10 @@ def main():
     before,latest,control=previous[0],current[0],blood[0]
     gaps=any(row["need"] for row in results.values())
     extra=[]
+    if args.version=="0.3.1-dev.1":
+        extra.append('The native 9e185b9 checkpoint introduces changes to JavaScript class initialization, property reads, array iteration, sorting, JSON and layout. Work on for-in loops came later.')
+        extra.append('See the [fresh control check](RECHECK.md) and [independent script measurements](../../js/0.3.1-dev.1/README.md). Concurrent development can affect file deadlines.')
+        extra.append("The [six-file repeat](REGRESSIONS.md) passed all six original misses without modifying this score. The [DevTools timings](../../dev/0.3.1-dev.1-cdp-latency.md) use the same executable. The reference measurements in RECHECK.md are from the 0.3.0 control rerun.")
     if args.version=="0.3.0":
         extra.append("- The 0.3.0 release uses the independent Rust engine. This full run uses the same source as the portable packages, built separately for the local CPU.")
         extra.append("- [Fresh Blood and Chrome comparisons](RECHECK.md) keep every outcome of the new control runs. The tables here retain the archived controls to support comparisons with dev.135.")
