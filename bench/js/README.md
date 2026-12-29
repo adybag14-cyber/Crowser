@@ -24,3 +24,14 @@ node bench/js/apps.mjs blood "$BLOOD" "$FIXTURES" blood-apps.json
 node bench/js/apps.mjs chrome "$CHROME" "$FIXTURES" chrome-apps.json
 node bench/js/interactions.mjs "$CROWSER" "$BLOOD" "$CHROME" "$UP/tests/lab/png.mjs" interactions.json 24
 ```
+
+## Selected language regressions
+
+[Test262 script checks](test262_scripts.py) use the same [upstream revision](https://github.com/tc39/test262/tree/3bdf15a6e251c469fea90cc613486b84272785a7) as the reference project's script tests. The source archive SHA-256 was `85e9e9fecb4ccfcb45271d563a928643750b6b6a556a97d8571f934999956dd6`. Use a checkout containing the original `test` and `harness` directories. The runner needs PyYAML, Linux prlimit and Python 3.8 or later.
+
+```sh
+python3 -B bench/js/test262_scripts.py "$CROWSER" "$TEST262" script-variants.json.gz
+python3 -B bench/js/report.py 0.3.0 --check
+```
+
+The default selection covers Array, ArrayIteratorPrototype, Iterator, JSON and for-of. Each variant uses a fresh process. The runner loads the harness as a classic script and tests via indirect eval, so it does not reproduce every feature of a standalone language shell. It records strict and sloppy variants separately and excludes modules, asynchronous cases, custom host hooks, raw programs, early errors and commands exceeding the argument limit. Harness failures, exceptions, nonzero exits and timeouts remain visible. The [release report](0.3.0/README.md) lists the original measurements.

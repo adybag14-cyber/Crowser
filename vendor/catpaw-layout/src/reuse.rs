@@ -102,7 +102,7 @@ fn same_box(new: &LayoutTree, n: BoxId, old: &LayoutTree, o: BoxId) -> bool {
         && a.spans == b.spans
         && a.children.len() == b.children.len()
         && match &a.inline {
-            Some(context) => context.reused_from == Some(o),
+            Some(context) => !context.requires_layout && context.reused_from == Some(o),
             None => a.kind != BoxKind::InlineRoot,
         }
 }

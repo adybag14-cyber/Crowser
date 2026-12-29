@@ -394,6 +394,9 @@ pub struct IteratorRecord {
 
     /// The result of the last call to `next`.
     last_result: IteratorResult,
+    /// An unobserved result of the current realm's builtin array next.
+    /// Exposing a result (e.g. through yield*) materializes it exactly once.
+    direct_value: Option<JsValue>,
 }
 
 impl IteratorRecord {
@@ -405,6 +408,7 @@ impl IteratorRecord {
             iterator,
             next_method,
             done: false,
+            direct_value: None,
             last_result: IteratorResult {
                 object: JsObject::with_null_proto(),
             },
@@ -422,7 +426,14 @@ impl IteratorRecord {
     }
 
     /// Gets the last result object of the iterator record.
-    pub(crate) const fn last_result(&self) -> &IteratorResult {
+    pub(crate) fn last_result(&mut self, context: &mut Context) -> &IteratorResult {
+        if let Some(value) = self.direct_value.take() {
+            self.last_result = IteratorResult {
+                object: create_iter_result_object(value, self.done, context)
+                    .into_object()
+                    .expect("iterator result is an object"),
+            };
+        }
         &self.last_result
     }
 
@@ -441,6 +452,9 @@ impl IteratorRecord {
 
     /// Gets the current value of the `IteratorRecord`.
     pub(crate) fn value(&mut self, context: &mut Context) -> JsResult<JsValue> {
+        if let Some(value) = &self.direct_value {
+            return Ok(value.clone());
+        }
         self.set_done_on_err(|iter| iter.last_result.value(context))
     }
 
@@ -465,6 +479,7 @@ impl IteratorRecord {
             // 3. If done is true, return false.
             iter.done = result.complete(context)?;
 
+            iter.direct_value = None;
             iter.last_result = result;
 
             Ok(())
@@ -523,6 +538,18 @@ impl IteratorRecord {
     /// [spec]: https://tc39.es/ecma262/#sec-iteratorstep
     pub(crate) fn step(&mut self, context: &mut Context) -> JsResult<bool> {
         self.set_done_on_err(|iter| {
+            // Preserve the captured next method, including replacements,
+            // proxies, and other realms. Only a builtin array iterator can
+            // omit its ordinary, otherwise-unobservable {value, done} object.
+            if iter.next_method.as_object().is_some_and(|next| {
+                JsObject::equals(&next, context.intrinsics().objects().array_iterator_next())
+            }) {
+                context.check_runtime_limits()?;
+                let value = super::array::ArrayIterator::advance(&iter.iterator, context)?;
+                iter.done = value.is_none();
+                iter.direct_value = Some(value.unwrap_or_default());
+                return Ok(iter.done);
+            }
             // 1. Let result be ? IteratorNext(iteratorRecord).
             let result = iter.next(None, context)?;
 
@@ -536,6 +563,7 @@ impl IteratorRecord {
             //     b. Return done.
             iter.done = result.complete(context)?;
 
+            iter.direct_value = None;
             iter.last_result = result;
 
             // 6. Return result.

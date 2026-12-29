@@ -754,3 +754,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Run WPT and both controller policies independently on a published Linux x64 download. Record the missed SVG capture without changing the original result.
 
 - [x] Build the 92 script app cases, reproduce the Angular class initialization failure and verify the fix on both routes.
+
+- [x] Test input-driven array iteration, record shapes, class reentry and text geometry. Check 2,374 text/layout and 633 collection/DOM files before the first heavy-script build.

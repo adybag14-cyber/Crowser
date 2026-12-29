@@ -38,9 +38,26 @@ pub(crate) struct ArrayIterator {
 
 impl IntrinsicObject for ArrayIterator {
     fn init(realm: &Realm) {
+        let next = BuiltInBuilder::callable_with_object(
+            realm,
+            realm
+                .intrinsics()
+                .objects()
+                .array_iterator_next()
+                .clone()
+                .into(),
+            Self::next,
+        )
+        .name(js_string!("next"))
+        .length(0)
+        .build();
         BuiltInBuilder::with_intrinsic::<Self>(realm)
             .prototype(realm.intrinsics().constructors().iterator().prototype())
-            .static_method(Self::next, js_string!("next"), 0)
+            .static_property(
+                js_string!("next"),
+                next,
+                Attribute::WRITABLE | Attribute::CONFIGURABLE | Attribute::NON_ENUMERABLE,
+            )
             .static_property(
                 JsSymbol::to_string_tag(),
                 js_string!("Array Iterator"),
@@ -94,21 +111,32 @@ impl ArrayIterator {
     ///
     /// [spec]: https://tc39.es/ecma262/#sec-%arrayiteratorprototype%.next
     pub(crate) fn next(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-        let object = this.as_object();
-        let mut array_iterator = object
-            .as_ref()
-            .and_then(JsObject::downcast_mut::<Self>)
-            .ok_or_else(|| JsNativeError::typ().with_message("`this` is not an ArrayIterator"))?;
-        let index = array_iterator.next_index;
-        if array_iterator.done {
-            return Ok(create_iter_result_object(
-                JsValue::undefined(),
-                true,
-                context,
-            ));
-        }
+        let object = this
+            .as_object()
+            .ok_or_else(|| JsNativeError::typ().with_message("Expected an array iterator"))?;
+        let next = Self::advance(&object, context)?;
+        let done = next.is_none();
+        Ok(create_iter_result_object(
+            next.unwrap_or_default(),
+            done,
+            context,
+        ))
+    }
 
-        let len = if let Some(f) = array_iterator.array.downcast_ref::<TypedArray>() {
+    /// Read the next value without creating an observable result object.
+    /// A length accessor can run arbitrary JS, as can an indexed getter.
+    /// Keep no borrow of the iterator across either operation.
+    pub(crate) fn advance(object: &JsObject, context: &mut Context) -> JsResult<Option<JsValue>> {
+        let (array, index, kind) = {
+            let iterator = object
+                .downcast_ref::<Self>()
+                .ok_or_else(|| JsNativeError::typ().with_message("Expected an array iterator"))?;
+            if iterator.done {
+                return Ok(None);
+            }
+            (iterator.array.clone(), iterator.next_index, iterator.kind)
+        };
+        let len = if let Some(f) = array.downcast_ref::<TypedArray>() {
             let buf = f.viewed_array_buffer().as_buffer();
             let Some(buf) = buf
                 .bytes(std::sync::atomic::Ordering::SeqCst)
@@ -121,29 +149,37 @@ impl ArrayIterator {
 
             f.array_length(buf.len())
         } else {
-            array_iterator.array.length_of_array_like(context)?
+            array.length_of_array_like(context)?
         };
 
-        if index >= len {
-            array_iterator.done = true;
-            return Ok(create_iter_result_object(
-                JsValue::undefined(),
-                true,
-                context,
+        {
+            let mut iterator = object
+                .downcast_mut::<Self>()
+                .expect("array iterator brand was checked");
+            if index >= len {
+                iterator.done = true;
+                return Ok(None);
+            }
+            iterator.next_index = index + 1;
+        }
+        if matches!(kind, PropertyNameKind::Key) {
+            return Ok(Some(index.into()));
+        }
+        // Sparse and missing entries need ordinary prototype/accessor lookup.
+        let own = if array.is_array() && index < u64::from(u32::MAX) {
+            array.borrow().properties().get_dense_property(index as u32)
+        } else {
+            None
+        };
+        let value = match own {
+            Some(value) => value,
+            None => array.get(index, context)?,
+        };
+        if matches!(kind, PropertyNameKind::KeyAndValue) {
+            return Ok(Some(
+                Array::create_array_from_list([index.into(), value], context).into(),
             ));
         }
-        array_iterator.next_index = index + 1;
-        match array_iterator.kind {
-            PropertyNameKind::Key => Ok(create_iter_result_object(index.into(), false, context)),
-            PropertyNameKind::Value => {
-                let element_value = array_iterator.array.get(index, context)?;
-                Ok(create_iter_result_object(element_value, false, context))
-            }
-            PropertyNameKind::KeyAndValue => {
-                let element_value = array_iterator.array.get(index, context)?;
-                let result = Array::create_array_from_list([index.into(), element_value], context);
-                Ok(create_iter_result_object(result.into(), false, context))
-            }
-        }
+        Ok(Some(value))
     }
 }

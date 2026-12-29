@@ -23,6 +23,9 @@ pub(crate) const PIC_CAPACITY: usize = 4;
 pub(crate) struct CacheEntry {
     /// A weak reference is kept to the shape to avoid the shape preventing deallocation.
     pub(crate) shape: WeakShape,
+    /// Identity hint only. Never dereferenced and never trusted on its own.
+    #[unsafe_ignore_trace]
+    address: usize,
     #[unsafe_ignore_trace]
     pub(crate) slot: Slot,
 }
@@ -70,12 +73,25 @@ impl InlineCache {
             return;
         }
 
+        // An accessor can reenter JS and replace or remove itself before
+        // the slow lookup returns. Check the slot against the post-call shape.
+        if slot.attributes.contains(SlotAttributes::PROTOTYPE)
+            && shape.lookup(&self.name.clone().into()).is_some()
+        {
+            return;
+        }
+        if slot.attributes.is_accessor_descriptor() && !self.valid_slot(shape, slot) {
+            return;
+        }
         let mut entries = self.entries.borrow_mut();
+        let address = shape.to_addr_usize();
+        entries.retain(|entry| entry.address != address && entry.shape.is_live());
 
         // Add a new entry if there's space.
         if entries
             .try_push(CacheEntry {
                 shape: shape.into(),
+                address,
                 slot,
             })
             .is_err()
@@ -86,51 +102,45 @@ impl InlineCache {
         }
     }
 
-    /// Returns the cached `(Shape, Slot)` if a matching shape exists in the inline cache.
-    ///
-    /// Opportunistically cleans up stale weak shape references during lookup.
-    pub(crate) fn get(&self, shape: &Shape) -> Option<(Shape, Slot)> {
+    fn valid_slot(&self, shape: &Shape, slot: Slot) -> bool {
+        let key = self.name.clone().into();
+        let local = if slot.attributes.contains(SlotAttributes::PROTOTYPE) {
+            // Unique shapes can acquire a new own property in place.
+            if shape.is_unique() && shape.lookup(&key).is_some() {
+                return false;
+            }
+            shape
+                .prototype()
+                .and_then(|p| p.borrow().shape().lookup(&key))
+        } else {
+            shape.lookup(&key)
+        };
+        local.is_some_and(|s| {
+            s.index == slot.index
+                && s.attributes.difference(SlotAttributes::INLINE_CACHE_BITS)
+                    == slot
+                        .attributes
+                        .difference(SlotAttributes::INLINE_CACHE_BITS)
+        })
+    }
+
+    /// Borrow the receiver's already-rooted shape. Boa's collector does
+    /// not relocate live objects, so equality plus liveness identifies it
+    /// without cloning an upgraded GC handle on every property access.
+    #[inline]
+    pub(crate) fn get<'a>(&self, shape: &'a Shape) -> Option<(&'a Shape, Slot)> {
         if self.megamorphic.get() {
             return None;
         }
-
-        let mut entries = self.entries.borrow_mut();
-        let mut i = 0;
-        let mut result = None;
-        let shape_addr = shape.to_addr_usize();
-
-        while i < entries.len() {
-            if let Some(upgraded) = entries[i].shape.upgrade() {
-                if upgraded.to_addr_usize() == shape_addr {
-                    let slot = entries[i].slot;
-                    // A prototype can add or remove properties without changing
-                    // the receiver shape. Check inherited slot identity before
-                    // using a cached offset on the current prototype.
-                    if slot.attributes.contains(SlotAttributes::PROTOTYPE) {
-                        let current = upgraded.prototype().and_then(|prototype| {
-                            prototype.borrow().shape().lookup(&self.name.clone().into())
-                        });
-                        if !current.is_some_and(|s| {
-                            s.index == slot.index
-                                && s.attributes.difference(SlotAttributes::INLINE_CACHE_BITS)
-                                    == slot
-                                        .attributes
-                                        .difference(SlotAttributes::INLINE_CACHE_BITS)
-                        }) {
-                            entries.swap_remove(i);
-                            continue;
-                        }
-                    }
-                    result = Some((upgraded, slot));
-                    break;
-                }
-                i += 1;
-            } else {
-                // Opportunistically clean up stale weak shapes.
-                entries.swap_remove(i);
-            }
+        let address = shape.to_addr_usize();
+        let entries = self.entries.borrow();
+        let entry = entries
+            .iter()
+            .find(|e| e.address == address && e.shape.is_live())?;
+        let slot = entry.slot;
+        if slot.attributes.contains(SlotAttributes::PROTOTYPE) && !self.valid_slot(shape, slot) {
+            return None;
         }
-
-        result
+        Some((shape, slot))
     }
 }

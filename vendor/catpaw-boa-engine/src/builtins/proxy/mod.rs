@@ -36,11 +36,24 @@ use crate::{
 };
 use boa_gc::{Finalize, GcRefCell, Trace};
 use rustc_hash::FxHashSet;
+/// Internal property lookup implemented by a host wrapper with a private
+/// handler. None requests the usual trap, including on an unrecognized key.
+pub type HostLookup = fn(&JsObject, &PropertyKey, &mut Context) -> Option<JsResult<JsValue>>;
+
+#[derive(Debug, Clone, Trace, Finalize)]
+struct NativeLookup {
+    realm: Realm,
+    // A plain function pointer cannot capture a GC reference.
+    #[unsafe_ignore_trace]
+    lookup: HostLookup,
+}
+
 /// Javascript `Proxy` object.
 #[derive(Debug, Clone, Trace, Finalize)]
 pub struct Proxy {
     // (target, handler)
     data: Option<(JsObject, JsObject)>,
+    native_lookup: Option<NativeLookup>,
 }
 
 impl JsData for Proxy {
@@ -137,7 +150,16 @@ impl Proxy {
     pub(crate) fn new(target: JsObject, handler: JsObject) -> Self {
         Self {
             data: Some((target, handler)),
+            native_lookup: None,
         }
+    }
+
+    pub(crate) fn host_lookup(mut self, lookup: Option<HostLookup>, realm: &Realm) -> Self {
+        self.native_lookup = lookup.map(|lookup| NativeLookup {
+            realm: realm.clone(),
+            lookup,
+        });
+        self
     }
 
     /// This is an internal method only built for usage in the proxy internal methods.
@@ -204,9 +226,11 @@ impl Proxy {
                     // e. Assert: p is a Proxy object.
                     // f. Set p.[[ProxyTarget]] to null.
                     // g. Set p.[[ProxyHandler]] to null.
-                    p.downcast_mut::<Proxy>()
-                        .js_expect("[[RevocableProxy]] must be a proxy object")?
-                        .data = None;
+                    let mut proxy = p
+                        .downcast_mut::<Proxy>()
+                        .js_expect("[[RevocableProxy]] must be a proxy object")?;
+                    proxy.data = None;
+                    proxy.native_lookup = None;
                 }
 
                 // c. If p is null, return undefined.
@@ -804,24 +828,39 @@ pub(crate) fn proxy_exotic_get(
     // 2. If handler is null, throw a TypeError exception.
     // 3. Assert: Type(handler) is Object.
     // 4. Let target be O.[[ProxyTarget]].
-    let (target, handler) = obj
-        .downcast_ref::<Proxy>()
-        .js_expect("Proxy object internal internal method called on non-proxy object")?
-        .try_data()?;
-
-    // 5. Let trap be ? GetMethod(handler, "get").
-    let Some(trap) = handler.get_method(js_string!("get"), context)? else {
-        // 6. If trap is undefined, then
-        // a. Return ? target.[[Get]](P, Receiver).
-        return target.__get__(key, receiver, context);
+    let (target, handler, lookup) = {
+        let proxy = obj
+            .downcast_ref::<Proxy>()
+            .js_expect("Proxy internal method called on a non-proxy object")?;
+        let (target, handler) = proxy.try_data()?;
+        let lookup = proxy
+            .native_lookup
+            .as_ref()
+            .filter(|entry| &entry.realm == context.realm())
+            .map(|entry| entry.lookup);
+        (target, handler, lookup)
     };
 
-    // 7. Let trapResult be ? Call(trap, handler, « target, P, Receiver »).
-    let trap_result = trap.call(
-        &handler.into(),
-        &[target.clone().into(), key.clone().into(), receiver],
-        context,
-    )?;
+    // The fast path only exists for Rust-created host wrappers. Keep
+    // revocation, stack limits, and post-trap descriptor checks in common.
+    let direct = if let Some(lookup) = lookup {
+        context.check_runtime_limits()?;
+        lookup(&target, key, context)
+    } else {
+        None
+    };
+    let trap_result = if let Some(result) = direct {
+        result?
+    } else {
+        let Some(trap) = handler.get_method(js_string!("get"), context)? else {
+            return target.__get__(key, receiver, context);
+        };
+        trap.call(
+            &handler.into(),
+            &[target.clone().into(), key.clone().into(), receiver],
+            context,
+        )?
+    };
 
     // 8. Let targetDesc be ? target.[[GetOwnProperty]](P).
     let target_desc = target.__get_own_property__(key, context)?;

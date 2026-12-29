@@ -1097,6 +1097,9 @@ pub struct IntrinsicObjects {
     /// [`%Array.prototype.values%`](https://tc39.es/ecma262/#sec-array.prototype.values)
     array_prototype_values: JsFunction,
 
+    /// Original %ArrayIteratorPrototype%.next, even if scripts replace it.
+    array_iterator_next: JsFunction,
+
     /// [`%Array.prototype.toString%`](https://tc39.es/ecma262/#sec-array.prototype.tostring)
     array_prototype_to_string: JsFunction,
 
@@ -1171,6 +1174,7 @@ impl IntrinsicObjects {
             json: JsObject::with_null_proto(),
             throw_type_error: JsFunction::empty_intrinsic_function(false),
             array_prototype_values: JsFunction::empty_intrinsic_function(false),
+            array_iterator_next: JsFunction::empty_intrinsic_function(false),
             array_prototype_to_string: JsFunction::empty_intrinsic_function(false),
             iterator_prototypes: IteratorPrototypes::default(),
             generator: JsObject::with_null_proto(),
@@ -1213,6 +1217,10 @@ impl IntrinsicObjects {
     #[must_use]
     pub fn array_prototype_values(&self) -> JsFunction {
         self.array_prototype_values.clone()
+    }
+
+    pub(crate) fn array_iterator_next(&self) -> &JsFunction {
+        &self.array_iterator_next
     }
 
     /// Gets the [`%Array.prototype.toString%`][spec] intrinsic function.

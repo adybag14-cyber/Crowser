@@ -238,6 +238,16 @@ pub(crate) enum WeakShape {
 }
 
 impl WeakShape {
+    /// The allocator may reuse an address after collection. The weak
+    /// reference must still identify a live allocation on an address hit.
+    #[inline]
+    pub(crate) fn is_live(&self) -> bool {
+        match self {
+            Self::Shared(shape) => shape.is_live(),
+            Self::Unique(shape) => shape.is_live(),
+        }
+    }
+
     /// Return location in memory of the [`Shape`].
     ///
     /// Returns `0` if the shape has been freed.

@@ -133,6 +133,7 @@ pub struct JsProxyBuilder {
     define_property: Option<NativeFunctionPointer>,
     delete_property: Option<NativeFunctionPointer>,
     get: Option<NativeFunctionPointer>,
+    host_lookup: Option<crate::builtins::proxy::HostLookup>,
     get_own_property_descriptor: Option<NativeFunctionPointer>,
     get_prototype_of: Option<NativeFunctionPointer>,
     has: Option<NativeFunctionPointer>,
@@ -195,6 +196,7 @@ impl JsProxyBuilder {
             define_property: None,
             delete_property: None,
             get: None,
+            host_lookup: None,
             get_own_property_descriptor: None,
             get_prototype_of: None,
             has: None,
@@ -278,6 +280,15 @@ impl JsProxyBuilder {
     #[inline]
     pub fn get(mut self, get: NativeFunctionPointer) -> Self {
         self.get = Some(get);
+        self
+    }
+
+    /// Supply an equivalent direct lookup for selected native properties.
+    /// This is only used in the creating realm. Returning None delegates
+    /// to the ordinary get trap, which must still be supplied.
+    #[must_use]
+    pub fn host_lookup(mut self, lookup: crate::builtins::proxy::HostLookup) -> Self {
+        self.host_lookup = Some(lookup);
         self
     }
 
@@ -527,7 +538,7 @@ impl JsProxyBuilder {
         let proxy = JsObject::from_proto_and_data_with_shared_shape(
             context.root_shape(),
             context.intrinsics().constructors().object().prototype(),
-            Proxy::new(self.target, handler),
+            Proxy::new(self.target, handler).host_lookup(self.host_lookup, context.realm()),
         )
         .upcast();
 

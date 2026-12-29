@@ -247,6 +247,11 @@ pub(crate) struct WeakUniqueShape {
 }
 
 impl WeakUniqueShape {
+    #[inline]
+    pub(crate) fn is_live(&self) -> bool {
+        self.inner.is_upgradable()
+    }
+
     /// Upgrade returns a [`UniqueShape`] pointer for the internal value if the pointer is still live,
     /// or [`None`] if the value was already garbage collected.
     #[inline]

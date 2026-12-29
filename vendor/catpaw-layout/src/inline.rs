@@ -71,6 +71,9 @@ pub(crate) struct InlineContext {
     pub ops: Ops,
     /// The box of the last layout whose shaped text it took, if it did.
     pub reused_from: Option<BoxId>,
+    /// Reusing glyphs alone does not prove that the line or box geometry
+    /// can be transplanted. A style change still needs a fresh layout.
+    pub requires_layout: bool,
 }
 
 /// The brush of a run of text: the node whose text it is.
@@ -149,6 +152,8 @@ impl PartialEq for Ops {
             && self.root.1 == other.root.1
             && self.break_language == other.break_language
             && self.clear_breaks == other.clear_breaks
+            && self.annotated == other.annotated
+            && self.emphasis_under == other.emphasis_under
             && self.items == other.items
             && self.text == other.text
     }
@@ -199,14 +204,14 @@ impl Ops {
 
     fn finish(&mut self) {
         let mut hasher = DefaultHasher::new();
-        (self.root.0.heap_ptr() as usize).hash(&mut hasher);
+        // Style identity is checked after looking up the text and node
+        // sequence. A color or dimension change need not invalidate shaping.
         self.root.1.hash(&mut hasher);
         self.break_language.hash(&mut hasher);
         for op in &self.items {
             match op {
-                Op::Span(style, brush) => {
+                Op::Span(_, brush) => {
                     0u8.hash(&mut hasher);
-                    (style.heap_ptr() as usize).hash(&mut hasher);
                     brush.hash(&mut hasher);
                 }
                 Op::BrushSpan(brush) => {
@@ -235,6 +240,39 @@ impl Ops {
         }
         self.text.hash(&mut hasher);
         self.hash = hasher.finish();
+    }
+
+    /// Compare all non-text inputs to shape(). Changing typography,
+    /// direction or word boundaries must never reuse an incompatible run.
+    fn same_shaping(&self, other: &Self) -> bool {
+        fn matches_style(a: &Arc<ComputedValues>, b: &Arc<ComputedValues>, brush: Brush) -> bool {
+            Arc::ptr_eq(a, b)
+                || (a.writing_mode == b.writing_mode
+                    && a.clone_unicode_bidi() == b.clone_unicode_bidi()
+                    && a.clone_line_break() == b.clone_line_break()
+                    && a.clone_white_space_collapse() == b.clone_white_space_collapse()
+                    && a.clone_tab_size() == b.clone_tab_size()
+                    && ((std::ptr::eq(a.get_font(), b.get_font())
+                        && std::ptr::eq(a.get_inherited_text(), b.get_inherited_text()))
+                        || text_style(a, brush) == text_style(b, brush)))
+        }
+        self.hash == other.hash
+            && self.root.1 == other.root.1
+            && self.break_language == other.break_language
+            && self.clear_breaks == other.clear_breaks
+            && self.annotated == other.annotated
+            && self.emphasis_under == other.emphasis_under
+            && self.text == other.text
+            && self.items.len() == other.items.len()
+            && matches_style(&self.root.0, &other.root.0, self.root.1)
+            && self
+                .items
+                .iter()
+                .zip(&other.items)
+                .all(|(a, b)| match (a, b) {
+                    (Op::Span(s, x), Op::Span(t, y)) => x == y && matches_style(s, t, *x),
+                    _ => a == b,
+                })
     }
 
     /// Replays the record into Parley and shapes it. `boxes` are the
@@ -365,9 +403,18 @@ impl ShapedCache {
         list.push((context.ops, Some(shaped)));
     }
 
-    fn take(&mut self, ops: &Ops) -> Option<Shaped> {
+    fn take(&mut self, ops: &Ops) -> Option<(Shaped, bool)> {
         let list = self.entries.get_mut(&ops.hash)?;
-        list.iter_mut().find(|(o, _)| o == ops)?.1.take()
+        if let Some((_, entry)) = list.iter_mut().find(|(old, _)| old == ops) {
+            return entry.take().map(|shaped| (shaped, true));
+        }
+        // Ambiguous records must not borrow one another's runs.
+        if let [(old, entry)] = list.as_mut_slice()
+            && old.same_shaping(ops)
+        {
+            return entry.take().map(|shaped| (shaped, false));
+        }
+        None
     }
 }
 
@@ -459,7 +506,7 @@ impl InlineContext {
                 .find(|lang| lang.eq_ignore_ascii_case(primary));
         }
         ops.finish();
-        if let Some(found) = shaped.and_then(|cache| cache.take(&ops)) {
+        if let Some((found, exact)) = shaped.and_then(|cache| cache.take(&ops)) {
             let mut layout = found.layout;
             // The same elements, in new boxes.
             for (inline_box, id) in layout
@@ -477,6 +524,7 @@ impl InlineContext {
                 height: found.height,
                 ops,
                 reused_from: Some(found.from),
+                requires_layout: !exact,
             };
         }
         let fonts = tree.fonts.clone();
@@ -489,6 +537,7 @@ impl InlineContext {
             height: 0.0,
             ops,
             reused_from: None,
+            requires_layout: false,
         }
     }
 }

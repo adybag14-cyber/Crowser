@@ -8,9 +8,17 @@ use crate::{
 };
 
 fn get_by_name<const LENGTH: bool>(
-    (dst, object, receiver, index): (RegisterOperand, &JsValue, &JsValue, IndexOperand),
+    (dst, object, receiver, index): (
+        RegisterOperand,
+        RegisterOperand,
+        RegisterOperand,
+        IndexOperand,
+    ),
     context: &mut Context,
 ) -> JsResult<()> {
+    // Borrow the base register until the lookup is known to need JS.
+    // A data property hit never has to clone the receiver.
+    let object = context.vm.get_register(object.into());
     if LENGTH {
         if let Some(object) = object.as_object()
             && object.is_array()
@@ -50,11 +58,11 @@ fn get_by_name<const LENGTH: bool>(
 
         drop(object_borrowed);
         if slot.attributes.has_get() && result.is_object() {
-            result =
-                result
-                    .as_object()
-                    .expect("should contain getter")
-                    .call(receiver, &[], context)?;
+            result = result.as_object().expect("should contain getter").call(
+                &context.vm.get_register(receiver.into()).clone(),
+                &[],
+                context,
+            )?;
         }
         context.vm.set_register(dst.into(), result);
         return Ok(());
@@ -64,8 +72,9 @@ fn get_by_name<const LENGTH: bool>(
 
     let key: PropertyKey = ic.name.clone().into();
 
+    let receiver = context.vm.get_register(receiver.into()).clone();
     let context = &mut InternalMethodPropertyContext::new(context);
-    let result = object.__get__(&key, receiver.clone(), context)?;
+    let result = object.__get__(&key, receiver, context)?;
 
     // Cache the property.
     let slot = *context.slot();
@@ -165,8 +174,7 @@ impl GetLengthProperty {
         (dst, object, index): (RegisterOperand, RegisterOperand, IndexOperand),
         context: &mut Context,
     ) -> JsResult<()> {
-        let object = context.vm.get_register(object.into()).clone();
-        get_by_name::<true>((dst, &object, &object, index), context)
+        get_by_name::<true>((dst, object, object, index), context)
     }
 }
 
@@ -189,8 +197,7 @@ impl GetPropertyByName {
         (dst, object, index): (RegisterOperand, RegisterOperand, IndexOperand),
         context: &mut Context,
     ) -> JsResult<()> {
-        let object = context.vm.get_register(object.into()).clone();
-        get_by_name::<false>((dst, &object, &object, index), context)
+        get_by_name::<false>((dst, object, object, index), context)
     }
 }
 
@@ -218,9 +225,7 @@ impl GetPropertyByNameWithThis {
         ),
         context: &mut Context,
     ) -> JsResult<()> {
-        let receiver = context.vm.get_register(receiver.into()).clone();
-        let object = context.vm.get_register(value.into()).clone();
-        get_by_name::<false>((dst, &object, &receiver, index), context)
+        get_by_name::<false>((dst, value, receiver, index), context)
     }
 }
 

@@ -835,6 +835,7 @@ impl Runtime {
     fn proxy_around(&self, target: JsObject, ctx: &mut Context) -> JsResult<JsObject> {
         let proxy = JsProxy::builder(target)
             .get(trap_get)
+            .host_lookup(legacy_lookup)
             .set(trap_set)
             .has(trap_has)
             .delete_property(trap_delete)
@@ -2040,6 +2041,36 @@ fn named_visible(
         return Ok(None);
     }
     named_get(t.handle, name, ctx)
+}
+
+/// The Web IDL proxy already has the property key. For indexed properties
+/// avoid converting an integer to a JS string, then a Rust string, then
+/// parsing it back. Named lookups still use the full visibility algorithm.
+fn legacy_lookup(
+    target: &JsObject,
+    key: &PropertyKey,
+    ctx: &mut Context,
+) -> Option<JsResult<JsValue>> {
+    if let PropertyKey::Symbol(symbol) = key {
+        if *symbol == runtime(ctx).target_symbol {
+            return Some(Ok(target.clone().into()));
+        }
+        return None;
+    }
+    let (handle, iface) = {
+        let wrapper = target.downcast_ref::<ObjectWrapper>()?;
+        (Handle::Object(wrapper.id), wrapper.iface)
+    };
+    let def = runtime(ctx).exotic(iface)?;
+    if let PropertyKey::Index(index) = key
+        && let Some(read) = def.indexed_get
+    {
+        return Some(read(handle, index.get(), ctx).map(Option::unwrap_or_default));
+    }
+    if def.named_get.is_none() && def.indexed_get.is_some() {
+        return Some(target.get(key.clone(), ctx));
+    }
+    None
 }
 
 fn trap_get(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {

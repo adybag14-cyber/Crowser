@@ -11227,3 +11227,203 @@ fn class_initializers_can_mutate_the_constructor_and_reenter_construction() {
         ])
     );
 }
+
+#[test]
+fn unchanged_text_reflows_when_geometry_changes_and_reshapes_for_font_changes() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html>
+    <style>body{margin:0}main{width:300px;font:16px/20px monospace}
+    .large span{font-size:28px;letter-spacing:2px} .short{width:72px}
+    .smaller div{height:13px} .flip{direction:rtl}</style>
+    <main><div><span>word word word</span></div><div>second</div></main>"#,
+        "--script",
+        r#"const root=document.querySelector('main'),t=root.querySelector('span');
+    const read=()=>{const rect=t.getBoundingClientRect();return [rect.width,rect.x,root.lastElementChild.offsetTop]};
+    const a=read();root.className="smaller";const b=read();
+    root.className="large";const c=read();root.className="short";const d=read();
+    root.className="flip";const e=read();root.className="";const f=read();
+    [a[0]===b[0],b[2],c[0]>a[0],d[2]>a[2],e[1]>a[1],JSON.stringify(f)===JSON.stringify(a)]"#,
+    ]);
+    assert_eq!(out, json!([true, 13, true, true, true, true]));
+}
+
+#[test]
+fn iterators_preserve_custom_next_holes_closure_and_reentrant_getters() {
+    let value = json(&[
+        "eval",
+        "--html",
+        "<p>A</p><p>B</p>",
+        "--script",
+        r#"
+    const log=[],items=[1,,3],base=Object.create(Array.prototype);
+    Object.setPrototypeOf(items,base);
+    Object.defineProperty(base,1,{get(){log.push('getter');return 2}});
+    for (const n of items) {log.push(n);if(n===1)items.push(4)}
+    const pair=Array.from(new Uint16Array([8,9]).entries());
+    const it=[10,11].values(),proto=Object.getPrototypeOf(it),prev=proto.next;
+    let calls=0;proto.next=function(){calls++;return prev.call(this)};
+    for (const n of it){log.push(n);proto.next=prev}
+    const close=[5,6].values();close.return=()=>{log.push('closed');return {done:true}};
+    for(const x of close){log.push(x);break}
+    const target={length:2,get 0(){return iter.next().value+2},1:40};
+    const iter=Array.prototype.values.call(target);
+    const first=iter.next(),end=iter.next();
+    const nodes=Array.from(document.querySelectorAll('p'),e=>e.textContent);
+    function* delegated(){yield* [null,undefined,3]}
+    const gen=delegated(),a=gen.next(),b=gen.next();
+    [log,pair,calls,first.value,end.done,nodes,a!==b,a.value,b.value===undefined,b.done,gen.next().value,gen.next().done]
+    "#,
+    ]);
+    assert_eq!(
+        value,
+        json!([
+            [1, "getter", 2, 3, 4, 10, 11, 5, "closed"],
+            [[0, 8], [1, 9]],
+            3,
+            42,
+            true,
+            ["A", "B"],
+            true,
+            null,
+            true,
+            false,
+            3,
+            true
+        ])
+    );
+}
+
+#[test]
+fn json_record_shapes_preserve_escapes_duplicates_numeric_keys_and_revivers() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"
+    const seen=[];
+    const a=JSON.parse(String.raw`[{"x":1,"long":{"id":2}},{"x":3,"long":{"id":4}},{"x":5},{"x":6,"long":7,"y":8},{"x":9,"\u0078":10},{"0":-0,"a":11,"1":12},{"__proto__":2},{"__proto__":3},{"escaped\u0022key":13},{"escaped\u0022key":14}]`,
+      (k,v,c)=>{if(k==='id')seen.push(c.source);return v});
+    a[1].long.id=99;
+    const desc=Object.getOwnPropertyDescriptor(a[1],'x');
+    const nums=JSON.parse('[0,-0,1,-1,900000000,1000000000,-2147483648,1.25,2e3,-3.3e-2]');
+    const malformed=['[{"a":1},{"a":2,}]','[{"a":1},{"a":02}]','{"\\x00":1}','-','[-01]'];
+    const many=JSON.parse(JSON.stringify(Array.from({length:100},(_,i)=>({[i]:i,key:i}))));
+    [seen,a[0].long.id,a[1].long.id,Object.keys(a[2]),a[3].y,a[4].x,Object.keys(a[5]),Object.is(a[5][0],-0),
+     Object.getPrototypeOf(a[6])===Object.prototype,a[7].__proto__,a[8]['escaped"key'],a[9]['escaped"key'],
+     desc.enumerable,desc.writable,desc.configurable,Object.is(nums[1],-0),...nums.slice(2),many[99][99],
+     malformed.every(text=>{try{JSON.parse(text);return false}catch(e){return e instanceof SyntaxError}})]
+    "#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            ["2", "4"],
+            2,
+            99,
+            ["x"],
+            8,
+            10,
+            ["0", "1", "a"],
+            true,
+            true,
+            3,
+            13,
+            14,
+            true,
+            true,
+            true,
+            true,
+            1,
+            -1,
+            900000000,
+            1000000000,
+            -2147483648i64,
+            1.25,
+            2000,
+            -0.033,
+            99,
+            true
+        ])
+    );
+}
+
+#[test]
+fn repeated_property_access_respects_reentrant_getters_and_prototype_edits() {
+    let value = json(&[
+        "eval",
+        "--html",
+        "<p id=x></p>",
+        "--script",
+        r#"
+    const read=x=>x.count;
+    const target={other:90,get count(){delete this.count;this.tail=21;return 3}};
+    const out=[read(target),read(target)===undefined];
+    const proto={count:7};
+    const item=Object.create(proto);
+    out.push(read(item));item.count=42;out.push(read(item),proto.count);
+    delete item.count;out.push(read(item));
+    Object.defineProperty(proto,'count',{get(){return this.other},configurable:true});
+    item.other=13;out.push(read(item),read(item));
+    const loop=(items)=>{let sum=0;for(const x of items)sum+=x.count;return sum};
+    for(let turn=0;turn<10;turn++){
+      const list=JSON.parse('[{"n":9,"count":4},{"n":8,"count":3}]');
+      out.push(loop(list));
+    }
+    const writes=[],set=(o,n)=>o.count=n;
+    const base={set count(n){writes.push(n);Object.defineProperty(this,'count',{value:n,writable:true})}};
+    const dst=Object.create(base);set(dst,5);set(dst,7);out.push(dst.count,writes.length);
+    const elm=document.getElementById('x');const getId=n=>n.id;
+    out.push(getId(elm));elm.id="y";out.push(getId(elm));
+    out"#,
+    ]);
+    assert_eq!(
+        value,
+        json!([
+            3, true, 7, 42, 7, 7, 13, 13, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 1, "x", "y"
+        ])
+    );
+}
+
+#[test]
+fn indexed_dom_reads_preserve_custom_properties_accessors_and_live_iteration() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<div><p id=x>A</p><p id=y>B</p></div>",
+        "--script",
+        r#"
+    const d=document.querySelector('div'),snap=document.querySelectorAll('p'),live=d.children;
+    const a=[snap[0]===d.firstChild,snap['01']===undefined,live.x===snap.item(0)];
+    const names=[];
+    for(const entry of live){
+      names.push(entry.id);
+      if(names.length===1){const z=document.createElement('p');z.id='z';d.append(z)}
+    }
+    const mark=Symbol('flag');snap[mark]=4;
+    Object.defineProperty(snap,'length',{get(){return 42},configurable:true});
+    a.push(names,snap.length,live.length,snap[mark]);delete snap.length;
+    d.firstChild.remove();a.push(snap.length,snap[0].textContent,live[0].textContent);
+    let calls=0;const proxy=new Proxy(snap,{get(obj,key){calls++;return obj[key]}});
+    a.push(proxy[1].id,calls);a"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true,
+            true,
+            true,
+            ["x", "y", "z"],
+            42,
+            3,
+            4,
+            2,
+            "A",
+            "B",
+            "y",
+            1
+        ])
+    );
+}

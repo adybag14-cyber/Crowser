@@ -893,3 +893,9 @@ The server prints the complete MCP endpoint. Streamable HTTP validates media typ
 ### JavaScript application workloads and class initializers
 
 The comparative application runner uses the same browser commands, selectors and expected text on all three engines. An Angular bundle exposed reentry into a class constructor object through a field initializer. The engine keeps the field definitions alive separately while calling JavaScript so class properties can be modified during construction. Nested construction, private fields and exception propagation have regression coverage.
+
+### Shaping and JavaScript hot paths
+
+Text runs can survive a computed style change when the characters, DOM brushes, shaping properties, break policy and directions agree. The new style still forces fresh geometry. Native arrays can deliver values to internal iterator consumers without allocating a result object until one escapes. The current realm’s original next function must match. Sparse inputs still invoke getters. DOM proxies can read indexed keys without a string round trip while retaining the normal descriptor and origin checks.
+
+JSON object templates are local to a single parse and bounded by record count and width. Numeric or duplicate keys retain normal property definition semantics. Property inline caches check live identity, guard against prototype edits and revalidate accessors that run code before a cache entry is stored.
