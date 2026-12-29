@@ -1,5 +1,11 @@
 # Browser client compatibility
 
+## 0.3.1-dev.8
+
+[Native eac4a84](https://github.com/adybag14-cyber/Crowser/commit/eac4a84277f2e574839f36035bb766eeb467ba44) retained [every controller result](0.3.1-dev.8-protocol.json) from 0.3.0. Crowser passed 356 of 360 with default permissions and 359 with local file access explicitly enabled. Blood passed 345 and Chrome passed 359. Puppeteer’s browser identity assertion is the remaining miss with file access.
+
+The [paired framework trials](../js/0.3.1-dev.8/PAIRED.md) show a slower Vue update. All nine [interaction comparisons with dev.7](../js/0.3.1-dev.8/PAIRED-INTERACTIONS.md) were inconclusive. The [replacement study](../js/0.3.1-dev.8/REPLACEMENT.md) includes all 48 samples per method.
+
 ## 0.3.1-dev.7
 
 [Native 5672dbe](https://github.com/adybag14-cyber/Crowser/commit/5672dbead84634157fccd5dd0947775f4a1d3683) passed 356 of 360 with default local file restrictions and 359 with explicit local file access. All [case outcomes](0.3.1-dev.7-protocol.json) held steady against 0.3.0. Blood passed 345 and Chrome passed 359. Crowser still identifies itself in the one Puppeteer assertion missed with explicit file access.
