@@ -220,6 +220,35 @@ impl<D: InternalStringType> JsStringBuilder<D> {
         }
     }
 
+    /// Build a repeated string with one allocation. Copy the initialized
+    /// prefix in powers of two and fill any remaining partial block last.
+    #[must_use]
+    pub fn repeated(units: &[D::Byte], times: usize) -> Self {
+        let total = units
+            .len()
+            .checked_mul(times)
+            .unwrap_or_else(|| alloc_overflow());
+        let mut result = Self::with_capacity(total);
+        if total == 0 {
+            return result;
+        }
+        result.extend_from_slice(units);
+        while result.len < total {
+            let len = result.len;
+            let count = len.min(total - len);
+            // SAFETY: with_capacity reserved at least total code units and
+            // the nonempty seed initialized the first len units. Both
+            // source and destination are in that allocation, and count <=
+            // len keeps those ranges disjoint. D::Byte is u8 or u16.
+            unsafe {
+                let ptr = result.data();
+                ptr::copy_nonoverlapping(ptr, ptr.add(len), count);
+            }
+            result.len += count;
+        }
+        result
+    }
+
     fn new_layout(cap: usize) -> Layout {
         let new_layout = Layout::array::<D::Byte>(cap)
             .and_then(|arr| Layout::new::<SequenceString<D>>().extend(arr))

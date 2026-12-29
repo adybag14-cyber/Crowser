@@ -42,7 +42,7 @@ fn fresh(code: &CodeBlock, scopes: &mut ScopeCopy) -> Gc<CodeBlock> {
             Constant::Scope(scope) => *scope = scopes.copy_scope(scope),
             Constant::Function(body) => *body = fresh(body, scopes),
             Constant::Record(record) => **record = RecordLayout::new(record.fields.clone()),
-            Constant::BigInt(_) | Constant::String(_) => {}
+            Constant::BigInt(_) | Constant::String(_) | Constant::Cases(_) => {}
         }
     }
     Gc::new(copy)

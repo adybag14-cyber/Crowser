@@ -16647,3 +16647,163 @@ fn detached_node_cache_releases_unobserved_wrappers_without_losing_native_ids() 
         });
     assert!(released, "{log}");
 }
+
+#[test]
+fn repeated_strings_keep_code_units_coercion_order_and_tail_lengths() {
+    let result = json(&[
+        "eval",
+        "--html",
+        "<body>",
+        "--script",
+        r#"
+    (()=>{
+        const order=[];
+        const repeated=String.prototype.repeat.call({toString(){order.push(1);return 'aΔ'}},
+          {valueOf(){order.push(2);return 5.2}});
+        const lengths=[0,1,2,3,5,7,8,15,65,199,1234];
+        const values=['a','abc','éß','🌳𝄞','中a','\ud83d','\ude00x'];
+        let n=0;
+        for(const value of values)for(const times of lengths) {
+          let actual=value.repeat(times), expected='';
+          for(let i=0;i<times;i++)expected+=value;
+          if(actual!==expected||actual.length!==times*value.length)throw Error("repeat mismatch");
+          ++n;
+        }
+        const long='å🌳'.repeat(200003);
+        return [order,repeated,n,long.length,long.slice(-6)];
+    })()"#,
+    ]);
+    assert_eq!(result, json!([[1, 2], "aΔaΔaΔaΔaΔ", 77, 600009, "å🌳å🌳"]));
+}
+
+#[test]
+fn property_caches_follow_absent_paths_shape_changes_getters_and_exotic_prototypes() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (()=>{
+        function read(o){return o.optional}
+        function write(o,v){o.a=v;return o.a}
+        const root=Object.create(null), p=Object.create(root), child=Object.create(p);
+        const call=()=>{const v=read(child);return v===undefined?'absent':v};
+        const out=[call(),call()];root.optional=1;out.push(call());root.optional=2;out.push(call());
+        delete root.optional;out.push(call());
+        let effects=0;
+        Object.defineProperty(p,'optional',{configurable:true,get(){return ++effects}});
+        out.push(call(),call(),effects);
+        delete p.optional;out.push(call());
+        const proxy=new Proxy({}, {get(){return ++effects}}); Object.setPrototypeOf(root,proxy);
+        out.push(call(),call(),effects);
+        const a={a:1},b={x:0,a:1};let sum=0;
+        for(let i=0;i<2500;i++)sum+=write(i%2?a:b,i);
+        out.push(sum,a.a,b.a);
+        Object.defineProperty(a,"a",{get(){return 77},set(v){this.mark=v},configurable:true});
+        out.push(write(a,12),a.mark,write(b,9));
+        let big={};for(let i=0;i<200;i++)big['field'+i]=i;
+        for(let i=0;i<40;i++)read(big);
+        big.optional='late';out.push(read(big));delete big.optional;out.push(String(read(big)));
+        const plain=Object.create(null);
+        const miss=x=>x.dead;
+        out.push(String(miss(plain)),String(miss(plain)));plain.dead=5;out.push(miss(plain));
+        return out
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            "absent",
+            "absent",
+            1,
+            2,
+            "absent",
+            1,
+            2,
+            2,
+            "absent",
+            3,
+            4,
+            4,
+            3123750,
+            2499,
+            2498,
+            77,
+            12,
+            9,
+            "late",
+            "undefined",
+            "undefined",
+            "undefined",
+            5
+        ])
+    );
+}
+
+#[test]
+fn literal_switch_keeps_strict_keys_default_fallthrough_and_nonliteral_order() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (()=>{
+        const out=[];
+        function pick(x){
+         let ans='';
+         switch(x) {
+          case 0:ans+='zero';break;case 1:ans+='one';
+          case 2:ans+='two';break;default:ans+='other';
+          case 3:ans+='three';break;case "2":ans+='string';break;
+          case 2:ans+='second';break;case 'α':ans+='unicode';break;
+          case '2':ans+='duplicate';break;case 4:ans+='four';
+         }
+         return ans;
+        }
+        for(const v of [-0,1,2,'2',3,4,NaN,1.1,2n,true,null,'α',{valueOf(){throw 1}}])out.push(pick(v));
+        function noDefault(x){switch(x){case 'a':case 'b':case 'c':case 'd':case 'e':case 'f':return x;case 'g':return 3;} return 'none'}
+        out.push(noDefault('g'),noDefault('c'),noDefault(false));
+        let n=0;switch(1){case 0:break;case (++n):n+=2;break;case 1:case 2:case 3:case 4:n+=10;break;}
+        out.push(n);
+        for(let i=0;i<6;i++){
+          switch(i){case 0:case 2:continue;case 1:out.push('one');break;case 3:case 4:out.push(i);break;case 5:out.push('last');}
+          out.push('break');
+        }
+        return out;
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            "zero",
+            "onetwo",
+            "two",
+            "string",
+            "three",
+            "four",
+            "otherthree",
+            "otherthree",
+            "otherthree",
+            "otherthree",
+            "otherthree",
+            "unicode",
+            "otherthree",
+            3,
+            "c",
+            "none",
+            3,
+            "one",
+            "break",
+            3,
+            "break",
+            4,
+            "break",
+            "last",
+            "break"
+        ])
+    );
+}

@@ -2327,8 +2327,8 @@ generate_opcodes! {
     Reserved34 => Reserved,
     /// Reserved [`Opcode`].
     Reserved35 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved36 => Reserved,
+    /// Select a case by strict equality against literal keys.
+    SwitchLiteral { value:RegisterOperand, index:IndexOperand },
     /// A bitwise operation with a literal integer right-hand operand.
     BitwiseLiteral {dst:RegisterOperand,lhs:RegisterOperand,operator:u8,literal:i32},
     /// Test whether a bit mask is zero without materializing a comparison.

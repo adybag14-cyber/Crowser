@@ -91,9 +91,10 @@ fn read_by_name<const LENGTH: bool>(
         let object_borrowed = object.borrow();
         let shape = object_borrowed.shape();
         ic.set(shape, slot);
-    } else if slot
-        .attributes
-        .contains(SlotAttributes::PROTOTYPE | SlotAttributes::FOUND)
+    } else if result.is_undefined()
+        || slot
+            .attributes
+            .contains(SlotAttributes::PROTOTYPE | SlotAttributes::FOUND)
     {
         context.vm.frame().code_block.ic[usize::from(index)].remember_path(&object, &key);
     }

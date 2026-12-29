@@ -399,7 +399,15 @@ pub fn paint(
                     (rect.width * j.scale).round() as u32,
                     (rect.height * j.scale).round() as u32,
                 );
-                if u64::from(size.0) * u64::from(size.1) > 16_777_216 {
+                // Apply the rasterizer's dimension limits before serializing
+                // a potentially large DOM. A zero-area SVG can still supply
+                // definitions through the separate fragment effect path.
+                if size.0 == 0
+                    || size.1 == 0
+                    || size.0 > 16_384
+                    || size.1 > 16_384
+                    || u64::from(size.0) * u64::from(size.1) > 16_777_216
+                {
                     continue;
                 }
                 if let Some(pix) = catpaw_web::svg_raster::render(

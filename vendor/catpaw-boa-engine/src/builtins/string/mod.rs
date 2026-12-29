@@ -733,27 +733,18 @@ impl String {
 
         let n = n as usize;
 
-        // Keep the loop budget, but avoid a pointer and length for every
-        // repetition. A short string can otherwise need a temporary table
-        // many times larger than the actual result.
-        for _ in 0..n {
-            crate::vm::opcode::IncrementLoopIteration::operation((), context)?;
+        crate::vm::opcode::IncrementLoopIteration::charge(n as u64, context)?;
+        if n == 1 {
+            return Ok(string.into());
         }
         let repeated = match string.variant() {
             boa_string::JsStrVariant::Latin1(units) => {
-                let mut buffer = boa_string::Latin1JsStringBuilder::with_capacity(len * n);
-                for _ in 0..n {
-                    buffer.extend_from_slice(units);
-                }
-                // SAFETY: All units come from the engine's Latin-1 representation.
+                let buffer = boa_string::Latin1JsStringBuilder::repeated(units, n);
+                // SAFETY: Every unit comes from the original Latin-1 string.
                 unsafe { buffer.build_as_latin1() }
             }
             boa_string::JsStrVariant::Utf16(units) => {
-                let mut buffer = boa_string::Utf16JsStringBuilder::with_capacity(len * n);
-                for _ in 0..n {
-                    buffer.extend_from_slice(units);
-                }
-                buffer.build()
+                boa_string::Utf16JsStringBuilder::repeated(units, n).build()
             }
         };
         Ok(repeated.into())

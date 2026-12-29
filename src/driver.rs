@@ -33,7 +33,7 @@ pub fn request(state: &State, r: &Request) -> Result<Response> {
     let params = r.data()?;
     if path == "session" && method == "POST" {
         let (id, actor) = state.new_session("wd-")?;
-        let mut caps = json!({"browserName":"chrome","browserVersion":"1.0","platformName":std::env::consts::OS,"acceptInsecureCerts":false,"pageLoadStrategy":"normal","setWindowRect":true,"timeouts":{"implicit":0,"pageLoad":30000,"script":30000},"unhandledPromptBehavior":"dismiss and notify"});
+        let mut caps = json!({"browserName":"crowser","browserVersion":env!("CARGO_PKG_VERSION"),"platformName":std::env::consts::OS,"acceptInsecureCerts":false,"pageLoadStrategy":"normal","setWindowRect":true,"timeouts":{"implicit":0,"pageLoad":30000,"script":30000},"unhandledPromptBehavior":"dismiss and notify"});
         if params["capabilities"]["alwaysMatch"]["webSocketUrl"] == true {
             caps["webSocketUrl"] = state.ws(&format!("/session/{id}")).into()
         }
@@ -554,7 +554,7 @@ pub fn bidi(state: &State, r: &Request, mut socket: WebSocket<TcpStream>) -> Res
         let end = matches!(name.as_str(), "session.end" | "browser.close");
         let session = id.clone();
         let resp=actor.call(move|t|{
-            let answer=if name=="session.new"{Ok(json!({"sessionId":session,"capabilities":{"browserName":"chrome","browserVersion":"1.0","platformName":std::env::consts::OS}}))}else{bidi_cmd(t,&name,&params)};
+            let answer=if name=="session.new"{Ok(json!({"sessionId":session,"capabilities":{"browserName":"crowser","browserVersion":env!("CARGO_PKG_VERSION"),"platformName":std::env::consts::OS}}))}else{bidi_cmd(t,&name,&params)};
             match answer{Ok(result)=>json!({"type":"success","id":v["id"],"result":result}),Err(e)=>json!({"type":"error","id":v["id"],"error":"unknown command","message":e.to_string()})}
         })?;
         socket.send(Message::Text(resp.to_string().into()))?;

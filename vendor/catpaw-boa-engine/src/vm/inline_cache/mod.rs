@@ -1,6 +1,6 @@
-use arrayvec::ArrayVec;
 use itertools::Itertools;
 use std::{cell::Cell, fmt};
+use thin_vec::ThinVec;
 
 use boa_gc::GcRefCell;
 use boa_macros::{Finalize, Trace};
@@ -68,8 +68,9 @@ impl LayoutGuard {
 struct PrototypePath {
     base: LayoutGuard,
     parents: Vec<LayoutGuard>,
+    // None means a complete, verified chain ending at a null prototype.
     #[unsafe_ignore_trace]
-    slot: Slot,
+    slot: Option<Slot>,
 }
 
 /// A repeated field initialization may reuse a shape transition, never
@@ -112,8 +113,13 @@ pub(crate) struct InlineCache {
     #[unsafe_ignore_trace]
     direct: Cell<Option<(std::num::NonZeroU32, Slot)>>,
 
-    /// Multiple cached shape-to-slot entries.
-    pub(crate) entries: GcRefCell<ArrayVec<CacheEntry, PIC_CAPACITY>>,
+    /// Keep a second immutable layout local for alternating receivers.
+    #[unsafe_ignore_trace]
+    alternate: Cell<Option<(std::num::NonZeroU32, Slot)>>,
+
+    /// Cold sites have no entries. Grow the weak guards on demand rather
+    /// than embedding space for four guards in every compiled access site.
+    pub(crate) entries: GcRefCell<ThinVec<CacheEntry>>,
 
     /// Whether this access site has seen too many shapes and should no longer be cached.
     #[unsafe_ignore_trace]
@@ -144,7 +150,8 @@ impl InlineCache {
         Self {
             name,
             direct: Cell::new(None),
-            entries: GcRefCell::new(ArrayVec::new()),
+            alternate: Cell::new(None),
+            entries: GcRefCell::new(ThinVec::new()),
             megamorphic: Cell::new(false),
             path: GcRefCell::new(None),
             addition: GcRefCell::new(None),
@@ -222,35 +229,31 @@ impl InlineCache {
         if base.lookup(key).is_some() {
             return;
         }
-        let Some(mut current) = base.prototype() else {
-            return;
-        };
-        let mut parents = Vec::with_capacity(5);
-        for _ in 0..8 {
-            if !current.ordinary_name_lookup() {
+        let mut parents = Vec::new();
+        let mut current = base.prototype();
+        let slot = loop {
+            let Some(object) = current else { break None };
+            if parents.len() == 8 || !object.ordinary_name_lookup() {
                 return;
             }
-            let next = {
-                let Ok(parent) = current.try_borrow() else {
-                    return;
-                };
-                let shape = parent.shape();
-                parents.push(LayoutGuard::capture(shape));
-                if let Some(slot) = shape.lookup(key) {
-                    *self.path.borrow_mut() = Some(Box::new(PrototypePath {
-                        base: LayoutGuard::capture(base),
-                        parents,
-                        slot,
-                    }));
-                    return;
-                }
-                shape.prototype()
-            };
-            let Some(next) = next else {
+            let Ok(parent) = object.try_borrow() else {
                 return;
             };
-            current = next;
-        }
+            let shape = parent.shape();
+            if parents.is_empty() {
+                parents.reserve_exact(1);
+            }
+            parents.push(LayoutGuard::capture(shape));
+            if let Some(slot) = shape.lookup(key) {
+                break Some(slot);
+            }
+            current = shape.prototype();
+        };
+        *self.path.borrow_mut() = Some(Box::new(PrototypePath {
+            base: LayoutGuard::capture(base),
+            parents,
+            slot,
+        }));
     }
 
     /// Read the current setter from the guarded owner. Every object on a
@@ -260,10 +263,8 @@ impl InlineCache {
     pub(crate) fn inherited_setter(&self, object: &JsObject, shape: &Shape) -> Option<JsObject> {
         let cache = self.path.borrow();
         let path = cache.as_ref()?;
-        if !path.slot.attributes.has_set()
-            || !path.base.matches(shape)
-            || !object.ordinary_set_path()
-        {
+        let slot = path.slot?;
+        if !slot.attributes.has_set() || !path.base.matches(shape) || !object.ordinary_set_path() {
             return None;
         }
         let mut current = shape.prototype()?;
@@ -280,7 +281,7 @@ impl InlineCache {
                     return owner
                         .properties()
                         .storage
-                        .get(path.slot.index as usize + 1)?
+                        .get(slot.index as usize + 1)?
                         .as_callable();
                 }
                 owner.shape().prototype()?
@@ -298,22 +299,36 @@ impl InlineCache {
         if !path.base.matches(shape) || !object.ordinary_name_lookup() {
             return None;
         }
+        if path.parents.is_empty() {
+            return (path.slot.is_none() && shape.prototype().is_none())
+                .then(|| (JsValue::undefined(), false));
+        }
         let mut current = shape.prototype()?;
         for (i, guard) in path.parents.iter().enumerate() {
+            if !current.ordinary_name_lookup() {
+                return None;
+            }
             let next = {
                 let parent = current.try_borrow().ok()?;
                 if !guard.matches(parent.shape()) {
                     return None;
                 }
                 if i + 1 == path.parents.len() {
-                    let attrs = path.slot.attributes;
+                    let Some(slot) = path.slot else {
+                        return parent
+                            .shape()
+                            .prototype()
+                            .is_none()
+                            .then(|| (JsValue::undefined(), false));
+                    };
+                    let attrs = slot.attributes;
                     if attrs.is_accessor_descriptor() && !attrs.has_get() {
                         return Some((JsValue::undefined(), false));
                     }
                     let value = parent
                         .properties()
                         .storage
-                        .get(path.slot.index as usize)?
+                        .get(slot.index as usize)?
                         .clone();
                     return Some((value, attrs.has_get()));
                 }
@@ -330,6 +345,9 @@ impl InlineCache {
             && !slot.attributes.is_accessor_descriptor()
             && let Some(id) = std::num::NonZeroU32::new(shape.shared_layout_id())
         {
+            if self.direct.get().is_some_and(|(saved, _)| saved != id) {
+                self.alternate.set(self.direct.get());
+            }
             self.direct.set(Some((id, slot)));
         }
     }
@@ -355,18 +373,18 @@ impl InlineCache {
         entries.retain(|entry| entry.address != address && entry.shape.is_live());
 
         // Add a new entry if there's space.
-        if entries
-            .try_push(CacheEntry {
+        if entries.len() == PIC_CAPACITY {
+            self.megamorphic.set(true);
+            self.direct.set(None);
+            self.alternate.set(None);
+            *entries = ThinVec::new();
+        } else {
+            entries.reserve_exact(1);
+            entries.push(CacheEntry {
                 shape: shape.into(),
                 address,
                 slot,
-            })
-            .is_err()
-        {
-            // Polymorphic cache is full, transition to megamorphic.
-            self.megamorphic.set(true);
-            self.direct.set(None);
-            entries.clear();
+            });
         }
     }
 
@@ -397,8 +415,14 @@ impl InlineCache {
     /// without cloning an upgraded GC handle on every property access.
     #[inline]
     pub(crate) fn get<'a>(&self, shape: &'a Shape) -> Option<(&'a Shape, Slot)> {
+        let layout = shape.shared_layout_id();
         if let Some((id, slot)) = self.direct.get()
-            && id.get() == shape.shared_layout_id()
+            && id.get() == layout
+        {
+            return Some((shape, slot));
+        }
+        if let Some((id, slot)) = self.alternate.get()
+            && id.get() == layout
         {
             return Some((shape, slot));
         }
@@ -418,7 +442,9 @@ impl InlineCache {
             .iter()
             .find(|e| e.address == address && e.shape.is_live())?;
         let slot = entry.slot;
-        if slot.attributes.contains(SlotAttributes::PROTOTYPE) && !self.valid_slot(shape, slot) {
+        if (shape.is_unique() || slot.attributes.contains(SlotAttributes::PROTOTYPE))
+            && !self.valid_slot(shape, slot)
+        {
             return None;
         }
         self.remember_data(shape, slot);

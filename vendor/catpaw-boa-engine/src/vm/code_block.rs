@@ -102,6 +102,7 @@ pub(crate) enum Constant {
     String(JsString),
     Function(Gc<CodeBlock>),
     Record(Box<super::opcode::RecordLayout>),
+    Cases(Box<super::opcode::LiteralCases>),
     BigInt(#[unsafe_ignore_trace] JsBigInt),
 
     /// Declarative or function scope.
@@ -488,6 +489,7 @@ impl CodeBlock {
                 operator,
                 literal,
             } => format!("dst:{dst}, lhs:{lhs}, op:{operator}, literal:{literal}"),
+            Instruction::SwitchLiteral { value, index } => format!("value:{value}, table:{index}"),
             Instruction::JumpIfMask {
                 address,
                 value,
@@ -975,8 +977,7 @@ impl CodeBlock {
             | Instruction::Reserved32
             | Instruction::Reserved33
             | Instruction::Reserved34
-            | Instruction::Reserved35
-            | Instruction::Reserved36 => unreachable!("Reserved opcodes are unreachable"),
+            | Instruction::Reserved35 => unreachable!("Reserved opcodes are unreachable"),
         }
     }
 }
@@ -1050,6 +1051,12 @@ impl Display for CodeBlock {
                         "[FUNCTION] name: '{}' (length: {})",
                         code.name().to_std_string_escaped(),
                         code.length
+                    )?,
+                    Constant::Cases(table) => writeln!(
+                        f,
+                        "[CASES] {} integer slots and {} string keys",
+                        table.integers.len(),
+                        table.strings.len()
                     )?,
                     Constant::Record(layout) => {
                         writeln!(f, "[RECORD] {} fields", layout.fields.len())?

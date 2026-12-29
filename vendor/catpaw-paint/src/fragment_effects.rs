@@ -58,10 +58,7 @@ impl Painter<'_> {
                 return None;
             }
         }
-        let defs = catpaw_dom::to_html(self.dom, root, true);
-        if defs.len() > 2 * 1024 * 1024 {
-            return None;
-        }
+        let defs = catpaw_dom::serialize::html_limited(self.dom, root, true, 2 * 1024 * 1024)?;
         Some(SvgEffect {
             name: name.to_owned(),
             defs: defs.into(),

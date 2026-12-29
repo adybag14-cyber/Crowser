@@ -161,15 +161,41 @@ pub fn with_shadow(dom: &Dom, id: NodeId, serializable: bool, roots: &[NodeId]) 
 /// Serializes `id` to HTML. With `children_only`, the node's own start and
 /// end tags are omitted (`innerHTML` semantics); otherwise `outerHTML`.
 pub fn to_html(dom: &Dom, id: NodeId, children_only: bool) -> String {
+    html_limited(dom, id, children_only, usize::MAX).expect("serializing into memory cannot fail")
+}
+
+/// Serialize to completion or reject an oversized result without first
+/// building it in full. Count escaped bytes in the actual HTML stream.
+pub fn html_limited(dom: &Dom, id: NodeId, children_only: bool, limit: usize) -> Option<String> {
+    struct Capped {
+        bytes: Vec<u8>,
+        limit: usize,
+    }
+    impl io::Write for Capped {
+        fn write(&mut self, source: &[u8]) -> io::Result<usize> {
+            if source.len() > self.limit - self.bytes.len() {
+                return Err(io::ErrorKind::FileTooLarge.into());
+            }
+            self.bytes.extend_from_slice(source);
+            Ok(source.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
     let traversal_scope = if children_only {
         TraversalScope::ChildrenOnly(dom.element(id).map(|e| e.name.clone()))
     } else {
         TraversalScope::IncludeNode
     };
-    let mut buf = if id == dom.document() {
-        Vec::with_capacity(dom.len().min(32_768) * 16)
+    let capacity = if id == dom.document() {
+        (dom.len().min(32_768) * 16).min(limit)
     } else {
-        Vec::new()
+        0
+    };
+    let mut buf = Capped {
+        bytes: Vec::with_capacity(capacity),
+        limit,
     };
     serialize(
         &mut buf,
@@ -180,8 +206,8 @@ pub fn to_html(dom: &Dom, id: NodeId, children_only: bool) -> String {
             create_missing_parent: false,
         },
     )
-    .expect("serializing into memory cannot fail");
-    String::from_utf8(buf).expect("the HTML serializer emits UTF-8")
+    .ok()?;
+    Some(String::from_utf8(buf.bytes).expect("the HTML serializer emits UTF-8"))
 }
 
 fn element_ns_prefix(ns: &Namespace) -> &'static str {
@@ -287,9 +313,15 @@ const VOID_ELEMENTS: [&str; 16] = [
     "keygen", "link", "meta", "param", "source",
 ];
 
-fn escape_xml(text: &str, attribute: bool) -> String {
+fn escape_xml(text: &str, attribute: bool) -> std::borrow::Cow<'_, str> {
+    let Some(first) = text.bytes().position(|c| {
+        matches!(c, b'&' | b'<' | b'>') || (attribute && matches!(c, b'"' | b'\t' | b'\n' | b'\r'))
+    }) else {
+        return std::borrow::Cow::Borrowed(text);
+    };
     let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
+    out.push_str(&text[..first]);
+    for c in text[first..].chars() {
         match c {
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
@@ -301,7 +333,7 @@ fn escape_xml(text: &str, attribute: bool) -> String {
             _ => out.push(c),
         }
     }
-    out
+    std::borrow::Cow::Owned(out)
 }
 
 /// The XML serialization of a node, as `XMLSerializer.serializeToString()`
@@ -509,6 +541,33 @@ fn write_xml(
 mod xml_tests {
     use super::*;
     use crate::html::{HtmlParseOptions, parse_html};
+
+    #[test]
+    fn capped_output_counts_escaped_and_unicode_bytes_without_truncation() {
+        let dom = parse_html(
+            r#"<!doctype html><main title="α &amp; Ω">abc &amp; 🦀</main>"#,
+            &HtmlParseOptions::default(),
+        )
+        .dom;
+        let main = dom
+            .descendants(dom.document())
+            .find(|&n| dom.is_html_element(n, "main"))
+            .unwrap();
+        for children in [true, false] {
+            let output = to_html(&dom, main, children);
+            assert_eq!(
+                html_limited(&dom, main, children, output.len()),
+                Some(output.clone())
+            );
+            assert!(html_limited(&dom, main, children, output.len() - 1).is_none());
+            assert!(html_limited(&dom, main, children, 0).is_none());
+        }
+        assert_eq!(escape_xml("🍏é <&>\t", false), "🍏é &lt;&amp;&gt;\t");
+        assert!(matches!(
+            escape_xml("🦀abc", true),
+            std::borrow::Cow::Borrowed(_)
+        ));
+    }
 
     #[test]
     fn serialises_html_as_xhtml() {

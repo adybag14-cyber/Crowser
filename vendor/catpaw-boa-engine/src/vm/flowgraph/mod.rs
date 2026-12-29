@@ -154,6 +154,37 @@ impl CodeBlock {
                         EdgeStyle::Line,
                     );
                 }
+                Instruction::SwitchLiteral { index, .. } => {
+                    graph.add_node(previous_pc, NodeShape::None, label.into(), Color::None);
+                    let Constant::Cases(table) = &self.constants[usize::from(index)] else {
+                        unreachable!()
+                    };
+                    graph.add_edge(
+                        previous_pc,
+                        table.fallback as usize,
+                        Some("DEFAULT".into()),
+                        Color::None,
+                        EdgeStyle::Line,
+                    );
+                    let mut targets: Vec<_> = table
+                        .integers
+                        .iter()
+                        .chain(table.strings.values())
+                        .copied()
+                        .filter(|&pc| pc != u32::MAX)
+                        .collect();
+                    targets.sort_unstable();
+                    targets.dedup();
+                    for target in targets {
+                        graph.add_edge(
+                            previous_pc,
+                            target as usize,
+                            None,
+                            Color::Green,
+                            EdgeStyle::Line,
+                        );
+                    }
+                }
                 Instruction::Case { address, .. } => {
                     graph.add_node(previous_pc, NodeShape::None, label.into(), Color::None);
                     graph.add_edge(
@@ -432,8 +463,7 @@ impl CodeBlock {
                 | Instruction::Reserved32
                 | Instruction::Reserved33
                 | Instruction::Reserved34
-                | Instruction::Reserved35
-                | Instruction::Reserved36 => unreachable!("Reserved opcodes are unreachable"),
+                | Instruction::Reserved35 => unreachable!("Reserved opcodes are unreachable"),
             }
         }
 
