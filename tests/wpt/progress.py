@@ -128,6 +128,10 @@ def main():
     before,latest,control=previous[0],current[0],blood[0]
     gaps=any(row["need"] for row in results.values())
     extra=[]
+    if args.version=="0.3.1-dev.5":
+        extra.append('- Native source 5620e95 adds line and position reuse, frame and timer changes, a bounded HTML encoding scan, joint iterators and transfers of JavaScript temporaries. WPT selection, timeouts and reference checks are unchanged.')
+        extra.append('- [Second control runs](RECHECK.md) use the 0.3.0 reruns for both reference engines. [JavaScript timings](../../js/0.3.1-dev.5/README.md) and [DevTools latency](../../dev/0.3.1-dev.5-cdp-latency.md) use independent timing rounds.')
+        extra.append('- [Lost passes and repeats](REGRESSIONS.md) show every file that passed on dev.4 and failed in this full run.')
     if args.version=="0.3.1-dev.4":
         extra.append('- The native build at 7b3512d includes per-realm helper compilation, array writes, generated text and root background changes. It uses the same 50,743 test IDs and per-file budgets as dev.3.')
         extra.append('- [Second control runs](RECHECK.md) reuse the two 0.3.0 reference reruns. [Heavy JavaScript](../../js/0.3.1-dev.4/README.md) and [live DevTools](../../dev/0.3.1-dev.4-cdp-latency.md) use separate timing trials.')

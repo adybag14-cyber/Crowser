@@ -800,3 +800,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Record [dev.4 results](bench/wpt/0.3.1-dev.4/README.md), [repeat outcomes](bench/wpt/0.3.1-dev.4/REGRESSIONS.md), [paired Chrome and Blood controls](bench/wpt/0.3.1-dev.4/RECHECK.md) and [live DevTools](bench/dev/0.3.1-dev.4-cdp-latency.md).
 
 - [x] Report [dev.5 interactive results](bench/js/0.3.1-dev.5/README.md), [Test262](bench/js/0.3.1-dev.5/TEST262.md), [controller outcomes](bench/dev/0.3.1-dev.5-protocol.json) and the [paired Preact restore regression](bench/js/0.3.1-dev.5/PAIRED.md).
+
+- [x] Record [dev.5 WPT](bench/wpt/0.3.1-dev.5/README.md), [rechecks](bench/wpt/0.3.1-dev.5/RECHECK.md), [all lost files](bench/wpt/0.3.1-dev.5/REGRESSIONS.md) and [DevTools latency](bench/dev/0.3.1-dev.5-cdp-latency.md). Verify the form fixes separately on the next native binary.

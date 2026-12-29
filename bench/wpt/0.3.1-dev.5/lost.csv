@@ -1,0 +1,11 @@
+kind,id,previous,full,repeat,ms
+testharness,FileAPI/file/send-file-form-controls.html,pass,fail,fail,292
+testharness,FileAPI/file/send-file-form-punctuation.html,pass,fail,fail,527
+testharness,FileAPI/file/send-file-form-utf-8.html,pass,fail,fail,199
+testharness,FileAPI/file/send-file-form.html,pass,fail,fail,171
+testharness,css/css-shadow/idlharness.html,pass,timeout,pass,4571
+testharness,html/browsers/browsing-the-web/navigating-across-documents/replace-before-load/form-requestsubmit.html,pass,fail,pass,157
+testharness,html/browsers/browsing-the-web/navigating-across-documents/replace-before-load/form-submit-button-click.html,pass,fail,pass,127
+testharness,html/browsers/browsing-the-web/navigating-across-documents/replace-before-load/form-submit.html,pass,fail,pass,117
+testharness,html/semantics/forms/form-submission-0/form-data-set-empty-file.window.html,pass,fail,fail,130
+testharness,xhr/split-byte-order-mark.any.worker.html,pass,timeout,pass,962
