@@ -17,7 +17,7 @@ new_key_type! {
 }
 
 /// A content attribute. Values are stored as owned `String`s.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Attr {
     pub name: QualName,
     pub value: String,
@@ -41,11 +41,127 @@ impl Attr {
     }
 }
 
+/// Element attributes are mutable during parsing. Detached elements can
+/// share an identical ordered list without sharing mutable DOM state.
+#[derive(Clone, Debug)]
+pub struct Attributes(AttributeStorage);
+
+#[derive(Clone, Debug)]
+enum AttributeStorage {
+    Local(Vec<Attr>),
+    Shared(std::sync::Arc<Vec<Attr>>),
+}
+
+impl From<Vec<Attr>> for Attributes {
+    fn from(value: Vec<Attr>) -> Self {
+        Self(AttributeStorage::Local(value))
+    }
+}
+
+impl Default for Attributes {
+    fn default() -> Self {
+        Vec::new().into()
+    }
+}
+
+impl std::ops::Deref for Attributes {
+    type Target = Vec<Attr>;
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        match &self.0 {
+            AttributeStorage::Local(values) => values,
+            AttributeStorage::Shared(values) => values,
+        }
+    }
+}
+
+impl std::ops::DerefMut for Attributes {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        match &mut self.0 {
+            AttributeStorage::Local(values) => values,
+            AttributeStorage::Shared(values) => std::sync::Arc::make_mut(values),
+        }
+    }
+}
+
+impl<'a> IntoIterator for &'a Attributes {
+    type Item = &'a Attr;
+    type IntoIter = std::slice::Iter<'a, Attr>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+impl<'a> IntoIterator for &'a mut Attributes {
+    type Item = &'a mut Attr;
+    type IntoIter = std::slice::IterMut<'a, Attr>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter_mut()
+    }
+}
+impl IntoIterator for Attributes {
+    type Item = Attr;
+    type IntoIter = std::vec::IntoIter<Attr>;
+    fn into_iter(self) -> Self::IntoIter {
+        match self.0 {
+            AttributeStorage::Local(values) => values,
+            AttributeStorage::Shared(values) => std::sync::Arc::unwrap_or_clone(values),
+        }
+        .into_iter()
+    }
+}
+
+#[derive(Default, Debug)]
+struct AttributePool {
+    entries: std::collections::HashMap<u64, std::sync::Weak<Vec<Attr>>>,
+    since_sweep: usize,
+}
+
+impl AttributePool {
+    fn share(&mut self, attrs: &mut Attributes) {
+        use std::hash::BuildHasher;
+        use std::sync::{Arc, Weak};
+        const CAP: usize = 4096;
+        if !matches!(attrs.0, AttributeStorage::Local(_))
+            || attrs.is_empty()
+            || attrs.len() > 8
+            || attrs.iter().any(|attr| attr.value.len() > 128)
+        {
+            return;
+        }
+        let key = self.entries.hasher().hash_one(attrs.as_slice());
+        if let Some(values) = self.entries.get(&key).and_then(Weak::upgrade) {
+            // A hash collision must never change element identity or content.
+            if values.as_slice() == attrs.as_slice() {
+                attrs.0 = AttributeStorage::Shared(values);
+            }
+            return;
+        }
+        if self.entries.len() >= CAP {
+            self.since_sweep += 1;
+            if self.since_sweep < 512 {
+                return;
+            }
+            self.since_sweep = 0;
+            self.entries.retain(|_, value| value.strong_count() > 0);
+            if self.entries.len() >= CAP {
+                return;
+            }
+        }
+        let AttributeStorage::Local(original) = &mut attrs.0 else {
+            return;
+        };
+        let values = Arc::new(std::mem::take(original));
+        self.entries.insert(key, Arc::downgrade(&values));
+        attrs.0 = AttributeStorage::Shared(values);
+    }
+}
+
 /// Element-specific node data.
 #[derive(Debug, Clone)]
 pub struct ElementData {
     pub name: QualName,
-    pub attrs: Vec<Attr>,
+    pub attrs: Attributes,
     /// For `<template>`: the DocumentFragment holding the template contents.
     pub template_contents: Option<NodeId>,
     /// Set by the parser for `<annotation-xml encoding="text/html|application/xhtml+xml">`.
@@ -100,7 +216,7 @@ impl ElementData {
     pub fn new(name: QualName, attrs: Vec<Attr>) -> Self {
         Self {
             name,
-            attrs,
+            attrs: attrs.into(),
             template_contents: None,
             mathml_annotation_xml_integration_point: false,
             script_already_started: false,
@@ -400,6 +516,7 @@ pub struct Dom {
     view_transitions: std::collections::HashMap<NodeId, Vec<String>>,
     blocked_style_attrs: std::collections::HashSet<NodeId>,
     nodes: SlotMap<NodeId, Node>,
+    detached_attrs: AttributePool,
     manual_slots: std::collections::HashMap<NodeId, Vec<NodeId>>,
     pub(crate) disabled_shadow: std::collections::HashSet<String>,
     document: NodeId,
@@ -428,6 +545,7 @@ impl Dom {
         nodes[document].owner = document;
         Self {
             nodes,
+            detached_attrs: AttributePool::default(),
             document,
             version: 0,
             journal: Vec::new(),
@@ -1465,6 +1583,15 @@ impl Dom {
         }
     }
 
+    /// Reduce repeated small attribute payloads between turns. A later DOM
+    /// write clones shared values first. This leaves the slot, handles and
+    /// content intact, so there is no attribute mutation to journal.
+    pub fn share_detached_attributes(&mut self, id: NodeId) {
+        if let Some(el) = self.nodes.get_mut(id).and_then(Node::as_element_mut) {
+            self.detached_attrs.share(&mut el.attrs);
+        }
+    }
+
     /// Detaches `id` and frees it together with its whole subtree
     /// (including template contents).
     pub fn remove_subtree(&mut self, id: NodeId) {
@@ -1578,7 +1705,7 @@ impl Dom {
     fn clone_single(&mut self, id: NodeId) -> NodeId {
         let (kind, template_contents) = match &self.nodes[id].kind {
             NodeKind::Element(el) => {
-                let mut cloned = ElementData::new(el.name.clone(), el.attrs.clone());
+                let mut cloned = ElementData::new(el.name.clone(), el.attrs.to_vec());
                 cloned.script_already_started = el.script_already_started;
                 cloned.mathml_annotation_xml_integration_point =
                     el.mathml_annotation_xml_integration_point;
@@ -1910,6 +2037,35 @@ mod tests {
             None,
             "not a version of this arena"
         );
+    }
+
+    #[test]
+    fn shared_attributes_keep_mutation_and_order_local_to_each_element() {
+        let mut dom = Dom::new();
+        let attrs = vec![Attr::html("class", "x"), Attr::html("data-id", "7")];
+        let first = dom.create_html_element("div", attrs.clone());
+        let other = dom.create_html_element("a", attrs.clone());
+        let backwards = dom.create_html_element("div", attrs.iter().cloned().rev().collect());
+        for id in [first, other, backwards] {
+            dom.share_detached_attributes(id);
+        }
+        assert_eq!(
+            dom.element(first).unwrap().attrs.as_ptr(),
+            dom.element(other).unwrap().attrs.as_ptr()
+        );
+        assert_ne!(
+            dom.element(first).unwrap().attrs.as_ptr(),
+            dom.element(backwards).unwrap().attrs.as_ptr()
+        );
+        dom.element_mut(first).unwrap().attrs[0].value.push('y');
+        dom.element_mut(backwards).unwrap().attrs.remove(1);
+        assert_eq!(dom.attr(first, "class"), Some("xy"));
+        assert_eq!(
+            dom.element(other).unwrap().attrs.as_slice(),
+            attrs.as_slice()
+        );
+        dom.remove_subtree(other);
+        assert_eq!(dom.attr(first, "class"), Some("xy"));
     }
 
     #[test]

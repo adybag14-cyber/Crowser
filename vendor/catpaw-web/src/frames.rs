@@ -1662,7 +1662,7 @@ pub(crate) fn copy_contents(
         for child in source.children(from) {
             let node = match source.kind(child) {
                 NodeKind::Element(el) => {
-                    let mut cloned = ElementData::new(el.name.clone(), el.attrs.clone());
+                    let mut cloned = ElementData::new(el.name.clone(), el.attrs.to_vec());
                     cloned.mathml_annotation_xml_integration_point =
                         el.mathml_annotation_xml_integration_point;
                     let node = target.create(NodeKind::Element(cloned));
@@ -1799,7 +1799,7 @@ impl DocumentMirror {
             } else {
                 let node = match source.kind(original) {
                     NodeKind::Element(el) => {
-                        let copy = ElementData::new(el.name.clone(), el.attrs.clone());
+                        let copy = ElementData::new(el.name.clone(), el.attrs.to_vec());
                         let node = target.create(NodeKind::Element(copy));
                         if el.is_html() && &*el.name.local == "script" {
                             target.set_script_already_started(node, true);

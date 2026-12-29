@@ -1049,7 +1049,7 @@ impl Runtime {
         if nodes.len() < self.node_sweep_at.get() {
             return;
         }
-        let Ok(dom) = self.page.dom.try_borrow() else {
+        let Ok(mut dom) = self.page.dom.try_borrow_mut() else {
             return;
         };
         let protos = self.protos.borrow();
@@ -1072,9 +1072,13 @@ impl Runtime {
             let Some(iface) = slot.wrapper.downcast_ref::<NodeWrapper>().map(|w| w.iface) else {
                 return true;
             };
-            !protos[iface as usize]
+            let evict = protos[iface as usize]
                 .as_ref()
-                .is_some_and(|proto| slot.wrapper.is_disposable_host_wrapper(proto))
+                .is_some_and(|proto| slot.wrapper.is_disposable_host_wrapper(proto));
+            if evict {
+                dom.share_detached_attributes(id);
+            }
+            !evict
         });
         if std::env::var_os("CATPAW_RENDER_STATS").is_some_and(|v| v != "0") {
             eprintln!(

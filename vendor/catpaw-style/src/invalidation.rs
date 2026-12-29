@@ -169,7 +169,7 @@ impl StyleEngine {
         if slot.state != state {
             change.state = Some(std::mem::replace(&mut slot.state, state));
         }
-        if slot.attrs != el.attrs || matches!(&*el.name.local, "td" | "th") {
+        if slot.attrs.as_slice() != el.attrs.as_slice() || matches!(&*el.name.local, "td" | "th") {
             let css = crate::hints::declarations(dom, id);
             if slot.hint.as_ref().map(|x| x.0.as_str()).unwrap_or_default() != css {
                 change.hints = true;
@@ -183,7 +183,9 @@ impl StyleEngine {
             }
         }
         let style = el.attr("style").filter(|_| dom.inline_style_allowed(id));
-        if slot.attrs != el.attrs || slot.style_attribute.is_some() != style.is_some() {
+        if slot.attrs.as_slice() != el.attrs.as_slice()
+            || slot.style_attribute.is_some() != style.is_some()
+        {
             if attr_of(&slot.attrs, "style") != style
                 || slot.style_attribute.is_some() != style.is_some()
             {
@@ -213,7 +215,7 @@ impl StyleEngine {
             if attr_of(&slot.attrs, "id") != id_attr {
                 slot.id_atom = id_attr.map(style::Atom::from);
             }
-            change.attrs = Some(std::mem::replace(&mut slot.attrs, el.attrs.clone()));
+            change.attrs = Some(std::mem::replace(&mut slot.attrs, el.attrs.to_vec()));
         }
         change
     }
