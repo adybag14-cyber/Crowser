@@ -12,6 +12,200 @@
     return value;
   }
 
+  const memories = new WeakMap(), tables = new WeakMap(), globals = new WeakMap();
+  const functions = new WeakSet();
+  const pageSize = 65536;
+  function data(map, object) {
+    const result = map.get(object);
+    if (!result) throw new TypeError("Incompatible WebAssembly receiver");
+    return result;
+  }
+  function dictionary(desc) {
+    if (Object(desc) !== desc) throw new TypeError("Expected a WebAssembly descriptor");
+  }
+  function enumValue(input, names) {
+    const value = String(input);
+    if (!names.includes(value)) throw new TypeError("Invalid WebAssembly descriptor value");
+    return value;
+  }
+  function addressValue(input, wide) {
+    if (wide) {
+      // ToBigInt rejects numbers. Preserve the numeric value until range
+      // validation, including for objects with observable conversion hooks.
+      const value = BigInt.asIntN(128,input);
+      if (value < 0n || value > 18446744073709551615n) throw new TypeError("Invalid 64-bit index");
+      return Number(value);
+    }
+    const v = Math.trunc(+input);
+    if (!Number.isFinite(v) || v < 0 || v >= 4294967296) throw new TypeError("Invalid 32-bit index");
+    return v === 0 ? 0 : v;
+  }
+  function address(n, wide) { return wide ? BigInt(n) : n; }
+  function limits(desc,table) {
+    dictionary(desc);
+    const addr = desc.address;
+    const wide = addr !== undefined && enumValue(addr,["i32","i64"]) === "i64";
+    const element = table ? enumValue(desc.element,["anyfunc","funcref","externref"]) : undefined;
+    const initial = desc.initial;
+    let size = initial === undefined ? undefined : addressValue(initial,wide);
+    const max = desc.maximum;
+    const maximum = max === undefined ? undefined : addressValue(max,wide);
+    const minimum = desc.minimum;
+    if (minimum !== undefined) {
+      if (initial !== undefined) throw new TypeError("Provide only one initial size");
+      size = addressValue(minimum,wide);
+    }
+    const shared = !table && Boolean(desc.shared);
+    if (size === undefined) throw new TypeError("Missing initial size");
+    if (shared && maximum === undefined) throw new TypeError("Shared memory needs a maximum");
+    if (maximum !== undefined && size > maximum) throw new RangeError("Initial size exceeds maximum");
+    return {element,wide,size,maximum,shared};
+  }
+  function describe(state,length) {
+    const result = {};
+    if (state.element) result.element = state.element;
+    if (state.maximum !== undefined) result.maximum = address(state.maximum,state.wide);
+    result.minimum = address(length,state.wide);
+    if (!state.element) result.shared = state.shared;
+    if (state.wide) result.address = "i64";
+    return result;
+  }
+  function sizeOfMemory(state) {
+    return state.length.call(state.growable || state.buffer) / pageSize;
+  }
+  function exposeMemory(state, pages, resizable) {
+    const max = state.maximum === undefined ? undefined : state.maximum * pageSize;
+    const buffer = host("memory",state.buffer,pages * pageSize,max,state.shared,resizable);
+    if (state.shared) Object.freeze(buffer);
+    state.resizable = resizable;
+    state.buffer = buffer;
+    // A previously returned growable SAB can be grown independently.
+    if (state.shared && resizable) state.growable = buffer;
+    return buffer;
+  }
+  function refreshMemory(state) {
+    if (state.shared && !state.resizable && state.growable &&
+        state.length.call(state.growable) !== state.length.call(state.buffer)) {
+      exposeMemory(state, sizeOfMemory(state), false);
+    }
+    return state.buffer;
+  }
+  class Memory {
+    constructor(descriptor) {
+      const state = limits(descriptor,false);
+      const bound = state.wide ? 281474976710656 : 65536;
+      if (state.size > bound || state.maximum > bound) throw new RangeError("Invalid memory page count");
+      const buffer = exposeMemory(state,state.size,false);
+      state.length = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(buffer),"byteLength").get;
+      memories.set(this,state);
+    }
+    get buffer() { return refreshMemory(data(memories,this)); }
+    grow(delta) {
+      const state = data(memories,this);
+      const count = addressValue(delta,state.wide);
+      const old = sizeOfMemory(state);
+      if (count + old > 512 || count + old > state.maximum) throw new RangeError("Memory growth failed");
+      exposeMemory(state, old + count, state.resizable);
+      return address(old,state.wide);
+    }
+    toFixedLengthBuffer() {
+      const state = data(memories,this);
+      if (!state.resizable) return refreshMemory(state);
+      return exposeMemory(state,sizeOfMemory(state),false);
+    }
+    toResizableBuffer() {
+      const state = data(memories,this);
+      if (state.maximum === undefined) throw new TypeError("Memory has no maximum");
+      if (state.resizable) return state.buffer;
+      return exposeMemory(state,sizeOfMemory(state),true);
+    }
+    type() {
+      const state = data(memories,this);
+      return describe(state,sizeOfMemory(state));
+    }
+  }
+
+  function elementValue(kind, value, absent) {
+    if (kind === "externref") return value;
+    if (absent || value === null) return null;
+    if (!functions.has(value)) throw new TypeError("Expected a WebAssembly function");
+    return value;
+  }
+  class Table {
+    constructor(descriptor, ...args) {
+      const state = limits(descriptor,true);
+      const init = elementValue(state.element,args[0],!args.length);
+      if (state.size > 65536) throw new RangeError("Table exceeds the browser element limit");
+      state.slots = new Array(state.size).fill(init);
+      tables.set(this,state);
+    }
+    get length() {
+      const state = data(tables,this);
+      return address(state.slots.length,state.wide);
+    }
+    get(index) {
+      const state = data(tables,this);
+      const i = addressValue(index,state.wide);
+      if (i >= state.slots.length) throw new RangeError("Table index out of bounds");
+      return state.slots[i];
+    }
+    set(index,...args) {
+      const state = data(tables,this);
+      const i = addressValue(index,state.wide);
+      if (i >= state.slots.length) throw new RangeError("Table index out of bounds");
+      state.slots[i] = elementValue(state.element,args[0],!args.length);
+    }
+    grow(delta,...args) {
+      const state = data(tables,this);
+      const count = addressValue(delta,state.wide);
+      const init = elementValue(state.element,args[0],!args.length);
+      const length = state.slots.length;
+      if (length + count > 65536 || length + count > state.maximum) throw new RangeError("Table growth failed");
+      state.slots.length = length + count;
+      state.slots.fill(init,length);
+      return address(length,state.wide);
+    }
+    type() {
+      const state = data(tables,this);
+      return describe(state,state.slots.length);
+    }
+  }
+
+  function globalValue(kind, value, initial) {
+    switch(kind) {
+      case "i32": return value | 0;
+      case "i64": return initial && value === undefined ? 0n : BigInt.asIntN(64,value);
+      case "f32": return initial && value === undefined ? 0 : Math.fround(+value);
+      case "f64": return initial && value === undefined ? 0 : +value;
+      default: return elementValue(kind,value,initial && value === undefined);
+    }
+  }
+  class Global {
+    constructor(descriptor,...args) {
+      dictionary(descriptor);
+      const mutable = Boolean(descriptor.mutable);
+      const kind = enumValue(descriptor.value,["i32","i64","f32","f64","externref","anyfunc","funcref"]);
+      globals.set(this,{kind,mutable,value:globalValue(kind,args[0],true)});
+    }
+    get value() { return data(globals,this).value; }
+    set value(v) {
+      const state = data(globals,this);
+      if (!state.mutable) throw new TypeError("Immutable WebAssembly.Global");
+      state.value = globalValue(state.kind,v,false);
+    }
+    valueOf() { return data(globals,this).value; }
+    type() {
+      const {mutable,kind} = data(globals,this);
+      return {mutable,value:kind};
+    }
+  }
+  for (const Ctor of [Memory, Table, Global]) {
+    for (const key of Object.getOwnPropertyNames(Ctor.prototype)) {
+      if (key !== "constructor") Object.defineProperty(Ctor.prototype,key,{enumerable:true});
+    }
+    Object.defineProperty(Ctor.prototype,Symbol.toStringTag,{value:"WebAssembly."+Ctor.name,configurable:true});
+  }
+
   class Module {
     constructor(bytes) {
       const value = host("compile", bytes, new.target.prototype);
@@ -60,6 +254,7 @@
             throw e;
           }
         };
+        functions.add(fn);
         Object.defineProperty(fn,"length",{value:length,configurable:true});
         Object.defineProperty(fn,"name",{value:name,configurable:true});
         Object.defineProperty(exports,name,{value:fn,enumerable:true});
@@ -94,7 +289,7 @@
   }
   const api = {};
   for (const [name,value] of Object.entries({
-      Module, Instance, CompileError, LinkError, RuntimeError,
+      Module, Instance, Memory, Table, Global, CompileError, LinkError, RuntimeError,
       compile, instantiate, validate, compileStreaming, instantiateStreaming
   })) Object.defineProperty(api,name,{value,writable:true,configurable:true});
   Object.defineProperty(api,Symbol.toStringTag,{value:"WebAssembly",configurable:true});

@@ -236,10 +236,29 @@ impl<'a> BoaHost<'a> {
             let canvas = rt::canvas_codec(self.ctx);
             let files = rt::files_codec(self.ctx);
             let geometry = rt::geometry_codec(self.ctx);
+            // Check internal detach keys during preflight. A rejected memory
+            // transfer must not detach earlier items in the same list.
+            let transferable = NativeFunction::from_copy_closure(|_, args, _| {
+                Ok(rt::arg(args, 0)
+                    .as_object()
+                    .and_then(|o| boa_engine::object::builtins::JsArrayBuffer::from_object(o).ok())
+                    .is_some_and(|b| b.can_transfer_to_message())
+                    .into())
+            })
+            .to_js_function(self.ctx.realm());
             let function = self
                 .prelude_call(
                     |p| &p.make_cloner,
-                    &[factory, port.into(), pipes, wasm, canvas, files, geometry],
+                    &[
+                        factory,
+                        port.into(),
+                        pipes,
+                        wasm,
+                        canvas,
+                        files,
+                        geometry,
+                        transferable.into(),
+                    ],
                 )?
                 .as_object()
                 .ok_or_else(|| rt::type_error("Missing clone algorithm"))?;

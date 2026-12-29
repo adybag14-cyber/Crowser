@@ -32,6 +32,10 @@ pub struct SharedArrayBuffer {
     // Shared buffers cannot be detached.
     #[unsafe_ignore_trace]
     data: Arc<Inner>,
+    // Old fixed-length views of a growing shared WebAssembly memory
+    // expose the original prefix while sharing the same atomic bytes.
+    fixed_length: Option<usize>,
+    wasm_maximum: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -58,16 +62,77 @@ impl Default for Inner {
 }
 
 impl SharedArrayBuffer {
+    pub(super) fn wasm_buffer(
+        previous: &JsValue,
+        length: u64,
+        maximum: u64,
+        limit: u64,
+        resizable: bool,
+        context: &mut Context,
+    ) -> JsResult<JsValue> {
+        let data = if previous.is_undefined() {
+            Arc::new(Inner {
+                buffer: create_shared_byte_data_block(maximum.min(limit), context)?,
+                current_len: Some(AtomicUsize::new(length as usize)),
+            })
+        } else {
+            let old = previous
+                .as_object()
+                .and_then(|o| o.downcast::<Self>().ok())
+                .ok_or_else(|| JsNativeError::typ().with_message("Expected shared memory"))?;
+            let old = old.borrow();
+            let old = old.data();
+            if old.wasm_maximum != Some(maximum) || length > old.data.buffer.len() as u64 {
+                return Err(JsNativeError::range()
+                    .with_message("Invalid shared memory growth")
+                    .into());
+            }
+            let current = old.data.current_len.as_ref().expect("growable backing");
+            // A fixed snapshot can coexist with a growable view. Never
+            // move the backing length backwards after growth in an alias.
+            current.fetch_max(length as usize, Ordering::SeqCst);
+            if resizable && old.fixed_length.is_none() {
+                return Ok(previous.clone());
+            }
+            old.data.clone()
+        };
+        let fixed_length = (!resizable).then_some(
+            data.current_len
+                .as_ref()
+                .expect("growable backing")
+                .load(Ordering::SeqCst),
+        );
+        Ok(JsObject::from_proto_and_data_with_shared_shape(
+            context.root_shape(),
+            context
+                .intrinsics()
+                .constructors()
+                .shared_array_buffer()
+                .prototype(),
+            Self {
+                data,
+                fixed_length,
+                wasm_maximum: Some(maximum),
+            },
+        )
+        .into())
+    }
+
     /// Creates a `SharedArrayBuffer` with an empty buffer.
     #[must_use]
     pub fn empty() -> Self {
         Self {
             data: Arc::default(),
+            fixed_length: None,
+            wasm_maximum: None,
         }
     }
 
     /// Gets the length of this `SharedArrayBuffer`.
     pub(crate) fn len(&self, ordering: Ordering) -> usize {
+        if let Some(len) = self.fixed_length {
+            return len;
+        }
         self.data
             .current_len
             .as_ref()
@@ -91,7 +156,7 @@ impl SharedArrayBuffer {
     }
 
     pub(crate) fn is_fixed_len(&self) -> bool {
-        self.data.current_len.is_none()
+        self.fixed_length.is_some() || self.data.current_len.is_none()
     }
 }
 
@@ -290,7 +355,11 @@ impl SharedArrayBuffer {
         // 5. Else,
         //     a. Let length be O.[[ArrayBufferMaxByteLength]].
         // 6. Return 𝔽(length).
-        Ok(buf.data.buffer.len().into())
+        Ok(if let Some(length) = buf.fixed_length {
+            JsValue::from(length)
+        } else {
+            JsValue::from(buf.wasm_maximum.unwrap_or(buf.data.buffer.len() as u64))
+        })
     }
 
     /// [`SharedArrayBuffer.prototype.grow ( newLength )`][spec].
@@ -338,6 +407,11 @@ impl SharedArrayBuffer {
         // d. If newByteLength < currentByteLength or newByteLength > O.[[ArrayBufferMaxByteLength]], throw a RangeError exception.
         // Extracting this condition outside the CAS since throwing early doesn't affect the correct
         // behaviour of the loop.
+        if buf.wasm_maximum.is_some() && !new_byte_len.is_multiple_of(65536) {
+            return Err(JsNativeError::range()
+                .with_message("WebAssembly memory can only grow by whole pages")
+                .into());
+        }
         if new_byte_len > buf.data.buffer.len() as u64 {
             return Err(JsNativeError::range()
                 .with_message(
@@ -540,6 +614,8 @@ impl SharedArrayBuffer {
             context.root_shape(),
             prototype,
             Self {
+                fixed_length: None,
+                wasm_maximum: None,
                 data: Arc::new(Inner {
                     buffer: block,
                     current_len,

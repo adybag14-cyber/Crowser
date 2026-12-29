@@ -1,9 +1,8 @@
-(DOMException, objectToString, errorConstructors, port, pipes, wasm, canvas, files, geometry) => {
+(DOMException, objectToString, errorConstructors, port, pipes, wasm, canvas, files, geometry, transferable) => {
   "use strict";
   // The structured clone algorithm for values that stay in this realm.
   const transfer = ArrayBuffer.prototype.transfer;
   const detached = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "detached").get;
-  const immutable = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "immutable").get;
   const view = ArrayBuffer.isView;
   const typedArrays = {
     Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array,
@@ -46,7 +45,7 @@
           break;
         case "ArrayBuffer":
           if (detached.call(item)) fail("A detached ArrayBuffer");
-          if (immutable.call(item)) fail("An immutable ArrayBuffer");
+          if (!transferable(item)) fail("A non-transferable ArrayBuffer");
           break;
         case "ReadableStream":
         case "WritableStream":

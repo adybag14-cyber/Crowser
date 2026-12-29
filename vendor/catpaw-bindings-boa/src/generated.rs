@@ -18966,7 +18966,7 @@ pub mod text_decoder {
         let _ = (this_js, args);
         let this = rt::this_object(this_js, I::TextDecoder, ctx)?;
         let a0 = if args.len() > 0 && !args[0].is_undefined() {
-            Some(rt::buffer_from_js(rt::arg(args, 0), ctx)?)
+            Some(rt::decoder_input(rt::arg(args, 0), ctx)?)
         } else {
             None
         };

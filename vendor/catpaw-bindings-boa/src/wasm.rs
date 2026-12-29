@@ -122,6 +122,23 @@ fn evaluate(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsV
 fn dispatch(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let op = string_from_js(arg(args, 0), ctx)?;
     let input = arg(args, 1);
+    if op == "memory" {
+        let length = arg(args, 2).to_index(ctx)?;
+        let max = arg(args, 3);
+        let maximum = if max.is_undefined() {
+            None
+        } else {
+            Some(max.to_index(ctx)?)
+        };
+        return boa_engine::builtins::array_buffer::ArrayBuffer::wasm_buffer(
+            input,
+            length,
+            maximum,
+            arg(args, 4).to_boolean(),
+            arg(args, 5).to_boolean(),
+            ctx,
+        );
+    }
     if op == "compile" || op == "validate" {
         let bytes = buffer_from_js(input, ctx)?;
         if op == "validate" {

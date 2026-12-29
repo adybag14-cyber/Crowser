@@ -112,6 +112,26 @@ impl JsSharedArrayBuffer {
         src.to_vec()
     }
 
+    /// Read only an indicated view, with atomic loads of shared bytes.
+    pub fn copy_range(&self, range: std::ops::Range<usize>) -> Option<Vec<u8>> {
+        let object = self.borrow();
+        let slice = object.data().bytes(Ordering::SeqCst).get(range)?;
+        Some(SliceRef::AtomicSlice(slice).to_vec())
+    }
+
+    /// Write a bounded sequence into an existing shared view.
+    pub fn write_range(&self, offset: usize, bytes: &[u8]) -> Option<()> {
+        let obj = self.borrow();
+        let target = obj
+            .data()
+            .bytes(Ordering::SeqCst)
+            .get(offset..offset.checked_add(bytes.len())?)?;
+        for (slot, &byte) in target.iter().zip(bytes) {
+            slot.store(byte, Ordering::Relaxed);
+        }
+        Some(())
+    }
+
     /// Gets the raw buffer of this `JsSharedArrayBuffer`.
     #[inline]
     #[must_use]

@@ -66,4 +66,4 @@ version = "2.5"
 [dependencies.wasmi]
 version = "=2.0.6"
 default-features = false
-features = ["std", "validate", "stable", "portable-dispatch", "extra-checks"]
+features = ["std", "validate", "stable", "portable-dispatch", "extra-checks", "memory64", "simd"]

@@ -17891,3 +17891,216 @@ fn resize_requires_a_resizable_buffer_before_observing_length() {
     ]);
     assert_eq!(result, json!([1, 3, ["TypeError", "TypeError"]]));
 }
+
+#[test]
+fn webassembly_memory_growth_detaches_fixed_views_and_preserves_resizable_identity() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (() => {
+          const m=new WebAssembly.Memory({initial:1,maximum:4}), p=65536;
+          const one=m.buffer, first=new Uint8Array(one);
+          first[7]=45;
+          const out=[one===m.buffer,m.grow(1),one.detached,m.buffer.byteLength,new Uint8Array(m.buffer)[7]];
+          const second=m.buffer, dynamic=m.toResizableBuffer();
+          out.push(second.detached, dynamic.resizable, dynamic.maxByteLength, m.grow(1), dynamic===m.buffer);
+          dynamic.resize(p*4);
+          out.push(dynamic.byteLength,m.type().minimum);
+          for(const op of [()=>m.grow(1),()=>dynamic.resize(p),()=>dynamic.transfer(),
+              ()=>new WebAssembly.Memory({initial:0}).toResizableBuffer()]){
+            try{op();out.push(false)}catch(e){out.push(e.name)}
+          }
+          const before=new ArrayBuffer(1);
+          try{structuredClone(0,{transfer:[before,m.buffer]})}catch(e){out.push(e.name,before.detached)}
+          const fixed=m.toFixedLengthBuffer();
+          out.push(dynamic.detached, fixed.resizable,new Uint8Array(fixed)[7],m.grow(0),fixed.detached);
+          return out;
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            true,
+            1,
+            true,
+            131072,
+            45,
+            true,
+            true,
+            262144,
+            2,
+            true,
+            262144,
+            4,
+            "RangeError",
+            "RangeError",
+            "TypeError",
+            "TypeError",
+            "DataCloneError",
+            false,
+            true,
+            false,
+            45,
+            4,
+            true
+        ])
+    );
+}
+
+#[test]
+fn shared_webassembly_memory_retains_aliases_and_page_alignment() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (() => {
+          const m=new WebAssembly.Memory({shared:true,initial:1,maximum:4});
+          const a=m.buffer,v=new Int32Array(a);
+          const result=[a.constructor.name,Object.isFrozen(a),a.growable,m.grow(1),a.byteLength,m.buffer.byteLength];
+          Atomics.store(v,2,9);
+          const b=m.toResizableBuffer(),w=new Int32Array(b);
+          result.push(b.growable,w[2],b.maxByteLength,b===m.toResizableBuffer());
+          w[2]=7;b.grow(3*65536);
+          result.push(v[2],b.byteLength,m.buffer===b);
+          try{b.grow(3*65536+1)}catch(e){result.push(e.name)}
+          const c=m.toFixedLengthBuffer();
+          b.grow(4*65536);
+          result.push(c.byteLength,m.buffer.byteLength,v[2]);
+          return result;
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            "SharedArrayBuffer",
+            true,
+            false,
+            1,
+            65536,
+            131072,
+            true,
+            9,
+            262144,
+            true,
+            7,
+            196608,
+            true,
+            "RangeError",
+            196608,
+            262144,
+            7
+        ])
+    );
+}
+
+#[test]
+fn webassembly_tables_and_globals_enforce_value_and_address_types() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (() => {
+          const table=new WebAssembly.Table({initial:2n, maximum:4n, element:"anyfunc",address:"i64"});
+          const other=new WebAssembly.Table({initial:0,maximum:1,element:"externref"});
+          const token={};
+          const out=[table.get(1n),table.grow(2n)===2n,table.length===4n,other.grow(1,token),other.get(0)===token];
+          const a=new WebAssembly.Global({value:"i32",mutable:true},0x100000001);
+          const b=new WebAssembly.Global({value:"i64"},4n);
+          out.push(a.value,a.valueOf(),b.value===4n);
+          a.value=4.7;out.push(a.value);
+          for(const op of [()=>table.get(1),()=>table.set(0n,()=>{}),()=>table.grow(1n),
+              ()=>{b.value=0n},()=>new WebAssembly.Global({value:"i64"},5),
+              ()=>new WebAssembly.Memory({shared:true,initial:0})]){
+            try{op();out.push(false)}catch(e){out.push(e.name)}
+          }
+          return out;
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            null,
+            true,
+            true,
+            0,
+            true,
+            1,
+            1,
+            true,
+            4,
+            "TypeError",
+            "TypeError",
+            "RangeError",
+            "TypeError",
+            "TypeError",
+            "TypeError"
+        ])
+    );
+}
+
+#[test]
+fn wasm_validates_memory64_and_executes_vector_operations() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (() => {
+          const head=[0,97,115,109,1,0,0,0];
+          const m=new Uint8Array([...head,5,3,1,4,1]);
+          const simd=new Uint8Array([...head,1,5,1,96,0,1,127,3,2,1,0,7,5,1,1,102,0,0,
+            10,25,1,23,0,253,12,42,...Array(15).fill(0),253,27,0,11]);
+          const instance=new WebAssembly.Instance(new WebAssembly.Module(simd));
+          const table=new WebAssembly.Table({element:"anyfunc",initial:1});
+          table.set(0,instance.exports.f);
+          return [WebAssembly.validate(m),WebAssembly.validate(simd),
+                  WebAssembly.validate(simd.subarray(0,simd.length-1)),table.get(0)()];
+        })()
+    "###,
+    ]);
+    assert_eq!(result, json!([true, true, false, 42]));
+}
+
+#[test]
+fn text_codecs_restrict_shared_input_and_output_to_their_views() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (() => {
+          const mem=new WebAssembly.Memory({initial:1,maximum:2,shared:true});
+          const all=new Uint8Array(mem.buffer);all.fill(42,1019,1032);
+          const view=new Uint8Array(mem.buffer,1020,8), source="abc🍵z";
+          const r=new TextEncoder().encodeInto(source,view);
+          const dec=new TextDecoder("utf-8",{fatal:true});
+          const bytes=new SharedArrayBuffer(1);
+          new Uint8Array(bytes)[0]=65;
+          const decoded=dec.decode(new DataView(mem.buffer,1020,8));
+          const one=dec.decode(view.subarray(0,5),{stream:true}),two=dec.decode(view.subarray(5));
+          const attrs=Object.getOwnPropertyDescriptor(self,"TextEncoderStream");
+          return [r.read,r.written,all[1019],all[1028],decoded,one,two,dec.decode(bytes),
+           typeof attrs.value,attrs.writable,attrs.enumerable,
+           Object.getOwnPropertyDescriptor(TextDecoderStream.prototype,"fatal").enumerable];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            6, 8, 42, 42, "abc🍵z", "abc", "🍵z", "A", "function", true, false, true
+        ])
+    );
+}

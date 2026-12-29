@@ -227,6 +227,89 @@ pub struct ArrayBuffer {
 }
 
 impl ArrayBuffer {
+    /// Allocate or refresh the exposed buffer of a WebAssembly memory.
+    /// Ordinary fixed buffers detach on growth, even for zero pages.
+    /// A resizable view retains its identity while the memory grows.
+    pub fn wasm_buffer(
+        previous: &JsValue,
+        length: u64,
+        maximum: Option<u64>,
+        shared: bool,
+        resizable: bool,
+        context: &mut Context,
+    ) -> JsResult<JsValue> {
+        if (resizable || shared) && maximum.is_none() {
+            return Err(JsNativeError::typ()
+                .with_message("Memory needs a declared maximum")
+                .into());
+        }
+        let cap = Self::WASM_LIMIT.min(context.host_hooks().max_buffer_size(context));
+        if !length.is_multiple_of(65536) || length > cap || maximum.is_some_and(|m| m < length) {
+            return Err(JsNativeError::range()
+                .with_message("Invalid WebAssembly memory length")
+                .into());
+        }
+        if shared {
+            return SharedArrayBuffer::wasm_buffer(
+                previous,
+                length,
+                maximum.expect("shared maximum"),
+                cap,
+                resizable,
+                context,
+            );
+        }
+        let key = js_string!("WebAssembly.Memory");
+        let block = if previous.is_undefined() {
+            create_byte_data_block(length, None, context)?
+        } else {
+            let old = previous
+                .as_object()
+                .and_then(|o| o.downcast::<Self>().ok())
+                .ok_or_else(|| {
+                    JsNativeError::typ().with_message("Expected a WebAssembly memory buffer")
+                })?;
+            let mut old = old.borrow_mut();
+            let buf = old.data_mut();
+            if buf.detach_key.as_string().as_ref() != Some(&key)
+                || buf.is_detached()
+                || length < (buf.len() as u64)
+            {
+                return Err(JsNativeError::range()
+                    .with_message("Invalid WebAssembly memory grow")
+                    .into());
+            }
+            if resizable && !buf.is_fixed_len() {
+                buf.resize(length)?;
+                return Ok(previous.clone());
+            }
+            let size = length as usize;
+            let data = buf.vec_mut().expect("attached WebAssembly buffer");
+            if size > data.len() {
+                data.try_reserve_exact(size - data.len()).map_err(|_| {
+                    JsNativeError::range().with_message("Cannot grow WebAssembly memory")
+                })?;
+                data.resize(size, 0);
+            }
+            buf.data.take().expect("attached WebAssembly buffer")
+        };
+        let mut buffer = Self::from_data(block, key.into());
+        buffer.max_byte_len = maximum.filter(|_| resizable);
+        Ok(JsObject::from_proto_and_data_with_shared_shape(
+            context.root_shape(),
+            context
+                .intrinsics()
+                .constructors()
+                .array_buffer()
+                .prototype(),
+            buffer,
+        )
+        .into())
+    }
+
+    // Match the embedding's Wasmi store resource limit.
+    const WASM_LIMIT: u64 = 32 * 1024 * 1024;
+
     pub(crate) fn from_data(data: AlignedVec<u8>, detach_key: JsValue) -> Self {
         Self {
             data: Some(data),
@@ -297,6 +380,19 @@ impl ArrayBuffer {
                 .into());
         };
 
+        let wasm = self
+            .detach_key
+            .as_string()
+            .is_some_and(|s| s == "WebAssembly.Memory");
+        if wasm
+            && (new_byte_length < self.len() as u64
+                || !new_byte_length.is_multiple_of(65536)
+                || new_byte_length > Self::WASM_LIMIT)
+        {
+            return Err(JsNativeError::range()
+                .with_message("WebAssembly memory can only grow by whole pages")
+                .into());
+        }
         let Some(buf) = self.vec_mut() else {
             return Err(JsNativeError::typ()
                 .with_message("ArrayBuffer.resize: cannot resize a detached buffer")
@@ -311,6 +407,12 @@ impl ArrayBuffer {
                 .into());
         }
 
+        if wasm && new_byte_length as usize > buf.len() {
+            buf.try_reserve_exact(new_byte_length as usize - buf.len())
+                .map_err(|_| {
+                    JsNativeError::range().with_message("Cannot grow WebAssembly memory")
+                })?;
+        }
         buf.resize(new_byte_length as usize, 0);
         Ok(())
     }

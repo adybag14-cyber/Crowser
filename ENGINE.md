@@ -1103,3 +1103,7 @@ The Uint8Array methods accept standard and URL-safe Base64, three final chunk po
 ### Focused Test262 comparisons
 
 `tests/wpt/dashboard_js_checks.py` compares literal URL prefixes to complete unfiltered Test262 runs. It rejects partial runs, duplicate or overlapping inputs, a different binary or reporter and any mismatch in the pinned source or inventory. Development results are retained alongside the original statuses. The full suite is always scored on a single executable.
+
+### WebAssembly resources and shared decoding
+
+Memory growth retains the old fixed-size shared views over the same atomic bytes and detaches earlier ordinary fixed views. Resizable views retain their identity, with page-aligned growth and the same 32 MiB resource limit used for interpreter stores. Shared byte conversion for TextDecoder reads the view’s range. Ordinary BufferSource conversions also avoid copying the full backing allocation for a subarray. The interpreter supports SIMD and memory64 validation. Memory and table imports, non-function exports and general WebAssembly GC remain incomplete.

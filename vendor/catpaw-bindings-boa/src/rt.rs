@@ -1596,13 +1596,26 @@ fn array_buffer_bytes(buffer: &JsValue) -> Option<Vec<u8>> {
     buffer.data().map(|d| d.to_vec())
 }
 
-fn view_bytes(buffer: &JsValue, offset: usize, length: usize) -> JsResult<Vec<u8>> {
-    let bytes = array_buffer_bytes(buffer)
-        .ok_or_else(|| type_error("The view's buffer is detached or shared"))?;
-    bytes
-        .get(offset..offset.saturating_add(length))
-        .map(<[u8]>::to_vec)
-        .ok_or_else(|| type_error("The view is out of bounds"))
+fn view_bytes<const ALLOW_SHARED: bool>(
+    buffer: &JsValue,
+    offset: usize,
+    length: usize,
+) -> JsResult<Vec<u8>> {
+    let range = offset..offset.saturating_add(length);
+    let obj = buffer
+        .as_object()
+        .ok_or_else(|| type_error("Expected a buffer"))?;
+    let bounds = || type_error("The view is out of bounds");
+    if ALLOW_SHARED
+        && let Ok(shared) =
+            boa_engine::object::builtins::JsSharedArrayBuffer::from_object(obj.clone())
+    {
+        return shared.copy_range(range).ok_or_else(bounds);
+    }
+    // Avoid copying an entire backing store to extract a small subarray.
+    let buffer = JsArrayBuffer::from_object(obj)?;
+    let bytes = buffer.data().ok_or_else(|| type_error("Detached buffer"))?;
+    bytes.get(range).map(<[u8]>::to_vec).ok_or_else(bounds)
 }
 
 pub fn is_buffer(v: &JsValue) -> bool {
@@ -1615,8 +1628,24 @@ pub fn is_buffer(v: &JsValue) -> bool {
 
 /// The bytes of an `ArrayBuffer` or of the part of one a view covers.
 pub fn buffer_from_js(v: &JsValue, ctx: &mut Context) -> JsResult<Vec<u8>> {
+    read_buffer::<false>(v, ctx)
+}
+
+/// TextDecoder accepts shared backing stores. Ordinary BufferSource
+/// bindings retain their non-shared conversion behavior.
+pub fn decoder_input(v: &JsValue, ctx: &mut Context) -> JsResult<Vec<u8>> {
+    read_buffer::<true>(v, ctx)
+}
+
+fn read_buffer<const ALLOW_SHARED: bool>(v: &JsValue, ctx: &mut Context) -> JsResult<Vec<u8>> {
     let not_a_buffer = || type_error("The value is not an ArrayBuffer or an ArrayBufferView");
     let obj = v.as_object().ok_or_else(not_a_buffer)?;
+    if ALLOW_SHARED
+        && let Ok(shared) =
+            boa_engine::object::builtins::JsSharedArrayBuffer::from_object(obj.clone())
+    {
+        return Ok(shared.to_vec());
+    }
     if JsArrayBuffer::from_object(obj.clone()).is_ok() {
         return array_buffer_bytes(v).ok_or_else(|| type_error("The ArrayBuffer is detached"));
     }
@@ -1624,13 +1653,13 @@ pub fn buffer_from_js(v: &JsValue, ctx: &mut Context) -> JsResult<Vec<u8>> {
         let buffer = view.buffer(ctx)?;
         let offset = view.byte_offset(ctx)?;
         let length = view.byte_length(ctx)?;
-        return view_bytes(&buffer, offset, length);
+        return view_bytes::<ALLOW_SHARED>(&buffer, offset, length);
     }
     if let Ok(view) = JsDataView::from_object(obj) {
         let buffer = view.buffer(ctx)?;
         let offset = view.byte_offset(ctx)? as usize;
         let length = view.byte_length(ctx)? as usize;
-        return view_bytes(&buffer, offset, length);
+        return view_bytes::<ALLOW_SHARED>(&buffer, offset, length);
     }
     Err(not_a_buffer())
 }
@@ -3061,7 +3090,7 @@ fn encode_into(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<
     let array = arg(args, 1)
         .as_object()
         .ok_or_else(|| type_error("Expected Uint8Array"))?;
-    let dest = JsUint8Array::from_object(array.clone())?;
+    let dest = JsUint8Array::from_object(array)?;
     let offset = dest.byte_offset(ctx)?;
     let length = dest.byte_length(ctx)?;
     let mut written = 0usize;
@@ -3088,10 +3117,13 @@ fn encode_into(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<
             target.copy_from_slice(&source.as_bytes()[..written]);
         }
     } else {
-        // Shared views are written through their indexed accessors.
-        for (i, b) in source.as_bytes()[..written].iter().enumerate() {
-            array.set(i as u32, u32::from(*b), true, ctx)?;
-        }
+        let object = buffer
+            .as_object()
+            .ok_or_else(|| type_error("Expected a buffer"))?;
+        let shared = boa_engine::object::builtins::JsSharedArrayBuffer::from_object(object)?;
+        shared
+            .write_range(offset, &source.as_bytes()[..written])
+            .ok_or_else(|| type_error("View exceeds buffer"))?;
     }
     let summary = JsObject::with_object_proto(ctx.intrinsics());
     summary.create_data_property(js_string!("read"), read as f64, ctx)?;
@@ -7479,7 +7511,11 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
         );
         return;
     }
-    let initializer = if key != "indexedDB" && indexed_db::NAMES.contains(&key) {
+    let initializer = if key != "indexedDB" && indexed_db::NAMES.contains(&key)
+        || matches!(
+            key,
+            "WebAssembly" | "TextEncoderStream" | "TextDecoderStream"
+        ) {
         getter.deferred_global()
     } else {
         getter

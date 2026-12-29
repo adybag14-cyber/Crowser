@@ -13,7 +13,8 @@
       const codec = new TextDecoder(label,options);
       const stream = new TransformStream({
         transform(chunk, controller) {
-          if (!(chunk instanceof ArrayBuffer || ArrayBuffer.isView(chunk)))
+          if (!(chunk instanceof ArrayBuffer || ArrayBuffer.isView(chunk) ||
+                (typeof SharedArrayBuffer !== "undefined" && chunk instanceof SharedArrayBuffer)))
             throw new TypeError("Decoder input must be a buffer or a view");
           const value = codec.decode(chunk,{stream:true});
           if(value.length) controller.enqueue(value);
@@ -58,6 +59,12 @@
     get readable() { return record(this).stream.readable; }
     get writable() { return record(this).stream.writable; }
     get [Symbol.toStringTag]() { return "TextEncoderStream"; }
+  }
+  for (const Ctor of [TextEncoderStream,TextDecoderStream]) {
+    for (const name of Object.getOwnPropertyNames(Ctor.prototype)) {
+      if (name !== "constructor") Object.defineProperty(Ctor.prototype,name,{enumerable:true});
+    }
+    Object.defineProperty(Ctor.prototype, Symbol.toStringTag, {value:Ctor.name, configurable:true});
   }
   return {TextEncoderStream,TextDecoderStream};
 })()
