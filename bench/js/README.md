@@ -108,3 +108,15 @@ python3 -B bench/js/replacement_report.py "$version" --check
 ```
 
 The driver checks each row and the original geometry. Each sample includes an elapsed time in nanoseconds and a reading of the browser process's Linux resident set in KiB. The interval excludes the row check. Compare trends across the two runs separately from the shorter balanced trials. This diagnostic does not score browser wins. Output files must be new paths.
+
+## Async array construction
+
+The primary script group excludes async scripts. For Array.fromAsync, run the same pinned Test262 tree and the matching native binary in the isolated lab with Python, PyYAML and prlimit. This additional driver installs the upstream completion handler. It keeps all 184 selected variants in a separate denominator, including timeouts and exits.
+
+```sh
+python3 -B bench/js/test262_async.py "$CROWSER" "$TEST262" "bench/js/$VERSION/async-array.json.gz"
+python3 -B bench/js/async_report.py "$VERSION"
+python3 -B bench/js/async_report.py "$VERSION" --check
+```
+
+[The dev.5 baseline](0.3.1-dev.5/ASYNC.md) used the browser before the asynchronous constructor was enabled. The checker matches every file and mode to an async exclusion in the primary script group and verifies both driver hashes and the browser hash.
