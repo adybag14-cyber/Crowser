@@ -1,4 +1,5 @@
 //! WebDriver Classic and BiDi project a shared browser session onto two transports.
+mod capabilities;
 use crate::{
     browser::{Browser, name_of, role_of},
     job::Job,
@@ -17,6 +18,59 @@ use std::{
     time::{Duration, Instant},
 };
 use tungstenite::{Message, WebSocket};
+enum Navigation {
+    Goto(String),
+    Travel(isize),
+}
+
+impl Navigation {
+    fn run(self, browser: &mut Browser) -> Result<()> {
+        match self {
+            Self::Goto(url) => browser.goto(&url, None),
+            Self::Travel(delta) => browser.travel(delta),
+        }
+    }
+}
+
+pub(crate) struct Session {
+    timeouts: V,
+    prompt_behavior: V,
+    strict_files: bool,
+    defer_loads: bool,
+    pending: Option<Navigation>,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Self {
+            timeouts: json!({"implicit":0,"pageLoad":300000,"script":30000}),
+            prompt_behavior: "dismiss and notify".into(),
+            strict_files: false,
+            defer_loads: false,
+            pending: None,
+        }
+    }
+}
+
+impl Session {
+    fn navigate(&mut self, browser: &mut Browser, nav: Navigation) -> Result<()> {
+        if self.defer_loads {
+            self.pending = Some(nav);
+            return Ok(());
+        }
+        if self.timeouts["pageLoad"] == 0 {
+            bail!("timeout: page load timeout is zero");
+        }
+        nav.run(browser)
+    }
+
+    pub(crate) fn finish_pending(&mut self, browser: &mut Browser) {
+        if let Some(nav) = self.pending.take() {
+            let _ = nav.run(browser);
+        }
+    }
+}
+
 const ELEMENT: &str = "element-6066-11e4-a52e-4f735466cecf";
 fn fail(code: &str, message: &str) -> V {
     json!({"error":code,"message":message,"stacktrace":""})
@@ -24,26 +78,64 @@ fn fail(code: &str, message: &str) -> V {
 pub fn request(state: &State, r: &Request) -> Result<Response> {
     let method = r.method.clone();
     let path = r.path.trim_matches('/');
+    let failure =
+        |status, code: &str, msg: &str| Ok(Response::json(status, json!({"value":fail(code,msg)})));
     if path == "status" {
+        if method != "GET" {
+            return failure(405, "unknown method", "GET required");
+        }
         return Ok(Response::json(
             200,
-            json!({"value":{"ready":true,"message":"Crowser"}}),
+            json!({"value":{"ready":state.can_accept_session(),"message":"Crowser"}}),
         ));
     }
-    let params = r.data()?;
-    if path == "session" && method == "POST" {
-        let (id, actor) = state.new_session("wd-")?;
-        let mut caps = json!({"browserName":"crowser","browserVersion":env!("CARGO_PKG_VERSION"),"platformName":std::env::consts::OS,"acceptInsecureCerts":false,"pageLoadStrategy":"normal","setWindowRect":true,"timeouts":{"implicit":0,"pageLoad":30000,"script":30000},"unhandledPromptBehavior":"dismiss and notify"});
-        if params["capabilities"]["alwaysMatch"]["webSocketUrl"] == true {
+    let params = match r.data() {
+        Ok(params) if method != "POST" || (params.is_object() && !r.body.is_empty()) => params,
+        _ => return failure(400, "invalid argument", "Expected a JSON object"),
+    };
+    if path == "session" {
+        if method != "POST" {
+            return failure(405, "unknown method", "POST required");
+        }
+        let mut caps = match capabilities::negotiate(&params) {
+            Ok(Some(caps)) => caps,
+            Ok(None) => return failure(500, "session not created", "No matching capabilities"),
+            Err(e) => return failure(400, "invalid argument", &e.to_string()),
+        };
+        let (id, actor) = match state.new_session("wd-") {
+            Ok(pair) => pair,
+            Err(e) => return failure(500, "session not created", &e.to_string()),
+        };
+        if caps["webSocketUrl"] == true {
             caps["webSocketUrl"] = state.ws(&format!("/session/{id}")).into()
         }
-        let result = actor.call(|tools| match tools.browser.ensure_tab() {
-            Ok(()) => V::Null,
-            Err(e) => fail("session not created", &e.to_string()),
-        })?;
-        if !result.is_null() {
-            state.remove(&id);
-            return Ok(Response::json(500, json!({"value":result})));
+        let options = caps.clone();
+        let result = actor.call(move |tools| {
+            tools.webdriver.timeouts = options["timeouts"].clone();
+            tools.webdriver.prompt_behavior = options["unhandledPromptBehavior"].clone();
+            // Session creation is independent of the requested navigation timeout.
+            if let Err(error) = tools.browser.ensure_tab() {
+                return fail("session not created", &error.to_string());
+            }
+            tools.webdriver.strict_files = options["strictFileInteractability"] == true;
+            tools.webdriver.defer_loads = options["pageLoadStrategy"] == "none";
+            let job = &mut tools.browser.config;
+            job.timeout_ms = page_timeout(&tools.webdriver.timeouts);
+            job.wait_until = if options["pageLoadStrategy"] == "eager" {
+                "domcontentloaded"
+            } else {
+                "load"
+            }
+            .into();
+            V::Null
+        });
+        match result {
+            Ok(v) if v.is_null() => {}
+            other => {
+                state.remove(&id);
+                let error = other.unwrap_or_else(|e| fail("session not created", &e.to_string()));
+                return Ok(Response::json(500, json!({"value":error})));
+            }
         }
         return Ok(Response::json(
             200,
@@ -64,11 +156,28 @@ pub fn request(state: &State, r: &Request) -> Result<Response> {
         state.remove(id);
         return Ok(Response::json(200, json!({"value":null})));
     }
+    let close_window = rest == "window" && method == "DELETE";
     let reply = actor.call(move |tools| match classic(tools, &method, &rest, &params) {
         Ok(v) => json!([200, v]),
         Err(e) => {
             let msg = e.to_string();
-            let (s, code) = if msg.contains("stale") || msg.contains("detached") {
+            let (s, code) = if msg.starts_with("no such window:") {
+                (404, "no such window")
+            } else if msg.starts_with("no such alert:") {
+                (404, "no such alert")
+            } else if msg.starts_with("no such frame:") {
+                (404, "no such frame")
+            } else if msg.starts_with("element not interactable:") {
+                (400, "element not interactable")
+            } else if msg.starts_with("invalid selector") {
+                (400, "invalid selector")
+            } else if msg.starts_with("invalid argument:") {
+                (400, "invalid argument")
+            } else if let Some(text) = msg.strip_prefix("unexpected alert open:") {
+                let mut error = fail("unexpected alert open", "A dialog is open");
+                error["data"] = json!({"text":text});
+                return json!([500, error]);
+            } else if msg.contains("stale") || msg.contains("detached") {
                 (404, "stale element reference")
             } else if msg.contains("no_such_element") {
                 (404, "no such element")
@@ -84,6 +193,9 @@ pub fn request(state: &State, r: &Request) -> Result<Response> {
             json!([s, fail(code, &msg)])
         }
     })?;
+    if close_window && reply[0] == 200 && reply[1].as_array().is_some_and(Vec::is_empty) {
+        state.remove(id);
+    }
     Ok(Response::json(
         reply[0].as_u64().unwrap_or(500) as _,
         json!({"value":reply[1]}),
@@ -94,13 +206,23 @@ trait DriverSession<T> {
 }
 impl<T> DriverSession<T> for Result<T> {
     fn filter_wd(self, id: &str) -> Result<T> {
-        ensure!(id.starts_with("wd-"), "not_found: unknown session");
+        ensure!(
+            id.len() == 36
+                && id.bytes().enumerate().all(|(i, c)| {
+                    if matches!(i, 8 | 13 | 18 | 23) {
+                        c == b'-'
+                    } else {
+                        c.is_ascii_hexdigit()
+                    }
+                }),
+            "not_found: unknown session"
+        );
         self
     }
 }
 fn locate(browser: &mut Browser, root: Option<&str>, by: &str, value: &str) -> Result<Vec<NodeId>> {
     let node = root.map(|r| browser.node(r)).transpose()?;
-    browser.tab()?.with_dom(|dom| {
+    browser.tab()?.with_frame_dom(|dom| {
         let root = node.unwrap_or_else(|| dom.document());
         match by {
             "css selector" | "tag name" => {
@@ -179,36 +301,123 @@ fn key(s: &str) -> &str {
         _ => s,
     }
 }
+fn page_timeout(timeouts: &V) -> u64 {
+    // Preserve the protocol value. Apply the existing per-job ceiling at execution.
+    timeouts["pageLoad"]
+        .as_u64()
+        .unwrap_or(3_600_000)
+        .clamp(1, 3_600_000)
+}
+
+fn prompt_action<'a>(behavior: &'a V, kind: &str) -> &'a str {
+    behavior
+        .as_str()
+        .or_else(|| behavior.get(kind)?.as_str())
+        .or_else(|| behavior.get("default")?.as_str())
+        .unwrap_or("dismiss and notify")
+}
+
+fn handle_prompts(b: &mut Browser, behavior: &V, handle_open: bool) -> Result<()> {
+    let page = b.tab_mut()?.live()?;
+    let state = page.state();
+    if state.dialog_callback.borrow().is_none() {
+        let policy = behavior.clone();
+        *state.dialog_callback.borrow_mut() = Some(std::rc::Rc::new(move |kind, _, default| {
+            use catpaw_engine::DialogAnswer;
+            if !prompt_action(&policy, kind).starts_with("accept") || kind == "alert" {
+                DialogAnswer::Dismissed
+            } else if kind == "prompt" {
+                DialogAnswer::Text(default.to_owned())
+            } else {
+                DialogAnswer::Accepted
+            }
+        }));
+    }
+    if handle_open {
+        let mut dialogs = state.dialogs.borrow_mut();
+        if let Some(dialog) = dialogs.last().cloned() {
+            let action = prompt_action(behavior, dialog.kind);
+            if action != "ignore" {
+                dialogs.pop();
+            }
+            if action == "ignore" || action.ends_with("notify") {
+                bail!("unexpected alert open:{}", dialog.message);
+            }
+        }
+    }
+    Ok(())
+}
+
 fn classic(tools: &mut Tools, method: &str, path: &str, p: &V) -> Result<V> {
     let b = &mut tools.browser;
     let parts: Vec<_> = path.split('/').collect();
     let s = |k: &str| p[k].as_str().unwrap_or_default();
+    let needs_window = !matches!(
+        (method, parts.as_slice()),
+        ("POST", ["window"]) | (_, ["window", "handles"]) | (_, ["timeouts"])
+    );
+    if needs_window && b.current.is_empty() {
+        bail!("no such window: the current window is closed");
+    }
+    if needs_window && !matches!(parts.as_slice(), ["alert", _]) {
+        handle_prompts(
+            b,
+            &tools.webdriver.prompt_behavior,
+            !matches!(parts.as_slice(), ["window"]),
+        )?;
+    }
     match (method, parts.as_slice()) {
-        ("POST", ["url"]) => b.goto(s("url"), None)?,
+        ("POST", ["url"]) => {
+            let url = p["url"]
+                .as_str()
+                .context("invalid argument: expected a URL")?;
+            ensure!(
+                url::Url::parse(url).is_ok(),
+                "invalid argument: invalid URL"
+            );
+            tools
+                .webdriver
+                .navigate(b, Navigation::Goto(url.to_owned()))?;
+        }
         ("GET", ["url"]) => return Ok(b.tab()?.url.as_str().into()),
         (_, ["title"]) => return Ok(b.tab()?.title().into()),
-        (_, ["source"]) => return b.tab()?.read("html", &b.config),
-        (_, ["back"]) => b.travel(-1)?,
-        (_, ["forward"]) => b.travel(1)?,
-        (_, ["refresh"]) => b.travel(0)?,
-        ("POST", ["timeouts"]) => {
-            for k in ["implicit", "pageLoad", "script"] {
-                if let Some(ms) = p[k].as_u64() {
-                    tools.timeouts[k] = ms.min(3_600_000).into()
-                }
-            }
-            b.config.timeout_ms = tools.timeouts["pageLoad"].as_u64().unwrap_or(30000).max(1)
+        (_, ["source"]) => {
+            return b
+                .tab()?
+                .with_frame_dom(|dom| read::html(dom, &b.config).map(Into::into));
         }
-        (_, ["timeouts"]) => return Ok(tools.timeouts.clone()),
+        (_, ["back"]) => tools.webdriver.navigate(b, Navigation::Travel(-1))?,
+        (_, ["forward"]) => tools.webdriver.navigate(b, Navigation::Travel(1))?,
+        (_, ["refresh"]) => tools.webdriver.navigate(b, Navigation::Travel(0))?,
+        ("POST", ["timeouts"]) => {
+            tools.webdriver.timeouts = capabilities::timeouts(&tools.webdriver.timeouts, p)
+                .context("invalid argument: invalid timeouts")?;
+            b.config.timeout_ms = page_timeout(&tools.webdriver.timeouts);
+        }
+        ("GET", ["timeouts"]) => return Ok(tools.webdriver.timeouts.clone()),
         ("GET", ["window"]) => return Ok(b.current.clone().into()),
-        ("POST", ["window"]) => b.switch(s("handle"))?,
+        ("POST", ["window"]) => {
+            let handle = p["handle"]
+                .as_str()
+                .context("invalid argument: handle must be a string")?;
+            b.switch(handle).context("no such window: unknown handle")?;
+            b.tab_mut()?.live()?.select_top_frame();
+        }
         ("DELETE", ["window"]) => {
             b.close(&b.current.clone())?;
+            // WebDriver leaves the closed context selected until the client switches.
+            b.current.clear();
             return Ok(json!(b.tabs.keys().collect::<Vec<_>>()));
         }
-        (_, ["window", "handles"]) => return Ok(json!(b.tabs.keys().collect::<Vec<_>>())),
-        (_, ["window", "new"]) => {
+        ("GET", ["window", "handles"]) => return Ok(json!(b.tabs.keys().collect::<Vec<_>>())),
+        ("POST", ["window", "new"]) => {
+            ensure!(
+                p["type"].is_null() || p["type"].is_string(),
+                "invalid argument: type must be a string or null"
+            );
+            let previous = b.current.clone();
             let id = b.create("about:blank", "")?;
+            b.switch(&previous)?;
             return Ok(json!({"handle":id,"type":"tab"}));
         }
         (_, ["window", "rect" | "maximize" | "minimize" | "fullscreen"]) => {
@@ -240,7 +449,7 @@ fn classic(tools: &mut Tools, method: &str, path: &str, p: &V) -> Result<V> {
                 None
             };
             let end = Instant::now()
-                + Duration::from_millis(tools.timeouts["implicit"].as_u64().unwrap_or(0));
+                + Duration::from_millis(tools.webdriver.timeouts["implicit"].as_u64().unwrap_or(0));
             let list = loop {
                 let found = locate(b, base, s("using"), s("value"))?;
                 if !found.is_empty() || Instant::now() >= end {
@@ -262,7 +471,11 @@ fn classic(tools: &mut Tools, method: &str, path: &str, p: &V) -> Result<V> {
                 ),
             ));
         }
-        ("POST", ["execute", mode]) => {
+        ("POST", ["execute", mode @ ("sync" | "async")]) => {
+            ensure!(
+                p["args"].is_array() && p["script"].is_string(),
+                "invalid argument: expected script and args"
+            );
             let args = js_arg(b, &p["args"])?;
             let script = s("script");
             let call = if *mode == "async" {
@@ -274,7 +487,7 @@ fn classic(tools: &mut Tools, method: &str, path: &str, p: &V) -> Result<V> {
             };
             let v=b.tab_mut()?.eval(&format!("Promise.resolve({call}).then(v=>v instanceof Element?{{__crowserElement:Array.from(document.querySelectorAll('*')).indexOf(v)}}:v)"))?;
             if let Some(i) = v["__crowserElement"].as_u64()
-                && let Some(n) = b.tab()?.with_dom(|d| {
+                && let Some(n) = b.tab()?.with_frame_dom(|d| {
                     d.descendants(d.document())
                         .filter(|&n| d.is_element(n))
                         .nth(i as usize)
@@ -300,20 +513,28 @@ fn classic(tools: &mut Tools, method: &str, path: &str, p: &V) -> Result<V> {
         (_, ["frame", "parent"]) => {
             b.tab_mut()?.live()?.select_parent_frame();
         }
-        (_, ["frame"]) => {
-            if p["id"].is_null() {
+        ("POST", ["frame"]) => {
+            let frame = p.get("id").context("invalid argument: missing frame id")?;
+            if frame.is_null() {
                 b.tab_mut()?.live()?.select_top_frame()
             } else {
                 let sel = if let Some(id) = p["id"][ELEMENT].as_str() {
                     b.selector(id)?
                 } else {
+                    let index = frame
+                        .as_u64()
+                        .filter(|i| *i <= u16::MAX as u64)
+                        .context("invalid argument: frame index must be an unsigned short")?;
                     let nodes = locate(b, None, "css selector", "iframe,frame")?;
                     let n = *nodes
-                        .get(p["id"].as_u64().unwrap_or(0) as usize)
-                        .context("no_such_element: frame")?;
-                    b.tab()?.with_dom(|d| crate::browser::path(d, n))
+                        .get(index as usize)
+                        .context("no such frame: unknown index")?;
+                    b.tab()?.with_frame_dom(|d| crate::browser::path(d, n))
                 };
-                b.tab_mut()?.live()?.select_frame(&sel)?;
+                b.tab_mut()?
+                    .live()?
+                    .select_frame(&sel)
+                    .context("no such frame: not a live frame")?;
             }
         }
         ("GET", ["cookie"]) => return b.cookie_list(),
@@ -352,10 +573,10 @@ fn classic(tools: &mut Tools, method: &str, path: &str, p: &V) -> Result<V> {
             };
             match *command{
                 "text"=>return b.tab()?.read("text",&j),
-                "name"=>return Ok(b.tab()?.with_dom(|d|tag(d,node).into())),
-                "computedrole"=>return Ok(b.tab()?.with_dom(|d|role_of(d,node).into())),
-                "computedlabel"=>return Ok(b.tab()?.with_dom(|d|name_of(d,node).into())),
-                "attribute"=>return Ok(b.tab()?.with_dom(|d|json!(d.attr(node,k)))),
+                "name"=>return Ok(b.tab()?.with_frame_dom(|d|tag(d,node).into())),
+                "computedrole"=>return Ok(b.tab()?.with_frame_dom(|d|role_of(d,node).into())),
+                "computedlabel"=>return Ok(b.tab()?.with_frame_dom(|d|name_of(d,node).into())),
+                "attribute"=>return Ok(b.tab()?.with_frame_dom(|d|json!(d.attr(node,k)))),
                 "property"=>return b.tab_mut()?.eval(&format!("{expr}[{}]",quote(k))),
                 "css"=>return b.tab_mut()?.eval(&format!("getComputedStyle({expr}).getPropertyValue({})",quote(k))),
                 "displayed"=>return b.tab_mut()?.eval(&format!("({expr}.getClientRects().length>0&&getComputedStyle({expr}).visibility!=='hidden')")),
@@ -365,6 +586,12 @@ fn classic(tools: &mut Tools, method: &str, path: &str, p: &V) -> Result<V> {
                 "click"=>b.tab_mut()?.live()?.click(&sel)?,
                 "clear"=>b.tab_mut()?.live()?.fill(&sel,"")?,
                 "value"=>{
+                    ensure!(p["text"].is_string(), "invalid argument: expected text");
+                    if tools.webdriver.strict_files && b.tab()?.with_frame_dom(|d|
+                            tag(d,node) == "input" && d.attr(node,"type").is_some_and(|t|t.eq_ignore_ascii_case("file"))) {
+                        let visible = b.tab_mut()?.eval(&format!("(el=>!el.disabled&&el.getClientRects().length>0&&getComputedStyle(el).visibility==='visible')({expr})"))?;
+                        ensure!(visible == true, "element not interactable: file input");
+                    }
                     let page=b.tab_mut()?.live()?;
                     page.focus(&sel)?;
                     for c in s("text").chars(){let ch=c.to_string();if key(&ch)!=ch{page.press(key(&ch))?}else{page.type_text(&ch)?}}
@@ -383,7 +610,7 @@ fn classic(tools: &mut Tools, method: &str, path: &str, p: &V) -> Result<V> {
                 .borrow()
                 .last()
                 .cloned()
-                .context("no_such_element: no alert")?;
+                .context("no such alert: no dialog open")?;
             if *cmd == "text" && method == "GET" {
                 return Ok(dialog.message.into());
             }

@@ -78,8 +78,8 @@ pub struct Browser {
     pub serial: u64,
     pub(crate) crashed: std::collections::HashSet<String>,
     history: HashMap<String, History>,
-    refs: HashMap<String, (String, NodeId)>,
-    reverse: HashMap<(String, NodeId), String>,
+    refs: HashMap<String, (String, catpaw_engine::FrameId, NodeId)>,
+    reverse: HashMap<(String, catpaw_engine::FrameId, NodeId), String>,
 }
 impl Browser {
     pub fn new(private: bool, files: bool) -> Self {
@@ -272,8 +272,8 @@ impl Browser {
     }
 
     fn invalidate(&mut self, name: &str) {
-        self.refs.retain(|_, (id, _)| id != name);
-        self.reverse.retain(|(id, _), _| id != name)
+        self.refs.retain(|_, (id, _, _)| id != name);
+        self.reverse.retain(|(id, _, _), _| id != name)
     }
     /// Discard a renderer in response to an explicit controller command.
     /// Keep the tab and history so the same target can be reloaded.
@@ -484,8 +484,14 @@ impl Browser {
     pub fn list(&self) -> V {
         V::Array(self.tabs.iter().map(|(id,t)|json!({"tab":id,"url":t.url.as_str(),"title":t.title(),"active":id==&self.current})).collect())
     }
+    fn reference_frame(&self) -> catpaw_engine::FrameId {
+        match self.tab().ok().map(|tab| &tab.content) {
+            Some(crate::page::Content::Live(page)) => page.current_frame(),
+            _ => catpaw_engine::FrameId(0),
+        }
+    }
     pub fn bind(&mut self, n: NodeId) -> String {
-        let key = (self.current.clone(), n);
+        let key = (self.current.clone(), self.reference_frame(), n);
         if let Some(id) = self.reverse.get(&key) {
             return id.clone();
         }
@@ -495,22 +501,24 @@ impl Browser {
         id
     }
     pub fn node(&self, id: &str) -> Result<NodeId> {
-        let (tab, n) = self
+        let (tab, frame, n) = self
             .refs
             .get(id)
-            .context("no_such_element: stale reference")?;
+            .context("no_such_element: unknown reference")?;
         ensure!(
-            tab == &self.current
-                && self
-                    .tab()?
-                    .with_dom(|d| d.contains(*n) && d.is_connected(*n)),
+            tab == &self.current && *frame == self.reference_frame(),
+            "no_such_element: different browsing context"
+        );
+        ensure!(
+            self.tab()?
+                .with_frame_dom(|d| d.contains(*n) && d.is_connected(*n)),
             "no_such_element: detached element"
         );
         Ok(*n)
     }
     pub fn selector(&self, id: &str) -> Result<String> {
         let node = self.node(id)?;
-        Ok(self.tab()?.with_dom(|d| path(d, node)))
+        Ok(self.tab()?.with_frame_dom(|d| path(d, node)))
     }
     pub fn by(&self, query: &V) -> Result<Vec<NodeId>> {
         if let Some(id) = query["ref"].as_str() {

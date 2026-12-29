@@ -57,7 +57,7 @@ pub struct Tools {
     cancelled: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     request: String,
     client_gone: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
-    pub timeouts: V,
+    pub webdriver: crate::driver::Session,
 }
 impl Tools {
     pub fn new(settings: Settings) -> Result<Self> {
@@ -76,7 +76,7 @@ impl Tools {
             cancelled: Default::default(),
             request: String::new(),
             client_gone: None,
-            timeouts: json!({"implicit":0,"pageLoad":30000,"script":30000}),
+            webdriver: crate::driver::Session::default(),
         })
     }
     pub fn schemas(&self) -> Vec<&'static V> {

@@ -119,6 +119,14 @@ pub struct State {
     connections: AtomicUsize,
 }
 impl State {
+    pub(crate) fn can_accept_session(&self) -> bool {
+        let sessions = self.actors.lock().unwrap();
+        sessions
+            .values()
+            .filter(|(time, _)| time.elapsed() < Duration::from_secs(900))
+            .count()
+            < self.opts.max_sessions
+    }
     pub fn session(&self, id: &str) -> Result<Actor> {
         let mut sessions = self.actors.lock().unwrap();
         let (last, actor) = sessions.get_mut(id).context("not_found: unknown session")?;
@@ -148,12 +156,29 @@ impl State {
                 tools.browser.contexts.get_mut("").unwrap().files = files;
                 while let Ok((op, reply)) = rx.recv_timeout(Duration::from_secs(900)) {
                     let _ = reply.send(op(&mut tools));
+                    // With pageLoadStrategy=none the response precedes navigation.
+                    // The browser stays on its owning thread and later commands queue.
+                    tools.webdriver.finish_pending(&mut tools.browser);
                 }
             })?;
         let actor = Actor(tx);
         let mut bytes = [0; 16];
         getrandom::fill(&mut bytes).map_err(|e| anyhow!("internal: {e}"))?;
-        let id = format!("{prefix}{:032X}", u128::from_le_bytes(bytes));
+        let id = if prefix == "wd-" {
+            bytes[6] = (bytes[6] & 0x0f) | 0x40;
+            bytes[8] = (bytes[8] & 0x3f) | 0x80;
+            let hex = format!("{:032x}", u128::from_be_bytes(bytes));
+            format!(
+                "{}-{}-{}-{}-{}",
+                &hex[..8],
+                &hex[8..12],
+                &hex[12..16],
+                &hex[16..20],
+                &hex[20..]
+            )
+        } else {
+            format!("{prefix}{:032X}", u128::from_le_bytes(bytes))
+        };
         sessions.insert(id.clone(), (Instant::now(), actor.clone()));
         Ok((id, actor))
     }
@@ -359,6 +384,15 @@ impl Response {
         Self::json(status, v)
     }
     fn send(self, stream: &mut TcpStream, close: bool, id: &str) -> Result<()> {
+        self.send_http(stream, close, id, false)
+    }
+    fn send_http(
+        self,
+        stream: &mut TcpStream,
+        close: bool,
+        id: &str,
+        webdriver: bool,
+    ) -> Result<()> {
         if let Some(progress) = self.progress {
             return progress.send(stream, close, id, &self.headers);
         }
@@ -371,11 +405,17 @@ impl Response {
             )?;
             return Ok(());
         }
+        // Only WebDriver protocol replies use its required wire format.
+        let (mime, cache) = if webdriver {
+            ("application/json; charset=utf-8", "no-cache")
+        } else {
+            (self.mime.as_str(), "no-store")
+        };
         let header = format!(
-            "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nX-Request-Id: {id}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: sandbox; default-src 'none'\r\nConnection: {}\r\n{}\r\n",
+            "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nX-Request-Id: {id}\r\nCache-Control: {cache}\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: sandbox; default-src 'none'\r\nConnection: {}\r\n{}\r\n",
             self.code,
             status.canonical_reason().unwrap_or(""),
-            self.mime,
+            mime,
             self.body.len(),
             if close { "close" } else { "keep-alive" },
             self.headers
@@ -734,7 +774,9 @@ fn connection(stream: TcpStream, state: &State) -> Result<()> {
         }
         let response =
             api(state, &r, &id, buf.get_ref()).unwrap_or_else(|e| Response::error(e, &id));
-        response.send(buf.get_mut(), close, &id)?;
+        let webdriver =
+            state.opts.webdriver && (r.path.starts_with("/session") || r.path == "/status");
+        response.send_http(buf.get_mut(), close, &id, webdriver)?;
         if close {
             break;
         }
