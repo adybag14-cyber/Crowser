@@ -802,3 +802,14 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Report [dev.5 interactive results](bench/js/0.3.1-dev.5/README.md), [Test262](bench/js/0.3.1-dev.5/TEST262.md), [controller outcomes](bench/dev/0.3.1-dev.5-protocol.json) and the [paired Preact restore regression](bench/js/0.3.1-dev.5/PAIRED.md).
 
 - [x] Record [dev.5 WPT](bench/wpt/0.3.1-dev.5/README.md), [rechecks](bench/wpt/0.3.1-dev.5/RECHECK.md), [all lost files](bench/wpt/0.3.1-dev.5/REGRESSIONS.md) and [DevTools latency](bench/dev/0.3.1-dev.5-cdp-latency.md). Verify the form fixes separately on the next native binary.
+
+- [x] Test handler order, argument ownership, document and fieldset collections, static query identity, text frame loads and autofocus. Reproduce all five persistent dev.5 losses and check the subsequent fixes in isolation.
+
+### Remaining work after the first six hours
+
+- [ ] Recheck the next native binary against all 50,743 IDs. Count both per-file gaps and totals, including the previous form and frame failures.
+- [ ] Measure repeated DOM replacement with the same binary and fixture hashes, and check style reuse on detached and reattached elements.
+- [ ] Recheck all nine interactions, 20 keyed application operations, 92 application outputs, the complete selected JavaScript test inventory and the live browser clients. Prioritize the Preact restore regression and outstanding gaps to both controls.
+- [ ] Preserve portable builds, minimize accumulated local build files, and fast-forward main only after verification. Keep the Chromium parity check open while any Chrome passes are missing.
+
+- [x] Publish [100 pairs](bench/dev/0.3.1-dev.5.md), [1,000 pairs](bench/dev/0.3.1-dev.5-repeat.md) and the quiet [long-page baseline](bench/js/0.3.1-dev.5/REPLACEMENT.md) at a verified WPT binary hash.

@@ -94,3 +94,17 @@ node bench/js/controller-profile.mjs "$CROWSER" "$PERF" navigate.data navigate 1
 ```
 
 Use an unused output path for each task. Other task names are `query`, `evaluate`, `edit`, `events`, `create` and `sum`.
+
+## Long-lived list replacements
+
+For the same Crowser executable as a recorded interaction trial, leave one page open and replace 1,000 rows 48 times. Run each path in a new process inside the Linux loopback lab. Keep the machine free of competing builds and other browser tests. Use Node 24 and the same sources as the interaction run.
+
+```sh
+version=0.3.1-dev.5
+node bench/js/replacement.mjs "$CROWSER" template "bench/js/$version/replace-template.json"
+node bench/js/replacement.mjs "$CROWSER" mount "bench/js/$version/replace-mount.json"
+python3 -B bench/js/replacement_report.py "$version"
+python3 -B bench/js/replacement_report.py "$version" --check
+```
+
+The driver checks each row and the original geometry. Each sample includes an elapsed time in nanoseconds and a reading of the browser process's Linux resident set in KiB. The interval excludes the row check. Compare trends across the two runs separately from the shorter balanced trials. This diagnostic does not score browser wins. Output files must be new paths.
