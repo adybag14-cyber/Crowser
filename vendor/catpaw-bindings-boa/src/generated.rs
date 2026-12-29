@@ -31346,7 +31346,7 @@ pub mod document {
         let r = rt::with_cx(ctx, |cx| {
             <Web as web::DocumentImpl>::create_element(cx, this, a0, a1)
         });
-        rt::ret(r, ctx)
+        rt::ret_document(r, this, ctx)
     }
 
     fn op_create_element_ns(
@@ -31381,7 +31381,7 @@ pub mod document {
         let r = rt::with_cx(ctx, |cx| {
             <Web as web::DocumentImpl>::create_element_ns(cx, this, a0, a1, a2)
         });
-        rt::ret(r, ctx)
+        rt::ret_document(r, this, ctx)
     }
 
     fn op_create_document_fragment(
@@ -31394,7 +31394,7 @@ pub mod document {
         let r = rt::with_cx(ctx, |cx| {
             <Web as web::DocumentImpl>::create_document_fragment(cx, this)
         });
-        rt::ret(r, ctx)
+        rt::ret_document(r, this, ctx)
     }
 
     fn op_create_text_node(
@@ -31409,7 +31409,7 @@ pub mod document {
         let r = rt::with_cx(ctx, |cx| {
             <Web as web::DocumentImpl>::create_text_node(cx, this, a0)
         });
-        rt::ret(r, ctx)
+        rt::ret_document(r, this, ctx)
     }
 
     fn op_create_comment(
@@ -31424,7 +31424,7 @@ pub mod document {
         let r = rt::with_cx(ctx, |cx| {
             <Web as web::DocumentImpl>::create_comment(cx, this, a0)
         });
-        rt::ret(r, ctx)
+        rt::ret_document(r, this, ctx)
     }
 
     fn op_create_processing_instruction(
@@ -31440,7 +31440,7 @@ pub mod document {
         let r = rt::with_cx(ctx, |cx| {
             <Web as web::DocumentImpl>::create_processing_instruction(cx, this, a0, a1)
         });
-        rt::ret(r, ctx)
+        rt::ret_document(r, this, ctx)
     }
 
     fn op_import_node(this_js: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -31464,7 +31464,7 @@ pub mod document {
         let r = rt::with_cx(ctx, |cx| {
             <Web as web::DocumentImpl>::import_node(cx, this, a0, a1)
         });
-        rt::ret(r, ctx)
+        rt::ret_document(r, this, ctx)
     }
 
     fn op_adopt_node(this_js: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -31483,7 +31483,7 @@ pub mod document {
         let r = rt::with_cx(ctx, |cx| {
             <Web as web::DocumentImpl>::adopt_node(cx, this, a0)
         });
-        rt::ret(r, ctx)
+        rt::ret_document(r, this, ctx)
     }
 
     fn op_create_attribute(
@@ -31498,7 +31498,7 @@ pub mod document {
         let r = rt::with_cx(ctx, |cx| {
             <Web as web::DocumentImpl>::create_attribute(cx, this, a0)
         });
-        rt::ret(r, ctx)
+        rt::ret_document(r, this, ctx)
     }
 
     fn op_create_attribute_ns(
@@ -31518,7 +31518,7 @@ pub mod document {
         let r = rt::with_cx(ctx, |cx| {
             <Web as web::DocumentImpl>::create_attribute_ns(cx, this, a0, a1)
         });
-        rt::ret(r, ctx)
+        rt::ret_document(r, this, ctx)
     }
 
     fn op_create_event(
@@ -31533,7 +31533,7 @@ pub mod document {
         let r = rt::with_cx(ctx, |cx| {
             <Web as web::DocumentImpl>::create_event(cx, this, a0)
         });
-        rt::ret(r, ctx)
+        rt::ret_document(r, this, ctx)
     }
 
     fn op_create_range(
@@ -31544,7 +31544,7 @@ pub mod document {
         let _ = (this_js, args);
         let this = rt::this_node(this_js, I::Document, ctx)?;
         let r = rt::with_cx(ctx, |cx| <Web as web::DocumentImpl>::create_range(cx, this));
-        rt::ret(r, ctx)
+        rt::ret_document(r, this, ctx)
     }
 
     fn op_create_node_iterator(
@@ -31577,7 +31577,7 @@ pub mod document {
         let r = rt::with_cx(ctx, |cx| {
             <Web as web::DocumentImpl>::create_node_iterator(cx, this, a0, a1, a2)
         });
-        rt::ret(r, ctx)
+        rt::ret_document(r, this, ctx)
     }
 
     fn op_create_tree_walker(
@@ -31610,7 +31610,7 @@ pub mod document {
         let r = rt::with_cx(ctx, |cx| {
             <Web as web::DocumentImpl>::create_tree_walker(cx, this, a0, a1, a2)
         });
-        rt::ret(r, ctx)
+        rt::ret_document(r, this, ctx)
     }
 
     fn op_get_elements_by_name(

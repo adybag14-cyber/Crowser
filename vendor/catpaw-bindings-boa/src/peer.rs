@@ -234,11 +234,34 @@ pub(super) fn write(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResul
 // replaces the registry and invalidates old leases, even at the same URL.
 #[derive(Default)]
 pub(super) struct Registry {
-    exports: RefCell<Vec<(std::rc::Weak<Lease>, JsObject)>>,
-    imports: RefCell<Vec<(std::rc::Weak<Lease>, JsObject)>>,
+    exports: RefCell<HashMap<usize, (std::rc::Weak<Lease>, JsObject)>>,
+    imports: RefCell<Imports>,
+    additions: Cell<u16>,
+}
+
+#[derive(Default)]
+struct Imports {
+    // Only the exporting side holds the original strongly. Lookup in
+    // either direction must not keep a destination wrapper alive.
+    leases: HashMap<usize, Imported>,
+    wrappers: HashMap<usize, usize>,
+}
+
+struct Imported {
+    source: std::rc::Weak<Lease>,
+    reference: JsObject,
+    wrapper_id: usize,
+}
+
+fn object_id(object: &JsObject) -> usize {
+    // This is the same identity used in JsObject's Hash implementation.
+    // Never dereference a saved address. An import can outlive its weak
+    // target, so always confirm against the live JS object after lookup.
+    std::ptr::from_ref(object.as_ref()).addr()
 }
 
 struct Lease {
+    object_id: usize,
     inactive_noop: bool,
     database_method: Option<usize>,
     request_done: Option<Rc<Cell<bool>>>,
@@ -254,22 +277,51 @@ struct Bound {
 }
 
 impl Registry {
+    fn added(&self) {
+        let additions = self.additions.get() + 1;
+        if additions >= 512 {
+            self.sweep();
+        } else {
+            self.additions.set(additions);
+        }
+    }
+
     pub(super) fn sweep(&self) {
-        self.imports
-            .borrow_mut()
-            .retain(|(k, _)| k.strong_count() != 0);
+        self.additions.set(0);
+        let mut imports = self.imports.borrow_mut();
+        let Imports { leases, wrappers } = &mut *imports;
+        leases.retain(|_, entry| entry.source.strong_count() != 0);
+        wrappers.retain(|id, key| leases.get(key).is_some_and(|entry| entry.wrapper_id == *id));
         self.exports
             .borrow_mut()
-            .retain(|(k, _)| k.strong_count() != 0);
+            .retain(|_, (key, _)| key.strong_count() != 0);
     }
 
     fn original(&self, lease: &Rc<Lease>) -> Option<JsObject> {
-        let weak = Rc::downgrade(lease);
-        self.exports
-            .borrow()
-            .iter()
-            .find(|(k, _)| k.ptr_eq(&weak))
-            .map(|(_, v)| v.clone())
+        let exports = self.exports.borrow();
+        let (key, object) = exports.get(&lease.object_id)?;
+        std::ptr::eq(key.as_ptr(), Rc::as_ptr(lease)).then(|| object.clone())
+    }
+
+    fn remember_import(&self, weak: std::rc::Weak<Lease>, wrapper: &JsObject, reference: JsObject) {
+        self.added();
+        let id = object_id(wrapper);
+        let key = weak.as_ptr().addr();
+        let mut imports = self.imports.borrow_mut();
+        let old = imports.leases.insert(
+            key,
+            Imported {
+                source: weak,
+                reference,
+                wrapper_id: id,
+            },
+        );
+        if let Some(old) = old
+            && imports.wrappers.get(&old.wrapper_id) == Some(&key)
+        {
+            imports.wrappers.remove(&old.wrapper_id);
+        }
+        imports.wrappers.insert(id, key);
     }
 }
 
@@ -277,12 +329,15 @@ impl Registry {
 // must have the same identity as the object passed to the other window.
 fn imported(ctx: &mut Context, object: &JsObject) -> Option<Rc<Lease>> {
     let rt = runtime(ctx);
-    let items = rt.peers.imports.borrow();
-    items.iter().find_map(|(key, wrapper)| {
-        let lease = key.upgrade()?;
-        let original = rt.weak_deref(wrapper, ctx)?;
-        JsObject::equals(object, &original).then_some(lease)
-    })
+    let (lease, reference) = {
+        let imports = rt.peers.imports.borrow();
+        let entry = imports
+            .leases
+            .get(imports.wrappers.get(&object_id(object))?)?;
+        (entry.source.upgrade()?, entry.reference.clone())
+    };
+    let original = rt.weak_deref(&reference, ctx)?;
+    JsObject::equals(object, &original).then_some(lease)
 }
 
 fn bound_context(ctx: &Context, key: &Lease) -> JsResult<Rc<RefCell<Context>>> {
@@ -633,46 +688,58 @@ fn transfer_property(from: &mut Context, to: &mut Context, value: &JsValue) -> J
         .map_err(|_| busy())?
         .same_origin_realm::<Context>(&dest.page, frame)
         .ok_or_else(gone)?;
-    let key = {
-        let mut exports = source.peers.exports.borrow_mut();
-        exports.retain(|(k, _)| k.strong_count() != 0);
-        let existing = exports.iter().find_map(|(k, v)| {
-            if JsObject::equals(v, &object) {
-                k.upgrade()
+    let id = object_id(&object);
+    let existing = source
+        .peers
+        .exports
+        .borrow()
+        .get(&id)
+        .and_then(|(weak, stored)| {
+            if JsObject::equals(stored, &object) {
+                weak.upgrade()
             } else {
                 None
             }
         });
-        if let Some(key) = existing {
-            key
-        } else {
-            if exports.len() >= 8192 {
-                return Err(type_error("Too many live window references"));
-            }
-            let inactive_noop = source
-                .print_function
-                .borrow()
-                .as_ref()
-                .is_some_and(|f| JsObject::equals(f, &object));
-            let key = Rc::new(Lease {
-                frame,
-                epoch,
-                inactive_noop,
-                database_method: indexed_db::method_id(&source, &object),
-                request_done: indexed_db::request_state(from, &source, &object),
-            });
-            exports.push((Rc::downgrade(&key), object.clone()));
-            key
+    let key = if let Some(key) = existing {
+        key
+    } else {
+        source.peers.added();
+        if source.peers.exports.borrow().len() >= 8192 {
+            source.peers.sweep();
         }
+        if source.peers.exports.borrow().len() >= 8192 {
+            return Err(type_error("Too many live window references"));
+        }
+        let inactive_noop = source
+            .print_function
+            .borrow()
+            .as_ref()
+            .is_some_and(|f| JsObject::equals(f, &object));
+        let key = Rc::new(Lease {
+            object_id: id,
+            frame,
+            epoch,
+            inactive_noop,
+            database_method: indexed_db::method_id(&source, &object),
+            request_done: indexed_db::request_state(from, &source, &object),
+        });
+        source
+            .peers
+            .exports
+            .borrow_mut()
+            .insert(id, (Rc::downgrade(&key), object.clone()));
+        key
     };
     let weak = Rc::downgrade(&key);
     let prior = dest
         .peers
         .imports
         .borrow()
-        .iter()
-        .find(|(k, _)| k.ptr_eq(&weak))
-        .map(|(_, v)| v.clone());
+        .leases
+        .get(&weak.as_ptr().addr())
+        .filter(|entry| entry.source.ptr_eq(&weak))
+        .map(|entry| entry.reference.clone());
     if let Some(prior) = prior
         && let Some(wrapper) = dest.weak_deref(&prior, to)
     {
@@ -751,9 +818,7 @@ fn transfer_property(from: &mut Context, to: &mut Context, value: &JsValue) -> J
         .map(|(c, _)| c.clone())
         .ok_or_else(gone)?;
     let reference = ctor.construct(&[wrapper.clone().into()], None, to)?;
-    let mut imports = dest.peers.imports.borrow_mut();
-    imports.retain(|(k, _)| k.strong_count() != 0 && !k.ptr_eq(&weak));
-    imports.push((weak, reference));
+    dest.peers.remember_import(weak, &wrapper, reference);
     Ok(wrapper.into())
 }
 

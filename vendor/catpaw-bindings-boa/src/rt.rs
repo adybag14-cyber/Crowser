@@ -226,6 +226,10 @@ pub(crate) fn exception_constants(ctx: &mut Context, rt: &Runtime) -> JsResult<(
         .as_ref()
         .map(|p| p.dom_exception.clone())
         .ok_or_else(|| type_error("Missing DOMException"))?;
+    install_exception_constants(ctx, &ctor)
+}
+
+fn install_exception_constants(ctx: &mut Context, ctor: &JsObject) -> JsResult<()> {
     let proto = ctor
         .get(js_string!("prototype"), ctx)?
         .as_object()
@@ -382,7 +386,7 @@ pub struct Runtime {
     highlight_api: RefCell<Option<JsObject>>,
     caret_api: RefCell<Option<JsObject>>,
     tracks_api: RefCell<Option<JsObject>>,
-    frame_intrinsics: RefCell<HashMap<NodeId, JsObject>>,
+    frame_intrinsics: RefCell<HashMap<NodeId, FrameBindings>>,
     frame_methods: RefCell<HashMap<(NodeId, &'static str), JsObject>>,
     string_lists: RefCell<Option<JsObject>>,
     peers: peer::Registry,
@@ -1139,6 +1143,58 @@ fn illegal_invocation() -> JsError {
     type_error("Illegal invocation")
 }
 
+fn construct_dom_exception(
+    constructor: JsObject,
+    name: &str,
+    message: &str,
+    ctx: &mut Context,
+) -> JsError {
+    let args = [JsString::from(message).into(), JsString::from(name).into()];
+    let parameters = if name == "QuotaExceededError" {
+        &args[..1]
+    } else {
+        &args[..]
+    };
+    match constructor.construct(parameters, None, ctx) {
+        Ok(object) => JsError::from_opaque(object.into()),
+        Err(e) => e,
+    }
+}
+
+/// Only DOM failures need a realm-specific native constructor. Do not
+/// translate exceptions thrown by callbacks or inspect a detached frame.
+pub fn ret_document<T: IntoJs>(
+    result: Fallible<T>,
+    doc: NodeId,
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    if let Err(Exception::Dom { name, message }) = &result {
+        let rt = runtime(ctx);
+        if rt.page.frames.document_owner(doc).is_some() {
+            let target = with_cx(ctx, |cx| {
+                let Some(WindowRef::Remote(id)) =
+                    <catpaw_web::Web as catpaw_web::generated::DocumentImpl>::default_view(cx, doc)
+                        .ok()?
+                else {
+                    return None;
+                };
+                (catpaw_web::frames::window_document(cx, id).ok()? == Some(doc)).then_some(id)
+            });
+            if let Some(id) = target {
+                let window = rt.wrap_object(id, ctx)?;
+                let view = frame_bindings(ctx, &rt, doc, &window)?;
+                let constructor = if *name == "QuotaExceededError" {
+                    view.quota_error
+                } else {
+                    view.dom_exception
+                };
+                return Err(construct_dom_exception(constructor, name, message, ctx));
+            }
+        }
+    }
+    ret(result, ctx)
+}
+
 /// Converts an engine-neutral exception into a throwable error.
 pub fn exception_to_js(exception: Exception, ctx: &mut Context) -> JsError {
     match exception {
@@ -1155,19 +1211,7 @@ pub fn exception_to_js(exception: Exception, ctx: &mut Context) -> JsError {
                     .with_message(format!("{name}: {message}"))
                     .into();
             };
-            let args = [
-                JsString::from(message.as_str()).into(),
-                JsString::from(name).into(),
-            ];
-            let parameters = if name == "QuotaExceededError" {
-                &args[..1]
-            } else {
-                &args[..]
-            };
-            match constructor.construct(parameters, None, ctx) {
-                Ok(object) => JsError::from_opaque(object.into()),
-                Err(e) => e,
-            }
+            construct_dom_exception(constructor, name, &message, ctx)
         }
         Exception::Type(message) => JsNativeError::typ().with_message(message).into(),
         Exception::Range(message) => JsNativeError::range().with_message(message).into(),
@@ -5685,6 +5729,62 @@ pub fn post_local(args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     Ok(JsValue::undefined())
 }
 
+#[derive(Clone)]
+struct FrameBindings {
+    global: JsObject,
+    dom_exception: JsObject,
+    quota_error: JsObject,
+}
+
+fn frame_bindings(
+    ctx: &mut Context,
+    rt: &Runtime,
+    doc: NodeId,
+    window: &JsValue,
+) -> JsResult<FrameBindings> {
+    if let Some(view) = rt.frame_intrinsics.borrow().get(&doc) {
+        return Ok(view.clone());
+    }
+    let realm = ctx.create_realm()?;
+    let old = ctx.enter_realm(realm);
+    let result = (|| -> JsResult<FrameBindings> {
+        let global = ctx.global_object();
+        let exports = boa_engine::Script::parse_host_expression(crate::PRELUDE, None, ctx)?
+            .evaluate(ctx)?
+            .as_object()
+            .ok_or_else(|| type_error("Missing frame bindings"))?;
+        let dom_exception = exports
+            .get(js_string!("DOMException"), ctx)?
+            .as_object()
+            .ok_or_else(|| type_error("Missing frame DOMException"))?;
+        let quota_error = exports
+            .get(js_string!("QuotaExceededError"), ctx)?
+            .as_object()
+            .ok_or_else(|| type_error("Missing frame QuotaExceededError"))?;
+        install_exception_constants(ctx, &dom_exception)?;
+        Ok(FrameBindings {
+            global,
+            dom_exception,
+            quota_error,
+        })
+    })();
+    ctx.enter_realm(old);
+    let bindings = result?;
+    let document = rt.wrap_node(doc, ctx);
+    bindings
+        .global
+        .create_data_property_or_throw(js_string!("document"), document, ctx)?;
+    for key in ["window", "self"] {
+        bindings
+            .global
+            .create_data_property_or_throw(JsString::from(key), window.clone(), ctx)?;
+    }
+    let mut views = rt.frame_intrinsics.borrow_mut();
+    views.retain(|&id, _| rt.page.frames.document_owner(id).is_some());
+    views.insert(doc, bindings.clone());
+    Ok(bindings)
+}
+
 /// Same-origin document views use wrappers from the owning DOM arena.
 /// Language constructors come from a distinct Boa realm per view. Never
 /// install a handle to the child page's live context into the parent.
@@ -5741,6 +5841,8 @@ fn install_frame_properties(ctx: &mut Context, proto: &JsObject) {
         "Temporal",
         "SharedArrayBuffer",
         "Atomics",
+        "DOMException",
+        "QuotaExceededError",
     ];
     const WEB: &[&str] = &[
         "Selection",
@@ -5750,7 +5852,6 @@ fn install_frame_properties(ctx: &mut Context, proto: &JsObject) {
         "getComputedStyle",
         "CustomEvent",
         "EventTarget",
-        "DOMException",
         "MutationObserver",
         "StaticRange",
         "Response",
@@ -5902,24 +6003,7 @@ fn install_frame_properties(ctx: &mut Context, proto: &JsObject) {
                     .map(Into::into)
                     .unwrap_or_default());
             }
-            let found = rt.frame_intrinsics.borrow().get(&doc).cloned();
-            let object = if let Some(global) = found {
-                global
-            } else {
-                let realm = ctx.create_realm()?;
-                let old = ctx.enter_realm(realm);
-                let global = ctx.global_object();
-                ctx.enter_realm(old);
-                let document = rt.wrap_node(doc, ctx);
-                global.create_data_property_or_throw(js_string!("document"), document, ctx)?;
-                for key in ["window", "self"] {
-                    global.create_data_property_or_throw(JsString::from(key), this.clone(), ctx)?;
-                }
-                let mut views = rt.frame_intrinsics.borrow_mut();
-                views.retain(|&d, _| rt.page.frames.document_owner(d).is_some());
-                views.insert(doc, global.clone());
-                global
-            };
+            let object = frame_bindings(ctx, &rt, doc, this)?.global;
             object.get(JsString::from(name), ctx)
         });
         proto.insert_property(

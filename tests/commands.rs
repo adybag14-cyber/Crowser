@@ -17121,3 +17121,118 @@ fn dense_index_updates_keep_coercion_receiver_and_object_rest_keys() {
         ])
     );
 }
+
+#[test]
+fn document_creation_errors_use_the_child_views_own_constructors() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (() => {
+          const a = document.body.appendChild(document.createElement('iframe'));
+          const b = document.body.appendChild(document.createElement('iframe'));
+          let error;
+          try {a.contentDocument.createElement('1foo');} catch(e) {error = e;}
+          const win = a.contentWindow, C = win.DOMException, Other = b.contentWindow.DOMException;
+          const quota = new win.QuotaExceededError('full', {quota:30,requested:40});
+          let attr, root;
+          try {a.contentDocument.createAttribute('bad name');} catch(e){attr=e;}
+          try {document.createAttribute('bad name');} catch(e){root=e;}
+          return [C !== DOMException, C !== Other, C === win.DOMException,
+              Object.getPrototypeOf(C.prototype) === win.Error.prototype,
+              error instanceof C, error instanceof win.Error, error instanceof DOMException, error.code,
+              attr instanceof C, attr.name, root instanceof DOMException, root instanceof C,
+              C.INVALID_CHARACTER_ERR,C.prototype.DATA_CLONE_ERR,quota instanceof C,quota.quota,quota.requested];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            false,
+            5,
+            true,
+            "InvalidCharacterError",
+            true,
+            false,
+            5,
+            25,
+            true,
+            30,
+            40
+        ])
+    );
+}
+
+#[test]
+fn wide_bytecode_operands_keep_jumps_handlers_and_suspended_frames_aligned() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (() => {
+          const fields=[], declarations=[], names=[];
+          for (let i=0;i<440;++i) {
+            fields.push("target.field"+i+"="+i+";");
+            declarations.push("let local"+i+"="+i+";");
+            names.push("local"+i);
+          }
+          const generate = Function("return function* (key) { const target={};" +
+            declarations.join("") + fields.join("") +
+            "try {const all=["+names.join(",")+"]; if(key<0) throw new Error('early');"+
+            "yield all[key]+target.field439; return local253+local254+local255+local439;}" +
+            "catch(e){yield e.message;return 0;}finally{yield target.field301;}}")();
+          const a=generate(325), b=generate(-1);
+          return [a.next().value,b.next().value,a.next().value,b.next().value,
+            a.next().value,b.next().value,a.next().done,b.next().done];
+        })()
+    "###,
+    ]);
+    assert_eq!(result, json!([764, "early", 301, 301, 1201, 0, true, true]));
+}
+
+#[test]
+fn frame_references_keep_identity_across_registry_sweeps_and_round_trips() {
+    let result = json(&[
+        "eval",
+        "https://example.test/",
+        "--html",
+        r###"<body>
+        <iframe id="child" srcdoc="<script>
+          self.values=[];
+          self.accept = (o) => {values.push(o);return o;};
+          self.at = i => values[i];
+          self.make = n => ({value:n,plus(k){return this.value+k;}});
+        </script>"></iframe>"###,
+        "--wait-function",
+        "typeof child.contentWindow.accept === 'function'",
+        "--script",
+        r###"(() => {
+            const peer = child.contentWindow, inputs=[], imports=[];
+            for(let i=0;i<640;++i) {
+                const item={index:i};
+                inputs.push(item);
+                if(peer.accept(item)!==item) return 'round trip';
+                const other=peer.make(i);
+                imports.push(other);
+                if(peer.accept(other)!==other) return 'identity';
+            }
+            for(const i of [0,1,5,253,254,255,511,512,639]) {
+                if(peer.at(2*i)!==inputs[i] || peer.at(2*i+1)!==imports[i]) return 'wrong object';
+                if(imports[i].plus(9)!==i+9) return 'wrong receiver';
+            }
+            return [inputs.length,imports.length,imports[639]===imports[638],peer.at(0).index];
+        })()"###,
+    ]);
+    assert_eq!(result, json!([640, 640, false, 0]));
+}

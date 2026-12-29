@@ -146,25 +146,59 @@ impl Argument for () {
     }
 }
 
+// Most register and constant references fit in a byte. Keep jump targets,
+// jump-table lengths and the raw u32 table selector fixed-width so patching
+// a forward address can never shift a later instruction.
+#[inline]
+fn write_operand(bytes: &mut Vec<u8>, value: u32) {
+    if value < 254 {
+        bytes.push(value as u8);
+    } else if let Ok(narrow) = u16::try_from(value) {
+        bytes.push(254);
+        write_u16(bytes, narrow);
+    } else {
+        bytes.push(255);
+        write_u32(bytes, value);
+    }
+}
+
+#[inline(always)]
+fn read_operand(bytes: &[u8], pos: usize) -> (u32, usize) {
+    let (first, pos) = read::<u8>(bytes, pos);
+    if first < 254 {
+        return (u32::from(first), pos);
+    }
+    if first == 254 {
+        let (value, pos) = read::<u16>(bytes, pos);
+        return (u32::from(u16::from_le(value)), pos);
+    }
+    let (value, pos) = read::<u32>(bytes, pos);
+    (u32::from_le(value), pos)
+}
+
 impl Argument for IndexOperand {
+    #[inline]
     fn encode(self, bytes: &mut Vec<u8>) {
-        write_u32(bytes, self.0);
+        write_operand(bytes, self.0);
     }
 
+    #[inline(always)]
     fn decode(bytes: &[u8], pos: usize) -> (Self, usize) {
-        let (arg1, pos) = read::<u32>(bytes, pos);
-        (arg1.into(), pos)
+        let (index, pos) = read_operand(bytes, pos);
+        (Self::new(index), pos)
     }
 }
 
 impl Argument for RegisterOperand {
+    #[inline]
     fn encode(self, bytes: &mut Vec<u8>) {
-        write_u32(bytes, self.0);
+        write_operand(bytes, self.0);
     }
 
+    #[inline(always)]
     fn decode(bytes: &[u8], pos: usize) -> (Self, usize) {
-        let (arg1, pos) = read::<u32>(bytes, pos);
-        (Self::new(arg1), pos)
+        let (register, pos) = read_operand(bytes, pos);
+        (Self::new(register), pos)
     }
 }
 
@@ -252,6 +286,39 @@ mod tests {
     #[test]
     fn test_unit_round_trip() {
         round_trip(&());
+    }
+
+    #[test]
+    fn mixed_operand_widths_keep_address_and_tuple_boundaries() {
+        let mut bytes = vec![17];
+        for (value, width) in [
+            (0, 1),
+            (253, 1),
+            (254, 3),
+            (255, 3),
+            (65535, 3),
+            (65536, 5),
+            (u32::MAX, 5),
+        ] {
+            let start = bytes.len();
+            (
+                RegisterOperand::new(value),
+                IndexOperand::new(value),
+                Address::new(0x1234_5678),
+            )
+                .encode(&mut bytes);
+            assert_eq!(bytes.len() - start, 2 * width + 4);
+            let ((r, i, addr), end) =
+                <(RegisterOperand, IndexOperand, Address)>::decode(&bytes, start);
+            assert_eq!((r.0, i.0, addr.as_u32()), (value, value, 0x1234_5678));
+            assert_eq!(end, bytes.len());
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "buffer too small")]
+    fn incomplete_extended_register_is_rejected() {
+        let _ = RegisterOperand::decode(&[255, 2, 3, 4], 0);
     }
 
     #[test]
