@@ -1,5 +1,11 @@
 # Browser client compatibility
 
+## 0.3.1-dev.9
+
+[Native 41641b3](https://github.com/adybag14-cyber/Crowser/commit/41641b3998806442c169d7b0473eac53f2009fa5) retained [all controller outcomes](0.3.1-dev.9-protocol.json) against 0.3.0. Crowser passed 356 of 360 with the default policy and 359 with explicit file access. Blood and Chrome passed 345 and 359.
+
+[Paired framework measurements](../js/0.3.1-dev.9/PAIRED.md) showed faster Preact moves and Svelte restores than dev.8. Both other browsers still led all 20 framework operations. The [10,000-record interaction](../js/0.3.1-dev.9/PAIRED-INTERACTIONS.md) slowed from 19.62 ms to 36.47 ms. The numeric sorter’s callback decoder did not accept the new paired argument operation. This run predates the fix at 7eb24d7.
+
 ## 0.3.1-dev.8
 
 [Native eac4a84](https://github.com/adybag14-cyber/Crowser/commit/eac4a84277f2e574839f36035bb766eeb467ba44) retained [every controller result](0.3.1-dev.8-protocol.json) from 0.3.0. Crowser passed 356 of 360 with default permissions and 359 with local file access explicitly enabled. Blood passed 345 and Chrome passed 359. Puppeteer’s browser identity assertion is the remaining miss with file access.
