@@ -1050,27 +1050,22 @@ pub(crate) fn urlencoded_body(
     encoding: &'static encoding_rs::Encoding,
 ) -> Fallible<String> {
     let entries = form_data(cx, this, |f| f.entries.clone())?;
-    let crlf = |text: &str| {
-        text.replace("\r\n", "\n")
-            .replace('\r', "\n")
-            .replace('\n', "\r\n")
-    };
     let convert: &dyn Fn(&str) -> std::borrow::Cow<'_, [u8]> = &|s| encoding.encode(s).0;
     let mut out = url::form_urlencoded::Serializer::new(String::new());
     if encoding != encoding_rs::UTF_8 {
         out.encoding_override(Some(convert));
     }
     for (name, entry) in &entries {
-        let name = crlf(name);
+        let name = normalized_lines(name);
         match entry {
             Entry::Text(value) => {
-                out.append_pair(&name, &crlf(value));
+                out.append_pair(&name, &normalized_lines(value));
             }
             Entry::File(id) => {
                 let filename = blob(cx, *id, |b| {
                     b.file.as_ref().map(|f| f.name.clone()).unwrap_or_default()
                 })?;
-                out.append_pair(&name, &filename);
+                out.append_pair(&name, &normalized_lines(&filename));
             }
         }
     }

@@ -893,3 +893,7 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Publish [dev.12 WPT](bench/wpt/0.3.1-dev.12/RECHECK.md), [retries](bench/wpt/0.3.1-dev.12/REGRESSIONS.md), [visible corner results](bench/wpt/0.3.1-dev.12/CORNERS.md), [IndexedDB repeats](bench/wpt/0.3.1-dev.12/indexed-db/REPEAT.md) and [DevTools timing](bench/dev/0.3.1-dev.12-cdp-latency.md). Compare main with the measured source.
 
 - [x] Publish [dev.13 heavy interactions](bench/js/0.3.1-dev.13/README.md), [paired changes](bench/js/0.3.1-dev.13/PAIRED.md), [controller compatibility](bench/dev/0.3.1-dev.13-protocol.json) and the [batching experiment](bench/js/0.3.1-dev.13/ROUND-TRIPS.md).
+
+- [x] Exercise contextual scripts, overlapping navigation, inline style updates, form event constructors and browser default styles against Chrome and the original focused WPT groups. Keep the native deadline check open.
+
+- [x] Validate the dev.15 source in the project and four component suites, profile event dispatch, keep custom events observable to registered listeners and check automatic inline handler registration against Chrome.

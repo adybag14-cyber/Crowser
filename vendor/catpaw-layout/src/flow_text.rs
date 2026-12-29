@@ -5,7 +5,6 @@
 use super::{BoxKind, BuildInput, ContainmentState, LayoutTree, Positioning, Reused};
 use crate::inline::{InlineContext, InlineItem};
 use catpaw_dom::{Change, NodeId, NodeKind};
-use catpaw_style::Pseudo;
 use std::collections::HashSet;
 use style::servo_arc::Arc;
 use style::values::specified::box_::DisplayInside;
@@ -114,11 +113,8 @@ impl LayoutTree {
                 || self.inline_owner.get(old) != Some(&id)
                 || !input
                     .styles
-                    .primary_style(element)
+                    .plain_flow_style(element)
                     .is_some_and(|v| Arc::ptr_eq(&v, &b.style))
-                || [Pseudo::Before, Pseudo::After, Pseudo::FirstLetter]
-                    .into_iter()
-                    .any(|pseudo| input.styles.pseudo_style(element, pseudo).is_some())
             {
                 return false;
             }
@@ -259,6 +255,12 @@ impl LayoutTree {
         nodes.sort_unstable();
         nodes.dedup();
         let mut updates = Vec::with_capacity(nodes.len());
+        // Siblings often share both old and new computed values. Keep
+        // the last few compatibility checks for this validation only.
+        // Every old Arc stays in self.boxes and every new Arc in updates
+        // until this loop ends. These addresses cannot be recycled here.
+        let mut compared = [None; 4];
+        let mut cursor = 0;
         let mut geometry = false;
         for node in nodes {
             if !dom.contains(node) {
@@ -274,13 +276,10 @@ impl LayoutTree {
                 || element.shadow_root.is_some()
                 || element.template_contents.is_some()
                 || !dom.is_connected(node)
-                || [Pseudo::Before, Pseudo::After, Pseudo::FirstLetter]
-                    .into_iter()
-                    .any(|p| input.styles.pseudo_style(node, p).is_some())
             {
                 return false;
             }
-            let Some(style) = input.styles.primary_style(node) else {
+            let Some(style) = input.styles.plain_flow_style(node) else {
                 return false;
             };
             let b = &self.boxes[id];
@@ -294,8 +293,18 @@ impl LayoutTree {
                 return false;
             }
             if !Arc::ptr_eq(&b.style, &style) {
-                let Some(resize) = b.style.compatible_box_update(&style) else {
-                    return false;
+                let pair = (b.style.heap_ptr() as usize, style.heap_ptr() as usize);
+                let resize = if let Some(&(_, resize)) =
+                    compared.iter().flatten().find(|(key, _)| *key == pair)
+                {
+                    resize
+                } else {
+                    let Some(resize) = b.style.compatible_box_update(&style) else {
+                        return false;
+                    };
+                    compared[cursor] = Some((pair, resize));
+                    cursor = (cursor + 1) % compared.len();
+                    resize
                 };
                 geometry |= resize;
                 updates.push((id, style));
@@ -324,10 +333,20 @@ impl LayoutTree {
         {
             return false;
         }
+        let mut cleared_parent = None;
         for (id, style) in updates {
-            self.boxes[id].style = style;
+            let b = &mut self.boxes[id];
+            b.style = style;
             if geometry {
-                let mut next = Some(id);
+                b.transplanted = false;
+                b.cache.clear();
+                // No layout runs between these assignments. A second
+                // sibling cannot have repopulated any ancestor cache.
+                let mut next = b.parent;
+                if next == cleared_parent {
+                    continue;
+                }
+                cleared_parent = next;
                 while let Some(key) = next {
                     let b = &mut self.boxes[key];
                     b.transplanted = false;

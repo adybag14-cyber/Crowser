@@ -178,6 +178,18 @@ pub(crate) struct DocumentNames {
     names: RefCell<HashMap<String, Vec<NodeId>>>,
 }
 
+/// Only the current document uses the indexed named-property list.
+/// A stale or unbuilt index must perform the original named lookup.
+pub fn known_unnamed_document(page: &crate::page::PageState, document: NodeId) -> bool {
+    let names = &page.document_names;
+    names.built_for.get() == Some(names.version.get())
+        && names.names.borrow().is_empty()
+        && page
+            .dom
+            .try_borrow()
+            .is_ok_and(|dom| dom.document() == document)
+}
+
 impl DocumentNames {
     /// Notes that the names may have changed.
     pub(crate) fn changed(&self) {

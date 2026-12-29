@@ -194,6 +194,16 @@ impl Proxy {
         self.html_all
     }
 
+    pub(crate) fn host_target(object: &JsObject, ctx: &Context) -> Option<JsObject> {
+        let proxy = object.downcast_ref::<Self>()?;
+        let host = proxy.native_lookup.as_ref()?;
+        if &host.realm != ctx.realm() {
+            return None;
+        }
+        ctx.check_runtime_limits().ok()?;
+        Some(proxy.data.as_ref()?.0.clone())
+    }
+
     pub(crate) fn try_host_next(
         object: &JsObject,
         index: u32,

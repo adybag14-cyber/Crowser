@@ -110,6 +110,7 @@ pub(crate) struct Styles {
     engine: RefCell<Option<StyleEngine>>,
     /// CSSOM uses its own parsing context, separate from the cascade.
     pub(crate) inline_declarations: RefCell<HashMap<NodeId, (String, catpaw_style::InlineStyle)>>,
+    pub(crate) inline_values: RefCell<catpaw_style::inline::InlineValues>,
     registrations: RefCell<Vec<Registration>>,
     /// The DOM version and CSSOM edit count the engine's sheets and
     /// resolved styles belong to.

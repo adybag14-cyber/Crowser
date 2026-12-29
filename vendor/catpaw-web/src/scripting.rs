@@ -593,7 +593,7 @@ fn execute_module(cx: &mut Cx<'_>, element: NodeId, source: &str, url: &str) -> 
 }
 
 /// Runs the body of a fetched script, or fires `error` if the fetch failed.
-fn is_script(dom: &catpaw_dom::Dom, el: NodeId) -> bool {
+pub(crate) fn is_script(dom: &catpaw_dom::Dom, el: NodeId) -> bool {
     dom.element(el).is_some_and(|data| {
         &*data.name.local == "script" && (data.is_html() || data.name.ns == catpaw_dom::ns!(svg))
     })

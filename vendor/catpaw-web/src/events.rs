@@ -77,7 +77,7 @@ pub enum EventData {
     Submit {
         submitter: Option<NodeId>,
     },
-    /// `formdata`: the entry list as a `FormData`, pinned by the form.
+    /// FormData remains live as long as its event does.
     FormData {
         form_data: ObjectId,
     },
@@ -147,6 +147,7 @@ impl Event {
         match &self.data {
             EventData::Ui(state) => state.data_transfer.into_iter().collect(),
             EventData::Message { ports, .. } => ports.clone(),
+            EventData::FormData { form_data } => vec![*form_data],
             EventData::Storage { storage_area, .. } => storage_area.iter().copied().collect(),
             _ => Vec::new(),
         }
@@ -420,11 +421,159 @@ fn push_listener(page: &PageState, target: EventTargetRef, listener: Listener) {
         .push(listener);
 }
 
+/// The on* content attributes are a finite vocabulary. An arbitrary
+/// custom event can have listeners, but it has no inline handler.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ContentAttribute {
+    None,
+    Element,
+    Window,
+    Svg,
+}
+
+fn content_attribute(name: &str) -> ContentAttribute {
+    match name {
+        "abort"
+        | "animationcancel"
+        | "animationend"
+        | "animationiteration"
+        | "animationstart"
+        | "auxclick"
+        | "beforecopy"
+        | "beforecut"
+        | "beforeinput"
+        | "beforematch"
+        | "beforepaste"
+        | "beforetoggle"
+        | "beforexrselect"
+        | "blur"
+        | "cancel"
+        | "canplay"
+        | "canplaythrough"
+        | "change"
+        | "click"
+        | "close"
+        | "command"
+        | "contentvisibilityautostatechange"
+        | "contextlost"
+        | "contextmenu"
+        | "contextrestored"
+        | "copy"
+        | "cuechange"
+        | "cut"
+        | "dblclick"
+        | "drag"
+        | "dragend"
+        | "dragenter"
+        | "dragleave"
+        | "dragover"
+        | "dragstart"
+        | "drop"
+        | "durationchange"
+        | "emptied"
+        | "ended"
+        | "error"
+        | "focus"
+        | "focusin"
+        | "focusout"
+        | "formdata"
+        | "fullscreenchange"
+        | "fullscreenerror"
+        | "gotpointercapture"
+        | "input"
+        | "invalid"
+        | "keydown"
+        | "keypress"
+        | "keyup"
+        | "load"
+        | "loadeddata"
+        | "loadedmetadata"
+        | "loadstart"
+        | "lostpointercapture"
+        | "mousedown"
+        | "mouseenter"
+        | "mouseleave"
+        | "mousemove"
+        | "mouseout"
+        | "mouseover"
+        | "mouseup"
+        | "mousewheel"
+        | "paste"
+        | "pause"
+        | "play"
+        | "playing"
+        | "pointercancel"
+        | "pointerdown"
+        | "pointerenter"
+        | "pointerleave"
+        | "pointermove"
+        | "pointerout"
+        | "pointerover"
+        | "pointerrawupdate"
+        | "pointerup"
+        | "progress"
+        | "ratechange"
+        | "reset"
+        | "resize"
+        | "scroll"
+        | "scrollend"
+        | "scrollsnapchange"
+        | "scrollsnapchanging"
+        | "securitypolicyviolation"
+        | "seeked"
+        | "seeking"
+        | "select"
+        | "selectionchange"
+        | "selectstart"
+        | "slotchange"
+        | "stalled"
+        | "submit"
+        | "suspend"
+        | "timeupdate"
+        | "toggle"
+        | "touchcancel"
+        | "touchend"
+        | "touchmove"
+        | "touchstart"
+        | "transitioncancel"
+        | "transitionend"
+        | "transitionrun"
+        | "transitionstart"
+        | "volumechange"
+        | "waiting"
+        | "webkitAnimationEnd"
+        | "webkitAnimationIteration"
+        | "webkitAnimationStart"
+        | "webkitfullscreenchange"
+        | "webkitfullscreenerror"
+        | "webkitTransitionEnd"
+        | "wheel" => ContentAttribute::Element,
+        "begin" | "end" | "repeat" | "beginEvent" | "endEvent" | "repeatEvent" => {
+            ContentAttribute::Svg
+        }
+        _ if WINDOW_FORWARDED.contains(&name) => ContentAttribute::Window,
+        _ => ContentAttribute::None,
+    }
+}
+
 /// A fragment can acquire listeners without passing through the document
 /// parser. Register its attribute before the next listener is appended.
 /// Do not compile source until the handler is read or invoked.
 fn discover_content_handler(page: &PageState, owner: EventTargetRef, type_: &str) {
-    if page.config.sandbox_scripts || matches!(owner, EventTargetRef::Object(_)) {
+    discover_attribute(page, owner, type_, content_attribute(type_));
+}
+
+fn discover_attribute(
+    page: &PageState,
+    owner: EventTargetRef,
+    type_: &str,
+    kind: ContentAttribute,
+) {
+    if kind == ContentAttribute::None
+        || (kind == ContentAttribute::Window && owner != EventTargetRef::Window)
+        || page.config.sandbox_scripts
+        || matches!(owner, EventTargetRef::Object(_))
+    {
         return;
     }
     let node = {
@@ -442,6 +591,9 @@ fn discover_content_handler(page: &PageState, owner: EventTargetRef, type_: &str
         let Some(el) = dom.element(node) else {
             return;
         };
+        if kind == ContentAttribute::Svg && el.name.ns != catpaw_dom::ns!(svg) {
+            return;
+        }
         if !el.attrs.iter().any(|a| {
             a.name.ns.is_empty()
                 && a.name.local.strip_prefix("on").is_some_and(|suffix| {
@@ -472,6 +624,20 @@ pub(crate) fn content_handler_changed(page: &PageState, node: NodeId, attr: &str
     }
     let type_ = handler_type(suffix);
     let target = EventTargetRef::Node(node);
+    match content_attribute(type_) {
+        ContentAttribute::None => return,
+        ContentAttribute::Window if !is_body_like(page, target) => return,
+        ContentAttribute::Svg
+            if !page
+                .dom
+                .borrow()
+                .element(node)
+                .is_some_and(|el| el.name.ns == catpaw_dom::ns!(svg)) =>
+        {
+            return;
+        }
+        _ => {}
+    }
     if windowless_forwarded(page, target, type_) {
         return;
     }
@@ -719,6 +885,7 @@ fn event_path(
 
 #[derive(Clone, Copy)]
 struct DispatchEndpoint {
+    attribute: ContentAttribute,
     target: EventTargetRef,
     related: Option<EventTargetRef>,
     in_shadow: bool,
@@ -733,8 +900,8 @@ fn invoke(
     capture: bool,
     endpoint: DispatchEndpoint,
 ) {
-    if !capture {
-        discover_content_handler(cx.page, current, type_);
+    if !capture && endpoint.attribute != ContentAttribute::None {
+        discover_attribute(cx.page, current, type_, endpoint.attribute);
     }
     let listeners: smallvec::SmallVec<[Listener; 1]> = cx
         .page
@@ -1011,7 +1178,9 @@ fn dispatch_path(
     } else {
         Vec::new()
     };
+    let attribute = content_attribute(&type_);
     let endpoint = |index: usize, seen| DispatchEndpoint {
+        attribute,
         target: legacy_target.unwrap_or(seen),
         related: adjusted.get(index).copied(),
         in_shadow: shadows

@@ -1141,6 +1141,25 @@ impl web::RangeImpl for Web {
             }
         };
         let fragment = element::parse_fragment_for(cx, &string, context);
+        // Only the new contextual fragment's ordinary descendants are
+        // eligible for preparation. A template's separate content tree
+        // stays inert. Normal connection, policy and type checks still
+        // happen in the script insertion steps.
+        let scripts = {
+            let dom = cx.dom();
+            dom.descendants(fragment)
+                .filter(|&id| crate::scripting::is_script(&dom, id))
+                .collect::<Vec<_>>()
+        };
+        if !scripts.is_empty() {
+            let mut dom = cx.dom_mut();
+            for id in scripts {
+                if let Some(el) = dom.element_mut(id) {
+                    el.script_already_started = false;
+                    el.script_force_async = true;
+                }
+            }
+        }
         Ok(fragment)
     }
 

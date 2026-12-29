@@ -16131,3 +16131,340 @@ fn custom_upgrades_still_invalidate_defined_style_and_geometry() {
     ]);
     assert_eq!(result, json!([[false, 10, true], [true, 24, true], true]));
 }
+
+#[test]
+fn repeated_dom_reads_follow_text_attribute_and_node_identity_changes() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<div id=sample data-key=before><span>initial</span></div>"###,
+        "--script",
+        r###"
+        (()=>{
+            const box=document.getElementById("sample"), span=box.firstChild;
+            function read(name){return [box.getAttribute(name),box.textContent]}
+            const seen=[read('data-key'),read('data-key')];
+            box.dataset.key="after";
+            span.firstChild.data="changed";
+            seen.push(read('DATA-KEY'));
+            const attr=box.getAttributeNode('data-key');
+            attr.value='from-node';seen.push(read('data-key'));
+            box.removeAttribute('data-key');
+            seen.push(read('data-key'),read('data-key'));
+            let n=0;
+            const key={toString(){box.setAttribute('data-key',String(++n));span.textContent='step'+n;return 'data-key'}};
+            seen.push(read(key),read(key));
+            span.remove();seen.push(read('data-key'));
+            box.appendChild(span);seen.push(read('data-key'));
+            const original=Element.prototype.getAttribute;
+            Object.defineProperty(box,'getAttribute',{value(){return 'patched'},configurable:true});
+            seen.push(read('data-key'),original.call(box,'data-key'));
+            const second=box.cloneNode(true);
+            second.setAttribute('data-key','clone');second.lastChild.textContent='copy';
+            seen.push(original.call(box,'data-key'),second.getAttribute('data-key'),box.textContent,second.textContent);
+            return seen;
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            ["before", "initial"],
+            ["before", "initial"],
+            ["after", "changed"],
+            ["from-node", "changed"],
+            [null, "changed"],
+            [null, "changed"],
+            ["1", "step1"],
+            ["2", "step2"],
+            ["2", ""],
+            ["2", "step2"],
+            ["patched", "step2"],
+            "2",
+            "2",
+            "clone",
+            "step2",
+            "copy"
+        ])
+    );
+}
+
+#[test]
+fn literal_bitwise_operations_keep_conversions_branch_order_and_result_values() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (()=>{
+          function branch(x){
+             const out=[];
+             if(x&2)out.push(1);
+             if(!(x&2))out.push(2);
+             if((x&7)===0)out.push(3);
+             if((x&7)!=0)out.push(4);
+             if((x&0)==0 && (x&1)!==0)out.push(5);
+             return [out.join(),(x&6)||13,x|4,x^1,x<<35,x>>33,x>>>1];
+          }
+          const calls=[];
+          const obj={valueOf(){calls.push('convert');return 3}};
+          const log=[];
+          for(const input of [0,2,-1,1.9,"5",null,undefined,NaN]){
+             const k=branch(input),rhs=[2,6,4,1,35,33,1];
+             if(k[1]!==((input&rhs[1])||13)||k[2]!== (input|rhs[2])||
+                k[3]!== (input^rhs[3]) || k[4]!== (input<<rhs[4]) ||
+                k[5]!== (input>>rhs[5]) || k[6]!== (input>>>rhs[6])) throw Error('numeric mismatch');
+             log.push(k[0]);
+          }
+          const converted=branch(obj);
+          function probe(x){if(x&0)return 1;return 0}
+          for(const bad of [2n,Symbol(),{valueOf(){throw new RangeError()}}]){
+             try{probe(bad)}catch(e){log.push(e.name)}
+          }
+          return [log,calls.length,converted];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            [
+                "2,3",
+                "1,4",
+                "1,4,5",
+                "2,4,5",
+                "2,4,5",
+                "2,3",
+                "2,3",
+                "2,3",
+                "TypeError",
+                "TypeError",
+                "RangeError"
+            ],
+            12,
+            ["1,4,5", 2, 7, 2, 24, 1, 1]
+        ])
+    );
+}
+
+#[test]
+fn document_named_reads_preserve_override_order_accessors_and_user_proxies() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<title>local</title><body>"###,
+        "--script",
+        r###"
+        (()=>{
+         const f=document.createElement("form"), original=document.createElement;
+         const out=[typeof original,document.alpha===undefined];
+         f.name='createElement';document.body.appendChild(f);
+         out.push(document.createElement===f);
+         f.name='alpha';
+         out.push(document.alpha===f, document.createElement===original,original.call(document,"B").localName);
+         f.remove();
+         let reads=0;
+         Object.defineProperty(document,"alpha",{get(){reads++;return 203},configurable:true});
+         out.push(document.alpha,document.alpha,reads);
+         delete document.alpha;
+         const events=[];
+         const proxy=new Proxy(document,{get(t,k){events.push(String(k));return Reflect.get(t,k,t)}});
+         out.push(proxy.title,events.join(),document.alpha===undefined);
+         return out;
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            "function", true, true, true, true, "b", 203, 203, 2, "local", "title", true
+        ])
+    );
+}
+
+#[test]
+fn contextual_scripts_run_once_on_connection_and_inner_html_remains_inert() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body><main></main>"###,
+        "--script",
+        r###"
+        (()=>{
+          const pos=document.createRange(),box=document.querySelector('main');
+          pos.selectNodeContents(box);
+          window.trace=[];
+          const fragment=pos.createContextualFragment('<section><script>trace.push("range")<\/script></section>');
+          const script=fragment.firstChild.firstChild;
+          const out=[script.async,trace.length];
+          box.appendChild(fragment);
+          out.push(trace.join());
+          script.remove();box.appendChild(script);
+          box.innerHTML='<script>trace.push("html")<\/script>';
+          out.push(trace.join());
+          const another=pos.createContextualFragment('<template><script>trace.push("template")<\/script></template>');
+          box.appendChild(another);
+          out.push(trace.join());return out;
+        })()
+    "###,
+    ]);
+    assert_eq!(result, json!([true, 0, "range", "range", "range"]));
+}
+
+#[test]
+fn cssom_repeated_values_respect_priority_order_and_noop_mutations() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (()=>{
+        const node=document.createElement('div'),s=node.style;
+        s.cssText='color:red; width:4px; margin-left:8px; margin-inline-start:6px';
+        document.body.appendChild(node);s.setProperty('color','red','important');
+        const o=new MutationObserver(()=>{});
+        o.observe(node,{attributes:true,attributeOldValue:true});
+        s.color='blue'; const a=[s.color,s.getPropertyPriority("color"),s[0],o.takeRecords().length];
+        s.color='blue'; a.push(o.takeRecords().length);
+        s.setProperty("color","blue","important");a.push(s.color,s.getPropertyPriority("color"),o.takeRecords().length);
+        s.setProperty("color","blue"); a.push(s.getPropertyPriority("color"),s[0],o.takeRecords().length);
+        s.marginLeft="8px";a.push(s[2],s[3],getComputedStyle(node).marginLeft,o.takeRecords().length);
+        s.setProperty('width','','bad'); a.push(s.width);
+        s.color='   '; a.push(s.color);
+        const b=document.createElement('b'); b.style.color='blue'; b.style.width='3px'; b.style.color='red'; b.style.color='blue';
+        a.push(b.style.color,b.style.width,s.width);
+        return a;
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            "blue",
+            "",
+            "color",
+            1,
+            0,
+            "blue",
+            "important",
+            1,
+            "",
+            "color",
+            1,
+            "margin-inline-start",
+            "margin-left",
+            "8px",
+            1,
+            "4px",
+            "blue",
+            "blue",
+            "3px",
+            "4px"
+        ])
+    );
+}
+
+#[test]
+fn form_event_constructors_read_dictionaries_in_order_and_keep_subclass_identity() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (()=>{
+        const order=[],btn=document.createElement('button'),data=new FormData();
+        data.append("key","one");
+        class Addition extends FormDataEvent {}
+        const e=new Addition("entry",{
+        get bubbles(){order.push(1);return true},get cancelable(){order.push(2);return false},
+        get composed(){order.push(3);return true},get formData(){order.push(4);return data}
+        });
+        const s=new SubmitEvent("send",{submitter:btn,cancelable:true});
+        let seen=false;btn.addEventListener("send",v=>{seen=v===s&&v.submitter===btn;v.preventDefault()});
+        const errors=[];
+        for(const f of [()=>new SubmitEvent('send',{submitter:document}),()=>new FormDataEvent('bad'),()=>new FormDataEvent('bad',{formData:{}}),()=>SubmitEvent('send')]) {
+        try{f()}catch(err){errors.push(err.name)}}
+        return [order,e instanceof Addition,e instanceof Event,e.formData===data,e.bubbles,e.cancelable,e.composed,e.isTrusted,e.formData.get("key"),new SubmitEvent("send").submitter,btn.dispatchEvent(s),seen,SubmitEvent.length,FormDataEvent.length,errors];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            [1, 2, 3, 4],
+            true,
+            true,
+            true,
+            true,
+            false,
+            true,
+            false,
+            "one",
+            null,
+            false,
+            true,
+            1,
+            2,
+            ["TypeError", "TypeError", "TypeError", "TypeError"]
+        ])
+    );
+}
+
+#[test]
+fn default_flow_styles_and_heading_margins_are_visible_to_script() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<!doctype html><div style='text-indent:100px'><table></table></div><h4></h4><h5></h5><h6></h6><hr><search></search><slot></slot>"###,
+        "--script",
+        r###"
+        (()=>{const read=(el,key)=>getComputedStyle(document.querySelector(el))[key];return [read('table','textIndent'),read('h4','marginTop'),read('h5','marginBottom'),read('h6','marginTop'),read('search','unicodeBidi'),read('hr','unicodeBidi'),read('slot','display')]})().map((v,i)=>i>=1&&i<=3?Math.round(parseFloat(v)):v)
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!(["0px", 21, 22, 25, "isolate", "isolate", "contents"])
+    );
+}
+
+#[test]
+fn only_event_handler_attributes_create_inline_listeners() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body><div id="source" oncustom="trace.push('custom')" onflash="trace.push('flash')" onclick="trace.push('click')" onwebkitanimationstart="trace.push('legacy')" onfocusin="trace.push('focusin')" onwheel="trace.push('wheel')" onhashchange="trace.push('hashchange')"></div></body>"###,
+        "--script",
+        r###"
+        (()=>{
+        const tgt=document.getElementById("source");
+        const out=window.trace=[];
+        for(const type of ["custom","flash","click","webkitAnimationStart","focusin","wheel","hashchange"]){
+          tgt.addEventListener(type,()=>out.push("listen:"+type));
+          tgt.dispatchEvent(new Event(type,{bubbles:true}));
+        }
+        tgt.setAttribute("onother","trace.push('bad')");
+        tgt.dispatchEvent(new CustomEvent("other"));
+        return out;
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            "listen:custom",
+            "listen:flash",
+            "click",
+            "listen:click",
+            "legacy",
+            "listen:webkitAnimationStart",
+            "focusin",
+            "listen:focusin",
+            "wheel",
+            "listen:wheel",
+            "listen:hashchange"
+        ])
+    );
+}

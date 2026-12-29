@@ -80,6 +80,23 @@ impl ByteCompiler<'_> {
         dst: &Register,
         lhs: RegisterOperand,
     ) {
+        use crate::vm::opcode::Opcode;
+        use boa_ast::expression::literal::LiteralKind;
+        if let Expression::Literal(number) = rhs_expr.flatten()
+            && let LiteralKind::Int(literal) = number.kind()
+        {
+            let code = match op {
+                BitwiseOp::And => Opcode::BitAnd,
+                BitwiseOp::Or => Opcode::BitOr,
+                BitwiseOp::Xor => Opcode::BitXor,
+                BitwiseOp::Shl => Opcode::ShiftLeft,
+                BitwiseOp::Shr => Opcode::ShiftRight,
+                BitwiseOp::UShr => Opcode::UnsignedShiftRight,
+            };
+            self.bytecode
+                .emit_bitwise_literal(dst.variable(), lhs, code as u8, *literal);
+            return;
+        }
         self.compile_expr_operand(rhs_expr, |self_, rhs| {
             let bytecode = &mut self_.bytecode;
             match op {

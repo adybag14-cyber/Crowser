@@ -482,6 +482,18 @@ impl CodeBlock {
                 format!("pattern:{pattern_index}, flags:{flags_index}, dst:{dst}")
             }
             Instruction::Jump { address } => format!("address:{address}"),
+            Instruction::BitwiseLiteral {
+                dst,
+                lhs,
+                operator,
+                literal,
+            } => format!("dst:{dst}, lhs:{lhs}, op:{operator}, literal:{literal}"),
+            Instruction::JumpIfMask {
+                address,
+                value,
+                mask,
+                nonzero,
+            } => format!("value:{value}, mask:{mask}, nonzero:{nonzero}, address:{address}"),
             Instruction::JumpIfInteger {
                 address,
                 value,
@@ -964,9 +976,7 @@ impl CodeBlock {
             | Instruction::Reserved33
             | Instruction::Reserved34
             | Instruction::Reserved35
-            | Instruction::Reserved36
-            | Instruction::Reserved37
-            | Instruction::Reserved38 => unreachable!("Reserved opcodes are unreachable"),
+            | Instruction::Reserved36 => unreachable!("Reserved opcodes are unreachable"),
         }
     }
 }

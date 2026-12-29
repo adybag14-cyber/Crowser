@@ -322,6 +322,12 @@ fn traverse_local(cx: &mut Cx<'_>, delta: i32) {
             entry.scroll,
         )
     };
+    // A valid local history traversal supersedes the outstanding
+    // navigation of this document. Cancel only this frame's pending
+    // navigation, after destination and sandbox checks have succeeded.
+    // Do this before popstate can schedule a new destination.
+    cx.page.navigation.borrow_mut().take();
+    cx.page.frames.stop_navigation();
     set_document_url(cx, &new_url);
     crate::fragment::navigate(cx, restore && scroll.is_none());
 

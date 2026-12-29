@@ -305,6 +305,23 @@ fn edit<R>(
     }
 }
 
+fn set_value(
+    cx: &mut Cx<'_>,
+    this: ObjectId,
+    property: &str,
+    value: &str,
+    important: bool,
+) -> Fallible<()> {
+    let page = cx.page;
+    edit(cx, this, |style| {
+        let mut cache = page.styles.inline_values.borrow_mut();
+        (
+            style.set_cached(property, value, important, Some(&mut cache)),
+            (),
+        )
+    })
+}
+
 /// The CSS property a property attribute name refers to.
 fn attribute_property(name: &str) -> Option<String> {
     idl_to_css_property(name)
@@ -380,7 +397,7 @@ impl web::CSSStyleDeclarationImpl for Web {
         if !priority.is_empty() && !important {
             return Ok(());
         }
-        edit(cx, this, |s| (s.set(&property, &value, important), ()))
+        set_value(cx, this, &property, &value, important)
     }
 
     fn remove_property(cx: &mut Cx<'_>, this: ObjectId, property: String) -> Fallible<String> {
@@ -410,7 +427,7 @@ impl web::CSSStylePropertiesImpl for Web {
     }
 
     fn set_css_float(cx: &mut Cx<'_>, this: ObjectId, value: String) -> Fallible<()> {
-        edit(cx, this, |s| (s.set("float", &value, false), ()))
+        set_value(cx, this, "float", &value, false)
     }
 
     fn named_get(cx: &mut Cx<'_>, this: ObjectId, name: &str) -> Fallible<Option<String>> {
@@ -430,7 +447,7 @@ impl web::CSSStylePropertiesImpl for Web {
         let Some(property) = attribute_property(name) else {
             return Ok(());
         };
-        edit(cx, this, |s| (s.set(&property, &value, false), ()))
+        set_value(cx, this, &property, &value, false)
     }
 }
 

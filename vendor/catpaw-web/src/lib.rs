@@ -118,7 +118,7 @@ pub use collections::{
     table_collection,
 };
 pub use collections::{fieldset_elements, fieldset_form, static_node_list};
-pub use document::create_cdata_section;
+pub use document::{create_cdata_section, known_unnamed_document};
 pub use element::{TokenListObject, interface_for_node};
 pub use fetch::{clone_with_tee, existing_body_stream, set_body_stream};
 pub use forms::{form_indexed, form_named, form_names, initialize_option, set_option_at};

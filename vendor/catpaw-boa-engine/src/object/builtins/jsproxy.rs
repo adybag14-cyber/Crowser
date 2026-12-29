@@ -33,6 +33,13 @@ impl JsProxy {
         JsProxyBuilder::new(target)
     }
 
+    /// Recover the private object of a native host proxy in the same
+    /// realm. Returns None for author proxies and revoked wrappers.
+    #[must_use]
+    pub fn host_target(&self, context: &Context) -> Option<JsObject> {
+        Proxy::host_target(&self.inner, context)
+    }
+
     /// Create a [`JsProxy`] from a [`JsObject`], if the object is not a `Proxy` throw a
     /// `TypeError`.
     #[inline]

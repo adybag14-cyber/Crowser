@@ -6,8 +6,9 @@
 
 use selectors::matching::QuirksMode;
 use style::properties::{
-    Importance, PropertyDeclarationBlock, PropertyId, SourcePropertyDeclaration,
-    parse_one_declaration_into, parse_style_attribute,
+    Importance, PropertyDeclaration, PropertyDeclarationBlock, PropertyId,
+    SourcePropertyDeclaration, SourcePropertyDeclarationUpdate, parse_one_declaration_into,
+    parse_style_attribute,
 };
 use style::servo_arc::Arc;
 use style::stylesheets::{CssRuleType, Origin, UrlExtraData};
@@ -67,6 +68,11 @@ pub fn idl_to_css_property(name: &str) -> Option<String> {
         .is_ok()
         .then_some(css)
 }
+
+/// Short, already parsed values in the fixed CSSOM parsing context. The
+/// owner is one page. Entries never refer to a node or a declaration block.
+#[derive(Default)]
+pub struct InlineValues(Vec<(String, String, PropertyDeclaration)>);
 
 /// The declarations of one `style` attribute.
 pub struct InlineStyle(PropertyDeclarationBlock);
@@ -133,10 +139,39 @@ impl InlineStyle {
     /// Sets `property` to `value`; an empty value removes it. Returns
     /// whether the block changed (an invalid value changes nothing).
     pub fn set(&mut self, property: &str, value: &str, important: bool) -> bool {
+        self.set_cached(property, value, important, None)
+    }
+
+    pub fn set_cached(
+        &mut self,
+        property: &str,
+        value: &str,
+        important: bool,
+        cache: Option<&mut InlineValues>,
+    ) -> bool {
+        let importance = if important {
+            Importance::Important
+        } else {
+            Importance::Normal
+        };
+        let cache = cache
+            .filter(|_| property.len() <= 64 && value.len() <= 96 && !property.starts_with("--"));
+        if let Some(values) = &cache
+            && let Some((_, _, decl)) = values
+                .0
+                .iter()
+                .rev()
+                .find(|(p, v, _)| p == property && v == value)
+        {
+            return self.apply(
+                &mut SourcePropertyDeclaration::with_one(decl.clone()),
+                importance,
+            );
+        }
         let Some(id) = property_id(property) else {
             return false;
         };
-        if value.trim().is_empty() {
+        if value.is_empty() {
             return self.remove_id(&id);
         }
         let mut declarations = SourcePropertyDeclaration::default();
@@ -156,12 +191,36 @@ impl InlineStyle {
         if parsed.is_err() {
             return false;
         }
-        let importance = if important {
-            Importance::Important
-        } else {
-            Importance::Normal
-        };
-        self.0.extend(declarations.drain(), importance)
+        if let Some(values) = cache
+            && let [decl] = declarations.declarations.as_slice()
+        {
+            if values.0.len() >= 16 {
+                values.0.clear();
+            }
+            values
+                .0
+                .push((property.to_owned(), value.to_owned(), decl.clone()));
+        }
+        self.apply(&mut declarations, importance)
+    }
+
+    // CSSOM setters replace even important declarations. Keep existing
+    // order unless a conflicting logical or physical property intervenes.
+    fn apply(
+        &mut self,
+        declarations: &mut SourcePropertyDeclaration,
+        importance: Importance,
+    ) -> bool {
+        let mut updates = SourcePropertyDeclarationUpdate::default();
+        if !self
+            .0
+            .prepare_for_update(declarations, importance, &mut updates)
+        {
+            return false;
+        }
+        self.0
+            .update(declarations.drain(), importance, &mut updates);
+        true
     }
 
     fn remove_id(&mut self, id: &PropertyId) -> bool {
@@ -207,6 +266,22 @@ mod tests {
         assert!(is_supported_property("DISPLAY"));
         assert!(is_supported_property("--anything"));
         assert!(!is_supported_property("nonsense"));
+    }
+
+    #[test]
+    fn repeated_values_use_each_blocks_priority_and_order() {
+        let mut cache = InlineValues::default();
+        for _ in 0..2 {
+            let mut style = InlineStyle::parse("color: red !important; width: 3px");
+            assert!(style.set_cached("color", "blue", false, Some(&mut cache)));
+            assert_eq!(style.css_text(), "color: blue; width: 3px;");
+            assert!(!style.set_cached("color", "blue", false, Some(&mut cache)));
+            assert!(style.set_cached("color", "blue", true, Some(&mut cache)));
+            assert_eq!(style.priority("color"), "important");
+            assert!(style.set_cached("margin", "1px 2px", false, Some(&mut cache)));
+            assert_eq!(style.get("margin-right"), "2px");
+        }
+        assert_eq!(cache.0.len(), 1);
     }
 
     #[test]

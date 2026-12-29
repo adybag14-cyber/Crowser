@@ -1355,7 +1355,15 @@ impl web::ParentNodeImpl for Web {
 
     fn last_element_child(cx: &mut Cx<'_>, this: NodeId) -> Fallible<Option<NodeId>> {
         check(cx, this)?;
-        Ok(cx.dom().child_elements(this).last())
+        let dom = cx.dom();
+        let mut child = dom.last_child(this);
+        while let Some(id) = child {
+            if dom.is_element(id) {
+                return Ok(child);
+            }
+            child = dom.prev_sibling(id);
+        }
+        Ok(None)
     }
 
     fn child_element_count(cx: &mut Cx<'_>, this: NodeId) -> Fallible<u32> {

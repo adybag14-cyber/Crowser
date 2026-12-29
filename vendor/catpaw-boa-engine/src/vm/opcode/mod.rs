@@ -2329,10 +2329,10 @@ generate_opcodes! {
     Reserved35 => Reserved,
     /// Reserved [`Opcode`].
     Reserved36 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved37 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved38 => Reserved,
+    /// A bitwise operation with a literal integer right-hand operand.
+    BitwiseLiteral {dst:RegisterOperand,lhs:RegisterOperand,operator:u8,literal:i32},
+    /// Test whether a bit mask is zero without materializing a comparison.
+    JumpIfMask {address:Address,value:RegisterOperand,mask:i32,nonzero:u8},
     /// Test a small integer literal without loading it into a register.
     JumpIfInteger {address:Address,value:RegisterOperand, comparison:u8, literal:i8, expected:u8},
     /// Read a nonlocal binding into the operand stack for a call.

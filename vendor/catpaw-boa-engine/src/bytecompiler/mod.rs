@@ -1254,6 +1254,29 @@ impl<'ctx> ByteCompiler<'ctx> {
         }
     }
 
+    /// Lower a mask only in a condition. Logical expressions that
+    /// return an operand must still return the full Number.
+    fn mask_branch(&mut self, test: &Binary, nonzero: bool) -> Option<Label> {
+        use boa_ast::expression::{literal::LiteralKind, operator::binary::BitwiseOp};
+        if let BinaryOp::Bitwise(BitwiseOp::And) = test.op()
+            && let Expression::Literal(rhs) = test.rhs().flatten()
+            && let LiteralKind::Int(mask) = rhs.kind()
+        {
+            let mut index = Self::DUMMY_ADDRESS;
+            self.compile_expr_operand(test.lhs(), |compiler, value| {
+                index = compiler.next_opcode_location();
+                compiler.bytecode.emit_jump_if_mask(
+                    Self::DUMMY_ADDRESS,
+                    value,
+                    *mask,
+                    u8::from(nonzero),
+                );
+            });
+            return Some(Label { index });
+        }
+        None
+    }
+
     fn branch_on(
         &mut self,
         condition: &Expression,
@@ -1271,6 +1294,9 @@ impl<'ctx> ByteCompiler<'ctx> {
         }
 
         if let Expression::Binary(binary) = test {
+            if let Some(branch) = self.mask_branch(binary, expected) {
+                return branch;
+            }
             match binary.op() {
                 BinaryOp::Logical(op @ (LogicalOp::And | LogicalOp::Or)) => {
                     let stop = matches!(op, LogicalOp::Or);
@@ -1439,6 +1465,14 @@ impl<'ctx> ByteCompiler<'ctx> {
             && let Ok(number) = i8::try_from(*number)
         {
             use crate::vm::opcode::Opcode;
+            if number == 0
+                && matches!(op, StrictEqual | StrictNotEqual | Equal | NotEqual)
+                && let Expression::Binary(mask) = binary.lhs().flatten()
+                && let Some(branch) =
+                    self.mask_branch(mask, expected != matches!(op, StrictEqual | Equal))
+            {
+                return Some(branch);
+            }
             let (relation, wanted) = match op {
                 StrictEqual => (Opcode::StrictEq, expected),
                 StrictNotEqual => (Opcode::StrictEq, !expected),

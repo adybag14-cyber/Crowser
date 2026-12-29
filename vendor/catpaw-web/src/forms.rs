@@ -655,6 +655,9 @@ pub(crate) fn construct_data(
     let result = file_api::entry_list(cx, form, submitter, encoding).map(|entries| {
         let form_data = file_api::form_data_object(cx.page, entries);
         cx.pin(form_data);
+        // A listener may keep the event after the submitter releases the
+        // entry list. Event::held releases this second pin on collection.
+        cx.pin(form_data);
         let mut event = Event::new("formdata", true, false, cx.page.clock.peek());
         event.iface = InterfaceId::FormDataEvent;
         event.trusted = true;

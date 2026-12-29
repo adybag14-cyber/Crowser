@@ -1215,6 +1215,27 @@ impl StyleEngine {
         data.styles.get_primary().cloned()
     }
 
+    /// Read the primary style and check the three generated-content
+    /// pseudos that can change a plain flow box under one table borrow.
+    pub fn plain_flow_style(&self, id: NodeId) -> Option<Arc<ComputedValues>> {
+        let slot = self.table.slot(id)?;
+        if !slot.has_data.load(Ordering::SeqCst) {
+            return None;
+        }
+        let data = slot.data.borrow();
+        if [
+            PseudoElement::Before,
+            PseudoElement::After,
+            PseudoElement::FirstLetter,
+        ]
+        .iter()
+        .any(|kind| data.styles.pseudos.get(kind).is_some())
+        {
+            return None;
+        }
+        data.styles.get_primary().cloned()
+    }
+
     /// `display: none` on the element, or membership in a `display: none`
     /// subtree (Stylo does not style those, so a connected element without
     /// style data is hidden).

@@ -475,3 +475,33 @@ impl Operation for JumpIfInteger {
     const INSTRUCTION: &'static str = "INST - JumpIfInteger";
     const COST: u8 = 3;
 }
+
+/// Branch on the numerical result of an AND with a constant mask.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct JumpIfMask;
+
+impl JumpIfMask {
+    #[inline(always)]
+    pub(crate) fn operation(
+        (address, value, mask, nonzero): (Address, RegisterOperand, i32, u8),
+        context: &mut Context,
+    ) -> JsResult<()> {
+        let left = context.vm.get_register(value.into());
+        let set = if let Some(n) = left.as_i32() {
+            n & mask != 0
+        } else {
+            left.clone()
+                .bitand(&crate::JsValue::from(mask), context)?
+                .to_boolean()
+        };
+        if set == (nonzero != 0) {
+            context.vm.frame_mut().pc = address.as_u32();
+        }
+        Ok(())
+    }
+}
+impl Operation for JumpIfMask {
+    const NAME: &'static str = "JumpIfMask";
+    const INSTRUCTION: &'static str = "INST - JumpIfMask";
+    const COST: u8 = 5;
+}

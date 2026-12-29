@@ -272,6 +272,82 @@ pub(crate) fn exception_constants(ctx: &mut Context, rt: &Runtime) -> JsResult<(
     Ok(())
 }
 
+/// Small primitive results can be read repeatedly during a script turn.
+/// Numeric keys include their arena generation. A DOM write invalidates
+/// the whole stamp, including descendant text and namespace changes.
+#[derive(Default)]
+struct DomReads {
+    version: u64,
+    records: rustc_hash::FxHashMap<NodeId, NodeReads>,
+}
+
+#[derive(Default)]
+struct NodeReads {
+    attribute: Option<(JsString, JsValue)>,
+    text: Option<JsValue>,
+}
+
+fn dom_read(original: NativeFunctionPointer, attribute: bool) -> NativeFunction {
+    NativeFunction::from_copy_closure(move |this, args, ctx| {
+        let Some(Native::Node(id, iface)) = this.as_object().as_ref().and_then(direct_native)
+        else {
+            return original(this, args, ctx);
+        };
+        let name = if attribute {
+            let Some(name) = args.first().and_then(JsValue::as_string) else {
+                return original(this, args, ctx);
+            };
+            // Coercions can mutate the DOM. Only already primitive names qualify.
+            if !iface.is_a(I::Element) || name.len() > 64 {
+                return original(this, args, ctx);
+            }
+            Some(name)
+        } else {
+            None
+        };
+        let rt = runtime(ctx);
+        let version = rt.page.dom.borrow().version();
+        {
+            let cache = rt.dom_reads.borrow();
+            if cache.version == version
+                && let Some(record) = cache.records.get(&id)
+            {
+                let found = match &name {
+                    Some(name) => record
+                        .attribute
+                        .as_ref()
+                        .filter(|(key, _)| key == name)
+                        .map(|(_, v)| v),
+                    None => record.text.as_ref(),
+                };
+                if let Some(value) = found {
+                    return Ok(value.clone());
+                }
+            }
+        }
+        let value = original(this, args, ctx)?;
+        if (value.is_null() || value.as_string().is_some_and(|s| s.len() <= 256))
+            && version == rt.page.dom.borrow().version()
+        {
+            let mut cache = rt.dom_reads.borrow_mut();
+            if cache.version != version {
+                cache.records.clear();
+                cache.version = version;
+            }
+            // Bound both memory and the cost of dropping invalid entries.
+            if cache.records.len() < 4096 {
+                let record = cache.records.entry(id).or_default();
+                if let Some(name) = name {
+                    record.attribute = Some((name, value.clone()));
+                } else {
+                    record.text = Some(value.clone());
+                }
+            }
+        }
+        Ok(value)
+    })
+}
+
 /// Per-page binding state, shared by everything that runs in the page's
 /// context.
 pub struct Runtime {
@@ -279,6 +355,7 @@ pub struct Runtime {
     print_function: RefCell<Option<JsObject>>,
     trusted_getter: RefCell<Option<JsObject>>,
     list_lengths: RefCell<Vec<(I, JsObject)>>,
+    dom_reads: RefCell<DomReads>,
     pub jobs: Rc<Jobs>,
     pub(crate) context: RefCell<std::rc::Weak<RefCell<Context>>>,
     pub(crate) main_world: RefCell<std::rc::Weak<RefCell<Context>>>,
@@ -451,6 +528,7 @@ impl Runtime {
             print_function: Default::default(),
             trusted_getter: RefCell::new(None),
             list_lengths: RefCell::new(Vec::new()),
+            dom_reads: Default::default(),
             page,
             jobs,
             context: Default::default(),
@@ -580,7 +658,10 @@ impl Runtime {
         }
         // A legacy platform object: the wrapper script sees is a proxy
         // whose `get` trap hands out the real wrapper for our symbol.
-        if JsProxy::from_object(obj.clone()).is_ok() {
+        if let Ok(proxy) = JsProxy::from_object(obj.clone()) {
+            if let Some(target) = proxy.host_target(ctx) {
+                return direct_native(&target);
+            }
             let target = obj.get(self.target_symbol.clone(), ctx).ok()?.as_object()?;
             return direct_native(&target);
         }
@@ -1655,6 +1736,52 @@ fn convert_record<T>(
     Ok(out)
 }
 
+/// Read inherited EventInit members before the derived member, including
+/// observable dictionary getters. The event retains the original object.
+fn form_event_ctor(
+    iface: I,
+    target: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    use catpaw_web::events::{Event, EventData};
+    use catpaw_web::generated::EventInit;
+    require_new(target, iface.name())?;
+    require_args(
+        args,
+        if iface == I::FormDataEvent { 2 } else { 1 },
+        iface.name(),
+    )?;
+    let name = string_from_js(&args[0], ctx)?;
+    let options = arg(args, 1);
+    let flags = EventInit::from_js(options, ctx)?;
+    let dict = dictionary_object(options, iface.name())?;
+    let data = if iface == I::SubmitEvent {
+        let submitter = dictionary_member(&dict, "submitter", ctx)?
+            .filter(|v| !v.is_null())
+            .map(|v| node_from_js(&v, I::HTMLElement, ctx))
+            .transpose()?;
+        EventData::Submit { submitter }
+    } else {
+        let value = dictionary_member(&dict, "formData", ctx)?
+            .ok_or_else(|| type_error("FormDataEvent requires formData"))?;
+        EventData::FormData {
+            form_data: object_from_js(&value, I::FormData, ctx)?,
+        }
+    };
+    let id = with_cx(ctx, |cx| {
+        if let EventData::FormData { form_data } = &data {
+            cx.pin(*form_data);
+        }
+        let mut event = Event::new(name, flags.bubbles, flags.cancelable, cx.page.clock.now());
+        event.iface = iface;
+        event.composed = flags.composed;
+        event.data = data;
+        cx.page.alloc(event)
+    });
+    wrap_constructed_object(id, target, iface, ctx)
+}
+
 /// Web IDL converts record keys before reading their values. Headers
 /// use ByteString for both, unlike URLSearchParams' USVString records.
 fn headers_ctor(target: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -2153,6 +2280,31 @@ fn legacy_lookup(
         }
         return None;
     }
+    // A document lets its supported names shadow even the prototype.
+    // Resolve the active name first and keep the same receiver as trap_get.
+    // Ordinary expandos and author accessors are read on every miss.
+    let node_wrapper = target
+        .downcast_ref::<NodeWrapper>()
+        .map(|w| (w.id, w.iface));
+    if let PropertyKey::String(name) = key
+        && let Some((node, iface)) = node_wrapper
+        && iface.is_a(I::Document)
+    {
+        let rt = runtime(ctx);
+        let def = rt.exotic(iface)?;
+        if !def.override_builtins || def.indexed_get.is_some() {
+            return None;
+        }
+        let named = def.named_get?;
+        if !catpaw_web::known_unnamed_document(&rt.page, node) {
+            match named(Handle::Node(node), &name.to_std_string_lossy(), ctx) {
+                Ok(None) => {}
+                Ok(Some(value)) => return Some(Ok(value)),
+                Err(error) => return Some(Err(error)),
+            }
+        }
+        return Some(target.get(key.clone(), ctx));
+    }
     let (handle, iface) = {
         let wrapper = target.downcast_ref::<ObjectWrapper>()?;
         (Handle::Object(wrapper.id), wrapper.iface)
@@ -2578,13 +2730,23 @@ fn define_attr(ctx: &Context, holder: &JsObject, attr: &AttrDef) {
 }
 
 fn define_attr_flags(ctx: &Context, holder: &JsObject, attr: &AttrDef, configurable: bool) {
-    let getter = function(
+    define_attr_getter(
         ctx,
+        holder,
+        attr,
+        configurable,
         NativeFunction::from_fn_ptr(attr.getter),
-        &format!("get {}", attr.name),
-        0,
-        false,
     );
+}
+
+fn define_attr_getter(
+    ctx: &Context,
+    holder: &JsObject,
+    attr: &AttrDef,
+    configurable: bool,
+    native: NativeFunction,
+) {
+    let getter = function(ctx, native, &format!("get {}", attr.name), 0, false);
     let mut descriptor = PropertyDescriptor::builder()
         .get(getter)
         .enumerable(true)
@@ -2603,7 +2765,9 @@ fn define_attr_flags(ctx: &Context, holder: &JsObject, attr: &AttrDef, configura
 }
 
 fn define_op(ctx: &Context, holder: &JsObject, op: &OpDef) {
-    let native = if op.name == "reportError" {
+    let native = if op.name == "getAttribute" {
+        dom_read(op.func, true)
+    } else if op.name == "reportError" {
         let func = op.func;
         NativeFunction::from_copy_closure(move |this, args, ctx| {
             if !this.is_null_or_undefined()
@@ -3066,6 +3230,10 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
                     .configurable(true)
                     .build(),
             );
+            continue;
+        }
+        if def.id == I::Node && attr.name == "textContent" {
+            define_attr_getter(ctx, member_holder, attr, true, dom_read(attr.getter, false));
             continue;
         }
         if def.id == I::Node && attribute_node::getter(ctx, member_holder, attr) {
@@ -4419,6 +4587,10 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
                 });
                 wrap_constructed_object(id, target, I::DOMRectReadOnly, ctx)
             }
+        } else if def.id == I::SubmitEvent {
+            |target, args, ctx| form_event_ctor(I::SubmitEvent, target, args, ctx)
+        } else if def.id == I::FormDataEvent {
+            |target, args, ctx| form_event_ctor(I::FormDataEvent, target, args, ctx)
         } else if def.id == I::Headers {
             headers_ctor
         } else if def.id == I::CustomElementRegistry {
@@ -4431,7 +4603,11 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
             def.constructor.unwrap_or(illegal_constructor)
         }),
         def.name,
-        def.constructor_length,
+        match def.id {
+            I::SubmitEvent => 1,
+            I::FormDataEvent => 2,
+            _ => def.constructor_length,
+        },
         true,
     );
     if let Some(parent) = def.parent

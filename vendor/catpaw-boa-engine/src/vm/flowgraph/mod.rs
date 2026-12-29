@@ -60,6 +60,7 @@ impl CodeBlock {
                 | Instruction::ShiftLeft { .. }
                 | Instruction::UnsignedShiftRight { .. }
                 | Instruction::BitOr { .. }
+                | Instruction::BitwiseLiteral { .. }
                 | Instruction::BitAnd { .. }
                 | Instruction::BitXor { .. }
                 | Instruction::BitNot { .. }
@@ -113,6 +114,7 @@ impl CodeBlock {
                 | Instruction::JumpIfStrictDifferent { address, .. }
                 | Instruction::JumpIfLooseEqual { address, .. }
                 | Instruction::JumpIfLooseDifferent { address, .. }
+                | Instruction::JumpIfMask { address, .. }
                 | Instruction::JumpIfInteger { address, .. }
                 | Instruction::JumpIfLessThan { address, .. }
                 | Instruction::JumpIfLessThanOrEqual { address, .. }
@@ -431,9 +433,7 @@ impl CodeBlock {
                 | Instruction::Reserved33
                 | Instruction::Reserved34
                 | Instruction::Reserved35
-                | Instruction::Reserved36
-                | Instruction::Reserved37
-                | Instruction::Reserved38 => unreachable!("Reserved opcodes are unreachable"),
+                | Instruction::Reserved36 => unreachable!("Reserved opcodes are unreachable"),
             }
         }
 
