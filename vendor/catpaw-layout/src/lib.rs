@@ -278,6 +278,9 @@ pub struct LayoutTree {
     pub(crate) scroll_offsets: HashMap<NodeId, (f32, f32)>,
     /// What was taken from the last tree (see [`LayoutTree::reused`]).
     pub(crate) reused: Reused,
+    /// Structural cache keys are needed only when comparing two box
+    /// trees. Multiple in-place edits can invalidate them together.
+    fingerprints_current: bool,
 }
 
 /// What a tree built with [`LayoutTree::rebuild`] took from the last one.
@@ -387,6 +390,7 @@ impl LayoutTree {
             scroll_offsets: input.scroll_offsets.clone(),
             snap_containers: Vec::new(),
             reused: Reused::default(),
+            fingerprints_current: false,
         };
         construct::build(
             &mut tree,
@@ -448,7 +452,6 @@ impl LayoutTree {
                 size.ratio = Some(w as f32 / h as f32);
             }
         }
-        reuse::fingerprint(&mut tree);
         let vertical = tree
             .boxes
             .values()
@@ -458,6 +461,7 @@ impl LayoutTree {
         if let Some(reuse) = reuse
             && !vertical
         {
+            reuse::fingerprint(&mut tree);
             reuse.transplant(&mut tree);
         }
         tree::perform_layout(&mut tree);

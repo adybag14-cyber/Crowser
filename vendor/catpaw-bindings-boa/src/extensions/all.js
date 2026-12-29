@@ -34,6 +34,9 @@
   for (const name of ["length", "item", "namedItem"]) {
     Object.defineProperty(proto, name, {enumerable: true});
   }
+  const ctor = Object.getOwnPropertyDescriptor(HTMLAllCollection.prototype, "constructor");
+  delete HTMLAllCollection.prototype.constructor;
+  Object.defineProperty(HTMLAllCollection.prototype, "constructor", ctor);
   Object.defineProperty(proto, Symbol.toStringTag, {value: "HTMLAllCollection", configurable: true});
   Object.defineProperty(proto, Symbol.iterator, {value: Array.prototype.values, configurable: true, writable: true});
 

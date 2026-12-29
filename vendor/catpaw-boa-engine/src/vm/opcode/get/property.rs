@@ -16,6 +16,17 @@ fn get_by_name<const LENGTH: bool>(
     ),
     context: &mut Context,
 ) -> JsResult<()> {
+    let value = read_by_name::<LENGTH>(object, receiver, index, context)?;
+    context.vm.set_register(dst.into(), value);
+    Ok(())
+}
+
+fn read_by_name<const LENGTH: bool>(
+    object: RegisterOperand,
+    receiver: RegisterOperand,
+    index: IndexOperand,
+    context: &mut Context,
+) -> JsResult<JsValue> {
     let base = context.vm.get_register(object.into());
     let ic = &context.vm.frame().code_block.ic[usize::from(index)];
     let cached = |object: &crate::JsObject| -> Option<(JsValue, bool)> {
@@ -52,10 +63,7 @@ fn get_by_name<const LENGTH: bool>(
         value
     } else {
         if LENGTH && let Some(text) = base.as_string() {
-            context
-                .vm
-                .set_register(dst.into(), (text.len() as u32).into());
-            return Ok(());
+            return Ok((text.len() as u32).into());
         }
         let proto = base.base_class(context)?;
         let value = cached(&proto);
@@ -67,8 +75,7 @@ fn get_by_name<const LENGTH: bool>(
             let this = context.vm.get_register(receiver.into()).clone();
             value = getter.call(&this, &[], context)?;
         }
-        context.vm.set_register(dst.into(), value);
-        return Ok(());
+        return Ok(value);
     }
     let object = primitive.unwrap_or_else(|| base.as_object().expect("checked object receiver"));
     let key: PropertyKey = ic.name.clone().into();
@@ -91,8 +98,80 @@ fn get_by_name<const LENGTH: bool>(
         context.vm.frame().code_block.ic[usize::from(index)].remember_path(&object, &key);
     }
 
-    context.vm.set_register(dst.into(), result);
+    Ok(result)
+}
+
+/// Save the live receiver before the lookup. A getter can call user code
+/// and change an outer binding. The argument, if any, is read afterwards.
+fn prepare_method(
+    receiver: RegisterOperand,
+    index: IndexOperand,
+    context: &mut Context,
+) -> JsResult<()> {
+    let this = context.vm.get_register(receiver.into()).clone();
+    let method = read_by_name::<false>(receiver, receiver, index, context)?;
+    context.vm.stack.push(this);
+    context.vm.stack.push(method);
     Ok(())
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PrepareNamedCall;
+
+impl PrepareNamedCall {
+    #[inline(always)]
+    pub(crate) fn operation(
+        (receiver, index): (RegisterOperand, IndexOperand),
+        context: &mut Context,
+    ) -> JsResult<()> {
+        prepare_method(receiver, index, context)
+    }
+}
+
+impl Operation for PrepareNamedCall {
+    const NAME: &'static str = "PrepareNamedCall";
+    const INSTRUCTION: &'static str = "INST - PrepareNamedCall";
+    const COST: u8 = 8;
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct InvokeNamed;
+
+impl InvokeNamed {
+    #[inline(always)]
+    pub(crate) fn operation(
+        (receiver, index): (RegisterOperand, IndexOperand),
+        context: &mut Context,
+    ) -> JsResult<()> {
+        prepare_method(receiver, index, context)?;
+        crate::vm::opcode::Call::operation(0u8.into(), context)
+    }
+}
+impl Operation for InvokeNamed {
+    const NAME: &'static str = "InvokeNamed";
+    const INSTRUCTION: &'static str = "INST - InvokeNamed";
+    const COST: u8 = 11;
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct InvokeNamedArg;
+
+impl InvokeNamedArg {
+    #[inline(always)]
+    pub(crate) fn operation(
+        (receiver, index, arg): (RegisterOperand, IndexOperand, RegisterOperand),
+        context: &mut Context,
+    ) -> JsResult<()> {
+        prepare_method(receiver, index, context)?;
+        let value = context.vm.get_register(arg.into()).clone();
+        context.vm.stack.push(value);
+        crate::vm::opcode::Call::operation(1u8.into(), context)
+    }
+}
+impl Operation for InvokeNamedArg {
+    const NAME: &'static str = "InvokeNamedArg";
+    const INSTRUCTION: &'static str = "INST - InvokeNamedArg";
+    const COST: u8 = 13;
 }
 
 fn get_by_value<const PUSH_KEY: bool>(

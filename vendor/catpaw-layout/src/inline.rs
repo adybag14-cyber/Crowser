@@ -162,6 +162,8 @@ pub(crate) struct Ops {
     items: Vec<Op>,
     pub clear_breaks: Vec<(usize, taffy::Clear)>,
     pub annotated: bool,
+    // Signed offsets of text runs from their root baseline.
+    pub shifts: Option<Box<HashMap<NodeId, f32>>>,
     pub emphasis_under: HashMap<NodeId, bool>,
     /// The text of the `Text` items, end to end.
     text: String,
@@ -177,6 +179,7 @@ impl PartialEq for Ops {
             && self.break_language == other.break_language
             && self.clear_breaks == other.clear_breaks
             && self.annotated == other.annotated
+            && self.shifts == other.shifts
             && self.emphasis_under == other.emphasis_under
             && self.items == other.items
             && self.text == other.text
@@ -331,6 +334,7 @@ impl Ops {
             items: Vec::new(),
             clear_breaks: Vec::new(),
             annotated: false,
+            shifts: None,
             emphasis_under: HashMap::new(),
             text: String::new(),
             hash: 0,
@@ -432,6 +436,7 @@ impl Ops {
     // and layouts with additional brush owners take the normal path.
     fn plain_text(&self) -> Option<(Brush, Option<&Arc<ComputedValues>>)> {
         if self.annotated
+            || self.shifts.is_some()
             || self.text.is_empty()
             || !self.clear_breaks.is_empty()
             || !self.emphasis_under.is_empty()
@@ -496,6 +501,7 @@ impl Ops {
             && self.break_language == other.break_language
             && self.clear_breaks == other.clear_breaks
             && self.annotated == other.annotated
+            && self.shifts == other.shifts
             && self.emphasis_under == other.emphasis_under
             && self.text == other.text
             && self.items.len() == other.items.len()
@@ -712,6 +718,7 @@ impl InlineContext {
             boxes: &mut boxes,
             ruby: &tree.ruby,
             ops: Ops::new(root_style.clone(), brush_for(root_node)),
+            raise: Some(0.),
             transform: root_style.clone_text_transform(),
             ws: ws_mode(&root_style),
             prev_space: true,
@@ -821,6 +828,7 @@ struct Pusher<'a> {
     boxes: &'a mut Vec<BoxId>,
     /// What is pushed to Parley.
     ops: Ops,
+    raise: Option<f32>,
     transform: TextTransform,
     ws: Ws,
     /// The text so far ends in white space (or nothing yet): collapsible
@@ -919,6 +927,14 @@ impl Pusher<'_> {
     fn push_item(&mut self, item: InlineItem) {
         match item {
             InlineItem::Text(node) => {
+                if let Some(raise) = self.raise
+                    && raise != 0.
+                {
+                    self.ops
+                        .shifts
+                        .get_or_insert_with(Default::default)
+                        .insert(node, raise);
+                }
                 let dom = self.dom;
                 let mut text = dom.node(node).as_text().unwrap_or_default();
                 if self.first.is_some() && !text.chars().all(is_collapsible) {
@@ -974,6 +990,29 @@ impl Pusher<'_> {
                 last,
             } => {
                 self.inline_styles.insert(node, style.clone());
+                let parent_raise = self.raise;
+                if let Some(above) = parent_raise {
+                    use style::values::generics::box_::{
+                        BaselineShift as Shift, BaselineShiftKeyword as K,
+                    };
+                    self.raise = match style.clone_baseline_shift() {
+                        Shift::Length(v) => Some(
+                            above
+                                + v.resolve(style::values::computed::Length::new(
+                                    crate::construct::line_height_px(&style),
+                                ))
+                                .px(),
+                        ),
+                        Shift::Keyword(K::Super) => {
+                            Some(above + style.get_font().font_size.used_size.0.px() * 0.34)
+                        }
+                        Shift::Keyword(K::Sub) => {
+                            Some(above - style.get_font().font_size.used_size.0.px() * 0.2)
+                        }
+                        // Line-edge-aligned subtrees position independently.
+                        _ => None,
+                    };
+                }
                 let outer_transform = self.transform;
                 let outer_ws = self.ws;
                 self.transform = style.clone_text_transform();
@@ -1046,6 +1085,7 @@ impl Pusher<'_> {
                 } else {
                     self.ops.pop();
                 }
+                self.raise = parent_raise;
                 self.transform = outer_transform;
                 self.ws = outer_ws;
             }

@@ -171,10 +171,7 @@ impl Stack {
 
     /// Get the function object of the given frame.
     pub(crate) fn get_function(&self, frame: &CallFrame) -> Option<JsObject> {
-        if let Some(object) = self.stack[frame.function_index()].as_object() {
-            return Some(object.clone());
-        }
-        None
+        self.stack.get(frame.function_index())?.as_object()
     }
 
     /// Get the function arguments of the given frame.

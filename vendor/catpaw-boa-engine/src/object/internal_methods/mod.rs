@@ -697,6 +697,87 @@ pub(crate) fn ordinary_has_property(
     }
 }
 
+/// Legacy caller reflection is limited to the standard inherited "caller"
+/// property on a non-strict, ordinary function of this realm. Respect an
+/// overridden property or prototype and never expose strict or host frames.
+/// A user-invoked Function.prototype descriptor retains its throwing behavior.
+#[cfg(feature = "annex-b")]
+fn legacy_caller(
+    holder: &JsObject,
+    key: &PropertyKey,
+    receiver: &JsValue,
+    accessor: &JsValue,
+    context: &mut InternalMethodPropertyContext<'_>,
+) -> Option<JsValue> {
+    use crate::builtins::function::OrdinaryFunction;
+    if !matches!(key,PropertyKey::String(name) if name.len()==6 && name=="caller") {
+        return None;
+    }
+    let function = receiver.as_object()?;
+    let data = function.downcast_ref::<OrdinaryFunction>()?;
+    if data.code.strict()
+        || !data.code.is_ordinary()
+        || !data.code.has_prototype_property()
+        || data.code.is_class_constructor()
+        || data.realm() != context.realm()
+        || !JsObject::equals(
+            holder,
+            &context.intrinsics().constructors().function().prototype(),
+        )
+        || !JsObject::equals(
+            &accessor.as_object()?,
+            &context.intrinsics().objects().throw_type_error(),
+        )
+    {
+        return None;
+    }
+    // The current call stack is not a property of the receiver's shape.
+    *context.slot() = Slot::new();
+    let mut frames = context.vm.frames.iter().skip(1).rev();
+    while let Some(frame) = frames.next() {
+        if &frame.realm != context.realm() {
+            break;
+        }
+        if boa_gc::Gc::ptr_eq(&frame.code_block, &data.code)
+            && context
+                .vm
+                .stack
+                .get_function(frame)
+                .is_some_and(|o| JsObject::equals(&o, &function))
+        {
+            if frame.exit_early() {
+                break;
+            }
+            let Some(parent) = frames.next() else {
+                break;
+            };
+            if &parent.realm != context.realm()
+                || parent.code_block.strict()
+                || !parent.code_block.is_ordinary()
+            {
+                break;
+            }
+            let Some(caller) = context.vm.stack.get_function(parent) else {
+                break;
+            };
+            let same = caller.downcast_ref::<OrdinaryFunction>().is_some_and(|f| {
+                f.realm() == context.realm()
+                    && boa_gc::Gc::ptr_eq(&parent.code_block, &f.code)
+                    && !f.code.strict()
+                    && !f.code.is_class_constructor()
+            });
+            if same {
+                return Some(caller.into());
+            }
+            break;
+        }
+        if frame.exit_early() {
+            break;
+        }
+    }
+    Some(JsValue::null())
+}
+
 /// Abstract operation `OrdinaryGet`.
 ///
 /// More information:
@@ -737,6 +818,10 @@ pub(crate) fn ordinary_get(
                 // 6. Let getter be desc.[[Get]].
                 DescriptorKind::Accessor { get: Some(get), .. } if !get.is_undefined() => {
                     // 8. Return ? Call(getter, Receiver).
+                    #[cfg(feature = "annex-b")]
+                    if let Some(value) = legacy_caller(obj, key, &receiver, get, context) {
+                        return Ok(value);
+                    }
                     get.call(&receiver, &[], context)
                 }
                 // 7. If getter is undefined, return undefined.
@@ -790,6 +875,10 @@ pub(crate) fn ordinary_try_get(
                 // 6. Let getter be desc.[[Get]].
                 DescriptorKind::Accessor { get: Some(get), .. } if !get.is_undefined() => {
                     // 8. Return ? Call(getter, Receiver).
+                    #[cfg(feature = "annex-b")]
+                    if let Some(value) = legacy_caller(obj, key, &receiver, get, context) {
+                        return Ok(Some(value));
+                    }
                     get.call(&receiver, &[], context).map(Some)
                 }
                 // 7. If getter is undefined, return undefined.
@@ -917,6 +1006,10 @@ pub(crate) fn ordinary_set(
     match own_desc.set() {
         Some(set) if !set.is_undefined() => {
             // 7. Perform ? Call(setter, Receiver, « V »).
+            #[cfg(feature = "annex-b")]
+            if legacy_caller(obj, &key, &receiver, set, context).is_some() {
+                return Ok(true);
+            }
             set.call(&receiver, &[value], context)?;
 
             // 8. Return true.

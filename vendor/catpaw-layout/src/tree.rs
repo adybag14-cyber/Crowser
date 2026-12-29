@@ -880,6 +880,35 @@ impl LayoutTree {
         };
         context.height = height;
         if !reused {
+            if let Some(shifts) = &context.ops.shifts {
+                // Keep the unshifted strut at the original baseline. Grow
+                // only the side on which a run exceeds the available gap.
+                let mut additions = Vec::new();
+                for line in context.layout.lines() {
+                    let m = line.metrics();
+                    let (mut top, mut bottom) = (0f32, 0f32);
+                    for item in line.items() {
+                        let parley::PositionedLayoutItem::GlyphRun(run) = item else {
+                            continue;
+                        };
+                        let node = crate::inline::node_of_brush(run.style().brush);
+                        let Some(&raise) = shifts.get(&node) else {
+                            continue;
+                        };
+                        let font = run.run().metrics();
+                        let lead = (font.line_height - font.ascent - font.descent) * 0.5;
+                        let above = font.ascent + lead + raise;
+                        let below = font.descent + lead - raise;
+                        // The selection rectangle clamps negative leading
+                        // to zero. CSS line placement uses the actual half
+                        // leading, including when the font overflows it.
+                        top = top.max(above - (m.ascent + m.leading * 0.5));
+                        bottom = bottom.max(below - (m.descent + m.leading * 0.5));
+                    }
+                    additions.push((top, bottom));
+                }
+                context.height += context.layout.expand_line_extents(&additions);
+            }
             if context.ops.annotated {
                 let mode = self.boxes[id].style.writing_mode;
                 let mut bands = Vec::new();

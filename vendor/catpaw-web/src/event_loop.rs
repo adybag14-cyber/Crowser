@@ -521,6 +521,13 @@ pub fn run(cx: &mut Cx<'_>, limits: &LoopLimits) -> LoopReport {
             continue;
         }
 
+        // An HTTP refresh or dynamically inserted refresh element can
+        // schedule a zero-delay timer. Publish the completed child and
+        // queue its parent's load notification before starting that timer.
+        if cx.page.frames.needs_document_pump() {
+            break StopReason::Commands;
+        }
+
         let now = cx.page.clock.peek();
         let due_at = cx
             .page

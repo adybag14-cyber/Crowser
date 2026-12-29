@@ -13469,3 +13469,325 @@ fn history_state_empty_url_preserves_both_document_and_fragment() {
     ]);
     assert_eq!(got, json!([true, 1, 1, true, 1, 2, "SecurityError"]));
 }
+
+#[test]
+fn window_length_and_legacy_client_information_can_be_shadowed_independently() {
+    let got = json(&[
+        "eval",
+        "--html",
+        "<body>",
+        "--script",
+        r#"
+        const out=[length,clientInformation===navigator];
+        const user={}; window.clientInformation=user;
+        const old=Object.getOwnPropertyDescriptor(window,'length');
+        const frame=document.createElement('iframe');
+        document.body.append(frame);
+        const result=(0,eval)('var length={};length');
+        out.push(length===result,typeof length,old.get.call(window),
+          clientInformation===user,navigator!==user);
+        const desc=Object.getOwnPropertyDescriptor(window,'length');
+        out.push(desc.writable,desc.configurable,desc.enumerable);out"#,
+    ]);
+    assert_eq!(
+        got,
+        json!([0, true, true, "object", 1, true, true, true, true, true])
+    );
+}
+
+#[test]
+fn sort_short_lengths_and_conversion_reentry_do_not_visit_unused_indices() {
+    let got = json(&[
+        "eval",
+        "--html",
+        "<body>",
+        "--script",
+        r#"
+        let lengths=0,items=0;
+        const single={get length(){lengths++;return 1},get 0(){items++},set 0(v){items++}};
+        const out=[Array.prototype.sort.call(single)===single,lengths,items];
+        try{Array.prototype.sort.call(single,123)}catch(e){out.push(e.name,lengths)}
+        const a=[1,2,3],hints=[];
+        const size={[Symbol.toPrimitive](hint){hints.push(hint);Object.defineProperty(a,"length",{writable:false});return 0}};
+        out.push(Reflect.set(a,"length",size),a.length,hints);out"#,
+    ]);
+    assert_eq!(
+        got,
+        json!([true, 1, 0, "TypeError", 1, false, 3, ["number", "number"]])
+    );
+}
+
+#[test]
+fn from_async_awaits_inputs_and_mappers_and_closes_on_callback_failure() {
+    let got = json(&[
+        "eval",
+        "--html",
+        "<body>",
+        "--script",
+        r#"
+        (async()=>{
+          const log=[],out=[];
+          async function* source(){
+            try{log.push("first");yield 10;log.push("second");yield 20}finally{log.push("close")}
+          }
+          const scale={factor:3};
+          class Result extends Array{}
+          const a=await Result.fromAsync([Promise.resolve(2),4],async function(x,i){
+            return this.factor*x+i
+          },scale);
+          out.push(a instanceof Result,Array.from(a));
+          out.push(await Array.fromAsync({0:Promise.resolve(7),length:2},v=>v??-1));
+          try{await Array.fromAsync(source(),async v=>{log.push(v);throw new RangeError("stop")})}catch(e){out.push(e.name)}
+          out.push(log);
+          const invalid=Array.fromAsync(null);
+          out.push(invalid instanceof Promise);try{await invalid}catch(e){out.push(e.name)}
+          return out;
+        })()"#,
+    ]);
+    assert_eq!(
+        got,
+        json!([
+            true,
+            [6, 13],
+            [7, -1],
+            "RangeError",
+            ["first", 10, "close"],
+            true,
+            "TypeError"
+        ])
+    );
+}
+
+#[test]
+fn only_ordinary_sloppy_functions_reflect_an_eligible_active_caller() {
+    let got = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><body>",
+        "--script",
+        r#"
+        function inner(){return inner.caller}
+        function outer(){return inner()}
+        function strictCaller(){'use strict';return inner()}
+        function repeat(f){return f.caller}
+        const result=[outer()===outer,strictCaller()===null,inner.caller===null];
+        inner.caller=outer;result.push(inner.caller===null);
+        for(const f of [strictCaller,()=>{},({method(){}}).method,async function(){},function*(){},outer.bind(null)]){
+            try{repeat(f);result.push(false)}catch(e){result.push(e instanceof TypeError)}
+        }
+        Object.defineProperty(inner,'caller',{get(){return 77}});
+        result.push(repeat(inner),outer());result"#,
+    ]);
+    assert_eq!(
+        got,
+        json!([
+            true, true, true, true, true, true, true, true, true, true, 77, 77
+        ])
+    );
+}
+
+#[test]
+fn window_top_document_and_location_keep_their_bindings_while_status_and_bars_change() {
+    let got = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><body>",
+        "--script",
+        r#"
+        const out=['window','document','location','top'].map(k=>{
+          const d=Object.getOwnPropertyDescriptor(window,k);return [d.enumerable,d.configurable,Reflect.deleteProperty(window,k)]
+        });
+        const before=window.toolbar;
+        window.toolbar=7;
+        out.push(typeof before,toolbar,Object.keys(window).includes('toolbar'),status);
+        window.status={toString(){return "busy"}};out.push(status,document===window.document);out"#,
+    ]);
+    assert_eq!(
+        got,
+        json!([
+            [true, false, false],
+            [true, false, false],
+            [true, false, false],
+            [true, false, false],
+            "object",
+            7,
+            true,
+            "",
+            "busy",
+            true
+        ])
+    );
+}
+
+#[test]
+fn external_compatibility_methods_check_the_receiver_and_have_no_side_effects() {
+    let got = json(&[
+        "eval",
+        "--html",
+        "<body>",
+        "--script",
+        r#"
+       const original=window.external,p=External.prototype;
+       const out=[original===window.external,original instanceof External,Object.prototype.toString.call(original),
+         Object.keys(p),Reflect.ownKeys(original).length];
+       for(const fn of [p.AddSearchProvider,p.IsSearchProviderInstalled]){
+          out.push(typeof fn.call(original),fn.length);
+          try{fn.call({})}catch(e){out.push(e.name)}
+       }
+       try{new External()}catch(e){out.push(e.name)}
+       window.external=123;out.push(external,original instanceof External);out"#,
+    ]);
+    assert_eq!(
+        got,
+        json!([
+            true,
+            true,
+            "[object External]",
+            ["AddSearchProvider", "IsSearchProviderInstalled"],
+            0,
+            "undefined",
+            0,
+            "TypeError",
+            "undefined",
+            0,
+            "TypeError",
+            "TypeError",
+            123,
+            true
+        ])
+    );
+}
+
+#[test]
+fn named_call_instructions_order_getters_receivers_arguments_and_exceptions() {
+    let got = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><body>",
+        "--script",
+        r#"
+        const log=[];
+        function invoke(x,value){return x.run(value)}
+        function multiple(x,value){return x.run(value, ...[2,3])}
+        let receiver={id:4,get run(){
+          log.push('read');
+          receiver={id:9,run(){return 20}};
+          return function(v){return [this.id,v,arguments.length]}
+        }};
+        const original=receiver;
+        log.push(receiver.run(receiver.id));
+        log.push(receiver.run(),invoke(original,12),multiple(original,15));
+        const p=new Proxy({id:11},{get(t,k,r){if(k==='run')return function(v){return [this===r,v]};return Reflect.get(t,k,r)}});
+        log.push(invoke(p,31));
+        try{({get run(){log.push("throws");throw new Error("stop")}}).run(log.push("not reached"))}catch(e){log.push(e.message)}
+        try{({run:null}).run(log.push("evaluated"))}catch(e){log.push(e.name)}
+        log.push('Ab'.toLowerCase(),Math.abs(-3),[4].slice(0)[0]);
+        const weird={length(){return this===weird}};
+        log.push(weird.length());
+        class Parent{sum(x){return this.offset+x}}
+        class Child extends Parent{offset=3;sum(x){return super.sum(x)+2}}
+        log.push(new Child().sum(7));log"#,
+    ]);
+    assert_eq!(
+        got,
+        json!([
+            "read",
+            [4, 9, 1],
+            "read",
+            "read",
+            20,
+            [4, 12, 1],
+            [4, 15, 3],
+            [true, 31],
+            "throws",
+            "stop",
+            "evaluated",
+            "TypeError",
+            "ab",
+            3,
+            4,
+            true,
+            12
+        ])
+    );
+}
+
+#[test]
+fn shape_rebuild_after_deletion_and_accessor_changes_keeps_key_order_and_attributes() {
+    let got = json(&[
+        "eval",
+        "--html",
+        "<body>",
+        "--script",
+        r#"
+      class Example{alpha(){} beta(){} gamma(){}}
+      const p=Example.prototype;
+      for(const key of ['alpha','beta','gamma'])Object.defineProperty(p,key,{enumerable:true});
+      const original=Object.getOwnPropertyDescriptor(p,'constructor');
+      delete p.constructor;
+      Object.defineProperty(p,'constructor',original);
+      let output=[Object.keys(p),Object.getOwnPropertyNames(p)];
+      const key=Symbol();
+      const inherited={inherited:true};
+      for(let i=0;i<20;i++){
+        const o={first:1,second:2,third:3,fourth:4,[key]:5};
+        Object.defineProperty(o,'second',{writable:false});
+        Object.defineProperty(o,'third',{enumerable:false});
+        Object.setPrototypeOf(o,inherited);
+        Object.defineProperty(o,'first',{get(){return 6}});
+        if(!o.inherited||o.first!==6||o.second!==2||Reflect.set(o,'second',7))throw Error("bad reconfiguration");
+        delete o.first;
+        if(o.third!==3||o.fourth!==4||o[key]!==5||Object.keys(o).join()!=='second,fourth')throw Error("bad deletion");
+      }
+      output"#,
+    ]);
+    assert_eq!(
+        got,
+        json!([
+            ["alpha", "beta", "gamma"],
+            ["alpha", "beta", "gamma", "constructor"]
+        ])
+    );
+}
+
+#[test]
+fn raised_and_lowered_text_expand_both_line_edges_and_reflow_following_blocks() {
+    let got = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>body{margin:0;font:20px/20px sans-serif}.up{vertical-align:40px}.down{vertical-align:-30px}</style><div><span class=up>top</span>normal<span class=down>bottom</span></div><section>marker</section>"#,
+        "--script",
+        r#"const d=document.querySelector("div"),u=d.firstElementChild,v=d.lastElementChild;
+const info=()=>[d.offsetHeight,d.nextElementSibling.offsetTop,Math.round(v.getBoundingClientRect().top-u.getBoundingClientRect().top)];
+const r=[info()];u.style.verticalAlign="100%";r.push(info());v.style.verticalAlign="0";r.push(info());r"#,
+    ]);
+    assert_eq!(got, json!([[90, 90, 70], [70, 70, 50], [40, 40, 20]]));
+}
+
+#[test]
+fn repeated_edits_before_grid_and_structure_changes_recompute_layout_cache_inputs() {
+    let got = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>*{margin:0}section{width:150px}p{font:16px/20px monospace;overflow-wrap:anywhere;width:8ch}.narrow p{width:4ch}.grid{display:grid;grid-template-columns:100px 100px}.grid p{width:9ch}</style><section><p>abcdef</p><p>abc</p><p>last</p></section>"#,
+        "--script",
+        r#"const host=document.querySelector('section'),[a,b,c]=host.children;
+const snap=()=>[a.offsetHeight,b.offsetTop,c.offsetTop,host.offsetHeight];
+const out=[snap()];a.textContent='abcdefghij';out.push(snap());host.className='narrow';out.push(snap());
+a.textContent='x';b.textContent='abcdefghijkl';out.push(snap());
+host.className='grid';out.push(snap());b.append(document.createElement('br'),'z');out.push(snap());
+host.className='';c.before(a);out.push(snap());out"#,
+    ]);
+    assert_eq!(
+        got,
+        json!([
+            [20, 20, 40, 60],
+            [40, 40, 60, 80],
+            [60, 60, 80, 100],
+            [20, 20, 80, 100],
+            [40, 0, 40, 60],
+            [60, 0, 60, 80],
+            [20, 0, 80, 100]
+        ])
+    );
+}

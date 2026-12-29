@@ -48,6 +48,7 @@ impl CodeBlock {
                 | Instruction::PushFromRegister { .. }
                 | Instruction::TakeToStack { .. }
                 | Instruction::TakeCallTarget { .. }
+                | Instruction::PrepareNamedCall { .. }
                 | Instruction::Add { .. }
                 | Instruction::Sub { .. }
                 | Instruction::Div { .. }
@@ -160,6 +161,8 @@ impl CodeBlock {
                 }
                 Instruction::CallEval { .. }
                 | Instruction::Call { .. }
+                | Instruction::InvokeNamed { .. }
+                | Instruction::InvokeNamedArg { .. }
                 | Instruction::New { .. }
                 | Instruction::SuperCall { .. }
                 | Instruction::ConcatToString { .. }
@@ -430,10 +433,7 @@ impl CodeBlock {
                 | Instruction::Reserved47
                 | Instruction::Reserved48
                 | Instruction::Reserved49
-                | Instruction::Reserved50
-                | Instruction::Reserved51
-                | Instruction::Reserved52
-                | Instruction::Reserved53 => unreachable!("Reserved opcodes are unreachable"),
+                | Instruction::Reserved50 => unreachable!("Reserved opcodes are unreachable"),
             }
         }
 

@@ -40,7 +40,6 @@ mod array_iterator;
 use crate::value::JsVariant;
 pub(crate) use array_iterator::ArrayIterator;
 
-#[cfg(feature = "experimental")]
 mod from_async;
 
 #[cfg(test)]
@@ -179,7 +178,6 @@ impl IntrinsicObject for Array {
                 Attribute::READONLY | Attribute::NON_ENUMERABLE | Attribute::CONFIGURABLE,
             );
 
-        #[cfg(feature = "experimental")]
         let builder = builder.static_method(Self::from_async, js_string!("fromAsync"), 1);
 
         builder.build();
@@ -2830,6 +2828,12 @@ impl Array {
 
         // 3. Let len be ? LengthOfArrayLike(obj).
         let len = obj.length_of_array_like(context)?;
+
+        // There is no pair to compare. In particular, a singleton
+        // inherits neither an observable read nor a write of index zero.
+        if len <= 1 {
+            return Ok(obj.into());
+        }
 
         // 4. Let SortCompare be a new Abstract Closure with parameters (x, y) that captures comparefn and performs the following steps when called:
         let sort_compare =

@@ -969,3 +969,9 @@ The autofocus queue records connection order and tests for eligibility just befo
 ### Style slots on pages with frequent DOM replacement
 
 A small generational index maps a live DOM ID to a packed style record. Removal swaps in the last record and updates that one mapping. When the change journal no longer reaches the previous calculation, discard records that left the document before refreshing the survivors. A subsequent reinsertion rebuilds the slot from the current attributes and state. DOM wrappers continue to refer to their original nodes. The replacement study samples process memory across the same 48 lists, including the separate DOM and JavaScript allocations.
+
+### Method calls, property transitions, and shifted text
+
+The named-call operations save a live receiver before reading a getter and read a simple local argument afterwards. Computed, private, optional and super access retain their normal paths. The shared property table now supplies the live key order and descriptor bits after an earlier slot is removed or changes width. Legacy caller reflection is limited to eligible non-strict functions in the same realm, with no access across host call boundaries. Directly invoking the prototype's original restricted getter still throws. The browser compiles the array implementation and Promise continuation without enabling unrelated experimental features.
+
+Raised and lowered text runs extend a line only beyond existing space, preserving the original selection and inline offsets. Subsequent lines inherit the total change. In-place text and size edits defer subtree fingerprinting until a future structural rebuild needs it. A pending document notification gets an embedding turn before due refresh timers. The original navigation, refresh, frame and upload probes stay independent of the WPT runner.

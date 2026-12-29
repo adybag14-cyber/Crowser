@@ -2280,12 +2280,12 @@ generate_opcodes! {
     Reserved49 => Reserved,
     /// Reserved [`Opcode`].
     Reserved50 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved51 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved52 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved53 => Reserved,
+    /// Read a property with its receiver for a call with arbitrary arguments.
+    PrepareNamedCall { receiver:RegisterOperand,index:IndexOperand },
+    /// Look up and invoke a named method without arguments.
+    InvokeNamed { receiver:RegisterOperand,index:IndexOperand },
+    /// Look up a named method and read a single local argument.
+    InvokeNamedArg {receiver:RegisterOperand,index:IndexOperand,arg:RegisterOperand},
     /// Jump when the operands are strictly unequal.
     JumpIfStrictDifferent { address: Address, lhs: RegisterOperand, rhs: RegisterOperand },
     /// Jump on successful abstract equality.

@@ -248,6 +248,24 @@ impl<B: Brush> Layout<B> {
         extra
     }
 
+    /// Expand each line's logical bounds to contain shifted text runs.
+    /// Later lines inherit the total increase from earlier lines.
+    pub fn expand_line_extents(&mut self, extents: &[(f32, f32)]) -> f32 {
+        let mut total = 0.;
+        for (line, &(above, below)) in self.data.lines.iter_mut().zip(extents) {
+            let m = &mut line.metrics;
+            m.block_min_coord += total;
+            m.baseline += total + above;
+            m.ascent += above;
+            m.descent += below;
+            m.line_height += above + below;
+            total += above + below;
+            m.block_max_coord += total;
+        }
+        self.data.height += total;
+        total
+    }
+
     /// Translate all baselines and line bounds after trimming line edges.
     /// Line breaking regenerates these coordinates on every reflow.
     pub fn trim_edges(&mut self, start: f32, end: f32) {

@@ -46,6 +46,10 @@ fn tops(tree: &LayoutTree) -> Vec<BoxId> {
 /// Fills in every box's fingerprint: what it and its subtree are laid out
 /// from, hashed. Computed bottom-up.
 pub(crate) fn fingerprint(tree: &mut LayoutTree) {
+    if tree.fingerprints_current {
+        return;
+    }
+    tree.fingerprints_current = true;
     for top in tops(tree) {
         let mut stack = vec![(top, false)];
         while let Some((id, children_done)) = stack.pop() {
@@ -162,10 +166,17 @@ pub(crate) fn count_reused(tree: &mut LayoutTree) {
 impl Reuse {
     pub(crate) fn new(mut old: LayoutTree) -> Self {
         let mut shaped = ShapedCache::default();
-        let mut by_fingerprint: HashMap<u64, Option<BoxId>> = HashMap::new();
         // Fragmentation shifts are post-layout. Do not carry the already
         // shifted coordinates into a second expansion pass.
         let fragmented = !old.column_fragments.is_empty();
+        // Compute while all inline contexts (and their hashes) are still
+        // present. No work is needed for trees that cannot transfer layout.
+        let mut by_fingerprint: HashMap<u64, Option<BoxId>> = if fragmented {
+            HashMap::new()
+        } else {
+            fingerprint(&mut old);
+            HashMap::with_capacity(old.boxes.len())
+        };
         for (id, b) in old.boxes.iter_mut() {
             if let Some(context) = b.inline.take() {
                 shaped.insert(id, context);

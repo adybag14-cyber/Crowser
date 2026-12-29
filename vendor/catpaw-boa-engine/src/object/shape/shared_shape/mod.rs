@@ -4,11 +4,10 @@ pub(crate) mod template;
 #[cfg(test)]
 mod tests;
 
-use std::{collections::hash_map::RandomState, hash::Hash};
+use std::hash::Hash;
 
 use bitflags::bitflags;
 use boa_gc::{Finalize, Gc, Trace, WeakGc, empty_trace};
-use indexmap::IndexMap;
 
 use crate::{JsObject, object::JsPrototype, property::PropertyKey};
 
@@ -121,10 +120,6 @@ impl SharedShape {
     fn property_count(&self) -> u32 {
         self.inner.property_count
     }
-    /// Return the index to the property in the [`PropertyTable`].
-    fn property_index(&self) -> u32 {
-        self.inner.property_count.saturating_sub(1)
-    }
     /// Getter for the transition count field.
     #[must_use]
     pub fn transition_count(&self) -> u16 {
@@ -139,15 +134,6 @@ impl SharedShape {
     #[must_use]
     pub fn prototype(&self) -> JsPrototype {
         self.inner.prototype.clone()
-    }
-    /// Get the property this [`SharedShape`] refers to.
-    pub(crate) fn property(&self) -> (PropertyKey, Slot) {
-        let inner = self.property_table().inner().borrow();
-        let (key, slot) = inner
-            .keys
-            .get(self.property_index() as usize)
-            .expect("There should be a property");
-        (key.clone(), *slot)
     }
     /// Get the flags of the shape.
     fn flags(&self) -> ShapeFlags {
@@ -298,24 +284,7 @@ impl SharedShape {
         }
 
         // Rollback before the property has added.
-        let (mut base, prototype, transitions) = self.rollback_before(&key.property_key);
-
-        // Apply prototype transition, if it was found.
-        if let Some(prototype) = prototype {
-            base = base.change_prototype_transition(prototype);
-        }
-
-        // Apply this property.
-        base = base.insert_property_transition(key);
-
-        // Apply previous properties.
-        for (property_key, attributes) in transitions.into_iter().rev() {
-            let transition = TransitionKey {
-                property_key,
-                attributes,
-            };
-            base = base.insert_property_transition(transition);
-        }
+        let base = self.replay_properties(&key.property_key, Some(key.attributes));
 
         // Determine action to be performed on the storage.
         let action = if slot.attributes.is_accessor_descriptor() {
@@ -332,104 +301,52 @@ impl SharedShape {
         }
     }
 
-    /// Rollback to shape before the insertion of the [`PropertyKey`] that is provided.
-    ///
-    /// This returns the shape before the insertion, if it sees a prototype transition it will return the latest one,
-    /// ignoring any others, [`None`] otherwise. It also will return the property transitions ordered from
-    /// latest to oldest that it sees.
-    ///
-    /// NOTE: In the transitions it does not include the property that we are rolling back.
-    ///
-    /// NOTE: The prototype transitions if it sees a property insert and then later an attribute change it will condense
-    /// into one property insert transition with the new attribute in the change attribute transition,
-    /// in the same place that the property was inserted initially.
-    //
-    // For example with the following chain:
-    //
-    //        INSERT(x)             INSERT(y)                INSERT(z)
-    // { }  ------------>  { x }  ------------>  { x, y }  ------------>  { x, y, z }
-    //
-    // Then we call rollback on `y`:
-    //
-    //        INSERT(x)             INSERT(y)                INSERT(z)
-    // { }  ------------>  { x }  ------------>  { x, y }  ------------>  { x, y, z }
-    //                       ^
-    //                       \--- base (with array of transitions to be performed: INSERT(z),
-    //                                                 and protortype: None )
-    fn rollback_before(
-        &self,
-        key: &PropertyKey,
-    ) -> (
-        Self,
-        Option<JsPrototype>,
-        IndexMap<PropertyKey, SlotAttributes>,
-    ) {
-        let mut prototype = None;
-        let mut transitions: IndexMap<PropertyKey, SlotAttributes, RandomState> =
-            IndexMap::default();
-
-        let mut current = Some(self);
-        let base = loop {
-            let Some(current_shape) = current else {
-                unreachable!("The chain should have insert transition type!")
-            };
-
-            // We only take the latest prototype change it, if it exists.
-            if current_shape.flags().is_prototype_transition_type() {
-                if prototype.is_none() {
-                    prototype = Some(current_shape.prototype().clone());
-                }
-
-                // Skip when it is a prototype transition.
-                current = current_shape.previous();
-                continue;
+    /// Rebuild an ordered suffix after a deletion or data/accessor change.
+    /// A configuration transition may refer to an arbitrary earlier key.
+    /// Its last slot is not necessarily the one that changed. Use the
+    /// current live table for both key order and final descriptors.
+    fn replay_properties(&self, key: &PropertyKey, new_attrs: Option<SlotAttributes>) -> Self {
+        let table = self.property_table().inner().borrow();
+        let mut keep = table.map.get(key).expect("existing property").0;
+        let mut base = self;
+        while base.property_count() > keep {
+            let flags = base.flags();
+            if !flags.is_insert_transition_type() && !flags.is_prototype_transition_type() {
+                // A descriptor in the prefix might be newer than the
+                // original insertion. Replay the complete current sequence.
+                keep = 0;
             }
-
-            let (current_property_key, slot) = current_shape.property();
-
-            if current_shape.flags().is_insert_transition_type() && &current_property_key == key {
-                let base = if let Some(base) = current_shape.previous() {
-                    base.clone()
-                } else {
-                    // It's the root, because it doesn't have previous.
-                    current_shape.clone()
-                };
-                break base;
-            }
-
-            // Do not add property that we are trying to delete.
-            // this can happen if a configure was called after inserting it into the shape
-            if &current_property_key != key {
-                // Only take the latest changes to a property. To try to build a smaller tree.
-                transitions
-                    .entry(current_property_key)
-                    .or_insert(slot.attributes);
-            }
-
-            current = current_shape.previous();
-        };
-
-        (base, prototype, transitions)
+            base = base
+                .previous()
+                .expect("property has an insertion transition");
+        }
+        let suffix = table.keys[keep as usize..self.property_count() as usize]
+            .iter()
+            .filter_map(|(name, slot)| {
+                Some(TransitionKey {
+                    property_key: name.clone(),
+                    attributes: if name == key {
+                        new_attrs?
+                    } else {
+                        slot.attributes
+                    },
+                })
+            })
+            .collect::<Vec<_>>();
+        drop(table);
+        let mut next = base.clone();
+        if base.prototype() != self.prototype() {
+            next = next.change_prototype_transition(self.prototype());
+        }
+        for transition in suffix {
+            next = next.insert_property_transition(transition);
+        }
+        next
     }
 
-    /// Remove a property from [`SharedShape`], returning the new [`SharedShape`].
+    /// Remove a named property without changing its neighbors.
     pub(crate) fn remove_property_transition(&self, key: &PropertyKey) -> Self {
-        let (mut base, prototype, transitions) = self.rollback_before(key);
-
-        // Apply prototype transition, if it was found.
-        if let Some(prototype) = prototype {
-            base = base.change_prototype_transition(prototype);
-        }
-
-        for (property_key, attributes) in transitions.into_iter().rev() {
-            let transition = TransitionKey {
-                property_key,
-                attributes,
-            };
-            base = base.insert_property_transition(transition);
-        }
-
-        base
+        self.replay_properties(key, None)
     }
 
     /// Do a property lookup, returns [`None`] if property not found.

@@ -2480,6 +2480,10 @@ fn hidden_descriptor(value: impl Into<JsValue>) -> PropertyDescriptor {
 }
 
 fn define_attr(ctx: &Context, holder: &JsObject, attr: &AttrDef) {
+    define_attr_flags(ctx, holder, attr, true);
+}
+
+fn define_attr_flags(ctx: &Context, holder: &JsObject, attr: &AttrDef, configurable: bool) {
     let getter = function(
         ctx,
         NativeFunction::from_fn_ptr(attr.getter),
@@ -2490,7 +2494,7 @@ fn define_attr(ctx: &Context, holder: &JsObject, attr: &AttrDef) {
     let mut descriptor = PropertyDescriptor::builder()
         .get(getter)
         .enumerable(true)
-        .configurable(true);
+        .configurable(configurable);
     descriptor = match attr.setter {
         Some(setter) => descriptor.set(function(
             ctx,
@@ -2970,7 +2974,23 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
             );
             continue;
         }
-        define_attr(ctx, member_holder, attr);
+        let unforgeable =
+            def.id == I::Window && matches!(attr.name, "window" | "top" | "location" | "document");
+        define_attr_flags(ctx, member_holder, attr, !unforgeable);
+        if def.id == I::Window && attr.name == "navigator" {
+            define_attr(
+                ctx,
+                member_holder,
+                &AttrDef {
+                    name: "clientInformation",
+                    getter: attr.getter,
+                    setter: Some(|this, args, ctx| {
+                        replace_property(this, "clientInformation", arg(args, 0), ctx)?;
+                        Ok(JsValue::undefined())
+                    }),
+                },
+            );
+        }
         if matches!(def.id, I::NodeList | I::HTMLCollection)
             && attr.name == "length"
             && let Some(descriptor) = member_holder
@@ -3672,8 +3692,32 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
             ctx,
             member_holder,
             &AttrDef {
+                name: "status",
+                getter: |_, _, ctx| {
+                    let status = runtime(ctx)
+                        .page
+                        .document_state
+                        .borrow()
+                        .window_status
+                        .clone();
+                    Ok(JsString::from(status).into())
+                },
+                setter: Some(|_, args, ctx| {
+                    let text = string_from_js(arg(args, 0), ctx)?;
+                    runtime(ctx).page.document_state.borrow_mut().window_status = text;
+                    Ok(JsValue::undefined())
+                }),
+            },
+        );
+        define_attr(
+            ctx,
+            member_holder,
+            &AttrDef {
                 name: "length",
-                setter: None,
+                setter: Some(|this, args, ctx| {
+                    replace_property(this, "length", arg(args, 0), ctx)?;
+                    Ok(JsValue::undefined())
+                }),
                 getter: |_, _, ctx| Ok((runtime(ctx).page.frames.child_count() as u32).into()),
             },
         );
@@ -6604,6 +6648,21 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
             return Ok(value);
         }
         let value = match key {
+            "External" | "external" => {
+                let api = extension_call(ctx, include_str!("extensions/external.js"), &[])?
+                    .as_object()
+                    .ok_or_else(illegal_invocation)?;
+                for name in ["External", "external"] {
+                    let value = api.get(JsString::from(name), ctx)?;
+                    rt.builtins.borrow_mut().entry(name).or_insert(value);
+                }
+                return rt
+                    .builtins
+                    .borrow()
+                    .get(key)
+                    .cloned()
+                    .ok_or_else(illegal_invocation);
+            }
             "MathMLElement" => math_element_class(ctx)?,
             key if BAR_PROPERTIES.contains(&key) => {
                 let read = NativeFunction::from_copy_closure(|_, _, ctx| {
@@ -6866,6 +6925,22 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
         )?;
         Ok(JsValue::undefined())
     });
+    if key == "external" || BAR_PROPERTIES[1..].contains(&key) {
+        let setter = NativeFunction::from_copy_closure(move |this, args, ctx| {
+            replace_property(this, key, arg(args, 0), ctx)?;
+            Ok(JsValue::undefined())
+        });
+        ctx.global_object().insert_property(
+            JsString::from(key),
+            PropertyDescriptor::builder()
+                .get(function(ctx, getter, &format!("get {key}"), 0, false))
+                .set(function(ctx, setter, &format!("set {key}"), 1, false))
+                .enumerable(true)
+                .configurable(true)
+                .build(),
+        );
+        return;
+    }
     lazy_property(
         ctx,
         &ctx.global_object(),
@@ -7008,6 +7083,8 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
     if rt.realm.get() == Realm::Window {
         lazy_builtin(ctx, "ValidityState");
         lazy_builtin(ctx, "HTMLAllCollection");
+        lazy_builtin(ctx, "External");
+        lazy_builtin(ctx, "external");
         lazy_builtin(ctx, "DOMStringList");
         lazy_builtin(ctx, "MathMLElement");
     }

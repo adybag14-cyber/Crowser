@@ -2674,61 +2674,114 @@ impl<'ctx> ByteCompiler<'ctx> {
             Callable::New(new) => (new.call(), CallKind::New),
         };
 
-        match call.function().flatten() {
-            Expression::PropertyAccess(access) if kind == CallKind::Call => {
-                let this = self.register_allocator.alloc();
-                let dst = self.register_allocator.alloc();
-                self.compile_access_preserve_this(access, &this, &dst);
-                self.bytecode
-                    .emit_take_call_target(this.variable(), dst.variable());
-                self.register_allocator.dealloc(this);
-                self.register_allocator.dealloc(dst);
-            }
-            Expression::Optional(opt) if kind == CallKind::Call => {
-                let this = self.register_allocator.alloc();
-                let dst = self.register_allocator.alloc();
-                self.compile_optional_preserve_this(opt, &this, &dst);
-                self.bytecode
-                    .emit_take_call_target(this.variable(), dst.variable());
-                self.register_allocator.dealloc(this);
-                self.register_allocator.dealloc(dst);
-            }
-            expr if kind == CallKind::Call => {
-                if let Expression::Identifier(ident) = expr {
-                    if ident.sym() == Sym::EVAL {
-                        kind = CallKind::CallEval;
+        if kind == CallKind::Call
+            && let Expression::PropertyAccess(PropertyAccess::Simple(access)) =
+                call.function().flatten()
+            && let PropertyAccessField::Const(ident) = access.field()
+        {
+            let mut invoked = false;
+            self.compile_expr_operand(access.target(), |compiler, receiver| {
+                let name_index = compiler.get_or_insert_name(ident.sym());
+                let Constant::String(name) = &compiler.constants[name_index as usize] else {
+                    unreachable!("method name constant")
+                };
+                let index = (compiler.ic.len() as u32).into();
+                compiler.ic.push(InlineCache::new(name.clone()));
+                // Only read a statically resolved local after the lookup.
+                // With scopes, default parameter TDZ checks and arbitrary
+                // argument expressions keep their regular evaluation code.
+                let arg = if !compiler.in_with
+                    && let [Expression::Identifier(arg)] = call.args()
+                {
+                    let name = compiler.resolve_identifier_expect(*arg);
+                    let binding = compiler.lexical_scope.get_identifier_reference(name);
+                    match compiler.get_binding(&binding) {
+                        BindingKind::Local(Some(i)) => Some(i),
+                        _ => None,
                     }
+                } else {
+                    None
+                };
+                let mut compiler = compiler.position_guard(call);
+                if call.args().is_empty() {
+                    compiler.bytecode.emit_invoke_named(receiver, index);
+                    invoked = true;
+                } else if let Some(arg) = arg {
+                    compiler
+                        .bytecode
+                        .emit_invoke_named_arg(receiver, index, arg.into());
+                    invoked = true;
+                } else {
+                    compiler.bytecode.emit_prepare_named_call(receiver, index);
+                }
+            });
+            if invoked {
+                match dst {
+                    CallResultDest::Register(dst) => self.pop_into_register(dst),
+                    CallResultDest::Discard => self.bytecode.emit_pop(),
+                    CallResultDest::Stack => {}
+                }
+                return;
+            }
+        } else {
+            match call.function().flatten() {
+                Expression::PropertyAccess(access) if kind == CallKind::Call => {
+                    let this = self.register_allocator.alloc();
+                    let dst = self.register_allocator.alloc();
+                    self.compile_access_preserve_this(access, &this, &dst);
+                    self.bytecode
+                        .emit_take_call_target(this.variable(), dst.variable());
+                    self.register_allocator.dealloc(this);
+                    self.register_allocator.dealloc(dst);
+                }
+                Expression::Optional(opt) if kind == CallKind::Call => {
+                    let this = self.register_allocator.alloc();
+                    let dst = self.register_allocator.alloc();
+                    self.compile_optional_preserve_this(opt, &this, &dst);
+                    self.bytecode
+                        .emit_take_call_target(this.variable(), dst.variable());
+                    self.register_allocator.dealloc(this);
+                    self.register_allocator.dealloc(dst);
+                }
+                expr if kind == CallKind::Call => {
+                    if let Expression::Identifier(ident) = expr {
+                        if ident.sym() == Sym::EVAL {
+                            kind = CallKind::CallEval;
+                        }
 
-                    if self.in_with {
-                        let name = self.resolve_identifier_expect(*ident);
-                        let binding = self.lexical_scope.get_identifier_reference(name);
-                        let index = self.get_binding(&binding);
-                        let index = match index {
-                            BindingKind::Global(index) | BindingKind::Stack(index) => index,
-                            BindingKind::Local(_) => {
-                                unreachable!("with binding cannot be local")
-                            }
-                        };
-                        let value = self.register_allocator.alloc();
-                        self.bytecode
-                            .emit_this_for_object_environment_name(value.variable(), index.into());
-                        self.push_from_register(&value);
-                        self.register_allocator.dealloc(value);
+                        if self.in_with {
+                            let name = self.resolve_identifier_expect(*ident);
+                            let binding = self.lexical_scope.get_identifier_reference(name);
+                            let index = self.get_binding(&binding);
+                            let index = match index {
+                                BindingKind::Global(index) | BindingKind::Stack(index) => index,
+                                BindingKind::Local(_) => {
+                                    unreachable!("with binding cannot be local")
+                                }
+                            };
+                            let value = self.register_allocator.alloc();
+                            self.bytecode.emit_this_for_object_environment_name(
+                                value.variable(),
+                                index.into(),
+                            );
+                            self.push_from_register(&value);
+                            self.register_allocator.dealloc(value);
+                        } else {
+                            self.push_from_register(&CallFrame::undefined_register());
+                        }
                     } else {
                         self.push_from_register(&CallFrame::undefined_register());
                     }
-                } else {
-                    self.push_from_register(&CallFrame::undefined_register());
-                }
 
-                self.compile_expr_to_stack(expr);
-            }
-            expr => {
-                let value = self.register_allocator.alloc();
-                self.compile_expr(expr, &value);
-                self.push_from_register(&CallFrame::undefined_register());
-                self.push_from_register(&value);
-                self.register_allocator.dealloc(value);
+                    self.compile_expr_to_stack(expr);
+                }
+                expr => {
+                    let value = self.register_allocator.alloc();
+                    self.compile_expr(expr, &value);
+                    self.push_from_register(&CallFrame::undefined_register());
+                    self.push_from_register(&value);
+                    self.register_allocator.dealloc(value);
+                }
             }
         }
 

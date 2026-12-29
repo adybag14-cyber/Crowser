@@ -802,6 +802,17 @@ impl CodeBlock {
             } => {
                 format!("has_exception:{has_exception}, exception:{exception}")
             }
+            Instruction::PrepareNamedCall { receiver, index }
+            | Instruction::InvokeNamed { receiver, index } => {
+                format!("receiver:{receiver}, index:{index}")
+            }
+            Instruction::InvokeNamedArg {
+                receiver,
+                index,
+                arg,
+            } => {
+                format!("receiver:{receiver}, index:{index}, arg:{arg}")
+            }
             Instruction::TakeCallTarget { receiver, function } => {
                 format!("receiver:{receiver}, function:{function}")
             }
@@ -938,10 +949,7 @@ impl CodeBlock {
             | Instruction::Reserved47
             | Instruction::Reserved48
             | Instruction::Reserved49
-            | Instruction::Reserved50
-            | Instruction::Reserved51
-            | Instruction::Reserved52
-            | Instruction::Reserved53 => unreachable!("Reserved opcodes are unreachable"),
+            | Instruction::Reserved50 => unreachable!("Reserved opcodes are unreachable"),
         }
     }
 }

@@ -944,6 +944,12 @@ impl FrameState {
         self.attention.get() || !self.commands.borrow().is_empty()
     }
 
+    /// Document readiness needs an embedder turn before a due timer can
+    /// initiate another navigation. Ordinary commands can still be batched.
+    pub(crate) fn needs_document_pump(&self) -> bool {
+        self.attention.get()
+    }
+
     /// Asks the embedder to look between runs of the event loop, as the
     /// commands do: for what reaches it by another way (a frame's
     /// document, delivered as a response).

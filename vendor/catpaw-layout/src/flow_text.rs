@@ -185,7 +185,7 @@ impl LayoutTree {
                 at = b.parent;
             }
         }
-        crate::reuse::fingerprint(self);
+        self.fingerprints_current = false;
         crate::tree::perform_layout(self);
         crate::query::place(self);
         self.reused = reused;
@@ -327,7 +327,7 @@ impl LayoutTree {
                 text.kept_lines = text.line_inputs.is_some();
             }
         }
-        crate::reuse::fingerprint(self);
+        self.fingerprints_current = false;
         if geometry {
             crate::tree::perform_layout(self);
             crate::query::place(self);
