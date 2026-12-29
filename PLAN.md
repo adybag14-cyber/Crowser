@@ -873,3 +873,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Verify dev.13 text record reuse, event and setter semantics, XML namespaces and per-sibling mutation records. Preserve both the original language sample and the separate async sample in the next comparisons.
 
 - [x] Record [dev.11 WPT results](bench/wpt/0.3.1-dev.11/RECHECK.md), [replays](bench/wpt/0.3.1-dev.11/REGRESSIONS.md), [coverage](bench/wpt/0.3.1-dev.11/COVERAGE.md), [IndexedDB](bench/wpt/0.3.1-dev.11/indexed-db/README.md) and [controller timing](bench/dev/0.3.1-dev.11-cdp-latency.md). Keep a separate quiet smoke result and hold the two form sizing cases for correction.
+
+- [x] Publish [dev.12 interactions](bench/js/0.3.1-dev.12/README.md), [language checks](bench/js/0.3.1-dev.12/TEST262.md), [paired results](bench/js/0.3.1-dev.12/PAIRED-INTERACTIONS.md) and [controller checks](bench/dev/0.3.1-dev.12-protocol.json).

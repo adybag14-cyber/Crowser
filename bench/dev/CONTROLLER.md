@@ -1,5 +1,11 @@
 # Browser client compatibility
 
+## 0.3.1-dev.12
+
+[Native d879a36](https://github.com/adybag14-cyber/Crowser/commit/d879a36eb24ea3b34825eb978fd04fa55f58dac6) preserved all [360 controller outcomes](0.3.1-dev.12-protocol.json) from 0.3.0. Default settings passed 356. Explicit file access passed 359. Blood passed 345 and Chrome passed 359. The remaining assertion with file access checks browser identity.
+
+The [nine direct comparisons](../js/0.3.1-dev.12/PAIRED-INTERACTIONS.md) and [20 paired framework comparisons](../js/0.3.1-dev.12/PAIRED.md) against dev.11 were inconclusive. [WeakRef changes](../js/0.3.1-dev.12/TEST262.md) account for four additional language passes.
+
 ## 0.3.1-dev.11
 
 [Native 2136b4e](https://github.com/adybag14-cyber/Crowser/commit/2136b4e385aead52367ea9f5b9074a4951a675da) matched the [0.3.0 controller results](0.3.1-dev.11-protocol.json) on all 360 IDs, with 356 passes by default and 359 with local files enabled. Blood passed 345 and Chrome passed 359. The outstanding Puppeteer assertion with file access checks the browser identity.
