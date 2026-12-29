@@ -1,0 +1,6 @@
+kind,id,previous,full,repeat,ms
+testharness,css/css-shadow/idlharness.html,pass,timeout,pass,5274
+testharness,html/browsers/browsing-the-web/remote-context-helper-tests/addWorker.window.html,pass,timeout,pass,5771
+testharness,html/cross-origin-opener-policy/javascript-url.https.html?1-2,pass,timeout,pass,8496
+testharness,html/semantics/links/following-hyperlinks/activation-behavior.window.html,pass,fail,pass,149
+reftest,css/css-inline/alignment-baseline/alignment-baseline-inline-box-003.html,pass,fail,fail,216

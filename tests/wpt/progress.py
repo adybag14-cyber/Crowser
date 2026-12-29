@@ -128,6 +128,10 @@ def main():
     before,latest,control=previous[0],current[0],blood[0]
     gaps=any(row["need"] for row in results.values())
     extra=[]
+    if args.version=="0.3.1-dev.7":
+        extra.append('- Native 5672dbe includes call dispatch, asynchronous array construction, line box alignment, frame properties and refresh scheduling changes.')
+        extra.append('- [Second control runs](RECHECK.md) reuse the same pinned files and deadlines. See [JavaScript and application results](../../js/0.3.1-dev.7/README.md) and [DevTools timing](../../dev/0.3.1-dev.7-cdp-latency.md).')
+        extra.append('- [Regression review](REGRESSIONS.md) retains each original result and lists separate retries.')
     if args.version=="0.3.1-dev.6":
         extra.append('- This run tests 5eea85c. Changes include JavaScript comparisons, event handlers, live collections, autofocus, query snapshots, style storage, multipart submission and child document loads. No changes to WPT inputs or budgets.')
         extra.append('- [Second control runs](RECHECK.md) reuse the 0.3.0 Blood and Chrome reruns. [Individual interactions](../../js/0.3.1-dev.6/README.md), [repeated replacement](../../js/0.3.1-dev.6/REPLACEMENT.md) and [live DevTools](../../dev/0.3.1-dev.6-cdp-latency.md) use separate measurements.')

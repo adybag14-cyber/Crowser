@@ -834,3 +834,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Record [dev.7 timings and outputs](bench/js/0.3.1-dev.7/README.md), [direct build comparison](bench/js/0.3.1-dev.7/PAIRED.md) and [the async supplement](bench/js/0.3.1-dev.7/ASYNC.md). Keep the Vue move regression visible.
 
 - [x] Test ephemeral IndexedDB and file and geometry cloning across origins and workers. Check sparse layout storage on replaced and reattached rows before benchmarking.
+
+- [x] Verify [dev.7 WPT totals](bench/wpt/0.3.1-dev.7/RECHECK.md), [losses](bench/wpt/0.3.1-dev.7/REGRESSIONS.md) and the [controller](bench/dev/0.3.1-dev.7-cdp-latency.md), then promote the source and application reports through fcf707a.
