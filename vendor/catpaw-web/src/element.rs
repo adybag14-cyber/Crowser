@@ -905,10 +905,9 @@ pub(crate) fn move_focus(cx: &mut Cx<'_>, to: Option<NodeId>) {
     if let Some(old) = from {
         mark_focus(&mut cx.dom_mut(), old, false);
     }
-    if let Some(new) = to {
-        mark_focus(&mut cx.dom_mut(), new, true);
-    }
-    cx.page.document_state.borrow_mut().focused = to;
+    // During blur the outgoing element has lost focus and the incoming
+    // element has not yet gained it. A handler may focus a third element.
+    cx.page.document_state.borrow_mut().focused = None;
     layout::focus_changed(cx.page);
     let fire = |cx: &mut Cx<'_>, node, kind: &str, bubbles, other: Option<NodeId>| {
         let event = crate::ui_events::make(
@@ -933,11 +932,18 @@ pub(crate) fn move_focus(cx: &mut Cx<'_>, to: Option<NodeId>) {
         fire(cx, old, "blur", false, to);
         fire(cx, old, "focusout", true, to);
     }
-    if let Some(new) =
-        to.filter(|&n| cx.dom().contains(n) && cx.page.document_state.borrow().focused == Some(n))
-    {
+    if let Some(new) = to.filter(|&n| {
+        cx.dom().contains(n)
+            && cx.dom().is_connected(n)
+            && cx.page.document_state.borrow().focused.is_none()
+    }) {
+        mark_focus(&mut cx.dom_mut(), new, true);
+        cx.page.document_state.borrow_mut().focused = Some(new);
+        layout::focus_changed(cx.page);
         fire(cx, new, "focus", false, from);
-        fire(cx, new, "focusin", true, from);
+        if cx.page.document_state.borrow().focused == Some(new) {
+            fire(cx, new, "focusin", true, from);
+        }
     }
 }
 
@@ -1750,7 +1756,13 @@ impl web::HTMLElementImpl for Web {
     fn inner_text(cx: &mut Cx<'_>, this: NodeId) -> Fallible<String> {
         node::check(cx, this)?;
         if !cx.dom().is_connected(this) {
-            return Ok(cx.dom().text_content(this));
+            let dom = cx.dom();
+            // A readable child document has its own browsing context even
+            // though its local copy is outside the parent's document tree.
+            if cx.page.frames.document_owner(dom.root_of(this)).is_some() {
+                return Ok(rendered_text(&dom, this, None));
+            }
+            return Ok(dom.text_content(this));
         }
         Ok(layout::with_styled_layout(cx.page, |tree, dom, engine| {
             if tree.skipped_ancestor(dom, this, true).is_some() {

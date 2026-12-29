@@ -11157,3 +11157,29 @@ fn automatic_direction_rechecks_current_form_control_type() {
     ]);
     assert_eq!(out, json!([true, false, false, true]));
 }
+
+#[test]
+fn focus_event_order_survives_a_popover_closed_during_blur() {
+    let observed = json(&[
+        "eval",
+        "--html",
+        r#"<button id=a></button><div id=p popover><button id=b autofocus></button></div>"#,
+        "--script",
+        r#"(async()=>{const events=[];
+        for(const kind of ['beforetoggle','toggle'])p.addEventListener(kind,e=>events.push(kind+' '+e.newState));
+        a.addEventListener('blur',()=>{events.push(document.activeElement.tagName);p.removeAttribute('popover')});
+        b.addEventListener('focus',()=>events.push('focus'));
+        a.focus();p.showPopover();await new Promise(r=>setTimeout(r,50));return events})()"#,
+    ]);
+    assert_eq!(
+        observed,
+        json!([
+            "beforetoggle open",
+            "BODY",
+            "beforetoggle closed",
+            "focus",
+            "toggle closed",
+            "toggle open"
+        ])
+    );
+}

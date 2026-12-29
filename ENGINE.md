@@ -885,3 +885,7 @@ The rendered-text getter reads computed display, visibility, text transformation
 Absent a language attribute, a single Content-Language value can supply a default. HTML translation mode inherits through parent elements, including foreign content. MathML elements have realm-local prototypes and share the style, dataset and focus implementations. This does not include full mathematical typesetting. Synthetic click recursion is suppressed per activated element.
 
 After checking the active frame and origin, reads of a child document and queries by ID or selector incorporate light DOM changes from that child's journal. Mapped nodes keep their identity while attached. Imported scripts stay inert. This is a one-way view. Changes through a retained reference alone can remain stale until the next query. Editing the parent's copy does not generally edit the child realm. Shadow trees, nested template edits and navigation during script execution have separate limitations.
+
+### MCP over HTTP in 0.3.0
+
+The server prints the complete MCP endpoint. Streamable HTTP validates media types, protocol metadata and encoded tool names. Legacy session requests with progress tokens receive a chunked event stream. Each response has its own disconnect flag, which the wait operation polls. A closed peer cannot send a delayed result to the next session. Operations that cannot yield are still limited by their normal browser execution budget.

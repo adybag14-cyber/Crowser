@@ -56,6 +56,7 @@ pub struct Tools {
     step: u64,
     cancelled: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     request: String,
+    client_gone: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     pub timeouts: V,
 }
 impl Tools {
@@ -74,6 +75,7 @@ impl Tools {
             step: 0,
             cancelled: Default::default(),
             request: String::new(),
+            client_gone: None,
             timeouts: json!({"implicit":0,"pageLoad":30000,"script":30000}),
         })
     }
@@ -231,7 +233,8 @@ impl Tools {
                 let ms=a["ms"].as_u64().unwrap_or_default();let until=Instant::now()+Duration::from_millis(ms);
                 while Instant::now()<until{
                     ensure!(Instant::now()<=deadline,"timeout: wait deadline");
-                    ensure!(!self.cancelled.lock().unwrap().contains(&self.request),"cancelled: request");
+                    ensure!(!self.cancelled.lock().unwrap().contains(&self.request)
+                        && !self.client_gone.as_ref().is_some_and(|gone|gone.load(std::sync::atomic::Ordering::Acquire)),"cancelled: request");
                     std::thread::sleep(until.saturating_duration_since(Instant::now()).min(Duration::from_millis(10)))
                 }
                 b.tab_mut()?.advance(ms);
@@ -239,7 +242,8 @@ impl Tools {
             }
             "wait" if a["ms"].is_null()=>{
                 loop{
-                    ensure!(!self.cancelled.lock().unwrap().contains(&self.request),"cancelled: request");
+                    ensure!(!self.cancelled.lock().unwrap().contains(&self.request)
+                        && !self.client_gone.as_ref().is_some_and(|gone|gone.load(std::sync::atomic::Ordering::Acquire)),"cancelled: request");
                     if !b.by(a)?.is_empty(){return Ok(true.into())}
                     ensure!(Instant::now()<deadline,"timeout: wait condition");
                     b.tab_mut()?.advance(25);std::thread::sleep(Duration::from_millis(2))
@@ -268,6 +272,20 @@ impl Tools {
             }
         }
     }
+    pub(crate) fn stream_rpc(
+        &mut self,
+        msg: &V,
+        client: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> V {
+        if client.load(std::sync::atomic::Ordering::Acquire) {
+            return V::Null;
+        }
+        self.client_gone = Some(client);
+        let result = self.rpc(msg).unwrap_or_default();
+        self.client_gone = None;
+        result
+    }
+
     pub fn rpc(&mut self, msg: &V) -> Option<V> {
         let id = msg.get("id")?;
         let params = &msg["params"];

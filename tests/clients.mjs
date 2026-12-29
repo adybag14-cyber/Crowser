@@ -137,7 +137,7 @@ async function mcpTest(endpoint) {
   const {Client}=require('@modelcontextprotocol/sdk/client/index.js');
   const {StdioClientTransport}=require('@modelcontextprotocol/sdk/client/stdio.js');
   const {StreamableHTTPClientTransport}=require('@modelcontextprotocol/sdk/client/streamableHttp.js');
-  const transport=endpoint?new StreamableHTTPClientTransport(new URL(endpoint+'/mcp')):
+  const transport=endpoint?new StreamableHTTPClientTransport(new URL('/mcp',endpoint)):
     new StdioClientTransport({command:bin,args:['mcp','--allow-private-networks']});
   const client=new Client({name:'Crowser client test',version:'1'});
   await client.connect(transport);

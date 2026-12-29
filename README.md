@@ -14,19 +14,19 @@ Crowser offers eleven page commands, a local HTTP service and automation interfa
 
 ### Web Platform Tests
 
-The last full comparison before the release build is [0.3.0-rc.7 at 499fef5](bench/wpt/0.3.0-rc.7/README.md). The [fresh controls](bench/wpt/0.3.0-rc.7/RECHECK.md) use the same 50,743 IDs on Linux x64. The final release includes further changes to forms, events, observers, navigation, canvas, rendered text, frames and module loading. The [live results on main](https://github.com/adybag14-cyber/Crowser#web-platform-tests) identify the measured source and binary.
+The complete [preflight at fb2153d](bench/wpt/preflight-fb2153d/README.md) and [fresh controls](bench/wpt/preflight-fb2153d/RECHECK.md) use the same 50,743 IDs on Linux x64. The final release includes subsequent changes to focus order, frame text, stylesheet redirects and MCP transport. The [release results on main](https://github.com/adybag14-cyber/Crowser#web-platform-tests) identify the measured source and binary.
 
-| Group | Files | Crowser rc.7 | Blood 0.1.1 | Chrome 151 | Chrome passes missed |
+| Group | Files | Preflight | Blood 0.1.1 | Chrome 151 | Chrome passes missed |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Functional | 21,686 | 16,024 | 14,866 | 18,723 | 3,602 |
-| Visual | 27,375 | 19,150 | 17,768 | 23,530 | 5,287 |
+| Functional | 21,686 | 16,390 | 14,866 | 18,723 | 3,349 |
+| Visual | 27,375 | 19,160 | 17,768 | 23,530 | 5,279 |
 | Crash checks | 1,682 | 1,682 | 1,682 | 1,639 | 0 |
 
 A functional pass requires a successful harness and all reported subtests passing. Each engine renders both sides of its own visual comparisons. Crash checks require capture to finish within budget. The [method](tests/wpt/README.md) explains the exclusions, time limits and all-white image audit. Chromium parity remains open.
 
 ### Browser clients
 
-Before release, rc.7 passed 356 of 360 upstream client cases under the default policy. Three cases need an explicit `--allow-local-files` opt-in, and one Puppeteer assertion checks for a Chrome-branded product. The [controller report](https://github.com/adybag14-cyber/Crowser/blob/main/bench/dev/CONTROLLER.md) keeps the default and file-enabled results separate.
+The [preflight](bench/wpt/preflight-fb2153d/protocol.json) passed 356 of 360 upstream client cases under the default policy. Three cases need an explicit `--allow-local-files` opt-in, and one Puppeteer assertion checks for a Chrome-branded product. The [controller report](https://github.com/adybag14-cyber/Crowser/blob/main/bench/dev/CONTROLLER.md) keeps the default and file-enabled results separate.
 
 ### Native Linux performance
 

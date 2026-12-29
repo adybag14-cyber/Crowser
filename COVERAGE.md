@@ -8,7 +8,7 @@ The [engine guide](ENGINE.md) maps implemented features to source files and iden
 
 ### 0.3.0
 
-The [last pre-release comparison](bench/wpt/0.3.0-rc.7/RECHECK.md) measures an earlier checkpoint from this development cycle. The [release results on main](https://github.com/adybag14-cyber/Crowser/tree/main/bench/wpt) include the binary hash for each complete run.
+The [preflight comparison](bench/wpt/preflight-fb2153d/RECHECK.md) measures an earlier checkpoint from this development cycle. The [release results on main](https://github.com/adybag14-cyber/Crowser/tree/main/bench/wpt) include the binary hash for each complete run.
 
 | Area | Implemented in this cycle | Important limits |
 | --- | --- | --- |

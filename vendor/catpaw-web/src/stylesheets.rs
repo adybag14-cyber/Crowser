@@ -550,10 +550,11 @@ fn sheet_text(page: &PageState, response: &NetResponse) -> Option<String> {
             .next()
             .is_some_and(|s| s.trim().eq_ignore_ascii_case("nosniff"))
     });
+    // Quirks-mode MIME handling looks at the final response URL. The full
+    // redirect chain still governs CSSOM access in loaded() below.
     let lenient = !nosniff
-        && !response.cross_origin_redirect
         && page.url.borrow().origin() == response.url.origin()
-        && (!essence.contains('/')
+        && ((!response.cross_origin_redirect && !essence.contains('/'))
             || page.dom.borrow().quirks_mode() == catpaw_dom::QuirksMode::Quirks);
     if !is_css && !lenient {
         page.log(

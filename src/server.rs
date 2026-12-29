@@ -14,7 +14,7 @@ use std::{
     net::{IpAddr, SocketAddr, TcpListener, TcpStream},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
     },
     time::{Duration, Instant},
@@ -91,12 +91,19 @@ type Operation = Box<dyn FnOnce(&mut Tools) -> V + Send>;
 #[derive(Clone)]
 pub struct Actor(mpsc::SyncSender<(Operation, mpsc::Sender<V>)>);
 impl Actor {
-    pub fn call(&self, f: impl FnOnce(&mut Tools) -> V + Send + 'static) -> Result<V> {
+    fn submit(
+        &self,
+        f: impl FnOnce(&mut Tools) -> V + Send + 'static,
+    ) -> Result<mpsc::Receiver<V>> {
         let (tx, rx) = mpsc::channel();
         self.0
             .try_send((Box::new(f), tx))
             .map_err(|_| anyhow!("busy: session unavailable"))?;
-        rx.recv_timeout(Duration::from_secs(90))
+        Ok(rx)
+    }
+    pub fn call(&self, f: impl FnOnce(&mut Tools) -> V + Send + 'static) -> Result<V> {
+        self.submit(f)?
+            .recv_timeout(Duration::from_secs(90))
             .context("timeout: session command")
     }
 }
@@ -265,7 +272,73 @@ impl Request {
         }))
     }
 }
+struct Progress {
+    token: V,
+    result: mpsc::Receiver<V>,
+    closed: Arc<AtomicBool>,
+}
+
+impl Drop for Progress {
+    fn drop(&mut self) {
+        // The flag belongs to this request alone, so disconnecting cannot
+        // cancel a later call that reuses a JSON-RPC id or connection slot.
+        self.closed.store(true, Ordering::Release);
+    }
+}
+
+impl Progress {
+    fn send(&self, stream: &mut TcpStream, close: bool, id: &str, headers: &str) -> Result<()> {
+        fn event(stream: &mut TcpStream, data: &V) -> Result<()> {
+            let body = format!("event: message\r\ndata: {data}\r\n\r\n");
+            write!(stream, "{:x}\r\n{body}\r\n", body.len())?;
+            stream.flush()?;
+            Ok(())
+        }
+        let connection = if close { "close" } else { "keep-alive" };
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Request-Id: {id}\r\nConnection: {connection}\r\n{headers}\r\n"
+        )?;
+        let progress = |n: u8| json!({"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":self.token,"progress":n,"total":2}});
+        event(stream, &progress(0))?;
+        let timeout = stream.read_timeout()?;
+        stream.set_read_timeout(Some(Duration::from_millis(2)))?;
+        let start = Instant::now();
+        let reply = loop {
+            match self.result.recv_timeout(Duration::from_millis(20)) {
+                Ok(reply) => break reply,
+                Err(mpsc::RecvTimeoutError::Disconnected) => anyhow::bail!("session stopped"),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+            ensure!(
+                start.elapsed() < Duration::from_secs(90),
+                "timeout: session command"
+            );
+            match stream.peek(&mut [0; 1]) {
+                Ok(0) => anyhow::bail!("client disconnected"),
+                Err(e)
+                    if !matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock
+                            | std::io::ErrorKind::TimedOut
+                            | std::io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    return Err(e.into());
+                }
+                _ => {}
+            }
+        };
+        stream.set_read_timeout(timeout)?;
+        event(stream, &progress(2))?;
+        event(stream, &reply)?;
+        stream.write_all(b"0\r\n\r\n")?;
+        Ok(())
+    }
+}
+
 pub struct Response {
+    progress: Option<Box<Progress>>,
     code: u16,
     mime: String,
     body: Vec<u8>,
@@ -275,6 +348,7 @@ impl Response {
     pub fn json(code: u16, v: V) -> Self {
         Self {
             code,
+            progress: None,
             mime: "application/json".into(),
             body: v.to_string().into_bytes(),
             headers: String::new(),
@@ -285,7 +359,18 @@ impl Response {
         Self::json(status, v)
     }
     fn send(self, stream: &mut TcpStream, close: bool, id: &str) -> Result<()> {
+        if let Some(progress) = self.progress {
+            return progress.send(stream, close, id, &self.headers);
+        }
         let status = http::StatusCode::from_u16(self.code)?;
+        if self.code == 204 {
+            let connection = if close { "close" } else { "keep-alive" };
+            write!(
+                stream,
+                "HTTP/1.1 204 No Content\r\nX-Request-Id: {id}\r\nCache-Control: no-store\r\nConnection: {connection}\r\n\r\n"
+            )?;
+            return Ok(());
+        }
         let header = format!(
             "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nX-Request-Id: {id}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: sandbox; default-src 'none'\r\nConnection: {}\r\n{}\r\n",
             self.code,
@@ -331,6 +416,7 @@ fn api(state: &State, r: &Request, id: &str, peer: &TcpStream) -> Result<Respons
         }
         "/metrics" => {
             return Ok(Response {
+                progress: None,
                 code: 200,
                 mime: "text/plain; version=0.0.4".into(),
                 body: format!(
@@ -434,20 +520,58 @@ fn api(state: &State, r: &Request, id: &str, peer: &TcpStream) -> Result<Respons
     s.private = o.private();
     let (mime, body) = state.pool.run(o, &j, &mut s, id, peer)?;
     Ok(Response {
+        progress: None,
         code: 200,
         mime,
         body,
         headers: String::new(),
     })
 }
+fn mcp_name(header: &str, name: &str) -> bool {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    !name.is_empty()
+        && (header == name
+            || header
+                .strip_prefix("=?base64?")
+                .and_then(|v| v.strip_suffix("?="))
+                .and_then(|encoded| STANDARD.decode(encoded).ok())
+                .is_some_and(|bytes| bytes == name.as_bytes()))
+}
+
+fn accepts(header: &str, expected: &str) -> bool {
+    header.split(',').any(|part| {
+        let mut params = part.split(';');
+        let mime = params.next().unwrap_or_default().trim();
+        (mime.eq_ignore_ascii_case(expected) || mime == "*/*")
+            && params.all(|v| {
+                v.trim().split_once('=').is_none_or(|(k, v)| {
+                    !k.trim().eq_ignore_ascii_case("q")
+                        || v.trim().parse::<f32>().is_ok_and(|q| q > 0. && q <= 1.)
+                })
+            })
+    })
+}
+
 fn mcp(state: &State, r: &Request) -> Result<Response> {
     let session = r.header("mcp-session-id");
     if r.method == "DELETE" {
+        if !session.starts_with("mcp-") || state.session(session).is_err() {
+            return Ok(Response::json(404, json!({})));
+        }
         state.remove(session);
-        return Ok(Response::json(200, json!({})));
+        let mut response = Response::json(204, V::Null);
+        response.body.clear();
+        return Ok(response);
     }
     if r.method != "POST" {
         return Ok(Response::json(405, json!({})));
+    }
+    let accept = r.header("accept");
+    if !accepts(accept, "application/json") || !accepts(accept, "text/event-stream") {
+        return Ok(Response::json(
+            406,
+            json!({"error":"Expected JSON and event streams"}),
+        ));
     }
     let msg = r.data()?;
     let modern = msg["method"] == "server/discover"
@@ -456,13 +580,22 @@ fn mcp(state: &State, r: &Request) -> Result<Response> {
     if modern {
         let method = msg["method"].as_str().unwrap_or_default();
         let name = msg["params"]["name"].as_str().unwrap_or_default();
-        if r.header("mcp-protocol-version") != "2026-07-28"
+        let version = r.header("mcp-protocol-version");
+        let declared = msg["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"].as_str();
+        if version.is_empty()
+            || declared.is_some_and(|v| v != version)
             || r.header("mcp-method") != method
-            || method == "tools/call" && r.header("mcp-name") != name
+            || method == "tools/call" && !mcp_name(r.header("mcp-name"), name)
         {
             return Ok(Response::json(
                 400,
                 json!({"jsonrpc":"2.0","id":msg["id"],"error":{"code":-32020,"message":"Header mismatch"}}),
+            ));
+        }
+        if version != "2026-07-28" {
+            return Ok(Response::json(
+                400,
+                json!({"jsonrpc":"2.0","id":msg["id"],"error":{"code":-32022,"message":"Unsupported protocol version","data":{"requested":version,"supported":["2026-07-28","2025-11-25"]}}}),
             ));
         }
         if method != "tools/call" {
@@ -491,6 +624,24 @@ fn mcp(state: &State, r: &Request) -> Result<Response> {
         );
         (session.to_owned(), state.session(session)?)
     };
+    let token = &msg["params"]["_meta"]["progressToken"];
+    if msg["method"] == "tools/call"
+        && msg.get("id").is_some()
+        && (token.is_string() || token.is_number())
+    {
+        let token = token.clone();
+        let closed = Arc::new(AtomicBool::new(false));
+        let wait = closed.clone();
+        let result = actor.submit(move |tools| tools.stream_rpc(&msg, wait))?;
+        let mut response = Response::json(200, V::Null);
+        response.headers = format!("Mcp-Session-Id: {key}\r\n");
+        response.progress = Some(Box::new(Progress {
+            token,
+            result,
+            closed,
+        }));
+        return Ok(response);
+    }
     let reply = actor.call(move |tools| tools.rpc(&msg).unwrap_or_default())?;
     let mut resp = Response::json(200, reply.clone());
     if reply.is_null() {
@@ -642,7 +793,11 @@ pub fn serve(args: Vec<String>) -> Result<u8> {
             json!({"event":"listening","url":format!("http://{address}")})
         )
     } else {
-        eprintln!("Crowser listening on http://{address}");
+        let endpoint = if opts.mcp { "/mcp" } else { "" };
+        eprintln!(
+            "Crowser listening on http://{address}{}{endpoint}",
+            opts.url_base
+        );
     }
     let stopping = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let shutdown = stopping.clone();
@@ -714,4 +869,31 @@ pub fn serve(args: Vec<String>) -> Result<u8> {
         std::thread::sleep(Duration::from_millis(30))
     }
     Ok(0)
+}
+
+#[cfg(test)]
+mod mcp_http_tests {
+    use super::{accepts, mcp_name};
+
+    #[test]
+    fn response_types_match_full_media_types_and_quality_factors() {
+        assert!(accepts(
+            "application/json, Text/Event-Stream; charset=utf-8",
+            "text/event-stream"
+        ));
+        assert!(!accepts(
+            "application/jsonp, text/event-stream",
+            "application/json"
+        ));
+        assert!(!accepts("application/json; q=0", "application/json"));
+        assert!(accepts("application/json; q=0.5", "application/json"));
+    }
+
+    #[test]
+    fn encoded_tool_names_match_the_exact_declared_name() {
+        assert!(mcp_name("=?base64?dHJlZQ==?=", "tree"));
+        assert!(!mcp_name("=?base64?dHJlZQ==?=", "tabs"));
+        assert!(!mcp_name("=?base64?***?=", "tree"));
+        assert!(!mcp_name("", ""));
+    }
 }

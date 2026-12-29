@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {spawn} from "node:child_process";
 import {createServer} from "node:http";
 import {once} from "node:events";
-import {resolve,join} from "node:path";
+import {resolve,join,toNamespacedPath} from "node:path";
 import {tmpdir} from "node:os";
 import {mkdtemp,readFile,unlink,rmdir} from "node:fs/promises";
 import {createInterface} from "node:readline";
@@ -606,13 +606,21 @@ try {
       assert.equal(aria.length,1);
       assert.equal((await direct("DOM.describeNode",{backendNodeId:aria[0].backendDOMNodeId})).node.localName,"button");
       await direct("Runtime.evaluate",{expression:"const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['body']));a.download='local.txt';document.body.append(a);a.click()"});
-      const saved=notifications.find(e=>e.method==="Browser.downloadProgress"&&e.params.state==="completed"&&e.params.filePath.startsWith(downloadDir));
+      // Rust canonicalization returns an extended-length path on Windows.
+      // Compare the complete namespaced paths before reading or deleting.
+      const saved=notifications.find(e=>e.method==="Browser.downloadProgress"&&e.params.state==="completed"&&
+        toNamespacedPath(e.params.filePath)===toNamespacedPath(join(downloadDir,e.params.guid)));
       assert.ok(saved);
-      assert.equal(saved.params.receivedBytes,4);
-      assert.equal(saved.params.filePath,join(downloadDir,saved.params.guid));
-      assert.equal(await readFile(saved.params.filePath,"utf8"),"body");
-      assert.equal((await direct("Runtime.evaluate",{expression:"location.href"})).result.value,url);
-      await unlink(saved.params.filePath);
+      assert.match(saved.params.guid,/^[a-f0-9]{32}$/);
+      const expected=join(downloadDir,saved.params.guid);
+      assert.equal(toNamespacedPath(saved.params.filePath),toNamespacedPath(expected));
+      try {
+        assert.equal(saved.params.receivedBytes,4);
+        assert.equal(await readFile(saved.params.filePath,"utf8"),"body");
+        assert.equal((await direct("Runtime.evaluate",{expression:"location.href"})).result.value,url);
+      } finally {
+        await unlink(expected);
+      }
       console.log("Network timings, trace snapshot, accessibility query and scoped blob download passed");
     } finally {
       downloadOrigin.close();
