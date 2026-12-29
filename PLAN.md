@@ -796,3 +796,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Compare [dev.4 controller behavior](bench/dev/0.3.1-dev.4-protocol.json) with the pinned controls, including default and opt-in file access.
 
 - [x] Check the new stack transfers, joint iterators, line alignment, viewport backgrounds, trimming, and HTML encoding prescan in the 491-test pre-build run. Remeasure on native dev.5.
+
+- [x] Record [dev.4 results](bench/wpt/0.3.1-dev.4/README.md), [repeat outcomes](bench/wpt/0.3.1-dev.4/REGRESSIONS.md), [paired Chrome and Blood controls](bench/wpt/0.3.1-dev.4/RECHECK.md) and [live DevTools](bench/dev/0.3.1-dev.4-cdp-latency.md).

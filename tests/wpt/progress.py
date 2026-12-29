@@ -128,6 +128,10 @@ def main():
     before,latest,control=previous[0],current[0],blood[0]
     gaps=any(row["need"] for row in results.values())
     extra=[]
+    if args.version=="0.3.1-dev.4":
+        extra.append('- The native build at 7b3512d includes per-realm helper compilation, array writes, generated text and root background changes. It uses the same 50,743 test IDs and per-file budgets as dev.3.')
+        extra.append('- [Second control runs](RECHECK.md) reuse the two 0.3.0 reference reruns. [Heavy JavaScript](../../js/0.3.1-dev.4/README.md) and [live DevTools](../../dev/0.3.1-dev.4-cdp-latency.md) use separate timing trials.')
+        extra.append('- [All passes lost since dev.3](REGRESSIONS.md) have their original full-run outcomes and separate repeats.')
     if args.version=="0.3.1-dev.3":
         extra.append('- The native f6e25d5 build covers frame scheduling, script adoption, live viewport capture, CSS changes, line reuse, numeric comparisons and wrapper identity. Later array, bootstrap and generated-content work is outside this snapshot.')
         extra.append('- The [second reference measurements](RECHECK.md) use the controls from the 0.3.0 rerun. See [interaction timings](../../js/0.3.1-dev.3/README.md), [framework timings](../../js/0.3.1-dev.3/FRAMEWORKS.md), the [paired diagnostic](../../js/0.3.1-dev.3/PAIRED.md) and [live DevTools measurements](../../dev/0.3.1-dev.3-cdp-latency.md).')

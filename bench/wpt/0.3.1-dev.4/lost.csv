@@ -1,0 +1,17 @@
+kind,id,previous,full,repeat,ms
+testharness,html/browsers/browsing-the-web/remote-context-helper-tests/addWorker.window.html,pass,timeout,pass,4925
+testharness,html/browsers/history/the-location-interface/location-ancestor-origins-redirect-still-mask.sub.html,pass,timeout,pass,843
+testharness,html/cross-origin-opener-policy/iframe-popup-same-origin-allow-popups-to-same-origin-allow-popups.https.html?9-last,pass,timeout,pass,9442
+testharness,html/cross-origin-opener-policy/iframe-popup-same-origin-allow-popups-to-same-origin.https.html?9-last,pass,timeout,pass,9013
+testharness,html/cross-origin-opener-policy/iframe-popup-same-origin-allow-popups-to-unsafe-none.https.html?9-last,pass,timeout,pass,9143
+testharness,html/semantics/links/following-hyperlinks/activation-behavior.window.html,pass,fail,pass,107
+testharness,webstorage/event_case_sensitive.html,pass,fail,pass,101
+testharness,xhr/split-byte-order-mark.any.html,pass,timeout,pass,880
+reftest,css/CSS2/box-display/root-canvas-001.xht,pass,fail,fail,244
+reftest,css/CSS2/linebox/vertical-align-top-bottom-aligned-subtree-line-box.html,pass,fail,fail,145
+reftest,css/css-backgrounds/background-attachment-fixed-inside-transform-1.html,pass,fail,fail,199
+reftest,css/css-contain/contain-size-flexbox-002.html,pass,fail,fail,167
+reftest,css/css-inline/text-box-trim/text-box-trim-on-button.html,pass,fail,fail,205
+reftest,css/css-transforms/transform-background-007.html,pass-blank,fail,fail,231
+reftest,css/css-transforms/transform-fixed-bg-006.html,pass,fail,fail,120
+reftest,css/filter-effects/hidpi-invert-filter-background.html,pass,fail,fail,95
