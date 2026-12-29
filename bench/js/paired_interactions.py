@@ -29,8 +29,9 @@ def paired_driver():
     return script.encode("utf8")
 
 
-def render(before,after):
-    raw = json.loads((ROOT/after/"paired-interactions.json").read_bytes())
+def render(before,after,additional=False):
+    raw_name = f"paired-interactions-{before}.json" if additional else "paired-interactions.json"
+    raw = json.loads((ROOT/after/raw_name).read_bytes())
     if raw["driver"] != hashlib.sha256(paired_driver()).hexdigest():
         raise ValueError("Paired driver changed")
     if raw["warmup"] != 3 or raw["runs"]<24 or raw["runs"]%4 or raw["orders"]!=ORDERS:
@@ -71,7 +72,7 @@ def render(before,after):
                  "The intervals use 2,000 paired bootstrap draws at 95%. "
                  "The results describe the workloads on this machine. Comparisons to Blood and Chrome use the separate "
                  "[three-browser run](README.md).","",
-                 "[Raw pairs](paired-interactions.json) · [Generator and checker](../paired_interactions.py) · [Fixtures](../workloads.mjs)",""])
+                 f"[Raw pairs]({raw_name}) · [Generator and checker](../paired_interactions.py) · [Fixtures](../workloads.mjs)",""])
     return "\n".join(lines)
 
 
@@ -81,6 +82,7 @@ if __name__=="__main__":
     parser.add_argument("--before")
     parser.add_argument("--after")
     parser.add_argument("--check",action="store_true")
+    parser.add_argument("--additional",action="store_true",help="Keep a second earlier-build comparison alongside the primary one")
     args=parser.parse_args()
     if args.generate:
         with args.generate.open("xb") as dest:
@@ -88,8 +90,11 @@ if __name__=="__main__":
     else:
         if not args.before or not args.after:
             parser.error("Provide both version names")
-        output=ROOT/args.after/"PAIRED-INTERACTIONS.md"
-        text=render(args.before,args.after)
+        if any(Path(v).name!=v or not v.startswith("0.") for v in (args.before,args.after)):
+            parser.error("Use version names")
+        name=f"PAIRED-{args.before}.md" if args.additional else "PAIRED-INTERACTIONS.md"
+        output=ROOT/args.after/name
+        text=render(args.before,args.after,args.additional)
         if args.check:
             if output.read_text(encoding="utf8")!=text:
                 raise ValueError("Stale comparison")

@@ -1,0 +1,11 @@
+kind,id,previous,full,repeat,ms
+testharness,html/browsers/browsing-the-web/remote-context-helper-tests/addSharedWorker.window.html,pass,timeout,pass,5739
+testharness,html/browsers/history/the-location-interface/location-ancestor-origins-redirect-still-mask.sub.html,pass,timeout,pass,931
+testharness,html/cross-origin-opener-policy/iframe-popup-same-origin-allow-popups-to-unsafe-none.https.html?9-last,pass,timeout,pass,6752
+testharness,html/cross-origin-opener-policy/javascript-url.https.html?1-2,pass,timeout,pass,8063
+testharness,html/cross-origin-opener-policy/javascript-url.https.html?11-12,pass,timeout,pass,9486
+testharness,html/cross-origin-opener-policy/javascript-url.https.html?3-4,pass,timeout,pass,7144
+testharness,html/cross-origin-opener-policy/javascript-url.https.html?5-6,pass,timeout,pass,9172
+testharness,html/cross-origin-opener-policy/popup-same-origin-allow-popups-with-same-origin.https.html,pass,timeout,pass,7136
+testharness,html/cross-origin-opener-policy/popup-unsafe-none-with-same-site.https.html,pass,timeout,pass,6561
+testharness,webstorage/event_case_sensitive.html,pass,fail,pass,168

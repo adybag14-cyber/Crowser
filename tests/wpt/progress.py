@@ -128,6 +128,10 @@ def main():
     before,latest,control=previous[0],current[0],blood[0]
     gaps=any(row["need"] for row in results.values())
     extra=[]
+    if args.version=="0.3.1-dev.9":
+        extra.append('- Native 41641b3 adds conditional branches, paired argument transfers, direct slot reads, event path reuse and nested text alignment.')
+        extra.append('- See [the repeated controls](RECHECK.md), [coverage](COVERAGE.md), [lost-file replays](REGRESSIONS.md), [IndexedDB](indexed-db/README.md), [JavaScript results](../../js/0.3.1-dev.9/README.md) and [DevTools measurements](../../dev/0.3.1-dev.9-cdp-latency.md).')
+        extra.append('- The [paired comparison](../../js/0.3.1-dev.9/PAIRED-INTERACTIONS.md) exposed a slower numeric sort. This build retains the measured regression.')
     if args.version=="0.3.1-dev.8":
         extra.append('- All 113 corner-shape pairs were white passes in dev.7. With DOMRectReadOnly available the pages draw. Six pass and 107 fail. A [pixel audit](CORNERS.md) verifies that both sides contain visible content. The full-run outcomes stand.')
         extra.append('- Native eac4a84 adds ephemeral IndexedDB, geometry and file-list cloning, sparse layout indexes and separate URL and POST encodings.')

@@ -848,3 +848,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Record dev.8 [WPT](bench/wpt/0.3.1-dev.8/README.md), [remaining gaps](bench/wpt/0.3.1-dev.8/COVERAGE.md), [IndexedDB](bench/wpt/0.3.1-dev.8/indexed-db/README.md) and [corner pixels](bench/wpt/0.3.1-dev.8/CORNERS.md). Check the independent painter on the next build that contains it.
 
 - [x] Retain the [dev.9 regression](bench/js/0.3.1-dev.9/PAIRED-INTERACTIONS.md). Verify the repaired lowering with a guarded numeric comparator and rerun native sorted-output measurements on dev.10.
+
+- [x] Publish [dev.9 WPT and timings](bench/wpt/0.3.1-dev.9/README.md) and all ten [lost-file checks](bench/wpt/0.3.1-dev.9/REGRESSIONS.md). Confirm main advanced only through dev.8 while testing the sorter repair.
