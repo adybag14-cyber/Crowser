@@ -8,7 +8,7 @@ The follow-up runs from 01:51 to 17:51 UTC. Keep the Rust browser independent, a
 
 - [x] Keep the [post-sprint 0.3.0 timing repeat](bench/dev/0.3.0-recheck.md) with its original measurements.
 - [x] Establish script-heavy browser workloads that run unchanged on all three engines, including pinned framework applications.
-- [ ] Measure JavaScript execution separately from navigation, parsing, DOM wrappers, event delivery, layout, rendering and image encoding. Use profiles and scaling measurements to choose changes.
+- [x] Measure JavaScript execution separately from navigation, parsing, DOM wrappers, event delivery, layout, rendering and image encoding. Use profiles and scaling measurements to choose changes.
 - [ ] Improve the most expensive paths in the independent engine. Retain realm isolation, getters, event order, mutation observers and page budgets. Validate speedups with changed inputs and repeat use.
 - [ ] Recheck the eight existing controller operations, comparable CLI and HTTP jobs, application outcomes, image equality, upstream clients and the 50,743 selected WPT IDs. Keep clear gains, regressions and remaining Blood and Chrome advantages visible.
 - [ ] Use one reusable build directory, push measured checkpoints, clear generated build storage and leave source and evidence available.
@@ -776,3 +776,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Verify all 56 script-movement WPT files and five frame and parser loopback suites on the scheduler changes. Preserve the partial-response limitation in the engine notes.
 
 - [x] Run [dev.2 interaction](bench/js/0.3.1-dev.2/README.md), [framework](bench/js/0.3.1-dev.2/FRAMEWORKS.md) and [language](bench/js/0.3.1-dev.2/TEST262.md) checks. Keep the Svelte regression visible.
+
+- [x] Check all 13 viewport state changes, CSSOM mutation order, prototype identity, numeric ordering, line placement and DOM journal rollover for the third native build.

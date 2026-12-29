@@ -2293,7 +2293,7 @@ impl BuiltinTypedArray {
 
         let ta = ta.upcast();
         // 7. Let sortedList be ? SortIndexedProperties(obj, len, SortCompare, read-through-holes).
-        let sorted = Array::sort_indexed_properties(&ta, len, sort_compare, false, context)?;
+        let sorted = Array::sort_indexed_properties(&ta, len, sort_compare, None, false, context)?;
 
         // 8. Let j be 0.
         // 9. Repeat, while j < len,
@@ -2349,7 +2349,7 @@ impl BuiltinTypedArray {
         let ta = ta.upcast();
 
         // 8. Let sortedList be ? SortIndexedProperties(O, len, SortCompare, read-through-holes).
-        let sorted = Array::sort_indexed_properties(&ta, len, sort_compare, false, context)?;
+        let sorted = Array::sort_indexed_properties(&ta, len, sort_compare, None, false, context)?;
 
         //  9. Let j be 0.
         //  10. Repeat, while j < len;

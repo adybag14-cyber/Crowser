@@ -60,3 +60,18 @@ python3 -B bench/js/test262_report.py "$VERSION" --check
 ```
 
 A shared file and mode must have the same result in both groups. The checker rejects missing cases and differences in the executable, script driver, Test262 revision or exclusions. The trial is separate from the three-browser timings.
+
+## Viewport capture checks
+
+Run these checks inside the same unprivileged Linux loopback lab. Set `PNG` to the pinned PNG decoder used by the interaction runner. The [viewport check](viewport-check.mjs) compares the decoded pixels for an ordinary screenshot, a matching clip and a repeat after each change. It covers 13 page states including DOM replacement, text wrapping, transforms, canvas and SVG.
+
+```sh
+node bench/js/viewport-check.mjs "$CROWSER" "$PNG"
+```
+
+The [diagnostic profiler](paint-profile.mjs) attaches Linux perf only to the new Crowser child after navigation and three warmup frames. Each captured frame is checked against its expected colors. Supply unused paths for the two local profiles. The profiles and their overhead do not enter the timing comparisons.
+
+```sh
+node bench/js/paint-profile.mjs "$CROWSER" "$PNG" "$PERF" repaint.data repaint 165
+node bench/js/paint-profile.mjs "$CROWSER" "$PNG" "$PERF" capture.data capture 520
+```

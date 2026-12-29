@@ -763,7 +763,13 @@ impl TElement for CatNode {
     }
 
     fn has_animations(&self, context: &SharedStyleContext) -> bool {
-        self.has_css_animations(context, None) || self.has_css_transitions(context, None)
+        let key = style::animation::AnimationSetKey::new(TNode::opaque(self), None);
+        context
+            .animations
+            .sets
+            .read()
+            .get(&key)
+            .is_some_and(|set| set.has_active_animation() || set.has_active_transition())
     }
 
     fn has_css_animations(

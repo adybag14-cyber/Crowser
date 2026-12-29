@@ -264,6 +264,17 @@ impl JsObject {
         JsObject { inner }.upcast()
     }
 
+    /// Build a native wrapper in this context's shape transition tree.
+    /// Objects with the same prototype can share property layout while
+    /// retaining their own native data and JS property storage.
+    pub fn from_proto_and_data_in_context<O: Into<Option<Self>>, T: NativeObject>(
+        context: &Context,
+        prototype: O,
+        data: T,
+    ) -> Self {
+        Self::from_proto_and_data_with_shared_shape(context.root_shape(), prototype, data).upcast()
+    }
+
     /// Creates a new object with the provided prototype and object data.
     ///
     /// This is equivalent to calling the specification's abstract operation [`OrdinaryObjectCreate`],

@@ -226,3 +226,243 @@ impl Context {
         Some(value)
     }
 }
+
+// A sort compares the same records repeatedly. For a pure arithmetic
+// callback, read its scalar inputs once from the already-collected items.
+// Only ordinary own numeric data properties qualify. Projection never
+// invokes an accessor, coerces a value or stores anything on a JS object.
+#[derive(Clone, Copy)]
+enum Math {
+    Input {
+        dst: usize,
+        arg: usize,
+        column: usize,
+    },
+    Constant(usize, f64),
+    Copy(usize, usize),
+    Binary(Opcode, usize, usize, usize),
+    ReturnIf(usize, bool),
+    Return(usize),
+}
+
+pub(crate) struct NumericSort {
+    ops: Vec<Math>,
+    stride: usize,
+    inputs: Vec<f64>,
+    steps: u32,
+}
+
+impl NumericSort {
+    fn prepare(
+        code: &CodeBlock,
+        program: &Program,
+        items: &[JsValue],
+        ctx: &mut Context,
+    ) -> Option<Self> {
+        use crate::property::PropertyKey;
+        let has_fields = program.0.iter().any(|s| matches!(s, Step::Read(..)));
+        let mut columns = Vec::<PropertyKey>::new();
+        let mut ops = Vec::new();
+        let mut base = [None; MAX_REGS];
+        let mut numeric = [false; MAX_REGS];
+        let mut returning = None;
+        for (pc, step) in program.0.iter().copied().enumerate() {
+            if returning.is_some() && !matches!(step, Step::CheckReturn | Step::Return) {
+                return None;
+            }
+            match step {
+                Step::Arg(dst, arg) if arg < 2 => {
+                    let d = usize::from(dst);
+                    if has_fields {
+                        base[d] = Some(arg);
+                        numeric[d] = false;
+                    } else {
+                        numeric[d] = true;
+                        ops.push(Math::Input {
+                            dst: d,
+                            arg,
+                            column: 0,
+                        });
+                    }
+                }
+                Step::Read(dst, src, site) => {
+                    let arg = base[usize::from(src)]?;
+                    let key = PropertyKey::from(code.ic.get(site)?.name.clone());
+                    if !matches!(key, PropertyKey::String(_)) {
+                        return None;
+                    }
+                    let column = columns
+                        .iter()
+                        .position(|old| old == &key)
+                        .unwrap_or_else(|| {
+                            columns.push(key);
+                            columns.len() - 1
+                        });
+                    let d = usize::from(dst);
+                    base[d] = None;
+                    numeric[d] = true;
+                    ops.push(Math::Input {
+                        dst: d,
+                        arg,
+                        column,
+                    });
+                }
+                Step::Number(dst, n) => {
+                    let d = usize::from(dst);
+                    base[d] = None;
+                    numeric[d] = true;
+                    ops.push(Math::Constant(d, n));
+                }
+                Step::Copy(dst, src) => {
+                    let (d, s) = (usize::from(dst), usize::from(src));
+                    base[d] = base[s];
+                    numeric[d] = numeric[s];
+                    if numeric[s] {
+                        ops.push(Math::Copy(d, s));
+                    }
+                }
+                Step::Binary(op, dst, l, r)
+                    if matches!(
+                        op,
+                        Opcode::Add | Opcode::Sub | Opcode::Mul | Opcode::Div | Opcode::Mod
+                    ) =>
+                {
+                    let (d, l, r) = (usize::from(dst), usize::from(l), usize::from(r));
+                    if !numeric[l] || !numeric[r] {
+                        return None;
+                    }
+                    base[d] = None;
+                    numeric[d] = true;
+                    ops.push(Math::Binary(op, d, l, r));
+                }
+                Step::Branch(r, test, target) => {
+                    // A short circuit can only return the tested number.
+                    // Reject control flow joining a computation mid-way.
+                    let Some(Step::Accumulate(out)) = program.0.get(target) else {
+                        return None;
+                    };
+                    if usize::from(*out) != usize::from(r)
+                        || !numeric[usize::from(r)]
+                        || target <= pc
+                        || !matches!(
+                            &program.0[target + 1..],
+                            [Step::CheckReturn, Step::Return, ..] | [Step::Return, ..]
+                        )
+                    {
+                        return None;
+                    }
+                    ops.push(Math::ReturnIf(usize::from(r), test));
+                }
+                Step::Accumulate(r) if numeric[usize::from(r)] => returning = Some(usize::from(r)),
+                Step::CheckReturn => {}
+                Step::Return => {
+                    ops.push(Math::Return(returning?));
+                    break;
+                }
+                _ => return None,
+            }
+        }
+        let stride = columns.len().max(1);
+        let count = items.len().checked_mul(stride)?;
+        // Limit extra temporary memory, independently of the JS heap.
+        if count > 1024 * 1024 || !matches!(ops.last(), Some(Math::Return(_))) {
+            return None;
+        }
+        let mut inputs = Vec::with_capacity(count);
+        for (i, item) in items.iter().enumerate() {
+            if i % 256 == 0 && !ctx.consume_steps(1) {
+                return None;
+            }
+            if columns.is_empty() {
+                inputs.push(item.as_number()?);
+            } else {
+                let obj = item.as_object()?;
+                if !obj.is_ordinary() {
+                    return None;
+                }
+                let borrowed = obj.try_borrow().ok()?;
+                for key in &columns {
+                    let slot = borrowed.shape().lookup(key)?;
+                    if slot.attributes.is_accessor_descriptor() {
+                        return None;
+                    }
+                    inputs.push(
+                        borrowed
+                            .properties()
+                            .storage
+                            .get(slot.index as usize)?
+                            .as_number()?,
+                    );
+                }
+            }
+        }
+        Some(Self {
+            ops,
+            stride,
+            inputs,
+            steps: program.0.len() as u32,
+        })
+    }
+
+    pub(crate) fn compare(
+        &self,
+        left: usize,
+        right: usize,
+        ctx: &mut Context,
+    ) -> crate::JsResult<std::cmp::Ordering> {
+        if !ctx.consume_steps(self.steps) {
+            return Err(crate::error::EngineError::DeadlinePassed.into());
+        }
+        let rows = [left * self.stride, right * self.stride];
+        let mut values = [0.0_f64; MAX_REGS];
+        for op in &self.ops {
+            match *op {
+                Math::Input { dst, arg, column } => values[dst] = self.inputs[rows[arg] + column],
+                Math::Constant(d, n) => values[d] = n,
+                Math::Copy(d, s) => values[d] = values[s],
+                Math::Binary(op, d, l, r) => {
+                    let (a, b) = (values[l], values[r]);
+                    values[d] = match op {
+                        Opcode::Add => a + b,
+                        Opcode::Sub => a - b,
+                        Opcode::Mul => a * b,
+                        Opcode::Div => a / b,
+                        Opcode::Mod => a % b,
+                        _ => unreachable!("validated arithmetic operator"),
+                    }
+                }
+                Math::ReturnIf(r, test) if test != (values[r] != 0.0 && !values[r].is_nan()) => {
+                    continue;
+                }
+                Math::ReturnIf(r, _) | Math::Return(r) => {
+                    return Ok(values[r]
+                        .partial_cmp(&0.0)
+                        .unwrap_or(std::cmp::Ordering::Equal));
+                }
+            }
+        }
+        unreachable!("validated callback return")
+    }
+}
+
+impl Context {
+    pub(crate) fn numeric_sort(
+        &mut self,
+        callback: &JsObject,
+        items: &[JsValue],
+    ) -> Option<NumericSort> {
+        if items.len() < 32
+            || cfg!(any(feature = "trace", feature = "fuzz"))
+            || self.vm.journal.is_some()
+            || self.vm.stack.stack.len().saturating_add(4)
+                >= self.vm.runtime_limits.stack_size_limit()
+        {
+            return None;
+        }
+        self.check_runtime_limits().ok()?;
+        let f = callback.downcast_ref::<OrdinaryFunction>()?;
+        let code = f.codeblock();
+        let program = code.leaf.get_or_init(|| Program::decode(code)).as_ref()?;
+        NumericSort::prepare(code, program, items, self)
+    }
+}

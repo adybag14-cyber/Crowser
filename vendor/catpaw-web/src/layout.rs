@@ -357,8 +357,8 @@ pub(crate) fn update_layout(page: &PageState, engine: &mut StyleEngine, dom: &Do
                 log_step("layout", started);
                 if stats_enabled() {
                     eprintln!(
-                        "[render] layout-reuse text-shaped={} text-kept={} boxes-kept={}",
-                        reused.reshaped, reused.shaped, reused.laid_out
+                        "[render] layout-reuse text-shaped={} text-kept={} boxes-kept={} lines-kept={}",
+                        reused.reshaped, reused.shaped, reused.laid_out, reused.kept_lines
                     );
                 }
                 if !changed {
@@ -2007,12 +2007,50 @@ pub fn embedded_viewport(
     Some(render_tree(&child, false, true, remaining, None))
 }
 
+/// Paint the current viewport after bringing the live layout up to date.
+/// The caller supplies its separate capture pipeline when a paint needs
+/// additional resources (for example, a URL background).
+pub fn capture_viewport(page: &PageState) -> Option<catpaw_paint::Pixmap> {
+    let missing = std::cell::Cell::new(false);
+    let mut map = render_tree_checked(
+        page,
+        false,
+        false,
+        &std::cell::Cell::new(16 * 1024 * 1024),
+        None,
+        &missing,
+    );
+    if missing.get() {
+        return None;
+    }
+    crate::view_transitions::composite(page, &mut map);
+    Some(map)
+}
+
 fn render_tree(
     page: &PageState,
     full_page: bool,
     embedded: bool,
     remaining: &std::cell::Cell<u64>,
     layer: Option<catpaw_paint::TransitionLayer<'_>>,
+) -> catpaw_paint::Pixmap {
+    render_tree_checked(
+        page,
+        full_page,
+        embedded,
+        remaining,
+        layer,
+        &std::cell::Cell::new(false),
+    )
+}
+
+fn render_tree_checked(
+    page: &PageState,
+    full_page: bool,
+    embedded: bool,
+    remaining: &std::cell::Cell<u64>,
+    layer: Option<catpaw_paint::TransitionLayer<'_>>,
+    missing: &std::cell::Cell<bool>,
 ) -> catpaw_paint::Pixmap {
     with_layout(page, |tree, dom| {
         let viewport = viewport(page);
@@ -2057,7 +2095,10 @@ fn render_tree(
                     })
             },
             vector: &|node| page.canvases.vector_for(node),
-            background: &|_| None,
+            background: &|_| {
+                missing.set(true);
+                None
+            },
             controls: &|node| crate::faces::control_face(page, dom, node),
             focused,
         };

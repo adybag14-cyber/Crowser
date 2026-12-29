@@ -133,6 +133,9 @@ pub(crate) fn count_reused(tree: &mut LayoutTree) {
     let mut reused = crate::Reused::default();
     for b in tree.boxes.values() {
         if let Some(context) = &b.inline {
+            if context.kept_lines && context.reused_from.is_some() {
+                reused.kept_lines += 1;
+            }
             if context.reused_from.is_some() {
                 reused.shaped += 1;
             } else {

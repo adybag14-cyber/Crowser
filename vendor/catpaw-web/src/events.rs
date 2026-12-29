@@ -691,9 +691,9 @@ fn invoke(
         if listener.removed.get() {
             continue;
         }
-        let (callback, is_handler) = match &listener.kind {
-            ListenerKind::Listener(c) => (c.clone(), false),
-            ListenerKind::Handler(Some(c)) => (c.clone(), true),
+        let (callback, is_handler) = match listener.kind {
+            ListenerKind::Listener(c) => (c, false),
+            ListenerKind::Handler(Some(c)) => (c, true),
             ListenerKind::Handler(None) => continue,
         };
         if listener.once {

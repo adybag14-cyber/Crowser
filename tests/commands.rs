@@ -12024,3 +12024,214 @@ fn collections_and_qualified_attributes_keep_live_and_overridden_reads() {
         ])
     );
 }
+
+#[test]
+fn numeric_sort_matches_ordinary_calls_and_checks_all_records_before_reuse() {
+    let got = json(&[
+        "eval",
+        "--html",
+        "<body>",
+        "--script",
+        r#"
+        const out=[],items=Array.from({length:513},(_,i)=>({
+            id:i,group:i%9,score:(i%27-13)/3,tie:i%11,
+        }));
+        function same(list,cmp){
+            const control=list.slice().sort((a,b)=>Reflect.apply(cmp,undefined,[a,b]));
+            const actual=list.slice().sort(cmp);
+            const copy=list.toSorted(cmp);
+            return control.every((value,i)=>Object.is(value,actual[i])&&Object.is(value,copy[i]));
+        }
+        out.push(same(items,(a,b)=>a.group-b.group||b.score-a.score||a.tie-b.tie));
+        out.push(same(items,(a,b)=>(a.score*3+a.group)%7-(b.score*3+b.group)%7));
+        const special=items.map(o=>o.score);
+        special.splice(63,5,NaN,0,-0,Infinity,-Infinity);
+        out.push(same(special,(a,b)=>a-b));
+        items[49].score=NaN;items[9].score=Infinity;
+        out.push(same(items,(a,b)=>b.score-a.score||a.group-b.group));
+        const read=(a,b)=>a.score-b.score;
+        items.sort(read);items[513]=Object.create({score:-1000});
+        out.push(items.sort(read)[0].score===-1000);
+        let calls=0;
+        const guarded=Array.from({length:64},(_,i)=>({score:i}));
+        const last=guarded[63];
+        Object.defineProperty(last,"score",{get(){calls++;return -1}});
+        guarded.sort(read);
+        out.push(calls>0,guarded[0]===last);
+        const values=Array.from({length:36},(_,i)=>({score:36-i}));
+        let once=0;
+        values[31]=new Proxy(values[31],{get(t,k){once++;return t[k]}});
+        values.sort(read);
+        out.push(once>0,values[0].score===1);
+        const logs=[];
+        const dynamic=Array.from({length:41},(_,i)=>({val:i}));
+        dynamic.sort((a,b)=>{if(logs.length===0)dynamic[0].val=90; logs.push(0);return a.val-b.val});
+        out.push(logs.length>0,dynamic[40].val===90);
+        let uncaught=0;
+        Object.defineProperty(dynamic[37],"val",{get(){uncaught++;throw Error("special")}});
+        try{dynamic.sort((a,b)=>a.val-b.val)}catch{}
+        out.push(uncaught===1);
+        const typed=new Float64Array(special);
+        typed.sort((a,b)=>a-b);out.push(typed.length===special.length);
+        out"#,
+    ]);
+    assert_eq!(
+        got,
+        json!([
+            true, true, true, true, true, true, true, true, true, true, true, true, true
+        ])
+    );
+}
+
+#[test]
+fn line_reuse_respects_wrapping_indentation_floats_and_columns() {
+    const STYLE: &str = r#"<style>
+          body{margin:0;font:15px/19px sans-serif}
+          #outer{width:260px}
+          p{margin:0;padding:0}
+          .same p{background:#efe;text-align:left}
+          .shift p{text-align:right;text-indent:22px}
+          .thin p{width:94px;text-align:justify}
+          .float b{display:block;float:left;width:65px;height:42px;background:orange}
+          .columns{columns:2;column-gap:12px}
+        </style>"#;
+    let paint = |from: &str, to: &str| {
+        let html = format!(
+            r#"{STYLE}<section id="outer" class="{from}"><b></b>
+          <p>A short line of text plus a few more words that wrap</p>
+          <p>More text in a second paragraph.</p></section><script>
+             const root=document.getElementById('outer');
+             void root.offsetHeight;
+             root.className="{to}";
+             void root.lastElementChild.getBoundingClientRect();
+          </script>"#
+        );
+        let bytes = run(&["screenshot", "--html", &html, "--viewport", "320x260"]);
+        image::load_from_memory(&bytes).unwrap().to_rgba8()
+    };
+    for (from, to) in [
+        ("", "same"),
+        ("same", "shift"),
+        ("shift", "thin"),
+        ("same", "float"),
+        ("float", "same"),
+        ("same", "columns"),
+        ("columns", "same"),
+    ] {
+        assert_eq!(paint(from, to), paint(to, to), "{from} to {to}");
+    }
+}
+
+#[test]
+fn inline_declarations_follow_dom_writes_reactions_and_independent_clones() {
+    let got = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><body>",
+        "--script",
+        r#"(()=>{
+const out=[];
+class Watch extends HTMLElement{
+  static get observedAttributes(){return ['style']}
+  attributeChangedCallback(k,old,v){
+    if(v && v.includes('width: 23px') && !this.edited){
+      this.edited=true;
+      this.style.height='13px';
+    }
+  }
+}
+customElements.define('x-watch',Watch);
+const el=document.createElement('x-watch');document.body.append(el);
+const s=el.style;
+s.cssText='display:block; margin: 4px 6px; width: 23px; color: green !important';
+out.push(s.width,s.height,s.marginLeft,s.getPropertyPriority('color'));
+el.setAttribute("style","display: block; height: 16px; --a: Test; padding: 2px");
+out.push(s.width,s.height,s.getPropertyValue('--a').trim(),s.paddingTop);
+s.height='bad-unit';out.push(s.height);
+const observer=new MutationObserver(()=>{});
+observer.observe(el,{attributes:true,attributeOldValue:true,attributeFilter:['style']});
+const before=el.getAttribute('style');s.height="25px";
+out.push(observer.takeRecords()[0]?.oldValue===before);
+const b=el.cloneNode(true);document.body.append(b);
+b.style.height='34px';
+out.push(s.height,b.style.height);
+for(let i=0;i<12;i++){
+  el.style.height=i%2?'17px':'42px';
+  if(el.offsetHeight!==(i%2?21:46))return ['stale',i,el.offsetHeight];
+}
+el.removeAttribute('style');out.push(s.length,s.cssText);
+s.cssText='border:1px solid red;--Color: 1;--color:2';
+out.push(s.getPropertyValue('--Color').trim(),s.getPropertyValue('--color').trim(),s.borderTopWidth);
+return out;
+})()"#,
+    ]);
+    assert_eq!(
+        got,
+        json!([
+            "23px",
+            "13px",
+            "6px",
+            "important",
+            "",
+            "16px",
+            "Test",
+            "2px",
+            "16px",
+            true,
+            "25px",
+            "34px",
+            0,
+            "",
+            "1",
+            "2",
+            "1px"
+        ])
+    );
+}
+
+#[test]
+fn shared_dom_shapes_do_not_share_expandos_prototypes_or_event_state() {
+    let got = json(&[
+        "eval",
+        "--html",
+        "<body><div id='a'>one</div><div id='b'>two</div></body>",
+        "--script",
+        r#"
+       const a=document.getElementById('a'),b=document.getElementById('b'),out=[];
+       const show=x=>[x.id,x.textContent,x.privateValue??null];
+       for(let i=0;i<40;i++){show(a);show(b)}
+       a.privateValue=1;b.privateValue=2;delete a.privateValue;
+       out.push(show(a),show(b));
+       Object.defineProperty(a,'textContent',{value:'hidden',configurable:true});
+       out.push(show(a),show(b));delete a.textContent;
+       const proto=Object.create(Object.getPrototypeOf(a));
+       Object.defineProperty(proto,'id',{get(){return 'new'}});
+       Object.setPrototypeOf(a,proto);out.push(show(a),show(b));
+       const events=Array.from({length:70},(_,i)=>new CustomEvent('e',{detail:i}));
+       const read=e=>[e.detail,e.isTrusted,e.target?.id];
+       for(let i=0;i<events.length;i++)(i%2?a:b).dispatchEvent(events[i]);
+       out.push(read(events[0]),read(events[1]),read(events[68]),events[0]!==events[1]);
+       events[0].local=13;
+       out.push(events[1].local===undefined,!Reflect.deleteProperty(events[0],'isTrusted'));
+       const clone=b.cloneNode(true);out.push(show(clone));
+       out"#,
+    ]);
+    assert_eq!(
+        got,
+        json!([
+            ["a", "one", null],
+            ["b", "two", 2],
+            ["a", "hidden", null],
+            ["b", "two", 2],
+            ["new", "one", null],
+            ["b", "two", 2],
+            [0, false, "b"],
+            [1, false, "new"],
+            [68, false, "b"],
+            true,
+            true,
+            true,
+            ["b", "two", null]
+        ])
+    );
+}

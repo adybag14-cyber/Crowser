@@ -209,6 +209,8 @@ impl LayoutTree {
                 let b = &mut self.boxes[id];
                 if let Some(inline) = b.inline.as_mut() {
                     let origin = top + b.layout.padding.top + b.layout.border.top;
+                    inline.line_inputs = None;
+                    inline.kept_lines = false;
                     inline
                         .layout
                         .translate_lines(|y| before(origin + y) - offset);

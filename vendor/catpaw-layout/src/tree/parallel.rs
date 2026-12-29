@@ -123,6 +123,8 @@ impl LayoutTree {
             };
             let b = &mut self.boxes[id];
             let inline = b.inline.as_mut().unwrap();
+            inline.line_inputs = None;
+            inline.kept_lines = false;
             inline.layout.translate_lines(before);
             inline.height += delta;
             let inset = b.layout.padding.top + b.layout.border.top;

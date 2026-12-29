@@ -156,6 +156,12 @@ type AnonymousStyle = (Arc<ComputedValues>, Arc<ComputedValues>);
 /// journal no longer reaches back to the last restyle.
 pub struct StyleEngine {
     pub(crate) table: StyleTable,
+    /// A bounded per-stylist cache of small, immutable declaration blocks.
+    /// These use this document's base URL, shared lock and quirks mode.
+    pub(crate) inline_blocks: HashMap<
+        String,
+        Arc<style::shared_lock::Locked<style::properties::PropertyDeclarationBlock>>,
+    >,
     size_containers: Vec<NodeId>,
     metrics: crate::fonts::CatFontMetricsProvider,
     fonts_generation: u64,
@@ -279,6 +285,7 @@ impl StyleEngine {
         stylist.append_stylesheet(ua, &lock.read());
         Self {
             table: StyleTable::new(lock),
+            inline_blocks: HashMap::new(),
             size_containers: Vec::new(),
             metrics,
             fonts_generation: 0,
@@ -331,6 +338,7 @@ impl StyleEngine {
             catpaw_dom::QuirksMode::NoQuirks => QuirksMode::NoQuirks,
         };
         if mode != self.quirks_mode {
+            self.inline_blocks.clear();
             self.quirks_mode = mode;
             self.stylist.set_quirks_mode(mode);
             self.invalidate();

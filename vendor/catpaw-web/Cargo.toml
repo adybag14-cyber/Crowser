@@ -137,6 +137,9 @@ features = ["oid"]
 version = "0.10"
 features = ["oid"]
 
+[dependencies.rustc-hash]
+version = "2.1.3"
+
 [dependencies.smallvec]
 version = "1"
 

@@ -792,6 +792,28 @@ impl Context {
     /// while a deadline is set.
     const DEADLINE_CHECK_INTERVAL: u32 = 4096;
 
+    /// Poll at the same interval for interpreter instructions and bounded
+    /// numeric callbacks. An expired budget must still be visible on fallback.
+    #[inline]
+    fn consume_steps(&mut self, cost: u32) -> bool {
+        if let Some(deadline) = self.deadline {
+            if self.deadline_countdown < cost {
+                if std::time::Instant::now() >= deadline
+                    || self
+                        .host_interrupt
+                        .as_ref()
+                        .is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire))
+                {
+                    self.deadline_countdown = 0;
+                    return false;
+                }
+                self.deadline_countdown = Self::DEADLINE_CHECK_INTERVAL;
+            }
+            self.deadline_countdown -= cost;
+        }
+        true
+    }
+
     fn execute_one<F>(&mut self, f: F, opcode: Opcode) -> ControlFlow<CompletionRecord>
     where
         F: FnOnce(&mut Context, Opcode) -> ControlFlow<CompletionRecord>,
@@ -807,23 +829,10 @@ impl Context {
             self.instructions_remaining -= 1;
         }
 
-        // CatPaw: a wall-clock deadline, looked at every few thousand
-        // instructions so that a runaway script cannot keep the thread.
-        if let Some(deadline) = self.deadline {
-            if self.deadline_countdown == 0 {
-                self.deadline_countdown = Self::DEADLINE_CHECK_INTERVAL;
-                if std::time::Instant::now() >= deadline
-                    || self
-                        .host_interrupt
-                        .as_ref()
-                        .is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire))
-                {
-                    return ControlFlow::Break(CompletionRecord::Throw(
-                        crate::error::EngineError::DeadlinePassed.into(),
-                    ));
-                }
-            }
-            self.deadline_countdown -= 1;
+        if !self.consume_steps(1) {
+            return ControlFlow::Break(CompletionRecord::Throw(
+                crate::error::EngineError::DeadlinePassed.into(),
+            ));
         }
 
         #[cfg(feature = "trace")]

@@ -286,6 +286,8 @@ pub struct Reused {
     pub shaped: usize,
     /// Inline formatting contexts that were shaped.
     pub reshaped: usize,
+    /// Inline contexts that reused their previous line positions.
+    pub kept_lines: usize,
     /// Boxes whose layout was carried over and kept.
     pub laid_out: usize,
 }

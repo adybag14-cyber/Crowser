@@ -20,7 +20,11 @@ use taffy::{
     compute_flexbox_layout, compute_grid_layout, compute_leaf_layout, compute_root_layout,
 };
 
-use crate::{BoxId, BoxKind, LayoutTree, resolve_calc_value};
+use crate::{
+    BoxId, BoxKind, LayoutTree,
+    inline::{InlineContext, LineInputs},
+    resolve_calc_value,
+};
 
 pub(crate) fn perform_layout(tree: &mut LayoutTree) {
     let Some(root) = tree.root else {
@@ -724,40 +728,42 @@ impl LayoutTree {
                         ) && !self.boxes[c].style.get_box().float.is_floating()
                     })
             });
-        context.layout.set_text_indent(
-            if continuation && !indent.hanging && !indent.each_line {
-                0.
-            } else {
-                indent_width
-            },
-            parley::layout::IndentOptions {
-                hanging: indent.hanging,
-                each_line: indent.each_line,
-            },
-        );
-        let content_widths = context.layout.calculate_content_widths();
-        let content_width = match available_content_width {
-            AvailableSpace::Definite(limit) => {
-                limit.min(content_widths.max).max(content_widths.min)
-            }
-            AvailableSpace::MinContent => content_widths.min,
-            AvailableSpace::MaxContent => content_widths.max,
-        };
-        // Rounding each individual cell adds up across a line of text
-        // split across columns. Keep subpixel track advances in the grid.
-        let inside_cell = std::iter::successors(Some(id), |&n| self.boxes[n].parent).any(|n| {
-            self.boxes[n].style.clone_display().inside()
-                == style::values::specified::box_::DisplayInside::TableCell
-        });
-        let content_width = if inside_cell {
-            content_width
+        let indent_amount = if continuation && !indent.hanging && !indent.each_line {
+            0.0
         } else {
-            content_width.ceil()
+            indent_width
         };
+        let options = parley::layout::IndentOptions {
+            hanging: indent.hanging,
+            each_line: indent.each_line,
+        };
+        context.layout.set_text_indent(indent_amount, options);
+        // Known widths do not depend on min/max content advances. In
+        // particular, avoid traversing every cluster of a normal block.
         let width = known
             .width
-            .map(|w| (w - pb_sum.width).max(0.0))
+            .map(|w| (w - pb_sum.width).max(0.))
             .unwrap_or_else(|| {
+                let content_widths = context.layout.calculate_content_widths();
+                let content_width = match available_content_width {
+                    AvailableSpace::Definite(limit) => {
+                        limit.min(content_widths.max).max(content_widths.min)
+                    }
+                    AvailableSpace::MinContent => content_widths.min,
+                    AvailableSpace::MaxContent => content_widths.max,
+                };
+                // Rounding each individual cell adds up across a line of text
+                // split across columns. Keep subpixel track advances in the grid.
+                let inside_cell =
+                    std::iter::successors(Some(id), |&n| self.boxes[n].parent).any(|n| {
+                        self.boxes[n].style.clone_display().inside()
+                            == style::values::specified::box_::DisplayInside::TableCell
+                    });
+                let content_width = if inside_cell {
+                    content_width
+                } else {
+                    content_width.ceil()
+                };
                 (content_width + pb_sum.width).maybe_clamp(node_min_size.width, node_max_size.width)
                     - pb_sum.width
             })
@@ -771,85 +777,6 @@ impl LayoutTree {
             let overflow = style.overflow();
             overflow.x.is_scroll_container() || overflow.y.is_scroll_container()
         };
-        fn break_in(
-            tree: &LayoutTree,
-            outer: &mut BlockContext<'_>,
-            layout: &mut parley::Layout<catpaw_text::Brush>,
-            pb: taffy::Rect<f32>,
-            width: f32,
-            clears: &[(usize, taffy::Clear)],
-        ) -> (f32, f32) {
-            if outer.is_bfc_root() {
-                outer.set_width(width + pb.left + pb.right);
-            }
-            let ctx = outer.sub_context(pb.top, [pb.left, pb.right]);
-            let shapes = shapes::Wrap::new(tree, &ctx, width);
-            break_lines_around_floats(layout, &ctx, width, shapes.as_ref(), clears)
-        }
-        let (height, clearance) = match block_ctx {
-            Some(ctx) if !is_scroll_container => break_in(
-                self,
-                ctx,
-                &mut context.layout,
-                pb,
-                width,
-                &context.ops.clear_breaks,
-            ),
-            _ => {
-                let mut own = taffy::BlockFormattingContext::new();
-                let mut root = own.root_block_context();
-                break_in(
-                    self,
-                    &mut root,
-                    &mut context.layout,
-                    pb,
-                    width,
-                    &context.ops.clear_breaks,
-                )
-            }
-        };
-        context.height = height;
-        if context.ops.annotated {
-            let mode = self.boxes[id].style.writing_mode;
-            let mut bands = Vec::new();
-            for line in context.layout.lines() {
-                let metrics = line.metrics();
-                let mut start = 0f32;
-                let mut end = 0f32;
-                for item in line.items() {
-                    let catpaw_text::parley::PositionedLayoutItem::GlyphRun(run) = item else {
-                        continue;
-                    };
-                    let node = crate::inline::node_of_brush(run.style().brush);
-                    let size = run.run().font_size();
-                    let extents = run.run().metrics();
-                    let mut reserve = |under: bool, amount: f32| {
-                        let after = under ^ (mode.is_vertical() && !mode.is_vertical_rl());
-                        let gap = if mode.is_vertical() {
-                            (metrics.line_height - size) * 0.5
-                        } else if after {
-                            metrics.block_max_coord - run.baseline() - extents.descent
-                        } else {
-                            run.baseline() - extents.ascent - metrics.block_min_coord
-                        };
-                        let space = amount - gap.max(0.);
-                        if after {
-                            end = end.max(space);
-                        } else {
-                            start = start.max(space);
-                        }
-                    };
-                    if let Some(note) = self.ruby.get(&node) {
-                        reserve(note.under, note.style.clone_font_size().used_size().px());
-                    }
-                    if let Some(&under) = context.ops.emphasis_under.get(&node) {
-                        reserve(under, size * 0.5);
-                    }
-                }
-                bands.push((start, end));
-            }
-            context.height += context.layout.reserve_annotation_bands(&bands);
-        }
         let (alignment, last_line) = {
             let style = &self.boxes[id].style;
             (
@@ -857,21 +784,120 @@ impl LayoutTree {
                 text_align_last(style.clone_text_align_last()),
             )
         };
-        context.layout.align_with_last(
+        let line_inputs = (!self.has_text_trim
+            && !context.ops.annotated
+            && context.ops.clear_breaks.is_empty()
+            && context.layout.inline_boxes().is_empty())
+        .then_some(LineInputs {
+            width,
+            indent: indent_amount,
+            options,
             alignment,
-            last_line,
-            parley::AlignmentOptions {
-                align_when_overflowing: false,
-            },
-        );
-        if self.has_text_trim && !context.text.is_empty() {
-            let (start, end) = self.trim_line_edges(id, &context.layout, pb);
-            if start != 0. || end != 0. {
-                context.layout.trim_edges(start, end);
-                context.height = (context.height - start - end).max(0.);
+            last: last_line,
+        });
+        fn break_in(
+            tree: &LayoutTree,
+            outer: &mut BlockContext<'_>,
+            context: &mut InlineContext,
+            pb: taffy::Rect<f32>,
+            width: f32,
+            inputs: Option<LineInputs>,
+        ) -> (f32, f32, bool) {
+            if outer.is_bfc_root() {
+                outer.set_width(width + pb.left + pb.right);
             }
+            let ctx = outer.sub_context(pb.top, [pb.left, pb.right]);
+            let shapes = shapes::Wrap::new(tree, &ctx, width);
+            let inputs = inputs.filter(|_| {
+                if ctx.has_floats() || shapes.is_some() {
+                    return false;
+                }
+                let band = ctx.find_content_slot(0., taffy::Clear::None, None);
+                band.segment_id.is_none() && band.x == 0. && band.y == 0. && band.width == width
+            });
+            if inputs.is_some() && inputs == context.line_inputs {
+                return (context.height, 0., true);
+            }
+            context.line_inputs = inputs;
+            context.kept_lines = false;
+            let (height, clearance) = break_lines_around_floats(
+                &mut context.layout,
+                &ctx,
+                width,
+                shapes.as_ref(),
+                &context.ops.clear_breaks,
+            );
+            (height, clearance, false)
         }
-        context.height = context.height.max(clearance);
+        let (height, clearance, reused) = match block_ctx {
+            Some(ctx) if !is_scroll_container => {
+                break_in(self, ctx, &mut context, pb, width, line_inputs)
+            }
+            _ => {
+                let mut own = taffy::BlockFormattingContext::new();
+                let mut root = own.root_block_context();
+                break_in(self, &mut root, &mut context, pb, width, line_inputs)
+            }
+        };
+        context.height = height;
+        if !reused {
+            if context.ops.annotated {
+                let mode = self.boxes[id].style.writing_mode;
+                let mut bands = Vec::new();
+                for line in context.layout.lines() {
+                    let metrics = line.metrics();
+                    let mut start = 0f32;
+                    let mut end = 0f32;
+                    for item in line.items() {
+                        let catpaw_text::parley::PositionedLayoutItem::GlyphRun(run) = item else {
+                            continue;
+                        };
+                        let node = crate::inline::node_of_brush(run.style().brush);
+                        let size = run.run().font_size();
+                        let extents = run.run().metrics();
+                        let mut reserve = |under: bool, amount: f32| {
+                            let after = under ^ (mode.is_vertical() && !mode.is_vertical_rl());
+                            let gap = if mode.is_vertical() {
+                                (metrics.line_height - size) * 0.5
+                            } else if after {
+                                metrics.block_max_coord - run.baseline() - extents.descent
+                            } else {
+                                run.baseline() - extents.ascent - metrics.block_min_coord
+                            };
+                            let space = amount - gap.max(0.);
+                            if after {
+                                end = end.max(space);
+                            } else {
+                                start = start.max(space);
+                            }
+                        };
+                        if let Some(note) = self.ruby.get(&node) {
+                            reserve(note.under, note.style.clone_font_size().used_size().px());
+                        }
+                        if let Some(&under) = context.ops.emphasis_under.get(&node) {
+                            reserve(under, size * 0.5);
+                        }
+                    }
+                    bands.push((start, end));
+                }
+                context.height += context.layout.reserve_annotation_bands(&bands);
+            }
+            context.layout.align_with_last(
+                alignment,
+                last_line,
+                parley::AlignmentOptions {
+                    align_when_overflowing: false,
+                },
+            );
+            if self.has_text_trim && !context.text.is_empty() {
+                let (start, end) = self.trim_line_edges(id, &context.layout, pb);
+                if start != 0. || end != 0. {
+                    context.layout.trim_edges(start, end);
+                    context.height = (context.height - start - end).max(0.);
+                }
+            }
+            context.height = context.height.max(clearance);
+        }
         let has_content = !context.text.is_empty() || !atomic.is_empty();
         let content_height = if has_content { context.height } else { 0.0 };
         let measured = Size {
@@ -924,18 +950,20 @@ impl LayoutTree {
         if inputs.run_mode == RunMode::PerformLayout {
             // Place the atomic boxes, then let them lay out their insides.
             let mut placed = Vec::new();
-            for line in context.layout.lines() {
-                for item in line.items() {
-                    if let parley::PositionedLayoutItem::InlineBox(inline_box) = item {
-                        if inline_box.id != 0 {
-                            let metrics = line.metrics();
-                            placed.push((
-                                inline_box.id,
-                                inline_box.x,
-                                inline_box.y,
-                                metrics.block_min_coord,
-                                metrics.block_max_coord,
-                            ));
+            if !atomic.is_empty() {
+                for line in context.layout.lines() {
+                    for item in line.items() {
+                        if let parley::PositionedLayoutItem::InlineBox(inline_box) = item {
+                            if inline_box.id != 0 {
+                                let metrics = line.metrics();
+                                placed.push((
+                                    inline_box.id,
+                                    inline_box.x,
+                                    inline_box.y,
+                                    metrics.block_min_coord,
+                                    metrics.block_max_coord,
+                                ));
+                            }
                         }
                     }
                 }

@@ -2641,6 +2641,7 @@ impl Array {
         obj: &JsObject,
         len: u64,
         sort_compare: F,
+        numeric_callback: Option<&JsObject>,
         skip_holes: bool,
         context: &mut Context,
     ) -> JsResult<Vec<JsValue>>
@@ -2695,9 +2696,14 @@ impl Array {
         let mut sort_err = Ok(());
         // CatPaw: not `slice::sort_by`, which may panic when the comparison
         // is no total order; a page's comparator may return anything.
-        merge_sort_by(&mut items, &mut |x, y| {
+        let numeric = numeric_callback.and_then(|f| context.numeric_sort(f, &items));
+        merge_sort_by(&mut items, &mut |left, right, values| {
             if sort_err.is_ok() {
-                sort_compare(x, y, context).unwrap_or_else(|err| {
+                let order = match &numeric {
+                    Some(plan) => plan.compare(left, right, context),
+                    None => sort_compare(&values[left], &values[right], context),
+                };
+                order.unwrap_or_else(|err| {
                     sort_err = Err(err);
                     Ordering::Equal
                 })
@@ -2753,7 +2759,14 @@ impl Array {
             };
 
         // 5. Let sortedList be ? SortIndexedProperties(obj, len, SortCompare, skip-holes).
-        let sorted = Self::sort_indexed_properties(&obj, len, sort_compare, true, context)?;
+        let sorted = Self::sort_indexed_properties(
+            &obj,
+            len,
+            sort_compare,
+            comparefn.as_ref(),
+            true,
+            context,
+        )?;
 
         let sorted_len = sorted.len() as u64;
 
@@ -2835,7 +2848,14 @@ impl Array {
             };
 
         // 6. Let sortedList be ? SortIndexedProperties(O, len, SortCompare, read-through-holes).
-        let sorted = Self::sort_indexed_properties(&o, len, sort_compare, false, context)?;
+        let sorted = Self::sort_indexed_properties(
+            &o,
+            len,
+            sort_compare,
+            comparefn.as_ref(),
+            false,
+            context,
+        )?;
 
         // 7. Let j be 0.
         // 8. Repeat, while j < len,
@@ -3748,7 +3768,7 @@ fn array_set_length(
 /// `cmp` answers (the standard library's sort may panic when it is no total
 /// order). With a comparator that is no consistent order, the result is
 /// some permutation of the items, as ECMAScript allows.
-fn merge_sort_by<T>(items: &mut [T], cmp: &mut impl FnMut(&T, &T) -> Ordering) {
+fn merge_sort_by<T>(items: &mut [T], cmp: &mut impl FnMut(usize, usize, &[T]) -> Ordering) {
     // Merge integer positions in one reusable buffer. Each item stays
     // rooted once, even when calls to the comparator allocate or throw.
     fn sort(
@@ -3791,7 +3811,7 @@ fn merge_sort_by<T>(items: &mut [T], cmp: &mut impl FnMut(&T, &T) -> Ordering) {
     }
     let mut order: Vec<_> = (0..items.len()).collect();
     let mut tmp = vec![0; order.len() / 2];
-    sort(&mut order, &mut tmp, &mut |a, b| cmp(&items[a], &items[b]));
+    sort(&mut order, &mut tmp, &mut |a, b| cmp(a, b, items));
     for start in 0..order.len() {
         let mut at = start;
         while order[at] != start {

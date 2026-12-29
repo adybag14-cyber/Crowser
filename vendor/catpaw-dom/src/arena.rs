@@ -368,9 +368,9 @@ pub enum Change {
     Freed(NodeId),
 }
 
-/// How many changes the journal keeps. Past that it starts over, and a
-/// cache that last looked before then rebuilds from the tree, which is
-/// what it would do for that many changes anyway.
+/// Bound retained changes. Reclaim the older half in batches so recent
+/// readers can still apply small edits across a rollover. Readers older
+/// than the retained window fall back to a fresh traversal.
 const JOURNAL_LIMIT: usize = 4096;
 
 /// The arena. See the module documentation.
@@ -511,8 +511,9 @@ impl Dom {
 
     fn log(&mut self, change: Change) {
         if self.journal.len() >= JOURNAL_LIMIT {
-            self.journal.clear();
-            self.journal_base = self.version;
+            let reclaim = JOURNAL_LIMIT / 2;
+            self.journal.drain(..reclaim);
+            self.journal_base += reclaim as u64;
         }
         self.journal.push(change);
         self.version += 1;
@@ -1852,7 +1853,7 @@ mod tests {
     }
 
     #[test]
-    fn a_full_journal_starts_over() {
+    fn a_full_journal_keeps_recent_changes() {
         let mut dom = Dom::new();
         let a = p(&mut dom, "a");
         let start = dom.version();
@@ -1868,6 +1869,16 @@ mod tests {
         let now = dom.version();
         assert_eq!(dom.changes_since(now), Some(&[][..]));
         assert_eq!(dom.changes_since(now - 1), Some(&[Change::Data(a)][..]));
+        assert_eq!(
+            dom.changes_since(now - 2),
+            Some(&[Change::Data(a), Change::Data(a)][..])
+        );
+        let oldest = now - JOURNAL_LIMIT as u64 / 2 - 1;
+        assert_eq!(
+            dom.changes_since(oldest).map(<[Change]>::len),
+            Some(JOURNAL_LIMIT / 2 + 1)
+        );
+        assert!(dom.changes_since(oldest - 1).is_none());
         assert_eq!(
             dom.changes_since(now + 1),
             None,

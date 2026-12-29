@@ -1,7 +1,7 @@
 //! Per-element style data kept beside the arena.
 
 use std::cell::Cell;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
 use catpaw_dom::{Attr, NodeId};
 use selectors::matching::ElementSelectorFlags;
@@ -47,10 +47,10 @@ impl StyleSlot {
     /// Forgets the computed style, so that the element is styled afresh.
     pub fn clear_data(&mut self) {
         self.data = ElementDataWrapper::default();
-        self.has_data.store(false, Ordering::SeqCst);
-        self.dirty_descendants.store(false, Ordering::SeqCst);
-        self.has_snapshot.store(false, Ordering::SeqCst);
-        self.snapshot_handled.store(false, Ordering::SeqCst);
+        *self.has_data.get_mut() = false;
+        *self.dirty_descendants.get_mut() = false;
+        *self.has_snapshot.get_mut() = false;
+        *self.snapshot_handled.get_mut() = false;
     }
 }
 

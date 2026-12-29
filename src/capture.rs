@@ -481,8 +481,66 @@ pub fn paint(
             .context("internal: invalid pixel buffer")
     })
 }
+/// Persistent sessions already own a styled, laid-out document. Repaint
+/// it for an ordinary viewport capture. A resource-dependent page or
+/// different output device needs the separate resource and print pipeline.
+fn live_viewport(tab: &Tab, j: &Job) -> Option<RgbaImage> {
+    let Content::Live(live) = &tab.content else {
+        return None;
+    };
+    let state = live.state();
+    if !state.config.controller_poll
+        || j.full_page
+        || j.transparent
+        || j.clip.is_some()
+        || !j.selector.is_empty()
+        || !j.fixed_font.is_empty()
+        || j.print_media
+        || j.blocked("image")
+        || j.blocked("style")
+        || state.viewport_size() != (j.width, j.height)
+        || state.config.device_pixel_ratio as f32 != j.scale
+        || j.width == 0
+        || j.height == 0
+        || j.width > 32768
+        || j.height > 32768
+        || j.width as f32 * j.height as f32 * j.scale.powi(2) > 64_000_000.
+    {
+        return None;
+    }
+    {
+        let dom = state.dom.try_borrow().ok()?;
+        if dom.document_data().is_xml {
+            return None;
+        }
+        for node in dom.shadow_including_tree(dom.document()) {
+            let Some(el) = dom.element(node) else {
+                continue;
+            };
+            match &*el.name.local {
+                "svg" | "img" | "picture" | "object" | "embed" | "video" | "iframe" | "frame"
+                | "link" => return None,
+                "input"
+                    if el
+                        .attr("type")
+                        .is_some_and(|v| v.eq_ignore_ascii_case("image")) =>
+                {
+                    return None;
+                }
+                "style" if dom.text_content(node).contains('@') => return None,
+                _ => {}
+            }
+        }
+    }
+    let map = catpaw_web::capture_viewport(state)?;
+    RgbaImage::from_raw(map.width(), map.height(), map.take())
+}
+
 pub fn shot(tab: &Tab, j: &Job) -> Result<Shot> {
-    let img = paint(tab, j, None)?;
+    let img = match live_viewport(tab, j) {
+        Some(img) => img,
+        None => paint(tab, j, None)?,
+    };
     let (width, height) = img.dimensions();
     let mut bytes = Vec::new();
     let mime = if matches!(j.format.as_str(), "jpeg" | "jpg") {

@@ -2,8 +2,9 @@
 //! `getComputedStyle()`.
 //!
 //! For inline styles the `style` content attribute is the single source of
-//! truth. Each operation parses it, edits the declaration block and writes
-//! the block back, so the attribute and the object can never disagree.
+//! truth. A parsed block can be reused only while the live attribute
+//! exactly matches its recorded source. Mutations still go through the
+//! normal attribute notifications, including reentrant custom elements.
 //!
 //! A computed style is a live, read-only view: every read asks the style
 //! engine, which resolves the element's style again if the document has
@@ -214,6 +215,35 @@ fn computed_names(cx: &Cx<'_>, element: NodeId, subject: Subject) -> &'static [&
     }
 }
 
+/// Move a block out of this page's bounded cache. Never hold a borrow
+/// into the cache, element or DOM while a mutation can reenter JavaScript.
+fn take_inline(cx: &Cx<'_>, element: NodeId) -> (String, InlineStyle) {
+    let dom = cx.dom();
+    let raw = dom.attr(element, "style").unwrap_or_default();
+    if let Some((key, block)) = cx
+        .page
+        .styles
+        .inline_declarations
+        .borrow_mut()
+        .remove(&element)
+        && key == raw
+    {
+        return (key, block);
+    }
+    (raw.to_owned(), InlineStyle::parse(raw))
+}
+
+fn keep_inline(cx: &Cx<'_>, element: NodeId, key: String, block: InlineStyle) {
+    if key.len() > 1024 || block.len() > 64 {
+        return;
+    }
+    let mut cache = cx.page.styles.inline_declarations.borrow_mut();
+    if cache.len() >= 1024 {
+        cache.clear();
+    }
+    cache.insert(element, (key, block));
+}
+
 /// Reads from the declaration: `inline` sees the parsed `style` attribute,
 /// `computed` answers for a computed style.
 fn read<R>(
@@ -224,8 +254,10 @@ fn read<R>(
 ) -> Fallible<R> {
     Ok(match declaration(cx, this)? {
         Declaration::Inline(element) => {
-            let attribute = element::get_attr(cx, element, "style").unwrap_or_default();
-            inline(&InlineStyle::parse(&attribute))
+            let (source, style) = take_inline(cx, element);
+            let value = inline(&style);
+            keep_inline(cx, element, source, style);
+            value
         }
         Declaration::Rule(rule) => {
             inline(&InlineStyle::parse(&crate::cssom::declarations(cx, rule)?))
@@ -242,27 +274,35 @@ fn edit<R>(
     this: ObjectId,
     f: impl FnOnce(&mut InlineStyle) -> (bool, R),
 ) -> Fallible<R> {
-    let target = declaration(cx, this)?;
-    let value = match target {
-        Declaration::Inline(element) => element::get_attr(cx, element, "style").unwrap_or_default(),
-        Declaration::Rule(rule) => crate::cssom::declarations(cx, rule)?,
-        Declaration::Computed(..) => return Err(read_only()),
-    };
-    let mut style = InlineStyle::parse(&value);
-    let (changed, result) = f(&mut style);
-    if changed {
-        match target {
-            Declaration::Inline(element) => {
+    match declaration(cx, this)? {
+        Declaration::Inline(element) => {
+            let (source, mut style) = take_inline(cx, element);
+            let (changed, result) = f(&mut style);
+            if changed {
+                let text = style.css_text();
+                // Populate the cache before invoking mutation hooks. A
+                // reentrant write can then replace, not be overwritten by,
+                // the outer declaration.
+                keep_inline(cx, element, text.clone(), style);
                 let previous = cx.page.scripts.csp.cssom_write.replace(true);
-                let result = element::set_attr(cx, element, "style", style.css_text());
+                let write = element::set_attr(cx, element, "style", text);
                 cx.page.scripts.csp.cssom_write.set(previous);
-                result?
+                write?;
+            } else {
+                keep_inline(cx, element, source, style);
             }
-            Declaration::Rule(rule) => crate::cssom::set_declarations(cx, rule, style.css_text())?,
-            Declaration::Computed(..) => unreachable!(),
+            Ok(result)
         }
+        Declaration::Rule(rule) => {
+            let mut style = InlineStyle::parse(&crate::cssom::declarations(cx, rule)?);
+            let (changed, result) = f(&mut style);
+            if changed {
+                crate::cssom::set_declarations(cx, rule, style.css_text())?;
+            }
+            Ok(result)
+        }
+        Declaration::Computed(..) => Err(read_only()),
     }
-    Ok(result)
 }
 
 /// The CSS property a property attribute name refers to.

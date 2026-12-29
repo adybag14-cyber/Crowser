@@ -186,10 +186,25 @@ impl StyleEngine {
             if attr_of(&slot.attrs, "style") != style
                 || slot.style_attribute.is_some() != style.is_some()
             {
+                let previously_styled = slot.style_attribute.is_some();
                 slot.style_attribute = style.map(|css| {
+                    // Match complete strings, after the DOM and policy
+                    // checks above. Never mix documents or parsing modes.
+                    let small = css.len() <= 1024;
+                    if small && let Some(parsed) = self.inline_blocks.get(css) {
+                        return parsed.clone();
+                    }
                     let block =
                         parse_style_attribute(css, url_data, None, quirks, CssRuleType::Style);
-                    Arc::new(lock.wrap(block))
+                    let save = small && previously_styled && block.len() <= 64;
+                    let parsed = Arc::new(lock.wrap(block));
+                    if save {
+                        if self.inline_blocks.len() >= 1024 {
+                            self.inline_blocks.clear();
+                        }
+                        self.inline_blocks.insert(css.to_owned(), parsed.clone());
+                    }
+                    parsed
                 });
                 change.style = true;
             }

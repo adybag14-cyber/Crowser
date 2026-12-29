@@ -57,6 +57,17 @@ pub(crate) enum InlineItem {
     Pseudo(PseudoText),
 }
 
+/// Inputs affecting the line positions left in an otherwise unchanged,
+/// unfragmented paragraph. Never reuse float bands or edge reservations.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct LineInputs {
+    pub width: f32,
+    pub indent: f32,
+    pub options: parley::layout::IndentOptions,
+    pub alignment: parley::Alignment,
+    pub last: Option<parley::Alignment>,
+}
+
 /// The shaped content of an inline root.
 pub(crate) struct InlineContext {
     pub layout: parley::Layout<Brush>,
@@ -74,6 +85,8 @@ pub(crate) struct InlineContext {
     /// Reusing glyphs alone does not prove that the line or box geometry
     /// can be transplanted. A style change still needs a fresh layout.
     pub requires_layout: bool,
+    pub line_inputs: Option<LineInputs>,
+    pub kept_lines: bool,
 }
 
 /// The brush of a run of text: the node whose text it is.
@@ -434,6 +447,7 @@ struct Shaped {
     layout: parley::Layout<Brush>,
     text: String,
     height: f32,
+    line_inputs: Option<LineInputs>,
     from: BoxId,
 }
 
@@ -469,6 +483,7 @@ impl ShapedCache {
             layout: context.layout,
             text: context.text,
             height: context.height,
+            line_inputs: context.line_inputs,
             from,
         };
         list.push((context.ops, Some(shaped)));
@@ -604,6 +619,8 @@ impl InlineContext {
                 ops,
                 reused_from: Some(found.from),
                 requires_layout: !exact,
+                line_inputs: found.line_inputs,
+                kept_lines: found.line_inputs.is_some(),
             };
         }
         let fonts = tree.fonts.clone();
@@ -617,6 +634,8 @@ impl InlineContext {
             ops,
             reused_from: None,
             requires_layout: false,
+            line_inputs: None,
+            kept_lines: false,
         }
     }
 }

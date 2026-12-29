@@ -282,8 +282,10 @@ pub struct Runtime {
     protos: RefCell<Vec<Option<JsObject>>>,
     constructors: RefCell<Vec<Option<JsObject>>>,
     realm: Cell<Realm>,
-    nodes: RefCell<HashMap<NodeId, NodeSlot>>,
-    objects: RefCell<HashMap<ObjectId, ObjectSlot>>,
+    // Engine-assigned numeric IDs. Keep the randomized maps for
+    // arbitrary names and other strings supplied by page scripts.
+    nodes: RefCell<rustc_hash::FxHashMap<NodeId, NodeSlot>>,
+    objects: RefCell<rustc_hash::FxHashMap<ObjectId, ObjectSlot>>,
     window_cache: RefCell<SameObjectCache>,
     /// `WeakRef` and `WeakRef.prototype.deref`, captured at startup.
     weak_ref: RefCell<Option<(JsObject, JsObject)>>,
@@ -328,9 +330,9 @@ struct RuntimeHandle(Rc<Runtime>);
 thread_local! {
     /// Script values rooted on behalf of Rust (`catpaw_js::Rooted`). Shared
     /// by the pages of a thread, like the id counter that keys it.
-    static ROOTS: RefCell<HashMap<u64, JsValue>> = RefCell::new(HashMap::new());
-    static CALLBACK_REALMS:RefCell<HashMap<u64,std::rc::Weak<Runtime>>>=RefCell::new(HashMap::new());
-    static RESOLVERS: RefCell<HashMap<u64, ResolvingFunctions>> = RefCell::new(HashMap::new());
+    static ROOTS: RefCell<rustc_hash::FxHashMap<u64, JsValue>> = RefCell::default();
+    static CALLBACK_REALMS:RefCell<rustc_hash::FxHashMap<u64,std::rc::Weak<Runtime>>>=RefCell::default();
+    static RESOLVERS: RefCell<rustc_hash::FxHashMap<u64, ResolvingFunctions>> = RefCell::default();
     static UNDEFINED: &'static JsValue = Box::leak(Box::new(JsValue::undefined()));
 }
 
@@ -446,8 +448,8 @@ impl Runtime {
             protos: RefCell::new(vec![None; I::COUNT]),
             constructors: RefCell::new(vec![None; I::COUNT]),
             realm: Cell::new(Realm::Window),
-            nodes: RefCell::new(HashMap::new()),
-            objects: RefCell::new(HashMap::new()),
+            nodes: RefCell::default(),
+            objects: RefCell::default(),
             window_cache: RefCell::new(Vec::new()),
             weak_ref: RefCell::new(None),
             error_locations: RefCell::new(Vec::new()),
@@ -596,7 +598,8 @@ impl Runtime {
         {
             proto = value.as_object().or(proto);
         }
-        let target = JsObject::from_proto_and_data(proto, NodeWrapper { id, iface });
+        let target =
+            JsObject::from_proto_and_data_in_context(ctx, proto, NodeWrapper { id, iface });
         // A document is a legacy platform object: its named elements are
         // its properties (`document.forms`, `document.myForm`).
         let wrapper = if self.exotic(iface).is_some() {
@@ -736,7 +739,8 @@ impl Runtime {
                 .as_object()
                 .or(proto);
         }
-        let target = JsObject::from_proto_and_data(proto, ObjectWrapper { id, iface });
+        let target =
+            JsObject::from_proto_and_data_in_context(ctx, proto, ObjectWrapper { id, iface });
         if iface.is_a(I::Event)
             && let Some(get) = self.trusted_getter.borrow().clone()
         {
@@ -1963,7 +1967,7 @@ pub fn wrap_constructed_node(
 ) -> JsResult<JsValue> {
     let rt = runtime(ctx);
     let proto = prototype_from_new_target(new_target, ctx)?.or_else(|| rt.proto(iface));
-    let wrapper = JsObject::from_proto_and_data(proto, NodeWrapper { id, iface });
+    let wrapper = JsObject::from_proto_and_data_in_context(ctx, proto, NodeWrapper { id, iface });
     rt.nodes.borrow_mut().insert(
         id,
         NodeSlot {
