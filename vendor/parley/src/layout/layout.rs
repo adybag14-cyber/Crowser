@@ -59,6 +59,20 @@ impl<B: Brush> Layout<B> {
         &self.data.styles
     }
 
+    /// Rebind glyph and decoration brushes after moving a shaped run to a
+    /// different owner. Geometry, cluster data and line breaking stay intact.
+    pub fn remap_brushes(&mut self, mut map: impl FnMut(&B) -> B) {
+        for style in &mut self.data.styles {
+            style.brush = map(&style.brush);
+            for decoration in [&mut style.underline, &mut style.strikethrough]
+                .into_iter()
+                .flatten()
+            {
+                decoration.brush = map(&decoration.brush);
+            }
+        }
+    }
+
     /// The `max_advance` that was used to line break the `Layout`
     pub fn layout_max_advance(&self) -> f32 {
         self.data.layout_max_advance

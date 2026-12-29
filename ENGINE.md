@@ -919,3 +919,11 @@ A function with simple local parameters loads their values straight into the tar
 Each platform wrapper uses a Rust weak GC handle. Upgrading a handle keeps its target through the current job. Pinned objects continue to have strong handles. The JS WeakRef built-in and the realm bridge keep their original protocols.
 
 Dispatch takes a snapshot of slot boundaries, closed ranges and the adjusted endpoints before callbacks. Slotted nodes stay visible to outside listeners, while a closed tree’s internals remain private. The invocation target’s original tree controls the legacy event slot even if an earlier listener moves the node.
+
+### Script callbacks and text replacement
+
+The VM lowers small synchronous callbacks only if every instruction is on a restricted list and all branches go forward. It checks the ordinary stack and time budgets, and declines tracing or coverage. A nonnumeric arithmetic operand, accessor or property cache miss hands control back to the VM before any page-visible change. Fixed-name record literals evaluate values in source order and use a template only for distinct nonindexed string keys. Methods, accessors, spreads, computed keys and prototype changes keep their original behavior.
+
+The property cache verifies every ordinary prototype up to the owner, checking both the weak shape identity and in-place changes before reading the current slot. Same-width descriptor changes invalidate unique shapes. Live lists still consult the current DOM. User-defined length getters take priority over native reads.
+
+A single text run can move to a replacement element only if the contents, text styles, break rules and brush ownership match. Glyph and decoration brushes are rebound to current nodes. Geometry is recalculated. Duplicate labels, annotations, initial letters and multiple text owners take the original path. A screenshot test checks the replacement against a fresh document.

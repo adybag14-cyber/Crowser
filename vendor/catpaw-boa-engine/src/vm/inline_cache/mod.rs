@@ -6,11 +6,12 @@ use boa_gc::GcRefCell;
 use boa_macros::{Finalize, Trace};
 
 use crate::{
-    JsString,
+    JsObject, JsString, JsValue,
     object::shape::{
         Shape, WeakShape,
         slot::{Slot, SlotAttributes},
     },
+    property::PropertyKey,
 };
 
 #[cfg(test)]
@@ -30,6 +31,42 @@ pub(crate) struct CacheEntry {
     pub(crate) slot: Slot,
 }
 
+/// A prototype path contains no live property values. Every shape must
+/// still match, including in-place changes of otherwise unique shapes.
+#[derive(Clone, Debug, Trace, Finalize)]
+struct LayoutGuard {
+    shape: WeakShape,
+    #[unsafe_ignore_trace]
+    address: usize,
+    revision: u64,
+}
+
+impl LayoutGuard {
+    fn capture(shape: &Shape) -> Self {
+        Self {
+            shape: shape.into(),
+            address: shape.to_addr_usize(),
+            revision: shape.revision(),
+        }
+    }
+
+    #[inline]
+    fn matches(&self, shape: &Shape) -> bool {
+        self.address == shape.to_addr_usize()
+            && self.revision != u64::MAX
+            && self.revision == shape.revision()
+            && self.shape.is_live()
+    }
+}
+
+#[derive(Clone, Debug, Trace, Finalize)]
+struct PrototypePath {
+    base: LayoutGuard,
+    parents: Vec<LayoutGuard>,
+    #[unsafe_ignore_trace]
+    slot: Slot,
+}
+
 /// An inline cache entry for a property access.
 #[derive(Clone, Debug, Trace, Finalize)]
 pub(crate) struct InlineCache {
@@ -42,6 +79,9 @@ pub(crate) struct InlineCache {
     /// Whether this access site has seen too many shapes and should no longer be cached.
     #[unsafe_ignore_trace]
     pub(crate) megamorphic: Cell<bool>,
+    path: GcRefCell<Option<Box<PrototypePath>>>,
+    #[unsafe_ignore_trace]
+    path_changes: Cell<u8>,
 }
 
 impl fmt::Display for InlineCache {
@@ -65,7 +105,90 @@ impl InlineCache {
             name,
             entries: GcRefCell::new(ArrayVec::new()),
             megamorphic: Cell::new(false),
+            path: GcRefCell::new(None),
+            path_changes: Cell::new(0),
         }
+    }
+
+    /// Capture a short ordinary chain after a slow lookup. Reread the
+    /// chain because the getter may have mutated it before returning.
+    /// Stop specializing sites that keep changing owners.
+    pub(crate) fn remember_path(&self, object: &JsObject, key: &PropertyKey) {
+        if self.path_changes.get() >= 8
+            || !matches!(key, PropertyKey::String(_))
+            || !object.ordinary_name_lookup()
+        {
+            return;
+        }
+        self.path_changes.set(self.path_changes.get() + 1);
+        let borrowed = object.borrow();
+        let base = borrowed.shape();
+        if base.lookup(key).is_some() {
+            return;
+        }
+        let Some(mut current) = base.prototype() else {
+            return;
+        };
+        let mut parents = Vec::with_capacity(5);
+        for _ in 0..8 {
+            if !current.ordinary_name_lookup() {
+                return;
+            }
+            let next = {
+                let Ok(parent) = current.try_borrow() else {
+                    return;
+                };
+                let shape = parent.shape();
+                parents.push(LayoutGuard::capture(shape));
+                if let Some(slot) = shape.lookup(key) {
+                    *self.path.borrow_mut() = Some(Box::new(PrototypePath {
+                        base: LayoutGuard::capture(base),
+                        parents,
+                        slot,
+                    }));
+                    return;
+                }
+                shape.prototype()
+            };
+            let Some(next) = next else {
+                return;
+            };
+            current = next;
+        }
+    }
+
+    /// Return a fresh data value or getter, never invoke JS with a live
+    /// borrow. The receiver can share its shape with an exotic object.
+    pub(crate) fn read_path(&self, object: &JsObject, shape: &Shape) -> Option<(JsValue, bool)> {
+        let cached = self.path.borrow();
+        let path = cached.as_ref()?;
+        if !path.base.matches(shape) || !object.ordinary_name_lookup() {
+            return None;
+        }
+        let mut current = shape.prototype()?;
+        for (i, guard) in path.parents.iter().enumerate() {
+            let next = {
+                let parent = current.try_borrow().ok()?;
+                if !guard.matches(parent.shape()) {
+                    return None;
+                }
+                if i + 1 == path.parents.len() {
+                    let attrs = path.slot.attributes;
+                    if attrs.is_accessor_descriptor() && !attrs.has_get() {
+                        return Some((JsValue::undefined(), false));
+                    }
+                    let value = parent
+                        .properties()
+                        .storage
+                        .get(path.slot.index as usize)?
+                        .clone();
+                    return Some((value, attrs.has_get()));
+                }
+                parent.shape().prototype()?
+            };
+            current = next;
+        }
+        None
     }
 
     pub(crate) fn set(&self, shape: &Shape, slot: Slot) {

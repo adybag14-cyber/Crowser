@@ -766,3 +766,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Record the [first optimized JavaScript results](bench/js/0.3.1-dev.1/README.md) and the [framework comparison](bench/js/0.3.1-dev.1/FRAMEWORKS.md) with all raw measurements. Continue work on eight heavy interactions and all twenty framework timings behind Blood.
 
 - [x] Verify function argument behavior, native wrapper identity, slot propagation and closed-root paths. Compare the 264 selected Shadow DOM and DOM events files to the stable release.
+
+- [x] Prepare 0.3.1-dev.2 with object, callback, property, collection, text and loading-document improvements. Verify updated frame ordering, same-width descriptor changes and exact paint on replacement.

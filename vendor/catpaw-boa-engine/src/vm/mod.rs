@@ -48,6 +48,7 @@ mod completion_record;
 /// Function-level counters and debugger source metadata.
 pub mod coverage;
 mod inline_cache;
+mod leaf;
 mod runtime_limits;
 
 pub(crate) mod opcode;

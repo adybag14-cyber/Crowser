@@ -242,20 +242,82 @@ impl Ops {
         self.hash = hasher.finish();
     }
 
+    fn matches_style(a: &Arc<ComputedValues>, b: &Arc<ComputedValues>, brush: Brush) -> bool {
+        Arc::ptr_eq(a, b)
+            || (a.writing_mode == b.writing_mode
+                && a.clone_unicode_bidi() == b.clone_unicode_bidi()
+                && a.clone_line_break() == b.clone_line_break()
+                && a.clone_white_space_collapse() == b.clone_white_space_collapse()
+                && a.clone_tab_size() == b.clone_tab_size()
+                && ((std::ptr::eq(a.get_font(), b.get_font())
+                    && std::ptr::eq(a.get_inherited_text(), b.get_inherited_text()))
+                    || text_style(a, brush) == text_style(b, brush)))
+    }
+
+    // Secondary reuse is deliberately limited to a single complete
+    // text run. Pseudo-elements, inline boxes, initial letters, ruby
+    // and layouts with additional brush owners take the normal path.
+    fn plain_text(&self) -> Option<(Brush, Option<&Arc<ComputedValues>>)> {
+        if self.annotated
+            || self.text.is_empty()
+            || !self.clear_breaks.is_empty()
+            || !self.emphasis_under.is_empty()
+            || is_initial(self.root.1)
+        {
+            return None;
+        }
+        let [span, Op::Text(end), Op::Pop] = self.items.as_slice() else {
+            return None;
+        };
+        if *end != self.text.len() {
+            return None;
+        }
+        let (brush, style) = match span {
+            Op::Span(style, brush) => (*brush, Some(style)),
+            Op::BrushSpan(brush) => (*brush, None),
+            _ => return None,
+        };
+        (!is_initial(brush) && brush != self.root.1).then_some((brush, style))
+    }
+
+    fn content_hash(&self) -> Option<u64> {
+        self.plain_text()?;
+        let mut h = DefaultHasher::new();
+        self.text.hash(&mut h);
+        Some(h.finish())
+    }
+
+    fn rebind(&self, next: &Self, layout: &mut parley::Layout<Brush>) -> bool {
+        let (Some((old, style)), Some((new, next_style))) = (self.plain_text(), next.plain_text())
+        else {
+            return false;
+        };
+        if self.text != next.text
+            || self.break_language != next.break_language
+            || !Self::matches_style(&self.root.0, &next.root.0, self.root.1)
+            || !match (style, next_style) {
+                (Some(a), Some(b)) => Self::matches_style(a, b, old),
+                (None, None) => true,
+                _ => false,
+            }
+        {
+            return false;
+        }
+        let known = |b: Brush| b == old || b == self.root.1;
+        if layout.styles().iter().any(|s| {
+            !known(s.brush)
+                || s.underline.as_ref().is_some_and(|d| !known(d.brush))
+                || s.strikethrough.as_ref().is_some_and(|d| !known(d.brush))
+        }) {
+            return false;
+        }
+        layout.remap_brushes(|b| if *b == old { new } else { next.root.1 });
+        true
+    }
+
     /// Compare all non-text inputs to shape(). Changing typography,
     /// direction or word boundaries must never reuse an incompatible run.
     fn same_shaping(&self, other: &Self) -> bool {
-        fn matches_style(a: &Arc<ComputedValues>, b: &Arc<ComputedValues>, brush: Brush) -> bool {
-            Arc::ptr_eq(a, b)
-                || (a.writing_mode == b.writing_mode
-                    && a.clone_unicode_bidi() == b.clone_unicode_bidi()
-                    && a.clone_line_break() == b.clone_line_break()
-                    && a.clone_white_space_collapse() == b.clone_white_space_collapse()
-                    && a.clone_tab_size() == b.clone_tab_size()
-                    && ((std::ptr::eq(a.get_font(), b.get_font())
-                        && std::ptr::eq(a.get_inherited_text(), b.get_inherited_text()))
-                        || text_style(a, brush) == text_style(b, brush)))
-        }
         self.hash == other.hash
             && self.root.1 == other.root.1
             && self.break_language == other.break_language
@@ -264,13 +326,13 @@ impl Ops {
             && self.emphasis_under == other.emphasis_under
             && self.text == other.text
             && self.items.len() == other.items.len()
-            && matches_style(&self.root.0, &other.root.0, self.root.1)
+            && Self::matches_style(&self.root.0, &other.root.0, self.root.1)
             && self
                 .items
                 .iter()
                 .zip(&other.items)
                 .all(|(a, b)| match (a, b) {
-                    (Op::Span(s, x), Op::Span(t, y)) => x == y && matches_style(s, t, *x),
+                    (Op::Span(s, x), Op::Span(t, y)) => x == y && Self::matches_style(s, t, *x),
                     _ => a == b,
                 })
     }
@@ -382,6 +444,9 @@ pub(crate) struct ShapedCache {
     /// By hash of the record; `None` stands for records that several
     /// contexts had.
     entries: HashMap<u64, Vec<(Ops, Option<Shaped>)>>,
+    /// Unique plain text candidates only. Equal hashes are never proof
+    /// of equal input and ambiguous labels cannot take another line.
+    by_text: HashMap<u64, Option<u64>>,
 }
 
 impl ShapedCache {
@@ -389,6 +454,12 @@ impl ShapedCache {
     /// equal records (which only identical content can make) are all
     /// passed over, so that none takes another's lines.
     pub(crate) fn insert(&mut self, from: BoxId, context: InlineContext) {
+        if let Some(key) = context.ops.content_hash() {
+            self.by_text
+                .entry(key)
+                .and_modify(|v| *v = None)
+                .or_insert(Some(context.ops.hash));
+        }
         let list = self.entries.entry(context.ops.hash).or_default();
         if let Some((_, shaped)) = list.iter_mut().find(|(ops, _)| *ops == context.ops) {
             *shaped = None;
@@ -404,14 +475,22 @@ impl ShapedCache {
     }
 
     fn take(&mut self, ops: &Ops) -> Option<(Shaped, bool)> {
-        let list = self.entries.get_mut(&ops.hash)?;
-        if let Some((_, entry)) = list.iter_mut().find(|(old, _)| old == ops) {
-            return entry.take().map(|shaped| (shaped, true));
+        if let Some(list) = self.entries.get_mut(&ops.hash) {
+            if let Some((_, entry)) = list.iter_mut().find(|(old, _)| old == ops) {
+                return entry.take().map(|shaped| (shaped, true));
+            }
+            // Ambiguous records must not borrow one another's runs.
+            if let [(old, entry)] = list.as_mut_slice()
+                && old.same_shaping(ops)
+            {
+                return entry.take().map(|shaped| (shaped, false));
+            }
         }
-        // Ambiguous records must not borrow one another's runs.
-        if let [(old, entry)] = list.as_mut_slice()
-            && old.same_shaping(ops)
-        {
+        let key = self.by_text.get(&ops.content_hash()?)?.as_ref()?;
+        let [(old, entry)] = self.entries.get_mut(key)?.as_mut_slice() else {
+            return None;
+        };
+        if old.rebind(ops, &mut entry.as_mut()?.layout) {
             return entry.take().map(|shaped| (shaped, false));
         }
         None

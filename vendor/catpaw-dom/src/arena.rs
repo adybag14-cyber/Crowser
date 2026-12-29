@@ -1590,6 +1590,12 @@ impl Dom {
             NodeKind::ProcessingInstruction { data, .. } => data.clone(),
             NodeKind::Document(_) | NodeKind::Doctype(_) => String::new(),
             NodeKind::Element(_) | NodeKind::DocumentFragment(_) => {
+                if let Some(first) = self.first_child(id)
+                    && self.last_child(id) == Some(first)
+                    && let NodeKind::Text(text) = &self.nodes[first].kind
+                {
+                    return text.clone();
+                }
                 let mut out = String::new();
                 for d in self.descendants(id) {
                     if let NodeKind::Text(s) = &self.nodes[d].kind {

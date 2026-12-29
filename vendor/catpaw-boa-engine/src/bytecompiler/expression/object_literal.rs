@@ -1,4 +1,8 @@
-use crate::bytecompiler::{Access, ByteCompiler, FunctionSpec, MethodKind, Register};
+use crate::{
+    bytecompiler::{Access, ByteCompiler, FunctionSpec, MethodKind, Register, ToJsString},
+    property::PropertyKey,
+    vm::{Constant, opcode::RecordLayout},
+};
 use boa_ast::{
     Expression,
     expression::literal::{ObjectLiteral, PropertyDefinition},
@@ -8,7 +12,63 @@ use boa_interner::Sym;
 use thin_vec::ThinVec;
 
 impl ByteCompiler<'_> {
+    /// For a list of immutable property names with ordinary data values,
+    /// the partial object cannot be observed. Evaluate the values from left
+    /// to right in distinct temporary registers, keeping them live across
+    /// calls, throws and suspensions. A single opcode consumes those slots.
+    fn compile_record(&mut self, literal: &ObjectLiteral, dst: &Register) -> bool {
+        let props = literal.properties();
+        if !(2..=24).contains(&props.len()) {
+            return false;
+        }
+        let mut fields = Vec::with_capacity(props.len());
+        // Validate the entire literal before emitting any instructions.
+        for prop in props {
+            let name = match prop {
+                PropertyDefinition::IdentifierReference(ident) => ident.sym(),
+                PropertyDefinition::Property(PropertyName::Literal(ident), _) => ident.sym(),
+                _ => return false,
+            };
+            if name == Sym::__PROTO__ {
+                return false;
+            }
+            let PropertyKey::String(key) = PropertyKey::from(name.to_js_string(self.interner()))
+            else {
+                return false;
+            };
+            if fields.iter().any(|(old, _)| old == &key) {
+                return false;
+            }
+            fields.push((key, 0u32));
+        }
+        let mut values = Vec::with_capacity(fields.len());
+        for (prop, (_, index)) in props.iter().zip(&mut fields) {
+            let value = self.register_allocator.alloc();
+            match prop {
+                PropertyDefinition::IdentifierReference(ident) => {
+                    self.access_get(Access::Variable { name: *ident }, &value);
+                }
+                PropertyDefinition::Property(_, expr) => self.compile_expr(expr, &value),
+                _ => unreachable!("validated literal property"),
+            }
+            *index = value.index();
+            values.push(value);
+        }
+        let index = self.constants.len() as u32;
+        self.constants
+            .push(Constant::Record(Box::new(RecordLayout::new(fields))));
+        self.bytecode
+            .emit_store_record(dst.variable(), index.into());
+        for reg in values.into_iter().rev() {
+            self.register_allocator.dealloc(reg);
+        }
+        true
+    }
+
     pub(crate) fn compile_object_literal(&mut self, literal: &ObjectLiteral, dst: &Register) {
+        if self.compile_record(literal, dst) {
+            return;
+        }
         self.bytecode.emit_store_empty_object(dst.variable());
 
         for property in literal.properties() {

@@ -65,6 +65,21 @@ impl ByteCompiler<'_> {
                 self.compile_switch(switch, use_expr);
             }
             Statement::Return(ret) => {
+                // No pending iterator close, environment pop or finally can
+                // overwrite the accumulator. Avoid a transient stack value.
+                // The ordinary return still performs CheckReturn for new.
+                if self.jump_info.is_empty() && !self.is_async() && !self.is_generator() {
+                    if let Some(expr) = ret.target() {
+                        self.compile_expr_operand(expr, |this, value| {
+                            this.bytecode.emit_set_accumulator(value);
+                        });
+                    } else {
+                        self.bytecode
+                            .emit_set_accumulator(CallFrame::undefined_register().variable());
+                    }
+                    self.r#return(false);
+                    return;
+                }
                 if let Some(expr) = ret.target() {
                     if self.is_async_generator() {
                         let value = self.register_allocator.alloc();

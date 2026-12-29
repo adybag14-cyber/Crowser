@@ -101,6 +101,7 @@ pub(crate) enum Constant {
     /// Property field names and private names `[[description]]`s.
     String(JsString),
     Function(Gc<CodeBlock>),
+    Record(Box<super::opcode::RecordLayout>),
     BigInt(#[unsafe_ignore_trace] JsBigInt),
 
     /// Declarative or function scope.
@@ -146,6 +147,10 @@ pub struct CodeBlock {
     #[unsafe_ignore_trace]
     pub(crate) bytecode: Bytecode,
 
+    /// Decoded scalar operations for short synchronous callbacks.
+    #[unsafe_ignore_trace]
+    pub(crate) leaf: std::cell::OnceCell<Option<super::leaf::Program>>,
+
     pub(crate) constants: ThinVec<Constant>,
 
     /// Locators for all bindings in the codeblock.
@@ -183,6 +188,7 @@ impl CodeBlock {
         flags.set(CodeBlockFlags::STRICT, strict);
         Self {
             bytecode: Bytecode::default(),
+            leaf: std::cell::OnceCell::new(),
             constants: ThinVec::default(),
             bindings: Box::default(),
             flags: Cell::new(flags),
@@ -459,7 +465,8 @@ impl CodeBlock {
             Instruction::StoreDouble { value, dst } => {
                 format!("value:{value}, dst:{dst}")
             }
-            Instruction::StoreLiteral { index, dst }
+            Instruction::StoreRecord { index, dst }
+            | Instruction::StoreLiteral { index, dst }
             | Instruction::ThisForObjectEnvironmentName { index, dst }
             | Instruction::GetFunction { index, dst }
             | Instruction::GetArgument { index, dst } => {
@@ -932,8 +939,7 @@ impl CodeBlock {
             | Instruction::Reserved55
             | Instruction::Reserved56
             | Instruction::Reserved57
-            | Instruction::Reserved58
-            | Instruction::Reserved59 => unreachable!("Reserved opcodes are unreachable"),
+            | Instruction::Reserved58 => unreachable!("Reserved opcodes are unreachable"),
         }
     }
 }
@@ -1008,6 +1014,9 @@ impl Display for CodeBlock {
                         code.name().to_std_string_escaped(),
                         code.length
                     )?,
+                    Constant::Record(layout) => {
+                        writeln!(f, "[RECORD] {} fields", layout.fields.len())?
+                    }
                     Constant::Scope(v) => {
                         writeln!(
                             f,

@@ -2268,8 +2268,8 @@ generate_opcodes! {
     Reserved57 => Reserved,
     /// Reserved [`Opcode`].
     Reserved58 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved59 => Reserved,
+    /// Assemble an ordinary object with fixed named fields from temporaries.
+    StoreRecord {dst:RegisterOperand,index:IndexOperand},
     /// Declare `var` type variable during eval declaration instantiation.
     ///
     /// - Operands:

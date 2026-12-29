@@ -386,31 +386,40 @@ fn with_items<T: HasList, R>(
     id: ObjectId,
     f: impl FnOnce(&[NodeId]) -> R,
 ) -> Fallible<R> {
-    let version = cx.dom().version();
-    let stale = cx.page.with::<T, _>(id, |o| {
+    // Use one platform object lookup for static lists and unchanged
+    // live lists. Recomputing can read other objects, so release the
+    // list borrow before falling back to that path.
+    let found = cx.page.with::<T, _>(id, |o| {
         let list = o.list();
-        let is_static = matches!(list.source, ListSource::Static);
-        (!is_static
-            && (list.version != version || matches!(list.source, ListSource::SelectedOptions(_))))
-        .then(|| list.source.clone())
-    })?;
-    if let Some(source) = stale {
-        let items = if let ListSource::SelectedOptions(select) = source {
-            if cx.dom().contains(select) {
-                crate::forms::displayed_options(cx.page, select)
-            } else {
-                vec![]
-            }
+        if matches!(list.source, ListSource::Static)
+            || (!matches!(list.source, ListSource::SelectedOptions(_))
+                && list.version == cx.dom().version())
+        {
+            Ok(f(&list.items))
         } else {
-            compute(&cx.dom(), &source)
-        };
-        cx.page.with::<T, _>(id, |o| {
-            let list = o.list();
-            list.items = items;
-            list.version = version;
-        })?;
-    }
-    cx.page.with::<T, _>(id, |o| f(&o.list().items))
+            Err((list.source.clone(), f))
+        }
+    })?;
+    let (source, f) = match found {
+        Ok(result) => return Ok(result),
+        Err(stale) => stale,
+    };
+    let version = cx.dom().version();
+    let items = if let ListSource::SelectedOptions(select) = source {
+        if cx.dom().contains(select) {
+            crate::forms::displayed_options(cx.page, select)
+        } else {
+            vec![]
+        }
+    } else {
+        compute(&cx.dom(), &source)
+    };
+    cx.page.with::<T, _>(id, |o| {
+        let list = o.list();
+        list.items = items;
+        list.version = version;
+        f(&list.items)
+    })
 }
 
 impl web::NodeListImpl for Web {

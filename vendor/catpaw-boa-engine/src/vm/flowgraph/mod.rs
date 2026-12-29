@@ -296,6 +296,7 @@ impl CodeBlock {
                 | Instruction::StoreTrue { .. }
                 | Instruction::StoreFalse { .. }
                 | Instruction::StoreUndefined { .. }
+                | Instruction::StoreRecord { .. }
                 | Instruction::StoreEmptyObject { .. }
                 | Instruction::StoreClassPrototype { .. }
                 | Instruction::SetClassPrototype { .. }
@@ -432,8 +433,7 @@ impl CodeBlock {
                 | Instruction::Reserved55
                 | Instruction::Reserved56
                 | Instruction::Reserved57
-                | Instruction::Reserved58
-                | Instruction::Reserved59 => unreachable!("Reserved opcodes are unreachable"),
+                | Instruction::Reserved58 => unreachable!("Reserved opcodes are unreachable"),
             }
         }
 

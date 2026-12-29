@@ -1,5 +1,4 @@
 use crate::JsExpect;
-use crate::JsValue;
 use crate::value::JsVariant;
 use crate::vm::opcode::{IndexOperand, RegisterOperand};
 use crate::{
@@ -13,57 +12,56 @@ use boa_macros::js_str;
 
 fn set_by_name(
     value: RegisterOperand,
-    value_object: &JsValue,
-    receiver: &JsValue,
+    base: RegisterOperand,
+    receiver: RegisterOperand,
     index: IndexOperand,
     context: &mut Context,
 ) -> JsResult<()> {
-    let value = context.vm.get_register(value.into()).clone();
-
-    let object = value_object.to_object(context)?;
-
+    let base_value = context.vm.get_register(base.into());
+    let object = if let Some(object) = base_value.as_object() {
+        object
+    } else {
+        base_value.clone().to_object(context)?
+    };
     let ic = &context.vm.frame().code_block().ic[usize::from(index)];
-
     let object_borrowed = object.borrow();
     if let Some((shape, slot)) = ic.get(object_borrowed.shape()) {
         let slot_index = slot.index as usize;
-
-        if slot.attributes.is_accessor_descriptor() {
-            let result = if slot.attributes.contains(SlotAttributes::PROTOTYPE) {
-                let prototype = shape.prototype().expect("prototype should have value");
-                let prototype = prototype.borrow();
-
-                prototype.properties().storage[slot_index + 1].clone()
+        if slot.attributes.has_set() {
+            let setter = if slot.attributes.contains(SlotAttributes::PROTOTYPE) {
+                let prototype = shape.prototype().expect("cached prototype");
+                prototype.borrow().properties().storage[slot_index + 1].as_object()
             } else {
-                object_borrowed.properties().storage[slot_index + 1].clone()
+                object_borrowed.properties().storage[slot_index + 1].as_object()
             };
-
-            drop(object_borrowed);
-            if slot.attributes.has_set() && result.is_object() {
-                result.as_object().expect("should contain getter").call(
-                    receiver,
-                    std::slice::from_ref(&value),
-                    context,
-                )?;
+            if let Some(setter) = setter {
+                drop(object_borrowed);
+                let this = context.vm.get_register(receiver.into()).clone();
+                let arg = context.vm.get_register(value.into()).clone();
+                setter.call_owned(&this, [arg], context)?;
+                return Ok(());
             }
-        } else if slot.attributes.contains(SlotAttributes::PROTOTYPE) {
-            let prototype = shape.prototype().expect("prototype should have value");
-            let mut prototype = prototype.borrow_mut();
-
-            prototype.properties_mut().storage[slot_index] = value.clone();
-        } else {
+        } else if u32::from(base) == u32::from(receiver)
+            && !slot.attributes.is_accessor_descriptor()
+            && !slot.attributes.contains(SlotAttributes::PROTOTYPE)
+            && slot.attributes.contains(SlotAttributes::WRITABLE)
+            && object.is_ordinary()
+        {
+            // An own, writable data slot on an ordinary receiver needs no
+            // descriptor or transient copy of the receiver. In particular,
+            // an inherited data slot or super assignment must use [[Set]].
             drop(object_borrowed);
-            let mut object_borrowed = object.borrow_mut();
-            object_borrowed.properties_mut().storage[slot_index] = value.clone();
+            object.borrow_mut().properties_mut().storage[slot_index] =
+                context.vm.get_register(value.into()).clone();
+            return Ok(());
         }
-        return Ok(());
     }
     drop(object_borrowed);
-
     let name: PropertyKey = ic.name.clone().into();
-
+    let receiver = context.vm.get_register(receiver.into()).clone();
+    let value = context.vm.get_register(value.into()).clone();
     let context = &mut InternalMethodPropertyContext::new(context);
-    let succeeded = object.__set__(name.clone(), value.clone(), receiver.clone(), context)?;
+    let succeeded = object.__set__(name.clone(), value, receiver, context)?;
     if !succeeded && context.vm.frame().code_block.strict() {
         return Err(JsNativeError::typ()
             .with_message(format!("cannot set non-writable property: {name}"))
@@ -95,8 +93,7 @@ impl SetPropertyByName {
         (value, object, index): (RegisterOperand, RegisterOperand, IndexOperand),
         context: &mut Context,
     ) -> JsResult<()> {
-        let object = context.vm.get_register(object.into()).clone();
-        set_by_name(value, &object, &object, index, context)
+        set_by_name(value, object, object, index, context)
     }
 }
 
@@ -124,9 +121,7 @@ impl SetPropertyByNameWithThis {
         ),
         context: &mut Context,
     ) -> JsResult<()> {
-        let value_object = context.vm.get_register(object.into()).clone();
-        let receiver = context.vm.get_register(receiver.into()).clone();
-        set_by_name(value, &value_object, &receiver, index, context)
+        set_by_name(value, object, receiver, index, context)
     }
 }
 

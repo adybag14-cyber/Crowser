@@ -2791,6 +2791,7 @@ impl<'ctx> ByteCompiler<'ctx> {
             parameter_length: self.params.as_ref().len() as u32,
             mapped_arguments_binding_indices,
             bytecode: self.bytecode.into_bytecode(),
+            leaf: std::cell::OnceCell::new(),
             constants: self.constants,
             bindings: self.bindings.into_boxed_slice(),
             handlers: self.handlers,

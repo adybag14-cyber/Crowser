@@ -68,6 +68,15 @@ fn get_by_name<const LENGTH: bool>(
         return Ok(());
     }
 
+    if let Some((mut value, is_getter)) = ic.read_path(&object, object_borrowed.shape()) {
+        drop(object_borrowed);
+        if is_getter && let Some(getter) = value.as_object() {
+            let this = context.vm.get_register(receiver.into()).clone();
+            value = getter.call(&this, &[], context)?;
+        }
+        context.vm.set_register(dst.into(), value);
+        return Ok(());
+    }
     drop(object_borrowed);
 
     let key: PropertyKey = ic.name.clone().into();
@@ -83,6 +92,11 @@ fn get_by_name<const LENGTH: bool>(
         let object_borrowed = object.borrow();
         let shape = object_borrowed.shape();
         ic.set(shape, slot);
+    } else if slot
+        .attributes
+        .contains(SlotAttributes::PROTOTYPE | SlotAttributes::FOUND)
+    {
+        context.vm.frame().code_block.ic[usize::from(index)].remember_path(&object, &key);
     }
 
     context.vm.set_register(dst.into(), result);

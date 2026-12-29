@@ -1072,6 +1072,22 @@ impl<T: NativeObject> JsObject<T> {
         )
     }
 
+    /// Lookup can skip descriptor construction only if every operation
+    /// in OrdinaryGet is ordinary. Proxies and host traps cannot opt in.
+    #[inline]
+    pub(crate) fn ordinary_name_lookup(&self) -> bool {
+        let methods = self.vtable();
+        fn_addr_eq(methods.__get__, ORDINARY_INTERNAL_METHODS.__get__)
+            && fn_addr_eq(
+                methods.__get_own_property__,
+                ORDINARY_INTERNAL_METHODS.__get_own_property__,
+            )
+            && fn_addr_eq(
+                methods.__get_prototype_of__,
+                ORDINARY_INTERNAL_METHODS.__get_prototype_of__,
+            )
+    }
+
     pub(crate) fn vtable(&self) -> &'static InternalObjectMethods {
         self.inner.vtable
     }

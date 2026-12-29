@@ -11690,3 +11690,337 @@ fn events_snapshot_legacy_visibility_and_retarget_identical_endpoints() {
         ])
     );
 }
+
+#[test]
+fn dictionary_property_caches_follow_same_width_descriptor_changes() {
+    let got = json(&[
+        "eval",
+        "--html",
+        "<body>",
+        "--script",
+        r#"
+    const results=[];
+    function put(o,v){'use strict';o.nameField=v;return o.nameField}
+    function read(o){return o.testField}
+    const object=Object.create(null);
+    for(let i=0;i<1100;i++)object['key'+i]=i;
+    for(let i=0;i<20;i++)put(object,i);
+    Object.defineProperty(object,'nameField',{writable:false});
+    try{put(object,123);results.push(false)}catch(e){results.push(e instanceof TypeError)}
+    results.push(object.nameField);
+    Object.defineProperty(object,'nameField',{writable:true});
+    results.push(put(object,17));
+    Object.defineProperty(object,'testField',{set(v){},configurable:true});
+    for(let i=0;i<10;i++)read(object);
+    Object.defineProperty(object,'testField',{get(){return 41}});
+    results.push(read(object));
+    Object.defineProperty(object,'testField',{get:undefined});
+    results.push(read(object)===undefined);
+    results"#,
+    ]);
+    assert_eq!(got, json!([true, 19, 17, 41, true]));
+}
+
+#[test]
+fn short_callbacks_observe_shape_and_value_changes_and_never_replay_effects() {
+    let got = json(&[
+        "eval",
+        "--html",
+        "<body>",
+        "--script",
+        r#"
+    const out=[],rows=[{v:0},{v:3},{v:1}];
+    const read=x=>x.v;
+    const compare=(a,b)=>a.v-b.v;
+    const option=(x)=>x.v||x.fallback;
+    const numeric=x=>x*3+1;
+    for(let i=0;i<20;i++){rows.map(read);rows.sort(compare);rows.map(option);[1,2].map(numeric)}
+    out.push(rows.map(read).join(','));
+    let gets=0,probes=0,conversions=0,misses=0;
+    const value={valueOf(){conversions++;return 5}};
+    const changed={get v(){gets++;return 9}};
+    const proxied=new Proxy({v:4},{get(t,p,r){probes++;return Reflect.get(t,p,r)}});
+    out.push([changed,proxied,Object.create({v:7})].map(read));
+    const descriptors={v:11};[descriptors].map(read);
+    Object.defineProperty(descriptors,'v',{get(){gets++;return 13}});
+    out.push([descriptors].map(read)[0]);
+    out.push([value,-3].map(numeric));
+    out.push([{v:10,get fallback(){throw 'e'}},{v:0,fallback:8}].map(option));
+    try{[1n].map(numeric)}catch(e){out.push(e instanceof TypeError)}
+    try{[{get v(){misses++;throw 'missing'}}].map(read)}catch(e){out.push(e)}
+    out.push(gets,probes,conversions,misses);
+    out.push([NaN,0,2].map(x=>x===x),[0,-0].map(x=>Object.is(-0,x/3)));
+    const divide=x=>x/3;
+    out.push([0,-0].map(divide).map(x=>Object.is(x,-0)));
+    out.push([1,3,5,7].filter(x=>x>2&&x<6));
+    out.push(['a','b'].map(x=>x+1));
+    const seen=[];[1,2].forEach(x=>seen.push(x));out.push(seen);
+    out"#,
+    ]);
+    assert_eq!(
+        got,
+        json!([
+            "0,1,3",
+            [9, 4, 7],
+            13,
+            [16, -8],
+            [10, 8],
+            true,
+            "missing",
+            2,
+            1,
+            1,
+            1,
+            [false, true, true],
+            [false, true],
+            [false, true],
+            [3, 5],
+            ["a1", "b1"],
+            [1, 2]
+        ])
+    );
+}
+
+#[test]
+fn record_literals_preserve_evaluation_order_suspension_and_fresh_descriptors() {
+    let got = json(&[
+        "eval",
+        "--html",
+        "<body>",
+        "--script",
+        r#"
+        const out=[], log=[];
+        function row(n) {
+            let x=n;
+            return { x, label:'id'+(x+=1), data:{count:x,initial:n}, later:x++, final:x };
+        }
+        const a=row(3), b=row(9), c=row(3);
+        const attrs=Object.getOwnPropertyDescriptor(a,'label');
+        out.push(Object.keys(a).join(','),a.x,a.label,a.data.count,a.later,a.final,
+            a!==c,a.data!==c.data,Object.getPrototypeOf(c)===Object.prototype,
+            attrs.enumerable,attrs.configurable,attrs.writable);
+        delete a.label;Object.freeze(a);b.data.count=0;
+        out.push(row(3).label,c.data.count);
+        const bad={get value(){log.push(2);throw 1}};
+        try{const p={a:log.push(1), b:bad.value,c:log.push(3)}}catch{}
+        const dupe={a:log.push(4),a:log.push(5)};
+        const proto={z:6};
+        const special={__proto__:proto,0:1,'01':2};
+        const dynamic={...special, ['k']:7, get r(){return this.k}, x(){return 5}};
+        out.push(log,dupe.a,special.z,Object.keys(special).join(','),dynamic.r,dynamic.x());
+        function* make(){return {a:yield 1, b:yield 2, c:'end'}}
+        const it=make();out.push(it.next().value,it.next(7).value,it.next(9).value);
+        const discard=Object.defineProperty(Object.prototype,'bar',{set(){throw 'setter'},configurable:true});
+        try{out.push(({foo:5,bar:7}).bar)}finally{delete Object.prototype.bar}
+        out"#,
+    ]);
+    assert_eq!(
+        got,
+        json!(["x,label,data,later,final",3,"id4",4,4,5,true,true,true,true,true,true,
+        "id4",4,[1,2,4,5],4,6,"0,01",7,5,1,2,{"a":7,"b":9,"c":"end"},7])
+    );
+}
+
+#[test]
+fn property_writes_keep_the_actual_receiver_and_observe_accessors() {
+    let got = json(&[
+        "eval",
+        "--html",
+        "<body>",
+        "--script",
+        r#"
+        const parent={x:1}, out=[];
+        const child={__proto__:parent, put(v){super.x=v;return this.x}};
+        for(let i=0;i<25;i++)child.put(i);
+        out.push(parent.x,child.x);
+        Object.freeze(child);
+        try{child.put(7)}catch{}
+        out.push(child.x,parent.x);
+        const calls=[];
+        Object.defineProperty(parent,'x',{configurable:true,set(v){calls.push(this===child,v)}});
+        child.put(10);child.put(12);out.push(calls);
+        function change(o,v){'use strict';o.x=v}
+        const ordinary={x:1};for(let i=0;i<40;i++)change(ordinary,i);
+        const proxy=new Proxy(ordinary,{set(t,k,v){out.push(v);return false}});
+        try{change(proxy,77)}catch(e){out.push(e instanceof TypeError)}
+        out.push(ordinary.x);
+        const list=[1,2,3,4];function resize(n){list.length=n}resize(3);resize(1);resize(4);
+        out.push(1 in list,2 in list);
+        out"#,
+    ]);
+    assert_eq!(
+        got,
+        json!([
+            1,
+            24,
+            24,
+            1,
+            [true, 10, true, 12],
+            77,
+            true,
+            39,
+            false,
+            false
+        ])
+    );
+}
+
+#[test]
+fn replacing_text_owners_rebinds_paint_and_recomputes_geometry() {
+    let style = r#"<style>
+        body{margin:0;font:18px sans-serif}
+        .new{width:68px;color:blue;background:#fafafa;text-decoration:underline}
+        .old{width:300px;color:red}
+        .large{font:26px serif;direction:rtl;color:green}
+        </style>"#;
+    let content = r#"<section class=new>Project status</section><div class=large>العربية</div><div>Repeat</div><div>Repeat</div>"#;
+    let fresh = format!("{style}<main id=container>{content}</main>");
+    let changed = format!(
+        r#"{style}<main id=container><section class=old>Project status</section><div>العربية</div><div>Repeat</div><div>Repeat</div></main>
+        <script>
+        const list=document.getElementById('container');
+        const before=list.firstElementChild.getBoundingClientRect().height;
+        const detached=list.firstChild;
+        list.innerHTML='{content}';
+        detached.style.color='orange';
+        const after=list.firstElementChild.getBoundingClientRect().height;
+        if(!(after>before))list.textContent='unexpected size';
+        </script>"#
+    );
+    let render = |source: &str| {
+        let png = run(&["screenshot", "--html", source, "--viewport", "320x190"]);
+        image::load_from_memory(&png).unwrap().to_rgba8()
+    };
+    let expected = render(&fresh);
+    assert!(expected.pixels().any(|p| p[2] > 180 && p[0] < 100));
+    assert_eq!(render(&changed), expected);
+}
+
+#[test]
+fn inherited_lookups_check_each_prototype_and_reenter_getters_safely() {
+    let got = json(&[
+        "eval",
+        "--html",
+        "<div id=box>hello</div>",
+        "--script",
+        r#"
+      const out=[], top={data:1};
+      const mid=Object.create(top), child=Object.create(mid);
+      const subject=Object.create(child);
+      function read(x){return x.data}
+      for(let n=0;n<100;n++)read(subject);
+      top.data=2;out.push(read(subject));
+      mid.data=3;out.push(read(subject));delete mid.data;
+      let calls=0;
+      Object.defineProperty(top,'data',{configurable:true,get(){
+        calls++;if(calls===3){Object.defineProperty(mid,'data',{value:19,configurable:true})}
+        return this===subject?7:0;
+      }});
+      out.push(read(subject),read(subject),read(subject),read(subject),calls);
+      delete mid.data;
+      Object.setPrototypeOf(mid,{data:88});out.push(read(subject));
+      let intercepted=0;
+      Object.setPrototypeOf(mid,new Proxy({data:24},{get(t,k,r){intercepted++;return Reflect.get(t,k,r)}}));
+      out.push(read(subject),read(subject),intercepted);
+      const dictionary=Object.create({id2:'old'});
+      for(let i=0;i<1100;i++)dictionary['p'+i]=i;
+      const derived=Object.create(Object.create(dictionary));
+      function lookup(x){return x.id2}
+      for(let i=0;i<20;i++)lookup(derived);
+      dictionary.id2='new';out.push(lookup(derived));
+      const box=document.getElementById('box');
+      function text(x){return x.textContent}
+      for(let i=0;i<40;i++)text(box);
+      Object.defineProperty(HTMLElement.prototype,'textContent',{value:'changed',configurable:true});
+      out.push(text(box));delete HTMLElement.prototype.textContent;
+      out.push(text(box));box.firstChild.data='next';out.push(text(box));
+      out"#,
+    ]);
+    assert_eq!(
+        got,
+        json!([
+            2, 3, 7, 7, 7, 19, 3, 88, 24, 24, 2, "new", "changed", "hello", "next"
+        ])
+    );
+}
+
+#[test]
+fn a_loading_child_reports_beforeunload_before_location_returns() {
+    let got = json(&[
+        "eval",
+        "https://example.test/",
+        "--html",
+        r#"<!doctype html><body><script>const events=[];window.record=x=>events.push(x);</script><iframe srcdoc="<body><script>let notified=false;onbeforeunload=()=>{notified=true;parent.record('before');location.href='about:blank#blocked'};location.replace('about:blank');parent.record(notified?'before-return':'late');</script>"></iframe>"#,
+        "--script",
+        "events",
+    ]);
+    assert_eq!(got, json!(["before", "before-return"]));
+}
+
+#[test]
+fn direct_return_operands_keep_constructor_checks_cleanup_and_suspension() {
+    let result = json(&[
+        "eval",
+        "--html",
+        "<body>",
+        "--script",
+        r#"
+        let count=0;
+        const items={
+          [Symbol.iterator](){return this},
+          next(){return {value:4,done:false}},
+          return(){count++;return {done:true}}
+        };
+        function first(){for(const x of items)return x*3}
+        function cleanup(){try{return 2}finally{count++;return 8}}
+        function* suspended(){return 1+(yield 4)}
+        function empty(){return;}
+        class Base{ constructor(){this.valid=true;return false} }
+        class Child extends Base { constructor(){super();return 2} }
+        let caught=false;try{new Child()}catch(e){caught=e instanceof TypeError}
+        const gen=suspended();
+        [first(),cleanup(),count,gen.next().value,gen.next(5).value,empty()===undefined,
+        (new Base()).valid,caught,[{value:1},{value:4}].map(x=>x.value+1)]"#,
+    ]);
+    assert_eq!(result, json!([12, 8, 2, 4, 6, true, true, true, [2, 5]]));
+}
+
+#[test]
+fn collections_and_qualified_attributes_keep_live_and_overridden_reads() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<body><main id=where><i id=first>alpha</i><b>beta</b></main></body>",
+        "--script",
+        r#"
+      const where=document.getElementById('where'), live=where.children, fixed=where.querySelectorAll('*');
+      const take=live[Symbol.iterator](), first=take.next().value, out=[first.textContent];
+      first.setAttribute("DaTa-PRice","60");
+      first.setAttribute("x:name","plain");
+      first.setAttributeNS("urn:demo","p:color","orange");
+      out.push(first.getAttribute("DATA-price"),first.hasAttribute('P:color'),first.getAttribute('p:color'),first.getAttribute('x:name'));
+      first.setAttribute('p:color','green');out.push(first.getAttributeNS("urn:demo","color"));
+      first.removeAttribute("X:Name");out.push(first.hasAttribute("x:name"));
+      const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");
+      svg.setAttribute("viewBox","0 0 5 5");out.push(svg.hasAttribute('viewBox'),svg.hasAttribute('viewbox'));
+      const tail=document.createElement('em');
+      tail.textContent="after";where.append(tail);
+      out.push(take.next().value.textContent,take.next().value.textContent,take.next().done,fixed.length,live.length);
+      const prior=Object.getOwnPropertyDescriptor(NodeList.prototype,'length');
+      let n=0;
+      Object.defineProperty(NodeList.prototype,'length',{configurable:true,get(){n++;return 1}});
+      try{out.push(Array.from(fixed).length,n>0)}finally{Object.defineProperty(NodeList.prototype,'length',prior)}
+      const itr=fixed[Symbol.iterator]();
+      out.push(itr.next().value===first);
+      Object.defineProperty(fixed,'length',{value:1,configurable:true});
+      out.push(itr.next().done,fixed.length);delete fixed.length;
+      out.push(fixed.length);out"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            "alpha", "60", true, "orange", "plain", "green", false, true, false, "beta", "after",
+            true, 2, 3, 1, true, true, true, 1, 2
+        ])
+    );
+}

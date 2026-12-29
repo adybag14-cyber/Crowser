@@ -210,6 +210,16 @@ impl Shape {
         }
     }
 
+    /// Shared property sets are immutable. A unique set can grow
+    /// without a transition to a different address.
+    #[inline]
+    pub(crate) fn revision(&self) -> u64 {
+        match &self.inner {
+            Inner::Shared(_) => 0,
+            Inner::Unique(shape) => shape.revision(),
+        }
+    }
+
     /// Return location in memory of the [`Shape`].
     #[inline]
     #[must_use]

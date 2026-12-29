@@ -274,6 +274,7 @@ pub struct Runtime {
     pub page: Rc<PageState>,
     print_function: RefCell<Option<JsObject>>,
     trusted_getter: RefCell<Option<JsObject>>,
+    list_lengths: RefCell<Vec<(I, JsObject)>>,
     pub jobs: Rc<Jobs>,
     pub(crate) context: RefCell<std::rc::Weak<RefCell<Context>>>,
     pub(crate) main_world: RefCell<std::rc::Weak<RefCell<Context>>>,
@@ -436,6 +437,7 @@ impl Runtime {
         Rc::new(Self {
             print_function: Default::default(),
             trusted_getter: RefCell::new(None),
+            list_lengths: RefCell::new(Vec::new()),
             page,
             jobs,
             context: Default::default(),
@@ -2059,6 +2061,30 @@ fn legacy_lookup(
     {
         return Some(read(handle, index.get(), ctx).map(Option::unwrap_or_default));
     }
+    // A collection's length must stay live throughout iteration. Use
+    // the IDL length operation only while the exact installed getter
+    // remains visible. Own properties, replacement prototypes and user
+    // accessors all use normal lookup and the proxy invariant checks.
+    if let PropertyKey::String(name) = key
+        && name == &js_string!("length")
+        && matches!(iface, I::NodeList | I::HTMLCollection)
+        && !def.override_builtins
+        && let Some(length) = def.length
+        && target.borrow().properties().get(key).is_none()
+        && let Some(proto) = target.prototype()
+        && runtime(ctx)
+            .proto(iface)
+            .is_some_and(|canonical| JsObject::equals(&canonical, &proto))
+        && let Some(descriptor) = proto.borrow().properties().get(key)
+        && let Some(getter) = descriptor.get().and_then(JsValue::as_object)
+        && runtime(ctx)
+            .list_lengths
+            .borrow()
+            .iter()
+            .any(|(id, installed)| *id == iface && JsObject::equals(installed, &getter))
+    {
+        return Some(length(handle, ctx).map(JsValue::from));
+    }
     if def.named_get.is_none() && def.indexed_get.is_some() {
         return Some(target.get(key.clone(), ctx));
     }
@@ -2937,6 +2963,16 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
             continue;
         }
         define_attr(ctx, member_holder, attr);
+        if matches!(def.id, I::NodeList | I::HTMLCollection)
+            && attr.name == "length"
+            && let Some(descriptor) = member_holder
+                .borrow()
+                .properties()
+                .get(&js_string!("length").into())
+            && let Some(getter) = descriptor.get().and_then(JsValue::as_object)
+        {
+            rt.list_lengths.borrow_mut().push((def.id, getter));
+        }
     }
     for op in def.ops {
         define_op(ctx, member_holder, op);

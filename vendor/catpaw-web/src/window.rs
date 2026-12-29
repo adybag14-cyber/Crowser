@@ -614,9 +614,11 @@ pub(crate) fn navigate(cx: &mut Cx<'_>, url: Url, replace: bool) {
         a == b && url.fragment().is_some()
     };
     if !same_document {
-        if cx.page.frames.completely_loaded()
-            && matches!(url.scheme(), "http" | "https" | "data" | "about" | "blob")
-        {
+        // An active document may already have beforeunload listeners
+        // while its parser or its child frames are still loading. Notify
+        // them before Location returns, as with a same-origin peer write.
+        // request_unload guards reentry and remembers this notification.
+        if matches!(url.scheme(), "http" | "https" | "data" | "about" | "blob") {
             crate::frames::before_unload(cx);
         }
         *cx.page.navigation.borrow_mut() = Some(NavigationRequest::get(url, replace));

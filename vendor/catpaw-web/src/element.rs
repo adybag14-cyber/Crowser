@@ -383,11 +383,23 @@ pub(crate) fn validate_and_extract(
 }
 
 /// The name to look attributes up by: lowercased for HTML elements.
-fn lookup_name(el: &ElementData, qualified_name: &str) -> String {
+fn lookup_name(el: &ElementData, mut qualified_name: String) -> String {
     if el.is_html() {
-        qualified_name.to_ascii_lowercase()
-    } else {
-        qualified_name.to_string()
+        qualified_name.make_ascii_lowercase();
+    }
+    qualified_name
+}
+
+/// Compare the qualified name without allocating a string for every
+/// preceding attribute. Null-prefix names may themselves contain colons.
+fn attr_matches(attr: &Attr, name: &str) -> bool {
+    match &attr.name.prefix {
+        Some(prefix) => {
+            name.strip_prefix(&**prefix)
+                .and_then(|tail| tail.strip_prefix(':'))
+                == Some(&*attr.name.local)
+        }
+        None => &*attr.name.local == name,
     }
 }
 
@@ -1282,10 +1294,10 @@ impl web::ElementImpl for Web {
         qualified_name: String,
     ) -> Fallible<Option<String>> {
         with_element(cx, this, |el| {
-            let name = lookup_name(el, &qualified_name);
+            let name = lookup_name(el, qualified_name);
             el.attrs
                 .iter()
-                .find(|a| attr_qualified_name(a) == name)
+                .find(|a| attr_matches(a, &name))
                 .map(|a| a.value.clone())
         })
     }
@@ -1380,8 +1392,8 @@ impl web::ElementImpl for Web {
         let (local, namespace, old) = {
             let mut dom = cx.dom_mut();
             let el = dom.element_mut(this).ok_or_else(stale)?;
-            let name = lookup_name(el, &qualified_name);
-            match el.attrs.iter_mut().find(|a| attr_qualified_name(a) == name) {
+            let name = lookup_name(el, qualified_name);
+            match el.attrs.iter_mut().find(|a| attr_matches(a, &name)) {
                 Some(existing) => {
                     let old = std::mem::replace(&mut existing.value, value);
                     let namespace =
@@ -1431,10 +1443,10 @@ impl web::ElementImpl for Web {
         let removed = {
             let mut dom = cx.dom_mut();
             let el = dom.element_mut(this).ok_or_else(stale)?;
-            let name = lookup_name(el, &qualified_name);
+            let name = lookup_name(el, qualified_name);
             el.attrs
                 .iter()
-                .position(|a| attr_qualified_name(a) == name)
+                .position(|a| attr_matches(a, &name))
                 .map(|i| el.attrs.remove(i))
         };
         if let Some(removed) = removed {
@@ -1499,8 +1511,8 @@ impl web::ElementImpl for Web {
 
     fn has_attribute(cx: &mut Cx<'_>, this: NodeId, qualified_name: String) -> Fallible<bool> {
         with_element(cx, this, |el| {
-            let name = lookup_name(el, &qualified_name);
-            el.attrs.iter().any(|a| attr_qualified_name(a) == name)
+            let name = lookup_name(el, qualified_name);
+            el.attrs.iter().any(|a| attr_matches(a, &name))
         })
     }
 

@@ -17,6 +17,10 @@ struct Inner {
     // SAFETY: This is safe because nothing in this field needs tracing.
     #[unsafe_ignore_trace]
     property_table: RefCell<PropertyTableInner>,
+    // Adding keys to a unique shape does not replace its allocation.
+    // A previously missing inherited name might now be shadowed.
+    #[unsafe_ignore_trace]
+    revision: std::cell::Cell<u64>,
 
     /// The prototype of the shape.
     prototype: GcRefCell<JsPrototype>,
@@ -39,9 +43,18 @@ impl UniqueShape {
         Self {
             inner: Gc::new(Inner {
                 property_table: RefCell::new(property_table),
+                revision: std::cell::Cell::new(0),
                 prototype: GcRefCell::new(prototype),
             }),
         }
+    }
+
+    pub(crate) fn revision(&self) -> u64 {
+        self.inner.revision.get()
+    }
+
+    fn note_change(&self) {
+        self.inner.revision.set(self.revision().saturating_add(1));
     }
 
     pub(crate) fn override_internal(
@@ -49,6 +62,7 @@ impl UniqueShape {
         property_table: PropertyTableInner,
         prototype: JsPrototype,
     ) {
+        self.note_change();
         *self.inner.property_table.borrow_mut() = property_table;
         *self.inner.prototype.borrow_mut() = prototype;
     }
@@ -66,6 +80,7 @@ impl UniqueShape {
     /// Inserts a new property into the [`UniqueShape`].
     pub(crate) fn insert_property_transition(&self, key: TransitionKey) -> Self {
         let mut property_table = self.property_table().borrow_mut();
+        self.note_change();
         property_table.insert(key.property_key, key.attributes);
         self.clone()
     }
@@ -143,13 +158,21 @@ impl UniqueShape {
 
         let index = *index as usize;
 
-        // If property does not change type, there is no need to shift.
+        // Same-width descriptors need no storage reshuffle. They still
+        // need a fresh identity when permissions or accessors change:
+        // existing inline caches carry the old slot attributes.
         if slot.attributes.width_match(key.attributes) {
-            slot.attributes = key.attributes;
-            property_table.keys[index].1.attributes = key.attributes;
-            // TODO: invalidate the pointer.
+            let shape = if slot.attributes == key.attributes {
+                self.clone()
+            } else {
+                slot.attributes = key.attributes;
+                property_table.keys[index].1.attributes = key.attributes;
+                let table = std::mem::take(&mut *property_table);
+                let prototype = self.inner.prototype.borrow_mut().take();
+                Self::new(prototype, table)
+            };
             return ChangeTransition {
-                shape: self.clone().into(),
+                shape: shape.into(),
                 action: ChangeTransitionAction::Nothing,
             };
         }

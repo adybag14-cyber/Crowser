@@ -471,6 +471,9 @@ impl JsObject {
     }
 
     fn call_stacked(&self, argument_count: usize, context: &mut Context) -> JsResult<JsValue> {
+        if let Some(value) = context.try_leaf_callback(self, argument_count) {
+            return Ok(value);
+        }
         // 3. Return ? F.[[Call]](V, argumentsList).
         let frame_index = context.vm.frames.len();
         if self.__call__(argument_count).resolve(context)? {
