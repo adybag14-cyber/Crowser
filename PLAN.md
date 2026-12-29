@@ -911,3 +911,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Publish [dev.14 native WPT](bench/wpt/0.3.1-dev.14/RECHECK.md), [same-file results](bench/wpt/0.3.1-dev.14/COVERAGE.md), [loss repeats](bench/wpt/0.3.1-dev.14/REGRESSIONS.md), [IndexedDB](bench/wpt/0.3.1-dev.14/indexed-db/README.md) and [controller timings](bench/dev/0.3.1-dev.14-cdp-latency.md).
 
 - [x] Verify all portable archives and both Android runtimes for the dev.16 preview. Retain 0.3.0 as the stable download.
+
+- [x] Compare [dev.16 with 0.3.0](bench/js/0.3.1-dev.16/PAIRED-0.3.0.md), [dev.14](bench/js/0.3.1-dev.16/PAIRED-INTERACTIONS.md), [Blood and Chrome](bench/js/0.3.1-dev.16/REPEAT.md) on the same interaction inputs, and validate [all framework operations](bench/js/0.3.1-dev.16/FRAMEWORKS.md).

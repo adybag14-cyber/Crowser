@@ -1,5 +1,13 @@
 # Browser client compatibility
 
+## 0.3.1-dev.16
+
+[Native 71e26cd](https://github.com/adybag14-cyber/Crowser/commit/71e26cdd3c886f165eb8789c1d81e5cd51a29514) retained all [360 controller outcomes](0.3.1-dev.16-protocol.json) from 0.3.0. Crowser passed 356 by default and 359 with local files enabled. Blood passed 345, and Chrome passed 359. Crowser still reports its own browser name.
+
+The [48 direct pairs with 0.3.0](../js/0.3.1-dev.16/PAIRED-0.3.0.md) favored dev.16 on all nine interactions. Restyling 1,000 rows fell from 18.094 to 3.781 ms. [Against dev.14](../js/0.3.1-dev.16/PAIRED-INTERACTIONS.md), creating and measuring 1,000 rows improved from 16.921 to 15.429 ms. The other eight comparisons and [all framework pairs](../js/0.3.1-dev.16/PAIRED.md) were inconclusive.
+
+The [three-browser trials](../js/0.3.1-dev.16/REPEAT.md) both favored Crowser over Blood on the JSON and record tasks. Only the repeat favored Crowser on queries. Chrome trailed on five of nine interactions both times. Both controls led all [20 keyed framework operations](../js/0.3.1-dev.16/FRAMEWORKS.md). The [CPU samples](../js/0.3.1-dev.16/CPU.md) and [round-trip comparison](../js/0.3.1-dev.16/ROUND-TRIPS.md) track different contributors to these times.
+
 ## 0.3.1-dev.14
 
 [Native cbda005](https://github.com/adybag14-cyber/Crowser/commit/cbda00563422ff6a59c33a42c85fd94b977975b6) kept every [controller outcome](0.3.1-dev.14-protocol.json) from 0.3.0. It passed 356/360 by default and 359 with local files enabled. Blood passed 345 and Chrome passed 359. Crowser still reports its own product identity.

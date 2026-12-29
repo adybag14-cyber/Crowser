@@ -1,6 +1,6 @@
 # Portable rendering checks for Crowser 0.3.1-dev.16
 
-The [Windows x64](portable-windows-x64.json) and [Linux musl x64](portable-linux-musl-x64.json) executables came from [the portable build](https://github.com/adybag14-cyber/Crowser/actions/runs/52562842022) of [71e26cd](https://github.com/adybag14-cyber/Crowser/commit/71e26cdd3c886f165eb8789c1d81e5cd51a29514). Both binary digests matched the respective BUILD.json files. These checks verify output. The latency studies use a separate CPU-specific Linux executable.
+The [Windows x64](portable-windows-x64.json) and [Linux musl x64](portable-linux-musl-x64.json) executables came from [the portable build](https://github.com/adybag14-cyber/Crowser/actions/runs/52562842022) of [71e26cd](https://github.com/adybag14-cyber/Crowser/commit/71e26cdd3c886f165eb8789c1d81e5cd51a29514). Both binary digests matched the respective BUILD.json files. These checks verify output. The [CPU-specific Linux executable](native-linux-x64.json) used for timing returned the same job and pixel digests.
 
 | Check per binary | Expected | Windows | Linux musl |
 | --- | ---: | ---: | ---: |

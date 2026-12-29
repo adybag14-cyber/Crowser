@@ -199,3 +199,7 @@ done
 ```
 
 In the checkout run `python3 -B bench/js/cpu_report.py "$N" --lab "$TESTROOT/js301"`. Use `--check` in place of `--lab "$TESTROOT/js301"` for a check from the committed counts. The driver records the CLI process and verifies the final row count and geometry before producing the success line. This is an attribution study. A sample can land inside an inlined routine, and operation loops with different lengths have different startup fractions. The timings use separate runs without profiling.
+
+## Independent interaction repeat
+
+For dev.16, use the same three binaries, arguments and PNG reader as the main interaction trial. Write a separate file named `repeat-interactions.json` with 48 measured rounds, starting from the first input again. Run `python3 -B bench/js/repeat_report.py 0.3.1-dev.16` and repeat with `--check`. The report keeps the original 24 rounds separate. Use the paired interaction driver with `--before 0.3.0 --after 0.3.1-dev.16 --additional` for the direct release comparison. The primary paired predecessor is dev.14.
