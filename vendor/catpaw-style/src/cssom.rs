@@ -5,9 +5,13 @@
 use selectors::matching::QuirksMode;
 use style::media_queries::MediaList;
 use style::servo_arc::Arc;
-use style::shared_lock::{SharedRwLock, ToCssWithGuard};
+use style::shared_lock::{Locked, SharedRwLock, ToCssWithGuard};
 use style::stylesheets::{
     AllowImportRules, CssRule, CssRuleType, Origin, Stylesheet, UrlExtraData,
+};
+use style::stylesheets::{
+    ImportRule, StylesheetLoader,
+    import_rule::{ImportLayer, ImportSheet, ImportSupportsCondition},
 };
 use url::Url;
 
@@ -34,11 +38,61 @@ pub struct PropertyDescriptors {
     pub initial_value: Option<String>,
 }
 
+/// CSSOM metadata for a parsed import. The page's resource loader owns
+/// actual requests and permissions separately from this synchronous parse.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportInfo {
+    pub href: String,
+    pub layer: Option<String>,
+    pub supports: Option<String>,
+    pub enabled: bool,
+    pub media: String,
+}
+
+struct RuleParser;
+impl StylesheetLoader for RuleParser {
+    fn request_stylesheet(
+        &self,
+        url: style::values::CssUrl,
+        source_location: cssparser::SourceLocation,
+        lock: &SharedRwLock,
+        media: Arc<Locked<MediaList>>,
+        supports: Option<ImportSupportsCondition>,
+        layer: ImportLayer,
+    ) -> Arc<Locked<ImportRule>> {
+        // Stylo obtains the media list from the child sheet during
+        // serialization. This sheet represents the parsed prelude only.
+        let base = url
+            .url()
+            .cloned()
+            .unwrap_or_else(|| Arc::new(Url::parse("about:blank").unwrap()));
+        let sheet = Stylesheet::from_str(
+            "",
+            UrlExtraData(base),
+            Origin::Author,
+            media,
+            lock.clone(),
+            None,
+            None,
+            QuirksMode::NoQuirks,
+            AllowImportRules::No,
+        );
+        Arc::new(lock.wrap(ImportRule {
+            url,
+            stylesheet: ImportSheet::new(Arc::new(sheet)),
+            layer,
+            supports,
+            source_location,
+        }))
+    }
+}
+
 /// A top-level rule.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rule {
     /// `CSSRule.type`: the historical constants, 0 for newer kinds of rule.
     pub kind: u16,
+    pub import: Option<Box<ImportInfo>>,
     pub css_text: String,
     /// The selector list of a style rule.
     pub selector_text: Option<String>,
@@ -89,7 +143,7 @@ fn parse(css: &str, base: Option<&Url>, allow_imports: AllowImportRules) -> Vec<
         Origin::Author,
         Arc::new(lock.wrap(MediaList::empty())),
         lock.clone(),
-        None,
+        Some(&RuleParser),
         None,
         QuirksMode::NoQuirks,
         allow_imports,
@@ -119,6 +173,16 @@ fn rule_view(rule: &CssRule, guard: &style::shared_lock::SharedRwLockReadGuard) 
             let selector = cssparser::ToCss::to_css_string(&style.selectors);
             selector_text = Some(selector.clone());
             Some(selector)
+        }
+        CssRule::Page(rule) => {
+            let page = rule.read_with(guard);
+            let mut out = style_traits::CssStringWriter::new();
+            let _ = page.block.read_with(guard).to_css(&mut out);
+            declarations = Some(out.to_string());
+            let selector = style_traits::ToCss::to_css_string(&page.selectors);
+            let title = format!("@page {selector}");
+            selector_text = Some(selector);
+            Some(title.trim_end().to_string())
         }
         CssRule::PositionTry(rule) => {
             let rule = rule.read_with(guard);
@@ -177,6 +241,7 @@ fn rule_view(rule: &CssRule, guard: &style::shared_lock::SharedRwLockReadGuard) 
                 let key = key.to_string();
                 Rule {
                     kind: 8,
+                    import: None,
                     css_text: frame.to_css_string(guard),
                     selector_text: Some(key.clone()),
                     header: Some(key),
@@ -205,6 +270,28 @@ fn rule_view(rule: &CssRule, guard: &style::shared_lock::SharedRwLockReadGuard) 
     };
     Rule {
         kind: rule_type(rule),
+        import: match rule {
+            CssRule::Import(rule) => {
+                use style_traits::ToCss;
+                let r = rule.read_with(guard);
+                Some(Box::new(ImportInfo {
+                    href: r.url.as_str().to_owned(),
+                    layer: match &r.layer {
+                        ImportLayer::None => None,
+                        ImportLayer::Anonymous => Some(String::new()),
+                        ImportLayer::Named(name) => Some(name.to_css_string()),
+                    },
+                    supports: r.supports.as_ref().map(|s| s.condition.to_css_string()),
+                    enabled: r.supports.as_ref().is_none_or(|s| s.enabled),
+                    media: r
+                        .stylesheet
+                        .media(guard)
+                        .map(ToCss::to_css_string)
+                        .unwrap_or_default(),
+                }))
+            }
+            _ => None,
+        },
         view_transition: match rule {
             CssRule::ViewTransition(r) => {
                 let navigation = r
@@ -339,17 +426,18 @@ mod tests {
             None,
             true,
         );
-        // `@import` needs a loader this engine does not have yet, so it is
-        // dropped; the unclosed block at the end is a rule, as CSS says.
+        // Import metadata survives the CSSOM parse. Constructed sheets
+        // still drop imports, and an unclosed final block is a normal rule.
         let kinds: Vec<u16> = rules.iter().map(|r| r.kind).collect();
-        assert_eq!(kinds, [1, 4, 5, 1]);
-        assert_eq!(rules[0].css_text, "p, div > a { color: red; margin: 0px; }");
-        assert_eq!(rules[0].selector_text.as_deref(), Some("p, div > a"));
+        assert_eq!(kinds, [3, 1, 4, 5, 1]);
+        assert!(rules[0].import.is_some());
+        assert_eq!(rules[1].css_text, "p, div > a { color: red; margin: 0px; }");
+        assert_eq!(rules[1].selector_text.as_deref(), Some("p, div > a"));
         assert_eq!(
-            rules[1].css_text,
+            rules[2].css_text,
             "@media (min-width: 1px) {\n  b { display: block; }\n}"
         );
-        assert_eq!(rules[3].css_text, "nonsense { }");
+        assert_eq!(rules[4].css_text, "nonsense { }");
         assert_eq!(
             parse_rules("@import url(x.css); a { b: c }", None, false).len(),
             1

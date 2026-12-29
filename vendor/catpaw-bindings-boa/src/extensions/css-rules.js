@@ -1,4 +1,12 @@
-(Grouping, condition, media, Rule, counter, keyframe, property, Declaration) => {
+(Grouping, condition, media, Rule, counter, keyframe, property, Declaration, imported) => {
+  class CSSImportRule extends Rule {
+    get href() { return imported(this, "href"); }
+    get media() { return imported(this, "media"); }
+    set media(value) { this.media.mediaText = value; }
+    get layerName() { return imported(this, "layerName"); }
+    get supportsText() { return imported(this, "supportsText"); }
+    get styleSheet() { return imported(this, "styleSheet"); }
+  }
   class CSSViewTransitionRule extends Rule {
     get navigation() { return keyframe(this, "navigation"); }
     get types() { return Object.freeze(keyframe(this, "types")); }
@@ -10,6 +18,15 @@
     get initialValue() { return property(this, "initialValue"); }
   }
   const lists = new WeakMap(), styles = new WeakMap();
+  class CSSPageRule extends Grouping {
+    get selectorText() { return keyframe(this, "page-selector"); }
+    set selectorText(value) { keyframe(this, "page-selector", value); }
+    get style() {
+      if (!styles.has(this)) styles.set(this, keyframe(this, "style"));
+      return styles.get(this);
+    }
+    set style(value) { this.style.cssText = value; }
+  }
   class CSSPositionTryDescriptors extends Declaration {}
   const properties = ["top", "right", "bottom", "left", "margin", "inset",
     "place-self", "align-self", "justify-self", "position-anchor", "position-area"];
@@ -109,7 +126,7 @@
     get end() { return condition(this, true); }
   }
   class CSSStartingStyleRule extends Grouping {}
-  const classes = { CSSViewTransitionRule, CSSPositionTryRule, CSSPositionTryDescriptors, CSSPropertyRule, CSSKeyframesRule, CSSKeyframeRule, CSSCounterStyleRule, CSSConditionRule, CSSMediaRule, CSSSupportsRule, CSSContainerRule,
+  const classes = { CSSImportRule, CSSPageRule, CSSViewTransitionRule, CSSPositionTryRule, CSSPositionTryDescriptors, CSSPropertyRule, CSSKeyframesRule, CSSKeyframeRule, CSSCounterStyleRule, CSSConditionRule, CSSMediaRule, CSSSupportsRule, CSSContainerRule,
     CSSLayerBlockRule, CSSScopeRule, CSSStartingStyleRule };
   for (const [name, ctor] of Object.entries(classes)) {
     Object.defineProperty(ctor.prototype, Symbol.toStringTag, {value:name, configurable:true});

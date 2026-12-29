@@ -35,6 +35,7 @@ struct RuleEntry {
     children: RefCell<Vec<Rc<RuleEntry>>>,
     parent: RefCell<Weak<RuleEntry>>,
     wrapper: Cell<Option<ObjectId>>,
+    imported: Cell<Option<ObjectId>>,
 }
 
 impl RuleEntry {
@@ -50,6 +51,7 @@ impl RuleEntry {
             ),
             parent: RefCell::new(parent),
             wrapper: Cell::new(None),
+            imported: Cell::new(None),
         })
     }
 
@@ -92,6 +94,8 @@ impl RuleEntry {
 }
 pub struct SheetObject {
     origin_clean: bool,
+    import_owner: Option<(ObjectId, Weak<RuleEntry>)>,
+    resource: Option<Rc<stylesheets::imports::Child>>,
     /// The `<style>` or `<link>` the sheet belongs to; none when constructed.
     owner: Option<NodeId>,
     constructed: bool,
@@ -105,7 +109,15 @@ pub struct SheetObject {
     source_hash: u64,
     media_object: Option<ObjectId>,
 }
-platform_object!(SheetObject, CSSStyleSheet);
+platform_object!(
+    SheetObject,
+    |_s| InterfaceId::CSSStyleSheet,
+    pinned = |s| s
+        .rules
+        .iter()
+        .filter_map(|entry| entry.imported.get())
+        .collect()
+);
 
 impl SheetObject {
     fn set_rules(&mut self, rules: Vec<Rule>) {
@@ -253,6 +265,8 @@ pub(crate) fn sheet_of_element(cx: &mut Cx<'_>, element: NodeId) -> Option<Objec
         .unwrap_or_else(|| cx.page.url.borrow().clone());
     let mut object = SheetObject {
         origin_clean: crate::stylesheets::origin_clean(cx.page, element),
+        import_owner: None,
+        resource: None,
         owner: Some(element),
         constructed: false,
         base_url: Some(base_url.clone()),
@@ -292,6 +306,13 @@ pub(crate) fn sync_element_sheet(page: &PageState, id: ObjectId, text: &str) {
     let _ = page.with::<SheetObject, _>(id, |s| {
         if s.source_hash != hash {
             s.source_hash = hash;
+            for entry in &s.rules {
+                if let Some(id) = entry.imported.get() {
+                    crate::event_loop::queue_task(page, "release prior import", move |cx| {
+                        cx.unpin(id)
+                    });
+                }
+            }
             let rules = cssom::parse_rules(text, s.base_url.as_ref(), true);
             s.set_rules(rules);
         }
@@ -384,11 +405,17 @@ pub fn condition_text(cx: &Cx<'_>, this: ObjectId) -> Fallible<String> {
 pub fn rule_name(page: &PageState, id: ObjectId) -> Option<&'static str> {
     page.try_with::<RuleObject, _>(id, |r| {
         let data = r.entry.rule.borrow();
+        if data.import.is_some() {
+            return Some("CSSImportRule");
+        }
         if data.view_transition.is_some() {
             return Some("CSSViewTransitionRule");
         }
         if data.property.is_some() {
             return Some("CSSPropertyRule");
+        }
+        if data.kind == 6 {
+            return Some("CSSPageRule");
         }
         if data.kind == 7 {
             return Some("CSSKeyframesRule");
@@ -474,7 +501,21 @@ pub fn keyframe_operation(
     }
     match (kind, op) {
         (7, "rules") => return group_rules(cx, this).map(Value::Object),
-        (8, "style") => return Ok(Value::Object(crate::rule_style(cx, this))),
+        (6 | 8, "style") => return Ok(Value::Object(crate::rule_style(cx, this))),
+        (6, "page-selector") => {
+            let mut rule = entry.rule.borrow_mut();
+            if let Some(value) = value
+                && let Ok(parsed) = cssom::parse_rule(&format!("@page {value} {{}}"), None)
+                && parsed.kind == 6
+            {
+                rule.header = parsed.header;
+                rule.selector_text = parsed.selector_text;
+                changed(cx.page);
+            }
+            return Ok(Value::String(
+                rule.selector_text.clone().unwrap_or_default(),
+            ));
+        }
         (8, "selector") => {
             let mut rule = entry.rule.borrow_mut();
             if let Some(text) = value {
@@ -635,6 +676,154 @@ fn changed(page: &PageState) {
     page.styles.edits.set(page.styles.edits.get() + 1);
 }
 
+/// Follow a live import entry, not an index that another insertion
+/// could have shifted. A detached child retains its own rules.
+fn import_parent(cx: &Cx<'_>, id: ObjectId) -> Fallible<Option<(ObjectId, Rc<RuleEntry>)>> {
+    let Some((parent, weak)) = sheet(cx, id, |s| s.import_owner.clone())? else {
+        return Ok(None);
+    };
+    let Some(rule) = weak.upgrade() else {
+        return Ok(None);
+    };
+    let live = cx
+        .page
+        .try_with::<SheetObject, _>(parent, |s| s.rules.iter().any(|r| Rc::ptr_eq(r, &rule)))
+        .unwrap_or(false);
+    Ok(live.then_some((parent, rule)))
+}
+
+pub(crate) fn import_disabled(page: &PageState, id: ObjectId) -> bool {
+    page.try_with::<SheetObject, _>(id, |s| {
+        s.disabled || !stylesheets::media_applies(page, Some(&s.media.join(", ")))
+    })
+    .unwrap_or(false)
+}
+
+pub(crate) fn complete_import(page: &PageState, id: ObjectId, asset: &stylesheets::imports::Asset) {
+    let _ = page.with::<SheetObject, _>(id, |s| {
+        s.origin_clean = asset.clean;
+        s.base_url = Some(asset.base.clone());
+        s.href = Some(asset.base.to_string());
+        s.source_hash = hash_text(&asset.text);
+        // The CSSOM of a non-origin-clean child must never contain a
+        // script-readable copy of the response.
+        if asset.clean {
+            s.set_rules(cssom::parse_rules(&asset.text, Some(&asset.base), true));
+        }
+    });
+}
+
+fn import_resource(
+    page: &PageState,
+    s: &SheetObject,
+    entry: &Rc<RuleEntry>,
+    href: &str,
+) -> Option<Rc<stylesheets::imports::Child>> {
+    if !s.rules.iter().any(|r| Rc::ptr_eq(r, entry)) {
+        return None;
+    }
+    let group = if let Some(source) = &s.resource {
+        source.nested.clone()
+    } else {
+        stylesheets::imports::children(page, s.owner?)?
+    };
+    let occurrence = s
+        .rules
+        .iter()
+        .take_while(|r| !Rc::ptr_eq(r, entry))
+        .filter(|r| {
+            r.rule
+                .borrow()
+                .import
+                .as_ref()
+                .is_some_and(|m| m.enabled && m.href == href)
+        })
+        .count();
+    group.find(href, occurrence)
+}
+/// Lazy object creation keeps the source of a child out of the parent.
+/// Match occurrences, so duplicate URLs in a sheet remain independent.
+pub fn import_property(cx: &mut Cx<'_>, this: ObjectId, name: &str) -> Fallible<Value> {
+    let (parent, entry) = rule_entry(cx, this)?;
+    let meta = entry
+        .rule
+        .borrow()
+        .import
+        .clone()
+        .ok_or_else(|| Exception::type_error("Expected CSSImportRule"))?;
+    let optional = |value: Option<String>| value.map_or(Value::Null, Value::String);
+    match name {
+        "href" => return Ok(Value::String(meta.href)),
+        "layerName" => return Ok(optional(meta.layer)),
+        "supportsText" => return Ok(optional(meta.supports)),
+        "media" | "styleSheet" => {}
+        _ => return Err(Exception::type_error("Unknown import member")),
+    }
+    let mut child = entry.imported.get();
+    if child.is_none() && meta.enabled {
+        let resource = sheet(cx, parent, |s| {
+            import_resource(cx.page, s, &entry, &meta.href)
+        })?;
+        if let Some(resource) = resource {
+            let id = cx.page.alloc(SheetObject {
+                origin_clean: false,
+                import_owner: Some((parent, Rc::downgrade(&entry))),
+                owner: None,
+                constructed: false,
+                base_url: Some(resource.href.clone()),
+                media: parse_media(&meta.media),
+                rules: Vec::new(),
+                title: None,
+                disabled: false,
+                href: Some(resource.href.to_string()),
+                source_hash: 0,
+                media_object: None,
+                resource: Some(resource.clone()),
+            });
+            cx.pin(id);
+            if let Some(asset) = resource.asset.borrow().as_ref() {
+                complete_import(cx.page, id, asset);
+            }
+            resource.object.set(Some(id));
+            entry.imported.set(Some(id));
+            child = Some(id);
+        }
+    }
+    if name == "media" {
+        if let Some(id) = child {
+            return <Web as web::StyleSheetImpl>::media(cx, id).map(Value::Object);
+        }
+        return Ok(Value::Object(cx.page.alloc(MediaListObject {
+            sheet: parent,
+            group: Some(entry),
+        })));
+    }
+    Ok(child.map_or(Value::Null, Value::Object))
+}
+
+fn reload_imports(cx: &Cx<'_>, id: ObjectId) -> Fallible<()> {
+    let info = sheet(cx, id, |s| Some((s.owner?, s.base_url.clone()?, s.text())))?;
+    let Some((node, base, text)) = info else {
+        return Ok(());
+    };
+    let Some(original) = element_sheet_text(cx.page, &cx.dom(), node) else {
+        return Ok(());
+    };
+    stylesheets::imports::forget(cx.page, node);
+    if let Some(rules) = stylesheets::imports::Rules::parse(&text, &base) {
+        crate::scripting::block_load(cx.page);
+        stylesheets::imports::start(
+            cx.page,
+            node,
+            &base,
+            original.into(),
+            rules,
+            stylesheets::imports::Owner::Style { blocking: false },
+        );
+    }
+    Ok(())
+}
+
 fn require_constructed(cx: &Cx<'_>, this: ObjectId) -> Fallible<()> {
     if sheet(cx, this, |s| s.constructed())? {
         Ok(())
@@ -663,8 +852,8 @@ impl web::StyleSheetImpl for Web {
         Ok(sheet(cx, this, |s| s.owner)?.map(web::ElementOrProcessingInstruction::Element))
     }
 
-    fn parent_style_sheet(_cx: &mut Cx<'_>, _this: ObjectId) -> Fallible<Option<ObjectId>> {
-        Ok(None)
+    fn parent_style_sheet(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<Option<ObjectId>> {
+        Ok(import_parent(cx, this)?.map(|(parent, _)| parent))
     }
 
     fn title(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<Option<String>> {
@@ -732,6 +921,8 @@ impl web::CSSStyleSheetImpl for Web {
         };
         Ok(cx.page.alloc(SheetObject {
             origin_clean: true,
+            import_owner: None,
+            resource: None,
             owner: None,
             constructed: true,
             base_url,
@@ -745,8 +936,8 @@ impl web::CSSStyleSheetImpl for Web {
         }))
     }
 
-    fn owner_rule(_cx: &mut Cx<'_>, _this: ObjectId) -> Fallible<Option<ObjectId>> {
-        Ok(None)
+    fn owner_rule(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<Option<ObjectId>> {
+        Ok(import_parent(cx, this)?.map(|(parent, rule)| rule_object(cx, parent, rule)))
     }
 
     fn css_rules(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<ObjectId> {
@@ -779,9 +970,41 @@ impl web::CSSStyleSheetImpl for Web {
                 "@import rules are not allowed in constructed style sheets.",
             ));
         }
+        let import = parsed.kind == cssom::IMPORT_RULE;
+        // Imports precede namespace and ordinary rules. Leading named
+        // layer statements can precede an import.
+        let order = sheet(cx, this, |s| {
+            let before = |r: &Rule| {
+                r.kind == cssom::IMPORT_RULE
+                    || (r.header.is_none() && r.css_text.starts_with("@layer "))
+            };
+            if import {
+                !s.rules[..index].iter().all(|r| before(&r.rule.borrow()))
+            } else if parsed.kind == 10 {
+                s.rules[..index].iter().any(|r| {
+                    let a = r.rule.borrow();
+                    !before(&a) && a.kind != 10
+                }) || s.rules[index..]
+                    .iter()
+                    .any(|r| r.rule.borrow().kind == cssom::IMPORT_RULE)
+            } else {
+                !before(&parsed)
+                    && s.rules[index..]
+                        .iter()
+                        .any(|r| matches!(r.rule.borrow().kind, cssom::IMPORT_RULE | 10))
+            }
+        })?;
+        if order {
+            return Err(Exception::hierarchy_request(
+                "Rule violates stylesheet order",
+            ));
+        }
         sheet(cx, this, |s| {
             s.rules.insert(index, RuleEntry::new(parsed, Weak::new()));
         })?;
+        if import {
+            reload_imports(cx, this)?;
+        }
         changed(cx.page);
         Ok(index as u32)
     }
@@ -790,17 +1013,21 @@ impl web::CSSStyleSheetImpl for Web {
         require_clean(cx, this)?;
         let removed = sheet(cx, this, |s| {
             let index = index as usize;
-            if index < s.rules.len() {
-                s.rules.remove(index);
-                true
-            } else {
-                false
+            let entry = s.rules.get(index)?;
+            if let Some(info) = entry.rule.borrow().import.as_ref()
+                && let Some(resource) = import_resource(cx.page, s, entry, &info.href)
+            {
+                resource.detached.set(true);
             }
+            Some(s.rules.remove(index))
         })?;
-        if !removed {
+        let Some(removed) = removed else {
             return Err(Exception::index_size(
                 "The index provided is larger than the maximum index.",
             ));
+        };
+        if let Some(id) = removed.imported.get() {
+            cx.unpin(id);
         }
         changed(cx.page);
         Ok(())
@@ -971,6 +1198,9 @@ fn media_list(cx: &Cx<'_>, id: ObjectId) -> Fallible<Vec<String>> {
     let (owner, group) = media_source(cx, id)?;
     if let Some(entry) = group {
         let data = entry.rule.borrow();
+        if let Some(import) = &data.import {
+            return Ok(parse_media(&import.media));
+        }
         let text = data
             .header
             .as_deref()

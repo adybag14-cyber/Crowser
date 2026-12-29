@@ -18,7 +18,7 @@ use crate::{
 use boa_gc::{Finalize, Trace};
 use boa_macros::js_str;
 
-use super::{TypedArrayKind, is_valid_integer_index};
+use super::{ClampedU8, TypedArrayElement, TypedArrayKind, is_valid_integer_index};
 
 /// A `TypedArray` object is an exotic object that performs special handling of integer
 /// index property keys.
@@ -684,16 +684,20 @@ fn typed_array_get_element(obj: &JsObject, index: f64) -> JsResult<Option<JsValu
     let inner = obj
         .downcast_ref::<TypedArray>()
         .js_expect("typed_array_get_element should only be called on TypedArray objects")?;
+    Ok(read_element(&inner, index))
+}
+
+fn read_element(inner: &TypedArray, index: f64) -> Option<JsValue> {
     let buffer = inner.viewed_array_buffer();
     let buffer = buffer.as_buffer();
 
     // 1. If IsValidIntegerIndex(O, index) is false, return undefined.
     let Some(buffer) = buffer.bytes(Ordering::Relaxed) else {
-        return Ok(None);
+        return None;
     };
 
     let Some(index) = inner.validate_index(index, buffer.len()) else {
-        return Ok(None);
+        return None;
     };
 
     // 2. Let offset be O.[[ByteOffset]].
@@ -717,7 +721,7 @@ fn typed_array_get_element(obj: &JsObject, index: f64) -> JsResult<Option<JsValu
             .get_value(elem_type, Ordering::Relaxed)
     };
 
-    Ok(Some(value.into()))
+    Some(value.into())
 }
 
 /// Abstract operation `TypedArraySetElement ( O, index, value )`.
@@ -746,17 +750,22 @@ pub(crate) fn typed_array_set_element(
     let value = elem_type.get_element(value, context)?;
 
     // 3. If IsValidIntegerIndex(O, index) is true, then
-    let array = obj.borrow();
-    let mut buffer = array.data().viewed_array_buffer().as_buffer_mut();
+    write_element(obj.borrow().data(), index, value);
+    Ok(())
+}
+
+fn write_element(array: &TypedArray, index: f64, value: TypedArrayElement) {
+    let elem_type = array.kind();
+    let mut buffer = array.viewed_array_buffer().as_buffer_mut();
     let Some(mut buffer) = buffer.bytes(Ordering::Relaxed) else {
-        return Ok(());
+        return;
     };
-    let Some(index) = array.data().validate_index(index, buffer.len()) else {
-        return Ok(());
+    let Some(index) = array.validate_index(index, buffer.len()) else {
+        return;
     };
 
     //     a. Let offset be O.[[ByteOffset]].
-    let offset = array.data().byte_offset();
+    let offset = array.byte_offset();
 
     //     b. Let elementSize be TypedArrayElementSize(O).
     let size = elem_type.element_size();
@@ -772,7 +781,39 @@ pub(crate) fn typed_array_set_element(
             .subslice_mut(byte_index..)
             .set_value(value, Ordering::Relaxed);
     }
+}
 
-    // 4. Return unused.
-    Ok(())
+impl TypedArray {
+    /// An integer register is already a canonical numeric property name.
+    /// An invalid index on a genuine typed array returns undefined without
+    /// consulting the prototype. A proxy still requires ordinary access.
+    pub(crate) fn register_read(object: &JsObject, index: u32) -> Option<JsValue> {
+        let array = object.downcast_ref::<Self>()?;
+        Some(read_element(&array, f64::from(index)).unwrap_or_default())
+    }
+
+    /// The Number is already an i32. All narrower integer conversions
+    /// wrap except Uint8Clamped. BigInt and values that require script
+    /// conversion must go through TypedArraySetElement as usual.
+    pub(crate) fn register_write(object: &JsObject, index: u32, value: i32) -> bool {
+        use TypedArrayElement as E;
+        use TypedArrayKind as K;
+        let Some(array) = object.downcast_ref::<Self>() else {
+            return false;
+        };
+        let converted = match array.kind() {
+            K::Int8 => E::Int8(value as i8),
+            K::Uint8 => E::Uint8(value as u8),
+            K::Uint8Clamped => E::Uint8Clamped(ClampedU8(value.clamp(0, 255) as u8)),
+            K::Int16 => E::Int16(value as i16),
+            K::Uint16 => E::Uint16(value as u16),
+            K::Int32 => E::Int32(value),
+            K::Uint32 => E::Uint32(value as u32),
+            K::Float32 => E::Float32(value as f32),
+            K::Float64 => E::Float64(f64::from(value)),
+            _ => return false,
+        };
+        write_element(&array, f64::from(index), converted);
+        true
+    }
 }

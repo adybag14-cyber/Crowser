@@ -252,6 +252,15 @@ impl Builder<'_> {
             cache: taffy::Cache::new(),
             inline: None,
             intrinsic,
+            positioned_control: kind == BoxKind::Replaced
+                && matches!(positioning, Positioning::Absolute | Positioning::Fixed)
+                && self.dom.element(el).is_some_and(|e| {
+                    e.is_html()
+                        && matches!(
+                            &*e.name.local,
+                            "input" | "select" | "textarea" | "meter" | "progress"
+                        )
+                }),
             spans: match display.inside() {
                 DisplayInside::TableCell => (
                     self.dom
@@ -298,6 +307,7 @@ impl Builder<'_> {
             cache: taffy::Cache::new(),
             inline: None,
             intrinsic: Intrinsic::default(),
+            positioned_control: false,
             spans: (1, 1),
             origin: (0.0, 0.0),
             fingerprint: 0,
@@ -409,6 +419,7 @@ impl Builder<'_> {
             cache: taffy::Cache::new(),
             inline: None,
             intrinsic: Intrinsic::default(),
+            positioned_control: false,
             spans: (1, 1),
             origin: (0.0, 0.0),
             fingerprint: 0,

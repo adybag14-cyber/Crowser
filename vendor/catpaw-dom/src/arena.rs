@@ -693,14 +693,23 @@ impl Dom {
 
     /// A custom element upgrade can change :defined.
     pub fn set_custom_element_state(&mut self, id: NodeId, state: CustomElementState) {
-        if self
-            .element(id)
-            .is_some_and(|e| e.custom_element_state == state)
-        {
+        let Some(el) = self.element(id) else {
+            return;
+        };
+        if el.custom_element_state == state {
             return;
         }
-        if let Some(el) = self.element_mut(id) {
-            el.custom_element_state = state;
+        // Plain built-in elements without an is value are already
+        // defined. Only upgrade candidates can change selector matching
+        // or custom form state. Retain the stored status in either case.
+        let candidate = el.name.local.contains('-') || el.is_value.is_some() || el.has_attr("is");
+        let element = if candidate {
+            self.element_mut(id)
+        } else {
+            self.bookkeeping_mut(id)
+        };
+        if let Some(element) = element {
+            element.custom_element_state = state;
         }
     }
 

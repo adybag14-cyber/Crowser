@@ -570,6 +570,9 @@ pub(crate) fn remove(cx: &mut Cx<'_>, node: NodeId, suppress_observers: bool) {
     if cx.dom().is_html_element(node, "source") {
         crate::canvas::update_picture(cx.page, parent);
     }
+    if !suppress_observers && cx.dom().is_html_element(parent, "style") {
+        crate::stylesheets::style_text_changed(cx.page, parent);
+    }
     if mutation_observer::active(cx.page) {
         mutation_observer::node_removed(cx.page, node, parent);
         if !suppress_observers {
@@ -674,6 +677,9 @@ pub(crate) fn string_replace_all(cx: &mut Cx<'_>, text: String, parent: NodeId) 
         if notify {
             scripting::nodes_inserted(cx, parent, &[new]);
         }
+    }
+    if node.is_none() && first.is_some() && cx.dom().is_html_element(parent, "style") {
+        crate::stylesheets::style_text_changed(cx.page, parent);
     }
     mutation_observer::queue_child_list(
         cx.page,

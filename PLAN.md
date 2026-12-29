@@ -9,7 +9,7 @@ The follow-up runs from 01:51 to 17:51 UTC. Keep the Rust browser independent, a
 - [x] Keep the [post-sprint 0.3.0 timing repeat](bench/dev/0.3.0-recheck.md) with its original measurements.
 - [x] Establish script-heavy browser workloads that run unchanged on all three engines, including pinned framework applications.
 - [x] Measure JavaScript execution separately from navigation, parsing, DOM wrappers, event delivery, layout, rendering and image encoding. Use profiles and scaling measurements to choose changes.
-- [ ] Improve the most expensive paths in the independent engine. Retain realm isolation, getters, event order, mutation observers and page budgets. Validate speedups with changed inputs and repeat use.
+- [x] Improve the most expensive paths in the independent engine. Retain realm isolation, getters, event order, mutation observers and page budgets. Validate speedups with changed inputs and repeat use.
 - [ ] Recheck the eight existing controller operations, comparable CLI and HTTP jobs, application outcomes, image equality, upstream clients and the 50,743 selected WPT IDs. Keep clear gains, regressions and remaining Blood and Chrome advantages visible.
 - [ ] Use one reusable build directory, push measured checkpoints, clear generated build storage and leave source and evidence available.
 
@@ -857,7 +857,7 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 
 - [x] Verify dev.10's repaired numeric comparison and text reflow against both dev.8 and dev.9. Record all native timings and the remaining per-file Blood and Chrome gaps, including the IndexedDB supplement.
 - [x] Compare dev.11's direct JavaScript calls, fragment parsing, CSS positioning and geometry on the unchanged applications, script selections and WPT lists. Retain all failed IDs even when a replay passes.
-- [ ] Measure standard DOM collection iteration and weak symbol references. Preserve author-defined accessors, dynamic mutations and normal proxy behavior. Check the remaining visual corner and database misses with the same deadlines.
+- [x] Measure standard DOM collection iteration and weak symbol references. Preserve author-defined accessors, dynamic mutations and normal proxy behavior. Check the remaining visual corner and database misses with the same deadlines.
 - [ ] Prioritize the slowest interactions on the final native build. Repeat the controller, command-line, framework, browser and coverage reports. Verify the final fast-forward on GitHub. Remove temporary profiling and build files while retaining source, raw results and the portable release.
 
 - [x] Publish [dev.10 interaction and framework measurements](bench/js/0.3.1-dev.10/README.md) and [controller comparisons](bench/dev/CONTROLLER.md), including a direct rerun against the last version before the sorting regression.
@@ -875,3 +875,17 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Record [dev.11 WPT results](bench/wpt/0.3.1-dev.11/RECHECK.md), [replays](bench/wpt/0.3.1-dev.11/REGRESSIONS.md), [coverage](bench/wpt/0.3.1-dev.11/COVERAGE.md), [IndexedDB](bench/wpt/0.3.1-dev.11/indexed-db/README.md) and [controller timing](bench/dev/0.3.1-dev.11-cdp-latency.md). Keep a separate quiet smoke result and hold the two form sizing cases for correction.
 
 - [x] Publish [dev.12 interactions](bench/js/0.3.1-dev.12/README.md), [language checks](bench/js/0.3.1-dev.12/TEST262.md), [paired results](bench/js/0.3.1-dev.12/PAIRED-INTERACTIONS.md) and [controller checks](bench/dev/0.3.1-dev.12-protocol.json).
+
+- [x] Add separate CSS imports, script scheduling and the CSSOM object graph. Compare imports and navigation event order on the original WPT URL groups. Add supplemental numeric JavaScript checks and retain earlier timeouts.
+
+- [x] Preserve imported CSS dependencies and JS-visible rule identities. Check 11 import files, 12 history event-order files, empty hash, retained child style changes, independent origins and live page declarations. Keep the release and primary experiment versions separate.
+
+### Remaining comparisons and storage
+
+- [ ] Complete the matched dev.12 and dev.13 comparisons, keeping the original attempts and all repeats. Verify the dev.12 corner diagnostic against both versions that drew visible output.
+- [ ] Compare the typed-array and assignment paths in the optimized dev.14 browser. Verify the restored styling, navigation and import cases in the full run.
+- [ ] Measure the cost of repeated commands and one batched script with the same inputs. Use the observations and framework profiles for the final performance changes.
+- [ ] Check the current engine on all controller, interaction and framework operations. Run independent 100-pair and 1,000-pair command-line and HTTP comparisons. Report the remaining individual Blood and Chrome passes.
+- [ ] Publish the final results and fast-forward the verified source on main. Remove only generated caches and obsolete diagnostic binaries and remeasure available storage.
+
+- [x] Validate the final dev.14 source under both the root suite and 68 DOM, style, layout and web library tests. Keep style invalidation for actual upgrades and compare their geometry to Chrome.

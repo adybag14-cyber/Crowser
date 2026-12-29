@@ -626,14 +626,20 @@ pub(crate) fn navigate(cx: &mut Cx<'_>, url: Url, replace: bool) {
     }
     cx.page.scripts.fragment_handled.set(true);
     if url == current {
+        // Explicit navigation to the same fragment still activates the
+        // entry. A redundant assignment to Location.hash exits earlier.
         crate::fragment::navigate(cx, true);
+        crate::history::fire_popstate(cx, Value::Null);
         return;
     }
+    let replace =
+        replace || (!cx.page.frames.completely_loaded() && !cx.page.has_transient_activation());
     crate::history::commit_entry(cx, url.clone(), Value::Null, replace);
     crate::fragment::navigate(cx, true);
     event_loop::queue_task(cx.page, "hashchange", move |cx| {
         crate::history::fire_hashchange(cx, &current, &url);
     });
+    crate::history::fire_popstate(cx, Value::Null);
 }
 
 fn target(cx: &Cx<'_>, this: ObjectId) -> Fallible<Option<crate::frames::FrameId>> {
@@ -741,6 +747,7 @@ fn navigate_location(cx: &mut Cx<'_>, this: ObjectId, url: Url, replace: bool) -
                     crate::history::commit_entry(cx, url.clone(), Value::Null, replace);
                     cx.page.scripts.fragment_handled.set(true);
                     crate::fragment::navigate(cx, true);
+                    crate::history::fire_popstate(cx, Value::Null);
                     crate::history::fire_hashchange(cx, &old, &url);
                 });
             }
@@ -859,12 +866,20 @@ impl web::LocationImpl for Web {
     }
 
     fn set_hash(cx: &mut Cx<'_>, this: ObjectId, value: String) -> Fallible<()> {
-        navigate_edited(cx, this, |u| {
-            // Setting the hash always leaves a fragment, even an empty one,
-            // so that the navigation stays within the document.
-            let fragment = value.strip_prefix('#').unwrap_or(&value);
-            u.set_fragment(Some(fragment));
-        })
+        let mut url = current(cx, this, Clone::clone)?;
+        let fragment = value.strip_prefix('#').unwrap_or(&value);
+        // Compare serialized fragments after URL escaping. Null and
+        // the empty string are equal for this setter.
+        if url.fragment().unwrap_or_default() == fragment {
+            return Ok(());
+        }
+        url.set_fragment(Some(fragment));
+        if current(cx, this, |old| {
+            old.fragment().unwrap_or_default() == url.fragment().unwrap_or_default()
+        })? {
+            return Ok(());
+        }
+        navigate_location(cx, this, url, false)
     }
 
     fn assign(cx: &mut Cx<'_>, this: ObjectId, url: String) -> Fallible<()> {

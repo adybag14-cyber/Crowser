@@ -186,6 +186,20 @@ impl SetPropertyByValue {
         ),
         context: &mut Context,
     ) -> JsResult<()> {
+        if u32::from(object) == u32::from(receiver)
+            && let Some(index) = context.vm.get_register(key.into()).as_i32()
+            && index >= 0
+            && let Some(number) = context.vm.get_register(value.into()).as_i32()
+            && context.vm.get_register(object.into()).with_object(|array| {
+                crate::builtins::typed_array::TypedArray::register_write(
+                    array,
+                    index as u32,
+                    number,
+                )
+            }) == Some(true)
+        {
+            return Ok(());
+        }
         let value = context.vm.get_register(value.into()).clone();
         let key = context.vm.get_register(key.into()).clone();
         let receiver = context.vm.get_register(receiver.into()).clone();

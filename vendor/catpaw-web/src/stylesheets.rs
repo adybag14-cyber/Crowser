@@ -12,6 +12,8 @@
 
 #[path = "highlights.rs"]
 pub(crate) mod highlights;
+#[path = "imports.rs"]
+pub(crate) mod imports;
 #[path = "view_styles.rs"]
 pub(crate) mod view_styles;
 use std::cell::{Cell, RefCell};
@@ -113,6 +115,7 @@ pub(crate) struct Styles {
     /// resolved styles belong to.
     version: Cell<Option<(u64, u64)>>,
     links: RefCell<HashMap<NodeId, Link>>,
+    imports: RefCell<HashMap<NodeId, imports::Bundle>>,
     serial: Cell<u64>,
     /// A removal of the disabled attribute explicitly activates a link.
     /// The state belongs to the node, so clones start without it.
@@ -248,7 +251,32 @@ pub(crate) fn inactive_alternate(page: &PageState, dom: &Dom, el: NodeId) -> boo
         .map_or_else(|| alternate(dom, el), |preferred| preferred != title)
 }
 
-pub(crate) fn style_inserted(page: &PageState, el: NodeId) {
+/// A connected style element can acquire or replace its import list
+/// through textContent, a text node edit, or a child list operation.
+pub(crate) fn style_text_changed(page: &PageState, el: NodeId) {
+    let dom = page.dom.borrow();
+    if !dom.contains(el) || !dom.is_html_element(el, "style") || !dom.is_connected(el) {
+        return;
+    }
+    let text = child_text_content(&dom, el);
+    drop(dom);
+    let active = {
+        let entries = page.styles.imports.borrow();
+        if let Some(current) = entries.get(&el) {
+            if current.source.as_ref() == text {
+                return;
+            }
+            true
+        } else {
+            false
+        }
+    };
+    if active || (text.contains('@') && imports::Rules::parse(&text, &page.base_url()).is_some()) {
+        style_inserted(page, el, false);
+    }
+}
+
+pub(crate) fn style_inserted(page: &PageState, el: NodeId, parser: bool) {
     if !{
         let dom = page.dom.borrow();
         dom.is_connected(el)
@@ -271,9 +299,28 @@ pub(crate) fn style_inserted(page: &PageState, el: NodeId) {
     } else {
         true
     };
+    imports::forget(page, el);
     scripting::block_load(page);
+    if allowed {
+        let raw = child_text_content(&page.dom.borrow(), el);
+        let base = page.base_url();
+        if let Some(rules) = imports::Rules::parse(&raw, &base) {
+            let blocking = parser
+                && media_applies(page, page.dom.borrow().attr(el, "media"))
+                && !inactive_alternate(page, &page.dom.borrow(), el);
+            imports::start(
+                page,
+                el,
+                &base,
+                raw.into(),
+                rules,
+                imports::Owner::Style { blocking },
+            );
+            return;
+        }
+    }
     crate::event_loop::queue_task(page, "style loaded", move |cx| {
-        if cx.dom().contains(el) {
+        if cx.dom().contains(el) && !cx.page.styles.imports.borrow().contains_key(&el) {
             events::fire(
                 cx,
                 EventTargetRef::Node(el),
@@ -289,6 +336,7 @@ pub(crate) fn style_inserted(page: &PageState, el: NodeId) {
 /// Drops what is known about a `link` element's sheet, abandoning its fetch.
 fn forget(page: &PageState, el: NodeId) {
     cssom::detach_sheet(page, el);
+    imports::forget(page, el);
     let Some(link) = page.styles.links.borrow_mut().remove(&el) else {
         return;
     };
@@ -373,6 +421,39 @@ pub(crate) fn link_changed(page: &PageState, el: NodeId, parser_inserted: bool) 
             .ok()
             .filter(|response| crate::integrity::matches(&integrity, &response.body, true))
             .and_then(|response| sheet_text(page, &response));
+        if let Some(source) = &text
+            && let Some(rules) = imports::Rules::parse(source, &url)
+        {
+            let clean = url.scheme() != "file";
+            page.styles.links.borrow_mut().insert(
+                el,
+                Link {
+                    origin_clean: clean,
+                    integrity,
+                    cors,
+                    serial,
+                    url: url.clone(),
+                    state: LinkState::Loading(None),
+                    blocks_scripts,
+                },
+            );
+            scripting::block_load(page);
+            if blocks_scripts {
+                page.styles.blocking.set(page.styles.blocking.get() + 1);
+            }
+            imports::start(
+                page,
+                el,
+                &url,
+                Rc::from(source.as_str()),
+                rules,
+                imports::Owner::Link {
+                    url: url.clone(),
+                    clean,
+                },
+            );
+            return;
+        }
         let event = if text.is_some() { "load" } else { "error" };
         let state = text.map_or(LinkState::Failed, |t| LinkState::Loaded(t.into()));
         page.styles.links.borrow_mut().insert(
@@ -439,10 +520,10 @@ pub(crate) fn link_changed(page: &PageState, el: NodeId, parser_inserted: bool) 
                 return;
             }
             if let Some(response) = reply {
-                loaded(cx, el, &requested, response);
+                loaded(cx, el, &requested, serial, response);
             } else {
                 let token = net::start_request(cx.page, request, move |cx, outcome| {
-                    loaded(cx, el, &requested, outcome)
+                    loaded(cx, el, &requested, serial, outcome)
                 });
                 if let Some(link) = cx.page.styles.links.borrow_mut().get_mut(&el) {
                     link.state = LinkState::Loading(token);
@@ -452,7 +533,7 @@ pub(crate) fn link_changed(page: &PageState, el: NodeId, parser_inserted: bool) 
         None
     } else {
         net::start_request(page, request, move |cx, outcome| {
-            loaded(cx, el, &requested, outcome);
+            loaded(cx, el, &requested, serial, outcome);
         })
     };
     page.styles.links.borrow_mut().insert(
@@ -475,15 +556,19 @@ pub(crate) fn subtree_removed(page: &PageState, node: NodeId) {
     if let Some(engine) = page.styles.engine.borrow_mut().as_mut() {
         engine.detach_css_effects(&page.dom.borrow(), node);
     }
-    if page.styles.links.borrow().is_empty() && page.styles.sheet_objects.borrow().is_empty() {
+    if page.styles.links.borrow().is_empty()
+        && page.styles.sheet_objects.borrow().is_empty()
+        && page.styles.imports.borrow().is_empty()
+    {
         return;
     }
     let gone: Vec<NodeId> = {
         let dom = page.dom.borrow();
         let links = page.styles.links.borrow();
         let sheets = page.styles.sheet_objects.borrow();
+        let imports = page.styles.imports.borrow();
         dom.traverse(node)
-            .filter(|n| links.contains_key(n) || sheets.contains_key(n))
+            .filter(|n| links.contains_key(n) || sheets.contains_key(n) || imports.contains_key(n))
             .collect()
     };
     for el in gone {
@@ -576,8 +661,14 @@ fn sheet_text(page: &PageState, response: &NetResponse) -> Option<String> {
     )
 }
 
-fn loaded(cx: &mut Cx<'_>, el: NodeId, url: &Url, outcome: NetResult) {
+fn loaded(cx: &mut Cx<'_>, el: NodeId, url: &Url, serial: u64, outcome: NetResult) {
     let page = cx.page;
+    if !page.styles.links.borrow().get(&el).is_some_and(|link| {
+        link.serial == serial && link.url == *url && matches!(link.state, LinkState::Loading(_))
+    }) {
+        return;
+    }
+    let mut base = url.clone();
     let cors = page
         .styles
         .links
@@ -585,8 +676,9 @@ fn loaded(cx: &mut Cx<'_>, el: NodeId, url: &Url, outcome: NetResult) {
         .get(&el)
         .and_then(|link| link.cors);
     let mut clean = false;
-    let text =
-        outcome.ok().and_then(|response| {
+    let text = outcome
+        .ok()
+        .and_then(|response| {
             let origin = page.url.borrow().origin();
             clean = !response.cross_origin_redirect
                 && url.origin() == origin
@@ -611,9 +703,42 @@ fn loaded(cx: &mut Cx<'_>, el: NodeId, url: &Url, outcome: NetResult) {
             }) {
                 return None;
             }
+            base = response.url.clone();
             sheet_text(page, &response)
-        });
+        })
+        .map(Rc::<str>::from);
     let ok = text.is_some();
+    if let Some(source) = &text
+        && let Some(rules) = imports::Rules::parse(source, &base)
+    {
+        if let Some(link) = page.styles.links.borrow_mut().get_mut(&el) {
+            link.state = LinkState::Loading(None);
+        }
+        imports::start(
+            page,
+            el,
+            &base,
+            source.clone(),
+            rules,
+            imports::Owner::Link {
+                url: url.clone(),
+                clean,
+            },
+        );
+        return;
+    }
+    finish_link(cx, el, url, text, clean, ok);
+}
+
+fn finish_link(
+    cx: &mut Cx<'_>,
+    el: NodeId,
+    url: &Url,
+    text: Option<Rc<str>>,
+    clean: bool,
+    ok: bool,
+) {
+    let page = cx.page;
     {
         let mut links = page.styles.links.borrow_mut();
         // The element may have moved on to another sheet, or to none.
@@ -625,7 +750,7 @@ fn loaded(cx: &mut Cx<'_>, el: NodeId, url: &Url, outcome: NetResult) {
         }
         link.origin_clean = clean;
         link.state = match text {
-            Some(text) => LinkState::Loaded(text.into()),
+            Some(text) => LinkState::Loaded(text),
             None => LinkState::Failed,
         };
         if std::mem::take(&mut link.blocks_scripts) {
@@ -647,7 +772,7 @@ fn loaded(cx: &mut Cx<'_>, el: NodeId, url: &Url, outcome: NetResult) {
 /// A child parser can yield its turn while an earlier sheet is still
 /// downloading. The same wall deadline applies to a blocking wait.
 pub(crate) fn blocking_sheets_pending(page: &PageState) -> bool {
-    page.styles.blocking.get() != 0 && net::inflight(page) != 0
+    page.styles.blocking.get() != 0 && (net::inflight(page) != 0 || imports::pending(page))
 }
 
 pub(crate) fn parser_deadline() -> Instant {
@@ -664,6 +789,7 @@ pub(crate) fn scripts_can_resume(page: &PageState, deadline: Instant) -> bool {
     for link in page.styles.links.borrow_mut().values_mut() {
         link.blocks_scripts = false;
     }
+    imports::release_parser(page);
     page.styles.blocking.set(0);
     true
 }
@@ -677,7 +803,9 @@ pub(crate) fn wait_for_blocking_sheets(cx: &mut Cx<'_>) {
     }
     let deadline = parser_deadline();
     while !scripts_can_resume(cx.page, deadline) {
-        net::deliver(cx, Some(Duration::from_millis(20)));
+        if !imports::pump(cx) {
+            net::deliver(cx, Some(Duration::from_millis(20)));
+        }
     }
 }
 
@@ -761,23 +889,33 @@ fn collect_sheets(
     dom: &Dom,
     owners: &mut std::collections::HashMap<u64, NodeId>,
 ) -> Vec<(u64, Rc<str>)> {
-    let mut sheets: Vec<(u64, Rc<str>)> = dom
-        .descendants(dom.document())
-        .filter_map(|node| {
-            let (mut key, text) = element_sheet(page, dom, node)?;
-            if text.contains('@') {
-                if let Some(owner) = dom.parent_element(node) {
-                    let mut hasher = DefaultHasher::new();
-                    (key, owner).hash(&mut hasher);
-                    key = hasher.finish();
-                    owners.insert(key, owner);
-                }
-                let base = link_url(page, node).unwrap_or_else(|| page.base_url());
-                crate::fonts::style_source(page, key, &base, &text);
+    collect_document_sheets(page, dom, owners, &mut HashMap::new())
+}
+
+fn collect_document_sheets(
+    page: &PageState,
+    dom: &Dom,
+    owners: &mut HashMap<u64, NodeId>,
+    bases: &mut HashMap<u64, Url>,
+) -> Vec<(u64, Rc<str>)> {
+    let mut sheets = Vec::new();
+    for node in dom.descendants(dom.document()) {
+        let Some((mut key, text)) = element_sheet(page, dom, node) else {
+            continue;
+        };
+        imports::append(page, dom, node, &mut sheets, owners, bases);
+        if text.contains('@') {
+            if let Some(owner) = dom.parent_element(node) {
+                let mut hasher = DefaultHasher::new();
+                (key, owner).hash(&mut hasher);
+                key = hasher.finish();
+                owners.insert(key, owner);
             }
-            Some((key, text))
-        })
-        .collect();
+            let base = link_url(page, node).unwrap_or_else(|| page.base_url());
+            crate::fonts::style_source(page, key, &base, &text);
+        }
+        sheets.push((key, text));
+    }
     for (key, media, text) in cssom::adopted_for_engine(page, dom.document()) {
         if media_applies(page, Some(&media.join(", "))) {
             sheets.push((key, text.into()));
@@ -795,11 +933,23 @@ fn collect_shadow_sheets(page: &PageState, dom: &Dom) -> Vec<(NodeId, Vec<Rc<str
         let Some(shadow) = dom.element(host).and_then(|e| e.shadow_root) else {
             continue;
         };
-        let mut sheets: Vec<Rc<str>> = dom
-            .descendants(shadow)
-            .filter_map(|node| element_sheet(page, dom, node))
-            .map(|(_, text)| text)
-            .collect();
+        let mut sheets: Vec<Rc<str>> = Vec::new();
+        for node in dom.descendants(shadow) {
+            let Some((_, text)) = element_sheet(page, dom, node) else {
+                continue;
+            };
+            let mut list = Vec::new();
+            imports::append(
+                page,
+                dom,
+                node,
+                &mut list,
+                &mut HashMap::new(),
+                &mut HashMap::new(),
+            );
+            sheets.extend(list.into_iter().map(|(_, text)| text));
+            sheets.push(text);
+        }
         for (_, media, text) in cssom::adopted_for_engine(page, shadow) {
             if media_applies(page, Some(&media.join(", "))) {
                 sheets.push(text.into());
@@ -879,10 +1029,11 @@ pub(crate) fn with_engine<R>(page: &PageState, f: impl FnOnce(&mut StyleEngine, 
         if stale {
             let started = Instant::now();
             let mut owners = std::collections::HashMap::new();
-            let sheets = collect_sheets(page, &dom, &mut owners);
+            let mut bases = HashMap::new();
+            let sheets = collect_document_sheets(page, &dom, &mut owners, &mut bases);
             let keyed: Vec<(u64, &str)> =
                 sheets.iter().map(|(key, text)| (*key, &**text)).collect();
-            let mut changed = engine.set_scoped_stylesheets(&keyed, &owners);
+            let mut changed = engine.set_document_stylesheets(&keyed, &owners, &bases);
             changed |= apply_shadow_sheets(page, &dom, engine);
             if changed {
                 crate::layout::sheets_changed(page);

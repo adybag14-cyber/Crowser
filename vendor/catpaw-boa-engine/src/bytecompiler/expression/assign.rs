@@ -41,12 +41,55 @@ impl ByteCompiler<'_> {
         true
     }
 
+    /// Register-only operands cannot assign a different value to a local
+    /// while evaluating the RHS. Keep conversion inside the original
+    /// arithmetic operation so BigInt, throwing objects and NaN are handled
+    /// exactly as in a store through a temporary.
+    fn register_expression(&self, expr: &Expression) -> bool {
+        use boa_ast::expression::operator::binary::BinaryOp;
+        let simple = |e: &Expression| {
+            matches!(e.flatten(), Expression::Literal(_)) || self.local_operand(e).is_some()
+        };
+        simple(expr)
+            || matches!(expr.flatten(),Expression::Binary(op)
+            if matches!(op.op(),BinaryOp::Arithmetic(_)|BinaryOp::Bitwise(_))
+            && simple(op.lhs()) && simple(op.rhs()))
+    }
+
+    fn local_update(&mut self, index: u32, assign: &Assign) -> bool {
+        use crate::vm::opcode::{BytecodeEmitter, RegisterOperand};
+        if !self.register_expression(assign.rhs()) {
+            return false;
+        }
+        let emit: fn(&mut BytecodeEmitter, RegisterOperand, RegisterOperand, RegisterOperand) =
+            match assign.op() {
+                AssignOp::Add => BytecodeEmitter::emit_add,
+                AssignOp::Sub => BytecodeEmitter::emit_sub,
+                AssignOp::Mul => BytecodeEmitter::emit_mul,
+                AssignOp::Div => BytecodeEmitter::emit_div,
+                AssignOp::Mod => BytecodeEmitter::emit_mod,
+                AssignOp::Exp => BytecodeEmitter::emit_pow,
+                AssignOp::And => BytecodeEmitter::emit_bit_and,
+                AssignOp::Or => BytecodeEmitter::emit_bit_or,
+                AssignOp::Xor => BytecodeEmitter::emit_bit_xor,
+                AssignOp::Shl => BytecodeEmitter::emit_shift_left,
+                AssignOp::Shr => BytecodeEmitter::emit_shift_right,
+                AssignOp::Ushr => BytecodeEmitter::emit_unsigned_shift_right,
+                _ => return false,
+            };
+        let mut compiler = self.position_guard(assign);
+        compiler.compile_expr_operand(assign.rhs(), |compiler, right| {
+            emit(&mut compiler.bytecode, index.into(), index.into(), right)
+        });
+        true
+    }
+
     /// In a discarded simple store neither the result nor the base needs
     /// a copy when the RHS is an immediate literal or an initialized local
     /// register. Arbitrary expressions must preserve the base before they
     /// run, including assignments, computed keys and calls into JS.
     pub(crate) fn try_discarded_store(&mut self, assign: &Assign) -> bool {
-        if self.in_with || assign.op() != AssignOp::Assign {
+        if self.in_with {
             return false;
         }
         if let Ok(Access::Variable { name }) = Access::from_assign_target(assign.lhs()) {
@@ -56,8 +99,14 @@ impl ByteCompiler<'_> {
                 && let Some(&index) = self.local_binding_registers.get(&binding)
                 && self.lexical_scope.set_mutable_binding(name).is_ok()
             {
+                if assign.op() != AssignOp::Assign {
+                    return self.local_update(index, assign);
+                }
                 return self.direct_local_value(index, assign.rhs());
             }
+            return false;
+        }
+        if assign.op() != AssignOp::Assign {
             return false;
         }
         let Ok(Access::Property {
@@ -67,6 +116,19 @@ impl ByteCompiler<'_> {
             return false;
         };
         let PropertyAccessField::Const(name) = access.field() else {
+            if let PropertyAccessField::Expr(expr) = access.field()
+                && let Some(key) = self.local_operand(expr)
+                && let Some(base) = self.local_operand(access.target())
+                && self.register_expression(assign.rhs())
+            {
+                let mut compiler = self.position_guard(assign);
+                compiler.compile_expr_operand(assign.rhs(), |compiler, value| {
+                    compiler
+                        .bytecode
+                        .emit_set_property_by_value(value, key, base, base);
+                });
+                return true;
+            }
             return false;
         };
         let rhs = assign.rhs().flatten();

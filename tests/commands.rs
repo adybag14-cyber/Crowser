@@ -15762,3 +15762,372 @@ fn inherited_setters_recheck_mutated_owners_proxies_and_new_own_fields() {
         ])
     );
 }
+
+#[test]
+fn positioned_controls_stretch_with_opposing_insets_while_images_retain_natural_size() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>body{margin:0}article{position:relative;width:150px;height:100px}article>*{position:absolute;margin:0;box-sizing:border-box;inset:3px;width:auto;height:auto;}</style><article><input type=text><input type=button><input type=checkbox><input type=radio><input type=image><input type=color><input type=date><input type=range><input type=search><input type=file><img><canvas width=40 height=30></canvas><select><option>A</option></select><textarea></textarea><progress></progress><meter></meter></article>"#,
+        "--script",
+        r#"
+        [...document.querySelectorAll('article>*')].map(e=>[e.type||e.localName,e.offsetWidth,e.offsetHeight])
+    "#,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            ["text", 144, 94],
+            ["button", 144, 94],
+            ["checkbox", 144, 94],
+            ["radio", 144, 94],
+            ["image", 144, 94],
+            ["color", 144, 94],
+            ["date", 144, 94],
+            ["range", 144, 94],
+            ["search", 144, 94],
+            ["file", 144, 94],
+            ["img", 0, 0],
+            ["canvas", 40, 30],
+            ["select-one", 144, 94],
+            ["textarea", 144, 94],
+            ["progress", 144, 94],
+            ["meter", 144, 94]
+        ])
+    );
+}
+
+#[test]
+fn indexed_numeric_loops_preserve_view_bounds_conversion_and_traps() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r#"<body>"#,
+        "--script",
+        r#"
+        (()=>{
+           function update(view,n,i=1){view[i]=n;return view[i]}
+           const arrays=[Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array,Uint32Array,Float32Array,Float64Array];
+           const conversions=arrays.map(Type=>{
+               const all=new Type(4),v=all.subarray(1,3);
+               const x=update(v,-257),y=update(v,65538);
+               update(v,7,5);
+               return [x,y,all[0],all[3],v[5]===undefined];
+           });
+           let value=9,count=0;
+           const invalid={valueOf(){count++;throw new Error('stop')}};
+           try{value+=invalid}catch{}
+           const clamped=new Uint8ClampedArray(3);
+           update(clamped,2.5);
+           let big;
+           try{update(new BigInt64Array(2),4)}catch(e){big=e.name}
+           const trace=[],proxy=new Proxy(new Int32Array(4),{
+             set(t,k,v){trace.push('write');t[k]=v;return true},
+             get(t,k){trace.push('read');return t[k]}
+           });
+           const wrote=update(proxy,51);
+           let sum=0,scale=13;
+           const bytes=new Uint8Array(16);
+           for(let i=0;i<bytes.length;i++){sum+=i*scale;bytes[i]=sum&255;}
+           let f=4n;f+=3n;f*=f;
+           return [conversions,value,count,clamped[1],big,trace,wrote,bytes[15],sum,String(f)];
+        })()
+    "#,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            [
+                [-1, 2, 0, 0, true],
+                [255, 2, 0, 0, true],
+                [0, 255, 0, 0, true],
+                [-257, 2, 0, 0, true],
+                [65279, 2, 0, 0, true],
+                [-257, 65538, 0, 0, true],
+                [4_294_967_039u32, 65538, 0, 0, true],
+                [-257, 65538, 0, 0, true],
+                [-257, 65538, 0, 0, true]
+            ],
+            9,
+            1,
+            2,
+            "TypeError",
+            ["write", "read"],
+            51,
+            24,
+            1560,
+            "49"
+        ])
+    );
+}
+
+#[test]
+fn imported_rules_follow_prior_layer_order_before_inline_scripts() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+@layer low, high;
+@import "data:text/css,p%7Bcolor%3Ared%7D" layer(high);
+@import "data:text/css,p%7Bcolor%3Ablue%7D" layer(low);
+</style><p>a</p><script>self.readAtParse=getComputedStyle(document.querySelector('p')).color</script>"#,
+        "--script",
+        r#"
+        [self.readAtParse,getComputedStyle(document.querySelector('p')).color]
+    "#,
+    ]);
+    assert_eq!(result, json!(["rgb(255, 0, 0)", "rgb(255, 0, 0)"]));
+}
+
+#[test]
+fn scoped_import_respects_start_and_end_boundaries() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>@import "data:text/css,.x%7Bpadding-left%3A11px%7D" scope((.start) to (.stop));</style><main class=start><div class=x>a</div><aside class=stop><div class=x>b</div></aside></main><div class=x>c</div>"#,
+        "--script",
+        r#"
+        [...document.querySelectorAll('.x')].map(x=>getComputedStyle(x).paddingLeft)
+    "#,
+    ]);
+    assert_eq!(result, json!(["11px", "0px", "0px"]));
+}
+
+#[test]
+fn conditional_imports_reject_late_rules_and_keep_media_constraints() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>@import "data:text/css,p%7Bmargin-left%3A15px%7D" supports(display:block) screen;
+@import "data:text/css,p%7Bmargin-left%3A31px%7D" print;
+p{padding-top:3px}
+@import "data:text/css,p%7Bmargin-left%3A50px%7D";
+</style><p>a</p>"#,
+        "--script",
+        r#"
+        getComputedStyle(document.querySelector('p')).marginLeft
+    "#,
+    ]);
+    assert_eq!(result, json!("15px"));
+}
+
+#[test]
+fn fragment_updates_fire_popstate_before_queued_hash_changes() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r#"<body>"#,
+        "--script",
+        r##"
+        (async()=>{
+           const list=[],base=history.length;
+           window.onpopstate=e=>list.push(["pop",location.hash,e.state,e.isTrusted,e.cancelable]);
+           window.onhashchange=e=>list.push(["hash",new URL(e.oldURL).hash,new URL(e.newURL).hash]);
+           location.hash="one";
+           location.hash="one";
+           const mark=list.length;
+           location.hash="two";
+           const count=list.length;
+           location.hash="";
+           const empty=[location.href.endsWith("#"),list.length];
+           await new Promise(resolve=>setTimeout(resolve,30));
+           return [list,mark,count,empty,history.length-base];
+        })()
+    "##,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            [
+                ["pop", "#one", null, true, false],
+                ["pop", "#two", null, true, false],
+                ["pop", "", null, true, false],
+                ["hash", "", "#one"],
+                ["hash", "#one", "#two"],
+                ["hash", "#two", ""]
+            ],
+            1,
+            2,
+            [true, 3],
+            3
+        ])
+    );
+}
+
+#[test]
+fn repeated_link_clicks_preserve_history_length_and_avoid_duplicate_hash_changes() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r#"<a href='#foo'>foo</a>"#,
+        "--script",
+        r##"
+        (async()=>{
+            const events=[],begin=history.length;
+            window.onpopstate=e=>events.push(["pop",e.state,location.hash]);
+            onhashchange=e=>events.push(["hash",new URL(e.newURL).hash]);
+            location.hash="";const empty=location.href;
+            location.hash="#";const pound=location.href;
+            location.hash="#foo";const a=events.length;
+            history.replaceState(77,"");
+            document.querySelector("a").click();
+            const after=[events.length,history.state,history.length-begin];
+            location.hash="#foo";
+            await new Promise(resolve=>setTimeout(resolve,40));
+            return [empty,pound,a,after,events];
+        })()
+    "##,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            "about:blank",
+            "about:blank",
+            1,
+            [2, 77, 1],
+            [
+                ["pop", null, "#foo"],
+                ["pop", null, "#foo"],
+                ["hash", "#foo"]
+            ]
+        ])
+    );
+}
+
+#[test]
+fn import_rules_keep_independent_live_children_and_unlink_removed_sheets() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<!doctype html><style>@import url("data:text/css,p%7Bcolor%3Ared%7D");
+@import url("data:text/css,p%7Bcolor%3Ared%7D") screen;</style><p>color</p>"###,
+        "--script",
+        r###"
+        (()=>{
+           const main=document.querySelector('style').sheet,p=document.querySelector('p');
+           const color=()=>getComputedStyle(p).color;
+           const a=main.cssRules[0],b=main.cssRules[1];
+           const child=b.styleSheet;
+           const out=[a.type,a.constructor.name,a instanceof CSSRule,child!==a.styleSheet,
+             child===b.styleSheet,child.ownerRule===b,child.parentStyleSheet===main,
+             child.ownerNode===null,b.media===b.media,b.media.mediaText,
+             child.cssRules.length,color()];
+           child.insertRule('p{color:green}',child.cssRules.length);
+           out.push(color(),a.styleSheet.cssRules.length,child.cssRules.length);
+           main.deleteRule(1);
+           out.push(child.parentStyleSheet===null,b.parentStyleSheet===null,main.cssRules.length,color());
+           try {main.insertRule("body{}",0)}catch(e){out.push(e.name)}
+           return out;
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            3,
+            "CSSImportRule",
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            "screen",
+            1,
+            "rgb(255, 0, 0)",
+            "rgb(0, 128, 0)",
+            1,
+            2,
+            true,
+            true,
+            1,
+            "rgb(255, 0, 0)",
+            "HierarchyRequestError"
+        ])
+    );
+}
+
+#[test]
+fn cssom_import_insertions_preserve_the_parent_and_constructed_sheet_rules() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (()=>{
+            const el=document.createElement('style');document.head.appendChild(el);
+            const sheet=el.sheet, spec='@import url("data:text/css,") layer(theme) screen;';
+            const at=sheet.insertRule(spec);
+            const r=sheet.cssRules[at], c=r.styleSheet;
+            let rejected='';
+            try{new CSSStyleSheet().insertRule(spec)}catch(e){rejected=e.name}
+            return [at, r.layerName, r.media.mediaText, c.parentStyleSheet===sheet,c.ownerRule===r,rejected];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([0, "theme", "screen", true, true, "SyntaxError"])
+    );
+}
+
+#[test]
+fn media_and_page_assignments_forward_to_the_live_declaration_objects() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<!doctype html><style>@import url("data:text/css,p%7Bcolor%3Ared%7D") print; @page :first {margin-top:2px}</style><p>Hello</p>"###,
+        "--script",
+        r###"
+        (()=>{
+        const [imported,page]=document.styleSheets[0].cssRules,p=document.querySelector("p");
+        const media=imported.media;
+        const out=[getComputedStyle(p).color,media.mediaText];
+        imported.media="screen";
+        out.push(getComputedStyle(p).color,media===imported.media,media.mediaText);
+        page.style="margin-top: 10px;";
+        out.push(page.constructor.name,page.selectorText,page.style.cssText,page.style===page.style);
+        page.selectorText=":left";
+        out.push(page.selectorText);
+        return out;})()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            "rgb(0, 0, 0)",
+            "print",
+            "rgb(255, 0, 0)",
+            true,
+            "screen",
+            "CSSPageRule",
+            ":first",
+            "margin-top: 10px;",
+            true,
+            ":left"
+        ])
+    );
+}
+
+#[test]
+fn custom_upgrades_still_invalidate_defined_style_and_geometry() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<!doctype html><style>counter-box{display:block;height:10px}counter-box:defined{height:24px}</style><counter-box></counter-box><div></div>"###,
+        "--script",
+        r###"
+        (()=>{
+           class CounterBox extends HTMLElement{}
+           const box=document.querySelector('counter-box'), normal=document.querySelector('div');
+           const current=()=>[box.matches(':defined'),box.offsetHeight,normal.matches(':defined')];
+           const first=current();
+           customElements.define('counter-box',CounterBox);
+           return [first,current(),box instanceof CounterBox];
+        })()
+    "###,
+    ]);
+    assert_eq!(result, json!([[false, 10, true], [true, 24, true], true]));
+}

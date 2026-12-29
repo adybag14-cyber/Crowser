@@ -137,7 +137,7 @@ impl LayoutTree {
         TaffyStyloStyle(
             &*b.style,
             self.axes,
-            b.kind == BoxKind::Replaced,
+            b.kind == BoxKind::Replaced && !b.positioned_control,
             self.collapsed.get(&id).copied(),
             if b.kind == BoxKind::Replaced
                 && b.style
@@ -1192,7 +1192,8 @@ impl LayoutTree {
             width: (container.width - border.left - border.right).max(0.0),
             height: (container.height - border.top - border.bottom).max(0.0),
         };
-        let replaced = self.boxes[child].kind == BoxKind::Replaced;
+        let replaced =
+            self.boxes[child].kind == BoxKind::Replaced && !self.boxes[child].positioned_control;
         let rtl = self.boxes[child]
             .parent
             .is_some_and(|p| !self.boxes[p].style.writing_mode.is_bidi_ltr());

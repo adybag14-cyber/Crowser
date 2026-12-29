@@ -190,10 +190,11 @@ fn get_by_value<const PUSH_KEY: bool>(
         && let Some(index) = context.vm.get_register(key.into()).as_i32()
         && index >= 0
         && let Some(Some(value)) = context.vm.get_register(object.into()).with_object(|array| {
-            if !array.is_array() {
-                return None;
+            if array.is_array() {
+                array.borrow().properties().get_dense_property(index as u32)
+            } else {
+                crate::builtins::typed_array::TypedArray::register_read(array, index as u32)
             }
-            array.borrow().properties().get_dense_property(index as u32)
         })
     {
         context.vm.set_register(dst.into(), value);

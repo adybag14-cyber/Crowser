@@ -165,6 +165,9 @@ pub struct LayoutBox {
     pub(crate) cache: taffy::Cache,
     pub(crate) inline: Option<inline::InlineContext>,
     pub(crate) intrinsic: Intrinsic,
+    /// Leaf controls have intrinsic sizes but use normal inset stretching
+    /// when absolutely positioned. Images and canvas retain natural sizes.
+    pub(crate) positioned_control: bool,
     /// HTML cell/column spans. A row span of zero reaches the end of the row group.
     pub(crate) spans: (u16, u16),
     /// Document coordinates of the border box, filled after layout.

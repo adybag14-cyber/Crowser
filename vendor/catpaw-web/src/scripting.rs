@@ -1403,7 +1403,7 @@ fn parse<R>(cx: &mut Cx<'_>, run: impl FnOnce() -> R) -> R {
     for change in &changes {
         if let TreeChange::Inserted { node, .. } = *change {
             if page.dom.borrow().is_html_element(node, "style") {
-                stylesheets::style_inserted(page, node);
+                stylesheets::style_inserted(page, node, true);
             }
             if let Some(el) = page.dom.borrow().element(node) {
                 for attr in &el.attrs {
@@ -1984,6 +1984,8 @@ pub(crate) fn nodes_inserted(cx: &mut Cx<'_>, parent: NodeId, inserted: &[NodeId
         // Content added to a script element that has not run yet.
         if is_script(&dom, parent) {
             scripts.push(parent);
+        } else if dom.is_html_element(parent, "style") {
+            stylesheets::style_text_changed(cx.page, parent);
         }
         for &node in inserted {
             for n in dom.traverse(node) {
@@ -2035,7 +2037,7 @@ pub(crate) fn nodes_inserted(cx: &mut Cx<'_>, parent: NodeId, inserted: &[NodeId
     crate::forms::options_changed(cx.page, inserted);
     for link in links {
         if cx.dom().is_html_element(link, "style") {
-            stylesheets::style_inserted(cx.page, link);
+            stylesheets::style_inserted(cx.page, link, false);
         }
         stylesheets::link_changed(cx.page, link, false);
     }
@@ -2056,6 +2058,11 @@ pub(crate) fn nodes_inserted(cx: &mut Cx<'_>, parent: NodeId, inserted: &[NodeId
 pub(crate) fn character_data_changed(cx: &Cx<'_>, node: NodeId) {
     let script = {
         let dom = cx.dom();
+        if let Some(parent) = dom.parent(node)
+            && dom.is_html_element(parent, "style")
+        {
+            stylesheets::style_text_changed(cx.page, parent);
+        }
         dom.parent(node)
             .filter(|&p| is_script(&dom, p) && dom.is_connected(p))
     };

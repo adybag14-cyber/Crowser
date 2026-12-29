@@ -13,6 +13,9 @@ cargo test --locked -j 2
 cargo build --locked --release -j 2
 export CROWSER="$(pwd)/target/release/crowser"
 python3 tests/automation.py "$CROWSER"
+python3 -B tests/stylesheet_imports.py "$CROWSER"
+python3 -B tests/stylesheet_origins.py "$CROWSER"
+python3 -B tests/indexed_db.py "$CROWSER"
 ```
 
 The Rust tests launch the compiled binary and check DOM changes, timers, forms, metadata, nested extraction, link resolution, Markdown, CSV, screenshots, PDF structure, batch order and failure codes. The Python script uses loopback fixtures, a test-only bearer token and a simulated compatible API endpoint. It needs no model account.

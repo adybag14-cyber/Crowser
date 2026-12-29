@@ -6380,6 +6380,8 @@ fn read_origin(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsV
 }
 
 const CSS_GROUPS: &[&str] = &[
+    "CSSImportRule",
+    "CSSPageRule",
     "CSSKeyframesRule",
     "CSSPropertyRule",
     "CSSViewTransitionRule",
@@ -6465,6 +6467,23 @@ fn group_class(ctx: &mut Context, name: &'static str) -> JsResult<JsValue> {
     let declaration = rt.constructors.borrow()[I::CSSStyleDeclaration as usize]
         .clone()
         .ok_or_else(illegal_invocation)?;
+    let import = NativeFunction::from_copy_closure(|_, args, ctx| {
+        let value = arg(args, 0);
+        let id = object_from_js(value, I::CSSRule, ctx)?;
+        let key = string_from_js(arg(args, 1), ctx)?;
+        if key == "media"
+            && let Some(old) = cached(value, "media", ctx)
+        {
+            return Ok(old);
+        }
+        let result = with_cx(ctx, |cx| catpaw_web::cssom::import_property(cx, id, &key));
+        let output = ret(result, ctx)?;
+        if key == "media" {
+            cache(value, "media", &output, ctx);
+        }
+        Ok(output)
+    });
+    let import = function(ctx, import, "importProperty", 2, false);
     let classes = extension_call(
         ctx,
         include_str!("extensions/css-rules.js"),
@@ -6477,6 +6496,7 @@ fn group_class(ctx: &mut Context, name: &'static str) -> JsResult<JsValue> {
             keyframe.into(),
             property.into(),
             declaration.into(),
+            import.into(),
         ],
     )?
     .as_object()

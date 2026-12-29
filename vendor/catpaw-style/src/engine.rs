@@ -419,6 +419,16 @@ impl StyleEngine {
         sheets: &[(u64, &str)],
         roots: &HashMap<u64, NodeId>,
     ) -> bool {
+        self.set_document_stylesheets(sheets, roots, &HashMap::new())
+    }
+
+    /// Load each stylesheet with its own final URL when available.
+    pub fn set_document_stylesheets(
+        &mut self,
+        sheets: &[(u64, &str)],
+        roots: &HashMap<u64, NodeId>,
+        bases: &HashMap<u64, Url>,
+    ) -> bool {
         let unchanged = sheets.len() == self.author_sheets.len()
             && sheets
                 .iter()
@@ -454,7 +464,11 @@ impl StyleEngine {
                         css,
                         Origin::Author,
                         &lock,
-                        &self.url_data,
+                        bases
+                            .get(&key)
+                            .map(|url| UrlExtraData(Arc::new(url.clone())))
+                            .as_ref()
+                            .unwrap_or(&self.url_data),
                         self.quirks_mode,
                         roots.get(&key).copied(),
                     )
@@ -479,7 +493,11 @@ impl StyleEngine {
                         css,
                         Origin::Author,
                         &lock,
-                        &self.url_data,
+                        bases
+                            .get(&key)
+                            .map(|url| UrlExtraData(Arc::new(url.clone())))
+                            .as_ref()
+                            .unwrap_or(&self.url_data),
                         self.quirks_mode,
                         roots.get(&key).copied(),
                     );

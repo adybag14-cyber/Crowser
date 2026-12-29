@@ -135,3 +135,30 @@ python3 -B bench/js/paired_interactions.py --before "$before" --after "$after" -
 ```
 
 Use the isolated loopback lab with [transport.mjs](transport.mjs), [workloads.mjs](workloads.mjs) and the original [interactions.mjs](interactions.mjs) alongside the generated driver. The generator and runner require new output paths.
+
+## Typed arrays and assignments
+
+Keep this diagnostic separate from the primary language comparison. In the isolated lab run the same Test262 revision and driver on the dev.12 baseline and each candidate. Set `BINARY`, `SUITE` and `VERSION` to the executable, Test262 root and version label. The checker requires identical file and mode pairs, identical exclusions, and browser hashes matching the two interaction reports.
+
+```sh
+python3 -B bench/js/test262_scripts.py "$BINARY" "$SUITE" "bench/js/$VERSION/numeric-262.json.gz" \
+  built-ins/TypedArray/prototype/at built-ins/TypedArray/prototype/set language/expressions/compound-assignment \
+  language/expressions/assignment language/expressions/left-shift language/expressions/right-shift \
+  language/expressions/bitwise-xor language/expressions/bitwise-and language/expressions/bitwise-or
+python3 -B bench/js/numeric_report.py "$VERSION"
+python3 -B bench/js/numeric_report.py "$VERSION" --check
+```
+
+## Controller round trips
+
+The supplementary [driver](round_trips.mjs) runs each non-screenshot interaction in a fresh Crowser tab for each series and mode. It warms up twice, rotates the mode order and records the elapsed wall time per operation in milliseconds. Every geometry or calculation result is checked against the same fixture as the interaction trial. The modes answer different questions and are not replacements for the three-browser timings.
+
+- In the checked mode each request is followed by a separate verification of every row outside the timer.
+- In the separate mode each operation uses its own request, with one final row verification.
+- In the batch mode a single request runs all operations in the tab and returns every result, with one final row verification.
+
+Use the same isolated loopback lab and dependencies as the interaction trial. The final three arguments are the first input, operations per series and number of series. Six series balance the mode order.
+
+```sh
+node bench/js/round_trips.mjs "$BINARY" "bench/js/$VERSION/round-trips.json" 1001 12 6
+```

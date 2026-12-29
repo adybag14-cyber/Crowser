@@ -180,6 +180,20 @@ fn without_fragment(url: &Url) -> Url {
     url
 }
 
+/// Dispatch synchronously after applying the new entry. Keep all
+/// history borrows out of listener execution, including reentrant pushes.
+pub(crate) fn fire_popstate(cx: &mut Cx<'_>, state: Value) {
+    let mut event = events::Event::new("popstate", false, false, cx.page.clock.peek());
+    event.iface = InterfaceId::PopStateEvent;
+    event.trusted = true;
+    event.data = EventData::PopState {
+        state,
+        has_ua_visual_transition: false,
+    };
+    let event = cx.page.alloc(event);
+    events::dispatch(cx, EventTargetRef::Window, event);
+}
+
 /// Fires `hashchange` at the window.
 pub(crate) fn fire_hashchange(cx: &mut Cx<'_>, old_url: &Url, new_url: &Url) {
     let mut event = events::Event::new("hashchange", false, false, cx.page.clock.peek());
@@ -311,15 +325,7 @@ fn traverse_local(cx: &mut Cx<'_>, delta: i32) {
     set_document_url(cx, &new_url);
     crate::fragment::navigate(cx, restore && scroll.is_none());
 
-    let mut event = events::Event::new("popstate", false, false, cx.page.clock.peek());
-    event.iface = InterfaceId::PopStateEvent;
-    event.trusted = true;
-    event.data = EventData::PopState {
-        state,
-        has_ua_visual_transition: false,
-    };
-    let event = cx.page.alloc(event);
-    events::dispatch(cx, EventTargetRef::Window, event);
+    fire_popstate(cx, state);
 
     if restore
         && let Some(position) = scroll
