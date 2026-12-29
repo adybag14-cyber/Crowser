@@ -963,3 +963,7 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Measure [resident memory](bench/js/0.3.2-dev.1/MEMORY.md) and [paired timings](bench/js/0.3.2-dev.1/PAIRED-INTERACTIONS.md) under repeated DOM replacement and framework work.
 - [ ] Check JSON aggregation after the observed slowdown. Repeat the 20 framework timings and the six memory workloads on the next optimized engine.
 - [ ] Verify complete coverage and strict parity against both references before claiming a lead.
+
+- [x] Check 234 resource-management built-in cases and compare the same 419 WebDriver subtests on two local builds.
+- [x] Keep local data separate from the published run and produce independently verifiable reports.
+- [ ] Check local print, crash and accessibility outcomes alongside the named Test262 and testharness results. Count each URL once per engine.

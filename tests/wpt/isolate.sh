@@ -23,6 +23,11 @@ for folder in /mnt /home /tmp /run/user; do
 done
 ip link set lo up
 ulimit -c 0
+if [[ $2 == print-reftest ]]; then
+    exec setpriv --reuid=nobody --regid=nogroup --clear-groups --no-new-privs env -i \
+        PATH="/opt/python-3.12.13/bin:/usr/bin:/bin" HOME=/tmp TMPDIR=/tmp LANG=C.UTF-8 \
+        ./tools-venv/bin/python3 -B dashboard_print.py "$@"
+fi
 exec setpriv --reuid=nobody --regid=nogroup --clear-groups --no-new-privs env -i \
     PATH="/opt/python-3.12.13/bin:/usr/bin:/bin" HOME=/tmp TMPDIR=/tmp LANG=C.UTF-8 \
     ./node run.cjs "$@"

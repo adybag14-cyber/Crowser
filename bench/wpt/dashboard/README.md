@@ -40,3 +40,35 @@ Local tests use a headless browser, direct navigation, the WPT server and an iso
 The direct harness records each named test and its status. It uses the standard 10-second or 60-second harness timeout and three seconds for result collection. A complete harness pass requires at least one subtest and no failed subtests, along with an OK harness status. The CLI has a 1 GiB address-space limit and a parent deadline. A missing report does not receive credit. The runner retains HTTP/3 cases as unavailable. It has no testdriver action bridge. The reference inventory flags driver-dependent pages. Comparisons must account for these limitations even when a page returns an apparently successful report.
 
 The full inventory includes print, WebDriver and accessibility cases regardless of executor support. They require separate executors. All local results remain separate from the [public dashboard](https://wpt.fyi/).
+
+## Print and protocol runs
+
+The preparation script installs a [wptrunner product plugin](../../../tests/wpt/product/crowser_product.py) with distinct names for each engine. The standard WebDriver and accessibility executors run the upstream Python tests inside the same kind of local namespace. Each server allows one session for this comparison. WPT decides the result of every test. The wrapper disables automatic restarts after ordinary assertion failures and captures the standard WPT report. A nonzero exit can mean unexpected results. Inspect the report for completeness before using it.
+
+The Linux accessibility fixture also needs AT-SPI, a private D-Bus session, the AT-SPI and freedesktop typelibs and the Python bindings in `suite/tools/wptrunner/requirements_platform_accessibility.txt`. Install the platform packages before setting up that environment. A headless executable that exports no application to the accessibility bus can fail during setup. Preserve those errors.
+
+The [print runner](../../../tests/wpt/dashboard_print.py) uses 5 × 3 inch paper, half-inch margins, backgrounds, the specified page ranges and 96 dpi rasterization for both engines. Both produce their own PDF pages. The local comparison uses PDFium. Upstream wptrunner uses PDF.js. A pass where the selected output is completely white is flagged independently.
+
+```sh
+cd /srv/crowser-wpt
+sudo ./isolate.sh candidate print-reftest rust-print-reftest 4
+sudo ./run_product.sh candidate wdspec rust-wdspec 5
+sudo ./run_product.sh candidate aamtest rust-aamtest 4
+```
+
+For the complete inventory, run all seven groups with both binaries and a consistent prefix per binary, for example `rust-test262`, `rust-testharness` and `rust-reftest`. Use the same process counts per group. The runner stores the raw files under `results/`. Keep the result files local.
+
+## Verification
+
+From the Crowser checkout, the collector validates browser identities, execution scripts and the selection, rejects duplicate, missing and foreign IDs, and writes compressed local records. It does not consult Chrome outcomes when evaluating a local test. The comparison then joins these with the published Chrome names using the exact URL, name and occurrence number. The output reports both observed totals and scores against the common Chrome list. Rerun each command with `--check` to verify saved evidence. Use `--groups` to report explicitly selected complete groups during a long run.
+
+```sh
+lab=/srv/crowser-wpt
+python3.12 -B tests/wpt/dashboard_collect.py --lab "$lab" --product blood --version 0.1.12 --binary "$lab/blood-browser" --label blood
+version=$("$lab/candidate" version | awk '{print $2}')
+python3.12 -B tests/wpt/dashboard_collect.py --lab "$lab" --product crowser --version "$version" --binary "$lab/candidate" --label rust
+python3.12 -B tests/wpt/dashboard_compare.py --lab "$lab" --candidate "$version" --output dist/local-wpt
+python3.12 -B tests/wpt/dashboard_compare.py --lab "$lab" --candidate "$version" --output dist/local-wpt --check --require-lead
+```
+
+The lead check requires all seven categories and a higher score than each control on both complete URLs and matching named subtests. The separate `--require-coverage` check fails if either control passed any URL that Crowser missed. A full report here is still a local comparison with a public reference.

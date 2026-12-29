@@ -1067,3 +1067,9 @@ Named lookups allocate inline cache storage on demand. A missing property can be
 ### DOM wrapper lifetime and memory
 
 A DOM node can remain accessible from native lists after its wrapper is no longer needed by JavaScript. The runtime considers only unshared ordinary wrappers that retain their original prototype and have no observable changes or weak handles. It removes eligible detached wrappers from the identity cache in batches. The node arena remains live. Document data occupies a separate allocation so small nodes no longer reserve space for document fields. See [the three-process runs](bench/js/0.3.2-dev.1/MEMORY.md) for measured effects and [the direct timing pairs](bench/js/0.3.2-dev.1/PAIRED-INTERACTIONS.md) for the JSON regression.
+
+### Explicit resource management and WebDriver
+
+The Rust VM supplies DisposableStack, AsyncDisposableStack, SuppressedError and the iterator disposal methods. Each entry stores the method selected at registration time. Disposal releases the mutable borrow before calling user code and retains the exception chain. Async disposal uses promise reactions and ignores the return value of a synchronous fallback. The new built-ins are separate from parser support for using declarations.
+
+The external wptrunner product starts Crowser’s WebDriver process and dispatches upstream executors. The HTTP handshake validates every candidate in firstMatch before selecting the first compatible entry. The returned browser name and version identify Crowser. The WebDriver endpoint sends the protocol’s specified response headers. Other endpoints retain their existing headers. Closing a window no longer implicitly selects another window. References include a tab and a frame. The browser still handles JavaScript dialogs without pausing the interpreter. Navigation and script work remain bounded by the host’s execution limits.

@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "wptrunner-crowser"
+version = "0.1.0"
+description = "WPT products for Crowser and the independent Blood Browser control"
+requires-python = ">=3.10"
+
+[project.entry-points."wptrunner.products"]
+crowser = "crowser_product:crowser"
+blood = "crowser_product:blood"
+
+[tool.setuptools]
+py-modules = ["crowser_product"]

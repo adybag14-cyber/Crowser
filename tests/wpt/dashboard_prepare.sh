@@ -12,7 +12,11 @@ case "$(dirname "$lab")" in /var/local|/srv) ;; *) echo "Choose a new directory 
 test ! -e "$lab"
 mkdir "$lab"
 cd "$lab"
-cp "$here"/{run.cjs,isolate.sh} .
+cp "$here"/{run.cjs,isolate.sh,dashboard_print.py} .
+mkdir product
+cp "$here"/product/{crowser_product.py,start_product.py,record.py,pyproject.toml} product/
+cp "$here"/product/run_product.sh .
+chmod +x run_product.sh
 cp "$here/dashboard_reporter.js" testharnessreport.js
 cp -R "$here/tlsclose" .
 chmod +x isolate.sh
@@ -53,6 +57,10 @@ verify 7f71e751014e2b694ecf3f5621f1f8046a73c926a64e1019271c3500f988557e png.mjs
 (echo '127.0.0.1 localhost'; grep '^127' wpt-hosts) >hosts
 printf '%s\n' "/resources/testharnessreport.js, $PWD" >aliases
 echo '{"check_subdomains":false,"logging":{"level":"critical"}}' >config.json
+"$python" -B -m venv tools-venv
+tools-venv/bin/python3 -B -m pip install --no-cache-dir -r suite/tools/wptrunner/requirements.txt \
+    'pypdfium2==5.16.1' 'setuptools>=68'
+tools-venv/bin/python3 -B -m pip install --no-cache-dir --no-build-isolation --no-deps ./product
 ./candidate version
 ./blood-browser version
 sha256sum candidate blood-browser list.json run.cjs testharnessreport.js
