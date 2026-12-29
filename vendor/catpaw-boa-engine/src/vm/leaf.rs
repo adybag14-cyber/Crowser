@@ -114,11 +114,30 @@ impl Program {
         {
             return None;
         }
-        let mut offsets = ArrayVec::<usize, MAX_STEPS>::new();
+        // One bytecode instruction may expand into more than one step.
+        // Only original instruction boundaries are legal branch targets.
+        let mut offsets = ArrayVec::<(usize, usize), MAX_STEPS>::new();
         let mut steps = Vec::new();
         let raw = |address: Address| address.as_u32() as usize;
         for (pc, opcode, inst) in InstructionIterator::new(&code.bytecode) {
-            offsets.try_push(pc).ok()?;
+            offsets.try_push((pc, steps.len())).ok()?;
+            if let I::GetArgumentPair {
+                index,
+                first,
+                second,
+            } = inst
+            {
+                let i = usize::from(index);
+                if steps.len() + 2 > MAX_STEPS {
+                    return None;
+                }
+                steps.push(Step::Arg(first, i));
+                steps.push(Step::Arg(second, i + 1));
+                continue;
+            }
+            if steps.len() >= MAX_STEPS {
+                return None;
+            }
             steps.push(match inst {
                 I::GetArgument { index, dst } => Step::Arg(dst, index.into()),
                 I::Move { src, dst } => Step::Copy(dst, src),
@@ -171,7 +190,10 @@ impl Program {
         }
         for (i, step) in steps.iter_mut().enumerate() {
             if let Step::Jump(target) | Step::Branch(_, _, target) = step {
-                *target = offsets.binary_search(target).ok()?;
+                let index = offsets
+                    .binary_search_by_key(target, |&(address, _)| address)
+                    .ok()?;
+                *target = offsets[index].1;
                 if *target <= i {
                     return None;
                 }
@@ -539,5 +561,28 @@ impl Context {
         let code = f.codeblock();
         let program = code.leaf.get_or_init(|| Program::decode(code)).as_ref()?;
         NumericSort::prepare(code, program, items, self)
+    }
+}
+
+#[cfg(all(test, not(any(feature = "trace", feature = "fuzz"))))]
+mod tests {
+    use super::*;
+    use boa_parser::Source;
+
+    #[test]
+    fn paired_arguments_keep_numeric_sort_and_forward_branches_available() {
+        let ctx = &mut Context::default();
+        let cmp = ctx
+            .eval(Source::from_bytes("(a,b)=>a-b || b-a"))
+            .unwrap()
+            .as_object()
+            .unwrap();
+        let input: Vec<JsValue> = (0..64).map(JsValue::from).collect();
+        let plan = ctx
+            .numeric_sort(&cmp, &input)
+            .expect("eligible numeric comparator");
+        for (a, b) in [(0, 63), (55, 7), (22, 22)] {
+            assert_eq!(plan.compare(a, b, ctx).unwrap(), a.cmp(&b));
+        }
     }
 }
