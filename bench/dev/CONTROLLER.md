@@ -1,5 +1,11 @@
 # Browser client compatibility
 
+## 0.3.1-dev.11
+
+[Native 2136b4e](https://github.com/adybag14-cyber/Crowser/commit/2136b4e385aead52367ea9f5b9074a4951a675da) matched the [0.3.0 controller results](0.3.1-dev.11-protocol.json) on all 360 IDs, with 356 passes by default and 359 with local files enabled. Blood passed 345 and Chrome passed 359. The outstanding Puppeteer assertion with file access checks the browser identity.
+
+[Direct timing comparisons](../js/0.3.1-dev.11/PAIRED-INTERACTIONS.md) found faster row creation and template parsing than dev.10. [Svelte update, move and filter](../js/0.3.1-dev.11/PAIRED.md) also improved. The [three-browser comparison](../js/0.3.1-dev.11/FRAMEWORKS.md) continues to favor Blood and Chrome on every framework operation.
+
 ## 0.3.1-dev.10
 
 [Native 7eb24d7](https://github.com/adybag14-cyber/Crowser/commit/7eb24d745fc8ec7e48fc2646123e404a7156a5dd) kept [each of the controller results](0.3.1-dev.10-protocol.json) from 0.3.0. Crowser passed 356/360 with default permissions and 359/360 with explicit file access. Blood passed 345 and Chrome passed 359. The remaining assertion with file access checks the browser version and user agent.
