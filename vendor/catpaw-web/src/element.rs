@@ -2323,6 +2323,18 @@ pub(crate) fn reconcile_radio(cx: &Cx<'_>, id: NodeId) {
 pub(crate) fn control_moved(cx: &Cx<'_>, root: NodeId) {
     let nodes = {
         let d = cx.dom();
+        if d.node(root).is_text() {
+            return;
+        }
+        // A leaf with no form owner and at most one text child cannot
+        // contain controls. Check even a detached radio normally.
+        if d.element(root)
+            .is_some_and(|e| e.form_owner.is_none() && &*e.name.local != "input")
+            && d.first_child(root)
+                .is_none_or(|id| d.node(id).is_text() && d.last_child(root) == Some(id))
+        {
+            return;
+        }
         d.traverse(root)
             .filter(|&n| {
                 d.element(n).is_some_and(|e| {
@@ -2600,7 +2612,7 @@ impl web::HTMLScriptElementImpl for Web {
 
     fn set_text(cx: &mut Cx<'_>, this: NodeId, value: String) -> Fallible<()> {
         node::check(cx, this)?;
-        node::string_replace_all(cx, &value, this);
+        node::string_replace_all(cx, value, this);
         Ok(())
     }
 }
@@ -2613,7 +2625,7 @@ impl web::HTMLTitleElementImpl for Web {
 
     fn set_text(cx: &mut Cx<'_>, this: NodeId, value: String) -> Fallible<()> {
         node::check(cx, this)?;
-        node::string_replace_all(cx, &value, this);
+        node::string_replace_all(cx, value, this);
         Ok(())
     }
 }
@@ -2626,7 +2638,7 @@ impl web::HTMLAnchorElementImpl for Web {
 
     fn set_text(cx: &mut Cx<'_>, this: NodeId, value: String) -> Fallible<()> {
         node::check(cx, this)?;
-        node::string_replace_all(cx, &value, this);
+        node::string_replace_all(cx, value, this);
         Ok(())
     }
 }

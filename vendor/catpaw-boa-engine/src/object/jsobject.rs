@@ -75,6 +75,15 @@ impl WeakJsObject {
         weak
     }
 
+    /// Whether collection has cleared this handle. This test never
+    /// upgrades the object and does not extend its lifetime. Call deref
+    /// if a live value is needed.
+    #[must_use]
+    #[inline]
+    pub fn is_cleared(&self) -> bool {
+        !self.0.is_upgradable()
+    }
+
     /// Return the target if it is still alive, keeping it until the next
     /// ClearKeptObjects checkpoint. No user-defined property is consulted.
     pub fn deref(&self, context: &mut Context) -> Option<JsObject> {

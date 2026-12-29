@@ -78,6 +78,13 @@ fn set_by_name(
             }
         }
     }
+    if let Some(setter) = ic.inherited_setter(&object, object_borrowed.shape()) {
+        drop(object_borrowed);
+        let this = context.vm.get_register(receiver.into()).clone();
+        let arg = context.vm.get_register(value.into()).clone();
+        setter.call_owned(&this, [arg], context)?;
+        return Ok(());
+    }
     drop(object_borrowed);
     let name: PropertyKey = ic.name.clone().into();
     let receiver = context.vm.get_register(receiver.into()).clone();
@@ -97,6 +104,14 @@ fn set_by_name(
         let object_borrowed = object.borrow();
         let shape = object_borrowed.shape();
         ic.set(shape, slot);
+    } else if succeeded
+        && slot
+            .attributes
+            .contains(SlotAttributes::PROTOTYPE | SlotAttributes::FOUND | SlotAttributes::SET)
+    {
+        // Recompute the guard after an author setter has returned. It may
+        // have installed an own property or changed the prototype chain.
+        context.vm.frame().code_block.ic[usize::from(index)].remember_path(&object, &name);
     }
 
     Ok(())

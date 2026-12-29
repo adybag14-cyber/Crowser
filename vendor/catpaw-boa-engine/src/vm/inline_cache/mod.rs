@@ -36,6 +36,7 @@ pub(crate) struct CacheEntry {
 #[derive(Clone, Debug, Trace, Finalize)]
 struct LayoutGuard {
     shape: WeakShape,
+    shared_id: u32,
     #[unsafe_ignore_trace]
     address: usize,
     revision: u64,
@@ -45,6 +46,7 @@ impl LayoutGuard {
     fn capture(shape: &Shape) -> Self {
         Self {
             shape: shape.into(),
+            shared_id: shape.shared_layout_id(),
             address: shape.to_addr_usize(),
             revision: shape.revision(),
         }
@@ -52,6 +54,9 @@ impl LayoutGuard {
 
     #[inline]
     fn matches(&self, shape: &Shape) -> bool {
+        if self.shared_id != 0 {
+            return self.shared_id == shape.shared_layout_id();
+        }
         self.address == shape.to_addr_usize()
             && self.revision != u64::MAX
             && self.revision == shape.revision()
@@ -246,6 +251,43 @@ impl InlineCache {
             };
             current = next;
         }
+    }
+
+    /// Read the current setter from the guarded owner. Every object on a
+    /// cached write path must still use OrdinarySet. A changed receiver,
+    /// accessor, missing setter or exotic parent needs the full operation.
+    /// No object borrow is held while invoking the returned function.
+    pub(crate) fn inherited_setter(&self, object: &JsObject, shape: &Shape) -> Option<JsObject> {
+        let cache = self.path.borrow();
+        let path = cache.as_ref()?;
+        if !path.slot.attributes.has_set()
+            || !path.base.matches(shape)
+            || !object.ordinary_set_path()
+        {
+            return None;
+        }
+        let mut current = shape.prototype()?;
+        for (i, guard) in path.parents.iter().enumerate() {
+            if !current.ordinary_set_path() {
+                return None;
+            }
+            let next = {
+                let owner = current.try_borrow().ok()?;
+                if !guard.matches(owner.shape()) {
+                    return None;
+                }
+                if i + 1 == path.parents.len() {
+                    return owner
+                        .properties()
+                        .storage
+                        .get(path.slot.index as usize + 1)?
+                        .as_callable();
+                }
+                owner.shape().prototype()?
+            };
+            current = next;
+        }
+        None
     }
 
     /// Return a fresh data value or getter, never invoke JS with a live

@@ -294,6 +294,8 @@ pub struct Reused {
     pub reshaped: usize,
     /// Inline contexts that reused their previous line positions.
     pub kept_lines: usize,
+    /// Complete plain text records reused without rebuilding their runs.
+    pub kept_records: usize,
     /// Boxes whose layout was carried over and kept.
     pub laid_out: usize,
 }

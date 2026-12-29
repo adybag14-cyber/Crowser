@@ -476,11 +476,10 @@ impl web::DocumentImpl for Web {
                 data.and_then(|d| d.content_type.as_deref()) == Some("application/xhtml+xml");
             (is_html_document(&dom, this), xhtml)
         };
-        let local = if html {
-            local_name.to_ascii_lowercase()
-        } else {
-            local_name
-        };
+        let mut local = local_name;
+        if html {
+            local.make_ascii_lowercase();
+        }
         let (is, requested) = match options {
             web::StringOrElementCreationOptions::ElementCreationOptions(o) => {
                 (o.is, o.custom_element_registry)
@@ -840,7 +839,7 @@ impl web::DocumentImpl for Web {
                 t
             }
         };
-        node::string_replace_all(cx, &value, title);
+        node::string_replace_all(cx, value, title);
         Ok(())
     }
 

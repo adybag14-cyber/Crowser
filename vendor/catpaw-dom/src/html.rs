@@ -166,6 +166,9 @@ pub struct Sink {
     errors: RefCell<Vec<Cow<'static, str>>>,
     current_line: Cell<u64>,
     xml_cdata: Cell<bool>,
+    // Present only in the XML pipeline. The tree builder resolves but
+    // discards namespace declarations. Keep them for the DOM sink.
+    xml_declarations: Option<RefCell<Vec<Attribute>>>,
     patches: RefCell<std::collections::HashMap<NodeId, patch::Patch>>,
 }
 
@@ -192,6 +195,7 @@ impl Sink {
             errors: RefCell::new(Vec::new()),
             current_line: Cell::new(1),
             xml_cdata: Cell::new(false),
+            xml_declarations: None,
             patches: Default::default(),
         }
     }
@@ -207,6 +211,7 @@ impl Sink {
             errors: RefCell::new(Vec::new()),
             current_line: Cell::new(1),
             xml_cdata: Cell::new(false),
+            xml_declarations: None,
             patches: Default::default(),
         }
     }
@@ -287,6 +292,19 @@ impl TreeSink for Sink {
 
     fn create_element(&self, name: QualName, attrs: Vec<Attribute>, flags: ElementFlags) -> NodeId {
         self.with(|dom| {
+            // The XML parser presents namespace declarations before
+            // ordinary attributes, in declaration order within each group.
+            let attrs = if let Some(pending) = &self.xml_declarations {
+                let mut declarations = pending.take();
+                if declarations.is_empty() {
+                    attrs
+                } else {
+                    declarations.extend(attrs);
+                    declarations
+                }
+            } else {
+                attrs
+            };
             let mut data = ElementData::new(name, convert_attrs(attrs));
             data.script_force_async = false;
             // This is a parser operation. A later setAttribute only
@@ -726,6 +744,45 @@ pub fn parse_document_with_shadow(
     dom.borrow_mut().adopt_subtree(document, document);
 }
 
+/// Preserve namespace declarations as the XML tokenizer sees them, before
+/// resolution consumes them. Other attributes still come from the XML
+/// builder, so prefix resolution, decoding and error handling stay intact.
+struct XmlEvents(xml5ever::tree_builder::XmlTreeBuilder<NodeId, Sink>);
+
+impl xml5ever::tokenizer::TokenSink for XmlEvents {
+    type Handle = NodeId;
+
+    fn process_token(
+        &self,
+        token: xml5ever::tokenizer::Token,
+    ) -> xml5ever::tokenizer::ProcessResult<NodeId> {
+        use xml5ever::tokenizer::{EmptyTag, StartTag, Token};
+        if let Token::Tag(tag) = &token
+            && matches!(tag.kind, StartTag | EmptyTag)
+            && let Some(saved) = &self.0.sink.xml_declarations
+        {
+            let mut attrs = saved.borrow_mut();
+            attrs.clear();
+            // xml5ever prepends each declaration while tokenizing. Reverse
+            // just that subsequence to recover the declared order.
+            for attr in tag.attrs.iter().rev() {
+                if attr.name.prefix.as_deref() == Some("xmlns")
+                    || (attr.name.prefix.is_none() && &*attr.name.local == "xmlns")
+                {
+                    let mut declaration = attr.clone();
+                    declaration.name.ns = ns!(xmlns);
+                    attrs.push(declaration);
+                }
+            }
+        }
+        self.0.process_token(token)
+    }
+
+    fn end(&self) {
+        self.0.end();
+    }
+}
+
 /// Parses `input` as XML into `document`, a document created in the shared
 /// arena for the purpose. Returns the errors the parser reported; it is
 /// lenient, and builds a tree whatever the input.
@@ -734,9 +791,16 @@ pub fn parse_xml_into(
     document: NodeId,
     input: &str,
 ) -> Vec<Cow<'static, str>> {
-    let sink = Sink::for_document(dom.clone(), document);
-    use xml5ever::tokenizer::{Token, TokenSink};
-    let mut parser = xml5ever::driver::parse_document(sink, Default::default());
+    let mut sink = Sink::for_document(dom.clone(), document);
+    use xml5ever::tokenizer::{Token, TokenSink, XmlTokenizer};
+    sink.xml_declarations = Some(RefCell::new(Vec::new()));
+    let tree = xml5ever::tree_builder::XmlTreeBuilder::new(sink, Default::default());
+    let tokenizer = XmlTokenizer::new(XmlEvents(tree), Default::default());
+    let buffer = BufferQueue::default();
+    let feed = |text: &str| {
+        buffer.push_back(StrTendril::from(text));
+        while let TokenizerResult::Script(_) = tokenizer.feed(&buffer) {}
+    };
     // xml5ever normally emits ordinary character tokens for CDATA. Use
     // XML token boundaries (including empty and adjacent sections), so
     // comments and processing instructions cannot masquerade as sections.
@@ -747,8 +811,8 @@ pub fn parse_xml_into(
             let xmlparser::Token::Cdata { text, span } = token else {
                 continue;
             };
-            parser.process(StrTendril::from(&input[cursor..span.start()]));
-            let builder = &parser.tokenizer.sink;
+            feed(&input[cursor..span.start()]);
+            let builder = &tokenizer.sink.0;
             let value = text.as_str().replace("\r\n", "\n").replace('\r', "\n");
             builder.sink.xml_cdata.set(true);
             let _ = builder.process_token(Token::Characters(StrTendril::from(value.as_str())));
@@ -756,8 +820,9 @@ pub fn parse_xml_into(
             cursor = span.end();
         }
     }
-    parser.process(StrTendril::from(&input[cursor..]));
-    let result = parser.finish();
+    feed(&input[cursor..]);
+    tokenizer.end();
+    let result = tokenizer.sink.0.sink.finish();
     dom.borrow_mut().adopt_subtree(document, document);
     result.errors
 }

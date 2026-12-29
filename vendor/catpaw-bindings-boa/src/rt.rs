@@ -571,12 +571,10 @@ impl Runtime {
     }
 
     fn native_of(&self, obj: &JsObject, ctx: &mut Context) -> Option<Native> {
-        if let Some(w) = obj.downcast_ref::<NodeWrapper>() {
-            return Some(Native::Node(w.id, w.iface));
-        }
-        if let Some(w) = obj.downcast_ref::<ObjectWrapper>() {
-            return Some(Native::Object(w.id, w.iface));
-        }
+        direct_native(obj).or_else(|| self.indirect_native(obj, ctx))
+    }
+
+    fn indirect_native(&self, obj: &JsObject, ctx: &mut Context) -> Option<Native> {
         if JsObject::equals(obj, &ctx.global_object()) {
             return Some(Native::Window);
         }
@@ -584,11 +582,7 @@ impl Runtime {
         // whose `get` trap hands out the real wrapper for our symbol.
         if JsProxy::from_object(obj.clone()).is_ok() {
             let target = obj.get(self.target_symbol.clone(), ctx).ok()?.as_object()?;
-            if let Some(w) = target.downcast_ref::<NodeWrapper>() {
-                return Some(Native::Node(w.id, w.iface));
-            }
-            let w = target.downcast_ref::<ObjectWrapper>()?;
-            return Some(Native::Object(w.id, w.iface));
+            return direct_native(&target);
         }
         None
     }
@@ -935,23 +929,22 @@ impl Runtime {
     /// Frees the platform objects whose wrappers have been collected.
     pub(crate) fn sweep(&self, ctx: &mut Context) {
         self.peers.sweep();
-        let candidates: Vec<(ObjectId, WeakJsObject)> = self
+        // A script-visible dereference would keep every survivor alive
+        // through the checkpoint. Only collect already-cleared handles,
+        // releasing the table borrow before processing dependent roots.
+        let candidates: Vec<ObjectId> = self
             .objects
             .borrow()
             .iter()
-            .filter(|(_, slot)| slot.strong.is_none())
-            .map(|(id, slot)| (*id, slot.weak.clone()))
+            .filter_map(|(&id, slot)| {
+                (slot.strong.is_none() && slot.weak.is_cleared()).then_some(id)
+            })
             .collect();
-        for (id, weak) in candidates {
-            if weak.deref(ctx).is_some() || self.page.is_pinned(id) {
-                continue;
+        for id in candidates {
+            if !self.page.is_pinned(id) && self.objects.borrow_mut().remove(&id).is_some() {
+                self.free(id, ctx);
             }
-            self.objects.borrow_mut().remove(&id);
-            self.free(id, ctx);
         }
-        // `deref` keeps its results alive until the kept-objects list is
-        // cleared; without this nothing would ever become collectable.
-        ctx.clear_kept_objects();
         let live = self.objects.borrow().len();
         self.sweep_at.set((live * 2).max(4096));
     }
@@ -1462,10 +1455,25 @@ fn wrong_type(iface: I) -> JsError {
     type_error(&format!("The value is not of type '{}'.", iface.name()))
 }
 
+#[inline]
+fn direct_native(object: &JsObject) -> Option<Native> {
+    if let Some(w) = object.downcast_ref::<NodeWrapper>() {
+        return Some(Native::Node(w.id, w.iface));
+    }
+    let w = object.downcast_ref::<ObjectWrapper>()?;
+    Some(Native::Object(w.id, w.iface))
+}
+
+// Plain wrappers carry the complete receiver. Resolve the current realm
+// only for the global object and legacy platform object proxies.
+#[inline]
+fn native_value(value: &JsValue, ctx: &mut Context) -> Option<Native> {
+    let object = value.as_object()?;
+    direct_native(&object).or_else(|| runtime(ctx).indirect_native(&object, ctx))
+}
+
 pub fn node_from_js(v: &JsValue, iface: I, ctx: &mut Context) -> JsResult<NodeId> {
-    let native = v
-        .as_object()
-        .and_then(|obj| runtime(ctx).native_of(&obj, ctx));
+    let native = native_value(v, ctx);
     match native {
         Some(Native::Node(id, actual)) if actual.is_a(iface) => Ok(id),
         _ => Err(wrong_type(iface)),
@@ -1473,9 +1481,7 @@ pub fn node_from_js(v: &JsValue, iface: I, ctx: &mut Context) -> JsResult<NodeId
 }
 
 pub fn object_from_js(v: &JsValue, iface: I, ctx: &mut Context) -> JsResult<ObjectId> {
-    let native = v
-        .as_object()
-        .and_then(|obj| runtime(ctx).native_of(&obj, ctx));
+    let native = native_value(v, ctx);
     match native {
         Some(Native::Object(id, actual)) if actual.is_a(iface) => Ok(id),
         _ => Err(wrong_type(iface)),
@@ -1486,9 +1492,7 @@ pub fn window_from_js(v: &JsValue, ctx: &mut Context) -> JsResult<WindowRef> {
     if is_window(v, ctx) {
         return Ok(WindowRef::Local);
     }
-    let native = v
-        .as_object()
-        .and_then(|obj| runtime(ctx).native_of(&obj, ctx));
+    let native = native_value(v, ctx);
     match native {
         Some(Native::Object(id, actual)) if actual.is_a(I::CatPawRemoteWindow) => {
             Ok(WindowRef::Remote(id))
@@ -1498,9 +1502,7 @@ pub fn window_from_js(v: &JsValue, ctx: &mut Context) -> JsResult<WindowRef> {
 }
 
 pub fn event_target_from_js(v: &JsValue, ctx: &mut Context) -> JsResult<EventTargetRef> {
-    let native = v
-        .as_object()
-        .and_then(|obj| runtime(ctx).native_of(&obj, ctx));
+    let native = native_value(v, ctx);
     match native {
         Some(Native::Window) => Ok(EventTargetRef::Window),
         Some(Native::Node(id, _)) => Ok(EventTargetRef::Node(id)),
@@ -1512,9 +1514,7 @@ pub fn event_target_from_js(v: &JsValue, ctx: &mut Context) -> JsResult<EventTar
 }
 
 pub fn is_instance(v: &JsValue, iface: I, ctx: &mut Context) -> bool {
-    let native = v
-        .as_object()
-        .and_then(|obj| runtime(ctx).native_of(&obj, ctx));
+    let native = native_value(v, ctx);
     match native {
         Some(Native::Node(_, actual) | Native::Object(_, actual)) => actual.is_a(iface),
         _ => false,
@@ -1715,6 +1715,25 @@ pub fn dictionary_object(v: &JsValue, name: &str) -> JsResult<Option<JsObject>> 
     })
 }
 
+fn plain_member(obj: &JsObject, key: &PropertyKey) -> Option<JsValue> {
+    if !obj.is_ordinary() {
+        return None;
+    }
+    if let Some(desc) = obj.borrow().properties().get(key) {
+        return desc.value().cloned();
+    }
+    let Some(proto) = obj.prototype() else {
+        return Some(JsValue::undefined());
+    };
+    if !proto.is_ordinary() {
+        return None;
+    }
+    if let Some(desc) = proto.borrow().properties().get(key) {
+        return desc.value().cloned();
+    }
+    proto.prototype().is_none().then(JsValue::undefined)
+}
+
 pub fn dictionary_member(
     obj: &Option<JsObject>,
     name: &str,
@@ -1723,7 +1742,28 @@ pub fn dictionary_member(
     let Some(obj) = obj else {
         return Ok(None);
     };
-    let value = obj.get(JsString::from(name), ctx)?;
+    // Event construction and listener options repeatedly access these
+    // IDL identifiers. Use the compile-time JS strings for their names.
+    let key: PropertyKey = match name {
+        "bubbles" => js_string!("bubbles"),
+        "cancelable" => js_string!("cancelable"),
+        "composed" => js_string!("composed"),
+        "detail" => js_string!("detail"),
+        "capture" => js_string!("capture"),
+        "once" => js_string!("once"),
+        "passive" => js_string!("passive"),
+        "signal" => js_string!("signal"),
+        _ => JsString::from(name),
+    }
+    .into();
+    // Read every member separately. A preceding getter is free to
+    // change the next member or the prototype. Only bypass Get for a
+    // current data descriptor or for a fully confirmed absence.
+    let value = if let Some(value) = plain_member(obj, &key) {
+        value
+    } else {
+        obj.get(key, ctx)?
+    };
     Ok((!value.is_undefined()).then_some(value))
 }
 
@@ -1745,9 +1785,7 @@ pub fn set_member<T: IntoJs>(
 // ------------------------------------------------------------ receivers
 
 pub fn this_node(this: &JsValue, iface: I, ctx: &mut Context) -> JsResult<NodeId> {
-    let native = this
-        .as_object()
-        .and_then(|obj| runtime(ctx).native_of(&obj, ctx));
+    let native = native_value(this, ctx);
     match native {
         Some(Native::Node(id, actual)) if actual.is_a(iface) => Ok(id),
         _ => Err(illegal_invocation()),
@@ -1755,9 +1793,7 @@ pub fn this_node(this: &JsValue, iface: I, ctx: &mut Context) -> JsResult<NodeId
 }
 
 pub fn this_object(this: &JsValue, iface: I, ctx: &mut Context) -> JsResult<ObjectId> {
-    let native = this
-        .as_object()
-        .and_then(|obj| runtime(ctx).native_of(&obj, ctx));
+    let native = native_value(this, ctx);
     match native {
         Some(Native::Object(id, actual)) if actual.is_a(iface) => Ok(id),
         _ => Err(illegal_invocation()),

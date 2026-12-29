@@ -377,8 +377,12 @@ pub(crate) fn update_layout(page: &PageState, engine: &mut StyleEngine, dom: &Do
                 log_step("layout", started);
                 if stats_enabled() {
                     eprintln!(
-                        "[render] layout-reuse text-shaped={} text-kept={} boxes-kept={} lines-kept={} flow-text={reused_flow} box-styles={reused_style}",
-                        reused.reshaped, reused.shaped, reused.laid_out, reused.kept_lines
+                        "[render] layout-reuse text-shaped={} text-kept={} boxes-kept={} lines-kept={} flow-text={reused_flow} box-styles={reused_style} records-kept={}",
+                        reused.reshaped,
+                        reused.shaped,
+                        reused.laid_out,
+                        reused.kept_lines,
+                        reused.kept_records
                     );
                 }
                 if !changed {

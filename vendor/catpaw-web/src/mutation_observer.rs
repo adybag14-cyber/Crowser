@@ -46,13 +46,15 @@ struct Registered {
 pub(crate) struct Observers {
     /// The registered observer list of each observed node.
     registered: RefCell<HashMap<NodeId, Vec<Registered>>>,
-    /// The observers to notify, in the order they came to need it.
+    next_order: Cell<u64>,
+    /// Observers with pending work, snapshotted before delivery.
     pending: RefCell<Vec<ObjectId>>,
     /// The microtask that notifies them is queued.
     microtask_queued: Cell<bool>,
 }
 
 pub struct MutationObserverObject {
+    order: u64,
     callback: Callback,
     /// The nodes whose registered observer lists name this observer.
     nodes: Vec<NodeId>,
@@ -387,7 +389,13 @@ fn unregister(
 fn notify(cx: &mut Cx<'_>) {
     let page = cx.page;
     page.mutation.microtask_queued.set(false);
-    let observers = std::mem::take(&mut *page.mutation.pending.borrow_mut());
+    let mut observers = std::mem::take(&mut *page.mutation.pending.borrow_mut());
+    // Registration and mutation order need not agree with creation order.
+    // Sort the snapshot only. Records queued by a callback can schedule
+    // another round without mutating the current delivery list.
+    if observers.len() > 1 {
+        observers.sort_by_key(|id| page.try_with::<MutationObserverObject, _>(*id, |o| o.order));
+    }
     for observer in observers {
         let taken = page.try_with::<MutationObserverObject, _>(observer, |o| {
             (
@@ -520,7 +528,10 @@ impl web::MutationObserverImpl for Web {
     }
 
     fn constructor(cx: &mut Cx<'_>, callback: Callback) -> Fallible<ObjectId> {
+        let order = cx.page.mutation.next_order.get();
+        cx.page.mutation.next_order.set(order.saturating_add(1));
         Ok(cx.page.alloc(MutationObserverObject {
+            order,
             callback,
             nodes: Vec::new(),
             transient: Vec::new(),

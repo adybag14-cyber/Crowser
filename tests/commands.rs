@@ -15461,3 +15461,304 @@ fn stationary_corner_animation_keeps_the_same_pixels() {
     assert!(plain == capture("animation:still 1s steps(1,start) paused"));
     assert!(plain != capture("corner-shape:bevel"));
 }
+
+#[test]
+fn xml_parsing_keeps_live_namespace_declarations_and_cdata() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r#"<body>"#,
+        "--script",
+        r#"
+        (()=>{
+            const source='<a xmlns="urn:a" title="first" xmlns:p="urn:p" p:b="1" xmlns:w="urn:w">'+
+                '<p:c w:b="2" xmlns:q="urn:q" other="z"><![CDATA[foo]]></p:c><q xmlns=""/></a>';
+            const doc=new DOMParser().parseFromString(source,'application/xml');
+            const a=doc.documentElement;
+            const names=node=>[...node.attributes].map(attr=>attr.name);
+            const x=a.firstChild;
+            return [a.namespaceURI,names(a),a.lookupPrefix('urn:p'),a.lookupNamespaceURI('p'),
+              a.attributes[2].namespaceURI,a.attributes[2].prefix,x.namespaceURI,names(x),
+              x.firstChild.lookupPrefix('urn:q'),x.getAttributeNS('urn:w','b'),x.firstChild.data,
+              a.lastChild.namespaceURI,a.lastChild.lookupNamespaceURI(null)];
+        })()
+    "#,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            "urn:a",
+            ["xmlns", "xmlns:p", "xmlns:w", "title", "p:b"],
+            "p",
+            "urn:p",
+            "http://www.w3.org/2000/xmlns/",
+            "xmlns",
+            "urn:p",
+            ["xmlns:q", "w:b", "other"],
+            "q",
+            "2",
+            "foo",
+            null,
+            null
+        ])
+    );
+}
+
+#[test]
+fn replacements_preserve_original_neighbor_records_and_separate_self_removal() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r#"<body>"#,
+        "--script",
+        r#"
+        (()=>{
+          function change(index,source) {
+            const root=document.createElement('div');
+            root.innerHTML='<b id=a></b><i id=b></i><u id=c></u>';
+            const o=new MutationObserver(()=>{});
+            o.observe(root,{childList:true});
+            const all=[...root.children];root.replaceChild(all[source],all[index]);
+            return o.takeRecords().map(r=>[[...r.removedNodes].map(n=>n.id).join(),
+                 [...r.addedNodes].map(n=>n.id).join(),r.previousSibling?.id||'',r.nextSibling?.id||''].join(':'));
+          }
+          return [change(1,0), change(1,1), change(1,2),change(0,2),change(2,0)];
+        })()
+    "#,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            ["a:::b", "b:a::c"],
+            ["b::a:c", ":b:a:c"],
+            ["c::b:", "b:c:a:"],
+            ["c::b:", "a:c::b"],
+            ["a:::b", "c:a:b:"]
+        ])
+    );
+}
+
+#[test]
+fn mutation_delivery_respects_creation_order_for_a_reversed_batch() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r#"<body>"#,
+        "--script",
+        r#"
+        (async()=>{
+            const order=[],a=document.createElement('i'),b=document.createElement('u');
+            const first=new MutationObserver(()=>order.push(1));
+            const last=new MutationObserver(()=>order.push(2));
+            last.observe(b,{attributes:true});first.observe(a,{attributes:true});
+            b.id="b";a.id="a";await Promise.resolve();
+            return order;
+        })()
+    "#,
+    ]);
+    assert_eq!(result, json!([1, 2]));
+}
+
+#[test]
+fn normalize_notifies_each_append_before_removing_its_source() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r#"<body>"#,
+        "--script",
+        r#"
+        (()=>{
+            const root=document.createElement('div');
+            root.append('a','b','','c','');
+            const original=[...root.childNodes],range=document.createRange();
+            range.selectNodeContents(original[3]);
+            const o=new MutationObserver(()=>{});
+            o.observe(root,{childList:true,subtree:true,characterData:true,characterDataOldValue:true});
+            root.normalize();
+            const records=o.takeRecords().map(x=>x.type==='characterData'?'add '+x.oldValue:
+              'remove '+original.indexOf(x.removedNodes[0]));
+            return [root.textContent,root.childNodes.length,range.toString(),range.startOffset,records];
+        })()
+    "#,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            "abc",
+            1,
+            "c",
+            2,
+            [
+                "add a", "remove 1", "remove 2", "add ab", "remove 3", "remove 4"
+            ]
+        ])
+    );
+}
+
+#[test]
+fn rebuilding_a_list_preserves_measurement_text_ownership_and_paint() {
+    let style = r#"<style>body{margin:0;color:#080;font:16px/20px sans-serif}
+       .dense{width:80px}.big{font-size:24px;letter-spacing:2px}
+       .red{color:red;text-align:right}.caps{text-transform:uppercase}
+       .space{white-space:pre}.initial::first-letter{font-size:30px}</style>"#;
+    let after = r#"<div class=red>Blue sky</div><div class=dense>Long wrapping text</div><div class=big>North</div><div class=caps>South</div><div class=space>  spaced  text</div><div class=initial>Initial</div><div>East</div><div>East</div>"#;
+    let before = "<div>North</div><div>East</div><div>Initial</div><div>South</div><div>Blue sky</div><div>Long wrapping text</div><div>spaced text</div>";
+    let mutating = format!(
+        r#"{style}<main>{before}</main><script>
+        const host=document.querySelector('main'), old=host.firstChild;
+        void host.offsetHeight;
+        host.innerHTML='{after}';
+        old.style.color='orange';
+        void host.offsetHeight;
+        const cells=host.querySelectorAll('div');
+        const range=new Range();
+        range.selectNodeContents(cells[1]);
+        if (old.isConnected || range.getClientRects().length<2 || cells[2].textContent!=='North')
+            host.replaceChildren('invalid output');
+        </script>"#
+    );
+    let render = |html: &str| {
+        let png = run(&["screenshot", "--html", html, "--viewport", "260x290"]);
+        image::load_from_memory(&png).unwrap().to_rgba8()
+    };
+    let expected = render(&format!("{style}<main>{after}</main>"));
+    assert!(expected.pixels().any(|p| p[0] > 180 && p[1] < 90));
+    assert_eq!(render(&mutating), expected);
+}
+
+#[test]
+fn event_dictionaries_observe_prototype_mutations_traps_and_order() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r#"<main><span></span></main>"#,
+        "--script",
+        r#"
+        (()=>{
+            const order=[], proto={
+              get cancelable(){order.push(this===options?'owner':'wrong');this.detail=23;return true}
+            };
+            const options={
+              get bubbles(){order.push('bubbles');Object.setPrototypeOf(this,proto);return true},
+              detail:0
+            };
+            const ev=new CustomEvent('seen',options);
+            const reads=[];
+            const proxy=new Proxy({detail:22},{get(t,k,r){reads.push(String(k));return Reflect.get(t,k,r)}});
+            const ev2=new CustomEvent('seen',proxy);
+            const opt=Object.create(new Proxy({bubbles:true,detail:9},{get(t,k,r){return Reflect.get(t,k,r)}}));
+            const ev3=new CustomEvent('seen',opt);
+            let caught='';
+            try{new Event('seen',{get composed(){throw new SyntaxError('composed')}})}catch(e){caught=e.name}
+            const log=[],root=document.querySelector('main');
+            const child=root.firstChild;
+            root.addEventListener('seen',e=>log.push([e.detail,e.target===child,e.currentTarget===root]),{once:true});
+            child.dispatchEvent(ev);child.dispatchEvent(ev3);
+            return [order,ev.cancelable,ev.detail,reads,ev2.detail,ev3.bubbles,ev3.detail,caught,log];
+        })()
+    "#,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            ["bubbles", "owner"],
+            true,
+            23,
+            ["bubbles", "cancelable", "composed", "detail"],
+            22,
+            true,
+            9,
+            "SyntaxError",
+            [[23, true, true]]
+        ])
+    );
+}
+
+#[test]
+fn direct_text_replacement_keeps_ranges_observers_documents_and_script_hooks() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r#"<body>"#,
+        "--script",
+        r#"
+        (()=>{
+           const host=document.createElement("SECTION");
+           const records=new MutationObserver(()=>{});records.observe(host,{childList:true,subtree:true});
+           const edge=document.createRange();edge.setStart(host,0);edge.collapse(true);
+           host.textContent='abc';const old=host.firstChild;
+           document.body.append(host);
+           const live=document.createRange();live.setStart(old,1);live.setEnd(old,2);
+           host.textContent='next';const current=host.firstChild;
+           const detached=[old.textContent,old.parentNode===null,live.startContainer===host,live.startOffset,
+             edge.startContainer===host,edge.startOffset,current!==old];
+           host.textContent='';
+           const log=records.takeRecords().map(r=>[r.addedNodes[0]?.data||'',r.removedNodes[0]?.data||'']);
+           const foreign=document.implementation.createHTMLDocument('child');
+           const div=foreign.createElement('div');div.textContent='other';
+           const script=document.createElement('script');
+           document.body.appendChild(script);
+           script.text='self.newScriptValue=17';
+           return [host.localName,detached,log,div.firstChild.ownerDocument===foreign,self.newScriptValue];
+        })()
+    "#,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            "section",
+            ["abc", true, true, 0, true, 0, true],
+            [["abc", ""], ["next", "abc"], ["", "next"]],
+            true,
+            17
+        ])
+    );
+}
+
+#[test]
+fn inherited_setters_recheck_mutated_owners_proxies_and_new_own_fields() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r#"<body>"#,
+        "--script",
+        r#"
+        (()=>{
+        "use strict";
+        const a={},mid=Object.create(a),p=Object.create(mid),o=Object.create(p),log=[];
+        function store(obj,value){obj.foo=value}
+        function set1(x){log.push(['a',x,this===o]);}
+        function set2(x){log.push(['b',x,this===o]);if(x===4)Object.defineProperty(this,'foo',{value:41,writable:true,configurable:true});}
+        Object.defineProperty(a,"foo",{set:set1,configurable:true});
+        store(o,1);store(o,2);
+        Object.defineProperty(a,"foo",{set:set2,configurable:true});
+        store(o,3);store(o,4);store(o,5);log.push(o.foo);delete o.foo;
+        Object.defineProperty(mid,"foo",{set:set1,configurable:true});
+        store(o,6);delete mid.foo;
+        store(o,7);
+        Object.setPrototypeOf(p,new Proxy(mid,{set(t,k,v,r){log.push(['proxy',v,r===o]);return true;}}));
+        store(o,8);
+        Object.setPrototypeOf(p,mid);
+        store(o,9);
+        Object.defineProperty(a,'foo',{get(){return 3},set:undefined,configurable:true});
+        try{store(o,10)}catch(e){log.push(e.name)}
+        return log;
+        })()
+    "#,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            ["a", 1, true],
+            ["a", 2, true],
+            ["b", 3, true],
+            ["b", 4, true],
+            5,
+            ["a", 6, true],
+            ["b", 7, true],
+            ["proxy", 8, true],
+            ["b", 9, true],
+            "TypeError"
+        ])
+    );
+}

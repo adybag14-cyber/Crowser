@@ -869,3 +869,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Publish dev.10 [matched WPT comparison](bench/wpt/0.3.1-dev.10/RECHECK.md), [same-file gaps](bench/wpt/0.3.1-dev.10/COVERAGE.md), [visible corner audit](bench/wpt/0.3.1-dev.10/CORNERS.md), [IndexedDB](bench/wpt/0.3.1-dev.10/indexed-db/README.md) and [DevTools timings](bench/dev/0.3.1-dev.10-cdp-latency.md). Verify main through dev.10.
 
 - [x] Publish [dev.11 script and rendering timings](bench/js/0.3.1-dev.11/README.md), [paired results](bench/js/0.3.1-dev.11/PAIRED-INTERACTIONS.md) and [protocol outcomes](bench/dev/0.3.1-dev.11-protocol.json). Record both upstream smoke failures before a quiet repeat.
+
+- [x] Verify dev.13 text record reuse, event and setter semantics, XML namespaces and per-sibling mutation records. Preserve both the original language sample and the separate async sample in the next comparisons.

@@ -7,6 +7,7 @@
 //! last layout's takes that one's shaped text ([`Shaped`]) instead of
 //! shaping it again.
 
+use rustc_hash::FxHashMap;
 use std::borrow::Cow;
 use std::collections::HashMap;
 
@@ -465,9 +466,13 @@ impl Ops {
 
     fn content_hash(&self) -> Option<u64> {
         self.plain_text()?;
+        Some(Self::hash_text(&self.text))
+    }
+
+    fn hash_text(text: &str) -> u64 {
         let mut h = DefaultHasher::new();
-        self.text.hash(&mut h);
-        Some(h.finish())
+        text.hash(&mut h);
+        h.finish()
     }
 
     fn rebind(&self, next: &Self, layout: &mut parley::Layout<Brush>) -> bool {
@@ -486,6 +491,16 @@ impl Ops {
         {
             return false;
         }
+        self.update_brushes(layout, old, new, next.root.1)
+    }
+
+    fn update_brushes(
+        &self,
+        layout: &mut parley::Layout<Brush>,
+        old: Brush,
+        new: Brush,
+        root: Brush,
+    ) -> bool {
         let known = |b: Brush| b == old || b == self.root.1;
         if layout.styles().iter().any(|s| {
             !known(s.brush)
@@ -494,7 +509,7 @@ impl Ops {
         }) {
             return false;
         }
-        layout.remap_brushes(|b| if *b == old { new } else { next.root.1 });
+        layout.remap_brushes(|b| if *b == old { new } else { root });
         true
     }
 
@@ -637,16 +652,18 @@ struct CachedText {
 
 pub(crate) struct ShapedCache {
     entries: Vec<CachedText>,
-    heads: HashMap<u64, usize>,
-    by_text: HashMap<u64, Option<u64>>,
+    // The keys are already hashes. Full text and shape comparisons are
+    // mandatory even for a unique candidate.
+    heads: FxHashMap<u64, usize>,
+    by_text: FxHashMap<u64, Option<usize>>,
 }
 
 impl ShapedCache {
     pub(crate) fn with_capacity(count: usize) -> Self {
         Self {
             entries: Vec::with_capacity(count),
-            heads: HashMap::with_capacity(count),
-            by_text: HashMap::new(),
+            heads: FxHashMap::with_capacity_and_hasher(count, Default::default()),
+            by_text: FxHashMap::with_capacity_and_hasher(count, Default::default()),
         }
     }
 
@@ -655,7 +672,7 @@ impl ShapedCache {
             self.by_text
                 .entry(key)
                 .and_modify(|v| *v = None)
-                .or_insert(Some(context.ops.hash));
+                .or_insert(Some(self.entries.len()));
         }
         let key = context.ops.hash;
         let head = self.heads.get(&key).copied();
@@ -684,6 +701,73 @@ impl ShapedCache {
         });
     }
 
+    /// One untransformed text node with a unique reusable record can
+    /// retain both its string buffer and its operation vector. Process
+    /// complex white space, text transforms and decoration normally.
+    fn take_simple(
+        &mut self,
+        text: &str,
+        root: &Arc<ComputedValues>,
+        owner: Brush,
+        brush: Brush,
+    ) -> Option<InlineContext> {
+        if self.by_text.is_empty()
+            || text.is_empty()
+            || !root.clone_text_transform().is_empty()
+            || text.starts_with(' ')
+            || text.ends_with(' ')
+            || !text.bytes().all(|b| (b' '..=b'~').contains(&b))
+            || text.contains("  ")
+            || !matches!(
+                root.get_inherited_text().text_emphasis_style,
+                style::values::computed::TextEmphasisStyle::None
+            )
+        {
+            return None;
+        }
+        let i = (*self.by_text.get(&Ops::hash_text(text))?)?;
+        let candidate = &mut self.entries[i];
+        let source = &candidate.ops;
+        let (old, Some(span)) = source.plain_text()? else {
+            return None;
+        };
+        if source.text != text
+            || source.break_language.is_some()
+            || !Arc::ptr_eq(&source.root.0, span)
+            || !Ops::matches_style(&source.root.0, root, source.root.1)
+        {
+            return None;
+        }
+        let same_nodes = source.root.1 == owner && old == brush;
+        let exact = same_nodes && Arc::ptr_eq(&source.root.0, root);
+        if !same_nodes
+            && !source.update_brushes(&mut candidate.shaped.as_mut()?.layout, old, brush, owner)
+        {
+            return None;
+        }
+        let shaped = candidate.shaped.take()?;
+        let mut ops = std::mem::replace(&mut candidate.ops, Ops::new(root.clone(), owner));
+        if !exact {
+            ops.root = (root.clone(), owner);
+            ops.items[0] = Op::Span(root.clone(), brush, TextSource::Element);
+            if !same_nodes {
+                ops.finish();
+            }
+        }
+        Some(InlineContext {
+            layout: shaped.layout,
+            text: shaped.text,
+            boxes: Vec::new(),
+            height: shaped.height,
+            ops,
+            reused_from: Some(shaped.from),
+            requires_layout: !exact,
+            line_inputs: shaped.line_inputs,
+            flow_input: None,
+            kept_lines: shaped.line_inputs.is_some(),
+        })
+    }
+
     fn take(&mut self, ops: &Ops) -> Option<(Shaped, bool)> {
         if let Some(&head) = self.heads.get(&ops.hash) {
             let mut next = Some(head);
@@ -699,12 +783,11 @@ impl ShapedCache {
                 return candidate.shaped.take().map(|value| (value, false));
             }
         }
-        let hash = self.by_text.get(&ops.content_hash()?)?.as_ref()?;
-        let candidate = &mut self.entries[*self.heads.get(hash)?];
-        if candidate.next.is_none()
-            && candidate
-                .ops
-                .rebind(ops, &mut candidate.shaped.as_mut()?.layout)
+        let index = self.by_text.get(&ops.content_hash()?)?.as_ref()?;
+        let candidate = &mut self.entries[*index];
+        if candidate
+            .ops
+            .rebind(ops, &mut candidate.shaped.as_mut()?.layout)
         {
             return candidate.shaped.take().map(|value| (value, false));
         }
@@ -726,7 +809,7 @@ impl InlineContext {
         styles: &StyleEngine,
         container: BoxId,
         items: Vec<InlineItem>,
-        shaped: Option<&mut ShapedCache>,
+        mut shaped: Option<&mut ShapedCache>,
     ) -> Self {
         let root_style = tree.boxes[container].style.clone();
         let root_node = tree.boxes[container]
@@ -737,6 +820,22 @@ impl InlineContext {
                     .and_then(|p| tree.boxes[p].node)
             })
             .unwrap_or_else(|| dom.document());
+        let first = styles.pseudo_style(root_node, catpaw_style::Pseudo::FirstLetter);
+        if let Some(cache) = shaped.as_deref_mut()
+            && let [InlineItem::Text(node)] = items.as_slice()
+            && first.is_none()
+            && !tree.ruby.contains_key(node)
+            && dom.parent_element(*node) == Some(root_node)
+            && let Some(style) = styles.primary_style(root_node)
+            && Arc::ptr_eq(&style, &root_style)
+            && let Some(text) = dom.node(*node).as_text()
+            && let Some(found) =
+                cache.take_simple(text, &root_style, brush_for(root_node), brush_for(*node))
+        {
+            tree.inline_styles.insert(*node, style);
+            tree.reused.kept_records += 1;
+            return found;
+        }
         let mut inline_styles = std::mem::take(&mut tree.inline_styles);
         let mut boxes = Vec::new();
         let mut state = Pusher {
@@ -745,7 +844,7 @@ impl InlineContext {
             styles,
             inline_styles: &mut inline_styles,
             first_letters: &mut tree.first_letters,
-            first: styles.pseudo_style(root_node, catpaw_style::Pseudo::FirstLetter),
+            first,
             boxes: &mut boxes,
             ruby: &tree.ruby,
             ops: Ops::new(root_style.clone(), brush_for(root_node)),

@@ -135,7 +135,10 @@ fn same_subtree(new: &LayoutTree, n: BoxId, old: &LayoutTree, o: BoxId) -> bool 
 /// inline contexts that kept their shaped text, and the boxes whose
 /// carried-over layout was kept.
 pub(crate) fn count_reused(tree: &mut LayoutTree) {
-    let mut reused = crate::Reused::default();
+    let mut reused = crate::Reused {
+        kept_records: tree.reused.kept_records,
+        ..Default::default()
+    };
     for b in tree.boxes.values() {
         if let Some(context) = &b.inline {
             if context.kept_lines && context.reused_from.is_some() {

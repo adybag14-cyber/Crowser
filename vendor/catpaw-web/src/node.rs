@@ -347,10 +347,14 @@ pub(crate) fn insert(
     child: Option<NodeId>,
     suppress_observers: bool,
 ) {
-    let (is_fragment, nodes) = {
+    let (is_fragment, attached, nodes) = {
         let dom = cx.dom();
         let is_fragment = matches!(dom.kind(node), NodeKind::DocumentFragment(_));
-        (is_fragment, nodes_of(&dom, &node))
+        (
+            is_fragment,
+            dom.parent(node).is_some(),
+            nodes_of(&dom, &node),
+        )
     };
     if nodes.is_empty() {
         return;
@@ -360,11 +364,11 @@ pub(crate) fn insert(
             remove(cx, n, true);
         }
         mutation_observer::queue_child_list(cx.page, node, &[], &nodes, None, None);
-    } else {
+    } else if attached {
         // The node leaves the tree it was in.
         remove(cx, node, false);
     }
-    {
+    if child.is_some() {
         let dom = cx.dom();
         crate::range::nodes_inserting(cx.page, &dom, parent, child, nodes.len() as u32);
     }
@@ -599,9 +603,21 @@ pub(crate) fn replace(
         };
         (reference, previous, nodes_of(&dom, &node))
     };
-    remove(cx, child, true);
+    // An existing replacement is removed first. Observers of its source
+    // must see both original neighbors, including the child being replaced.
+    // With self-replacement this is the sole removal, followed by a
+    // separate insertion at the original position.
+    if cx.dom().parent(node).is_some() {
+        remove(cx, node, false);
+    }
+    let removed = if child == node {
+        &[][..]
+    } else {
+        remove(cx, child, true);
+        std::slice::from_ref(&child)
+    };
     insert(cx, node, parent, reference, true);
-    mutation_observer::queue_child_list(cx.page, parent, &nodes, &[child], previous, reference);
+    mutation_observer::queue_child_list(cx.page, parent, &nodes, removed, previous, reference);
     Ok(child)
 }
 
@@ -623,9 +639,50 @@ pub(crate) fn replace_all(cx: &mut Cx<'_>, node: Option<NodeId>, parent: NodeId)
 }
 
 /// <https://dom.spec.whatwg.org/#string-replace-all>
-pub(crate) fn string_replace_all(cx: &mut Cx<'_>, text: &str, parent: NodeId) {
+pub(crate) fn string_replace_all(cx: &mut Cx<'_>, text: String, parent: NodeId) {
+    let (first, single_text) = {
+        let dom = cx.dom();
+        let first = dom.first_child(parent);
+        (
+            first,
+            first.is_none_or(|id| dom.node(id).is_text() && dom.last_child(parent) == first),
+        )
+    };
     let node = (!text.is_empty()).then(|| cx.dom_mut().create_text(text));
-    replace_all(cx, node, parent);
+    if !single_text {
+        replace_all(cx, node, parent);
+        return;
+    }
+    // Always detach the old node and keep its identity and data intact.
+    // Only the newly created text is known to have no previous parent,
+    // descendants, form control, script, or live endpoints of its own.
+    if let Some(old) = first {
+        remove(cx, old, true);
+    }
+    if let Some(new) = node {
+        let notify = {
+            let mut dom = cx.dom_mut();
+            let document = dom.owner_document(parent);
+            dom.append_child(parent, new);
+            if dom.owner_document(new) != document {
+                dom.adopt_subtree(new, document);
+            }
+            dom.is_connected(parent) || dom.is_html_element(parent, "picture")
+        };
+        // Appending at the end leaves preexisting range offsets intact.
+        // Connected parents may themselves be scripts or form controls.
+        if notify {
+            scripting::nodes_inserted(cx, parent, &[new]);
+        }
+    }
+    mutation_observer::queue_child_list(
+        cx.page,
+        parent,
+        node.as_slice(),
+        first.as_slice(),
+        None,
+        None,
+    );
 }
 
 /// <https://dom.spec.whatwg.org/#converting-nodes-into-a-node>
@@ -1072,7 +1129,7 @@ impl web::NodeImpl for Web {
             NodeKind::Element(_) | NodeKind::DocumentFragment(_)
         );
         if is_container {
-            string_replace_all(cx, &value, this);
+            string_replace_all(cx, value, this);
             Ok(())
         } else if char_data(&cx.dom(), this).is_some() {
             set_char_data(cx, this, value)
@@ -1090,57 +1147,66 @@ impl web::NodeImpl for Web {
                 .collect()
         };
         for text in texts {
-            // What follows `text`: its data and the text nodes to merge.
-            let (data, merged) = {
+            let (parent, mut prefix) = {
                 let dom = cx.dom();
-                // Already merged into a previous sibling.
-                if dom.parent(text).is_none() {
-                    continue;
-                }
-                let mut data = dom.node(text).as_text().unwrap_or_default().to_string();
-                if data.is_empty() {
-                    (data, Vec::new())
-                } else {
-                    let merged: Vec<NodeId> = following_siblings(&dom, text)
-                        .take_while(|&n| dom.node(n).is_text() && !dom.node(n).cdata)
-                        .collect();
-                    for &n in &merged {
-                        data.push_str(dom.node(n).as_text().unwrap_or_default());
-                    }
-                    (data, merged)
-                }
-            };
-            if data.is_empty() {
-                remove(cx, text, false);
-                continue;
-            }
-            if merged.is_empty() {
-                continue;
-            }
-            let (parent, index, mut prefix) = {
-                let dom = cx.dom();
+                // An earlier sibling can already have absorbed this node.
                 let Some(parent) = dom.parent(text) else {
                     continue;
                 };
-                let index = dom
-                    .children(parent)
-                    .position(|n| n == text)
-                    .unwrap_or_default() as u32
-                    + 1;
                 (
                     parent,
-                    index,
                     utf16_len(dom.node(text).as_text().unwrap_or_default()),
                 )
             };
-            set_char_data_span(cx, text, data, prefix, 0)?;
-            for n in merged {
-                let length = utf16_len(cx.dom().node(n).as_text().unwrap_or_default());
-                if length != 0 {
-                    crate::range::merge_text(cx.page, parent, index, n, text, prefix);
+            if prefix == 0 {
+                remove(cx, text, false);
+                continue;
+            }
+            let mut at = None;
+            loop {
+                let next = {
+                    let dom = cx.dom();
+                    dom.next_sibling(text)
+                        .filter(|&n| dom.node(n).is_text() && !dom.node(n).cdata)
+                };
+                let Some(next) = next else {
+                    break;
+                };
+                let suffix = data_of(cx, next)?;
+                if !suffix.is_empty() {
+                    let index = *at.get_or_insert_with(|| {
+                        cx.dom()
+                            .children(parent)
+                            .position(|n| n == text)
+                            .unwrap_or_default() as u32
+                            + 1
+                    });
+                    // Append one sibling, publish its old value and relocate
+                    // UTF-16 endpoints before queuing that sibling's removal.
+                    // Keep the growing string in the arena so a long run with
+                    // no old-value observer does not copy every prefix.
+                    let old_len = {
+                        let mut dom = cx.dom_mut();
+                        let Some(NodeKind::Text(body)) = dom.get_mut(text).map(|n| &mut n.kind)
+                        else {
+                            return Err(stale());
+                        };
+                        let len = body.len();
+                        body.push_str(&suffix);
+                        len
+                    };
+                    let length = utf16_len(&suffix);
+                    crate::range::data_replaced(cx.page, text, prefix, 0, length);
+                    {
+                        let dom = cx.dom();
+                        let body = dom.node(text).as_text().ok_or_else(stale)?;
+                        mutation_observer::queue_character_data(cx.page, text, &body[..old_len]);
+                    }
+                    scripting::character_data_changed(cx, text);
+                    crate::range::merge_text(cx.page, parent, index, next, text, prefix);
                     prefix = prefix.saturating_add(length);
                 }
-                remove(cx, n, false);
+                remove(cx, next, false);
             }
         }
         Ok(())
