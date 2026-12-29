@@ -269,9 +269,16 @@ impl Cache {
         ClearState::Cleared
     }
 
+    /// Whether a containing layout used an intrinsic size measurement in
+    /// addition to the last final layout. A text edit may invalidate those
+    /// measurements even when the final geometry remains unchanged.
+    pub fn has_measurements(&self) -> bool {
+        self.measure_entries.iter().any(Option::is_some)
+    }
+
     /// Returns true if all cache entries are None, else false
     pub fn is_empty(&self) -> bool {
-        self.final_layout_entry.is_none() && !self.measure_entries.iter().any(|entry| entry.is_some())
+        self.final_layout_entry.is_none() && !self.has_measurements()
     }
 }
 

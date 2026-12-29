@@ -179,7 +179,12 @@ impl Painter<'_> {
         ));
         let radii = self.corners(&b.style, r)?;
         let mut path = canvas::Path2d::default();
-        path.round_rect(r.x, r.y, r.width, r.height, radii);
+        let shapes = contour::shapes(&b.style);
+        if shapes == [1.; 4] {
+            path.round_rect(r.x, r.y, r.width, r.height, radii);
+        } else {
+            contour::append(&mut path, r, r, radii, shapes);
+        }
         path.finish()
     }
 
@@ -240,7 +245,17 @@ impl Painter<'_> {
         let mut path = canvas::Path2d::default();
         let mut rule = FillRule::Winding;
         match shape {
-            None => path.rect(x, y, w, h),
+            None => {
+                let border = backgrounds::snap(self.to_output(
+                    self.tree.border_box(id),
+                    self.tree.fixed_ancestor(id).is_some(),
+                ));
+                if let Some(radii) = self.corners(&b.style, border) {
+                    contour::append(&mut path, border, r, radii, contour::shapes(&b.style));
+                } else {
+                    path.rect(x, y, w, h);
+                }
+            }
             Some(BasicShape::Rect(inset)) => {
                 let (l, t, r, b) = (
                     sx(&inset.rect.3),

@@ -8,8 +8,17 @@
   };
   if (typeof Float16Array === "function") typed.Float16Array = Float16Array;
   const fail = () => { throw new DOMException("The value could not be cloned", "DataCloneError"); };
+  // Internal work lists have no inherited indexed setters. Creating
+  // or filling a packet must not invoke a setter on a page's prototypes.
+  // Only the final decoded Arrays use the receiving realm's Array prototype.
+  const workListPrototype = Object.create(null, {
+    push:{value:Array.prototype.push},
+    [Symbol.iterator]:{value:Array.prototype[Symbol.iterator]},
+  });
+  const workList = (length=0) => Object.setPrototypeOf(new Array(length), workListPrototype);
+
   function encode(value, ports, streams) {
-    const records = [], queue = [], objects = new Map(), bytes = [];
+    const records = workList(), queue = workList(), objects = new Map(), bytes = workList();
     let hasModule = false;
     const handles = new Map();
     for (let i = 0; i < ports.length; ++i) handles.set(ports[i], i);
@@ -56,7 +65,7 @@
       const kind = objectToString.call(item).slice(8, -1);
       switch (kind) {
         case "Object": case "Array": {
-          const entries = [];
+          const entries = workList();
           const length = kind === "Array" ? item.length : 0;
           for (const key of Object.keys(item)) {
             if (Object.hasOwn(item, key)) entries.push([key, ref(item[key])]);
@@ -65,13 +74,13 @@
           break;
         }
         case "Map": {
-          const entries = [];
+          const entries = workList();
           for (const [key, val] of Map.prototype.entries.call(item)) entries.push([ref(key), ref(val)]);
           records.push([kind, entries]);
           break;
         }
         case "Set": {
-          const entries = [];
+          const entries = workList();
           for (const val of Set.prototype.values.call(item)) entries.push(ref(val));
           records.push([kind, entries]);
           break;
@@ -134,7 +143,7 @@
     function commit() {
       for (const [stream, [name]] of endpoints) if (pipes.kind(stream) !== name) fail();
       for(const [item,[kind]] of graphics) if(canvas('validate',item)!==kind) fail();
-      const links = [], hidden = [];
+      const links = workList(), hidden = workList();
       try {
         for (const stream of streams) {
           const g=graphics.get(stream);
@@ -157,7 +166,7 @@
 
   function decode(packet, bytes, ports) {
     const [root, records] = packet;
-    const objects = new Array(records.length);
+    const objects = workList(records.length);
     function deref(v) {
       if (!Array.isArray(v)) return v;
       switch (v[0]) {

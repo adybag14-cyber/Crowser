@@ -240,6 +240,7 @@ pub(super) struct Registry {
 
 struct Lease {
     inactive_noop: bool,
+    database_method: Option<usize>,
     frame: catpaw_web::frames::FrameId,
     epoch: u64,
 }
@@ -489,6 +490,12 @@ fn invoke(
     ctx: &mut Context,
     construct: bool,
 ) -> JsResult<JsValue> {
+    if !construct
+        && let Some(slot) = binding.key.database_method
+        && let Some(local) = indexed_db::local_method(ctx, this, slot)?
+    {
+        return local.call(this, args, ctx);
+    }
     let receiver = this.as_object().and_then(|obj| imported(ctx, &obj));
     let cell = match bound_context(ctx, &binding.key) {
         Ok(cell) => cell,
@@ -629,6 +636,7 @@ fn transfer_property(from: &mut Context, to: &mut Context, value: &JsValue) -> J
                 frame,
                 epoch,
                 inactive_noop,
+                database_method: indexed_db::method_id(&source, &object),
             });
             exports.push((Rc::downgrade(&key), object.clone()));
             key
@@ -649,8 +657,37 @@ fn transfer_property(from: &mut Context, to: &mut Context, value: &JsValue) -> J
     }
     let binding = Bound { key };
     let wrapper = if object.is_constructor() {
-        let invoke = NativeFunction::from_copy_closure_with_captures(invoke_constructable, binding);
+        let invoke =
+            NativeFunction::from_copy_closure_with_captures(invoke_constructable, binding.clone());
         let target = function(to, invoke, "windowConstructor", 0, true);
+        // Reading a constructor's prototype is still an access to the
+        // exporting window. Perform the origin and epoch checks on every
+        // lookup, including after an accessor has run author code.
+        let getter = NativeFunction::from_copy_closure_with_captures(
+            |_, _, binding: &Bound, ctx| {
+                let cell = bound_context(ctx, &binding.key)?;
+                borrow_context(&cell, |peer| {
+                    let original = runtime(peer)
+                        .peers
+                        .original(&binding.key)
+                        .ok_or_else(gone)?;
+                    let value = suspend(ctx, || {
+                        original.get(js_string!("prototype"), peer).map_err(failed)
+                    })?;
+                    bound_context(ctx, &binding.key)?;
+                    transfer_property(peer, ctx, &value)
+                })
+            },
+            binding,
+        );
+        target.insert_property(
+            js_string!("prototype"),
+            PropertyDescriptor::builder()
+                .get(function(to, getter, "get prototype", 0, false))
+                .enumerable(false)
+                .configurable(true)
+                .build(),
+        );
         JsProxy::builder(target)
             .apply(apply_callable)
             .build(to)?

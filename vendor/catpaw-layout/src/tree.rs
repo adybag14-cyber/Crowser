@@ -628,6 +628,25 @@ impl LayoutTree {
         (start, end)
     }
 
+    /// Plain block flow can stop propagation at a leaf whose freshly
+    /// shaped contents produce exactly the previous result. Compare all
+    /// fields, including overflow, baselines and margin-collapse metadata.
+    /// The caller rules out floats, intrinsic sizing and child boxes.
+    pub(crate) fn reflow_text_leaf(&mut self, id: BoxId, input: LayoutInput) -> bool {
+        let b = &mut self.boxes[id];
+        let Some(old) = b.cache.get(&input) else {
+            return false;
+        };
+        b.transplanted = false;
+        b.cache.clear();
+        let new = self.compute_inline_layout(id, input, None);
+        if old != new {
+            return false;
+        }
+        self.boxes[id].cache.store(&input, new);
+        true
+    }
+
     /// Lays out an inline root: shapes its text against the width it gets,
     /// places its atomic boxes where Parley put them.
     fn compute_inline_layout(
@@ -879,6 +898,11 @@ impl LayoutTree {
             }
         };
         context.height = height;
+        context.flow_input = (inputs.run_mode == RunMode::PerformLayout
+            && inputs.known_dimensions.width.is_some()
+            && context.line_inputs.is_some()
+            && context.boxes.is_empty())
+        .then_some(inputs);
         if !reused {
             if let Some(shifts) = &context.ops.shifts {
                 // Keep the unshifted strut at the original baseline. Grow

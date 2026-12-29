@@ -151,7 +151,10 @@
     }
     const t=info(tx);
     t.turn=host("turn");
-    const flags=host("emit",request,event,tx,t.db);
+    let flags;
+    t.dispatching=true;
+    try{flags=host("emit",request,event,tx,t.db);}
+    finally{t.dispatching=false;}
     if(t.done)return;
     if((flags&2) && !t.closing)cancel(tx,error("AbortError","Listener threw"));
     else if(reason && (flags&1))cancel(tx,reason);
@@ -204,7 +207,7 @@
 
   // The schema is copied into each connection. Only a transaction with a
   // live catalog lease reads or mutates the associated record image.
-  const inactive = t => t.closing || t.turn!==host("turn");
+  const inactive = t => t.closing || (!t.dispatching && t.turn!==host("turn"));
   const notActive = tx => {
     const t=info(tx);
     if(t.done || inactive(t))fail("TransactionInactiveError");
@@ -225,12 +228,50 @@
     if(d.upgrading && !info(d.upgrading).done)return info(d.upgrading).stores;
     return d.schema;
   }
+  // The catalog keeps immutable packets. The sorted key directory is
+  // sufficient to count, seek or remove records. Materialize full clones
+  // only for keys and values the transaction actually reads.
+  function loadStores(stores,tokens) {
+    let slot=0;
+    for(const store of stores){
+      store.rows=Array.from({length:store.count},()=>{
+        const id=slot++;
+        return {slot:id,token:tokens[id],loaded:false,primary:undefined,value:undefined};
+      });
+    }
+    return stores;
+  }
+  function materialize(t,row) {
+    if(!row.loaded) {
+      const pair=host("record",info(t.db).name,t.ticket,row.slot);
+      row.primary=pair[0];
+      row.value=pair[1];
+      row.loaded=true;
+    }
+    return row;
+  }
   function release(tx,commit) {
     const t=info(tx), d=info(t.db);
-    if (!t.ticket) return;
-    const images = commit && t.mode!=="readonly" ? t.stores : undefined;
+    if(!t.ticket){
+      if(t.pending){
+        host("finish",d.name,t.pending,false);
+        t.pending=0;
+      }
+      return;
+    }
     const listener = commit && t.open ? d.change : undefined;
-    try { host("finish",d.name,t.ticket,commit,images,listener); }
+    try {
+      let images,values;
+      if(commit && t.mode!=="readonly"){
+        values=[];
+        images=t.stores.map(store=>{
+          for(const r of store.rows)values.push(r.slot>=0?r.slot:[r.token,[r.primary,r.value]]);
+          return {name:store.name,path:store.path,auto:store.auto,next:store.next,
+            indexes:store.indexes,count:store.rows.length};
+        });
+      }
+      host("finish",d.name,t.ticket,commit,images,listener,values);
+    }
     catch (e) {
       // A failed clone can leave the lease open. Releasing an already
       // rejected write is harmless.
@@ -256,6 +297,7 @@
       d.upgrading=null;
     }
     t.stores=null;
+    t.views=null;t.created=null;
     d.tasks--;
     detach(t.db);
     if(t.open)task(()=>{
@@ -281,6 +323,7 @@
       d.id=0;
     }
     t.stores=null;
+    t.views=null;t.created=null;
     d.tasks--;
     detach(t.db);
     task(()=>{
@@ -299,14 +342,21 @@
     if(t.done)return;
     if(!t.ticket){
       try{
-        const lock=host(t.mode==="readonly"?"read":"write",d.name,0,d.id,false);
+        const lock=host(t.mode==="readonly"?"read":"write",d.name,0,t.pending,false);
         if(lock[0]==="busy"){
           setTimeout(()=>execute(tx),2);
           return;
         }
         t.ticket=lock[1];
-        t.stores=lock[4];
-      }catch(e){cancel(tx,e);return;}
+        t.pending=0;
+        t.stores=loadStores(lock[4],lock[5]);
+      }catch(e){
+        // The host releases a granted lease if deserialization fails.
+        if(t.pending)try{host("finish",d.name,t.pending,false);}catch{}
+        t.pending=0;
+        cancel(tx,e);
+        return;
+      }
     }
     if(t.queue.length===0){complete(tx);return;}
     const {request,work}=t.queue.shift();
@@ -317,7 +367,12 @@
       if(request)finishRequest(request,undefined,reason);
       else cancel(tx,reason);
     }
-    if(!t.done)task(()=>execute(tx));
+    if(!t.done){
+      // Listener jobs have drained. Once there are no more requests, the
+      // commit has started even if a timer runs before the completion task.
+      if(!t.queue.length)t.closing=true;
+      task(()=>execute(tx));
+    }
   }
   function enqueue(source,tx,work,existing) {
     const t=notActive(tx);
@@ -331,7 +386,7 @@
     constructor(token,db,mode,scope,durability,ticket=0,stores=null,open=null,previous=0){
       super();
       init(this,token,{db,mode,scope,durability,ticket,stores,open,previous,queue:[],
-        turn:host("turn"),revision:0,undo:open?[]:null,
+        turn:host("turn"),revision:0,views:null,undo:open?[]:null,created:open?new WeakSet():null,
         closing:false,done:false,error:null,handles:new Map()});
       info(db).tasks++;
     }
@@ -397,6 +452,7 @@
       t.stores.push({name,path,auto,next:1,indexes:[],rows:[]});
       t.scope.push(name);
       const handle=tx.objectStore(name);
+      t.created.add(info(handle).spec);
       t.undo.push(()=>{info(handle).deleted=true;});
       return handle;
     }
@@ -431,7 +487,9 @@
       if(!scope.length)fail("InvalidAccessError");
       if(scope.some(name=>!d.schema.some(s=>s.name===name)))fail("NotFoundError");
       if(mode==="versionchange")throw new TypeError("Cannot start a versionchange transaction");
+      const pending=host("reserve",d.name,d.id,mode==="readwrite",scope);
       const tx=new IDBTransaction(secret,this,mode,scope,durability);
+      info(tx).pending=pending;
       task(()=>execute(tx));
       return tx;
     }
@@ -474,12 +532,17 @@
       }
       const db=new IDBDatabase(secret,name,ticket,nextVersion,stores);
       if(nextVersion!==oldVersion) {
+        loadStores(stores,lock[5]);
         const tx=new IDBTransaction(secret,db,"versionchange",stores.map(s=>s.name),"default",
           ticket,stores,req,oldVersion);
         info(db).upgrading=tx;
         const r=info(req);
         r.transaction=tx;r.readyState="done";r.result=db;
-        const flags=host("emit",req,versionEvent("upgradeneeded",oldVersion,nextVersion));
+        let flags;
+        const t=info(tx);
+        t.dispatching=true;
+        try{flags=host("emit",req,versionEvent("upgradeneeded",oldVersion,nextVersion));}
+        finally{t.dispatching=false;}
         if((flags&2) && !info(tx).closing)cancel(tx,error("AbortError"));
         if(!info(tx).done)task(()=>execute(tx));
       }else{
@@ -549,13 +612,13 @@
     }
     return results;
   }
-  function unique(spec, rows, adding, except) {
+  function unique(t,spec, rows, adding, except) {
     if (!spec.unique) return;
     const seen=new Set();
     if (adding) for(const [tok] of indexKeys(spec,adding.value))seen.add(tok);
     for (const row of rows) {
       if (row.token===except) continue;
-      for(const [tok] of indexKeys(spec,row.value)){
+      for(const [tok] of indexKeys(spec,materialize(t,row).value)){
         if(seen.has(tok))fail("ConstraintError","Duplicate index key");
         if(!adding)seen.add(tok);
       }
@@ -581,6 +644,9 @@
       }
     }
     if (cursor && pair?.[0]!==info(cursor).primaryToken)fail("DataError");
+    // Schema edits take effect immediately for new requests. Previously
+    // queued writes must observe the indexes that existed when submitted.
+    const indexes=t.open?spec.indexes.slice():null;
     return enqueue(cursor||handle,tx,active=>{
       const table=live(store,active);
       let next=table.next;
@@ -593,8 +659,8 @@
       const pos=find(table.rows,token);
       const exists=table.rows[pos]?.token===token;
       if(add && exists)fail("ConstraintError","Duplicate primary key");
-      const row={token,primary,value:copy};
-      for(const index of table.indexes)unique(index,table.rows,row,token);
+      const row={token,primary,value:copy,slot:-1,loaded:true};
+      for(const index of (indexes??table.indexes))unique(active,index,table.rows,row,token);
       if (table.auto && typeof primary==="number" && primary>=next) {
         next=primary>=2**53?Infinity:Math.floor(primary)+1;
       }
@@ -609,30 +675,46 @@
   class IDBRecord {
     constructor(token,entry) {
       if(token!==secret)throw new TypeError("Illegal constructor");
-      init(this,token,{key:copyKey(entry.key),primary:copyKey(entry.row.primary),value:clone(entry.row.value)});
+      init(this,token,{key:copyKey(entry.key??entry.row.primary),primary:copyKey(entry.row.primary),value:clone(entry.row.value)});
     }
     get key(){return info(this).key;}
     get primaryKey(){return info(this).primary;}
     get value(){return info(this).value;}
   }
 
-  function view(store,idx,bounds,direction,limit=0) {
+  // Build an ordered secondary index once per mutation revision. Keep
+  // the records private. Every result still gets separate keys and values.
+  function ordered(t,store,idx) {
+    const views=t.views??=new Map();
+    const cached=views.get(idx);
+    if(cached && cached.revision===t.revision)return cached.rows;
+    const rows=[];
+    for(const row of store.rows){
+      for(const [token,k] of indexKeys(idx,materialize(t,row).value))rows.push({token,key:k,row});
+    }
+    rows.sort((a,b)=>cmp(a.token,b.token)||cmp(a.row.token,b.row.token));
+    views.set(idx,{revision:t.revision,rows});
+    return rows;
+  }
+  function view(t,store,idx,bounds,direction,limit=0) {
     const entries=[];
     if (!idx) {
       const begin=bounds?.lo?find(store.rows,bounds.lo[0]):0;
       for (let i=begin;i<store.rows.length;i++){
         const row=store.rows[i];
         if(bounds?.hi && row.token>bounds.hi[0])break;
-        if (inside(bounds,row.token))entries.push({token:row.token,key:row.primary,row});
+        if (inside(bounds,row.token))entries.push({token:row.token,key:undefined,row});
         if(limit && entries.length===limit && !direction.startsWith("prev"))break;
       }
     } else {
-      for(const row of store.rows) {
-        for(const [token,k] of indexKeys(idx,row.value)) {
-          if (inside(bounds,token))entries.push({token,key:k,row});
-        }
+      const sorted=ordered(t,store,idx);
+      const begin=bounds?.lo?find(sorted,bounds.lo[0]):0;
+      for(let i=begin;i<sorted.length;i++){
+        const entry=sorted[i];
+        if(bounds?.hi && entry.token>bounds.hi[0])break;
+        if(inside(bounds,entry.token))entries.push(entry);
+        if(limit && entries.length===limit && direction==="next")break;
       }
-      entries.sort((a,b)=>cmp(a.token,b.token)||cmp(a.row.token,b.row.token));
     }
     let rows=entries;
     if(direction.endsWith("unique"))rows=rows.filter((entry,i)=>!i||entry.token!==entries[i-1].token);
@@ -656,13 +738,16 @@
     return enqueue(source,tx,t=>{
       const table=live(store,t);
       if(kind==="count" && !s.store && !bounds)return table.rows.length;
-      const entries=view(table,s.store?s.spec:null,bounds,direction||"next",single?1:count);
+      const entries=view(t,table,s.store?s.spec:null,bounds,direction||"next",single?1:count);
       if (kind==="count")return entries.length;
       if (single) {
         const first=entries[0];
-        return first ? kind==="key"?copyKey(first.row.primary):clone(first.row.value) : undefined;
+        if(!first)return undefined;
+        const row=materialize(t,first.row);
+        return kind==="key"?copyKey(row.primary):clone(row.value);
       }
       if(count>0)entries.length=Math.min(count,entries.length);
+      for(const entry of entries)materialize(t,entry.row);
       if(kind==="keys")return entries.map(r=>copyKey(r.row.primary));
       if(kind==="records")return entries.map(entry=>new IDBRecord(secret,entry));
       return entries.map(r=>clone(r.row.value));
@@ -683,7 +768,9 @@
     const cache=s.store?store.handles:t.handles;
     cache.delete(old);cache.set(value,source);
     if(!s.store)t.scope[t.scope.indexOf(old)]=value;
-    t.undo.push(()=>{s.spec.name=old;});
+    // Newly created objects become deleted handles on rollback. Their
+    // last visible names survive even though they leave the schema.
+    if(!t.created.has(s.spec))t.undo.push(()=>{s.spec.name=old;});
     s.spec.name=value;
   }
   class IDBObjectStore{
@@ -731,14 +818,16 @@
       const s=info(this), t=info(s.tx);
       if(s.deleted)fail("InvalidStateError");
       upgrade(t);
-      name=string(name);path=checkPath(path);
+      name=string(name);
       const multi=!!options?.multiEntry, distinct=!!options?.unique;
       if(s.spec.indexes.some(x=>x.name===name))fail("ConstraintError");
+      path=checkPath(path);
       if(multi && Array.isArray(path))fail("InvalidAccessError");
       const spec={name,path,multi,unique:distinct};
       s.spec.indexes.push(spec);
+      t.created.add(spec);
       if(distinct)t.queue.push({request:null,work:()=>{
-        if(!s.deleted && s.spec.indexes.includes(spec))unique(spec,s.spec.rows);
+        unique(t,spec,s.spec.rows);
       }});
       const handle=this.index(name);
       t.undo.push(()=>{
@@ -807,7 +896,7 @@
     // Success handlers can queue edits between steps. Rebuild only if the
     // image changed and resume strictly after the saved key pair.
     if(d.revision!==t.revision){
-      d.entries=view(table,src.store?src.spec:null,d.bounds,d.direction);
+      d.entries=view(t,table,src.store?src.spec:null,d.bounds,d.direction);
       d.revision=t.revision;
       d.offset=0;
     }
@@ -827,7 +916,8 @@
       d.positioned=true;
       d.token=e.token;
       d.primaryToken=e.row.token;
-      d.key=copyKey(e.key);
+      materialize(t,e.row);
+      d.key=copyKey(e.key??e.row.primary);
       d.primary=copyKey(e.row.primary);
       d.value=d.values?clone(e.row.value):undefined;
       return cursor;
@@ -909,6 +999,26 @@
   }
   for(const name of ["only","lowerBound","upperBound","bound"])
     Object.defineProperty(IDBKeyRange,name,{enumerable:true});
+  // Keep the original Web IDL method identities privately. Borrowed
+  // methods use the implementation associated with a genuine receiver,
+  // even if the window from which the method came no longer exists.
+  const storeMethods=["get","getKey","count","getAll","getAllKeys","getAllRecords",
+    "openCursor","openKeyCursor"];
+  api.operations=[
+    ...storeMethods.map(k=>IDBObjectStore.prototype[k]),
+    ...storeMethods.map(k=>IDBIndex.prototype[k]),
+    IDBObjectStore.prototype.put,IDBObjectStore.prototype.add,
+    IDBObjectStore.prototype.delete,IDBObjectStore.prototype.clear,
+    IDBObjectStore.prototype.createIndex,IDBObjectStore.prototype.deleteIndex,
+    IDBObjectStore.prototype.index,
+  ];
+  const getState=WeakMap.prototype.get.bind(state);
+  api.accepts=(receiver,slot)=>{
+    const s=getState(receiver);
+    if(!s || !s.spec)return false;
+    return slot>=storeMethods.length && slot<storeMethods.length*2 ?
+      s.store!==undefined : s.tx!==undefined;
+  };
   api.indexedDB=new IDBFactory(secret);
   return api;
 })

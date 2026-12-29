@@ -14458,3 +14458,379 @@ fn nested_bubbling_events_do_not_reuse_live_paths_or_ignore_new_capture_listener
         ])
     );
 }
+
+#[test]
+fn direct_text_reflow_preserves_geometry_and_invalidates_wrapping_and_overflow() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><meta charset=utf-8><style>
+*{margin:0;padding:0}
+main{width:120px;position:relative;font:16px/20px monospace}
+main>div{white-space:pre}
+</style><main></main>"#,
+        "--script",
+        r#"
+        (()=>{
+        const root=document.querySelector("main"),log=[];
+        root.innerHTML="<div>item</div>".repeat(32);
+        const rows=Array.from(root.children);
+        function measure(){
+         const r=rows[31].getBoundingClientRect();
+         const range=document.createRange();
+         range.selectNodeContents(rows[0]);
+         return [root.offsetHeight,r.top,rows[16].offsetHeight,
+            rows[0].scrollWidth>rows[0].clientWidth,
+            range.getBoundingClientRect().width>0];
+        }
+        log.push(measure());
+        for(let i=0;i<4;i++){
+          rows[0].textContent="first"+i;
+          rows[12].firstChild.data="edit"+i;
+          rows[16].textContent="other"+i;
+          log.push(measure());
+        }
+        rows[0].textContent="text";
+        rows[16].textContent="line1\nline2\nline3";
+        log.push(measure());
+        rows[0].firstChild.data="long".repeat(32);
+        rows[16].textContent="one";
+        log.push(measure());
+        rows[0].textContent="short";
+        log.push(measure());
+        root.style.width="80px";
+        rows[16].style.whiteSpace="normal";
+        rows[16].textContent="text ".repeat(30);
+        const rewrapped=measure();
+        log.push([rewrapped[0]>640,rewrapped[1]>620,rewrapped[2]>20]);
+        rows[16].firstChild.data="one";
+        log.push(measure());
+        return log;
+        })()
+    "#,
+    ]);
+    let unchanged = json!([640, 620, 20, false, true]);
+    assert_eq!(
+        result,
+        json!([
+            unchanged,
+            unchanged,
+            unchanged,
+            unchanged,
+            unchanged,
+            [680, 660, 60, false, true],
+            [640, 620, 20, true, true],
+            unchanged,
+            [true, true, true],
+            unchanged
+        ])
+    );
+}
+
+#[test]
+fn data_and_class_writes_still_notify_custom_elements_and_attribute_observers() {
+    let result = json(&[
+        "eval",
+        "--html",
+        "<body>",
+        "--script",
+        r#"
+        (async()=>{
+          const reactions=[];
+          class Example extends HTMLElement{
+            static get observedAttributes(){return ['class','data-label']}
+            attributeChangedCallback(n,old,v){reactions.push([n,old,v])}
+          }
+          customElements.define('x-entry',Example);
+          const el=document.createElement('x-entry'), host=document.createElement('div');
+          const records=[];
+          new MutationObserver(rows=>records.push(...rows.map(x=>[x.attributeName,x.oldValue])))
+            .observe(host,{attributes:true,attributeOldValue:true,subtree:true});
+          host.appendChild(el);document.body.appendChild(host);
+          el.className="a";el.setAttribute("data-label","first");
+          host.className="outer";
+          el.removeAttribute("data-label");el.className="b";
+          host.setAttribute("data-order","2");host.removeAttribute("data-order");
+          await Promise.resolve();
+          return [reactions,records,document.querySelectorAll(".b").length];
+        })()
+    "#,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            [
+                ["class", null, "a"],
+                ["data-label", null, "first"],
+                ["data-label", "first", null],
+                ["class", "a", "b"]
+            ],
+            [
+                ["class", null],
+                ["data-label", null],
+                ["class", null],
+                ["data-label", "first"],
+                ["class", "a"],
+                ["data-order", null],
+                ["data-order", "2"]
+            ],
+            1
+        ])
+    );
+}
+
+#[test]
+fn indexed_db_readers_progress_together_and_disjoint_reads_pass_an_active_writer() {
+    let got = indexed_db_script(
+        r#"
+        const db=await open(1,d=>{
+          d.createObjectStore("books").put("A",1);
+          d.createObjectStore("notes").put("ok",1);
+        });
+        const log=[];
+        const readers=[db.transaction("books"),db.transaction("books")];
+        let ready=[false,false];
+        const jobs=readers.map((tx,i)=>{
+          function tick(){
+            tx.objectStore("books").get(1).onsuccess=()=>{
+              ready[i]=true;
+              if(!ready[1-i])tick();
+            }
+          }
+          tick();return done(tx);
+        });
+        await Promise.all(jobs);
+        log.push(ready);
+        const writer=db.transaction("books","readwrite"), w=writer.objectStore("books");
+        w.put("B",1);
+        let release=false;
+        function keep(){w.count().onsuccess=()=>{if(!release)keep()}}
+        keep();
+        const blocked=db.transaction("books","readwrite");
+        const pending=done(blocked).catch(()=>log.push("canceled"));
+        blocked.abort();
+        const read=db.transaction("books"), later=result(read.objectStore("books").get(1));
+        const unrelated=db.transaction("notes");
+        const txn=done(writer);
+        const note=await result(unrelated.objectStore("notes").get(1));
+        release=true;
+        await Promise.all([txn,pending]);
+        log.push(note,await later);
+        db.close();return log;
+    "#,
+    );
+    assert_eq!(got, json!([[true, true], "canceled", "ok", "B"]));
+}
+
+#[test]
+fn indexed_db_requests_use_their_own_schema_revision_and_invalidate_index_reads() {
+    let got = indexed_db_script(
+        r#"
+        const log=[];
+        const db=await open(1,(d,t)=>{
+          const s=d.createObjectStore("books");
+          s.put({v:"A"},1);
+          s.createIndex("first","v",{unique:true});
+          const dup=s.put({v:"A"},2);
+          dup.onerror=e=>{log.push(e.target.error.name);e.preventDefault()};
+          s.deleteIndex("first");
+          s.put({v:"A"},3);
+          s.createIndex("second","v");
+        });
+        const t=db.transaction("books","readwrite"), s=t.objectStore("books");
+        const ix=s.index("second");
+        const before=ix.getAllKeys("A");
+        s.put({v:"B"},1);
+        const updated=ix.getAllKeys("A");
+        s.delete(3);
+        const after=ix.count("A");
+        await done(t);
+        log.push(before.result,updated.result,after.result);
+        db.close();
+        try{
+          await open(2,(d,t)=>{
+            const b=d.createObjectStore("temp");
+            const ix=b.createIndex("k","x");
+            b.name="changed";ix.name="kx";
+            t.abort();log.push(b.name,ix.name);
+          })
+        }catch(e){log.push(e.name)}
+        return log;
+    "#,
+    );
+    assert_eq!(
+        got,
+        json!([
+            "ConstraintError",
+            [1, 3],
+            [3],
+            0,
+            "changed",
+            "kx",
+            "AbortError"
+        ])
+    );
+}
+
+#[test]
+fn serialized_message_queues_bypass_inherited_array_indices() {
+    let result = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><body>",
+        "--script",
+        r#"
+        (async()=>{
+        const f=document.createElement("iframe");f.srcdoc="<script>onmessage=e=>parent.postMessage(e.data,'*')<\/script>";await new Promise(resolve=>{f.onload=resolve;document.body.appendChild(f)});let attempts=0,hints=[];
+        Object.defineProperty(Object.prototype,'10',{configurable:true,set(v){attempts++;if(attempts<3)hints.push(String(v).slice(0,25))}});
+        const list=Array.from({length:18},(_,i)=>({value:i}));
+        let out;
+        try{
+         out=await new Promise(resolve=>{
+           addEventListener('message',e=>resolve([e.data.length,e.data[10]?.value]),{once:true});
+           f.contentWindow.postMessage(list,'*');
+           setTimeout(()=>resolve(false),600);
+         });
+        }catch(e){out=e.message}
+        delete Object.prototype['10'];return [attempts,out,hints];
+        })()
+    "#,
+    ]);
+    assert_eq!(result, json!([0, [18, 10], []]));
+}
+
+#[test]
+fn idb_request_listeners_run_jobs_between_callbacks_without_closing_the_originating_transaction() {
+    let result = indexed_db_script(
+        r#"
+        const db=await open(1,d=>d.createObjectStore("books"));
+        const tx=db.transaction("books");
+        const store=tx.objectStore("books"), events=[];
+        const req=store.count();
+        let other;
+        req.addEventListener("success",()=>{
+          events.push("first");
+          other=db.transaction("books").objectStore("books");
+          Promise.resolve().then(()=>{other.count();events.push("then")});
+        });
+        req.addEventListener("success",()=>{
+          store.count();
+          events.push("second");
+          try{other.count()}catch(e){events.push(e.name)}
+        });
+        await done(tx);
+        db.close();
+        return events;
+    "#,
+    );
+    assert_eq!(
+        result,
+        json!(["first", "then", "second", "TransactionInactiveError"])
+    );
+}
+
+#[test]
+fn detached_database_methods_are_bound_to_valid_local_receivers() {
+    let got = indexed_db_script(
+        r#"
+        const child=document.createElement("iframe");
+        await new Promise(resolve=>{child.onload=resolve;document.body.appendChild(child)});
+        const holder=child.contentWindow;
+        const get=holder.IDBObjectStore.prototype.get;
+        const byIndex=holder.IDBIndex.prototype.getAllKeys;
+        const proto=holder.IDBIndex.prototype;
+        child.remove();
+        const db=await open(1,d=>{
+          const store=d.createObjectStore("books");
+          store.createIndex("names","name");store.add({name:"beta"},7);
+        });
+        const store=db.transaction("books").objectStore("books");
+        const first=result(get.call(store,7));
+        const second=result(byIndex.call(store.index("names"),IDBKeyRange.only("beta")));
+        let caught=false;try{void proto.get}catch(e){caught=true}
+        const out=[(await first).name,await second,caught];
+        db.close();
+        return out;
+    "#,
+    );
+    assert_eq!(got, json!(["beta", [7], true]));
+}
+
+#[test]
+fn indexed_db_packet_reuse_survives_reordering_overwrites_and_overlapping_snapshots() {
+    let got = indexed_db_script(
+        r#"
+        const db=await open(1,d=>{
+          const a=d.createObjectStore("a");
+          const b=d.createObjectStore("b");
+          a.put("first","alpha");
+          b.put({items:[1,2],blob:new Blob(["preserved"])},new Date(1));
+          b.put(undefined,5);
+        });
+        const before=db.transaction("b");
+        const store=before.objectStore("b"),old=store.get(new Date(1));
+        let keep=true;
+        function alive(){if(keep)store.count().onsuccess=alive}
+        alive();
+        const writer=db.transaction("a","readwrite"),a=writer.objectStore("a");
+        a.delete("alpha");a.put("one",1);a.put("two",2);a.put("three",3);
+        const log=[];
+        await done(writer);
+        const first=old.result;
+        first.items[0]=123;
+        keep=false;
+        await done(before);
+        const after=db.transaction("b");
+        const q=after.objectStore("b").getAllRecords();
+        await done(after);
+        const rows=q.result;
+        log.push(rows.length,rows[0].value===undefined,rows[1].primaryKey.getTime(),
+          rows[1].value.items,await rows[1].value.blob.text());
+        db.close();
+        const upgraded=await open(2,(d,t)=>{
+          d.deleteObjectStore("a");
+          const b=t.objectStore("b");b.name="renamed";
+          b.put("fresh",1);
+        });
+        const keys=await result(upgraded.transaction("renamed").objectStore("renamed").getAllKeys());
+        log.push(keys[0],keys[1],keys[2].getTime());
+        upgraded.close();return log;
+    "#,
+    );
+    assert_eq!(got, json!([2, true, 1, [1, 2], "preserved", 1, 5, 1]));
+}
+
+#[test]
+fn css_corners_share_their_contour_with_borders_shadows_and_clips() {
+    let fixture = r#"<!doctype html><style>
+  body{margin:0;background:white}
+  div{position:absolute;top:16px;width:60px;height:60px;border-radius:20px;background:green}
+  #a{left:16px;corner-shape:bevel;box-shadow:0 0 0 8px blue}
+  #b{left:96px;corner-shape:scoop}
+  #c{left:176px;corner-shape:notch}
+  #d{left:256px;corner-shape:square squircle bevel superellipse(0)}
+  #e{left:336px;corner-shape:bevel;border:6px solid purple;box-sizing:border-box}
+  #f{left:416px;corner-shape:notch;clip-path:margin-box}
+</style><div id=a></div><div id=b></div><div id=c></div><div id=d></div><div id=e></div><div id=f></div>"#;
+    let bytes = run(&["screenshot", "--html", fixture, "--viewport", "490x93"]);
+    let image = image::load_from_memory(&bytes).unwrap().to_rgb8();
+    let pixel = |x, y| image.get_pixel(x, y).0;
+    let white = [255, 255, 255];
+    let green = [0, 128, 0];
+    assert_eq!(pixel(10, 10), white);
+    assert_eq!(pixel(42, 10), [0, 0, 255]);
+    let [red, g, blue] = pixel(20, 20);
+    assert!(red < 100 && red == g && blue == 255);
+    assert_eq!(pixel(30, 30), green);
+    assert_eq!(pixel(105, 25), white);
+    assert_eq!(pixel(112, 32), green);
+    assert_eq!(pixel(192, 32), white);
+    assert_eq!(pixel(201, 41), green);
+    assert_eq!(pixel(257, 17), green);
+    assert_eq!(pixel(311, 20), green);
+    assert_eq!(pixel(312, 72), white);
+    assert_eq!(pixel(338, 18), white);
+    assert_eq!(pixel(347, 27), [128, 0, 128]);
+    assert_eq!(pixel(362, 36), green);
+    assert_eq!(pixel(429, 29), white);
+}

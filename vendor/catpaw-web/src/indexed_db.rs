@@ -1,6 +1,7 @@
 //! Context-local IndexedDB catalog. Committed images contain serialized
 //! structured clones only. Readers and writers start from a snapshot and
-//! a single transaction owns each database until commit or abort.
+//! writers serialize publication. Readers can run alongside other readers
+//! or a writer that is changing a disjoint set of object stores.
 //! No JavaScript value or caller-supplied URL selects the storage partition.
 
 use crate::{event_loop, page::PageState};
@@ -21,12 +22,58 @@ struct State {
     next: u64,
 }
 
+/// Record values are immutable structured-clone packets. Most transactions
+/// touch just a few of them. Publishing a new index only clones Rc handles
+/// to unchanged records. Key ordering is maintained by the transaction.
+#[derive(Debug)]
+pub struct Record {
+    pub token: String,
+    pub packet: MessagePacket,
+}
+
+#[derive(Debug)]
+pub struct Image {
+    pub schema: MessagePacket,
+    pub records: Vec<Rc<Record>>,
+}
+
+impl Image {
+    fn bytes(&self) -> usize {
+        self.records
+            .iter()
+            .fold(bytes(&self.schema), |size, record| {
+                size.saturating_add(record.token.len())
+                    .saturating_add(bytes(&record.packet))
+            })
+    }
+}
+
 #[derive(Debug, Default)]
 struct Database {
     version: u64,
-    data: Option<Rc<MessagePacket>>,
+    data: Option<Rc<Image>>,
     connections: Vec<Client>,
     current: Option<Lease>,
+    transactions: VecDeque<Transaction>,
+}
+
+#[derive(Debug)]
+struct Transaction {
+    lease: Lease,
+    stores: Vec<String>,
+    started: bool,
+}
+
+impl Transaction {
+    fn blocked_by(&self, other: &Self) -> bool {
+        match (self.lease.operation, other.lease.operation) {
+            (Operation::Read, Operation::Read) => false,
+            // Writers publish a complete, immutable snapshot. Two writers
+            // must never race to replace it, even on disjoint scopes.
+            (Operation::Write, Operation::Write) => true,
+            _ => self.stores.iter().any(|s| other.stores.contains(s)),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -38,6 +85,7 @@ struct Client {
 
 #[derive(Debug)]
 struct Lease {
+    snapshot: Option<Rc<Image>>,
     owner: Weak<PageState>,
     ticket: u64,
     version: u64,
@@ -60,7 +108,7 @@ pub enum Acquired {
         ticket: u64,
         version: u64,
         old_version: u64,
-        data: Option<Rc<MessagePacket>>,
+        data: Option<Rc<Image>>,
     },
 }
 
@@ -79,6 +127,9 @@ pub fn check(page: &PageState) -> Fallible<()> {
 
 fn active(owner: &Weak<PageState>) -> Option<Rc<PageState>> {
     let page = owner.upgrade()?;
+    if page.workers.is_closed() {
+        return None;
+    }
     if let Some(frame) = page.frames.id() {
         let current = page.frames.tree().borrow().active_document(frame)?;
         if !Rc::ptr_eq(&current, &page) {
@@ -118,7 +169,7 @@ impl State {
         self.databases
             .iter()
             .filter(|(name, _)| Some(name.as_str()) != except)
-            .map(|(name, db)| name.len() + db.data.as_ref().map_or(0, |d| bytes(d)))
+            .map(|(name, db)| name.len() + db.data.as_ref().map_or(0, |image| image.bytes()))
             .sum()
     }
 }
@@ -159,7 +210,85 @@ pub fn retire_open(page: &Rc<PageState>, name: &str, id: u64) {
     }
 }
 
-/// Acquire the serial transaction lock. New versions and deletion first
+/// Record ordering synchronously, before either the transaction's first
+/// request or an explicit commit queues an asynchronous execution step.
+pub fn reserve(
+    page: &Rc<PageState>,
+    name: &str,
+    connection: u64,
+    write: bool,
+    scope: Vec<String>,
+) -> Fallible<u64> {
+    check(page)?;
+    let mut state = page.indexed.0.borrow_mut();
+    let ticket = state.ticket()?;
+    let invalid = || Exception::dom("InvalidStateError", "The connection is closed");
+    let db = state.databases.get_mut(name).ok_or_else(invalid)?;
+    let owner = Rc::downgrade(page);
+    if scope.is_empty()
+        || db.version == 0
+        || !db
+            .connections
+            .iter()
+            .any(|c| c.id == connection && c.document.ptr_eq(&owner))
+    {
+        return Err(invalid());
+    }
+    db.transactions.push_back(Transaction {
+        lease: Lease {
+            snapshot: None,
+            owner,
+            ticket,
+            version: db.version,
+            operation: if write {
+                Operation::Write
+            } else {
+                Operation::Read
+            },
+        },
+        stores: scope,
+        started: false,
+    });
+    Ok(ticket)
+}
+
+fn start_transaction(
+    db: &mut Database,
+    page: &Rc<PageState>,
+    ticket: u64,
+    op: Operation,
+) -> Fallible<Acquired> {
+    let invalid = || Exception::dom("InvalidStateError", "The transaction is no longer pending");
+    let index = db
+        .transactions
+        .iter()
+        .position(|t| {
+            t.lease.ticket == ticket
+                && t.lease.owner.ptr_eq(&Rc::downgrade(page))
+                && t.lease.operation == op
+                && !t.started
+        })
+        .ok_or_else(invalid)?;
+    let txn = &db.transactions[index];
+    if db
+        .transactions
+        .iter()
+        .take(index)
+        .any(|other| txn.blocked_by(other))
+    {
+        return Ok(Acquired::Busy);
+    }
+    db.transactions[index].started = true;
+    db.transactions[index].lease.snapshot = db.data.clone();
+    Ok(Acquired::Ready {
+        ticket,
+        version: db.version,
+        old_version: db.version,
+        data: db.data.clone(),
+    })
+}
+
+/// Acquire an image. New versions and deletion first
 /// notify each open connection in its own realm, outside any catalog borrow.
 pub fn acquire(
     page: &Rc<PageState>,
@@ -188,6 +317,15 @@ pub fn acquire(
             return Ok(Acquired::Busy);
         }
     }
+    if matches!(op, Operation::Read | Operation::Write) {
+        let db = state
+            .databases
+            .get_mut(name)
+            .ok_or_else(|| Exception::dom("InvalidStateError", "Missing database"))?;
+        db.transactions
+            .retain(|txn| active(&txn.lease.owner).is_some());
+        return start_transaction(db, page, connection, op);
+    }
     let ticket = state.ticket()?;
     let db = state.databases.entry(name.to_owned()).or_default();
     if db
@@ -210,20 +348,7 @@ pub fn acquire(
             ));
         }
         Operation::Open => version,
-        Operation::Read | Operation::Write => {
-            if old == 0
-                || !db
-                    .connections
-                    .iter()
-                    .any(|c| c.id == connection && c.document.ptr_eq(&Rc::downgrade(page)))
-            {
-                return Err(Exception::dom(
-                    "InvalidStateError",
-                    "The connection is closed",
-                ));
-            }
-            old
-        }
+        Operation::Read | Operation::Write => unreachable!("transaction branch above"),
     };
     if old != next && !db.connections.is_empty() {
         let pending = if notify {
@@ -268,6 +393,7 @@ pub fn acquire(
         return Ok(Acquired::Blocked(old));
     }
     db.current = Some(Lease {
+        snapshot: db.data.clone(),
         owner: Rc::downgrade(page),
         ticket,
         version: next,
@@ -281,6 +407,32 @@ pub fn acquire(
     })
 }
 
+/// A record number is meaningful only in the transaction's own snapshot.
+/// Never follow it through a more recent write to another object store.
+pub fn snapshot(page: &Rc<PageState>, name: &str, ticket: u64) -> Fallible<Option<Rc<Image>>> {
+    check(page)?;
+    let state = page.indexed.0.borrow();
+    let invalid = || {
+        Exception::dom(
+            "InvalidStateError",
+            "The transaction has no active snapshot",
+        )
+    };
+    let db = state.databases.get(name).ok_or_else(invalid)?;
+    let lease = db
+        .current
+        .iter()
+        .chain(
+            db.transactions
+                .iter()
+                .filter(|t| t.started)
+                .map(|t| &t.lease),
+        )
+        .find(|entry| entry.ticket == ticket && entry.owner.ptr_eq(&Rc::downgrade(page)))
+        .ok_or_else(invalid)?;
+    Ok(lease.snapshot.clone())
+}
+
 /// Publish all store changes and schema/version changes together. Validation
 /// and quota checks precede replacement so an aborted write cannot leak.
 pub fn finish(
@@ -288,7 +440,7 @@ pub fn finish(
     name: &str,
     ticket: u64,
     commit: bool,
-    image: Option<MessagePacket>,
+    image: Option<Image>,
     client: Option<Callback>,
 ) -> Fallible<()> {
     check(page)?;
@@ -300,14 +452,17 @@ pub fn finish(
         )
     };
     let db = state.databases.get_mut(name).ok_or_else(invalid)?;
-    if !db
-        .current
-        .as_ref()
-        .is_some_and(|lease| lease.ticket == ticket && lease.owner.ptr_eq(&Rc::downgrade(page)))
-    {
-        return Err(invalid());
-    }
-    let lease = db.current.take().expect("checked owner");
+    let owns = |lease: &Lease| lease.ticket == ticket && lease.owner.ptr_eq(&Rc::downgrade(page));
+    let lease = if db.current.as_ref().is_some_and(owns) {
+        db.current.take().expect("checked owner")
+    } else {
+        let index = db
+            .transactions
+            .iter()
+            .position(|t| owns(&t.lease) && (t.started || !commit))
+            .ok_or_else(invalid)?;
+        db.transactions.remove(index).expect("checked ticket").lease
+    };
     if !commit {
         if db.version == 0 {
             state.databases.remove(name);
@@ -327,7 +482,7 @@ pub fn finish(
         if state
             .used(Some(name))
             .saturating_add(name.len())
-            .saturating_add(bytes(&image))
+            .saturating_add(image.bytes())
             > QUOTA
         {
             if state.databases[name].version == 0 {

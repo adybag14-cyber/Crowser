@@ -50,6 +50,7 @@ pub enum BackgroundImage {
 mod annotations;
 mod backgrounds;
 pub mod canvas;
+mod contour;
 pub mod controls;
 mod decoration;
 mod effects;
@@ -1564,13 +1565,18 @@ impl Painter<'_> {
                 outer.right() - inner.right(),
                 outer.bottom() - inner.bottom(),
             );
-            for (corner, (x, y)) in radii.iter_mut().zip([(l, t), (r, t), (r, b), (l, b)]) {
-                *corner = ((corner.0 - x).max(0.), (corner.1 - y).max(0.));
-            }
             let color = Rgba::from_style(&sides[0].1.resolve_to_absolute(&current));
             let mut ring = canvas::Path2d::default();
             ring.rect(outer.x, outer.y, outer.width, outer.height);
-            ring.round_rect(inner.x, inner.y, inner.width, inner.height, radii);
+            let shapes = contour::shapes(style);
+            if shapes == [1.; 4] {
+                for (corner, (x, y)) in radii.iter_mut().zip([(l, t), (r, t), (r, b), (l, b)]) {
+                    *corner = ((corner.0 - x).max(0.), (corner.1 - y).max(0.));
+                }
+                ring.round_rect(inner.x, inner.y, inner.width, inner.height, radii);
+            } else {
+                contour::append(&mut ring, outer, inner, radii, shapes);
+            }
             if let Some(path) = ring.finish() {
                 self.draw_clipped(
                     [outer.x, outer.y, outer.right(), outer.bottom()],

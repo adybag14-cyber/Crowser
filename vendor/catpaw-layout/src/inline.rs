@@ -97,6 +97,9 @@ pub(crate) struct InlineContext {
     /// can be transplanted. A style change still needs a fresh layout.
     pub requires_layout: bool,
     pub line_inputs: Option<LineInputs>,
+    /// Last final parent constraints, only for uninterrupted inline flow.
+    /// Reused shaping records never transfer the previous parent's inputs.
+    pub flow_input: Option<taffy::LayoutInput>,
     pub kept_lines: bool,
 }
 
@@ -799,6 +802,7 @@ impl InlineContext {
                 reused_from: Some(found.from),
                 requires_layout: !exact,
                 line_inputs: found.line_inputs,
+                flow_input: None,
                 kept_lines: found.line_inputs.is_some(),
             };
         }
@@ -814,6 +818,7 @@ impl InlineContext {
             reused_from: None,
             requires_layout: false,
             line_inputs: None,
+            flow_input: None,
             kept_lines: false,
         }
     }

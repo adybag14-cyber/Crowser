@@ -122,11 +122,12 @@ impl LayoutTree {
             {
                 return false;
             }
-            replacements.push((id, old, new));
+            replacements.push((id, old, new, context.flow_input));
         }
         // The block layouter may consult neighboring floats, column
         // offsets or adjusted physical axes. Do not retain those states.
         let mut reused = Reused::default();
+        let mut local = replacements.iter().all(|item| item.3.is_some());
         for b in self.boxes.values() {
             if !matches!(b.kind, BoxKind::Block | BoxKind::InlineRoot)
                 || !matches!(
@@ -143,6 +144,9 @@ impl LayoutTree {
             {
                 return false;
             }
+            if local && b.cache.has_measurements() {
+                local = false;
+            }
             if let Some(text) = &b.inline {
                 if !text.boxes.is_empty() {
                     return false;
@@ -153,7 +157,7 @@ impl LayoutTree {
         }
         // Remove all old keys before adding the new ones. Moving two text
         // nodes in the same update must not erase an already rebound key.
-        for &(id, old, _) in &replacements {
+        for &(id, old, _, _) in &replacements {
             self.inline_owner.remove(old);
             self.inline_styles.remove(old);
             if self.boxes[id]
@@ -166,7 +170,7 @@ impl LayoutTree {
             reused.shaped -= 1;
             reused.reshaped += 1;
         }
-        for (id, _, new) in replacements {
+        for &(id, _, new, previous) in &replacements {
             self.inline_owner.insert(new, id);
             let context = InlineContext::build(
                 self,
@@ -177,6 +181,19 @@ impl LayoutTree {
                 None,
             );
             self.boxes[id].inline = Some(context);
+            if local && let Some(constraints) = previous {
+                local = self.reflow_text_leaf(id, constraints);
+            }
+        }
+        self.fingerprints_current = false;
+        if local {
+            reused.laid_out = self.boxes.len() - replacements.len();
+            self.reused = reused;
+            return true;
+        }
+        // If any output changed, invalidate all paths together, including
+        // earlier leaves which were tentatively measured in this batch.
+        for (id, _, _, _) in replacements {
             let mut at = Some(id);
             while let Some(current) = at {
                 let b = &mut self.boxes[current];
@@ -185,7 +202,6 @@ impl LayoutTree {
                 at = b.parent;
             }
         }
-        self.fingerprints_current = false;
         crate::tree::perform_layout(self);
         crate::query::place(self);
         self.reused = reused;

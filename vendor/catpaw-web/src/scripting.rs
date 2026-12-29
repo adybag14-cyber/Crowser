@@ -1987,28 +1987,36 @@ pub(crate) fn nodes_inserted(cx: &mut Cx<'_>, parent: NodeId, inserted: &[NodeId
         }
         for &node in inserted {
             for n in dom.traverse(node) {
-                if dom.attr(n, "autofocus").is_some() {
+                let Some(element) = dom.element(n) else {
+                    continue;
+                };
+                if element.attr("autofocus").is_some() {
                     crate::autofocus::connected(cx.page, n);
                 }
-                crate::csp::meta(cx.page, n);
-                crate::refresh::meta(cx.page, n);
-                crate::referrer::meta(cx.page, n);
-                if dom.is_html_element(n, "meta") {
-                    languages.push(n);
+                let html = element.is_html();
+                match &*element.name.local {
+                    "meta" if html => {
+                        crate::csp::meta(cx.page, n);
+                        crate::refresh::meta(cx.page, n);
+                        crate::referrer::meta(cx.page, n);
+                        languages.push(n);
+                    }
+                    "img" if html => images.push(n),
+                    "script" if html || element.name.ns == catpaw_dom::ns!(svg) => {
+                        scripts.push(n);
+                        continue;
+                    }
+                    "option" | "selectedcontent" if html => {
+                        scripts.push(n);
+                        continue;
+                    }
+                    "link" | "style" if html => {
+                        links.push(n);
+                        continue;
+                    }
+                    _ => {}
                 }
-                if dom.is_html_element(n, "img") {
-                    images.push(n);
-                }
-                if is_script(&dom, n)
-                    || dom.is_html_element(n, "option")
-                    || dom.is_html_element(n, "selectedcontent")
-                {
-                    scripts.push(n);
-                } else if dom.is_html_element(n, "link") || dom.is_html_element(n, "style") {
-                    links.push(n);
-                } else if crate::document::is_nameable(&dom, n) {
-                    named = true;
-                }
+                named = named || crate::document::is_nameable(&dom, n);
             }
         }
         (scripts, links, named)

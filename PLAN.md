@@ -842,3 +842,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Measure the interpreter’s common operations, check both positive and negative comparisons, preserve nested event paths and recover the shifted inline text regression before the next native timing pass.
 
 - [x] Measure the [dev.8 interaction](bench/js/0.3.1-dev.8/README.md), [keyed application](bench/js/0.3.1-dev.8/FRAMEWORKS.md) and [long-lived page](bench/js/0.3.1-dev.8/REPLACEMENT.md) outcomes with the new layout maps and IndexedDB.
+
+- [x] Implement targeted text reflow, per-record IndexedDB snapshots and cross-frame cloning. Expose the white corner-shape matches in the published audit and test visible contours against the original references.

@@ -65,7 +65,9 @@ impl Painter<'_> {
             return;
         }
         let edge = if inset { padding } else { border };
-        let mut radii = self.corners(style, border).unwrap_or_default();
+        let outer_radii = self.corners(style, border).unwrap_or_default();
+        let shapes = contour::shapes(style);
+        let mut radii = outer_radii;
         if inset {
             let l = padding.x - border.x;
             let r = border.right() - padding.right();
@@ -89,7 +91,7 @@ impl Painter<'_> {
             if !inset && (caster.width <= 0. || caster.height <= 0.) {
                 continue;
             }
-            if sigma == 0. && radii.iter().all(|&(x, y)| x == 0. || y == 0.) {
+            if sigma == 0. && outer_radii.iter().all(|&(x, y)| x == 0. || y == 0.) {
                 let (r, hole) = if inset {
                     (edge, caster)
                 } else {
@@ -122,13 +124,27 @@ impl Painter<'_> {
                 continue;
             };
             let tx = Transform::from_translate(-x, -y);
-            coverage(&mut knockout, edge, radii, tx);
-            coverage(
-                &mut alpha,
-                caster,
-                radii.map(|(rx, ry)| (spread_radius(rx, spread), spread_radius(ry, spread))),
-                tx,
-            );
+            if shapes == [1.; 4] {
+                coverage(&mut knockout, edge, radii, tx);
+                coverage(
+                    &mut alpha,
+                    caster,
+                    radii.map(|(rx, ry)| (spread_radius(rx, spread), spread_radius(ry, spread))),
+                    tx,
+                );
+            } else {
+                let offset =
+                    border.translate(s.horizontal.px() * self.scale, s.vertical.px() * self.scale);
+                for (mask, original, area) in
+                    [(&mut knockout, border, edge), (&mut alpha, offset, caster)]
+                {
+                    let mut path = canvas::Path2d::default();
+                    contour::append(&mut path, original, area, outer_radii, shapes);
+                    if let Some(path) = path.finish() {
+                        mask.fill_path(&path, FillRule::Winding, true, tx);
+                    }
+                }
+            }
             if sigma > 0. {
                 let low = (((4. * sigma * sigma + 1.).sqrt().floor() as usize).max(1) - 1) / 2;
                 let variance = |r: usize| (r * (r + 1)) as f32;

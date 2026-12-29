@@ -168,9 +168,12 @@ fn control(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue
             {
                 return Err(illegal_invocation());
             }
+            let rt = runtime(ctx);
+            let previous = rt.indexed_dispatch.replace(Some(event));
             let (proceed, threw) = with_cx(ctx, |cx| {
                 catpaw_web::events::dispatch_database_event(cx, target, event, &parents)
             });
+            rt.indexed_dispatch.set(previous);
             Ok(JsValue::from(i32::from(proceed) | (i32::from(threw) << 1)))
         }
         "task" => {
@@ -201,6 +204,15 @@ fn control(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue
                 .collect();
             Value::Array(rows).into_js(ctx)
         }
+        "reserve" => {
+            let name = string_from_js(arg(args, 1), ctx)?;
+            let connection = number(args, 2)?;
+            let write = arg(args, 3).to_boolean();
+            let scope = sequence_from_js(arg(args, 4), ctx, string_from_js)?;
+            let ticket = database::reserve(&page, &name, connection, write, scope)
+                .map_err(|error| exception_to_js(error, ctx))?;
+            Ok((ticket as f64).into())
+        }
         "open" | "delete" | "read" | "write" => {
             let mode = match op.as_str() {
                 "open" => Operation::Open,
@@ -223,8 +235,8 @@ fn control(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue
                     old_version,
                     data,
                 } => {
-                    let snapshot = if let Some(packet) = data {
-                        match decode(ctx, (*packet).clone()) {
+                    let snapshot = if let Some(image) = &data {
+                        match decode(ctx, image.schema.clone()) {
                             Ok(data) => data,
                             Err(e) => {
                                 let _ = database::finish(&page, &name, ticket, false, None, None);
@@ -234,23 +246,78 @@ fn control(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue
                     } else {
                         JsArray::from_iter([], ctx).into()
                     };
+                    let needs_rows = matches!(mode, Operation::Read | Operation::Write)
+                        || (mode == Operation::Open && version != old_version);
+                    let tokens = if needs_rows && let Some(image) = data {
+                        JsArray::from_iter(
+                            image
+                                .records
+                                .iter()
+                                .map(|r| JsString::from(r.token.as_str()).into()),
+                            ctx,
+                        )
+                        .into()
+                    } else {
+                        JsValue::undefined()
+                    };
                     vec![
                         js_string!("ready").into(),
                         (ticket as f64).into(),
                         (old_version as f64).into(),
                         (version as f64).into(),
                         snapshot,
+                        tokens,
                     ]
                 }
             };
             Ok(JsArray::from_iter(fields, ctx).into())
+        }
+        "record" => {
+            let name = string_from_js(arg(args, 1), ctx)?;
+            let ticket = number(args, 2)?;
+            let index = usize::try_from(number(args, 3)?).map_err(|_| illegal_invocation())?;
+            let image = database::snapshot(&page, &name, ticket)
+                .map_err(|e| exception_to_js(e, ctx))?
+                .ok_or_else(illegal_invocation)?;
+            let record = image.records.get(index).ok_or_else(illegal_invocation)?;
+            decode(ctx, record.packet.clone())
         }
         "finish" => {
             let name = string_from_js(arg(args, 1), ctx)?;
             let ticket = number(args, 2)?;
             let commit = arg(args, 3).to_boolean();
             let image = if !arg(args, 4).is_undefined() {
-                Some(encode(ctx, arg(args, 4))?)
+                let previous = database::snapshot(&page, &name, ticket)
+                    .map_err(|e| exception_to_js(e, ctx))?;
+                let schema = encode(ctx, arg(args, 4))?;
+                let items =
+                    JsArray::from_object(arg(args, 6).as_object().ok_or_else(illegal_invocation)?)?;
+                let len = items.length(ctx)?;
+                let mut records = Vec::with_capacity((len as usize).min(4096));
+                for i in 0..len {
+                    let entry = items.get(i, ctx)?;
+                    let record = if let Some(index) = entry.as_i32() {
+                        previous
+                            .as_ref()
+                            .and_then(|image| image.records.get(index as usize))
+                            .cloned()
+                            .ok_or_else(illegal_invocation)?
+                    } else {
+                        let pair = entry.as_object().ok_or_else(illegal_invocation)?;
+                        let token = pair
+                            .get(0u32, ctx)?
+                            .as_string()
+                            .ok_or_else(illegal_invocation)?
+                            .to_std_string_lossy();
+                        let value = pair.get(1u32, ctx)?;
+                        Rc::new(database::Record {
+                            token,
+                            packet: encode(ctx, &value)?,
+                        })
+                    };
+                    records.push(record);
+                }
+                Some(database::Image { schema, records })
             } else {
                 None
             };
@@ -270,6 +337,51 @@ fn control(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue
         }
         _ => Err(illegal_invocation()),
     }
+}
+
+pub(super) struct Methods {
+    functions: Vec<JsObject>,
+    accepts: JsObject,
+}
+
+/// Only known prototype operations are portable. A script-supplied value
+/// (including one installed on the prototype) stays in its original realm.
+pub(super) fn method_id(rt: &Runtime, object: &JsObject) -> Option<usize> {
+    if !object.is_callable() {
+        return None;
+    }
+    let methods = rt.indexed_methods.borrow();
+    let methods = methods.as_ref()?;
+    methods
+        .functions
+        .iter()
+        .position(|f| JsObject::equals(f, object))
+}
+
+/// Resolve against the receiving realm's private wrapper state. The lease
+/// contains only a number and grants no access to an inactive document.
+pub(super) fn local_method(
+    ctx: &mut Context,
+    receiver: &JsValue,
+    index: usize,
+) -> JsResult<Option<JsObject>> {
+    let rt = runtime(ctx);
+    let (function, accepts) = {
+        let methods = rt.indexed_methods.borrow();
+        let Some(methods) = methods.as_ref() else {
+            return Ok(None);
+        };
+        let Some(function) = methods.functions.get(index) else {
+            return Ok(None);
+        };
+        (function.clone(), methods.accepts.clone())
+    };
+    let matches = accepts.call(
+        &JsValue::undefined(),
+        &[receiver.clone(), (index as u32).into()],
+        ctx,
+    )?;
+    Ok(matches.to_boolean().then_some(function))
 }
 
 pub(super) fn get(ctx: &mut Context, key: &str) -> JsResult<JsValue> {
@@ -293,6 +405,16 @@ pub(super) fn get(ctx: &mut Context, key: &str) -> JsResult<JsValue> {
     )?
     .as_object()
     .ok_or_else(illegal_invocation)?;
+    let ops = api.get(js_string!("operations"), ctx)?;
+    let functions = sequence_from_js(&ops, ctx, |value, _| {
+        value.as_callable().ok_or_else(illegal_invocation)
+    })?;
+    let accepts = api
+        .get(js_string!("accepts"), ctx)?
+        .as_callable()
+        .ok_or_else(illegal_invocation)?;
+    rt.indexed_methods
+        .replace(Some(Methods { functions, accepts }));
     rt.indexed_api.replace(Some(api.clone()));
     api.get(JsString::from(key), ctx)
 }

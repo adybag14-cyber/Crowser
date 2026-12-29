@@ -310,7 +310,9 @@ pub struct Runtime {
     validation: RefCell<Option<JsObject>>,
     html_all: RefCell<Option<JsObject>>,
     indexed_api: RefCell<Option<JsObject>>,
-    indexed_turn: Cell<u64>,
+    indexed_methods: RefCell<Option<indexed_db::Methods>>,
+    pub(crate) indexed_turn: Cell<u64>,
+    pub(crate) indexed_dispatch: Cell<Option<ObjectId>>,
     /// The key under which a proxy's `get` trap hands out its target.
     target_symbol: JsSymbol,
     /// How deeply Rust is nested inside calls into script.
@@ -478,7 +480,9 @@ impl Runtime {
             validation: RefCell::new(None),
             html_all: RefCell::new(None),
             indexed_api: RefCell::new(None),
+            indexed_methods: RefCell::new(None),
             indexed_turn: Cell::new(0),
+            indexed_dispatch: Cell::new(None),
             target_symbol: JsSymbol::new(Some(js_string!("catpaw.target")))
                 .expect("symbol allocation cannot fail this early"),
             depth: Cell::new(0),

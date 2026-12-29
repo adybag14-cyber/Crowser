@@ -406,6 +406,20 @@ impl ScriptHost for BoaHost<'_> {
         let result = function.call(&this_js, args_js, self.ctx);
         let out = self.finish(result);
         self.leave();
+        // The IndexedDB request task is a host implementation running in
+        // JS. Between author callbacks, drain promise reactions as for a
+        // native task. A nested event dispatched by an author stays sync.
+        if let Some(event) = self.rt.indexed_dispatch.get()
+            && matches!(args,[Value::Object(id)] if *id==event)
+            && self.rt.depth.get() == 1
+            && !self.rt.in_checkpoint.replace(true)
+        {
+            self.rt.jobs.checkpoint(self.ctx);
+            self.rt
+                .indexed_turn
+                .set(self.rt.indexed_turn.get().wrapping_add(1));
+            self.rt.in_checkpoint.set(false);
+        }
         out
     }
 

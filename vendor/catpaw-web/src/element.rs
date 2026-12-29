@@ -50,24 +50,56 @@ fn attribute_changed(
     old: Option<String>,
 ) {
     crate::mutation_observer::queue_attribute(cx.page, el, local, namespace, old.as_deref());
-    let new = {
+    // Mutation observers have captured the old value. Most attributes
+    // have no other consumer for an owned copy of the replacement.
+    let (custom, new) = {
         let dom = cx.dom();
-        let ns = namespace.unwrap_or_default();
-        dom.element(el).and_then(|e| {
-            e.attrs
+        let Some(element) = dom.element(el) else {
+            return;
+        };
+        let custom = matches!(
+            element.custom_element_state,
+            catpaw_dom::CustomElementState::Custom(_)
+        );
+        if !custom && (local == "class" || local.starts_with("data-")) {
+            return;
+        }
+        let needs_value = custom
+            || (namespace.unwrap_or_default().is_empty()
+                && matches!(
+                    local,
+                    "open"
+                        | "popover"
+                        | "commandfor"
+                        | "popovertarget"
+                        | "muted"
+                        | "async"
+                        | "disabled"
+                        | "multiple"
+                        | "id"
+                ));
+        let value = if needs_value {
+            let ns = namespace.unwrap_or_default();
+            element
+                .attrs
                 .iter()
                 .find(|a| &*a.name.local == local && &*a.name.ns == ns)
-                .map(|a| a.value.to_string())
-        })
+                .map(|a| a.value.clone())
+        } else {
+            None
+        };
+        (custom, value)
     };
-    crate::custom_elements::attribute_changed(
-        cx.page,
-        el,
-        local,
-        namespace,
-        old.as_deref(),
-        new.as_deref(),
-    );
+    if custom {
+        crate::custom_elements::attribute_changed(
+            cx.page,
+            el,
+            local,
+            namespace,
+            old.as_deref(),
+            new.as_deref(),
+        );
+    }
     if namespace.unwrap_or_default().is_empty()
         && matches!(local, "open" | "popover" | "commandfor" | "popovertarget")
     {
