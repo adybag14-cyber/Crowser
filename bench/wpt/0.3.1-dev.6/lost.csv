@@ -1,0 +1,12 @@
+kind,id,previous,full,repeat,ms
+testharness,css/cssom-view/element-scroll-promise-interruption.html,pass,timeout,pass,14208
+testharness,html/browsers/browsing-the-web/navigating-across-documents/refresh/after-same-document-navigation.html,pass,fail,fail,170
+testharness,html/browsers/browsing-the-web/remote-context-helper-tests/addWorkerNull.window.html,pass,timeout,pass,5623
+testharness,html/cross-origin-embedder-policy/none.https.html,pass,timeout,timeout,484
+testharness,html/infrastructure/urls/resolving-urls/query-encoding/windows-1251.html?include=submit,pass,fail,fail,380
+testharness,html/infrastructure/urls/resolving-urls/query-encoding/windows-1252.html?include=submit,pass,fail,fail,378
+testharness,html/semantics/document-metadata/the-meta-element/pragma-directives/attr-meta-http-equiv-refresh/parsing.html?101-110,pass,timeout,timeout,395
+testharness,html/semantics/document-metadata/the-meta-element/pragma-directives/attr-meta-http-equiv-refresh/parsing.html?111-120,pass,timeout,timeout,690
+testharness,html/semantics/document-metadata/the-meta-element/pragma-directives/attr-meta-http-equiv-refresh/parsing.html?121-130,pass,timeout,timeout,407
+testharness,html/semantics/document-metadata/the-meta-element/pragma-directives/attr-meta-http-equiv-refresh/parsing.html?91-100,pass,timeout,timeout,370
+testharness,html/semantics/interactive-elements/the-dialog-element/dialog-focusing-steps-prevent-autofocus.html,pass,fail,fail,68

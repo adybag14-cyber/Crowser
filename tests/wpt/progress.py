@@ -128,6 +128,10 @@ def main():
     before,latest,control=previous[0],current[0],blood[0]
     gaps=any(row["need"] for row in results.values())
     extra=[]
+    if args.version=="0.3.1-dev.6":
+        extra.append('- This run tests 5eea85c. Changes include JavaScript comparisons, event handlers, live collections, autofocus, query snapshots, style storage, multipart submission and child document loads. No changes to WPT inputs or budgets.')
+        extra.append('- [Second control runs](RECHECK.md) reuse the 0.3.0 Blood and Chrome reruns. [Individual interactions](../../js/0.3.1-dev.6/README.md), [repeated replacement](../../js/0.3.1-dev.6/REPLACEMENT.md) and [live DevTools](../../dev/0.3.1-dev.6-cdp-latency.md) use separate measurements.')
+        extra.append('- [Repeat outcomes](REGRESSIONS.md) include every file lost since the full dev.5 run. Retry passes leave the original results unchanged.')
     if args.version=="0.3.1-dev.5":
         extra.append('- Native source 5620e95 adds line and position reuse, frame and timer changes, a bounded HTML encoding scan, joint iterators and transfers of JavaScript temporaries. WPT selection, timeouts and reference checks are unchanged.')
         extra.append('- [Second control runs](RECHECK.md) use the 0.3.0 reruns for both reference engines. [JavaScript timings](../../js/0.3.1-dev.5/README.md) and [DevTools latency](../../dev/0.3.1-dev.5-cdp-latency.md) use independent timing rounds.')

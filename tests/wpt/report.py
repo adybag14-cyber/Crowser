@@ -61,7 +61,7 @@ def main():
     p=argparse.ArgumentParser()
     p.add_argument("lab",type=Path)
     p.add_argument("--out",type=Path,default=Path("bench/wpt"))
-    p.add_argument("--version",default="0.2.2",choices=["0.2.0","0.2.1","0.2.2","0.3.0-dev","0.3.0-dev.2","0.3.0-dev.3","0.3.0-dev.5","0.3.0-dev.7","0.3.0-dev.8","0.3.0-dev.9","0.3.0-dev.11","0.3.0-dev.12","0.3.0-dev.13","0.3.0-dev.17","0.3.0-dev.23","0.3.0-dev.26","0.3.0-dev.33","0.3.0-dev.40","0.3.0-dev.49","0.3.0-dev.56","0.3.0-dev.60","0.3.0-dev.65","0.3.0-dev.72","0.3.0-dev.79","0.3.0-dev.85","0.3.0-dev.90","0.3.0-dev.98","0.3.0-dev.106","0.3.0-dev.112","0.3.0-dev.116","0.3.0-dev.133","0.3.0-dev.135","0.3.0-rc.3","0.3.0-rc.6","0.3.0-rc.7","0.3.0","0.3.1-dev.1","0.3.1-dev.2","0.3.1-dev.3","0.3.1-dev.4","0.3.1-dev.5","blood-0.1.1"])
+    p.add_argument("--version",default="0.2.2",choices=["0.2.0","0.2.1","0.2.2","0.3.0-dev","0.3.0-dev.2","0.3.0-dev.3","0.3.0-dev.5","0.3.0-dev.7","0.3.0-dev.8","0.3.0-dev.9","0.3.0-dev.11","0.3.0-dev.12","0.3.0-dev.13","0.3.0-dev.17","0.3.0-dev.23","0.3.0-dev.26","0.3.0-dev.33","0.3.0-dev.40","0.3.0-dev.49","0.3.0-dev.56","0.3.0-dev.60","0.3.0-dev.65","0.3.0-dev.72","0.3.0-dev.79","0.3.0-dev.85","0.3.0-dev.90","0.3.0-dev.98","0.3.0-dev.106","0.3.0-dev.112","0.3.0-dev.116","0.3.0-dev.133","0.3.0-dev.135","0.3.0-rc.3","0.3.0-rc.6","0.3.0-rc.7","0.3.0","0.3.1-dev.1","0.3.1-dev.2","0.3.1-dev.3","0.3.1-dev.4","0.3.1-dev.5","0.3.1-dev.6","blood-0.1.1"])
     p.add_argument("--prefix",default="rust",help="result name before -harness, -ref and -crash")
     p.add_argument("--binary",default="candidate",help="Crowser executable in the lab")
     p.add_argument("--secure-controls",action="store_true",
@@ -115,6 +115,7 @@ def main():
     revisions["0.3.1-dev.3"]="f6e25d58f27e095a257d00ab0ff3a45a90ebaea3"
     revisions["0.3.1-dev.4"]="7b3512d336907117d5782e874ed3ace5a041c0dd"
     revisions["0.3.1-dev.5"]="5620e95ec7f6efee9e9e1ae2c1f0125f2ef69679"
+    revisions["0.3.1-dev.6"]="5eea85c3cc94599792392c09ea58fcc398dc42a1"
     program="blood" if args.version=="blood-0.1.1" else "crowser"
     if args.blood_secure_rerun and program!="blood":
         p.error("The Blood HTTPS rerun only applies to Blood")

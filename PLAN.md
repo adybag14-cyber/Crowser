@@ -819,3 +819,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Record dev.6 [paired interactions](bench/js/0.3.1-dev.6/PAIRED-INTERACTIONS.md), [frameworks](bench/js/0.3.1-dev.6/PAIRED.md), [replacement memory](bench/js/0.3.1-dev.6/REPLACEMENT.md) and all controller checks. Keep optimizing the five slower Blood interactions and all four frameworks.
 
 - [x] Verify the revised call path and property descriptors, 18 additional line-box passes, and the named navigation and refresh behavior. Run separate async checks without changing historical Test262 counts.
+
+- [x] Record [dev.6 WPT](bench/wpt/0.3.1-dev.6/RECHECK.md), [all losses](bench/wpt/0.3.1-dev.6/REGRESSIONS.md) and [controller timing](bench/dev/0.3.1-dev.6-cdp-latency.md). Check the refresh fix again on the successor before promoting main.
