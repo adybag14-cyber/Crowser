@@ -7,6 +7,7 @@ mod collapse;
 use super::*;
 use style::computed_values::{border_collapse, caption_side, direction, table_layout};
 use style::values::generics::box_::{BaselineShift, BaselineShiftKeyword};
+use style::values::specified::align::AlignFlags;
 use style::values::specified::box_::{AlignmentBaseline, DisplayInside as Inside, DisplayOutside};
 
 struct Row {
@@ -350,8 +351,13 @@ impl LayoutTree {
             );
             c.height = res.size.height;
             let st = &self.boxes[c.id].style;
-            if matches!(st.clone_alignment_baseline(), AlignmentBaseline::Baseline)
-                && !matches!(st.clone_baseline_shift(), BaselineShift::Keyword(_))
+            // Explicit first-baseline alignment on a table cell joins the
+            // row group even when vertical-align inherited middle.
+            let first_baseline =
+                st.get_position().align_content.primary().value() == AlignFlags::BASELINE;
+            if first_baseline
+                || (matches!(st.clone_alignment_baseline(), AlignmentBaseline::Baseline)
+                    && !matches!(st.clone_baseline_shift(), BaselineShift::Keyword(_)))
             {
                 c.baseline = res.baselines.first.unwrap_or(c.height);
                 baselines[c.row] = baselines[c.row].max(c.baseline);
@@ -530,15 +536,15 @@ impl LayoutTree {
                 );
                 let b = &mut self.boxes[c.id];
                 let free = (h - c.height).max(0.);
-                let offset = if matches!(
+                let offset = if c.baseline > 0. {
+                    (baselines[c.row] - c.baseline).clamp(0., free)
+                } else if matches!(
                     b.style.clone_baseline_shift(),
                     BaselineShift::Keyword(BaselineShiftKeyword::Bottom)
                 ) {
                     free
                 } else if b.style.clone_alignment_baseline() == AlignmentBaseline::Middle {
                     free * 0.5
-                } else if c.baseline > 0. {
-                    (baselines[c.row] - c.baseline).clamp(0., free)
                 } else {
                     0.
                 };

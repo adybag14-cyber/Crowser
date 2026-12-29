@@ -1047,3 +1047,7 @@ Content handler discovery now distinguishes element, SVG timing and window attri
 ### Large JavaScript results
 
 The command bridge receives JSON as the settled string produced by the original page intrinsics. Returning that text through the console renderer truncated it at 20,000 characters. The engine now hands the string to the command’s JSON parser intact. Interactive console values and exception messages keep their display formatting. Promise scheduling, navigation and limits are unchanged. The portable CLI check exercises repeated full lists, both compact and full layouts, retained event listeners, queries, numeric operations and per-pixel frames.
+
+### CSS values after the dev.16 preview
+
+A CSSOM edit can have the same resolved value as its predecessor but a different specified string. When Stylo reports equality, compare serialized values before dropping an edit. For a changed serialization, retain the destination order and priorities while replacing the corresponding declarations. HTML slot defaults use a namespace selector. A pending external import can have a live media list before the child sheet is exposed. The usual origin checks still gate CSS rule access. Table cells requesting first-baseline alignment participate in the row’s baseline group before extra cell height is distributed.

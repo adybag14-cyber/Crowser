@@ -798,6 +798,18 @@ pub fn import_property(cx: &mut Cx<'_>, this: ObjectId, name: &str) -> Fallible<
             group: Some(entry),
         })));
     }
+    // A media list can exist before a fetched sheet arrives. Inline
+    // data URLs already have a sheet identity at insertion. The response
+    // still decides origin cleanliness and permission to read its rules.
+    if let Some(id) = child
+        && sheet(cx, id, |s| {
+            s.resource
+                .as_ref()
+                .is_some_and(|r| r.href.scheme() != "data" && r.asset.borrow().is_none())
+        })?
+    {
+        return Ok(Value::Null);
+    }
     Ok(child.map_or(Value::Null, Value::Object))
 }
 

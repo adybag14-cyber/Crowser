@@ -807,9 +807,9 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 
 ### Remaining work after the first six hours
 
-- [ ] Recheck the next native binary against all 50,743 IDs. Count both per-file gaps and totals, including the previous form and frame failures.
-- [ ] Measure repeated DOM replacement with the same binary and fixture hashes, and check style reuse on detached and reattached elements.
-- [ ] Recheck all nine interactions, 20 keyed application operations, 92 application outputs, the complete selected JavaScript test inventory and the live browser clients. Prioritize the Preact restore regression and outstanding gaps to both controls.
+- [x] Recheck the next native binary against all 50,743 IDs. Count both per-file gaps and totals, including the previous form and frame failures.
+- [x] Measure repeated DOM replacement with the same binary and fixture hashes, and check style reuse on detached and reattached elements.
+- [x] Recheck all nine interactions, 20 keyed application operations, 92 application outputs, the complete selected JavaScript test inventory and the live browser clients. Prioritize the Preact restore regression and outstanding gaps to both controls.
 - [ ] Preserve portable builds, minimize accumulated local build files, and fast-forward main only after verification. Keep the Chromium parity check open while any Chrome passes are missing.
 
 - [x] Publish [100 pairs](bench/dev/0.3.1-dev.5.md), [1,000 pairs](bench/dev/0.3.1-dev.5-repeat.md) and the quiet [long-page baseline](bench/js/0.3.1-dev.5/REPLACEMENT.md) at a verified WPT binary hash.
@@ -826,9 +826,9 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 
 ### Second half of the JavaScript rendering sprint
 
-- [ ] Recheck dev.7 in the full WPT, script, live browser and framework suites. Repeat each newly lost file. Promote the verified state after the refresh regression clears.
-- [ ] Verify IndexedDB origin isolation, error propagation, upgrade rollback, active transactions, ordered requests, clone types and cursor movement. Compare all 829 supplementary IDs on native Linux builds with the two controls. Keep these counts separate.
-- [ ] Profile row construction and template layout separately. Reduce setup costs for keyed updates, styles, event dispatch, selectors and captures without skipping geometry, text shaping or user handlers.
+- [x] Recheck dev.7 in the full WPT, script, live browser and framework suites. Repeat each newly lost file. Promote the verified state after the refresh regression clears.
+- [x] Verify IndexedDB origin isolation, error propagation, upgrade rollback, active transactions, ordered requests, clone types and cursor movement. Compare all 829 supplementary IDs on native Linux builds with the two controls. Keep these counts separate.
+- [x] Profile row construction and template layout separately. Reduce setup costs for keyed updates, styles, event dispatch, selectors and captures without skipping geometry, text shaping or user handlers.
 - [ ] Recheck timing with balanced browser order, paired build comparisons, full WPT and control-only counts. Verify scope, storage use and fast-forward history.
 
 - [x] Record [dev.7 timings and outputs](bench/js/0.3.1-dev.7/README.md), [direct build comparison](bench/js/0.3.1-dev.7/PAIRED.md) and [the async supplement](bench/js/0.3.1-dev.7/ASYNC.md). Keep the Vue move regression visible.
@@ -882,8 +882,8 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 
 ### Remaining comparisons and storage
 
-- [ ] Complete the matched dev.12 and dev.13 comparisons, keeping the original attempts and all repeats. Verify the dev.12 corner diagnostic against both versions that drew visible output.
-- [ ] Compare the typed-array and assignment paths in the optimized dev.14 browser. Verify the restored styling, navigation and import cases in the full run.
+- [x] Complete the matched dev.12 and dev.13 comparisons, keeping the original attempts and all repeats. Verify the dev.12 corner diagnostic against both versions that drew visible output.
+- [x] Compare the typed-array and assignment paths in the optimized dev.14 browser. Verify the restored styling, navigation and import cases in the full run.
 - [x] Measure the cost of repeated commands and one batched script with the same inputs. Use the observations and framework profiles for the final performance changes.
 - [ ] Check the current engine on all controller, interaction and framework operations. Run independent 100-pair and 1,000-pair command-line and HTTP comparisons. Report the remaining individual Blood and Chrome passes.
 - [ ] Publish the final results and fast-forward the verified source on main. Remove only generated caches and obsolete diagnostic binaries and remeasure available storage.
@@ -913,3 +913,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Verify all portable archives and both Android runtimes for the dev.16 preview. Retain 0.3.0 as the stable download.
 
 - [x] Compare [dev.16 with 0.3.0](bench/js/0.3.1-dev.16/PAIRED-0.3.0.md), [dev.14](bench/js/0.3.1-dev.16/PAIRED-INTERACTIONS.md), [Blood and Chrome](bench/js/0.3.1-dev.16/REPEAT.md) on the same interaction inputs, and validate [all framework operations](bench/js/0.3.1-dev.16/FRAMEWORKS.md).
+
+- [x] Check [32 CSS files on dev.17](bench/wpt/0.3.1-dev.17-focused/README.md), separate from the dev.16 portable preview. Retain both interpolation timeouts.

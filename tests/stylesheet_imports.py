@@ -41,6 +41,23 @@ class Sheets(Handler):
             content = '<!doctype html><style>@import "' + self.server.other + '/remote.css";</style>' + common
         elif path == "/remote.css":
             content = "p{position:fixed;color:rgb(55, 33, 11)}"
+        elif path == "/pending":
+            mime = "text/html"
+            content = """<!doctype html><body><script>
+              const styles = ["/remote.css",REMOTE].map(url=>{
+                const style=document.createElement('style');
+                style.textContent='@import url("'+url+'");';
+                document.head.appendChild(style);
+                const rule=style.sheet.cssRules[0];
+                const media=rule.media;
+                return {rule, media, pending: rule.styleSheet===null};
+              });
+              self.readImports=()=>styles.map(({rule,media,pending})=>{
+                let result;
+                try{result=rule.styleSheet.cssRules.length}catch(e){result=e.name}
+                return [pending,media===rule.media,result];
+              });
+            </script>""".replace("REMOTE",json.dumps(self.server.other+"/remote.css"))
         elif path == "/dynamic":
             mime = "text/html"
             content = """<!doctype html><p>live</p><script>
@@ -131,6 +148,8 @@ if __name__ == "__main__":
         early, late, events = run(binary, url + "/dynamic")
         assert (early, late, events) == ("static", "fixed", ["fixed"]), (early, late, events, first.requests)
         assert not set(first.requests).intersection(["/not-requested.css", "/too-late.css"]), first.requests
+        pending = subprocess.check_output([binary,"eval",url+"/pending","--script","readImports()","--json"],timeout=20)
+        assert json.loads(pending)["data"] == [[True, True, 1], [True, True, "SecurityError"]], pending
         js = """(() => {
              const main=document.styleSheets[0], child=main.cssRules[0].styleSheet;
              let result;

@@ -16487,3 +16487,66 @@ fn awaited_script_results_are_not_truncated_by_the_console_formatter() {
     }
     assert_eq!(data["end"], "42");
 }
+
+#[test]
+fn distinct_relative_css_urls_and_non_html_slot_styles_are_observable() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<!doctype html><style>.probe{}</style><div></div>"###,
+        "--script",
+        r###"
+        (()=>{
+        const style=document.querySelector("div").style;
+        const rule=document.styleSheets[0].cssRules[0].style;
+        const input=(s,prop)=>{
+         s.width="10px";s.setProperty(prop,'url(a)');s.color="blue";s.setProperty(prop,'url(b)');
+         const out=[s.getPropertyValue(prop),s[1],s.color,s.width];
+         s.setProperty(prop,'url(a)',"important");
+         out.push(s.getPropertyValue(prop),s.getPropertyPriority(prop));
+         return out;
+        };
+        const svg=document.createElementNS("http://www.w3.org/2000/svg","slot"),slot=document.createElement('slot');
+        document.body.append(svg,slot);
+        return [input(style,'background-image'),input(rule,'mask-image'),getComputedStyle(svg).display,getComputedStyle(slot).display];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            [
+                "url(\"b\")",
+                "background-image",
+                "blue",
+                "10px",
+                "url(\"a\")",
+                "important"
+            ],
+            [
+                "url(\"b\")",
+                "mask-image",
+                "blue",
+                "10px",
+                "url(\"a\")",
+                "important"
+            ],
+            "inline",
+            "contents"
+        ])
+    );
+}
+
+#[test]
+fn table_cells_share_the_first_baseline_when_align_content_requests_it() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<!doctype html><style>td{padding:0;height:50px;font:10px/10px sans-serif}td+td{font:20px/20px sans-serif}#a td{vertical-align:baseline}#b td{align-content:baseline}#c td{vertical-align:bottom;align-content:baseline}</style><body><table id="a"><tr><td><div>top<br>bottom</div></td><td><div>top<br>bottom</div></td></tr></table><table id="b"><tr><td><div>top<br>bottom</div></td><td><div>top<br>bottom</div></td></tr></table><table id="c"><tr><td><div>top<br>bottom</div></td><td><div>top<br>bottom</div></td></tr></table>"###,
+        "--script",
+        r###"
+        (()=>{const shifts=['a','b','c'].map(id=>[...document.querySelectorAll('#'+id+' div')].map(e=>e.offsetTop));return [shifts[0][0]===shifts[2][0],shifts[0][0]>0,shifts[0][0]===shifts[1][0],shifts[0][1]===shifts[1][1]]})()
+    "###,
+    ]);
+    assert_eq!(result, json!([true, true, true, true]));
+}

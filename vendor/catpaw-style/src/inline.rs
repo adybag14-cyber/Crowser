@@ -212,15 +212,44 @@ impl InlineStyle {
         importance: Importance,
     ) -> bool {
         let mut updates = SourcePropertyDeclarationUpdate::default();
-        if !self
+        let changed = self
             .0
-            .prepare_for_update(declarations, importance, &mut updates)
-        {
-            return false;
+            .prepare_for_update(declarations, importance, &mut updates);
+        // Stylo compares CSS URLs by their resolved value. Two distinct
+        // relative URLs can both be unresolved in the detached CSSOM
+        // parser. A setter must still change the specified serialization.
+        let incoming = &declarations.declarations;
+        let reserialize = (!changed || incoming.len() > 1)
+            && incoming.iter().any(|new| {
+                self.0.get(new.id()).is_some_and(|(old, _)| {
+                    if old != new {
+                        return false;
+                    }
+                    let mut before = CssStringWriter::new();
+                    let mut after = CssStringWriter::new();
+                    old.to_css(&mut before).is_ok()
+                        && new.to_css(&mut after).is_ok()
+                        && before.to_string() != after.to_string()
+                })
+            });
+        if reserialize {
+            // Preserve order and priority so the prepared update positions
+            // for the other longhands of a shorthand remain valid.
+            let mut block = PropertyDeclarationBlock::new();
+            for (old, priority) in self.0.declaration_importance_iter() {
+                let decl = incoming
+                    .iter()
+                    .find(|candidate| *candidate == old)
+                    .unwrap_or(old);
+                block.push(decl.clone(), priority);
+            }
+            self.0 = block;
         }
-        self.0
-            .update(declarations.drain(), importance, &mut updates);
-        true
+        if changed {
+            self.0
+                .update(declarations.drain(), importance, &mut updates);
+        }
+        changed || reserialize
     }
 
     fn remove_id(&mut self, id: &PropertyId) -> bool {
@@ -266,6 +295,19 @@ mod tests {
         assert!(is_supported_property("DISPLAY"));
         assert!(is_supported_property("--anything"));
         assert!(!is_supported_property("nonsense"));
+    }
+
+    #[test]
+    fn equal_resolved_urls_retain_distinct_authored_values() {
+        let mut style = InlineStyle::parse("width: 4px; background-image: url(a); color: red");
+        assert!(style.set("background-image", "url(b)", false));
+        assert_eq!(style.get("background-image"), r#"url("b")"#);
+        assert_eq!(style.item(1).as_deref(), Some("background-image"));
+        assert!(!style.set("background-image", r#"url("b")"#, false));
+        assert!(style.set("background", "url(c) repeat-x blue", false));
+        assert!(style.set("background", "url(d) repeat-y red", false));
+        assert_eq!(style.get("background-image"), r#"url("d")"#);
+        assert_eq!(style.get("background-color"), "red");
     }
 
     #[test]
