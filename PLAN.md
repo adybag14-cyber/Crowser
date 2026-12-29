@@ -960,5 +960,6 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [ ] Audit the individual Chrome subtest names against the published summary and pair them with local outcomes by URL, name and occurrence.
 - [ ] Run Crowser and Blood 0.1.12 on identical testharness, Test262, reftest and crashtest input. Preserve missing results, skipped tests and timeouts.
 - [ ] Exercise print reference tests, WebDriver protocol tests and accessibility mappings with appropriate executors. Document any unavailable coverage.
-- [ ] Measure JavaScript improvements and resident memory under repeated DOM replacement and framework work.
+- [x] Measure [resident memory](bench/js/0.3.2-dev.1/MEMORY.md) and [paired timings](bench/js/0.3.2-dev.1/PAIRED-INTERACTIONS.md) under repeated DOM replacement and framework work.
+- [ ] Check JSON aggregation after the observed slowdown. Repeat the 20 framework timings and the six memory workloads on the next optimized engine.
 - [ ] Verify complete coverage and strict parity against both references before claiming a lead.

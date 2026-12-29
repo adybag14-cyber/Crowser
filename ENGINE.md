@@ -1063,3 +1063,7 @@ The pinned Boa GC already caps both counters at 31 bits. The previously unused h
 ### JavaScript lookup storage and identity in 0.3.2-dev.2
 
 Named lookups allocate inline cache storage on demand. A missing property can be reused only while every ordinary prototype still matches the guarded chain. Literal switch tables preserve the first matching index and ordinary fallthrough. String repetition charges the logical loop budget before doubling the output. The SVG path limits serialization for filters, and preserves definitions for zero-size elements. WebDriver Classic and BiDi announce Crowser and the package version. Earlier builds used Chrome compatibility values for these two handshakes.
+
+### DOM wrapper lifetime and memory
+
+A DOM node can remain accessible from native lists after its wrapper is no longer needed by JavaScript. The runtime considers only unshared ordinary wrappers that retain their original prototype and have no observable changes or weak handles. It removes eligible detached wrappers from the identity cache in batches. The node arena remains live. Document data occupies a separate allocation so small nodes no longer reserve space for document fields. See [the three-process runs](bench/js/0.3.2-dev.1/MEMORY.md) for measured effects and [the direct timing pairs](bench/js/0.3.2-dev.1/PAIRED-INTERACTIONS.md) for the JSON regression.

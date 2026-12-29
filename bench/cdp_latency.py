@@ -32,7 +32,22 @@ def render(data, version):
         raise ValueError("Each launch order must appear once per cycle")
     if hashlib.sha256((ROOT / "cdp_latency.mjs").read_bytes()).hexdigest() != data["script"]:
         raise ValueError("The driver has changed since this run")
-    meta = json.loads((ROOT / "wpt" / version / "summary.json").read_text())
+    native_trial = version.startswith("0.3.2-dev.")
+    baseline = "0.3.1" if native_trial else version
+    meta = json.loads((ROOT / "wpt" / baseline / "summary.json").read_text())
+    if native_trial:
+        # These trials use the same control executables as the stable comparison.
+        # Validate the candidate against the independent JavaScript runs.
+        folder = ROOT / "js" / version
+        for file in ("interactions.json", "repeat-interactions.json", "frameworks.json"):
+            engines = json.loads((folder / file).read_bytes())["browsers"]
+            for name in ENGINES:
+                for field in ("sha256", "product"):
+                    if data["browsers"][name][field] != engines[name][field]:
+                        raise ValueError(f"{name} {field} differs from {file}")
+        if data["browsers"]["crowser"]["product"] != "Crowser/" + version:
+            raise ValueError("Unexpected Crowser version")
+        meta["crowser_sha256"] = engines["crowser"]["sha256"]
     blood = json.loads((ROOT / "wpt" / "blood-0.1.1" / "summary.json").read_text())
     for name, expected in zip(ENGINES, (meta["crowser_sha256"], blood["blood_sha256"], meta["chromium_sha256"])):
         if data["browsers"][name]["sha256"] != expected:
@@ -81,10 +96,12 @@ def render(data, version):
         "against the expected 640 × 480 color blocks after timing stops.", "",
         f"The lab ran the CPU-native Rust binary, Blood Browser 0.1.1 and Chrome for Testing headless shell "
         f"{meta['chromium']} under Linux x86-64 on {data['cpu']} with Node {data['node']}. The run used "
-        "an unprivileged account with isolated loopback networking. Engine hashes match the WPT run. "
+        "an unprivileged account with isolated loopback networking. "
+        + ("Engine hashes match the three JavaScript runs. " if native_trial else "Engine hashes match the WPT run. ")
+        +
         "The release archives use portable CPU settings.", "",
         (f"The [JavaScript rendering comparison](../js/{version}/README.md) covers heavier workloads. "
-         if version.startswith("0.3.1-dev.") else
+         if version.startswith("0.3.1-dev.") or version == "0.3.1" or native_trial else
          "The [CLI and HTTP comparison](" + version + "-repeat.md) measures separate workloads. ")
         + "These eight local jobs do not predict throughput on arbitrary websites.", "",
         f"[Timings in nanoseconds]({version}-cdp-latency.json) · [Driver](../cdp_latency.mjs) · "
