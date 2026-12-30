@@ -1368,19 +1368,21 @@ impl RegExp {
 
         // 13.b. Let inputIndex be the index into input of the character that was obtained from element lastIndex of S.
         // 13.c. Let r be matcher(input, inputIndex).
-        let r: Option<regress::Match> = match (full_unicode, input.as_str().variant()) {
-            (true | false, JsStrVariant::Latin1(_)) => {
-                // TODO: Currently regress does not support latin1 encoding.
-                let input = input.to_vec();
-
-                // NOTE: We can use the faster ucs2 variant since there will never be two byte unicode.
-                matcher.find_from_ucs2(&input, last_index as usize).next()
-            }
-            (true, JsStrVariant::Utf16(input)) => {
-                matcher.find_from_utf16(input, last_index as usize).next()
-            }
-            (false, JsStrVariant::Utf16(input)) => {
-                matcher.find_from_ucs2(input, last_index as usize).next()
+        let mut start = last_index as usize;
+        let r = match input.as_str().variant() {
+            JsStrVariant::Latin1(units) => matcher.exec_latin1(units, start, sticky),
+            JsStrVariant::Utf16(units) => {
+                // Under u/v a code-unit index between the two surrogates
+                // denotes the code point beginning one unit earlier.
+                if full_unicode
+                    && start > 0
+                    && start < units.len()
+                    && (0xDC00..=0xDFFF).contains(&units[start])
+                    && (0xD800..=0xDBFF).contains(&units[start - 1])
+                {
+                    start -= 1;
+                }
+                matcher.exec_utf16(units, start, full_unicode, sticky)
             }
         };
 
@@ -1408,14 +1410,7 @@ impl RegExp {
         // SKIP: i. Assert: r is a MatchState.
         // SKIP: ii. Set matchSucceeded to true.
 
-        // NOTE: regress currently doesn't support the sticky flag so we have to emulate it.
-        if sticky && match_value.start() != last_index as usize {
-            // 1. Perform ? Set(R, "lastIndex", +0𝔽, true).
-            this.set(js_string!("lastIndex"), 0, true, context)?;
-
-            // 2. Return null.
-            return Ok(None);
-        }
+        debug_assert!(!sticky || match_value.start() == start);
 
         // 13.d.ii. Set lastIndex to AdvanceStringIndex(S, lastIndex, fullUnicode).
         // NOTE: Calculation of last_index is done in regress.

@@ -1025,3 +1025,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Test interpreter dispatch, shape transitions and reentrant property reads on dev.26. Include thrown accessors, receivers, frame changes, prototypal reads and frozen assignments.
 
 - [x] Check editor mode isolation, partial selection toggling, caret formatting, lists and computed color and font queries. Measure all three insertText pages separately from the eventual complete inventory.
+
+- [x] Measure the editing command selection on exact subtest identities. Verify the sticky matcher, Latin-1 path and Unicode bounds through browser checks and the upstream regex suite.

@@ -1165,3 +1165,7 @@ The normal execution loop calls synchronous handlers directly. Chained named rea
 ### Editing commands and query state
 
 The editor looks up the selection’s actual editing host, reads computed styles over the selected text runs and retains typing overrides at the originating caret. Its document-specific mode flags and paragraph separator are independent of the styles of other documents. Inline formatting splits affected runs and restores the selection. List, block, indent, color and font commands update the actual tree. Complex selections across structural boundaries, whitespace normalization and undo history remain partial.
+
+### Sticky matching and JavaScript string storage
+
+The native regular-expression matcher receives the full Latin-1 or UTF-16 buffer with its original code-unit offsets. A sticky request only considers the requested position. This preserves context for lookbehind and assertions at line or word boundaries. Fixed-width matches on Latin-1 data use the same properties as unpaired UTF-16 input. Unicode iteration aligns a start inside a surrogate pair to its leading code unit. See [the dependency note](vendor/regress/CROWSER.md) for the archive and patch scope.

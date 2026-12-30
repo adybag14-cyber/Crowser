@@ -19978,3 +19978,86 @@ fn editor_color_and_font_queries_derive_values_from_local_selection() {
     ]);
     assert_eq!(result, json!(["3", true, "5", "rgb(255, 0, 0)", true]));
 }
+
+#[test]
+fn sticky_regexp_keeps_context_indices_and_resets_last_index_on_a_miss() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (()=>{
+         const s="aX éxé";
+         const sticky=/(?<=(é))(?<letter>x)(?=é)/dy;
+         sticky.lastIndex=4;
+         const match=sticky.exec(s);
+         const end=sticky.lastIndex;
+         sticky.lastIndex=1;
+         const miss=sticky.exec(s);
+         const line=/^X/my;line.lastIndex=1;
+         const word=/\bX/y;word.lastIndex=1;
+         const global=/é/g;global.lastIndex=1;
+         return [match.index,match[1],match.groups.letter,end,match.indices[1],match.indices.groups.letter,
+            miss===null,sticky.lastIndex,line.test(s),word.test(s),global.exec(s).index];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([4, "é", "x", 5, [3, 4], [4, 5], true, 0, false, false, 3])
+    );
+}
+
+#[test]
+fn regexp_utf16_sticky_and_global_honor_unicode_code_point_boundaries() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (()=>{
+         const text="A😀B";
+         const point=/./uy, unit=/./y;
+         point.lastIndex=unit.lastIndex=2;
+         const p=point.exec(text),u=unit.exec(text);
+         const tail=/(?<=😀)B/uy;tail.lastIndex=3;
+         const unpaired=/\uD800/y;unpaired.lastIndex=1;
+         const edge=/$/y;edge.lastIndex=text.length;
+         return [p[0],p.index,point.lastIndex,u[0].charCodeAt(0),u.index,tail.exec(text)[0],
+           unpaired.test("z\uD800"),edge.exec(text).index,edge.lastIndex];
+        })()
+    "###,
+    ]);
+    assert_eq!(result, json!(["😀", 1, 3, 56832, 2, "B", true, 4, 4]));
+}
+
+#[test]
+fn sticky_scanning_handles_ordinary_tokens_gaps_and_backreferences() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (()=>{
+         const text="café 203 café!";let pos=0;
+         const token=/([a-zé]+)|([0-9]+)|(\s+)/iy;
+         const names=[];
+         while(pos<text.length){
+           token.lastIndex=pos;
+           const match=token.exec(text);
+           if(!match)break;
+           names.push(match[0]);pos=token.lastIndex;
+         }
+         const twice=/(é)\1/iy;twice.lastIndex=2;
+         return [names,token.lastIndex,pos,twice.exec("zzÉéé")[0]];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([["café", " ", "203", " ", "café"], 0, 13, "Éé"])
+    );
+}
