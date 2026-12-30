@@ -139,6 +139,7 @@ struct Extra {
     entries: ThinVec<CacheEntry>,
     path: Option<Box<PrototypePath>>,
     addition: Option<Box<Addition>>,
+    record: Option<Box<Addition>>,
 }
 
 /// An inline cache entry for a property access.
@@ -207,6 +208,87 @@ impl InlineCache {
         for item in &self.data[2..] {
             item.set(DataSlot::default());
         }
+    }
+
+    /// Commit a whole sequence of plain own data fields only when the
+    /// original receiver and every prototype still agree on all names.
+    /// A changed prototype can install a setter or a read-only property.
+    pub(crate) fn record_shape(
+        &self,
+        shape: &Shape,
+        caches: &[Self],
+        fields: &[usize],
+    ) -> Option<Shape> {
+        if !shape.is_shared() {
+            return None;
+        }
+        if let Some(guard) = self
+            .extra
+            .borrow()
+            .as_ref()
+            .and_then(|e| e.record.as_deref())
+            && guard.source.matches(shape)
+            && guard.parents_match(shape)
+            && let Some(final_shape) = guard.destination.upgrade()
+        {
+            return Some(final_shape);
+        }
+        self.prepare_record(shape, caches, fields)
+    }
+    #[inline(never)]
+    fn prepare_record(&self, shape: &Shape, caches: &[Self], fields: &[usize]) -> Option<Shape> {
+        if self.path_changes.get() >= 8 {
+            return None;
+        }
+        self.path_changes.set(self.path_changes.get() + 1);
+        let mut names = Vec::with_capacity(fields.len());
+        for &site in fields {
+            let key: PropertyKey = caches[site].name.clone().into();
+            if !matches!(key, PropertyKey::String(_)) {
+                return None;
+            }
+            names.push(key);
+        }
+        let mut parents = Vec::with_capacity(2);
+        let mut proto = shape.prototype();
+        while let Some(obj) = proto {
+            if parents.len() >= 6 || !obj.ordinary_set_path() {
+                return None;
+            }
+            let data = obj.try_borrow().ok()?;
+            let parent = data.shape();
+            if names.iter().any(|name| parent.lookup(name).is_some()) {
+                return None;
+            }
+            parents.push(LayoutGuard::capture(parent));
+            proto = parent.prototype();
+        }
+        let mut target = shape.clone();
+        for (i, key) in names.into_iter().enumerate() {
+            if target.lookup(&key).is_some() {
+                return None;
+            }
+            let entry = crate::object::shape::shared_shape::TransitionKey {
+                property_key: key.clone(),
+                attributes: SlotAttributes::WRITABLE
+                    | SlotAttributes::CONFIGURABLE
+                    | SlotAttributes::ENUMERABLE,
+            };
+            target = target.insert_property_transition(entry);
+            if !target.is_shared() || target.lookup(&key)?.index as usize != i {
+                return None;
+            }
+        }
+        let guard = Addition {
+            source: LayoutGuard::capture(shape),
+            parents,
+            destination: (&target).into(),
+        };
+        self.extra
+            .borrow_mut()
+            .get_or_insert_with(Default::default)
+            .record = Some(Box::new(guard));
+        Some(target)
     }
 
     /// Return the shared shape for adding this name to an extensible

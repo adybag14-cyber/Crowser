@@ -1168,7 +1168,9 @@ fn function_construct(
         .upcast();
 
         this.initialize_instance_elements(this_function_object, context)?;
-
+        if context.try_record_constructor(&code, &this, argument_count) {
+            return Ok(CallValue::Complete);
+        }
         Some(this)
     };
 

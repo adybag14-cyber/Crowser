@@ -1293,3 +1293,7 @@ The CPU backend handles batched matrix multiplication with broadcast batches, af
 ### Indexed and recurrent CPU operations
 
 Gather and scatter transfer the original bytes, preserving large integers. Linear quantization uses block coordinates, ties-to-even rounding and the target integer bounds. Bilinear interpolation samples pixel centers. The nearest option resolves ties to the smaller coordinate. Recurrent kernels keep state for one batch item at a time and place both directions in the original temporal order. Different requested output slots are computed independently. Execution is bounded by a CPU work limit, and some otherwise valid graphs can exceed the current backend limits.
+
+### Ordinary constructor initializers
+
+A simple constructor can predecode a list of field names, argument references and constants once. Ordinary construction still selects the prototype using the actual new target. The shortcut needs a new empty object, a verified sequence of own data slot additions, and the absence of every assigned name on each ancestor. The cached destination is weak. Both shared identity and revisions of mutable layouts are checked before a write. An unsupported operation, a changed ancestor, a pending deadline check or tracing selects normal interpretation. The fast path does not cache objects from previous invocations.

@@ -51,6 +51,7 @@ mod inline_cache;
 mod leaf;
 #[cfg(not(any(feature = "trace", feature = "fuzz")))]
 mod local;
+pub(crate) mod record;
 mod runtime_limits;
 
 pub(crate) mod opcode;

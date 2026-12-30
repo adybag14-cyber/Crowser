@@ -22492,3 +22492,98 @@ fn webnn_both_directions_keep_the_input_time_axis_and_resample_ties_go_lower() {
         json!([[1.75, 1.25], [0.5, 1.25, 1.75, 1.5], [6, 4, 7]])
     );
 }
+
+#[test]
+fn ordinary_constructors_revalidate_fields_and_ancestor_descriptors() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(()=>{
+       function Model(id,name,meta) {
+         "use strict";
+         this.id=id;this.name=name;this.left=this.right=null;
+         this.level=0;this.active=true;this.meta=meta;this.rate=1.5;
+       }
+       const base={}, proto=Model.prototype;
+       Object.setPrototypeOf(proto,base);
+       let a;
+       for(let i=0;i<200;i++)a=new Model(i,"before",i+1);
+       const log=[a.id,a.name,a.meta,a.rate,Object.keys(a),a instanceof Model];
+       Object.defineProperty(base,"name",{configurable:true,set(v){
+         log.push(this.id,v,Object.keys(this).join(","));
+         Object.defineProperty(this,"name",{value:v.toUpperCase(),enumerable:true});
+       }});
+       const b=new Model(7,"after",17); log.push(b.name);
+       delete base.name;
+       const saved=new Model(9); log.push("meta" in saved,saved.meta===undefined);
+       Object.defineProperty(proto,"level",{value:9,writable:false,configurable:true});
+       try{new Model(8)}catch(e){log.push(e.name)}
+       delete proto.level;
+       const target={};
+       Model.call(target,13,"normal",42);log.push(target.id,target.name);
+       const desc=Object.getOwnPropertyDescriptor(new Model(11),"id");
+       return [...log,desc.value,desc.enumerable,desc.writable,desc.configurable];
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            199,
+            "before",
+            200,
+            1.5,
+            [
+                "id", "name", "right", "left", "level", "active", "meta", "rate"
+            ],
+            true,
+            7,
+            "after",
+            "id",
+            "AFTER",
+            true,
+            true,
+            "TypeError",
+            13,
+            "normal",
+            11,
+            true,
+            true,
+            true
+        ])
+    );
+}
+#[test]
+fn ordinary_constructor_fallback_preserves_new_target_and_side_effect_order() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(()=>{
+        const log=[];
+        function Point(a,b,c){this.x=a;this.y=b;this.z=c;this.color="red"}
+        for(let i=0;i<100;i++)new Point(i,0,0);
+        const external=new Proxy(function Target(){},{get(t,key,receiver){
+          if(key==="prototype"){
+            log.push("prototype");
+            return {set y(value){log.push(this.x,value)}};
+          }
+          return Reflect.get(t,key,receiver);
+        }});
+        const p=Reflect.construct(Point,[1,2,3],external);
+        log.push(p.x,p.y===undefined,p.z,p.color);
+        let count=0;
+        function Dynamic(x){this.a=x;this.b=++count;this.c=x;return x>0?{d:x}:this;}
+        const obj=new Dynamic(7);log.push(count,obj.d);
+        function Recursive(){this.a=2;this.b=this;this.c=false;}
+        const self=new Recursive();log.push(self===self.b);
+        return log;
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!(["prototype", 1, 2, 1, true, 3, "red", 1, 7, true])
+    );
+}

@@ -151,6 +151,9 @@ pub struct CodeBlock {
     /// Decoded scalar operations for short synchronous callbacks.
     #[unsafe_ignore_trace]
     pub(crate) leaf: std::cell::OnceCell<Option<super::leaf::Program>>,
+    // Contains only argument indices, literals and IC indices.
+    #[unsafe_ignore_trace]
+    pub(crate) initializers: std::cell::OnceCell<Option<Box<super::record::Plan>>>,
 
     pub(crate) constants: ThinVec<Constant>,
 
@@ -190,6 +193,7 @@ impl CodeBlock {
         Self {
             bytecode: Bytecode::default(),
             leaf: std::cell::OnceCell::new(),
+            initializers: std::cell::OnceCell::new(),
             constants: ThinVec::default(),
             bindings: Box::default(),
             flags: Cell::new(flags),

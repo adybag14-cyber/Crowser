@@ -1113,3 +1113,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Repeat the DOM memory comparison under matching executable storage and keep primary disk results and alternate measurements separate.
 
 - [x] Exercise indexed and recurrent operators with exact numeric examples. Preserve the CPU memory budgets and report upstream cases that exceed them.
+
+- [x] Optimize pure field constructors and test the guarded path directly, including mutation of an ancestor descriptor after warm-up.

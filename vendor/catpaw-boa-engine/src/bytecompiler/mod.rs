@@ -3204,6 +3204,7 @@ impl<'ctx> ByteCompiler<'ctx> {
             mapped_arguments_binding_indices,
             bytecode: self.bytecode.into_bytecode(),
             leaf: std::cell::OnceCell::new(),
+            initializers: std::cell::OnceCell::new(),
             constants: self.constants,
             bindings: self.bindings.into_boxed_slice(),
             handlers: self.handlers,
