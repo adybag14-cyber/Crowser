@@ -25483,3 +25483,54 @@ fn secondary_documents_keep_independent_quirks_and_xml_selector_case() {
         ])
     );
 }
+
+#[test]
+fn webcrypto_aes_kw_wrap_unwrap_and_key_usage_validation() {
+    let result = json(&[
+        "eval",
+        "https://example.test/",
+        "--html",
+        "<!doctype html><body>",
+        "--script",
+        r###"
+        (async ()=>{
+          const hex = b => Array.from(new Uint8Array(b), x => x.toString(16).padStart(2, "0")).join("");
+          const fromHex = s => new Uint8Array(s.match(/../g).map(h => parseInt(h, 16)));
+          const kek = await crypto.subtle.importKey("raw", fromHex("000102030405060708090a0b0c0d0e0f"), "AES-KW", false, ["wrapKey", "unwrapKey"]);
+          const target = await crypto.subtle.importKey("raw", fromHex("00112233445566778899aabbccddeeff"), "AES-GCM", true, ["encrypt", "decrypt"]);
+          const wrapped = await crypto.subtle.wrapKey("raw", target, kek, "AES-KW");
+          const unwrapped = await crypto.subtle.unwrapKey("raw", wrapped, kek, "AES-KW", "AES-GCM", true, ["encrypt"]);
+          const unwrappedRaw = hex(await crypto.subtle.exportKey("raw", unwrapped));
+          const gcmWrapKey = await crypto.subtle.generateKey({name: "AES-GCM", length: 128}, true, ["wrapKey", "unwrapKey"]);
+          const iv = new Uint8Array(12).map((_, i) => i + 10);
+          const ecPair = await crypto.subtle.generateKey({name: "ECDSA", namedCurve: "P-256"}, true, ["sign", "verify"]);
+          const wrappedJwk = await crypto.subtle.wrapKey("jwk", ecPair.privateKey, gcmWrapKey, {name: "AES-GCM", iv});
+          const unwrappedEc = await crypto.subtle.unwrapKey("jwk", wrappedJwk, gcmWrapKey, {name: "AES-GCM", iv}, {name: "ECDSA", namedCurve: "P-256"}, false, ["sign"]);
+          const rsaPair = await crypto.subtle.generateKey({name: "RSA-OAEP", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256"}, true, ["wrapKey", "unwrapKey"]);
+          const wrappedSpki = await crypto.subtle.wrapKey("spki", ecPair.publicKey, rsaPair.publicKey, {name: "RSA-OAEP"});
+          const unwrappedPub = await crypto.subtle.unwrapKey("spki", wrappedSpki, rsaPair.privateKey, {name: "RSA-OAEP"}, {name: "ECDSA", namedCurve: "P-256"}, true, ["verify"]);
+          const errors = [];
+          for (const op of [
+            () => crypto.subtle.generateKey({name: "RSA-OAEP", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256"}, true, ["encrypt"]),
+            () => crypto.subtle.generateKey({name: "AES-KW", length: 128}, true, ["encrypt"]),
+            () => crypto.subtle.generateKey({name: "AES-GCM", length: 128}, true, []),
+            () => crypto.subtle.generateKey({name: "ECDSA", namedCurve: "P-256"}, true, ["verify"]),
+          ]) {
+            try { await op(); errors.push("ok"); } catch (e) { errors.push(e.name); }
+          }
+          return [hex(wrapped), unwrappedRaw, unwrappedEc.type, unwrappedEc.extractable, unwrappedPub.type, errors];
+        })()
+        "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            "1fa68b0a8112b447aef34bd8fb5a7b829d3e862371d2cfe5",
+            "00112233445566778899aabbccddeeff",
+            "private",
+            false,
+            "public",
+            ["SyntaxError", "SyntaxError", "SyntaxError", "SyntaxError"]
+        ])
+    );
+}

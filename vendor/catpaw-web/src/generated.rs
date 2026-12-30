@@ -5269,6 +5269,25 @@ pub trait SubtleCryptoImpl {
         format: String,
         key: ObjectId,
     ) -> Fallible<PromiseRef>;
+    fn wrap_key(
+        cx: &mut Cx<'_>,
+        this: ObjectId,
+        format: String,
+        key: ObjectId,
+        wrapping_key: ObjectId,
+        wrap_algorithm: Value,
+    ) -> Fallible<PromiseRef>;
+    fn unwrap_key(
+        cx: &mut Cx<'_>,
+        this: ObjectId,
+        format: String,
+        wrapped_key: Vec<u8>,
+        unwrapping_key: ObjectId,
+        unwrap_algorithm: Value,
+        unwrapped_key_algorithm: Value,
+        extractable: bool,
+        key_usages: Vec<String>,
+    ) -> Fallible<PromiseRef>;
 }
 
 pub trait TextDecoderImpl {

@@ -18859,6 +18859,39 @@ pub mod subtle_crypto {
         rt::ret(r, ctx)
     }
 
+    fn op_wrap_key(this_js: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+        let _ = (this_js, args);
+        let this = rt::this_object(this_js, I::SubtleCrypto, ctx)?;
+        rt::require_args(args, 4, "SubtleCrypto.wrapKey")?;
+        let a0 = rt::string_from_js(rt::arg(args, 0), ctx)?;
+        let a1 = rt::object_from_js(rt::arg(args, 1), I::CryptoKey, ctx)?;
+        let a2 = rt::object_from_js(rt::arg(args, 2), I::CryptoKey, ctx)?;
+        let a3 = rt::value_from_js(rt::arg(args, 3), ctx)?;
+        let r = rt::with_cx(ctx, |cx| {
+            <Web as web::SubtleCryptoImpl>::wrap_key(cx, this, a0, a1, a2, a3)
+        });
+        rt::ret(r, ctx)
+    }
+
+    fn op_unwrap_key(this_js: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+        let _ = (this_js, args);
+        let this = rt::this_object(this_js, I::SubtleCrypto, ctx)?;
+        rt::require_args(args, 7, "SubtleCrypto.unwrapKey")?;
+        let a0 = rt::string_from_js(rt::arg(args, 0), ctx)?;
+        let a1 = rt::buffer_from_js(rt::arg(args, 1), ctx)?;
+        let a2 = rt::object_from_js(rt::arg(args, 2), I::CryptoKey, ctx)?;
+        let a3 = rt::value_from_js(rt::arg(args, 3), ctx)?;
+        let a4 = rt::value_from_js(rt::arg(args, 4), ctx)?;
+        let a5 = rt::arg(args, 5).to_boolean();
+        let a6 = rt::sequence_from_js(rt::arg(args, 6), ctx, |v, ctx| {
+            Ok(rt::string_from_js(v, ctx)?)
+        })?;
+        let r = rt::with_cx(ctx, |cx| {
+            <Web as web::SubtleCryptoImpl>::unwrap_key(cx, this, a0, a1, a2, a3, a4, a5, a6)
+        });
+        rt::ret(r, ctx)
+    }
+
     pub static DEF: rt::InterfaceDef = rt::InterfaceDef {
         id: I::SubtleCrypto,
         name: "SubtleCrypto",
@@ -18921,6 +18954,16 @@ pub mod subtle_crypto {
                 name: "exportKey",
                 func: op_export_key,
                 length: 2,
+            },
+            rt::OpDef {
+                name: "wrapKey",
+                func: op_wrap_key,
+                length: 4,
+            },
+            rt::OpDef {
+                name: "unwrapKey",
+                func: op_unwrap_key,
+                length: 7,
             },
         ],
         static_attrs: &[],

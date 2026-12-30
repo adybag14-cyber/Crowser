@@ -1244,11 +1244,104 @@ fn settle(cx: &mut Cx<'_>, result: Result<Value>) -> PromiseRef {
     promise
 }
 
+fn aes_kw_block<C>(key: &[u8], data: &[u8], wrap: bool) -> Result<Vec<u8>>
+where
+    C: cipher::BlockEncrypt
+        + cipher::BlockDecrypt
+        + cipher::KeyInit
+        + cipher::BlockSizeUser<BlockSize = aes_gcm::aead::consts::U16>,
+{
+    const IV: u64 = 0xA6A6_A6A6_A6A6_A6A6;
+    let cipher = C::new_from_slice(key).map_err(|_| operation("bad key"))?;
+    if wrap {
+        if data.len() < 16 || !data.len().is_multiple_of(8) {
+            return Err(operation(
+                "AES-KW input must be a multiple of 8 bytes and at least 16 bytes",
+            ));
+        }
+        let n = data.len() / 8;
+        let mut a = IV;
+        let mut r: Vec<[u8; 8]> = data
+            .chunks_exact(8)
+            .map(|c| c.try_into().unwrap())
+            .collect();
+        for j in 0..6u64 {
+            for (i, slot) in r.iter_mut().enumerate() {
+                let mut blk = [0u8; 16];
+                blk[..8].copy_from_slice(&a.to_be_bytes());
+                blk[8..].copy_from_slice(slot);
+                let mut g = cipher::generic_array::GenericArray::from(blk);
+                cipher.encrypt_block(&mut g);
+                let out: [u8; 16] = g.into();
+                let t = (n as u64) * j + (i as u64) + 1;
+                a = u64::from_be_bytes(out[..8].try_into().unwrap()) ^ t;
+                slot.copy_from_slice(&out[8..]);
+            }
+        }
+        let mut out = Vec::with_capacity(data.len() + 8);
+        out.extend_from_slice(&a.to_be_bytes());
+        for slot in r {
+            out.extend_from_slice(&slot);
+        }
+        Ok(out)
+    } else {
+        if data.len() < 24 || !data.len().is_multiple_of(8) {
+            return Err(operation(
+                "AES-KW ciphertext must be a multiple of 8 bytes and at least 24 bytes",
+            ));
+        }
+        let n = data.len() / 8 - 1;
+        let mut a = u64::from_be_bytes(data[..8].try_into().unwrap());
+        let mut r: Vec<[u8; 8]> = data[8..]
+            .chunks_exact(8)
+            .map(|c| c.try_into().unwrap())
+            .collect();
+        for j in (0..6u64).rev() {
+            for i in (0..n).rev() {
+                let t = (n as u64) * j + (i as u64) + 1;
+                let mut blk = [0u8; 16];
+                blk[..8].copy_from_slice(&(a ^ t).to_be_bytes());
+                blk[8..].copy_from_slice(&r[i]);
+                let mut g = cipher::generic_array::GenericArray::from(blk);
+                cipher.decrypt_block(&mut g);
+                let out: [u8; 16] = g.into();
+                a = u64::from_be_bytes(out[..8].try_into().unwrap());
+                r[i].copy_from_slice(&out[8..]);
+            }
+        }
+        if !constant_time_eq(&a.to_be_bytes(), &IV.to_be_bytes()) {
+            return Err(operation("AES-KW integrity check failed"));
+        }
+        let mut out = Vec::with_capacity(n * 8);
+        for slot in r {
+            out.extend_from_slice(&slot);
+        }
+        Ok(out)
+    }
+}
+
+fn aes_kw(key: &[u8], data: &[u8], wrap: bool) -> Result<Vec<u8>> {
+    match key.len() {
+        16 => aes_kw_block::<aes::Aes128>(key, data, wrap),
+        24 => aes_kw_block::<aes::Aes192>(key, data, wrap),
+        32 => aes_kw_block::<aes::Aes256>(key, data, wrap),
+        _ => Err(operation("bad key length")),
+    }
+}
+
 fn is_aes(name: &str) -> bool {
     matches!(
         name.to_ascii_uppercase().as_str(),
-        "AES-GCM" | "AES-CBC" | "AES-CTR"
+        "AES-GCM" | "AES-CBC" | "AES-CTR" | "AES-KW"
     )
+}
+
+fn aes_allowed_usages(name: &str) -> &'static [&'static str] {
+    if name.eq_ignore_ascii_case("AES-KW") {
+        &["wrapKey", "unwrapKey"]
+    } else {
+        &["encrypt", "decrypt", "wrapKey", "unwrapKey"]
+    }
 }
 
 fn canonical(name: &str) -> String {
@@ -1280,6 +1373,9 @@ fn generate_key(
                 ));
             }
             let usages = check_usages(&usages, &["sign", "verify"])?;
+            if usages.is_empty() {
+                return Err(Exception::dom("SyntaxError", "usages cannot be empty"));
+            }
             let mut key = vec![0u8; (length / 8) as usize];
             fill_random(&mut key)?;
             let algorithm = Algorithm {
@@ -1304,7 +1400,10 @@ fn generate_key(
             if !matches!(length, 128 | 192 | 256) {
                 return Err(operation("an AES key length must be 128, 192 or 256"));
             }
-            let usages = check_usages(&usages, &["encrypt", "decrypt", "wrapKey", "unwrapKey"])?;
+            let usages = check_usages(&usages, aes_allowed_usages(aes))?;
+            if usages.is_empty() {
+                return Err(Exception::dom("SyntaxError", "usages cannot be empty"));
+            }
             let mut key = vec![0u8; (length / 8) as usize];
             fill_random(&mut key)?;
             let algorithm = Algorithm {
@@ -1338,6 +1437,12 @@ fn generate_key(
                 .into_iter()
                 .filter(|u| u != "verify")
                 .collect();
+            if private_usages.is_empty() {
+                return Err(Exception::dom(
+                    "SyntaxError",
+                    "private key usages cannot be empty",
+                ));
+            }
             let public_usages: Vec<String> = if name == "ECDSA" {
                 usages.iter().filter(|u| *u == "verify").cloned().collect()
             } else {
@@ -1387,6 +1492,15 @@ fn generate_key(
                 &["sign", "verify"]
             };
             let usages = check_usages(&usages, allowed)?;
+            let (public_usages, private_usages): (Vec<String>, Vec<String>) = usages
+                .into_iter()
+                .partition(|u| matches!(u.as_str(), "verify" | "encrypt" | "wrapKey"));
+            if private_usages.is_empty() {
+                return Err(Exception::dom(
+                    "SyntaxError",
+                    "private key usages cannot be empty",
+                ));
+            }
             let key = rsa_ops::generate(bits as usize, &exponent)?;
             let public = rsa::RsaPublicKey::from(&key);
             let algorithm = Algorithm {
@@ -1395,9 +1509,6 @@ fn generate_key(
                 public_exponent: Some(exponent),
                 ..Algorithm::named(&name)
             };
-            let (public_usages, private_usages): (Vec<String>, Vec<String>) = usages
-                .into_iter()
-                .partition(|u| matches!(u.as_str(), "verify" | "encrypt" | "wrapKey"));
             let public = make_key(
                 cx,
                 "public",
@@ -1418,16 +1529,22 @@ fn generate_key(
         }
         "Ed25519" => {
             let usages = check_usages(&usages, &["sign", "verify"])?;
+            let public_usages: Vec<String> =
+                usages.iter().filter(|u| *u == "verify").cloned().collect();
+            let private_usages: Vec<String> =
+                usages.iter().filter(|u| *u == "sign").cloned().collect();
+            if private_usages.is_empty() {
+                return Err(Exception::dom(
+                    "SyntaxError",
+                    "private key usages cannot be empty",
+                ));
+            }
             let mut secret = [0u8; 32];
             fill_random(&mut secret)?;
             let public = ed25519_dalek::SigningKey::from_bytes(&secret)
                 .verifying_key()
                 .to_bytes();
             let algorithm = Algorithm::named("Ed25519");
-            let public_usages: Vec<String> =
-                usages.iter().filter(|u| *u == "verify").cloned().collect();
-            let private_usages: Vec<String> =
-                usages.iter().filter(|u| *u == "sign").cloned().collect();
             let public = make_key(
                 cx,
                 "public",
@@ -1448,6 +1565,12 @@ fn generate_key(
         }
         "X25519" => {
             let usages = check_usages(&usages, &["deriveKey", "deriveBits"])?;
+            if usages.is_empty() {
+                return Err(Exception::dom(
+                    "SyntaxError",
+                    "private key usages cannot be empty",
+                ));
+            }
             let mut secret = [0u8; 32];
             fill_random(&mut secret)?;
             let public =
@@ -1545,7 +1668,7 @@ fn import_key(
             )))
         }
         aes if is_aes(aes) => {
-            let usages = check_usages(&usages, &["encrypt", "decrypt", "wrapKey", "unwrapKey"])?;
+            let usages = check_usages(&usages, aes_allowed_usages(aes))?;
             let bytes = match format {
                 "raw" => raw()?,
                 _ => {
@@ -2043,9 +2166,22 @@ fn encrypt_or_decrypt(
     data: Vec<u8>,
     encrypt: bool,
 ) -> Result<Value> {
+    let usage = if encrypt { "encrypt" } else { "decrypt" };
+    encrypt_or_decrypt_bytes(cx, params, key, data, encrypt, usage, false).map(Value::ArrayBuffer)
+}
+
+fn encrypt_or_decrypt_bytes(
+    cx: &mut Cx<'_>,
+    params: Params,
+    key: KeySnapshot,
+    data: Vec<u8>,
+    encrypt: bool,
+    usage: &str,
+    allow_kw: bool,
+) -> Result<Vec<u8>> {
     let name = canonical(&params.name);
     key.require_algorithm(&name)?;
-    key.require_usage(if encrypt { "encrypt" } else { "decrypt" })?;
+    key.require_usage(usage)?;
     let out = match (name.as_str(), &key.material) {
         ("AES-GCM", Material::Secret(k)) => {
             let iv = params.required_bytes(cx, "iv")?;
@@ -2061,6 +2197,7 @@ fn encrypt_or_decrypt(
             let counter = params.required_bytes(cx, "counter")?;
             aes_ctr(k, &counter, &data)?
         }
+        ("AES-KW", Material::Secret(k)) if allow_kw => aes_kw(k, &data, encrypt)?,
         ("RSA-OAEP", Material::RsaPublic(public)) if encrypt => {
             let hash = key
                 .algorithm
@@ -2078,7 +2215,43 @@ fn encrypt_or_decrypt(
         ("RSA-OAEP", _) => return Err(invalid_access("the key kind does not fit the operation")),
         (other, _) => return Err(not_supported(format!("`{other}` does not encrypt"))),
     };
-    Ok(Value::ArrayBuffer(out))
+    Ok(out)
+}
+
+fn value_to_json(value: &Value) -> serde_json::Value {
+    match value {
+        Value::Null | Value::Undefined => serde_json::Value::Null,
+        Value::Bool(b) => serde_json::Value::Bool(*b),
+        Value::Number(n) => serde_json::Number::from_f64(*n)
+            .map_or(serde_json::Value::Null, serde_json::Value::Number),
+        Value::String(s) => serde_json::Value::String(s.clone()),
+        Value::Array(items) => serde_json::Value::Array(items.iter().map(value_to_json).collect()),
+        Value::Record(fields) => {
+            let mut map = serde_json::Map::new();
+            for (k, v) in fields {
+                map.insert(k.clone(), value_to_json(v));
+            }
+            serde_json::Value::Object(map)
+        }
+        _ => serde_json::Value::Null,
+    }
+}
+
+fn json_to_value(value: serde_json::Value) -> Value {
+    match value {
+        serde_json::Value::Null => Value::Null,
+        serde_json::Value::Bool(b) => Value::Bool(b),
+        serde_json::Value::Number(n) => Value::Number(n.as_f64().unwrap_or(0.0)),
+        serde_json::Value::String(s) => Value::String(s),
+        serde_json::Value::Array(items) => {
+            Value::Array(items.into_iter().map(json_to_value).collect())
+        }
+        serde_json::Value::Object(map) => Value::Record(
+            map.into_iter()
+                .map(|(k, v)| (k, json_to_value(v)))
+                .collect(),
+        ),
+    }
 }
 
 fn sign_or_verify(
@@ -2497,6 +2670,94 @@ impl web::SubtleCryptoImpl for Web {
             }
             let key = key_of(cx, key)?;
             export_key(&format, &key)
+        })();
+        Ok(settle(cx, result))
+    }
+
+    fn wrap_key(
+        cx: &mut Cx<'_>,
+        this: ObjectId,
+        format: String,
+        key: ObjectId,
+        wrapping_key: ObjectId,
+        wrap_algorithm: Value,
+    ) -> Fallible<PromiseRef> {
+        cx.page.with::<SubtleCryptoObject, _>(this, |_| ())?;
+        let result = (|| {
+            if !matches!(format.as_str(), "raw" | "jwk" | "pkcs8" | "spki") {
+                return Err(Exception::type_error(format!(
+                    "`{format}` is not a key format"
+                )));
+            }
+            let wrap_params = Params::read(cx, &wrap_algorithm)?;
+            let target = key_of(cx, key)?;
+            let wrapper = key_of(cx, wrapping_key)?;
+            let wrap_name = canonical(&wrap_params.name);
+            wrapper.require_algorithm(&wrap_name)?;
+            wrapper.require_usage("wrapKey")?;
+            let exported = export_key(&format, &target)?;
+            let bytes = match exported {
+                Value::ArrayBuffer(b) => b,
+                other if format == "jwk" => serde_json::to_vec(&value_to_json(&other))
+                    .map_err(|_| operation("failed to serialize JWK"))?,
+                _ => return Err(operation("unexpected exported key representation")),
+            };
+            encrypt_or_decrypt_bytes(cx, wrap_params, wrapper, bytes, true, "wrapKey", true)
+                .map(Value::ArrayBuffer)
+        })();
+        Ok(settle(cx, result))
+    }
+
+    fn unwrap_key(
+        cx: &mut Cx<'_>,
+        this: ObjectId,
+        format: String,
+        wrapped_key: Vec<u8>,
+        unwrapping_key: ObjectId,
+        unwrap_algorithm: Value,
+        unwrapped_key_algorithm: Value,
+        extractable: bool,
+        key_usages: Vec<String>,
+    ) -> Fallible<PromiseRef> {
+        cx.page.with::<SubtleCryptoObject, _>(this, |_| ())?;
+        let result = (|| {
+            if !matches!(format.as_str(), "raw" | "jwk" | "pkcs8" | "spki") {
+                return Err(Exception::type_error(format!(
+                    "`{format}` is not a key format"
+                )));
+            }
+            let unwrap_params = Params::read(cx, &unwrap_algorithm)?;
+            let unwrapped_params = Params::read(cx, &unwrapped_key_algorithm)?;
+            let unwrapper = key_of(cx, unwrapping_key)?;
+            let bytes = encrypt_or_decrypt_bytes(
+                cx,
+                unwrap_params,
+                unwrapper,
+                wrapped_key,
+                false,
+                "unwrapKey",
+                true,
+            )?;
+            let key_data = if format == "jwk" {
+                let text = std::str::from_utf8(&bytes)
+                    .map_err(|_| data_error("wrapped JWK is not UTF-8"))?;
+                let parsed: serde_json::Value = serde_json::from_str(text)
+                    .map_err(|_| data_error("wrapped JWK is not valid JSON"))?;
+                if !parsed.is_object() {
+                    return Err(data_error("wrapped JWK must be a JSON object"));
+                }
+                json_to_value(parsed)
+            } else {
+                Value::ArrayBuffer(bytes)
+            };
+            import_key(
+                cx,
+                &format,
+                key_data,
+                unwrapped_params,
+                extractable,
+                key_usages,
+            )
         })();
         Ok(settle(cx, result))
     }
