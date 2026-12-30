@@ -1119,3 +1119,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Reduce temporary registers in object literals while preserving observable evaluation order, suspension and exceptions.
 
 - [x] Expand the interpreter loop, verify numeric conversions and getter order, and reproduce and repair same-origin callbacks after an array iterator change.
+
+- [x] Prepare a reproducible optional Linux profile-guided build and check the independent catalog workload on a standard executable.
