@@ -57,11 +57,13 @@ impl WebFonts {
                     style: face.style,
                     ..Default::default()
                 };
-                let registered = fonts
-                    .font_cx
-                    .collection
-                    .register_fonts(Blob::new(Arc::new(bytes)), Some(info));
+                let blob = Blob::new(Arc::new(bytes));
+                let id = blob.id();
+                let registered = fonts.font_cx.collection.register_fonts(blob, Some(info));
                 if !registered.is_empty() {
+                    fonts
+                        .layout_cx
+                        .set_face_settings(id, &face.features, &face.variations);
                     continue 'family;
                 }
             }
@@ -127,4 +129,30 @@ mod tests {
         oversized[16..20].copy_from_slice(&u32::MAX.to_be_bytes());
         assert!(decode(oversized, FACE_LIMIT).is_none());
     }
+}
+
+#[test]
+fn face_descriptors_keep_last_tag_and_reject_invalid_lists() {
+    let url = Url::parse("https://example.org/style.css").unwrap();
+    let options = StyleOptions {
+        base_url: url.clone(),
+        viewport_width: 800.,
+        viewport_height: 600.,
+        device_pixel_ratio: 1.,
+        dark_mode: false,
+    };
+    let mut fonts = WebFonts::default();
+    fonts.stylesheet(
+        r#"@font-face {font-family:Test;src:url(example.ttf);
+    font-feature-settings:"liga" off,"kern" 2,"liga" on;
+    font-feature-settings:"bad" 1;
+    font-variation-settings:"slnt" -11.5,"wght" 256,"wght" 550;
+    font-variation-settings:"opsz" 12,;
+ }"#,
+        &url,
+        &options,
+    );
+    let face = &fonts.0.faces[0];
+    assert_eq!(face.features, vec![(*b"kern", 2), (*b"liga", 1)]);
+    assert_eq!(face.variations, vec![(*b"slnt", -11.5), (*b"wght", 550.)]);
 }

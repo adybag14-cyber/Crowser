@@ -13,6 +13,76 @@ pub struct Face {
     pub sources: Vec<Url>,
     pub weight: Option<FontWeight>,
     pub style: Option<FontStyle>,
+    pub features: Vec<([u8; 4], u16)>,
+    pub variations: Vec<([u8; 4], f32)>,
+}
+
+type Tag = [u8; 4];
+
+fn settings<T>(
+    p: &mut Parser<'_>,
+    mut parse: impl FnMut(&mut Parser<'_>) -> Result<T, ParseError<()>>,
+) -> Result<Vec<(Tag, T)>, ParseError<()>> {
+    if p.try_parse(|p| p.expect_ident_matching("normal")).is_ok() {
+        p.expect_exhausted()?;
+        return Ok(Vec::new());
+    }
+    let mut values = Vec::new();
+    loop {
+        let name = p.expect_string()?;
+        let tag: Tag = name
+            .as_bytes()
+            .try_into()
+            .map_err(|_| ParseError::unexpected_token())?;
+        if !tag.iter().all(|b| (32..=126).contains(b)) || values.len() == 256 {
+            return Err(ParseError::unexpected_token());
+        }
+        let value = parse(p)?;
+        values.push((tag, value));
+        if p.is_exhausted() {
+            break;
+        }
+        p.expect_comma()?;
+    }
+    // The last value supplied for a tag wins, including in a list with
+    // multiple unrelated tags between its occurrences.
+    values.reverse();
+    values.sort_by_key(|v| v.0);
+    values.dedup_by_key(|v| v.0);
+    Ok(values)
+}
+
+fn feature(p: &mut Parser<'_>) -> Result<u16, ParseError<()>> {
+    if let Ok(v) = p.try_parse(|p| p.expect_integer()) {
+        if v < 0 {
+            return Err(ParseError::unexpected_token());
+        }
+        return Ok(u16::try_from(v).unwrap_or(u16::MAX));
+    }
+    if p.try_parse(|p| p.expect_ident_matching("off")).is_ok() {
+        return Ok(0);
+    }
+    let _ = p.try_parse(|p| p.expect_ident_matching("on"));
+    Ok(1)
+}
+fn variation(p: &mut Parser<'_>) -> Result<f32, ParseError<()>> {
+    let v = p.expect_number()?;
+    if v.is_finite() {
+        Ok(v)
+    } else {
+        Err(ParseError::unexpected_token())
+    }
+}
+
+impl Face {
+    pub(super) fn apply_descriptors(&mut self, features: &str, variations: &str) {
+        if let Ok(f) = settings(&mut Parser::new(features), feature) {
+            self.features = f;
+        }
+        if let Ok(v) = settings(&mut Parser::new(variations), variation) {
+            self.variations = v;
+        }
+    }
 }
 
 fn descriptor(p: &mut Parser<'_>, face: &mut Face, base: &Url) -> Result<(), ParseError<()>> {
@@ -53,6 +123,8 @@ fn descriptor(p: &mut Parser<'_>, face: &mut Face, base: &Url) -> Result<(), Par
                 face.sources = sources;
             }
         }
+        "font-feature-settings" => face.features = settings(p, feature)?,
+        "font-variation-settings" => face.variations = settings(p, variation)?,
         "font-weight" => {
             let weight = match p.next()? {
                 Token::Number { value, .. } if (1.0..=1000.0).contains(value) => *value,

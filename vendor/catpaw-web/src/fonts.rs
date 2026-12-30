@@ -110,12 +110,16 @@ fn register(page: &PageState, face: &Face, bytes: Arc<Vec<u8>>) -> bool {
         style: face.style,
         ..Default::default()
     };
+    let blob = Blob::new(bytes);
+    let id = blob.id();
     let added = !f
         .font_cx
         .collection
-        .register_fonts(Blob::new(bytes), Some(info))
+        .register_fonts(blob, Some(info))
         .is_empty();
     if added {
+        f.layout_cx
+            .set_face_settings(id, &face.features, &face.variations);
         page.fonts
             .generation
             .set(page.fonts.generation.get().wrapping_add(1));
@@ -140,11 +144,17 @@ fn activate(cx: &Cx<'_>, id: ObjectId) {
     if !cx.page.config.load_fonts || cx.page.fonts.registered.borrow().contains(&id) {
         return;
     }
-    if let Ok((name, Some(bytes))) = face(cx, id, |f| (f.family.clone(), f.data.clone())) {
-        let spec = Face {
-            family: name,
+    if let Ok((spec, Some(bytes))) = face(cx, id, |f| {
+        let mut spec = Face {
+            family: f.family.clone(),
             ..Default::default()
         };
+        spec.apply_descriptors(
+            &f.descriptors.feature_settings,
+            &f.descriptors.variation_settings,
+        );
+        (spec, f.data.clone())
+    }) {
         if register(cx.page, &spec, bytes) {
             cx.page.fonts.registered.borrow_mut().insert(id);
             cx.page

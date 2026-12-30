@@ -57,6 +57,17 @@ impl<B: Brush> LayoutContext<B> {
         }
     }
 
+    /// Apply settings only when this font resource is selected. A
+    /// fallback face, even in the same family, keeps its own defaults.
+    pub fn set_face_settings(
+        &mut self,
+        blob: u64,
+        features: &[([u8; 4], u16)],
+        variations: &[([u8; 4], f32)],
+    ) {
+        self.scx.set_face_settings(blob, features, variations);
+    }
+
     fn resolve_style_set(
         &mut self,
         font_ctx: &mut FontContext,

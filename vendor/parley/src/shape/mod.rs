@@ -27,6 +27,7 @@ use fontique::{self, Query, QueryFamily, QueryFont};
 mod cache;
 
 pub(crate) struct ShapeContext {
+    face_settings: Vec<FaceSettings>,
     shape_data_cache: LruCache<cache::ShapeDataKey, FaceData>,
     shape_instance_cache: LruCache<cache::ShapeInstanceId, harfrust::ShaperInstance>,
     shape_plan_cache: LruCache<cache::ShapePlanId, harfrust::ShapePlan>,
@@ -45,7 +46,43 @@ impl Default for ShapeContext {
             unicode_buffer: Some(harfrust::UnicodeBuffer::new()),
             features: Vec::new(),
             char_cluster: CharCluster::default(),
+            face_settings: Vec::new(),
         }
+    }
+}
+
+struct FaceSettings {
+    blob: u64,
+    features: Vec<FontFeature>,
+    variations: Vec<FontVariation>,
+}
+
+impl ShapeContext {
+    pub(crate) fn set_face_settings(
+        &mut self,
+        blob: u64,
+        features: &[([u8; 4], u16)],
+        variations: &[([u8; 4], f32)],
+    ) {
+        use crate::setting::Tag;
+        if features.is_empty() && variations.is_empty() && self.face_settings.is_empty() {
+            return;
+        }
+        self.face_settings.retain(|entry| entry.blob != blob);
+        if features.is_empty() && variations.is_empty() {
+            return;
+        }
+        self.face_settings.push(FaceSettings {
+            blob,
+            features: features
+                .iter()
+                .map(|(tag, n)| FontFeature::new(Tag::new(tag), *n))
+                .collect(),
+            variations: variations
+                .iter()
+                .map(|(tag, v)| FontVariation::new(Tag::new(tag), *v))
+                .collect(),
+        });
     }
 }
 
@@ -118,7 +155,9 @@ fn language_tag(override_tag: u32) -> Option<harfrust::Language> {
         if b == b' ' {
             break;
         }
-        if !b.is_ascii_alphanumeric() {
+        // HarfRust normalizes private-use tags to uppercase. Do not
+        // resolve a different, case-sensitive language system in its place.
+        if !(b.is_ascii_uppercase() || b.is_ascii_digit()) {
             return None;
         }
         bytes[n] = b;
@@ -484,6 +523,27 @@ fn shape_item<'a, B: Brush>(
         let supplied = rcx.variations(item.variations);
         let mut variations = Vec::new();
         shaper_data.defaults(item, &font.attrs, supplied, &mut variations);
+        let defaults = scx
+            .face_settings
+            .iter()
+            .find(|f| f.blob == font.font.blob.id());
+        if let Some(face) = defaults {
+            for setting in &face.variations {
+                if !supplied
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|v| v.tag == setting.tag)
+                {
+                    if let Some(current) = variations.iter_mut().find(|v| v.tag == setting.tag) {
+                        if setting.tag.to_bytes() != *b"opsz" {
+                            *current = *setting;
+                        }
+                    } else {
+                        variations.push(*setting);
+                    }
+                }
+            }
+        }
         let effective = if variations.is_empty() {
             supplied
         } else {
@@ -517,7 +577,12 @@ fn shape_item<'a, B: Brush>(
                 .and_then(|lang| lang.language().parse::<harfrust::Language>().ok())
         });
         scx.features.clear();
-        for feature in rcx.features(item.features).unwrap_or(&[]) {
+        let requested = rcx.features(item.features).unwrap_or_default();
+        let face_features = defaults.map(|f| f.features.as_slice()).unwrap_or_default();
+        let inherited = face_features
+            .iter()
+            .filter(|f| !requested.iter().any(|r| r.tag == f.tag));
+        for feature in inherited.chain(requested.iter()) {
             scx.features.push(harfrust::Feature::new(
                 harfrust::Tag::new(&feature.tag.to_bytes()),
                 feature.value as u32,

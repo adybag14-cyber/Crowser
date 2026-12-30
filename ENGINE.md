@@ -1365,3 +1365,7 @@ The new media classes load on demand. A handle retains private bytes and its own
 ### Argument storage and large closures
 
 The interpreter can use the existing argument positions for the initial register set when the whole parameter transfer is known at call entry. One extra slot provides the undefined register. Scope setup, defaults that require code, rest arguments, constructors and overflow keep their original paths where the guard cannot prove the complete transfer. Calls preserve the return address and the deadline is charged for the transferred instruction. Environments with more than 32 bindings now group eight values with a mask in each group. These groups use one allocation, and the mask distinguishes a missing value from a variable initialized to undefined.
+
+### Downloaded font feature defaults
+
+Font feature and variation settings in a face descriptor are retained with the font resource that provided the glyphs. The fallback face in a family list does not inherit another face’s settings. Parsing supports up to 256 tag entries per descriptor. Each tag must contain four printable ASCII bytes. A later occurrence of a tag wins. Invalid descriptors do not partially update a previous value. Explicit element settings take priority. The layout and image paths share the same rules.

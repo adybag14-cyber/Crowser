@@ -23981,3 +23981,30 @@ fn simple_register_calls_preserve_defaults_receivers_reentrancy_and_stack_cleanu
         ])
     );
 }
+
+#[test]
+fn font_face_defaults_are_scoped_to_the_resolved_resource_and_allow_element_overrides() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let bytes = STANDARD.encode(include_bytes!("feature-metrics.ttf"));
+    let expr=r#"(async()=>{
+   const style=document.createElement('style');
+   const url='url("data:font/ttf;base64,DATA")';
+   style.textContent='@font-face{font-family:withFeatures;src:'+url+';font-feature-settings:"liga" 1,"tnum","liga" off,"kern" 0}'+
+     '@font-face{font-family:noFeatures;src:'+url+'}';
+   document.head.appendChild(style);
+   const cell=document.createElement("span");
+   document.body.appendChild(cell);
+   const width=(text,family,override="")=>{
+     cell.textContent=text;
+     cell.style.cssText="display:inline-block;font:100px/1 "+family+";"+override;
+     return Math.round(cell.getBoundingClientRect().width);
+   };
+   width("fi","withFeatures");
+   await document.fonts.ready;
+   return [width("fi","withFeatures"),width("fi","noFeatures"),width("fi","withFeatures","font-variant-ligatures:common-ligatures"),
+    width("0","withFeatures"),width("0","withFeatures",'font-feature-settings:"tnum" 0'),
+    width("AV","withFeatures"),width("AV","withFeatures","font-kerning:normal"),width("AV","noFeatures")];
+ })()"#.replace("DATA",&bytes);
+    let out = json(&["eval", "--html", "<!doctype html><body>", "--script", &expr]);
+    assert_eq!(out, json!([100, 70, 70, 60, 40, 100, 80, 80]));
+}
