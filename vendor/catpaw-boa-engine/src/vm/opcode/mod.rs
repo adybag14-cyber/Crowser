@@ -680,6 +680,63 @@ fn checked_return(context: &mut Context, pc: usize) -> ControlFlow<CompletionRec
     ControlFlow::Continue(())
 }
 
+/// Reuse already-stacked arguments when *one complete* parameter
+/// instruction loads them into registers 1..=N. All bindings live in
+/// registers, so the consumed argument slots have no further observable
+/// use. Register zero is always the VM's undefined value.
+///
+/// Only the normal register call path reaches here. A rest parameter,
+/// preceding parameter prologue, arguments object, partial run, extra
+/// argument, constructor or pending deadline poll keeps the normal setup.
+#[cfg(not(any(feature = "trace", feature = "fuzz", feature = "native-backtrace")))]
+#[inline]
+fn start_parameters(context: &mut Context, frame: &mut crate::vm::CallFrame) {
+    use crate::vm::{CallFrame, CallFrameFlags};
+    let supplied = frame.argument_count as usize;
+    let code = &frame.code_block;
+    let count = code.parameter_length as usize;
+    if supplied == 0 || supplied > count || count > 10 || code.register_count as usize <= count {
+        return;
+    }
+    let bytes = &code.bytecode.bytes;
+    let (width, defaults) = match bytes.as_ref() {
+        [op, 0, 1, ..] if *op == Opcode::GetArgument as u8 && count == 1 => (3, 0),
+        [op, 0, 1, 2, ..] if *op == Opcode::GetArgumentPair as u8 && count == 2 => (4, 0),
+        [op, 0, 1, n, ..] if *op == Opcode::GetArgumentRange as u8 && usize::from(*n) == count => {
+            (4, 0)
+        }
+        [op, 0, 1, n, a, b, c, d, ..]
+            if *op == Opcode::GetArgumentDefaults as u8 && usize::from(*n) == count =>
+        {
+            (8, u32::from_le_bytes([*a, *b, *c, *d]))
+        }
+        _ => return,
+    };
+    if context.deadline.is_some() {
+        if context.deadline_countdown == 0 {
+            return;
+        }
+        context.deadline_countdown -= 1;
+    }
+    let stack = &mut context.vm.stack.stack;
+    let start = stack.len() - supplied;
+    stack.resize_with(
+        start + code.register_count as usize,
+        crate::JsValue::undefined,
+    );
+    // Move, without cloning or releasing any handles. The final slot
+    // is one of the fresh undefined registers appended above.
+    stack[start..=start + supplied].rotate_right(1);
+    if defaults != 0 {
+        GetArgumentDefaults::apply(&mut stack[start + 1..=start + count], defaults);
+    }
+    frame.flags.insert(CallFrameFlags::REGISTERS_ALREADY_PUSHED);
+    frame.fp = start as u32 - CallFrame::FUNCTION_PROLOGUE;
+    frame.rp = start as u32;
+    frame.argument_count = 0;
+    frame.pc = width;
+}
+
 /// Common JS-to-JS entry for a compiled function whose bindings all
 /// fit in its own registers. Prepare the identical frame while borrowing
 /// the existing operands, then end every borrow before growing the stack.
@@ -701,7 +758,7 @@ fn enter_register_call(context: &mut Context, pc: usize) -> bool {
     let argc = usize::from(count);
     let stack = &context.vm.stack;
     let target = stack.calling_convention_get_function(argc);
-    let Some((frame, substitute_global)) = target
+    let Some((mut frame, substitute_global)) = target
         .with_object(|object| {
             let function = object.downcast_ref::<OrdinaryFunction>()?;
             let code = &function.code;
@@ -749,6 +806,7 @@ fn enter_register_call(context: &mut Context, pc: usize) -> bool {
             .stack
             .calling_convention_set_this(argc, frame.realm.global_this().clone().into());
     }
+    start_parameters(context, &mut frame);
     context.vm.frame_mut().pc = (pc + 2) as u32;
     context.vm.push_frame(frame);
     true
@@ -2679,4 +2737,64 @@ generate_opcodes! {
     /// - Operands:
     ///   - binding_index: `IndexOperand`
     DefEvalVar { binding_index: IndexOperand },
+}
+
+#[cfg(all(
+    test,
+    not(any(feature = "trace", feature = "fuzz", feature = "native-backtrace"))
+))]
+mod entry_tests {
+    use super::*;
+    use crate::{JsValue, builtins::function::OrdinaryFunction, vm::CallFrame};
+    use boa_parser::Source;
+
+    #[test]
+    fn argument_storage_is_reused_only_by_a_complete_prologue() {
+        let ctx = &mut Context::default();
+        for src in [
+            "(a,b)=>[b,a]",
+            "(a,b,c,d)=>[d,a,b,c]",
+            "(a,b,c=true,d=1)=>[b,a,c,d]",
+        ] {
+            let target = ctx
+                .eval(Source::from_bytes(src))
+                .unwrap()
+                .as_object()
+                .unwrap();
+            let mut frame = {
+                let f = target.downcast_ref::<OrdinaryFunction>().unwrap();
+                CallFrame::new(
+                    f.code.clone(),
+                    f.script_or_module.clone(),
+                    f.environments.clone(),
+                    f.realm.clone(),
+                )
+                .with_argument_count(2)
+            };
+            let base = ctx.vm.stack.stack.len();
+            ctx.vm
+                .stack
+                .stack
+                .extend([JsValue::undefined(), target.into(), 17.into(), 29.into()]);
+            start_parameters(ctx, &mut frame);
+            assert!(
+                frame.registers_already_pushed(),
+                "{src} {:?}",
+                &frame.code_block.bytecode.bytes
+            );
+            assert_eq!(frame.fp as usize, base);
+            assert_eq!(frame.rp as usize, base + 2);
+            assert_eq!(frame.argument_count, 0);
+            let regs = &ctx.vm.stack.stack[base + 2..];
+            assert_eq!(regs.len(), frame.code_block.register_count as usize);
+            assert!(regs[0].is_undefined());
+            assert_eq!(regs[1].as_i32(), Some(17));
+            assert_eq!(regs[2].as_i32(), Some(29));
+            if src.contains("true") {
+                assert_eq!(regs[3].as_boolean(), Some(true));
+                assert_eq!(regs[4].as_i32(), Some(1));
+            }
+            ctx.vm.stack.stack.truncate(base);
+        }
+    }
 }

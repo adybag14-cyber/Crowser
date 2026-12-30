@@ -1151,3 +1151,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Pack captured variables while preserving initialization and deletion semantics. Add repeatable process-memory measurements and test promotion into wide scopes.
 
 - [x] Support encoded media buffers and PCM audio conversion across window and worker realms. Check data lifetimes, cyclic message graphs, invalid transfers and storage restrictions.
+
+- [x] Exercise stack reuse, literal defaults, callbacks, exception unwinding and larger captured scopes, including a 4,096-slot initialization and deletion check.

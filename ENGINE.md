@@ -1361,3 +1361,7 @@ Function and lexical environments use two inline value slots followed by a boxed
 ### Audio planes and encoded media data
 
 The new media classes load on demand. A handle retains private bytes and its own close state. A local clone can share immutable backing data. The message encoder validates a transfer list before detaching the source. A separate storage path rejects these media objects in history entries and database values. PCM conversion supports interleaved and planar unsigned 8-bit, signed 16- and 32-bit and 32-bit floating point samples. Identical layouts copy a bounded range directly. Conversion checks the actual buffer lengths and accounts for signed integer endpoints. Individual media buffers and conversion scratch space are capped at 64 MiB.
+
+### Argument storage and large closures
+
+The interpreter can use the existing argument positions for the initial register set when the whole parameter transfer is known at call entry. One extra slot provides the undefined register. Scope setup, defaults that require code, rest arguments, constructors and overflow keep their original paths where the guard cannot prove the complete transfer. Calls preserve the return address and the deadline is charged for the transferred instruction. Environments with more than 32 bindings now group eight values with a mask in each group. These groups use one allocation, and the mask distinguishes a missing value from a variable initialized to undefined.

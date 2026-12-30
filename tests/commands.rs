@@ -23927,3 +23927,57 @@ fn storage_rejects_media_in_nested_values_without_modifying_history() {
         json!([["DataCloneError", "DataCloneError"], true, 4, 4])
     );
 }
+
+#[test]
+fn simple_register_calls_preserve_defaults_receivers_reentrancy_and_stack_cleanup() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(()=>{
+  const state={n:0};
+  function hit(a){this.n+=a;return this.n}
+  function pair(a,b){return [a,b,hit.call(state,a)]}
+  function chain(a,b,c,d){const input=[a,b,c,d];return [pair(b,a),input]}
+  function defaults(x,a=1,b=true,c=null,d=false){return [x,a,b,c,d]}
+  function extras(x,y,...rest){return [x,y,rest]}
+  function mapped(x,y){x++;arguments[1]="new";return [arguments[0],y]}
+  function reentrant(n,acc,observer){
+    if(!n)return acc;
+    try{
+      if(n===4)throw 9;
+      return reentrant(n-1,acc+observer(n),observer);
+    }catch(e){return reentrant(n-1,acc+e,observer)}
+  }
+  function strict(x){"use strict";return [this===undefined,x]}
+  function C(a,b){this.total=a+b;}
+  const lazy=(x,y=state.n)=>x+y;
+  const read=({name})=>name;
+  const values=[];
+  for(let i=0;i<40;i++){
+    const before=state.n;
+    const rows=chain("x",i,true,null);
+    if(rows[0][2]!==before+i||rows[0][1]!=="x"||rows[1][2]!==true)throw Error("stack");
+    values.push(reentrant(8,0,x=>x));
+    if(lazy(8)!==state.n+8 || read({name:i})!==i)throw Error("prologue");
+    if(strict(i)[0]!==true || new C(i,7).total!==i+7)throw Error("receiver");
+  }
+  return [state.n,values.every(x=>x===41),defaults(2),defaults("z",undefined,false,4,true),
+      extras(false,true,3,4),mapped(2,"old"),strict("plain"),chain(2,1)[1].map(x=>typeof x)];
+})()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            780,
+            true,
+            [2, 1, true, null, false],
+            ["z", 1, false, 4, true],
+            [false, true, [3, 4]],
+            [3, "new"],
+            [true, "plain"],
+            ["number", "number", "undefined", "undefined"]
+        ])
+    );
+}

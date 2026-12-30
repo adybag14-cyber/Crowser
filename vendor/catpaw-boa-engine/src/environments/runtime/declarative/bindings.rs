@@ -17,9 +17,17 @@ pub(super) enum Bindings {
         init: u32,
         slots: Box<[JsValue]>,
     },
-    // Rare wide frames keep the original representation, with no upper
-    // bound on the number of bindings other than the compiler's limits.
-    Wide(Box<[Option<JsValue>]>),
+    // Wide frames use one allocation, with at most seven unused slots.
+    Wide {
+        len: u32,
+        groups: Box<[SlotGroup]>,
+    },
+}
+
+#[derive(Debug, Trace, Finalize)]
+pub(super) struct SlotGroup {
+    init: u8,
+    slots: [JsValue; 8],
 }
 
 impl Bindings {
@@ -34,7 +42,15 @@ impl Bindings {
                 init: 0,
                 slots: vec![JsValue::undefined(); len].into_boxed_slice(),
             },
-            _ => Self::Wide(vec![None; len].into_boxed_slice()),
+            _ => Self::Wide {
+                len: u32::try_from(len).expect("compiler binding index"),
+                groups: std::iter::repeat_with(|| SlotGroup {
+                    init: 0,
+                    slots: std::array::from_fn(|_| JsValue::undefined()),
+                })
+                .take(len.div_ceil(8))
+                .collect(),
+            },
         }
     }
 
@@ -42,7 +58,7 @@ impl Bindings {
         match self {
             Self::Inline { len, .. } => usize::from(*len),
             Self::Packed { slots, .. } => slots.len(),
-            Self::Wide(slots) => slots.len(),
+            Self::Wide { len, .. } => *len as usize,
         }
     }
 
@@ -56,7 +72,11 @@ impl Bindings {
             Self::Packed { init, slots } => {
                 (*init & (1u32 << i) != 0).then(|| slots[i as usize].clone())
             }
-            Self::Wide(slots) => slots[i as usize].clone(),
+            Self::Wide { groups, .. } => {
+                let group = &groups[(i >> 3) as usize];
+                let bit = i & 7;
+                (group.init & (1u8 << bit) != 0).then(|| group.slots[bit as usize].clone())
+            }
         }
     }
 
@@ -72,7 +92,12 @@ impl Bindings {
                 slots[i as usize] = value;
                 *init |= 1u32 << i;
             }
-            Self::Wide(slots) => slots[i as usize] = Some(value),
+            Self::Wide { groups, .. } => {
+                let group = &mut groups[(i >> 3) as usize];
+                let bit = i & 7;
+                group.slots[bit as usize] = value;
+                group.init |= 1u8 << bit;
+            }
         }
     }
 
@@ -87,7 +112,12 @@ impl Bindings {
                 slots[i as usize] = JsValue::undefined();
                 *init &= !(1u32 << i);
             }
-            Self::Wide(slots) => slots[i as usize] = None,
+            Self::Wide { groups, .. } => {
+                let group = &mut groups[(i >> 3) as usize];
+                let bit = i & 7;
+                group.slots[bit as usize] = JsValue::undefined();
+                group.init &= !(1u8 << bit);
+            }
         }
     }
 
@@ -114,7 +144,7 @@ mod tests {
     #[test]
     fn promote_live_slots_and_keep_deleted_entries_empty() {
         let mut frame = Bindings::new(0);
-        for n in [1, 2, 3, 8, 31, 32, 33, 4096] {
+        for n in [1, 2, 3, 8, 31, 32, 33, 39, 40, 41, 256, 4096] {
             frame.grow(n);
             assert_eq!(frame.len(), n);
             let k = (n - 1) as u32;
@@ -133,7 +163,19 @@ mod tests {
                 assert_eq!(frame.get(31).unwrap().as_i32(), Some(31));
             }
         }
+        for i in 0..4096 {
+            frame.set(i, JsValue::from(i));
+        }
+        for i in (0..4096).step_by(3) {
+            frame.clear(i);
+        }
+        for i in 0..4096 {
+            assert_eq!(
+                frame.get(i).and_then(|v| v.as_i32()),
+                (i % 3 != 0).then_some(i as i32)
+            );
+        }
         #[cfg(all(target_pointer_width = "64", not(feature = "jsvalue-enum")))]
-        assert!(std::mem::size_of::<Bindings>() <= std::mem::size_of::<Vec<Option<JsValue>>>());
+        assert!(size_of::<Bindings>() <= size_of::<Vec<Option<JsValue>>>());
     }
 }
