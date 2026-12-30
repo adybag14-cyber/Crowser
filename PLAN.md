@@ -1081,3 +1081,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Verify nested edits and mixed background updates through range geometry, wrapping, scroll width, reversed text ownership, reference pixels and all four framework workloads.
 
 - [x] Add native Classic element and shadow references and recheck script conversion, focus, input and dialog handling on the upstream driver cases.
+
+- [x] Support live SVG numeric and list properties and compare all 107 SVG type URLs to the pinned reference inventory.

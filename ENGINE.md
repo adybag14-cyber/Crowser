@@ -1239,3 +1239,7 @@ A text-only replacement can be nested under ordinary inline descendants. When th
 ### WebDriver references through the native DOM
 
 Classic script arguments now cross the engine boundary as typed node handles. A private conversion routine uses a separate list for returned nodes, including nested or closed shadow roots. The session maps the references to their owning document and rejects obsolete handles after detachment or navigation. Frame lookup, root-scoped queries, focus, input and clicking operate on those nodes directly. Dialogs interrupt waiting script commands without consuming the next alert command. Multiple prompts, window lifecycle and some input sequences remain incomplete.
+
+### Live SVG values
+
+The Rust bindings install getters by SVG interface and defer loading the value conversion code until a property is used. Lengths, angles, numeric fields, view boxes, preserveAspectRatio, text placement lists and polygon points read their current attribute. Setters change the real element, so ordinary DOM invalidation and rendering apply. List entries retain identity while in use and detach after removal. Animated objects are distinct and read-only. Some font-relative conversions use approximations and the animation timeline is separate work.

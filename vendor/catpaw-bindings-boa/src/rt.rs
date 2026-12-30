@@ -49,6 +49,8 @@ mod internals_api;
 mod navigation;
 #[path = "overlays.rs"]
 mod overlay_api;
+#[path = "svg_values.rs"]
+mod svg_values;
 #[path = "trusted_types.rs"]
 pub(crate) mod trusted_types;
 #[path = "wasm.rs"]
@@ -4349,6 +4351,9 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
             },
         );
     }
+    if def.name.starts_with("SVG") {
+        svg_values::install(ctx, member_holder, def.id);
+    }
     if def.id == I::SVGGraphicsElement {
         define_op(
             ctx,
@@ -7450,6 +7455,9 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
             }
             "Lock" | "LockManager" => web_locks::api(ctx)?.get(JsString::from(key), ctx)?,
             key if indexed_db::NAMES.contains(&key) => indexed_db::get(ctx, key)?,
+            key if svg_values::NAMES.contains(&key) => {
+                svg_values::api(ctx)?.get(JsString::from(key), ctx)?
+            }
             "MathMLElement" => math_element_class(ctx)?,
             key if BAR_PROPERTIES.contains(&key) => {
                 let read = NativeFunction::from_copy_closure(|_, _, ctx| {
@@ -7949,6 +7957,9 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
         lazy_builtin(ctx, "external");
         lazy_builtin(ctx, "DOMStringList");
         lazy_builtin(ctx, "MathMLElement");
+        for &name in svg_values::NAMES {
+            lazy_builtin(ctx, name);
+        }
     }
     lazy_builtin(ctx, "Origin");
     lazy_builtin(ctx, "EventSource");

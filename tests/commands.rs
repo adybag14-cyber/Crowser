@@ -21345,3 +21345,108 @@ fn reused_inline_edges_follow_a_changed_percentage_basis() {
     ]);
     assert_eq!(actual, json!([10, 0, 0, 20]));
 }
+
+#[test]
+fn svg_value_objects_follow_dom_and_preserve_user_units() {
+    let actual = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><svg width="300" height="150" viewBox="0 0 200 100">
+        <rect x="20%" y="20%" width="1in" height="7"/><marker orient="100grad"></marker></svg>"#,
+        "--script",
+        r#"(() => {
+          const svg=document.querySelector("svg"), r=document.querySelector("rect"),
+                marker=document.querySelector("marker"), x=r.x.baseVal, y=r.y.baseVal, a=r.x.animVal;
+          const out=[x instanceof SVGLength,r.x instanceof SVGAnimatedLength,
+            x===r.x.baseVal,x!==a,x.value,y.value,marker.orientAngle.baseVal.value];
+          x.value=50;
+          out.push(r.getAttribute("x"),a.value);
+          svg.viewBox.baseVal.width=400;
+          out.push(svg.getAttribute("viewBox"),x.value);
+          r.setAttribute("x","18pt");
+          out.push(x.value,a.value);
+          r.width.baseVal.convertToSpecifiedUnits(SVGLength.SVG_LENGTHTYPE_PX);
+          out.push(r.getAttribute("width"));
+          try{a.value=1}catch(e){out.push(e.name)}
+          try{x.valueAsString='1cabbage'}catch(e){out.push(e.name)}
+          out.push(r.getAttribute("x"));
+          return out;
+        })()"#,
+    ]);
+    assert_eq!(
+        actual,
+        json!([
+            true,
+            true,
+            true,
+            true,
+            40,
+            20,
+            90,
+            "25%",
+            50,
+            "0 0 400 100",
+            100,
+            24,
+            24,
+            "96px",
+            "NoModificationAllowedError",
+            "SyntaxError",
+            "18pt"
+        ])
+    );
+}
+
+#[test]
+fn svg_list_entries_keep_identity_and_detach_after_removal() {
+    let actual = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><svg><polygon points="1,2 3,4"></polygon><text x="1px 2px">row</text></svg>"#,
+        "--script",
+        r#"(() => {
+          const svg=document.querySelector("svg"), poly=document.querySelector("polygon"),
+                list=poly.points, other=poly.animatedPoints, x=document.querySelector("text").x;
+          let a=list.getItem(0),b=list[1];
+          poly.setAttribute("points","4,5");
+          const out=[a.x,b.y,a===list[0],list.length];
+          b.x=7;
+          out.push(poly.getAttribute("points"));
+          const p=svg.createSVGPoint();p.y=8;
+          out.push(list.appendItem(p)===p,list.getItem(1)===p);
+          p.x=3;
+          out.push(other[1].x,other[1].y);
+          try{other[0].x=3}catch(e){out.push(e.name)}
+          const copy=list.appendItem(p);
+          out.push(copy!==p,copy.x,list.removeItem(1)===p);
+          p.x=-4;
+          out.push(list[1].x,poly.getAttribute("points"));
+          const saved=x.baseVal.getItem(1); x.baseVal.clear();saved.value=42;
+          out.push(saved.value,x.animVal.length,x.baseVal.appendItem(saved)===saved);
+          return out;
+        })()"#,
+    ]);
+    assert_eq!(
+        actual,
+        json!([
+            4,
+            4,
+            true,
+            1,
+            "4,5",
+            true,
+            true,
+            3,
+            8,
+            "NoModificationAllowedError",
+            true,
+            3,
+            true,
+            3,
+            "4,5 3,8",
+            42,
+            0,
+            true
+        ])
+    );
+}
