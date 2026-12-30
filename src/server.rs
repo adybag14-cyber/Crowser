@@ -146,6 +146,8 @@ impl State {
         let mut settings = self.opts.tools.clone();
         settings.allow_private_networks = self.opts.private();
         let files = self.opts.allow_local_files;
+        #[cfg(target_os = "linux")]
+        let driver = prefix == "wd-";
         let (tx, rx) = mpsc::sync_channel::<(Operation, mpsc::Sender<V>)>(16);
         std::thread::Builder::new()
             .stack_size(crate::STACK)
@@ -154,11 +156,21 @@ impl State {
                     return;
                 };
                 tools.browser.contexts.get_mut("").unwrap().files = files;
+                #[cfg(target_os = "linux")]
+                let mut desktop = if driver {
+                    crate::accessibility::Desktop::start()
+                } else {
+                    None
+                };
                 while let Ok((op, reply)) = rx.recv_timeout(Duration::from_secs(900)) {
                     let _ = reply.send(op(&mut tools));
                     // With pageLoadStrategy=none the response precedes navigation.
                     // The browser stays on its owning thread and later commands queue.
                     tools.webdriver.finish_pending(&mut tools.browser);
+                    #[cfg(target_os = "linux")]
+                    if let Some(desktop) = &mut desktop {
+                        desktop.refresh(&tools.browser);
+                    }
                 }
             })?;
         let actor = Actor(tx);

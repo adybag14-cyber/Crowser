@@ -2878,6 +2878,90 @@ fn hidden_descriptor(value: impl Into<JsValue>) -> PropertyDescriptor {
         .build()
 }
 
+/// Nullable DOMString members of ARIAMixin reflect content attributes
+/// on Element. ElementInternals retains its own separate author defaults.
+fn reflect_aria_strings(ctx: &Context, holder: &JsObject) {
+    const ATTRIBUTES: &[(&str, &str)] = &[
+        ("role", "role"),
+        ("ariaAtomic", "aria-atomic"),
+        ("ariaAutoComplete", "aria-autocomplete"),
+        ("ariaBrailleLabel", "aria-braillelabel"),
+        ("ariaBrailleRoleDescription", "aria-brailleroledescription"),
+        ("ariaBusy", "aria-busy"),
+        ("ariaChecked", "aria-checked"),
+        ("ariaColCount", "aria-colcount"),
+        ("ariaColIndex", "aria-colindex"),
+        ("ariaColIndexText", "aria-colindextext"),
+        ("ariaColSpan", "aria-colspan"),
+        ("ariaCurrent", "aria-current"),
+        ("ariaDescription", "aria-description"),
+        ("ariaDisabled", "aria-disabled"),
+        ("ariaExpanded", "aria-expanded"),
+        ("ariaHasPopup", "aria-haspopup"),
+        ("ariaHidden", "aria-hidden"),
+        ("ariaInvalid", "aria-invalid"),
+        ("ariaKeyShortcuts", "aria-keyshortcuts"),
+        ("ariaLabel", "aria-label"),
+        ("ariaLevel", "aria-level"),
+        ("ariaLive", "aria-live"),
+        ("ariaModal", "aria-modal"),
+        ("ariaMultiLine", "aria-multiline"),
+        ("ariaMultiSelectable", "aria-multiselectable"),
+        ("ariaOrientation", "aria-orientation"),
+        ("ariaPlaceholder", "aria-placeholder"),
+        ("ariaPosInSet", "aria-posinset"),
+        ("ariaPressed", "aria-pressed"),
+        ("ariaReadOnly", "aria-readonly"),
+        ("ariaRelevant", "aria-relevant"),
+        ("ariaRequired", "aria-required"),
+        ("ariaRoleDescription", "aria-roledescription"),
+        ("ariaRowCount", "aria-rowcount"),
+        ("ariaRowIndex", "aria-rowindex"),
+        ("ariaRowIndexText", "aria-rowindextext"),
+        ("ariaRowSpan", "aria-rowspan"),
+        ("ariaSelected", "aria-selected"),
+        ("ariaSetSize", "aria-setsize"),
+        ("ariaSort", "aria-sort"),
+        ("ariaValueMax", "aria-valuemax"),
+        ("ariaValueMin", "aria-valuemin"),
+        ("ariaValueNow", "aria-valuenow"),
+        ("ariaValueText", "aria-valuetext"),
+    ];
+    for &(prop, attr) in ATTRIBUTES {
+        let getter = NativeFunction::from_copy_closure(move |this, _, ctx| {
+            let node = this_node(this, I::Element, ctx)?;
+            let value = with_cx(ctx, |cx| {
+                catpaw_web::reflect::get_nullable_string(cx, node, attr)
+            });
+            ret(value, ctx)
+        });
+        let setter = NativeFunction::from_copy_closure(move |this, args, ctx| {
+            let node = this_node(this, I::Element, ctx)?;
+            let value = arg(args, 0);
+            let value = if value.is_null_or_undefined() {
+                None
+            } else {
+                Some(string_from_js(value, ctx)?)
+            };
+            with_ce_reactions(ctx, |ctx| {
+                let result = with_cx(ctx, |cx| {
+                    catpaw_web::reflect::set_nullable_string(cx, node, attr, value)
+                });
+                ret(result, ctx)
+            })
+        });
+        holder.insert_property(
+            JsString::from(prop),
+            PropertyDescriptor::builder()
+                .get(function(ctx, getter, &format!("get {prop}"), 0, false))
+                .set(function(ctx, setter, &format!("set {prop}"), 1, false))
+                .enumerable(true)
+                .configurable(true)
+                .build(),
+        );
+    }
+}
+
 fn define_attr(ctx: &Context, holder: &JsObject, attr: &AttrDef) {
     define_attr_flags(ctx, holder, attr, true);
 }
@@ -3318,6 +3402,7 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
         }
     }
     if def.id == I::Element {
+        reflect_aria_strings(ctx, member_holder);
         define_attr(
             ctx,
             member_holder,

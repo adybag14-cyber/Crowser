@@ -1071,3 +1071,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [ ] Close the gap on Test262, crash and WebDriver groups and validate access through the desktop accessibility service.
 - [ ] Compare a newer native build on every group. Keep all omissions in the record. Both strict comparison checks remain open.
 - [ ] Recheck the 20 framework operations and six full process memory workloads on the compact DOM build.
+
+- [x] Expose browser accessibility snapshots through a real isolated Linux desktop service and test role, table, relationship, text and live state behavior with upstream executors.

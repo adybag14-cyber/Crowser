@@ -1,3 +1,5 @@
+#[cfg(target_os = "linux")]
+mod accessibility;
 mod agent;
 mod browser;
 mod capture;

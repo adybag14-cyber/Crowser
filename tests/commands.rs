@@ -21010,3 +21010,51 @@ fn direct_eval_can_declare_a_var_behind_a_simple_catch_but_not_a_pattern() {
         ])
     );
 }
+
+#[test]
+fn aria_string_reflection_runs_native_mutations_and_custom_reactions() {
+    let value = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><x-check id=target role=checkbox></x-check>",
+        "--script",
+        r#"
+    (()=>{
+        const events=[];
+        class Check extends HTMLElement {
+          static get observedAttributes(){return ["aria-checked"]}
+          attributeChangedCallback(n,b,a){events.push([b,a])}
+        }
+        customElements.define("x-check",Check);
+        const t=document.getElementById("target");
+        const initial=[t.role,t.ariaChecked,t.ariaColIndexText];
+        const original=Object.getOwnPropertyDescriptor(Element.prototype,"ariaChecked");
+        t.setAttribute=()=>{throw Error("page override")};
+        t.ariaChecked=true;
+        t.ariaChecked="false";
+        t.ariaChecked=null;
+        t.ariaColIndexText="third";
+        t.ariaBrailleRoleDescription="axis";
+        const labels=[t.getAttribute("aria-colindextext"),t.getAttribute("aria-brailleroledescription")];
+        t.ariaColIndexText=undefined;
+        let illegal;
+        try{original.get.call({})}catch(err){illegal=err.name}
+        const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");
+        svg.ariaLabel="A line";
+        return [initial,events,labels,t.hasAttribute("aria-checked"),t.hasAttribute("aria-colindextext"),svg.getAttribute("aria-label"),illegal]
+    })()
+    "#,
+    ]);
+    assert_eq!(
+        value,
+        json!([
+            ["checkbox", null, null],
+            [[null, "true"], ["true", "false"], ["false", null]],
+            ["third", "axis"],
+            false,
+            false,
+            "A line",
+            "TypeError"
+        ])
+    );
+}

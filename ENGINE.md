@@ -1217,3 +1217,9 @@ Reading a property from compact object storage returns a complete accessor descr
 ### Per-element storage for optional relationships
 
 The arena stores ordinary element data inline and allocates infrequent relationships on the first write. Reads of default template, custom element, form owner and shadow root fields require no allocation. Doctype storage is boxed because only a few nodes carry those three strings. This reduces the size of the common node slot while retaining the same generational identifiers, mutation journal and detached subtree contents. It does not remove the remaining growth in node count during repeated document updates.
+
+### Linux accessibility and ARIA reflection
+
+On Linux, a WebDriver session can register an application on a local AT-SPI bus. The browser actor builds owned snapshots. The event thread keeps object paths stable for state changes and replaces the accessible tree on structural changes. The service reports document URLs, element names, attributes, states, links, relations, basic text, ranges and table coordinates. Some interfaces, including editing and selection over AT-SPI, remain incomplete. The bridge needs a local session bus or an explicit AT-SPI address and respects `NO_AT_BRIDGE=1`. The command-line rendering path does not start it.
+
+The DOM binding exposes nullable role and ARIA string attributes on Element. Setters use the native attribute and custom-element reaction paths. Assigning null removes the attribute. ElementInternals defaults stay separate from the attributes authored on the element.
