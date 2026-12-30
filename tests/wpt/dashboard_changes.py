@@ -1,4 +1,4 @@
-"""Compare two complete Crowser results against a fixed Chrome and Blood inventory."""
+"""Compare complete WPT groups across Crowser builds with fixed reference inputs."""
 import argparse
 from collections import Counter, defaultdict
 from contextlib import closing
@@ -53,14 +53,18 @@ def delta(kind, rows):
     return result
 
 
-def compare(lab, earlier, later):
+def compare(lab, earlier, later, kinds=KINDS):
+    selected = set(kinds)
+    if not selected or not selected <= set(KINDS):
+        raise ValueError("Choose one or more complete groups")
     before = json.loads((earlier/"comparison.json").read_bytes())
     after = json.loads((later/"comparison.json").read_bytes())
     selection, tests = inventory(lab)
     versions = {}
     for engine, report in (("earlier", before), ("later", after)):
-        if report["run"] != RUN or report["selection"] != selection or set(report["groups"]) != set(KINDS):
-            raise ValueError("Expected full comparisons for the pinned run")
+        if (report["run"] != RUN or report["selection"] != selection or
+                not selected <= set(report["groups"]) <= set(KINDS)):
+            raise ValueError("Both reports must contain every requested group of the pinned run")
         versions[engine] = report["versions"]["crowser"]
         if report["versions"]["chrome"] != "159.0.8154.112" or report["versions"]["blood"] != "0.1.12":
             raise ValueError("Different control versions")
@@ -75,6 +79,8 @@ def compare(lab, earlier, later):
         if db.execute("SELECT run,source FROM report").fetchall() != [(RUN, HASHES["chrome159-full.json.gz"])]:
             raise ValueError("Unexpected Chrome data")
         for kind in KINDS:
+            if kind not in selected:
+                continue
             streams = {}
             for engine, report in (("earlier", before), ("later", after), ("blood", after)):
                 product = "blood" if engine == "blood" else "crowser"
@@ -105,13 +111,15 @@ def compare(lab, earlier, later):
                 raise ValueError(f"Extra records in {kind}")
             for prefix, report in (("before", before), ("after", after)):
                 group = report["groups"][kind]
-                if (counter["ids"], counter[prefix], counter["named_"+prefix]) != (
-                        group["ids"], group["crowser"], group["crowser_passes_on_set"]):
+                if (counter["ids"], counter[prefix], counter["named_"+prefix], counter["nominal_chrome"]) != (
+                        group["ids"], group["crowser"], group["crowser_passes_on_set"], group["chrome_reported"]):
                     raise ValueError(f"Report changed for {kind} {prefix}")
             groups[kind] = counter
             aggregate.update(counter)
             print(kind, counter["ids"], counter["gained"], counter["lost"], flush=True)
-    if aggregate["ids"] != 130328 or aggregate["nominal_chrome"] != 2286038:
+    if not aggregate["ids"] or set(groups) != selected:
+        raise ValueError("Missing comparison groups")
+    if selected == set(KINDS) and (aggregate["ids"] != 130328 or aggregate["nominal_chrome"] != 2286038):
         raise ValueError("Incomplete comparison")
     return {"run":RUN, "selection":selection, "versions":versions,
             "binaries":{key: obj["binaries"]["crowser"] for key,obj in (("earlier",before),("later",after))},
@@ -121,15 +129,19 @@ def compare(lab, earlier, later):
 def render(report):
     versions = report["versions"]
     totals = report["total"]
-    lines = ["# Changes on the same WPT inventory", "",
-             f"Crowser {versions['earlier']} and {versions['later']} ran on the same 130,328 URLs. "
+    included = [k for k in KINDS if k in report["groups"]]
+    full = len(included) == len(KINDS)
+    heading = "# Changes on the same WPT inventory" if full else "# Changes on selected complete WPT groups"
+    scope = "" if full else "This partial comparison does not update the full-suite result. "
+    lines = [heading, "",
+             f"{scope}Crowser {versions['earlier']} and {versions['later']} ran on the same {totals['ids']:,} URLs. "
              "The subtest comparison uses each URL, exact name and duplicate occurrence in "
              f"[Chrome run {RUN}](https://wpt.fyi/api/runs?run_id={RUN}). "
              "Missing results, timeouts and skipped files remain misses. All Crowser and Blood results are local.", "",
              "## Gains and losses", "",
              "| Group | Earlier URLs | Later URLs | Gained | Lost | Earlier subtests | Later subtests | Gained | Lost |",
              "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
-    for name, stats in [(NAMES[k], report["groups"][k]) for k in KINDS] + [("All", totals)]:
+    for name, stats in [(NAMES[k], report["groups"][k]) for k in included] + [("All" if full else "Selected", totals)]:
         cols = ("before", "after", "gained", "lost", "named_before", "named_after", "named_gained", "named_lost")
         lines.append(f"| {name} | " + " | ".join(f"{stats[k]:,}" for k in cols) + " |")
     lines.extend(["", "## Reporting coverage", "",
@@ -143,10 +155,12 @@ def render(report):
     for product in PRODUCTS:
         label = "Crowser" if product in ("earlier", "later") else product.title()
         lines.append(f"| {label} {versions[product]} | {totals['common_'+product]:,} |")
-    lines += ["", "## Visual cross-check", "",
-              "Excluding every visual URL that passed with an all-white output from either the later Crowser or Blood "
-              f"leaves {totals['nonblank_later']:,} passes for Crowser and {totals['nonblank_blood']:,} for Blood. "
-              "This is a sensitivity check. The main report keeps the published criteria.", "",
+    if "reftest" in included:
+        lines += ["", "## Visual cross-check", "",
+                  "Excluding every visual URL that passed with an all-white output from either the later Crowser or Blood "
+                  f"leaves {totals['nonblank_later']:,} passes for Crowser and {totals['nonblank_blood']:,} for Blood. "
+                  "This is a sensitivity check. The main report keeps the published criteria."]
+    lines += ["",
               "## Areas with the largest changes in passing subtests", "",
               "| Area | Net URLs | Net subtests | Newly reported | No longer reported |",
               "| --- | ---: | ---: | ---: | ---: |"]
@@ -163,8 +177,10 @@ if __name__ == "__main__":
     for opt in ("lab", "earlier", "later", "output"):
         p.add_argument("--"+opt, type=Path, required=True)
     p.add_argument("--check", action="store_true")
+    p.add_argument("--groups", nargs="+", choices=KINDS, default=KINDS,
+                   help="Compare only these complete groups. The default requires all seven.")
     a = p.parse_args()
-    report, csv_bytes = compare(a.lab, a.earlier, a.later)
+    report, csv_bytes = compare(a.lab, a.earlier, a.later, a.groups)
     data = {"changed.csv.gz": csv_bytes, "changes.json": (json.dumps(report, indent=2, sort_keys=True)+"\n").encode(),
             "README.md": render(report)}
     if not a.check:

@@ -18,6 +18,7 @@
   <button type="button" id="actions">Other actions</button>
   <button type="button" id="memory">Memory</button>
 </nav>
+<label id="compare" hidden>Compare with<select id="baseline"></select></label>
 <label id="application">Show<select id="app"><option value="">All frameworks</option></select></label>
 <label id="choice" hidden>Sample<select id="sample"><option value="last">Final PSS</option><option value="loaded">Loaded PSS</option><option value="peak">Peak PSS</option><option value="closed">PSS after close</option><option value="anonymous">Final anonymous</option></select></label>
 </div>
@@ -40,12 +41,16 @@
 const dataset=__RUN_DATA__;
 const $=id=>document.getElementById(id);
 const create=(tag,cls,txt)=>{const el=document.createElement(tag);if(cls)el.className=cls;if(txt!==undefined)el.textContent=txt;return el};
-const current=dataset.current.split('-').at(-1),prev=dataset.previous.split('-').at(-1),engines=['Crowser','Blood','Chrome'];
+const short=v=>v.split('-').at(-1);
+const current=short(dataset.current),engines=['Crowser','Blood','Chrome'];
 $('build').textContent='Local benchmarks · '+current;
-$('intro').textContent='Compare '+current+' with Blood, Chrome and the earlier Crowser build '+prev+'. All three browsers used the same production applications and checked each result.';
+for(const key of ['previous','additional']){
+ if(!dataset[key])continue;
+ const option=create('option','','Crowser '+short(dataset[key]));
+ option.value=key;$('baseline').append(option);
+}
+$('baseline').value='previous';
 $('machine').textContent=dataset.cpu+' · Linux x86-64 · Application checks · '+engines.map((k,i)=>k+' '+dataset.scores[['crowser','blood','chrome'][i]]+'/92').join(' · ');
-$('paired').href='../../../bench/js/'+dataset.current+'/PAIRED.md';
-$('paired2').href='../../../bench/js/'+dataset.current+'/PAIRED-INTERACTIONS.md';
 const names={react:'React',preact:'Preact',vue:'Vue',svelte:'Svelte',mount:'Create 1,000 rows',template:'Template replacement'};
 for(const id of ['react','preact','vue','svelte']){
  const o=create('option','',names[id]);o.value=id;$('app').append(o);
@@ -60,6 +65,12 @@ const fmt=v=>v.toFixed(2);
 function render(){
  const memory=mode==='memory',framework=mode==='framework',unit=memory?'MiB':'ms';
  const key=$('sample').value;
+ const baseline=memory?'previous':$('baseline').value, prev=short(dataset[baseline]);
+ const alt=baseline==='additional', folder='../../../bench/js/'+dataset.current+'/';
+ $('compare').hidden=memory||!dataset.additional;
+ $('intro').textContent='Compare '+current+' with Blood, Chrome and the earlier Crowser build '+prev+'. All three browsers used the same production applications and checked each result.';
+ $('paired').href=folder+(alt?'PAIRED-FRAMEWORKS-'+dataset.additional+'.md':'PAIRED.md');
+ $('paired2').href=folder+(alt?'PAIRED-'+dataset.additional+'.md':'PAIRED-INTERACTIONS.md');
  for(const m of ['framework','actions','memory'])$(m).setAttribute('aria-pressed',String(m===mode));
  $('choice').hidden=!memory;$('application').hidden=!framework;
  $('title').textContent=memory?'Process-tree memory':framework?'Rendering 1,000 rows':'Browser operations';
@@ -91,14 +102,14 @@ function render(){
      const cell=create('span','cell value'+i);
      cell.append(create('span','mobileLabel',engines[i]),document.createTextNode(fmt(v)));button.append(cell);
    });
-   const comparison=['blood','chrome','previous'].map((k,i)=>{
+   const comparison=['blood','chrome',baseline].map((k,i)=>{
      const sign=memory?row[k][key]-values[0]:0;
      const verdict=memory?(sign>0?'faster':sign<0?'slower':'unclear'):row.comparisons[k].verdict;
      const result=verdict==='faster'?'win':verdict==='slower'?'loss':'tie';
      stats[i][result]++;
      return result;
    });
-   const earlier=comparison[2],v=memory?row.crowser[key]:row.comparisons.previous.new,u=memory?row.previous[key]:row.comparisons.previous.other;
+   const earlier=comparison[2],v=memory?row.crowser[key]:row.comparisons[baseline].new,u=memory?row.previous[key]:row.comparisons[baseline].other;
    const change=memory?(v-u):100*(v/u-1);
    const delta=memory?(change>0?'+':'')+fmt(change)+' MiB':earlier==='tie'?'Inconclusive':Math.abs(change).toFixed(1)+'% '+(earlier==='win'?'faster':'slower');
    const badge=create('span','outcome '+({win:'fast',loss:'slow',tie:'flat'}[earlier]));
@@ -113,7 +124,7 @@ function render(){
        const c=row.comparisons[k];
        info.append(create('p','','Compared with '+cap(k)+', the Crowser result was '+verdict(c.verdict)+'. Median ratio and 95% interval '+c.ratio+'.'));
      }
-     const pair=row.comparisons.previous;
+     const pair=row.comparisons[baseline];
      info.append(create('p','','Paired Crowser runs · '+prev+' '+fmt(u)+' ms → '+current+' '+fmt(v)+' ms · '+pair.ratio+' · '+verdict(pair.verdict)));
    }
    button.onclick=()=>{info.hidden=!info.hidden;button.setAttribute('aria-expanded',String(!info.hidden));button.lastChild.textContent=info.hidden?'+':'−'};
@@ -126,5 +137,5 @@ function render(){
  $('note').textContent=memory?'All figures in '+unit+'. PSS after close follows navigation away and tab disposal.':'Medians from '+data[0].trials+' measured rounds. Ratios above 1 favor the current Crowser. Color refers to the browser in the first three columns and the paired outcome in the final column.';
 }
 for(const id of ['framework','actions','memory'])$(id).onclick=()=>{mode=id;render()};
-$('app').onchange=render;$('sample').onchange=render;render();
+$('baseline').onchange=render;$('app').onchange=render;$('sample').onchange=render;render();
 </script></html>

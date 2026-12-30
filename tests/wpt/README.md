@@ -462,3 +462,14 @@ python3 -B tests/wpt/dashboard_explorer.py "$base/full-m28" "$base/full-m79" --c
 Open `full-m79/explorer.html` locally in a browser with gzip stream support. The page embeds all seven groups and requires no server. The generator compares the reference results and URL identities before building the page. Check mode independently rebuilds the payload and compares it to the decompressed data. Use `--output` for a fresh destination when updating the template.
 
 The URL and named-subtest views have different denominators. Row details show how many named checks a browser reported, matched, passed and missed. Selecting **Exclude all-white passes** keeps the original URLs and removes credit for all-white local reference images. Some tests legitimately expect white. Chrome has no equivalent image flag in this dataset. CSV export preserves both original page results and the selected filter’s pass flags. This tool never changes the runner or its measurements.
+
+### Compare individual complete groups
+
+The changes report still requires all seven groups by default. To measure the same complete groups on two different builds, pass an explicit list to `dashboard_changes.py` after each input comparison has passed verification. A full earlier report and a later partial report may be used together. Both must contain all the requested groups from the pinned inventory and the same control data.
+
+```sh
+python3 -B tests/wpt/dashboard_changes.py --lab "$lab" --earlier "$prior" --later "$recent" --output "$changes" --groups testharness test262
+python3 -B tests/wpt/dashboard_changes.py --lab "$lab" --earlier "$prior" --later "$recent" --output "$changes" --groups testharness test262 --check
+```
+
+The result states its scope. A partial comparison cannot establish a new whole-suite result. The normalizer, URL list, per-test score and exact name checks remain unchanged.
