@@ -403,7 +403,7 @@ fn viewport(
             b.config.scale = scale;
         }
     }
-    let script = format!("globalThis.__crowserDevice?.({device})");
+    let script = crate::page::device_patch_script(device);
     let page = b.tabs.get_mut(tab).ok_or_else(|| no_context(tab))?.live()?;
     page.eval(&script).map_err(crate::page::script_error)?;
     Ok(())

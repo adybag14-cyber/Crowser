@@ -448,7 +448,9 @@ impl Connection {
             self.event("Page.frameStoppedLoading", json!({"frameId":frame}));
             return Ok(json!({"frameId":frame,"loaderId":loader,"errorText":e.to_string()}));
         }
-        self.apply_device()?;
+        if self.needs_device_patch() {
+            self.apply_device()?;
+        }
         let mut traffic = self.take_network();
         let document = self.navigation_network(&loader, &mut traffic);
         let t = self.b.tab()?;
@@ -2812,6 +2814,28 @@ impl Connection {
             }
         }
     }
+    fn needs_device_patch(&self) -> bool {
+        if self.b.config.dark || self.b.config.print_media || self.b.config.reduced_motion {
+            return true;
+        }
+        self.b
+            .devices
+            .get(&self.b.current)
+            .and_then(|v| v.as_object())
+            .is_some_and(|obj| {
+                obj.iter().any(|(k, v)| {
+                    if v.is_null() {
+                        return false;
+                    }
+                    match k.as_str() {
+                        "width" => v.as_u64() != Some(u64::from(self.b.config.width)),
+                        "height" => v.as_u64() != Some(u64::from(self.b.config.height)),
+                        "scale" => v.as_f64().is_none_or(|s| s as f32 != self.b.config.scale),
+                        _ => true,
+                    }
+                })
+            })
+    }
     fn apply_device(&mut self) -> Result<()> {
         let mut settings = self
             .b
@@ -2823,7 +2847,7 @@ impl Connection {
         settings["print"] = self.b.config.print_media.into();
         settings["reduce"] = self.b.config.reduced_motion.into();
         let page = self.b.tab_mut()?.live()?;
-        page.eval(&format!("globalThis.__crowserDevice?.({settings})"))
+        page.eval(&crate::page::device_patch_script(&settings))
             .map_err(crate::page::script_error)?;
         Ok(())
     }

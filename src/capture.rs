@@ -556,21 +556,103 @@ pub fn shot(tab: &Tab, j: &Job) -> Result<Shot> {
     encode_shot(img, j)
 }
 
+fn write_png_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    out.extend_from_slice(kind);
+    out.extend_from_slice(data);
+    let mut crc = flate2::Crc::new();
+    crc.update(kind);
+    crc.update(data);
+    out.extend_from_slice(&crc.sum().to_be_bytes());
+}
+
+fn encode_png(img: RgbaImage, transparent: bool) -> Result<Vec<u8>> {
+    use std::io::Write;
+    let (width, height) = img.dimensions();
+    let w = width as usize;
+    let h = height as usize;
+    let mut raw = img.into_raw();
+    let mut z = flate2::write::ZlibEncoder::new(
+        Vec::with_capacity((w * h / 16).clamp(4096, 262_144)),
+        flate2::Compression::new(2),
+    );
+    if transparent {
+        let stride = w * 4;
+        let mut filtered = vec![0u8; stride + 1];
+        for y in 0..h {
+            let row = &raw[y * stride..(y + 1) * stride];
+            if y == 0 {
+                z.write_all(&[0])?;
+                z.write_all(row)?;
+            } else {
+                let prev = &raw[(y - 1) * stride..y * stride];
+                filtered[0] = 2;
+                for ((dst, &c), &p) in filtered[1..].iter_mut().zip(row).zip(prev) {
+                    *dst = c.wrapping_sub(p);
+                }
+                z.write_all(&filtered)?;
+            }
+        }
+    } else if w > 0 && h > 0 {
+        let src_stride = w * 4;
+        let rgb_stride = w * 3;
+        let out_stride = rgb_stride + 1;
+        let mut prev = vec![0u8; rgb_stride];
+        let mut cur = vec![0u8; rgb_stride];
+        for y in 0..h {
+            let src_off = y * src_stride;
+            let dst_off = y * out_stride;
+            // out_stride (3w + 1) <= src_stride (4w) for all w >= 1, so writing
+            // filtered row y into raw[dst_off..dst_off + out_stride] never
+            // overlaps unread source rows y..h.
+            for (dst, px) in cur
+                .chunks_exact_mut(3)
+                .zip(raw[src_off..src_off + src_stride].chunks_exact(4))
+            {
+                dst[0] = px[0];
+                dst[1] = px[1];
+                dst[2] = px[2];
+            }
+            if y == 0 {
+                raw[dst_off] = 0;
+                raw[dst_off + 1..dst_off + out_stride].copy_from_slice(&cur);
+            } else {
+                raw[dst_off] = 2;
+                for ((dst, &c), &p) in raw[dst_off + 1..dst_off + out_stride]
+                    .iter_mut()
+                    .zip(&cur)
+                    .zip(&prev)
+                {
+                    *dst = c.wrapping_sub(p);
+                }
+            }
+            std::mem::swap(&mut prev, &mut cur);
+        }
+        z.write_all(&raw[..h * out_stride])?;
+    }
+    let idat = z.finish()?;
+    let mut bytes = Vec::with_capacity(idat.len() + 64);
+    bytes.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    let mut ihdr = [0u8; 13];
+    ihdr[0..4].copy_from_slice(&width.to_be_bytes());
+    ihdr[4..8].copy_from_slice(&height.to_be_bytes());
+    ihdr[8] = 8;
+    ihdr[9] = if transparent { 6 } else { 2 };
+    write_png_chunk(&mut bytes, b"IHDR", &ihdr);
+    write_png_chunk(&mut bytes, b"IDAT", &idat);
+    write_png_chunk(&mut bytes, b"IEND", &[]);
+    Ok(bytes)
+}
+
 pub(crate) fn encode_shot(img: RgbaImage, j: &Job) -> Result<Shot> {
     let (width, height) = img.dimensions();
-    let mut bytes = Vec::new();
-    let mime = if matches!(j.format.as_str(), "jpeg" | "jpg") {
+    let (bytes, mime) = if matches!(j.format.as_str(), "jpeg" | "jpg") {
+        let mut bytes = Vec::new();
         JpegEncoder::new_with_quality(&mut bytes, j.quality)
             .encode_image(&image::DynamicImage::ImageRgba8(img).to_rgb8())?;
-        "image/jpeg"
+        (bytes, "image/jpeg")
     } else {
-        let mut encoder = png::Encoder::new(&mut bytes, width, height);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        encoder.set_compression(png::Compression::Fastest);
-        encoder.set_filter(png::Filter::Sub);
-        encoder.write_header()?.write_image_data(&img)?;
-        "image/png"
+        (encode_png(img, j.transparent)?, "image/png")
     };
     Ok(Shot {
         bytes,

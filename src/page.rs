@@ -37,6 +37,32 @@ pub fn quote(s: &str) -> String {
 pub fn script_error(e: impl std::fmt::Display) -> anyhow::Error {
     anyhow!("script_error: {e}")
 }
+pub(crate) fn has_device_overrides(j: &Job) -> bool {
+    if j.dark || j.reduced_motion || j.print_media {
+        return true;
+    }
+    j.emulation.as_object().is_some_and(|obj| {
+        obj.iter().any(|(k, v)| {
+            if v.is_null() {
+                return false;
+            }
+            match k.as_str() {
+                "width" => v.as_u64() != Some(u64::from(j.width)),
+                "height" => v.as_u64() != Some(u64::from(j.height)),
+                "scale" => v.as_f64().is_none_or(|s| s as f32 != j.scale),
+                _ => true,
+            }
+        })
+    })
+}
+
+pub(crate) fn device_patch_script(settings: &V) -> String {
+    format!(
+        "if(!globalThis.__crowserDevice){{{}}}\nglobalThis.__crowserDevice({settings})",
+        include_str!("web.js")
+    )
+}
+
 pub fn parse(html: &str, url: &Url, js: bool) -> Dom {
     parse_html(
         html,
@@ -195,9 +221,10 @@ impl Session {
                 sources = prepared.1;
             }
             // Standard viewport metrics already come from PageConfig. Only
-            // interactive emulation and explicit media overrides need the
-            // dynamic device hook, which must run before document scripts.
-            if interactive || j.dark || j.reduced_motion || j.print_media {
+            // active emulation overrides and explicit media overrides need the
+            // dynamic device hook at document start. Later runtime updates
+            // install it lazily on demand.
+            if has_device_overrides(j) {
                 let mut device = json!({"dark":j.dark,"reduce":j.reduced_motion,"print":j.print_media,"width":j.width,"height":j.height,"scale":j.scale});
                 if let Some(settings) = j.emulation.as_object() {
                     device.as_object_mut().unwrap().extend(settings.clone());
