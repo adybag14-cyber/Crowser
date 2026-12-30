@@ -24833,3 +24833,75 @@ fn installed_glyphs_are_used_by_live_layout_even_when_page_fonts_are_blocked() {
         assert_eq!(data, json!([120, 120]), "block={block}");
     }
 }
+
+#[test]
+fn closure_chains_retain_dynamic_scopes_arguments_and_suspended_bindings() {
+    let result = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(()=>{
+ const probes=[];
+ function make(seed){
+   let outer=seed;
+   const box={x:seed+1,[Symbol.unscopables]:{hidden:true},hidden:112,
+     read(){return this===box?this.x:0}};
+   const hidden=43;
+   let fn;
+   with(box) {
+     const own=7;
+     fn=(delta)=>{let t=outer;outer+=delta;x+=delta;return [t,outer,x,hidden,own,read()]};
+   }
+   return [fn,()=>[outer,box.x]];
+ }
+ const [a,readA]=make(10), [b,readB]=make(20);
+ probes.push(a(1),b(2),a(3),readA(),readB());
+ const f=[];
+ for(let i=0;i<5;i++){
+   try{throw 2*i}catch(inc){
+     let v=i;
+     f.push(()=>[v++,i,inc]);
+   }
+ }
+ probes.push(f[0](),f[4](),f[0]());
+ function captures(a){
+   const saved=arguments;
+   eval("var y=5");
+   return [()=>[a,y,saved[0]],n=>{a=n;y+=n;}];
+ }
+ const [r,w]=captures(1);
+ w(9);probes.push(r());
+ class Base{method(){return 8}}
+ class Sub extends Base{
+    #hidden=17;
+    callback(n){return ()=>[this.#hidden,super.method(),++n];}
+ }
+ probes.push(new Sub().callback(2)());
+ function* seq(i){
+   let local=i;
+   yield f=>local+=f;
+   yield ()=>local;
+ }
+ const it=seq(30), change=it.next().value, read=it.next().value;
+ it.next();change(5);probes.push(read());
+ return probes;
+})()"#,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            [10, 11, 12, 43, 7, 12],
+            [20, 22, 23, 43, 7, 23],
+            [11, 14, 15, 43, 7, 15],
+            [14, 15],
+            [22, 23],
+            [0, 0, 0],
+            [4, 4, 8],
+            [1, 0, 0],
+            [9, 14, 9],
+            [17, 8, 3],
+            35
+        ])
+    );
+}

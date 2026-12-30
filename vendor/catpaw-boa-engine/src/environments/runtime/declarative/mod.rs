@@ -36,6 +36,9 @@ use std::cell::Cell;
 /// Module Environments are never poisoned as they run in strict mode.
 #[derive(Debug, Trace, Finalize)]
 pub(crate) struct DeclarativeEnvironment {
+    /// Supplied once when entering the scope. The link is traced along
+    /// with the bindings, including when an inner function outlives it.
+    pub(super) outer: Option<super::Environment>,
     kind: DeclarativeEnvironmentKind,
     #[unsafe_ignore_trace]
     poisoned: Cell<bool>,
@@ -47,6 +50,7 @@ impl DeclarativeEnvironment {
     pub(crate) fn global() -> Self {
         Self {
             kind: DeclarativeEnvironmentKind::Global(GlobalEnvironment::new()),
+            outer: None,
             poisoned: Cell::new(false),
             with: false,
         }
@@ -56,6 +60,7 @@ impl DeclarativeEnvironment {
     pub(crate) fn new(kind: DeclarativeEnvironmentKind, poisoned: bool, with: bool) -> Self {
         Self {
             kind,
+            outer: None,
             poisoned: Cell::new(poisoned),
             with,
         }

@@ -124,15 +124,15 @@ fn verify_initialized(locator: &BindingLocator, context: &mut Context) -> JsResu
                 key.to_std_string_escaped()
             )),
             BindingLocatorScope::Stack(index) => match context.environment_expect(index) {
-                Environment::Declarative(_) => Some(format!(
+                Environment::Declarative(..) => Some(format!(
                     "cannot assign to uninitialized binding `{}`",
                     key.to_std_string_escaped()
                 )),
-                Environment::Object(_) if strict => Some(format!(
+                Environment::Object(..) if strict => Some(format!(
                     "cannot assign to uninitialized property `{}`",
                     key.to_std_string_escaped()
                 )),
-                Environment::Object(_) => None,
+                Environment::Object(..) => None,
             },
         };
 

@@ -1425,3 +1425,7 @@ A missing cluster reaches the same shaper in live layout, canvas text, CLI scree
 The first miss initializes the platform font inventory. The process consults system directories or an explicit list in `CROWSER_FONT_DIR`. Document content never supplies these paths. The lookup inspects Unicode mapping tables before loading full files. A bounded cache shares host files across documents. Author fonts remain private to the document. The cache targets at most 16 retained files and 96 MiB, allowing a single larger face up to 256 MiB. It keeps up to 24 MiB of mapping tables separately. Live layouts can continue to reference evicted files. Network font blocking leaves local fallback available.
 
 Thanks to [zibo2025’s macOS report and reproduction](https://github.com/adybag14-cyber/Crowser/pull/1). The [language checks](TESTING.md#installed-typefaces-and-language-coverage) exercise the separate live and capture paths.
+
+### Captured scope storage
+
+Declarative records carry a traced outer link and each environment handle records its depth. Pushing a scope allocates a single traced record. Capturing the current scope clones the tip handle, and returning to an outer scope follows its existing parent link. An object environment retains the original object as the receiver for method calls and continues to consult its live unscopables. The global environment still lives in its realm.
