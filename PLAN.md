@@ -1034,7 +1034,7 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 ### Additional 16-hour local performance and compatibility work
 
 - [ ] Use the 02:10 UTC request as the start of the additional performance window. Keep the earlier full-suite and timing checkpoint and continue work through 18:10 UTC on December 30.
-- [ ] Keep framework bundles, seeds, order balancing, validated output, viewport and all five release settings fixed. Use the same current Blood and Chrome controls. Include all 20 operations and all six process-tree memory workloads.
+- [x] Keep framework bundles, seeds, order balancing, validated output, viewport and all five release settings fixed. Use the same current Blood and Chrome controls. Include all 20 operations and all six process-tree memory workloads.
 - [ ] Profile whole-frame execution and count dynamic operations in the independent VM with local diagnostic builds. Target the highest measured costs, including allocation, dispatch, calls, property access and layout.
 - [ ] Test each new path for side effects, reentrancy, fallbacks, collection and exceptions. Keep the original VM available on a failed optimization guard.
 - [ ] Improve rendering and functionality in areas with the largest verified Chrome gaps. Use the full pinned inventory for release-level comparisons and leave failed or unreported results in the denominator.
@@ -1070,6 +1070,6 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Exceed Blood on complete functional pages and verify visual results with blank matches removed from both sides.
 - [ ] Close the gap on Test262, crash and WebDriver groups and validate access through the desktop accessibility service.
 - [ ] Compare a newer native build on every group. Keep all omissions in the record. Both strict comparison checks remain open.
-- [ ] Recheck the 20 framework operations and six full process memory workloads on the compact DOM build.
+- [x] Recheck the 20 framework operations and six full process memory workloads on the compact DOM build.
 
 - [x] Expose browser accessibility snapshots through a real isolated Linux desktop service and test role, table, relationship, text and live state behavior with upstream executors.
