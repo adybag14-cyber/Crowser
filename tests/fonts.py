@@ -4,6 +4,7 @@ from pathlib import Path
 import io
 import shutil
 import subprocess
+import sys
 import tempfile
 
 from PIL import Image, ImageChops
@@ -28,6 +29,18 @@ def main():
             png = subprocess.check_output([args.binary, "screenshot", page.as_uri(),
                     "--viewport", "320x96", *options], timeout=12)
             return Image.open(io.BytesIO(png)).convert("RGB")
+        if sys.platform == "darwin" and any(
+            (Path("/System/Library/Fonts") / name).is_file()
+            for name in ("Hiragino Sans GB.ttc", "STHeiti Light.ttc")
+        ):
+            # Two missing glyphs would paint identical boxes. Exercise both
+            # the shared collection and the page-local @font-face collection.
+            for options in (("--block", "font"), ()):
+                first = render("Ahem.ttf", "中", *options)
+                second = render("Ahem.ttf", "文", *options)
+                assert first.tobytes() != second.tobytes(), ("Missing Han fallback", options)
+            print("Distinct Han glyphs with and without web fonts")
+
         block = render("Ahem.ttf", "XX")
         ink = ImageChops.invert(block).getbbox()
         print("Ahem ink bounds", ink)
