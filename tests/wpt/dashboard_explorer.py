@@ -113,8 +113,50 @@ def inventory(before, after):
     }
 
 
-def render(data, dest, check):
+def attach_names(data, folder, embed=False):
+    """Index uncompressed byte ranges in the matched, immutable results file."""
+    file = folder/"subtests.jsonl.gz"
+    audit = json.loads((folder/"subtests.json").read_bytes())
+    packed = file.read_bytes()
+    require(audit["run"] == RUN and audit["pin"] == PIN and
+            audit["fields"] == ["name","occurrence",*ENGINES] and
+            hashlib.sha256(packed).hexdigest() == audit["gzip_sha256"],
+            "Wrong subtest archive")
+    digest = hashlib.sha256()
+    offset = count = identities = 0
+    with gzip.open(file, "rb") as src:
+        for row in data["rows"]:
+            # Seven fields per engine following three URL fields.
+            size = 0
+            if any(row[i+3] for i in (3,10,17)):
+                raw = src.readline()
+                record = json.loads(raw)
+                require((record["group"], record["url"]) == (KINDS[row[0]],row[1]),
+                        "Subtest rows out of order")
+                items = record["subtests"]
+                for j, col in enumerate((3,10,17), 2):
+                    require(sum(s[j] is not None for s in items) == row[col+3] and
+                            sum(s[j]=="PASS" and s[4] is not None for s in items) == row[col+5],
+                            "Subtest count differs at "+row[1])
+                count += 1
+                identities += len(items)
+                size = len(raw)
+                digest.update(raw)
+            row.extend([offset, size])
+            offset += size
+        require(not src.read(1), "Extra subtests in archive")
+    require(count == audit["urls"] and identities == audit["identities"] and
+            digest.hexdigest() == audit["uncompressed_sha256"], "Different subtest contents")
+    data["subtests"] = {"size":len(packed), "bytes":offset, "sha":audit["gzip_sha256"],
+                        "urlCount":count, "count":identities}
+    if embed:
+        return base64.b64encode(packed).decode("ascii")
+    return ""
+
+
+def render(data, dest, check, names=''):
     template = (HERE / "dashboard_explorer.html").read_text(encoding="utf8")
+    template = template.replace("@@SUBTEST_DATA@@", names)
     pre, post = template.split(MARKER)
     raw = json.dumps(data, separators=(",", ":"), ensure_ascii=False).encode("utf8")
     if check:
@@ -142,9 +184,12 @@ def main():
     parser.add_argument("current", type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--check", action="store_true")
+    parser.add_argument("--subtests", action="store_true", help="Index a local subtests.jsonl.gz")
+    parser.add_argument("--embed-names", action="store_true", help="Also bundle the named archive in the page")
     args = parser.parse_args()
-    render(inventory(args.earlier, args.current),
-           args.output or args.current / "explorer.html", args.check)
+    data = inventory(args.earlier, args.current)
+    names = attach_names(data, args.current, args.embed_names) if args.subtests or args.embed_names else ""
+    render(data, args.output or args.current / "explorer.html", args.check, names)
 
 
 if __name__ == "__main__":

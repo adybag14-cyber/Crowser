@@ -75,6 +75,18 @@ nav{padding:14px 18px;font-size:14px}nav button{font-size:14px}
 #blankState[hidden],#app[hidden],#loading[hidden]{display:none}
 @media(max-width:915px){.filters{grid-template-columns:1fr 1fr}.filters label:first-child{grid-column:1/-1}.score{grid-template-columns:172px 1fr 92px 60px;gap:9px}.summary{padding-inline:17px}.brand span{display:none}}
 @media(max-width:600px){.score{grid-template-columns:1fr auto auto;gap:4px 14px}.score .track{grid-row:2;grid-column:1/4}.barlist{gap:16px}.score .n{font-size:16px}.intro{font-size:14px}main{padding-top:24px}.filters{gap:10px}.filters select{font-size:13px;padding-left:7px}header .wrap{min-height:56px}.switch{width:100%}.switch button{flex:1}.summary{padding-top:16px}.brand{font-size:17px}header a{font-size:12px}nav.row{justify-content:center}.stats{grid-template-columns:1fr 1fr}}
+#nameSource{padding:15px 20px;margin:14px 0 24px;display:flex;flex-wrap:wrap;align-items:center;gap:12px}
+#nameSource[hidden],#nameSource [hidden]{display:none}
+#nameSource p{flex:1 1 360px;font-size:14px}
+.subtests{margin-top:16px;font-size:13px}
+.subtests .row{margin-bottom:10px;justify-content:flex-start}
+.subtests input,.subtests select,.subtests button{font-size:13px;min-height:34px}
+.subtests input{flex:1 1 185px;min-width:0}
+.subtests th:first-child{width:49%}
+.subtests th:last-child{width:17%}
+tr.expand .subtests td{font-size:13px;padding:9px 12px;background:white;overflow-wrap:anywhere}
+.subtests td:first-child{white-space:pre-wrap}
+.subtests td .status{overflow-wrap:anywhere;max-width:100%}
 </style>
 </head>
 <body>
@@ -103,6 +115,11 @@ nav{padding:14px 18px;font-size:14px}nav button{font-size:14px}
       <div class="barlist" id="scores"></div>
       <p class="explanation" id="note"></p>
     </section>
+    <div class="panel" id="nameSource" hidden>
+      <input type="file" id="fileNames" accept=".gz,application/gzip" hidden>
+      <button id="loadButton">Load subtest names</button>
+      <p id="loadNames" role="status">Choose subtests.jsonl.gz from this report to inspect individual checks. The file stays on this device.</p>
+    </div>
     <section id="outcomes" aria-labelledby="outcomeTitle">
       <div class="row">
         <div>
@@ -163,6 +180,7 @@ nav{padding:14px 18px;font-size:14px}nav button{font-size:14px}
     </details>
   </div>
 </main>
+<script id="namedData" type="application/octet-stream">@@SUBTEST_DATA@@</script>
 <script id="archive" type="application/octet-stream">@@FULL_WPT_DATA@@</script>
 <script>
 "use strict";
@@ -263,6 +281,91 @@ function result(r,i){
   }else if(r[i+3])cell.append(el("span",num(r[i+2])+" / "+num(r[i+3]),"small"));
   return cell;
 }
+let detailsFile;
+const from64=s=>typeof Uint8Array.fromBase64==="function"?Uint8Array.fromBase64(s):Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+
+async function loadNames(file){
+  const state=$("loadNames"),button=$("loadButton");
+  button.disabled=true;
+  state.textContent="Checking the local file…";
+  try{
+    const expected=data.subtests;
+    if(file.size!==expected.size)throw Error("Select subtests.jsonl.gz for this version.");
+    const digest=await crypto.subtle.digest("SHA-256",await file.arrayBuffer());
+    const hex=Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,"0")).join("");
+    if(hex!==expected.sha)throw Error("The file does not match this run.");
+    state.textContent="Reading the named results…";
+    const bytes=await new Response(file.stream().pipeThrough(new DecompressionStream("gzip"))).blob();
+    if(bytes.size!==expected.bytes)throw Error("Incomplete file.");
+    detailsFile=bytes;
+    state.textContent=num(expected.count)+" distinct names and occurrences loaded, including local-only checks. Open a URL to see its outcomes.";
+    button.hidden=true;
+    $("fileNames").hidden=true;
+    display();
+  }catch(error){
+    state.textContent=error.message;
+    button.disabled=false;
+    $("fileNames").value="";
+  }
+}
+
+async function listTests(row,host){
+  const [offset,size]=row.slice(31);
+  if(!size)return;
+  const box=el("div",undefined,"subtests");
+  host.append(box);
+  if(!detailsFile){
+    const load=el("button","Open named results");
+    load.onclick=()=>{ $("nameSource").scrollIntoView({block:"center"});$("loadButton").focus() };
+    box.append(load);
+    return;
+  }
+  const rec=JSON.parse(await detailsFile.slice(offset,offset+size).text());
+  if(rec.url!==row[1]||rec.group!==data.groups[row[0]])throw Error("Unexpected test identity");
+  const toolbar=el("div",undefined,"row"),query=el("input"),choice=el("select");
+  query.type="search";query.placeholder="Filter names in this URL";query.setAttribute("aria-label",query.placeholder);
+  choice.setAttribute("aria-label","Subtest outcome");
+  for(const [key,title]of [["all","All checks"],["different","Browsers differ"],["missing","Crowser did not report"],["no","Crowser did not pass"],["extra","Local-only checks"]]){
+    const option=el("option",title);option.value=key;choice.append(option);
+  }
+  const position=el("span"),prev=el("button","Previous checks"),next=el("button","Next checks");
+  toolbar.append(query,choice,position,prev,next);
+  const table=el("table"),heading=el("thead"),titles=el("tr"),body=el("tbody");
+  for(const label of ["Subtest",...products.slice(0,3)])titles.append(el("th",label));
+  heading.append(titles);table.append(heading,body);box.append(toolbar,table);
+  let page=0;
+  function show(){
+    const term=query.value.trim().toLowerCase();
+    const visible=rec.subtests.filter(([name,number,c,b,h])=>{
+      if(term&&!name.toLowerCase().includes(term))return false;
+      switch(choice.value){
+        case "different":return c!==b||c!==h;
+        case "missing":return c===null;
+        case "no":return h!==null&&c!=="PASS";
+        case "extra":return h===null;
+        default:return true;
+      }
+    });
+    const first=page*20,end=Math.min(first+20,visible.length);
+    prev.disabled=!page;next.disabled=end===visible.length;
+    position.textContent=visible.length?num(first+1)+"–"+num(end)+" of "+num(visible.length):"No matches";
+    body.replaceChildren();
+    for(const [name,n,...results] of visible.slice(first,end)){
+      const line=el("tr"),label=el("td",name||"(empty name)");
+      if(n>1)label.append(el("span","Occurrence "+n,"small"));
+      line.append(label);
+      for(const result of results){
+        const cell=el("td");
+        cell.append(badge(result===null?"Missing":result,result===null?"":result==="PASS"?"ok":"bad"));
+        line.append(cell);
+      }
+      body.append(line);
+    }
+  }
+  query.oninput=choice.onchange=()=>{page=0;show()};
+  prev.onclick=()=>{page--;show()};next.onclick=()=>{page++;show()};show();
+}
+
 function detail(r){
   const tr=el("tr",undefined,"expand"),td=el("td"),grid=el("div",undefined,"stats");
   td.colSpan=5;
@@ -276,7 +379,9 @@ function detail(r){
     if(white(r,i))box.append(el("p","The visual runner reported an all-white image."));
     grid.append(box);
   }
-  td.append(grid);tr.append(td);return tr;
+  td.append(grid);
+  if(data.subtests)listTests(r,td).catch(e=>td.append(el("p","Cannot read subtests. "+e.message)));
+  tr.append(td);return tr;
 }
 function display(){
   const tbody=$("rows");
@@ -334,8 +439,7 @@ function exportRows(){
 async function openReport(){
   const archive=$("archive");
   const text=archive.textContent.trim();
-  const packed=typeof Uint8Array.fromBase64==="function" ? Uint8Array.fromBase64(text) :
-    Uint8Array.from(atob(text),s=>s.charCodeAt(0));
+  const packed=from64(text);
   archive.remove();
   const reader=new Blob([packed]).stream().pipeThrough(new DecompressionStream("gzip")).getReader();
   const parts=[],decoder=new TextDecoder();
@@ -372,6 +476,17 @@ async function openReport(){
   $("download").addEventListener("click",exportRows);
   update();
   $("app").hidden=false;
+  if(data.subtests){
+    $("nameSource").hidden=false;
+    const file=$("fileNames"),packed=$("namedData");
+    $("loadButton").onclick=()=>file.click();
+    file.onchange=()=>{if(file.files.length)loadNames(file.files[0])};
+    if(packed.textContent.trim()){
+      const bytes=from64(packed.textContent.trim());
+      packed.remove();
+      await loadNames(new Blob([bytes]));
+    }
+  }
   $("loading").hidden=true;
 }
 openReport().catch(error=>{

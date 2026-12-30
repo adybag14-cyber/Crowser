@@ -473,3 +473,18 @@ python3 -B tests/wpt/dashboard_changes.py --lab "$lab" --earlier "$prior" --late
 ```
 
 The result states its scope. A partial comparison cannot establish a new whole-suite result. The normalizer, URL list, per-test score and exact name checks remain unchanged.
+
+## All named results for a release
+
+First validate the seven groups with `dashboard_compare.py --check` using the [pinned inventory](../../bench/wpt/dashboard/README.md). The named report reopens the Chrome database in read-only mode, verifies the two browser archives, checks every URL against the CSV and rebuilds all three sets of names from the merged outcomes. The comparison uses exact strings and a one-based occurrence within each URL. Missing results are JSON nulls. Extra local checks stay in the archive without changing the denominator.
+
+```sh
+python3 -B tests/wpt/test_dashboard_subtests.py
+python3 -B tests/wpt/dashboard_subtests.py export --lab "$lab" "$current"
+python3 -B tests/wpt/dashboard_subtests.py export --lab "$lab" "$current" --check
+python3 -B tests/wpt/dashboard_subtests.py search "$current/subtests.jsonl.gz" 'font-style' --limit 5
+python3 -B tests/wpt/dashboard_explorer.py "$prior" "$current" --subtests
+python3 -B tests/wpt/dashboard_explorer.py "$prior" "$current" --subtests --check
+```
+
+Open `explorer.html` and choose **Load subtest names** to read the matching `subtests.jsonl.gz`. The browser verifies the compressed digest and uses offsets to open individual URLs. It does not send the data to a server. If you want a single larger HTML file, replace `--subtests` with `--embed-names --output "$current/standalone.html"` in both explorer commands.
