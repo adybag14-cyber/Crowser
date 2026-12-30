@@ -20586,3 +20586,66 @@ fn animated_png_canvas_uses_a_stable_source_image_at_late_times() {
     ]);
     assert_eq!(result, json!([2, 2, 252, 20, 16, 255]));
 }
+
+// Four original RGB swatches encoded losslessly with zune-jpegxl 0.5.5.
+// Rows are red/green and blue/near-white, with no embedded color profile.
+const FOUR_SWATCHES: &str = "/woIAAKASAgCAQDQAksYm5xxhAM4gAM4IErAOQUBACBEgAgQASJAhP/37/nvoTHnnGvtc2+SJAkBVVVVVVXV////c+/r7u7uhv/37/nvoTHnnGvtc2+SJAkBVVVVVVXV////c+/r7u7uhv/37/nvoTHnnGvtc2+SJAkBVVVVVVXV////c+/r7u7uhv/37/nvoTHnnGvtc2+SJAkBVVVVVVXV////c+/r7u7uPgCX5PArLuDD+lH4bPzwuvpPUWsffw==";
+
+#[test]
+fn jpeg_xl_picture_selection_and_canvas_expose_decoded_rgb_values() {
+    let markup = format!(
+        r#"<picture><source type="image/jxl" srcset="data:image/jxl;base64,{FOUR_SWATCHES}"><img id="swatches"></picture><canvas width="2" height="2"></canvas>"#
+    );
+    let result = json(&[
+        "eval",
+        "--html",
+        &markup,
+        "--script",
+        r#"(()=>{
+        const img=document.querySelector("img"),ctx=document.querySelector("canvas").getContext("2d");
+        ctx.drawImage(img,0,0);
+        return [img.naturalWidth,img.naturalHeight,img.complete,...ctx.getImageData(0,0,2,2).data];
+    })()"#,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            2, 2, true, 255, 10, 20, 255, 50, 240, 10, 255, 30, 40, 250, 255, 200, 240, 245, 255
+        ])
+    );
+}
+
+#[test]
+fn jpeg_xl_container_and_raw_codestream_paint_the_same_colors() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let codestream = STANDARD.decode(FOUR_SWATCHES).unwrap();
+    let mut container =
+        b"\x00\x00\x00\x0cJXL \r\n\x87\n\x00\x00\x00\x14ftypjxl \0\0\0\0jxl ".to_vec();
+    container.extend_from_slice(&((8 + codestream.len()) as u32).to_be_bytes());
+    container.extend_from_slice(b"jxlc");
+    container.extend_from_slice(&codestream);
+    let paint = |data: &[u8]| {
+        let html = format!(
+            "<body style='margin:0'><img style='display:block' src='data:image/jxl;base64,{}'>",
+            STANDARD.encode(data)
+        );
+        let bytes = run(&["screenshot", "--html", &html, "--viewport", "16x16"]);
+        image::load_from_memory(&bytes).unwrap().to_rgb8()
+    };
+    let plain = paint(&codestream);
+    assert_eq!(plain.get_pixel(0, 0).0, [255, 10, 20]);
+    assert_eq!(plain.get_pixel(0, 1).0, [30, 40, 250]);
+    assert_eq!(plain, paint(&container));
+}
+
+#[test]
+fn truncated_jpeg_xl_does_not_report_a_successfully_decoded_picture() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r#"<img id="partial" src="data:image/jxl;base64,/woIAAI=">"#,
+        "--script",
+        "document.getElementById('partial').naturalWidth",
+    ]);
+    assert_eq!(result, json!(0));
+}

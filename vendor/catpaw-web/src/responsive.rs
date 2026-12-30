@@ -104,6 +104,8 @@ fn can_decode(mime: &str) -> bool {
         kind.as_str(),
         "" | "image/png"
             | "image/jpeg"
+            | "image/jxl"
+            | "image/apng"
             | "image/gif"
             | "image/webp"
             | "image/svg+xml"

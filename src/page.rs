@@ -745,6 +745,7 @@ impl Tab {
             .with_guessed_format()
             .ok()
             .and_then(|r| r.into_dimensions().ok())
+            .or_else(|| catpaw_web::raster_images::extra_dimensions(&bytes))
             .or_else(|| {
                 catpaw_web::svg_raster::render(&bytes, None).map(|pix| (pix.width(), pix.height()))
             })

@@ -1191,3 +1191,7 @@ For a discarded fixed-name assignment between two non-escaping local registers, 
 ### Animated image display and bitmap ownership
 
 The image cache owns the first bitmap and its time-indexed display sequence. Captures and embedded pages share immutable pixel buffers. The painter samples the frame at the page clock and holds the last frame at the end of a finite loop. Canvas reads retain the source bitmap and its origin checks. The animation cache permits up to 256 frames and 32 MiB for one sequence within the existing 64 MiB page image budget. Larger sequences fall back to a still image. A [repeated image fixture](bench/js/shared_images.mjs) samples peak process RSS in fresh instances and verifies all 20 painted positions plus the complete pixel digest.
+
+### JPEG XL image support
+
+The browser recognizes both JPEG XL signatures. Its independent Rust decoder starts with a 64 MiB allocation tracker and produces display colors in sRGB. The normal image and animation budgets remain in force. Frame stream output is checked against the expected dimensions and channel count. The decoder does not create a separate worker pool per image. Responsive images accept the JPEG XL and APNG media types. Unsupported, incomplete or excessively large JPEG XL inputs remain decode failures.

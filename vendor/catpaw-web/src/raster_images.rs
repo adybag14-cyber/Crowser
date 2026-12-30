@@ -5,6 +5,16 @@ use catpaw_paint::tiny_skia::{ColorU8, IntSize, Pixmap};
 use image::{AnimationDecoder, ImageDecoder, ImageFormat, Limits, metadata::LoopCount};
 use std::{io::Cursor, sync::Arc};
 
+#[path = "jpegxl.rs"]
+mod jpegxl;
+
+pub fn extra_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    if jpegxl::matches(bytes) {
+        return jpegxl::dimensions(bytes);
+    }
+    None
+}
+
 pub(crate) const IMAGE_BYTES: usize = 64 * 1024 * 1024;
 const ANIMATION_BYTES: usize = 32 * 1024 * 1024;
 const MAX_FRAMES: usize = 256;
@@ -40,6 +50,9 @@ fn pixmap(rgba: image::RgbaImage) -> Option<Pixmap> {
 }
 
 pub fn still(bytes: &[u8], max_dimension: u32) -> Option<Pixmap> {
+    if jpegxl::matches(bytes) {
+        return jpegxl::still(bytes, max_dimension);
+    }
     let mut reader = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
@@ -99,7 +112,7 @@ impl Sequence {
             period += if ms < 11.0 { 100.0 } else { ms };
             frames.push((period, Arc::new(pixmap(frame.into_buffer())?)));
         }
-        if frames.len() < 2 {
+        if frames.is_empty() {
             return None;
         }
         Some(Self {
@@ -160,6 +173,9 @@ fn animated_png(bytes: &[u8]) -> Option<bool> {
 
 pub(crate) fn animation(bytes: &[u8], now: f64, budget: usize, edge: u32) -> Option<Sequence> {
     let budget = budget.min(ANIMATION_BYTES);
+    if jpegxl::matches(bytes) {
+        return jpegxl::timed(bytes, edge, now, budget);
+    }
     if budget < 8 {
         return None;
     }

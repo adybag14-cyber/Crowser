@@ -1051,3 +1051,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Verify the dev.31 opcode counts using separate builds and run dev.32 field transfer tests against accessors, proxies, array length, primitive receivers and strict assignment.
 
 - [x] Support animated image frame selection, keep the source bitmap stable for canvas operations and verify screenshot equality with repeated images.
+
+- [x] Add bounded JPEG XL display and verify picture selection, raw and container decoding, canvas colors and truncation. Run an independent scan of incomplete Adam7 image inputs.

@@ -25,6 +25,8 @@ fn media_type(path: &Path) -> &'static str {
         "gif" => "image/gif",
         "jpg" | "jpeg" => "image/jpeg",
         "webp" => "image/webp",
+        "jxl" => "image/jxl",
+        "apng" => "image/apng",
         "wav" => "audio/wav",
         "mp3" => "audio/mpeg",
         "mp4" => "video/mp4",
