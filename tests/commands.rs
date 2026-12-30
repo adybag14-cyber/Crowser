@@ -22855,3 +22855,175 @@ fn scroll_timeline_axis_tracks_writing_mode_and_inactive_sources() {
         ])
     );
 }
+
+#[test]
+fn standalone_effects_copy_keyframes_and_update_computed_style_live() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><style>div{width:4px;height:7px}</style><div id=left></div><div id=right></div>",
+        "--script",
+        r#"(()=>{
+      const first=document.getElementById("left"),second=document.getElementById("right");
+      const e=new KeyframeEffect(first,[{width:"20px"},{width:"100px"}],{duration:1000,fill:"both"});
+      const a=new Animation(e,document.timeline);
+      const list=[a.playState,e instanceof AnimationEffect,a.effect===e,first.offsetWidth,e.getComputedTiming().localTime];
+      a.currentTime=500;
+      list.push(a.playState,first.offsetWidth,e.getComputedTiming().progress,first.getAnimations()[0]===a);
+      const copy=new KeyframeEffect(e);
+      const external=e.getKeyframes();external[0].width="500px";
+      list.push(e.getKeyframes()[0].width);
+      e.setKeyframes([{width:"40px"},{width:"120px"}]);
+      list.push(first.offsetWidth,copy.getKeyframes()[0].width,copy.getComputedTiming().progress);
+      e.updateTiming({duration:2000});
+      list.push(first.offsetWidth,e.getComputedTiming().progress,e.getTiming().duration);
+      e.target=second;
+      list.push(first.offsetWidth,second.offsetWidth,first.getAnimations().length,second.getAnimations()[0]===a);
+      a.cancel();
+      list.push(second.offsetWidth,a.playState,e.getComputedTiming().progress,second.hasAttribute("style"));
+      return list;
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            "idle", true, true, 4, null, "paused", 60, 0.5, true, "20px", 80, "20px", null, 60,
+            0.25, 2000, 4, 60, 0, true, 4, "idle", null, false
+        ])
+    );
+}
+
+#[test]
+fn untargeted_effects_measure_fractional_iterations_and_reject_invalid_edits() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(()=>{
+      const e=new KeyframeEffect(null,null,{duration:1000,delay:10,fill:"both",direction:"alternate",iterations:2.5});
+      const a=new Animation(e);
+      const result=[a.timeline===document.timeline,e.target,e.getComputedTiming().endTime];
+      for(const ms of [0,510,1260,2510]){
+        a.currentTime=ms;
+        const t=e.getComputedTiming();
+        result.push(t.progress,t.currentIteration);
+      }
+      for(const fn of [()=>e.updateTiming({delay:20,iterations:-1}),()=>e.setKeyframes([{offset:0.6},{offset:0.4}]),
+        ()=>new KeyframeEffect(null,[],{duration:-Infinity}),()=>new Animation({})]){
+        try{fn()}catch(err){result.push(err.name)}
+      }
+      result.push(e.getTiming().delay,e.getKeyframes().length);
+      const other=new Animation(e,null);
+      result.push(a.effect,other.effect===e,other.timeline);
+      return result;
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true,
+            null,
+            2510,
+            0,
+            0,
+            0.5,
+            0,
+            0.75,
+            1,
+            0.5,
+            2,
+            "TypeError",
+            "TypeError",
+            "TypeError",
+            "TypeError",
+            10,
+            0,
+            null,
+            true,
+            null
+        ])
+    );
+}
+
+#[test]
+fn keyframe_processing_skips_unknown_getters_resolves_offsets_and_normalizes_css() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(()=>{
+    const reads=[];
+    const fields={};
+    for(const k of ["width","displayUnknown","font-size","animation","left","transitionDelay","backgroundColor"]){
+      Object.defineProperty(fields,k,{enumerable:true,get(){
+        reads.push(k);
+        return k==="backgroundColor"?["rgb(1,2,3)","red"]:["1.000px","2px"];
+      }});
+    }
+    const e=new KeyframeEffect(null,fields);
+    const [a,b]=e.getKeyframes();
+    const result=[reads,a.offset,a.computedOffset,a.backgroundColor,b.computedOffset,a.left,b.width];
+    e.setKeyframes([{offset:"calc(1 / 4)",easing:"EaSe-in",opacity:0},{offset:"75%",opacity:"1"}]);
+    result.push(e.getKeyframes().map(k=>[k.offset,k.easing,k.opacity]));
+    for(const frames of [[{offset:"12px"}],[{easing:"var(--timing)"}],{easing:"linear, ease",top:["1px","2px"]}]){
+      try{e.setKeyframes(frames)}catch(error){result.push(error.name)}
+    }
+    result.push(e.getKeyframes().length);
+    return result;
+  })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            ["backgroundColor", "left", "width"],
+            null,
+            0,
+            "rgb(1, 2, 3)",
+            1,
+            "1px",
+            "2px",
+            [[0.25, "ease-in", "0"], [0.75, "linear", "1"]],
+            "TypeError",
+            "TypeError",
+            "TypeError",
+            2
+        ])
+    );
+}
+
+#[test]
+fn property_indexed_keyframes_interpolate_gaps_after_explicit_offsets() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(()=>{
+        const e=new KeyframeEffect(null,{left:["0px","10px","20px"],offset:[null,null,0.5]},Infinity);
+        const list=[e.getTiming().duration===Infinity,e.getComputedTiming().activeDuration===Infinity];
+        list.push(e.getKeyframes().map(k=>[k.offset,k.computedOffset]));
+        e.setKeyframes({left:["0px","10px","20px"],offset:0.5});
+        list.push(e.getKeyframes().map(k=>[k.offset,k.computedOffset]));
+        e.pseudoElement="::HIGHLIGHT(colorName)";
+        list.push(e.pseudoElement,Object.keys(AnimationEffect.prototype).includes("getTiming"));
+        try{e.pseudoElement="::not-a-pseudo"}catch(error){list.push(error.name)}
+        try{new KeyframeEffect(null,[],{composite:null})}catch(error){list.push(error.name)}
+        return list;
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true,
+            true,
+            [[null, 0], [null, 0.25], [0.5, 0.5]],
+            [[0.5, 0.5], [null, 0.75], [null, 1]],
+            "::highlight(colorName)",
+            true,
+            "SyntaxError",
+            "TypeError"
+        ])
+    );
+}

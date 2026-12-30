@@ -1123,3 +1123,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Prepare a reproducible optional Linux profile-guided build and check the independent catalog workload on a standard executable.
 
 - [x] Connect script scroll and view timelines to layout and rendering, and compare typed progress and rendered geometry against upstream tests.
+
+- [x] Implement standalone effects, retargeting and normalized keyframes. Check computed styles and upstream animation files, retaining the remaining failures.

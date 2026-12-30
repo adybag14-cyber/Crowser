@@ -209,7 +209,8 @@
       if(force||time!==s.lastApplied){
         const ms=time==null?0:time*limit(s)/100;
         if(Number.isFinite(ms)) {
-          update(s.target,s.slot,false,ms,true,true);
+          if(s.slot==null)renderEffect(s);
+          if(s.slot!=null)update(s.target,s.slot,false,ms,true,true);
           s.lastApplied=time;
         }
       }
@@ -246,85 +247,204 @@
     if(!s) throw new TypeError("Illegal invocation");
     return s;
   }
-  function limit(s){return Math.max(0,s.delay+s.duration*s.iterations);}
+  function limit(s){return Math.max(0,s.delay+durationOf(s)+(s.endDelay??0));}
   function send(a,value,hold,overridePlayState=false){
     const s=state(a);
     if(value!==null && !Number.isFinite(value)) throw new TypeError("Expected finite time");
-    update(s.target,s.slot,s.transition,value,hold,overridePlayState);
+    if(value===null)unmount(s);
+    else {
+      if(s.slot==null)renderEffect(s);
+      if(s.slot!=null)update(s.target,s.slot,s.transition,value,hold,overridePlayState);
+    }
     s.idle=value===null;
     s.hold=hold?value:null;
     s.start=clock()-(value??0);
   }
-  class Effect {
-    constructor(owner){this.owner=owner;}
-    get target(){return state(this.owner).target;}
-    get pseudoElement(){return null;}
-    get composite(){return state(this.owner).composite??"replace";}
-    get iterationComposite(){return state(this.owner).iterationComposite??"replace";}
-    getKeyframes(){
-      const s=state(this.owner);
-      if (s.frames) return s.frames.map(f=>({...f}));
-      const style=s.target.ownerDocument.createElement("div").style;
-      return s.steps.map(([offset,easing,text])=>{
-        const frame={offset,computedOffset:offset,easing,composite:"auto"};
-        style.cssText=text;
-        for(let i=0;i<style.length;i++) {
-          const name=style.item(i);
-          const key=name.startsWith("--")?name:name.replace(/-([a-z])/g,(_,x)=>x.toUpperCase());
-          frame[key]=style.getPropertyValue(name);
-        }
-        return frame;
-      });
+  const effects=new WeakMap();
+  function effectState(e){
+    const s=effects.get(e);
+    if(!s) throw new TypeError("A keyframe effect is required");
+    return s;
+  }
+  function durationOf(s){return s.iterations===0||s.duration===0?0:s.iterations*s.duration;}
+  function timingOptions(input,driven=false){
+    const opts=typeof input==="number"?{duration:input}:dictionary(input);
+    const autoDuration=opts.duration===undefined || opts.duration==="auto";
+    const duration=autoDuration?(driven?1000:0):Number(opts.duration);
+    const delay=Number(opts.delay??0),endDelay=Number(opts.endDelay??0);
+    const iterationStart=Number(opts.iterationStart??0),iterations=Number(opts.iterations??1);
+    if(!(duration>=0)||!Number.isFinite(delay)||!Number.isFinite(endDelay)||
+       !Number.isFinite(iterationStart)||iterationStart<0||!(iterations>=0)||
+       (driven&&(!Number.isFinite(iterations)||!Number.isFinite(duration))))throw new TypeError("Invalid animation timing");
+    const direction=String(opts.direction??"normal"),fill=String(opts.fill??"auto");
+    const composite=String(opts.composite===undefined?"replace":opts.composite);
+    const iterationComposite=String(opts.iterationComposite??"replace");
+    if(!["replace","add","accumulate"].includes(composite)||
+       !["replace","accumulate"].includes(iterationComposite))
+      throw new TypeError("Invalid animation composition");
+    const easing=String(opts.easing??"linear");
+    if(!["none","auto","forwards","backwards","both"].includes(fill) ||
+        !["normal","reverse","alternate","alternate-reverse"].includes(direction) ||
+        !CSS.supports("animation-timing-function",easing) ||
+        /^(inherit|initial|unset|revert|revert-layer)$/i.test(easing.trim()))
+      throw new TypeError("Invalid animation timing function, direction or fill");
+    const style=document.createElement("div").style;
+    const normalized=normalizedEasing(style,easing);
+    return {autoDuration,duration,delay,endDelay,iterationStart,iterations,direction,fill,
+            composite,iterationComposite,easing:normalized||easing};
+  }
+  function pseudo(value) {
+    if(value==null)return null;
+    const raw=String(value);
+    const match=/^(:{1,2})([a-z_-][a-z0-9_-]*)(\([^()]+\))?$/i.exec(raw);
+    if(match){
+      const name=match[2].toLowerCase(),args=match[3]??"";
+      if(!args&&["before","after","first-letter","first-line"].includes(name))return "::"+name;
+      if(match[1]==="::"){
+        const text="::"+name+args;
+        if((args&&["view-transition-old","view-transition-new","view-transition-group","view-transition-image-pair","highlight"].includes(name))||
+           (!args&&["selection","marker","placeholder","file-selector-button","backdrop","view-transition",
+                     "spelling-error","grammar-error","target-text"].includes(name))||
+           CSS.supports("selector("+text+")"))return text;
+      }
     }
-    getTiming(){
-      const s=state(this.owner);
-      const {delay,duration,iterations,fill,direction,easing}=s;
-      return {delay,duration:s.autoDuration?"auto":duration,iterations,iterationStart:0,endDelay:0,fill,direction,easing};
-    }
-    getComputedTiming(){
-      const s=state(this.owner);
-      const t=this.getTiming();
-      const exposed=this.owner.currentTime;
-      const localTime=s.driven&&exposed!=null?exposed.value*limit(s)/100:exposed;
-      t.duration=s.duration;
-      const activeDuration=t.duration*t.iterations;
-      const endTime=Math.max(0,t.delay+activeDuration);
-      const n=localTime==null?null:Math.min(t.iterations,Math.max(0,(localTime-t.delay)/t.duration));
-      const currentIteration=n==null?null:Math.max(0,Math.floor(n)-(n===t.iterations && n%1===0?1:0));
-      let progress=n==null?null:n-currentIteration;
-      if ((localTime<t.delay && !["both","backwards"].includes(t.fill)) ||
-          (localTime>=endTime && !["both","forwards"].includes(t.fill))) progress=null;
-      const reflected=t.direction==="reverse" ||
+    throw new DOMException("Invalid pseudo-element","SyntaxError");
+  }
+  function effectTiming(s){
+    const {delay,duration,iterations,fill,direction,easing}=s;
+    return {delay,duration:s.autoDuration?"auto":duration,iterations,iterationStart:s.iterationStart??0,
+      endDelay:s.endDelay??0,fill,direction,easing};
+  }
+  function effectFrames(s){
+    if(s.frames)return s.frames.map(f=>({...f}));
+    const style=s.target.ownerDocument.createElement("div").style;
+    return s.steps.map(([offset,easing,text])=>{
+      const frame={offset,computedOffset:offset,easing,composite:"auto"};
+      style.cssText=text;
+      for(let i=0;i<style.length;i++){
+        const name=style.item(i);
+        const key=name.startsWith("--")?name:name.replace(/-([a-z])/g,(_,x)=>x.toUpperCase());
+        frame[key]=style.getPropertyValue(name);
+      }
+      return frame;
+    });
+  }
+  function computedTiming(s){
+    const t=effectTiming(s);
+    const exposed=s.owner?.currentTime??null;
+    const localTime=s.driven&&exposed!=null?exposed.value*limit(s)/100:exposed;
+    t.duration=s.duration;
+    const activeDuration=durationOf(s),endTime=limit(s);
+    const boundary=x=>Math.max(0,Math.min(x,endTime));
+    const before=localTime!=null&&localTime<boundary(t.delay);
+    const after=localTime!=null&&localTime>=boundary(t.delay+activeDuration);
+    const present=localTime!=null&&(!before||["both","backwards"].includes(t.fill))&&
+      (!after||["both","forwards"].includes(t.fill));
+    let progress=null,currentIteration=null;
+    if(present){
+      const elapsed=before?Math.max(localTime-t.delay,0):
+        after?Math.max(0,Math.min(localTime-t.delay,activeDuration)):Math.max(0,localTime-t.delay);
+      const n=t.duration===0?(before?0:t.iterations):elapsed/t.duration;
+      const overall=n+t.iterationStart;
+      let portion=Number.isFinite(overall)?overall%1:t.iterationStart%1;
+      if(portion===0 && elapsed===activeDuration && t.iterations!==0 && !before)portion=1;
+      currentIteration=after&&t.iterations===Infinity?Infinity:Math.max(0,Math.floor(overall)-(portion===1?1:0));
+      const reversed=t.direction==="reverse" ||
         (t.direction==="alternate" && currentIteration%2===1) ||
         (t.direction==="alternate-reverse" && currentIteration%2===0);
-      if (progress!==null && reflected) progress=1-progress;
-      if(s.driven){
-        const pct=value=>CSS.percent(endTime>0?value*100/endTime:0);
-        return {...t,duration:pct(t.duration),localTime:exposed,activeDuration:pct(activeDuration),
-          endTime:pct(endTime),currentIteration:progress===null?null:currentIteration,progress};
-      }
-      return {...t,localTime,activeDuration,endTime,currentIteration:progress===null?null:currentIteration,progress};
+      progress=reversed?1-portion:portion;
     }
+    if(s.driven){
+      const pct=value=>CSS.percent(endTime>0?value*100/endTime:0);
+      return {...t,duration:pct(t.duration),localTime:exposed,activeDuration:pct(activeDuration),
+        endTime:pct(endTime),currentIteration,progress};
+    }
+    return {...t,localTime,activeDuration,endTime,currentIteration,progress};
+  }
+  class AnimationEffect {
+    constructor(key){if(key!==token)throw new TypeError("Illegal constructor");}
+    getTiming(){return effectTiming(effectState(this));}
+    getComputedTiming(){return computedTiming(effectState(this));}
+    updateTiming(options={}){
+      const s=effectState(this),next=effectTiming(s);
+      const values=dictionary(options);
+      for(const key of Object.keys(next)){
+        const v=values[key];
+        if(v!==undefined)next[key]=v;
+      }
+      next.composite=s.composite;next.iterationComposite=s.iterationComposite;
+      editEffect(s,timingOptions(next,s.driven));
+    }
+    get [Symbol.toStringTag](){return "AnimationEffect";}
+  }
+  class KeyframeEffect extends AnimationEffect {
+    constructor(target,keyframes,options={}){
+      super(token);
+      if(target===token){effects.set(this,keyframes);return;}
+      if(arguments.length===1&&effects.has(target)){
+        const src=effectState(target);
+        effects.set(this,{...timingOptions({...effectTiming(src),composite:src.composite,iterationComposite:src.iterationComposite}),
+          target:src.target,pseudo:src.pseudo,frames:effectFrames(src)});
+        return;
+      }
+      if(arguments.length<2)throw new TypeError("Expected a target and keyframes");
+      const el=target===null?null:element(target);
+      const opts=timingOptions(options);
+      const selector=pseudo(options?.pseudoElement);
+      effects.set(this,{...opts,target:el,frames:frames(keyframes),pseudo:selector});
+    }
+    get target(){return effectState(this).target;}
+    set target(value){
+      const s=effectState(this),target=value===null?null:element(value);
+      if(s.target!==target)editEffect(s,{target});
+    }
+    get pseudoElement(){return effectState(this).pseudo??null;}
+    set pseudoElement(value){editEffect(effectState(this),{pseudo:pseudo(value)});}
+    get composite(){return effectState(this).composite??"replace";}
+    set composite(value){
+      const v=String(value);
+      if(["replace","add","accumulate"].includes(v))editEffect(effectState(this),{composite:v});
+    }
+    get iterationComposite(){return effectState(this).iterationComposite??"replace";}
+    set iterationComposite(value){
+      const v=String(value);
+      if(["replace","accumulate"].includes(v))editEffect(effectState(this),{iterationComposite:v});
+    }
+    getKeyframes(){return effectFrames(effectState(this));}
+    setKeyframes(input){editEffect(effectState(this),{frames:frames(input)});}
     get [Symbol.toStringTag](){return "KeyframeEffect";}
   }
   class Animation extends EventTarget {
-    constructor(key,s){
-      if(key!==token) throw new TypeError("A CSS effect is required");
+    constructor(key=null,s=timeline){
       super();
-      s.effect=new Effect(this);s.idle=false;
-      states.set(this,s);this.id="";
+      if(key===token){
+        s.owner=this;s.idle=false;
+        s.effect=new KeyframeEffect(token,s);
+        states.set(this,s);
+      }else{
+        if(new.target!==Animation && (new.target===CSSAnimation||new.target===CSSTransition))
+          throw new TypeError("Illegal constructor");
+        if(s!==null&&!timelines.has(s))throw new TypeError("Expected an animation timeline");
+        const data={...timingOptions(null),owner:this,idle:true,hold:null,start:0,
+          driver:s,driven:!!timelines.get(s)?.axis,effect:null,slot:null,target:null,
+          transition:false,serial:null,percent:null,frozen:null,offset:0};
+        states.set(this,data);
+        setEffect(this,key);
+      }
+      this.id="";
     }
     get effect(){return state(this).effect;}
-    get timeline(){return state(this).driver??timeline;}
+    set effect(value){setEffect(this,value);}
+    get timeline(){const s=state(this);return s.driver===undefined?timeline:s.driver;}
     set timeline(value){
       const s=state(this);
       if(value===this.timeline)return;
-      if(!timelines.has(value))throw new TypeError("Expected an animation timeline");
+      if(value!==null&&!timelines.has(value))throw new TypeError("Expected an animation timeline");
       if(s.transition)throw new DOMException("Cannot change a CSS transition timeline","NotSupportedError");
       const before=this.currentTime;
       const time=s.driven&&before!=null?before.value*limit(s)/100:before;
       attach(this,value);
-      if(!s.driven&&!s.idle)send(this,time??0,false,true);
+      if(!s.driven&&!s.idle)send(this,time??0,value===null,true);
     }
     get startTime(){
       const s=state(this);
@@ -347,7 +467,7 @@
         sampleOne(this);
         return s.percent===null?null:CSS.percent(s.percent);
       }
-      return s.hold??Math.min(limit(s),clock()-s.start);
+      return s.hold??(this.timeline===null?null:Math.min(limit(s),clock()-s.start));
     }
     set currentTime(value){
       if(value===null) {this.cancel();return;}
@@ -359,7 +479,7 @@
         s.idle=false;sampleOne(this,true);
         return;
       }
-      send(this,Number(value),s.hold!==null);
+      send(this,Number(value),s.idle||s.hold!==null||this.timeline===null);
     }
     get playState(){
       const s=state(this);
@@ -391,7 +511,7 @@
     }
     pause(){
       const s=state(this);
-      if(s.driven){s.frozen=this.currentTime?.value??0;sampleOne(this,true);return;}
+      if(s.driven){if(s.idle){s.idle=false;attach(this,s.driver);}s.frozen=this.currentTime?.value??0;sampleOne(this,true);return;}
       send(this,this.currentTime??0,true,true);
     }
     play(){
@@ -453,7 +573,8 @@
         const Ctor=serial!==null?Animation:transition?CSSTransition:CSSAnimation;
         handle=new Ctor(token,data);
         map.set(key,handle);
-      } else Object.assign(state(handle),data);
+      } else if(serial!==null)state(handle).slot=slot;
+      else Object.assign(state(handle),data);
       if (handle.playState!=="finished" || ["both","forwards"].includes(state(handle).fill))
         result.push(handle);
     }
@@ -465,48 +586,129 @@
       return first.slot-second.slot;
     });
   }
-  const reserved = new Set(["offset","easing","composite","computedOffset"]);
-  function frames(input) {
+  const reserved=new Set(["offset","easing","composite","computedOffset"]);
+  const fixedProperties=new Set(["float","direction","unicodeBidi","writingMode","textOrientation",
+    "textCombineUpright","contain","willChange","animation","transition"]);
+  function propertyName(key){
+    if(key.startsWith("--"))return key;
+    if(key==="cssFloat")return "float";
+    if(key==="cssOffset")return "offset";
+    if(!/^[a-z][A-Za-z0-9]*$/.test(key) || reserved.has(key) || fixedProperties.has(key) ||
+        /^(?:transition|animation)[A-Z]/.test(key))return null;
+    const name=key.replace(/[A-Z]/g,c=>"-"+c.toLowerCase());
+    return CSS.supports(name,"initial")?name:null;
+  }
+  function readOffset(value){
+    if(value==null)return null;
+    if(typeof value==="number")return value;
+    const text=String(value).trim();
+    if(/^from$/i.test(text))return 0;
+    if(/^to$/i.test(text))return 1;
+    // The result of a top-level CSS calculation cannot expose NaN.
+    if(/^calc\(\s*nan\s*\)$/i.test(text))return 0;
+    try{
+      const n=CSSNumericValue.parse(text);
+      const v=text.includes("%")?n.to("percent").value/100:n.to("number").value;
+      if(Number.isFinite(v))return v;
+    }catch{}
+    throw new TypeError("Invalid keyframe offset");
+  }
+  function normalizedEasing(style,value){
+    const text=String(value);
+    style.removeProperty("animation-timing-function");
+    style.setProperty("animation-timing-function",text);
+    const easing=style.getPropertyValue("animation-timing-function");
+    if(!easing||/^(?:inherit|initial|unset|revert|revert-layer)$/i.test(easing)||
+       /(?:var|env|attr)\(/i.test(easing))throw new TypeError("Invalid keyframe easing");
+    // Only a single easing function is valid. Commas in functions are permitted.
+    let depth=0;
+    for(let i=0;i<easing.length;++i){
+      if(easing[i]==="(")depth++;
+      else if(easing[i]===")")depth--;
+      else if(!depth&&easing[i]===",")throw new TypeError("Expected one easing function");
+    }
+    return easing;
+  }
+  function propertyValue(style,name,value){
+    const text=String(value);
+    style.cssText="";
+    style.setProperty(name,text);
+    const css=style.getPropertyValue(name);
+    return css||undefined;
+  }
+  function compositeMode(value){
+    if(value===undefined)return "auto";
+    const name=String(value);
+    if(!["auto","replace","add","accumulate"].includes(name))throw new TypeError("Invalid keyframe composite");
+    return name;
+  }
+  function sequenceOf(value){
+    return value!=null&&typeof value==="object"&&typeof value[Symbol.iterator]==="function"?
+      Array.from(value):[value];
+  }
+  function frames(input){
     if(input==null)return [];
     if(Object(input)!==input)throw new TypeError("Expected keyframes");
+    const style=document.createElement("div").style;
     let records=[];
-    if(typeof input[Symbol.iterator]==="function") {
-      records=Array.from(input,obj=>({...obj}));
-    } else {
-      const grouped=new Map();
-      for (const name of Object.keys(input)) {
-        if(reserved.has(name))continue;
-        const values=Array.isArray(input[name])?input[name]:[input[name]];
-        values.forEach((value,i)=>{
-          const offset=values.length===1?1:i/(values.length-1);
-          if(!grouped.has(offset)) grouped.set(offset,{});
-          grouped.get(offset)[name]=value;
-        });
-      }
-      const offsets=[...grouped.keys()].sort((a,b)=>a-b);
-      records=offsets.map((x,i)=>{
-        const r=grouped.get(x);
-        r.offset=input.offset===undefined?x:Array.isArray(input.offset)?input.offset[i]:i===0?input.offset:null;
-        for(const field of ["easing","composite"]){
-          const v=input[field];
-          if(v!==undefined)r[field]=Array.isArray(v)?v[i%v.length]:v;
+    const iterator=input[Symbol.iterator];
+    if(iterator!=null){
+      if(typeof iterator!=="function")throw new TypeError("Expected a keyframe iterator");
+      // Get the iterator once. Each frame's dictionary values precede its
+      // sorted, own enumerable property values. Unknown names are never read.
+      const values={[Symbol.iterator](){return iterator.call(input);}};
+      for(const entry of values){
+        const obj=dictionary(entry);
+        const composite=compositeMode(obj.composite),easing=obj.easing,offset=obj.offset;
+        const r={composite,easing:easing===undefined?"linear":String(easing),offset:readOffset(offset)};
+        for(const key of Object.keys(obj).sort()){
+          const name=propertyName(key);
+          if(name===null)continue;
+          const value=propertyValue(style,name,obj[key]);
+          if(value!==undefined)r[key]=value;
         }
+        records.push(r);
+      }
+    }else{
+      const composites=sequenceOf(input.composite).map(compositeMode);
+      const easingValue=input.easing;
+      const easings=sequenceOf(easingValue===undefined?"linear":easingValue).map(String);
+      const offsets=sequenceOf(input.offset).map(readOffset);
+      const grouped=new Map();
+      for(const key of Object.keys(input).sort()){
+        const name=propertyName(key);
+        if(name===null)continue;
+        const values=sequenceOf(input[key]);
+        for(let i=0;i<values.length;i++){
+          const offset=values.length===1?1:i/(values.length-1);
+          if(!grouped.has(offset))grouped.set(offset,{});
+          const css=propertyValue(style,name,values[i]);
+          if(css!==undefined)grouped.get(offset)[key]=css;
+        }
+      }
+      const values=[...grouped.keys()].sort((a,b)=>a-b);
+      const hasExplicitOffset=offsets.some(v=>v!==null);
+      records=values.map((x,i)=>{
+        const r=grouped.get(x);
+        r.offset=offsets[i]??null;
+        // Once supplied, explicit offsets determine the gaps. Without
+        // them retain the positions used to merge different list lengths.
+        r.computedOffset=hasExplicitOffset?r.offset:x;
+        r.easing=easings.length?easings[i%easings.length]:"linear";
+        r.composite=composites.length?composites[i%composites.length]:"auto";
         return r;
       });
+      for(let i=records.length;i<easings.length;i++) normalizedEasing(style,easings[i]);
     }
     let previous=0;
     for(const r of records){
-      r.offset=r.offset==null?null:Number(r.offset);
       if(r.offset!==null){
         if(!Number.isFinite(r.offset)||r.offset<previous||r.offset>1)
           throw new TypeError("Keyframes require nondecreasing offsets in [0,1]");
         previous=r.offset;
       }
-      r.computedOffset=r.offset;
-      r.easing=String(r.easing??"linear");
-      if(!CSS.supports("animation-timing-function",r.easing))throw new TypeError("Invalid keyframe easing");
-      r.composite=r.composite??"auto";
-      if(!["auto","replace","add","accumulate"].includes(r.composite))throw new TypeError("Invalid keyframe composite");
+      if(r.offset!==null||r.computedOffset===undefined)r.computedOffset=r.offset;
+      r.easing=normalizedEasing(style,r.easing);
     }
     if(records.length){
       records[records.length-1].computedOffset??=1;
@@ -522,61 +724,111 @@
     }
     return records;
   }
-
-  function animate(input,options={}) {
-    const items=frames(input);
-    const opts=typeof options==="number"?{duration:options}:options??{};
-    const driver=opts.timeline===undefined?timeline:opts.timeline;
-    if(!timelines.has(driver))throw new TypeError("Expected an animation timeline");
-    const driven=!!timelineState(driver).axis;
-    const autoDuration=opts.duration===undefined||opts.duration==="auto";
-    const duration=autoDuration?(driven?1000:0):Number(opts.duration);
-    const delay=Number(opts.delay??0),iterations=Number(opts.iterations??1);
-    if(!Number.isFinite(duration)||duration<0||!Number.isFinite(delay)||!(iterations>=0))
-      throw new TypeError("Invalid animation timing");
-    if(driven&&!Number.isFinite(iterations))
-      throw new TypeError("A scroll-linked effect needs finite iterations");
-    const direction=String(opts.direction??"normal");
-    const composite=String(opts.composite??"replace");
-    const iterationComposite=String(opts.iterationComposite??"replace");
-    if(!["replace","add","accumulate"].includes(composite)||
-       !["replace","accumulate"].includes(iterationComposite))
-      throw new TypeError("Invalid animation composition");
-    const fill=String(opts.fill??"auto"),easing=String(opts.easing??"linear");
-    if(!["none","auto","forwards","backwards","both"].includes(fill) ||
-        !["normal","reverse","alternate","alternate-reverse"].includes(direction) ||
-        !CSS.supports("animation-timing-function",easing))
-      throw new TypeError("Invalid animation timing function, direction or fill");
-    const style=this.ownerDocument.createElement("div").style;
+  // Replace script effects in the renderer without writing inline styles.
+  // A disconnected target still has a script timing model and no paint slot.
+  function unmount(s){
+    if(s.target && s.slot!=null){
+      update(s.target,s.slot,!!s.transition,null,false,false);
+      if(s.serial!=null){
+        targets.get(s.target)?.delete("script/"+s.serial);
+        keyframes.get(s.target)?.delete(s.serial);
+      }
+    }
+    s.slot=null;
+  }
+  function renderEffect(s){
+    const target=s.target;
+    if(!s.effect||!target?.isConnected||s.pseudo||!s.frames)return;
+    const items=s.frames,{duration,delay,direction,composite,iterations,fill,easing,iterationComposite}=s;
+    const style=target.ownerDocument.createElement("div").style;
     const blocks=items.map(r=>{
       style.cssText="";
       for(const k of Object.keys(r)) {
         if(reserved.has(k))continue;
-        const name=k.startsWith("--")?k:k==="cssFloat"?"float":k.replace(/[A-Z]/g,c=>"-"+c.toLowerCase());
-        style.setProperty(name,String(r[k]));
+        const name=propertyName(k);
+        if(name!==null)style.setProperty(name,String(r[k]));
       }
-      if (r.easing!=="linear")style.setProperty("animation-timing-function",r.easing);
-      if (r.composite!=="auto")style.setProperty("animation-composition",r.composite);
+      if(r.easing!=="linear")style.setProperty("animation-timing-function",r.easing);
+      if(r.composite!=="auto")style.setProperty("animation-composition",r.composite);
       return [r.computedOffset,style.cssText];
     });
     style.cssText="";
-    for(const [name,value] of [["duration",duration+"ms"],["delay",delay+"ms"],["direction",direction],
+    // CSS timing stores seconds in a finite float. The script timing
+    // model retains infinity and its finish() guard.
+    const renderDuration=Number.isFinite(duration)?duration:1e35;
+    for(const [name,value] of [["duration",renderDuration+"ms"],["delay",delay+"ms"],["direction",direction],
         ["composition",composite],["iteration-count",iterations===Infinity?"infinite":String(iterations)],
         ["fill-mode",fill==="auto"?"none":fill],["timing-function",easing]]) {
       style.setProperty("animation-"+name,value);
     }
-    const serial=++sequence;
-    if(!create(this,serial,blocks,style.cssText,iterationComposite==="accumulate"))throw new DOMException("An animation requires a styled target","InvalidStateError");
-    if(!keyframes.has(this))keyframes.set(this,new Map());
-    const record={frames:items,serial,easing,duration,iterations,fill,delay,direction,composite,iterationComposite,autoDuration:driven&&autoDuration};
-    keyframes.get(this).set(serial,record);
-    list(this,false);
-    const animation=targets.get(this)?.get("script/"+serial);
-    if(!animation) throw new DOMException("Animation could not be started","InvalidStateError");
-    if(driver!==timeline)attach(animation,driver);
+    const serial=s.serial??++sequence;
+    if(!create(target,serial,blocks,style.cssText,iterationComposite==="accumulate"))return;
+    const row=read().find(row=>row[0]===target&&row[12]===serial);
+    if(!row)return;
+    s.serial=serial;s.slot=row[1];s.transition=false;
+    if(!targets.has(target))targets.set(target,new Map());
+    targets.get(target).set("script/"+serial,s.owner);
+    if(!keyframes.has(target))keyframes.set(target,new Map());
+    keyframes.get(target).set(serial,{frames:items,serial,easing,duration,iterations,
+      fill,delay,direction,composite,iterationComposite,autoDuration:s.autoDuration});
+  }
+  function editEffect(s,options){
+    const active=s.owner&&!s.idle;
+    const time=active?s.owner.currentTime:null;
+    if(active){
+      if(!s.frames)s.frames=effectFrames(s);
+      unmount(s);
+    }
+    Object.assign(s,options);
+    if(active){
+      renderEffect(s);
+      if(s.driven)sampleOne(s.owner,true);
+      else if(time!=null)send(s.owner,time,s.hold!==null,true);
+    }
+  }
+  function setEffect(a,e){
+    if(e!==null&&!effects.has(e))throw new TypeError("An AnimationEffect is required");
+    const s=state(a);
+    if(s.effect===e)return;
+    const info=e?effectState(e):null;
+    if(info?.owner&&info.owner!==a)setEffect(info.owner,null);
+    const src=e?effectState(e):null;
+    const current=a.currentTime;
+    if(s.effect){
+      const copy={...s,owner:null,effect:null,frames:effectFrames(s)};
+      delete copy.reference;delete copy.driver;delete copy.ready;delete copy.finished;
+      copy.driven=false;copy.slot=null;copy.serial=null;
+      effects.set(s.effect,copy);
+      unmount(s);
+    }
+    Object.assign(s,src?timingOptions({...effectTiming(src),composite:src.composite,
+      iterationComposite:src.iterationComposite},s.driven):timingOptions(null));
+    Object.assign(s,{target:src?.target??null,frames:src?effectFrames(src):[],pseudo:src?.pseudo??null,
+      effect:e,serial:null,transition:false,slot:null});
+    if(e){
+      effects.set(e,s);
+      if(!s.idle){
+        renderEffect(s);
+        if(s.driven)sampleOne(a,true);
+        else if(current!=null)send(a,current,s.hold!==null,true);
+      }
+    }
+  }
+  function animate(input,options={}) {
+    const target=element(this);
+    const opts=typeof options==="number"?{duration:options}:dictionary(options);
+    const driver=opts.timeline===undefined?timeline:opts.timeline;
+    const effect=new KeyframeEffect(target,input,opts);
+    const animation=new Animation(effect,driver);
     animation.id=String(opts.id??"");
+    animation.play();
     return animation;
   }
-  return {AnimationTimeline,DocumentTimeline,ScrollTimeline,ViewTimeline,
+  for(const type of [AnimationTimeline,DocumentTimeline,ScrollTimeline,ViewTimeline,
+                     AnimationEffect,KeyframeEffect,Animation,CSSAnimation,CSSTransition]){
+    for(const name of Object.getOwnPropertyNames(type.prototype))
+      if(name!=="constructor")Object.defineProperty(type.prototype,name,{enumerable:true});
+  }
+  return {AnimationTimeline,DocumentTimeline,ScrollTimeline,ViewTimeline,AnimationEffect,KeyframeEffect,
     Animation,CSSAnimation,CSSTransition,AnimationEvent,TransitionEvent,timeline,list,animate};
 }

@@ -956,7 +956,14 @@ impl StyleEngine {
             let key = AnimationSetKey::new_for_non_pseudo(node.opaque());
             let mut sets = self.animations.sets.write();
             let set = sets.entry(key).or_default();
-            set.animations.push(animation);
+            // A script can retime or edit an existing effect repeatedly.
+            // Reuse its previous slot to preserve composite order and to
+            // avoid retaining a canceled animation after each edit.
+            if let Some(previous) = set.animations.iter_mut().find(|a| a.script_id == Some(id)) {
+                *previous = animation;
+            } else {
+                set.animations.push(animation);
+            }
             set.dirty = true;
         }
         self.restyle_subtree(dom, element);

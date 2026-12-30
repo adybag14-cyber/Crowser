@@ -7751,8 +7751,10 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
                 view_api(ctx)?.get(JsString::from(key), ctx)?
             }
             "Animation" | "CSSAnimation" | "CSSTransition" | "AnimationEvent"
-            | "TransitionEvent" | "AnimationTimeline" | "DocumentTimeline" | "ScrollTimeline"
-            | "ViewTimeline" => motion_api(ctx)?.get(JsString::from(key), ctx)?,
+            | "AnimationEffect" | "KeyframeEffect" | "TransitionEvent" | "AnimationTimeline"
+            | "DocumentTimeline" | "ScrollTimeline" | "ViewTimeline" => {
+                motion_api(ctx)?.get(JsString::from(key), ctx)?
+            }
             key if TRACK_TYPES.contains(&key) => tracks_api(ctx)?.get(JsString::from(key), ctx)?,
             key if STREAM_NAMES.contains(&key) => stream_api(ctx)?.get(JsString::from(key), ctx)?,
             _ => legacy_constructor(ctx, key)?,
@@ -7937,6 +7939,8 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
     if matches!(realm, Realm::Window) {
         for key in [
             "Animation",
+            "AnimationEffect",
+            "KeyframeEffect",
             "AnimationTimeline",
             "DocumentTimeline",
             "ScrollTimeline",

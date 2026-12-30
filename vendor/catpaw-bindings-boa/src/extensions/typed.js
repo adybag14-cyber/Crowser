@@ -450,7 +450,12 @@
           unit,
         );
       if (this instanceof CSSMathProduct) {
-        const simple = math(CSSMathProduct, [...this.values]);
+        // Retain the original product syntax for serialization. During
+        // conversion a dimensionless reciprocal contributes a scalar.
+        const factors=[...this.values].map(v=>v instanceof CSSMathInvert &&
+          v.value instanceof CSSUnitValue && v.value.unit==="number" && v.value.value!==0
+          ? invert(v.value):v);
+        const simple = math(CSSMathProduct, factors);
         if (simple instanceof CSSUnitValue) return simple.to(unit);
       }
       throw new TypeError("Not a single unit");

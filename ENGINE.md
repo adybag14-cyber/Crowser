@@ -1309,3 +1309,7 @@ Argument setup shares its transfer and default-value operations with the general
 ### Scroll and view timelines
 
 The animation API exposes typed percentage progress for scroll and view timelines. Views use the closest scroll container in the requested axis, logical writing direction, the subject bounds, scroll padding and explicit insets. Disconnected and unscrollable sources have unresolved time. A private per-document sampler runs before animation frame callbacks and advances the native effect by seeking its existing style slot. It keeps weak animation references and schedules a frame on scroll, without a permanent animation timer. Named CSS timeline rules, complex transformed views and full timing behavior remain incomplete.
+
+### Script-created keyframes
+
+The animation binding separates the effect timing data from the current owner. A standalone effect can be copied, attached to a player, edited and retargeted. The renderer replaces its existing script slot on repeated edits. Properties are read in name order after filtering non-animatable names, then parsed as CSS values. Invalid programmatic timing changes leave the last accepted values intact. Number and percentage offsets use the typed CSS math parser. The script timing model accepts positive infinite duration on a document timeline and uses a long finite duration in the style layer. Pseudo-element painting, live cascade changes, easing of computed timing and full playback event semantics remain incomplete.
