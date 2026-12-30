@@ -24409,3 +24409,70 @@ fn repeated_formatter_construction_keeps_timezones_and_getters_independent() {
         ])
     );
 }
+
+#[test]
+fn captured_callees_keep_argument_order_and_iterators_keep_observable_getters() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(()=>{
+ const notes=[];
+ function capture(){
+   const enclose=(x,y)=>()=>[x,y];
+   const one=x=>x, pack=(x,y)=>[x===y,x.v], tag=(arg,x)=>[arg===token,x];
+   const token={v:44};
+   return function inner(n, source, b){
+     const f = enclose(n,b);
+     const v = [one(n),pack(n,b),tag(token,source.item),f()[0]===n,f()[1]===b];
+     return v;
+   };
+ }
+ const k=capture(), same={v:11};
+ const fresh=()=>({get item(){notes.push("get");return 42;}});
+ const plain={item:7};
+ for(let i=0;i<110;i++)k(same,plain,same);
+ const x=k(same,fresh(),same), y=k(same,{item:5},{v:12});
+ let visits=0;
+ const custom={
+   [Symbol.iterator](){
+     let next=0;
+     return{next(){let n=++next; return{get done(){notes.push("done"+n);return n===3;},get value(){notes.push("value"+n);return 10*n;}}}};
+   }
+ };
+ for(let v of custom)visits+=v;
+ for(let v of [1,2,3])visits+=v;
+ for(let name in {a:1,b:2})notes.push(name);
+ const {item:z}=plain;
+ try{const {x}=null; notes.push(x);}catch(e){notes.push(e.name)}
+ const captures=[];
+ for(let i=0;i<4;i++){const j=i+1;captures.push(()=>j)}
+ return [x,y,visits,z,notes.join(","),captures.map(f=>f())];
+})()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([[{"v":11},[true,11],[true,42],true,true],[{"v":11},[false,11],[true,5],true,true],36,7,"get,done1,value1,done2,value2,done3,a,b,TypeError",[1,2,3,4]])
+    );
+}
+
+#[test]
+fn wide_arguments_after_captured_callees_are_not_partially_transferred() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(()=>{
+ const names=Array.from({length:290},(_,i)=>"x"+i);
+ const vars=names.map((x,i)=>x+"="+i).join(",");
+ const body="let "+vars+";const o={q:9};return [add(x288,x289),identity(x289),identity(o.q),"+names.join("+")+"];";
+ const build=new Function("add","identity","return function f(){"+body+"}");
+ let result; const f=build((a,b)=>a+b,x=>x);
+ for(let i=0;i<20;i++)result=f();
+ return result;
+})()"#,
+    ]);
+    assert_eq!(out, json!([577, 289, 9, 41905]));
+}

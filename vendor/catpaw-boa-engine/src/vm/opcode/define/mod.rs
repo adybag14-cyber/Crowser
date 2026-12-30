@@ -119,17 +119,18 @@ impl PutLexicalValue {
         context: &mut Context,
     ) {
         let value = context.vm.get_register(value.into()).clone();
-        let binding_locator = context.vm.frame().code_block.bindings[usize::from(index)].clone();
-        {
-            let frame = context.vm.frame_mut();
-            let global = frame.realm.environment();
-            frame.environments.put_lexical_value(
-                binding_locator.scope(),
-                binding_locator.binding_index(),
-                value,
-                global,
-            );
-        }
+        Self::initialize(context.vm.frame(), usize::from(index), value);
+    }
+
+    #[inline]
+    pub(crate) fn initialize(frame: &crate::vm::CallFrame, index: usize, value: JsValue) {
+        let binding = &frame.code_block.bindings[index];
+        frame.environments.put_lexical_value(
+            binding.scope(),
+            binding.binding_index(),
+            value,
+            frame.realm.environment(),
+        );
     }
 }
 

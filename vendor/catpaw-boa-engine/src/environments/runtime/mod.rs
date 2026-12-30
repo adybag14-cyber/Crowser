@@ -316,7 +316,7 @@ impl EnvironmentStack {
     /// Panics if the environment or binding index are out of range.
     #[track_caller]
     pub(crate) fn put_lexical_value(
-        &mut self,
+        &self,
         environment: BindingLocatorScope,
         binding_index: u32,
         value: JsValue,

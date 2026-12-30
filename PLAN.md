@@ -1167,3 +1167,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Exercise Temporal locale text and invalid options against a separate implementation and prove that releasing bound format methods breaks owner retention.
 
 - [x] Bound formatter storage per context, verify option getters and held methods after eviction, and compare JavaScript heap and whole-process samples on two sizes.
+
+- [x] Count interpreter operations during framework updates, combine eligible transfers, and check observable order, wide operands and geometry on React, Vue, Preact and Svelte.

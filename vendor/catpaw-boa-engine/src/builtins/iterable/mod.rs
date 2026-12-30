@@ -469,6 +469,12 @@ impl IteratorRecord {
         result
     }
 
+    /// The current value if no result object or accessor has to be observed.
+    #[inline]
+    pub(crate) fn direct_value(&self) -> Option<&JsValue> {
+        self.direct_value.as_ref()
+    }
+
     /// Gets the current value of the `IteratorRecord`.
     pub(crate) fn value(&mut self, context: &mut Context) -> JsResult<JsValue> {
         if let Some(value) = &self.direct_value {

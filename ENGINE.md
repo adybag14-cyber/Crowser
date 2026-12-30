@@ -1393,3 +1393,9 @@ The collector now traces the bound function held by an Intl.DateTimeFormat insta
 The date formatter retains eight immutable ICU patterns per JavaScript context, keyed by the resolved preferences and fields. A lookup follows the ordinary validation and option getter calls. A hit can reduce the native state stored per wrapper. Each JavaScript object keeps its own time zone, properties and bound function. Evicting an entry cannot invalidate a function the caller still holds.
 
 The private memory experiment uses 512 and 4,096 live owners, drops all but one method, calls it and then drops the last method. Reading weak references only after collection distinguishes wrapper retention from pages that the memory allocator keeps.
+
+### Operand transfer and lexical initialization
+
+When a local call target is read from a captured binding, adjacent local arguments can be copied in the same stack extension. This also applies to successive pairs of local arguments. A property read followed by a transfer of its temporary result can place the value directly on the operand stack. Each original instruction still consumes its own budget. Sequential moves preserve register dependencies. The interpreter takes the normal path for wide arguments, effectful property lookups and imminent interrupt polls.
+
+Iterator completion can be inspected on the current frame. Only private direct values from built-in iteration skip the observable property getter path. Binding initialization borrows its locator in both regular and short handlers.

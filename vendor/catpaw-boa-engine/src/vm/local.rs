@@ -72,6 +72,18 @@ fn binary(op: Opcode, a: &JsValue, b: &JsValue) -> Option<JsValue> {
     }
 }
 
+#[inline(always)]
+fn immediate_arguments(bytes: &[u8]) -> Option<(u8, Option<u8>)> {
+    use Opcode as O;
+    match bytes {
+        [op, a, ..] if *op == O::PushFromRegister as u8 && *a < 254 => Some((*a, None)),
+        [op, a, b, ..] if *op == O::PushRegisterPair as u8 && *a < 254 && *b < 254 => {
+            Some((*a, Some(*b)))
+        }
+        _ => None,
+    }
+}
+
 impl Vm {
     /// Return the next PC, the opcode to dispatch normally, and the
     /// number of original instructions already executed. Every branch is
@@ -193,6 +205,17 @@ impl Vm {
                     let (dst, src) = (reg!(1), reg!(2));
                     stack[dst] = stack[src].clone();
                     pc += 3;
+                    // Preserve sequential dependencies between moves.
+                    while left > 1
+                        && bytes.get(pc) == Some(&(O::Move as u8))
+                        && let Some(&[d, s]) = bytes.get(pc + 1..pc + 3)
+                        && d < 254
+                        && s < 254
+                    {
+                        stack[rp + usize::from(d)] = stack[rp + usize::from(s)].clone();
+                        pc += 3;
+                        left -= 1;
+                    }
                 }
                 O::StoreNull
                 | O::StoreUndefined
@@ -231,8 +254,21 @@ impl Vm {
                     else {
                         break Some(op);
                     };
-                    stack[dst] = v;
-                    pc += 4;
+                    // A temporary consumed by the next stack transfer has
+                    // no observable intermediate value. Clear the original
+                    // destination even when it was also the receiver.
+                    if left > 1
+                        && bytes.get(pc + 4) == Some(&(O::TakeToStack as u8))
+                        && bytes.get(pc + 5) == Some(&bytes[pc + 1])
+                    {
+                        stack[dst] = JsValue::undefined();
+                        stack.push(v);
+                        left -= 1;
+                        pc += 6;
+                    } else {
+                        stack[dst] = v;
+                        pc += 4;
+                    }
                 }
                 O::CopyNamedField => {
                     let (from, to) = (reg!(1), reg!(2));
@@ -257,6 +293,34 @@ impl Vm {
                     }
                     pc += 4;
                 }
+                O::PutLexicalValue => {
+                    let (src, binding) = (reg!(1), narrow!(2));
+                    opcode::PutLexicalValue::initialize(frame, binding, stack[src].clone());
+                    pc += 3;
+                }
+                O::ValueNotNullOrUndefined => {
+                    if stack[reg!(1)].is_null_or_undefined() {
+                        break Some(op);
+                    }
+                    pc += 2;
+                }
+                O::IteratorDone | O::IteratorValue => {
+                    let dst = reg!(1);
+                    let Some(iter) = frame.iterators.last() else {
+                        break Some(op);
+                    };
+                    stack[dst] = if op == O::IteratorDone {
+                        iter.done().into()
+                    } else {
+                        // A JS-provided result might have a 'value' getter.
+                        // Only consume the private, unexposed cached value.
+                        let Some(v) = iter.direct_value() else {
+                            break Some(op);
+                        };
+                        v.clone()
+                    };
+                    pc += 2;
+                }
                 O::GetName => {
                     let (dst, index) = (reg!(1), narrow!(2));
                     let Some(value) = Context::frame_binding(frame, &code.bindings[index]) else {
@@ -270,10 +334,29 @@ impl Vm {
                     let Some(value) = Context::frame_binding(frame, &code.bindings[index]) else {
                         break Some(op);
                     };
-                    if bytes[pc + 2] != 0 {
-                        stack.push(JsValue::undefined())
+                    // A captured callee followed by one or two local
+                    // arguments is common. Grow the operand stack once
+                    // for the complete group. Neither binding lookup nor
+                    // a local read can call JS here. A wide register or
+                    // imminent poll leaves the next instruction intact.
+                    if bytes[pc + 2] == 0 {
+                        stack.push(value);
+                    } else if left > 1
+                        && let Some(args) = immediate_arguments(&bytes[pc + 3..])
+                    {
+                        let a = stack[rp + usize::from(args.0)].clone();
+                        if let Some(b) = args.1 {
+                            let b = stack[rp + usize::from(b)].clone();
+                            stack.extend([JsValue::undefined(), value, a, b]);
+                            pc += 3;
+                        } else {
+                            stack.extend([JsValue::undefined(), value, a]);
+                            pc += 2;
+                        }
+                        left -= 1;
+                    } else {
+                        stack.extend([JsValue::undefined(), value]);
                     }
-                    stack.push(value);
                     pc += 3;
                 }
                 O::PushFromRegister | O::TakeToStack => {
@@ -293,8 +376,24 @@ impl Vm {
                     } else {
                         [stack[a].clone(), stack[b].clone()]
                     };
-                    stack.extend(pair);
-                    pc += 3;
+                    // Consecutive argument pairs are common in long
+                    // calls. Decode both source registers before copying.
+                    if left > 1
+                        && bytes.get(pc + 3) == Some(&(O::PushRegisterPair as u8))
+                        && let Some(&[c, d]) = bytes.get(pc + 4..pc + 6)
+                        && c < 254
+                        && d < 254
+                    {
+                        let [first, second] = pair;
+                        let third = stack[rp + usize::from(c)].clone();
+                        let fourth = stack[rp + usize::from(d)].clone();
+                        stack.extend([first, second, third, fourth]);
+                        left -= 1;
+                        pc += 6;
+                    } else {
+                        stack.extend(pair);
+                        pc += 3;
+                    }
                 }
                 O::GetPropertyByValue | O::GetPropertyByValuePush => {
                     let (dst, key, _receiver, obj) = (reg!(1), reg!(2), reg!(3), reg!(4));
