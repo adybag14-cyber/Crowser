@@ -115,6 +115,7 @@
 
   return {
     DOMException,
+    isDOMException: exceptionState.has.bind(exceptionState),
     QuotaExceededError,
     makeEditor: factory => factory(editingSet, intrinsicString, editingMap),
     evaluateJson: (source,args,asynchronous,codec)=>{

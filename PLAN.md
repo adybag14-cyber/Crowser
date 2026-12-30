@@ -1093,3 +1093,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Exercise direct JS frame entry and return for wide and narrow calls, shadowed receivers, generators, async functions, construction and exceptions.
 
 - [x] Store detached subtrees in reusable pages while preserving all handles, then recheck mutation behavior, lists, identity and restoration after a later wrapper sweep.
+
+- [x] Preserve same-origin DOM exceptions and use independent document identities for equality, containment and range mutations.

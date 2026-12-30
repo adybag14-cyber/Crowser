@@ -232,7 +232,7 @@ fn preceding_siblings(dom: &Dom, id: NodeId) -> impl Iterator<Item = NodeId> + '
 
 /// The checks shared by insertion and replacement. `child` is the reference
 /// child (insert) or the child being replaced (`replacing`).
-fn ensure_validity(
+pub(crate) fn ensure_validity(
     dom: &Dom,
     node: NodeId,
     parent: NodeId,
@@ -839,60 +839,59 @@ pub(crate) fn clone_with_registry(
     Ok(new)
 }
 
-fn nodes_equal(dom: &Dom, a: NodeId, b: NodeId) -> bool {
-    if dom.node(a).cdata != dom.node(b).cdata {
-        return false;
-    }
-    let same = match (dom.kind(a), dom.kind(b)) {
-        (NodeKind::Doctype(x), NodeKind::Doctype(y)) => x == y,
-        (NodeKind::Element(x), NodeKind::Element(y)) => {
-            x.name.ns == y.name.ns
-                && x.name.prefix == y.name.prefix
-                && x.name.local == y.name.local
-                && x.attrs.len() == y.attrs.len()
-                && x.attrs.iter().all(|attr| {
-                    y.attrs.iter().any(|other| {
-                        other.name.ns == attr.name.ns
-                            && other.name.local == attr.name.local
-                            && other.value == attr.value
+/// Compare tree structure across independent document arenas. Node IDs
+/// are meaningful only together with their original document.
+pub fn nodes_equal(dom: &Dom, a: NodeId, other: &Dom, b: NodeId) -> bool {
+    let mut pending = vec![(a, b)];
+    while let Some((a, b)) = pending.pop() {
+        if dom.node(a).cdata != other.node(b).cdata {
+            return false;
+        }
+        let same = match (dom.kind(a), other.kind(b)) {
+            (NodeKind::Doctype(x), NodeKind::Doctype(y)) => x == y,
+            (NodeKind::Element(x), NodeKind::Element(y)) => {
+                x.name.ns == y.name.ns
+                    && x.name.prefix == y.name.prefix
+                    && x.name.local == y.name.local
+                    && x.attrs.len() == y.attrs.len()
+                    && x.attrs.iter().all(|attr| {
+                        y.attrs.iter().any(|other| {
+                            other.name.ns == attr.name.ns
+                                && other.name.local == attr.name.local
+                                && other.value == attr.value
+                        })
                     })
-                })
-        }
-        (NodeKind::Text(x), NodeKind::Text(y)) | (NodeKind::Comment(x), NodeKind::Comment(y)) => {
-            x == y
-        }
-        (
-            NodeKind::ProcessingInstruction {
-                target: t1,
-                data: d1,
-            },
-            NodeKind::ProcessingInstruction {
-                target: t2,
-                data: d2,
-            },
-        ) => t1 == t2 && d1 == d2,
-        (NodeKind::Document(_), NodeKind::Document(_))
-        | (NodeKind::DocumentFragment(_), NodeKind::DocumentFragment(_)) => true,
-        _ => false,
-    };
-    if !same {
-        return false;
-    }
-    let mut x = dom.first_child(a);
-    let mut y = dom.first_child(b);
-    loop {
-        match (x, y) {
-            (None, None) => return true,
-            (Some(p), Some(q)) => {
-                if !nodes_equal(dom, p, q) {
-                    return false;
-                }
-                x = dom.next_sibling(p);
-                y = dom.next_sibling(q);
             }
-            _ => return false,
+            (NodeKind::Text(x), NodeKind::Text(y))
+            | (NodeKind::Comment(x), NodeKind::Comment(y)) => x == y,
+            (
+                NodeKind::ProcessingInstruction {
+                    target: t1,
+                    data: d1,
+                },
+                NodeKind::ProcessingInstruction {
+                    target: t2,
+                    data: d2,
+                },
+            ) => t1 == t2 && d1 == d2,
+            (NodeKind::Document(_), NodeKind::Document(_))
+            | (NodeKind::DocumentFragment(_), NodeKind::DocumentFragment(_)) => true,
+            _ => false,
+        };
+        if !same {
+            return false;
+        }
+        let mut x = dom.children(a);
+        let mut y = other.children(b);
+        loop {
+            match (x.next(), y.next()) {
+                (None, None) => break,
+                (Some(a), Some(b)) => pending.push((a, b)),
+                _ => return false,
+            }
         }
     }
+    true
 }
 
 /// Whether `a` precedes `b` in tree order; both must be in the same tree
@@ -1225,7 +1224,7 @@ impl web::NodeImpl for Web {
     fn is_equal_node(cx: &mut Cx<'_>, this: NodeId, other_node: Option<NodeId>) -> Fallible<bool> {
         check(cx, this)?;
         let dom = cx.dom();
-        Ok(other_node.is_some_and(|o| dom.contains(o) && nodes_equal(&dom, this, o)))
+        Ok(other_node.is_some_and(|o| dom.contains(o) && nodes_equal(&dom, this, &dom, o)))
     }
 
     fn is_same_node(_cx: &mut Cx<'_>, this: NodeId, other_node: Option<NodeId>) -> Fallible<bool> {

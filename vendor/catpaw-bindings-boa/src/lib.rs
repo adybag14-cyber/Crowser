@@ -280,6 +280,7 @@ impl BoaPage {
         };
         *runtime.prelude.borrow_mut() = Some(Prelude {
             dom_exception: export("DOMException")?,
+            is_dom_exception: export("isDOMException")?,
             quota_error: export("QuotaExceededError")?,
             make_cloner: export("makeCloner")?,
             make_editor: export("makeEditor")?,

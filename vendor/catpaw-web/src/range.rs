@@ -744,7 +744,12 @@ fn delete_contents(cx: &mut Cx<'_>, start: Boundary, end: Boundary) -> Fallible<
 
 /// <https://dom.spec.whatwg.org/#concept-range-insert>
 fn insert_node(cx: &mut Cx<'_>, this: ObjectId, node_to_insert: NodeId) -> Fallible<()> {
-    let (start, end) = bounds(cx, this)?;
+    let (start, _) = bounds(cx, this)?;
+    if start.node == node_to_insert {
+        return Err(Exception::hierarchy_request(
+            "Cannot insert the range's start node into itself.",
+        ));
+    }
     let (start_is_text, parent, mut reference) = {
         let dom = cx.dom();
         match dom.kind(start.node) {
@@ -770,6 +775,9 @@ fn insert_node(cx: &mut Cx<'_>, this: ObjectId, node_to_insert: NodeId) -> Falli
             ),
         }
     };
+    // A refused insertion must leave the text node, the prospective parent
+    // and all live boundaries exactly as the caller supplied them.
+    node::ensure_validity(&cx.dom(), node_to_insert, parent, reference, false)?;
     if start_is_text {
         let new_text = <Web as web::TextImpl>::split_text(cx, start.node, start.offset)?;
         reference = Some(new_text);
@@ -789,7 +797,8 @@ fn insert_node(cx: &mut Cx<'_>, this: ObjectId, node_to_insert: NodeId) -> Falli
         _ => 1,
     };
     node::pre_insert(cx, node_to_insert, parent, reference)?;
-    if start == end {
+    let (actual_start, actual_end) = bounds(cx, this)?;
+    if actual_start == actual_end {
         range(cx, this, |r| {
             r.end = Boundary {
                 node: parent,

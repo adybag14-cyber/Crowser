@@ -101,6 +101,11 @@ pub(super) fn operation(ctx: &Context, holder: &JsObject, iface: I, op: &OpDef) 
             );
         }
         let Some(id) = attr(this) else {
+            if matches!(name, "contains" | "isSameNode" | "isEqualNode")
+                && let Some(value) = peer::compare_node(ctx, this, first, name)?
+            {
+                return Ok(value.into());
+            }
             if matches!(name, "contains" | "isSameNode" | "isEqualNode") && attr(first).is_some() {
                 this_node(this, I::Node, ctx)?;
                 return Ok(false.into());

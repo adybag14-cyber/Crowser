@@ -1261,3 +1261,7 @@ The interpreter can enter a function with no runtime environment to allocate by 
 ### Storage for detached subtrees
 
 A stable generation table maps each native handle to a live node or a page of smaller records. At task boundaries, the arena packs batches of simple detached light trees that fit in a page. Preorder and the index of each parent preserve their links. Element sharing requires equality of the full element data. Reads that require ordinary node references materialize a page once. A mutation first restores all page members to independent live slots. The identity table continues to own the handles until the usual subtree removal operation. This preserves unwrapped nodes referenced by static lists and observers. Active and complex trees remain in ordinary storage. The render diagnostics include counts for live, packed and expanded nodes.
+
+### Node comparisons and errors between frames
+
+The same-origin bridge uses a private native predicate for DOMException instances. It rechecks the document generation before transferring an exception through the ordinary handle table. This preserves identity and the child prototype without inspecting the exception’s user-defined properties. Cross-document node comparisons resolve the owning document for each handle. Structural equality traverses corresponding children and attributes, while identity and containment require the same arena. Range insertion performs its hierarchy checks before changing the text or parent links.

@@ -32,6 +32,29 @@ fn gone() -> JsError {
 fn busy() -> JsError {
     type_error("The frame is already running script")
 }
+/// Preserve DOMException identity between active same-origin documents.
+/// Use the creating realm's original WeakMap predicate. Reading .name or
+/// .message, even for type detection, can run an author getter.
+fn relay(error: JsError, peer: &mut Context, ctx: &mut Context) -> JsError {
+    if let Some(value) = error.as_opaque()
+        && value.is_object()
+        && let Some(check) = runtime(peer)
+            .prelude
+            .borrow()
+            .as_ref()
+            .map(|p| p.is_dom_exception.clone())
+        && check
+            .call(&JsValue::undefined(), std::slice::from_ref(value), peer)
+            .is_ok_and(|v| v.to_boolean())
+    {
+        return match transfer_property(peer, ctx, value) {
+            Ok(wrapper) => JsError::from_opaque(wrapper),
+            Err(e) => e,
+        };
+    }
+    failed(error)
+}
+
 fn failed(error: JsError) -> JsError {
     use boa_engine::JsNativeError;
     use boa_engine::builtins::error::{Error, ErrorKind};
@@ -191,12 +214,13 @@ pub(super) fn read(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult
         let result = suspend(ctx, || {
             // Window inherits EventTarget methods and several Web IDL
             // accessors. A normal [[Get]] also handles named properties.
-            global.get(key.clone(), peer).map_err(failed)
-        })?;
+            global.get(key.clone(), peer)
+        });
         if endpoint(ctx, id).is_none_or(|(now, _)| now != epoch) {
             return Err(gone());
         }
-        transfer_property(peer, ctx, &result)
+        let value = result.map_err(|e| relay(e, peer, ctx))?;
+        transfer_property(peer, ctx, &value)
     })
 }
 
@@ -220,12 +244,13 @@ pub(super) fn write(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResul
             return Err(gone());
         }
         let global = peer.global_object();
-        suspend(ctx, || {
-            global
-                .set(key, copy, false, peer)
-                .map(JsValue::from)
-                .map_err(failed)
-        })
+        let result = suspend(ctx, || {
+            global.set(key, copy, false, peer).map(JsValue::from)
+        });
+        if endpoint(ctx, id).is_none_or(|(now, _)| now != epoch) {
+            return Err(gone());
+        }
+        result.map_err(|e| relay(e, peer, ctx))
     })
 }
 
@@ -338,6 +363,59 @@ fn imported(ctx: &mut Context, object: &JsObject) -> Option<Rc<Lease>> {
     };
     let original = rt.weak_deref(&reference, ctx)?;
     JsObject::equals(object, &original).then_some(lease)
+}
+
+/// Resolve a DOM node through live same-origin handles only. A sibling
+/// frame can receive a handle forwarded through the parent. Check every
+/// realm and generation again and retain no cross-realm JS values.
+fn node_owner(
+    ctx: &mut Context,
+    key: &Rc<Lease>,
+    depth: u8,
+) -> JsResult<Option<(Rc<PageState>, NodeId)>> {
+    if depth >= 8 {
+        return Err(busy());
+    }
+    let cell = bound_context(ctx, key)?;
+    borrow_context(&cell, |peer| {
+        let rt = runtime(peer);
+        let element = rt.peers.original(key).ok_or_else(gone)?;
+        if let Some(next) = imported(peer, &element) {
+            return node_owner(peer, &next, depth + 1);
+        }
+        Ok(match direct_native(&element) {
+            Some(Native::Node(id, _)) => Some((rt.page.clone(), id)),
+            _ => None,
+        })
+    })
+}
+
+pub(super) fn compare_node(
+    ctx: &mut Context,
+    this: &JsValue,
+    other: &JsValue,
+    name: &str,
+) -> JsResult<Option<bool>> {
+    let Some(remote) = other.as_object().and_then(|o| imported(ctx, &o)) else {
+        return Ok(None);
+    };
+    let id = this_node(this, I::Node, ctx)?;
+    let Some((peer, target)) = node_owner(ctx, &remote, 0)? else {
+        return Ok(None);
+    };
+    let local = runtime(ctx);
+    let left = local.page.dom.try_borrow().map_err(|_| busy())?;
+    let right = peer.dom.try_borrow().map_err(|_| busy())?;
+    if !left.contains(id) || !right.contains(target) {
+        return Err(gone());
+    }
+    let same = Rc::ptr_eq(&local.page.dom, &peer.dom);
+    Ok(Some(match name {
+        "isEqualNode" => catpaw_web::nodes_equal(&left, id, &right, target),
+        "isSameNode" => same && id == target,
+        "contains" => same && (id == target || right.ancestors(target).any(|a| a == id)),
+        _ => return Ok(None),
+    }))
 }
 
 fn bound_context(ctx: &Context, key: &Lease) -> JsResult<Rc<RefCell<Context>>> {
@@ -500,9 +578,10 @@ fn read_property(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<J
             .peers
             .original(&binding.key)
             .ok_or_else(gone)?;
-        let result = suspend(ctx, || object.get(name, peer).map_err(failed))?;
+        let result = suspend(ctx, || object.get(name, peer));
         bound_context(ctx, &binding.key)?;
-        transfer_property(peer, ctx, &result)
+        let value = result.map_err(|e| relay(e, peer, ctx))?;
+        transfer_property(peer, ctx, &value)
     })
 }
 
@@ -589,12 +668,11 @@ fn write_property(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<
             .ok_or_else(gone)?;
         let value = transfer_property(ctx, peer, arg(args, 2))?;
         bound_context(ctx, &binding.key)?;
-        suspend(ctx, || {
-            object
-                .set(name, value, false, peer)
-                .map(JsValue::from)
-                .map_err(failed)
-        })
+        let result = suspend(ctx, || {
+            object.set(name, value, false, peer).map(JsValue::from)
+        });
+        bound_context(ctx, &binding.key)?;
+        result.map_err(|e| relay(e, peer, ctx))
     })
 }
 
@@ -670,17 +748,15 @@ fn invoke(
         peer.set_deadline(limit);
         let result = suspend(ctx, || {
             if construct {
-                callable
-                    .construct(&values, None, peer)
-                    .map(JsValue::from)
-                    .map_err(failed)
+                callable.construct(&values, None, peer).map(JsValue::from)
             } else {
-                callable.call(&owner.into(), &values, peer).map_err(failed)
+                callable.call(&owner.into(), &values, peer)
             }
         });
         peer.set_deadline(previous);
         bound_context(ctx, &binding.key)?;
-        transfer_property(peer, ctx, &result?)
+        let value = result.map_err(|e| relay(e, peer, ctx))?;
+        transfer_property(peer, ctx, &value)
     })
 }
 

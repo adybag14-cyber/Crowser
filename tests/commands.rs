@@ -21808,3 +21808,122 @@ fn detached_subtrees_keep_handles_ranges_and_listener_identity() {
     );
     assert!(String::from_utf8_lossy(&proc.stderr).contains("detached nodes packed"));
 }
+
+#[test]
+fn range_insert_checks_hierarchy_before_splitting_text_or_detaching_nodes() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><article><p>abc</p></article>"#,
+        "--script",
+        r#"(()=>{
+       const paragraph=document.querySelector("p"), text=paragraph.firstChild, outer=paragraph.parentElement;
+       const r=document.createRange();
+       r.setStart(text,1);r.setEnd(text,2);
+       const log=[];
+       const watch=new MutationObserver(()=>{});
+       watch.observe(document,{subtree:true,childList:true,characterData:true});
+       for(const n of [text,paragraph,outer,document]){
+         try{r.insertNode(n)}catch(e){log.push(e.name)}
+       }
+       log.push(watch.takeRecords().length,text.data,r.toString(),text.nextSibling===null,outer.isConnected,paragraph.isConnected);
+       r.collapse(true);
+       r.insertNode(document.createElement("i"));
+       log.push(paragraph.innerHTML,r.startOffset,r.endOffset);
+       return log;
+       })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            "HierarchyRequestError",
+            "HierarchyRequestError",
+            "HierarchyRequestError",
+            "HierarchyRequestError",
+            0,
+            "abc",
+            "b",
+            true,
+            true,
+            true,
+            "a<i></i>bc",
+            1,
+            2
+        ])
+    );
+}
+
+#[test]
+fn child_calls_rethrow_the_same_dom_exception_without_reading_author_getters() {
+    let out = json(&[
+        "eval",
+        "https://example.org/",
+        "--html",
+        "<!doctype html><iframe></iframe>",
+        "--script",
+        r#"(()=>{
+        const w=frames[0];
+        w.eval("window.err=new DOMException('bad','InvalidStateError'); window.boom=()=>{throw err}; window.data={get x(){throw err},set x(v){throw err}}; window.reads=0; window.impersonator=()=>{throw {get name(){reads++},get message(){reads++}}}; window.r=document.createRange(); window.t=document.body.appendChild(document.createTextNode('abc')); r.setStart(t,1); r.setEnd(t,2); window.wrap=document.body");
+        const err=w.err, out=[];
+        for(const fn of [()=>w.boom(),()=>w.data.x,()=>{w.data.x=1}]){
+          try{fn()}catch(e){out.push(e===err,e instanceof w.DOMException,e.name,e.code)}
+        }
+        try{w.impersonator()}catch(e){}
+        out.push(w.reads);
+        try{w.r.insertNode(w.wrap)}catch(e){out.push(e instanceof w.DOMException,e.name,e.code)}
+        out.push(w.t.data,w.r.toString());
+        return out;
+        })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true,
+            true,
+            "InvalidStateError",
+            11,
+            true,
+            true,
+            "InvalidStateError",
+            11,
+            true,
+            true,
+            "InvalidStateError",
+            11,
+            0,
+            true,
+            "HierarchyRequestError",
+            3,
+            "abc",
+            "b"
+        ])
+    );
+}
+
+#[test]
+fn sibling_realm_nodes_compare_structure_without_confusing_equal_local_handles() {
+    let out = json(&[
+        "eval",
+        "https://example.org/",
+        "--html",
+        "<!doctype html><iframe></iframe><iframe></iframe>",
+        "--script",
+        r#"(()=>{
+        const a=frames[0],b=frames[1],setup="document.body.innerHTML='<p class=item><i>first</i><!--note-->last</p>'; window.target=document.body.firstChild; window.r=document.createRange();r.selectNodeContents(target); window.frag=r.cloneContents()";
+        a.eval(setup); b.eval(setup);
+        const x=a.target, y=b.target, p=document.createElement("p");
+        p.className="item";p.innerHTML="<i>first</i><!--note-->last";
+        const values=[x.isEqualNode(y),x.isSameNode(y),x.contains(y),x.isSameNode(x),x.contains(x.firstChild),
+            p.isEqualNode(x),y.isEqualNode(p),a.frag.isEqualNode(b.frag)];
+        y.setAttribute("id","other");values.push(x.isEqualNode(y));
+        y.removeAttribute("id");y.firstChild.textContent="later";values.push(x.isEqualNode(y));
+        return values;
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true, false, false, true, true, true, true, true, false, false
+        ])
+    );
+}

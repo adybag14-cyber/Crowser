@@ -219,6 +219,7 @@ struct ObjectSlot {
 /// Functions captured from the prelude.
 pub(crate) struct Prelude {
     pub dom_exception: JsObject,
+    pub is_dom_exception: JsObject,
     pub quota_error: JsObject,
     pub make_cloner: JsObject,
     pub make_editor: JsObject,
