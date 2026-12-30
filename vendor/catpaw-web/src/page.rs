@@ -421,6 +421,7 @@ pub struct PageState {
     pub(crate) tasks: RefCell<VecDeque<Task>>,
     pub(crate) timers: RefCell<Timers>,
     pub(crate) timer_nesting: Cell<u32>,
+    pub(crate) idle: RefCell<crate::idle::Queue>,
     pub(crate) raf: RefCell<RafState>,
 
     pub(crate) net: RefCell<Option<Rc<dyn NetHost>>>,
@@ -630,6 +631,7 @@ impl PageState {
             tasks: RefCell::new(VecDeque::new()),
             timers: RefCell::new(Timers::default()),
             timer_nesting: Cell::new(0),
+            idle: Default::default(),
             raf: RefCell::new(RafState::default()),
             net: RefCell::new(None),
             net_callbacks: RefCell::new(HashMap::new()),

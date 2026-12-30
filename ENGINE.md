@@ -1139,3 +1139,7 @@ The native history and Location paths consult the active document’s Navigation
 ### Task scheduling and shared lock queues
 
 `TaskController` changes the priority of queued tasks and linked signals. The per-realm scheduler separates continuations from ordinary callbacks at each priority. Host timers and microtask checkpoints drive progress. Context propagation after arbitrary asynchronous hops remains incomplete. Web Locks uses a native queue attached to the storage area for the selected partition. Only native requests and weak owner references are shared across realms. Grants run in the requesting event loop. Owners release after promise settlement, failure, abort, or displacement. The queue uses the browser’s existing storage sharing boundary. It does not coordinate separate browser processes.
+
+### Window idle work and document cookie events
+
+A per-document idle queue runs callbacks behind ordinary tasks and rendering, or with no budget when a timeout expires. Remaining time is bounded by animation frames, scheduled timers and a 50 ms maximum. The secure window exposes a lazy Cookie Store API. Cookie reads and writes use the document’s ordinary script-visible cookie path. The network store ignores script attempts to overwrite or expire a protected HttpOnly value. Change notifications compare script-visible snapshots in this document, so separate network responses, changes of cookie attributes alone and cross-document events still need work. Partitioned mutations currently reject with `NotSupportedError`.

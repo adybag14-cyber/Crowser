@@ -19326,3 +19326,133 @@ fn web_locks_are_shared_with_same_origin_workers() {
     ]);
     assert_eq!(result, json!([true, 0]));
 }
+
+#[test]
+fn cookie_store_tracks_document_changes_and_separates_expired_entries() {
+    let result = json(&[
+        "eval",
+        "https://demo.test/folder/test",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (async()=>{
+         const log=[];
+         const check=Promise.withResolvers();
+         cookieStore.onchange=e=>{
+           log.push([e instanceof CookieChangeEvent,e.isTrusted,e.changed.map(x=>x.name),e.deleted.map(x=>x.name)]);
+           if(log.length===3)check.resolve();
+         };
+         await cookieStore.set({name:"mode",value:"dark"});
+         const value=await cookieStore.get("mode");
+         value.value="modified snapshot";
+         const original=await cookieStore.get({url:location.href,name:"mode"});
+         document.cookie="color=blue; Path=/; Secure";
+         const list=(await cookieStore.getAll()).map(x=>[x.name,x.value]);
+         await cookieStore.delete("mode");
+         await check.promise;
+         return [cookieStore instanceof CookieStore,original.value,list,await cookieStore.get("mode"),log];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            true,
+            "dark",
+            [["mode", "dark"], ["color", "blue"]],
+            null,
+            [
+                [true, true, ["mode"], []],
+                [true, true, ["color"], []],
+                [true, true, [], ["mode"]]
+            ]
+        ])
+    );
+}
+
+#[test]
+fn cookie_store_validates_cookie_scope_and_input_before_mutation() {
+    let result = json(&[
+        "eval",
+        "https://demo.test/folder/test",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (async()=>{
+         const errors=[];
+         for(const op of [()=>cookieStore.set("a=b","c"),()=>cookieStore.set("x","value; extra"),
+            ()=>cookieStore.set({name:"x",value:"a",path:"relative"}),
+            ()=>cookieStore.set({name:"x",value:"b",domain:"other.test"}),
+            ()=>cookieStore.getAll({url:"https://other.test/"}),
+            ()=>cookieStore.get(),()=>cookieStore.set("test","x".repeat(4096)),
+            ()=>cookieStore.set({name:"x",value:"b",domain:".demo.test"}),
+            ()=>cookieStore.set({name:"x",value:"b",expires:1,maxAge:3})]){
+            try{await op();errors.push("none")}catch(e){errors.push(e.name)}
+         }
+         return [errors,document.cookie];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            [
+                "TypeError",
+                "TypeError",
+                "TypeError",
+                "TypeError",
+                "TypeError",
+                "TypeError",
+                "TypeError",
+                "TypeError",
+                "TypeError"
+            ],
+            ""
+        ])
+    );
+}
+
+#[test]
+fn idle_work_yields_to_timers_and_honors_cancellation() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        new Promise(resolve=>{
+         const order=[];
+         const lost=requestIdleCallback(()=>order.push("cancelled"));
+         cancelIdleCallback(lost);
+         requestIdleCallback(d=>{
+           order.push(d instanceof IdleDeadline,d.didTimeout,d.timeRemaining()<=50);
+           setTimeout(()=>order.push("timer2"),0);
+           order.push(d.timeRemaining()===0);
+           requestIdleCallback(()=>resolve(order));
+         });
+         setTimeout(()=>order.push("timer1"),0);
+        })
+    "###,
+    ]);
+    assert_eq!(result, json!(["timer1", true, false, true, true, "timer2"]));
+}
+
+#[test]
+fn busy_script_forces_idle_timeout_once_with_no_remaining_budget() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        new Promise(resolve=>{
+         const t=performance.now();
+         requestIdleCallback(d=>resolve([d.didTimeout,d.timeRemaining(),performance.now()-t>=1]),{timeout:1});
+         while(performance.now()-t<2){}
+        })
+    "###,
+    ]);
+    assert_eq!(result, json!([true, 0, true]));
+}

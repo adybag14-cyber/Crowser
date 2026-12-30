@@ -267,6 +267,9 @@ pub struct RafState {
 /// Makes sure a frame is coming: animation frame callbacks, then the
 /// observers that look at the rendered document.
 impl RafState {
+    pub(crate) fn next_deadline(&self) -> Option<f64> {
+        self.deadline
+    }
     /// Whether a frame is coming.
     pub fn is_requested(&self) -> bool {
         self.deadline.is_some()
@@ -504,6 +507,12 @@ pub fn run(cx: &mut Cx<'_>, limits: &LoopLimits) -> LoopReport {
             break StopReason::StepBudget;
         }
 
+        // A timeout may become runnable even when the queue never empties.
+        if crate::idle::run(cx, false) {
+            steps += 1;
+            continue;
+        }
+
         if net::deliver(cx, None) > 0 {
             steps += 1;
             continue;
@@ -601,6 +610,10 @@ pub fn run(cx: &mut Cx<'_>, limits: &LoopLimits) -> LoopReport {
         if cx.page.frames.has_commands() || cx.page.workers.has_commands() {
             break StopReason::Commands;
         }
+        if crate::idle::run(cx, true) {
+            steps += 1;
+            continue;
+        }
         // Wait for whatever comes next. A policy leaves out what it does
         // not wait for.
         let (next_timer, frame) = match policy {
@@ -614,6 +627,9 @@ pub fn run(cx: &mut Cx<'_>, limits: &LoopLimits) -> LoopReport {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
+        if let Some(wake) = crate::idle::wakeup(cx.page) {
+            next = Some(next.map_or(wake, |t| t.min(wake)));
+        }
         let remaining = limits.wall.saturating_sub(started.elapsed());
 
         let parser_waiting = cx.page.scripts.parser_waiting();

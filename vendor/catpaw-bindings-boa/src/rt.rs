@@ -34,6 +34,9 @@ use catpaw_web::generated::InterfaceId as I;
 use catpaw_web::{Cx, PageState};
 
 use crate::host::BoaHost;
+#[path = "cookie_store.rs"]
+mod cookie_api;
+pub(crate) use cookie_api::changed as cookie_change;
 #[path = "attribute_node.rs"]
 mod attribute_node;
 #[path = "compression.rs"]
@@ -7235,6 +7238,47 @@ fn math_element_class(ctx: &mut Context) -> JsResult<JsValue> {
     Ok(class)
 }
 
+const IDLE_TYPES: &[&str] = &["IdleDeadline", "requestIdleCallback", "cancelIdleCallback"];
+
+fn idle_api(ctx: &mut Context, key: &'static str) -> JsResult<JsValue> {
+    let host = NativeFunction::from_copy_closure(|_, args, ctx| {
+        let page = runtime(ctx).page.clone();
+        let op = string_from_js(arg(args, 0), ctx)?;
+        match op.as_str() {
+            "enqueue" => {
+                let cb = callback_from_js(arg(args, 1), CallbackKind::Function, ctx)?;
+                let timeout = arg(args, 2).to_u32(ctx)?;
+                Ok(catpaw_web::idle::request(&page, cb, timeout).into())
+            }
+            "cancel" => {
+                catpaw_web::idle::cancel(&page, arg(args, 1).to_u32(ctx)?);
+                Ok(JsValue::undefined())
+            }
+            "remaining" => {
+                let end = arg(args, 1).to_number(ctx)?;
+                Ok(catpaw_web::idle::remaining(&page, end).into())
+            }
+            _ => Err(illegal_invocation()),
+        }
+    });
+    let host = function(ctx, host, "idle", 3, false);
+    let api = extension_call(ctx, include_str!("extensions/idle.js"), &[host.into()])?
+        .as_object()
+        .ok_or_else(illegal_invocation)?;
+    let rt = runtime(ctx);
+    for &name in IDLE_TYPES {
+        let value = api.get(JsString::from(name), ctx)?;
+        rt.builtins.borrow_mut().entry(name).or_insert(value);
+    }
+    let result = rt
+        .builtins
+        .borrow()
+        .get(key)
+        .cloned()
+        .ok_or_else(illegal_invocation)?;
+    Ok(result)
+}
+
 const TASK_TYPES: &[&str] = &[
     "Scheduler",
     "TaskController",
@@ -7282,6 +7326,10 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
             key if key == "scheduler" || TASK_TYPES.contains(&key) => {
                 return scheduling_api(ctx, key);
             }
+            "CookieStore" | "CookieChangeEvent" => {
+                cookie_api::api(ctx)?.get(JsString::from(key), ctx)?
+            }
+            key if IDLE_TYPES.contains(&key) => return idle_api(ctx, key),
             "External" | "external" => {
                 let api = extension_call(ctx, include_str!("extensions/external.js"), &[])?
                     .as_object()
@@ -7581,8 +7629,10 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
         );
         return;
     }
-    let initializer = if matches!(key, "Lock" | "LockManager")
+    let initializer = if matches!(key, "CookieStore" | "CookieChangeEvent")
+        || matches!(key, "Lock" | "LockManager")
         || TASK_TYPES.contains(&key)
+        || IDLE_TYPES.contains(&key)
         || navigation::NAMES.contains(&key)
         || key != "indexedDB" && indexed_db::NAMES.contains(&key)
         || matches!(
@@ -7692,6 +7742,9 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
             lazy_builtin(ctx, name);
         }
         navigation::install(ctx);
+        for &name in IDLE_TYPES {
+            lazy_builtin(ctx, name);
+        }
     }
     lazy_builtin(ctx, "DataTransferItem");
     lazy_builtin(ctx, "DataTransferItemList");
@@ -7734,6 +7787,23 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
         }
     }
     if rt.page.storage_api_available() {
+        if matches!(realm, Realm::Window) {
+            for name in ["CookieStore", "CookieChangeEvent"] {
+                lazy_builtin(ctx, name);
+            }
+            let get = NativeFunction::from_copy_closure(|_, _, ctx| {
+                cookie_api::api(ctx)?.get(js_string!("cookieStore"), ctx)
+            });
+            let get = function(ctx, get, "get cookieStore", 0, false);
+            ctx.global_object().insert_property(
+                js_string!("cookieStore"),
+                PropertyDescriptor::builder()
+                    .get(get)
+                    .enumerable(true)
+                    .configurable(true)
+                    .build(),
+            );
+        }
         for name in [
             "StorageManager",
             "Permissions",

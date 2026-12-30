@@ -28793,6 +28793,7 @@ pub mod document {
             <Web as web::DocumentImpl>::set_cookie(cx, this, a0)
         });
         rt::ret(r, ctx)?;
+        rt::cookie_change(ctx);
         Ok(JsValue::undefined())
     }
 

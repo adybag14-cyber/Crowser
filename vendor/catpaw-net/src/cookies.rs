@@ -175,7 +175,21 @@ impl CookieJar {
         if parsed.http_only().unwrap_or(false) {
             return;
         }
-        self.lock().insert(&parsed, url);
+        let Ok(candidate) = cookie_store::Cookie::try_from_raw_cookie(&parsed, url) else {
+            return;
+        };
+        let candidate = candidate.into_owned();
+        let key = key_of(&candidate);
+        let mut jar = self.lock();
+        // Script cannot replace or expire a protected server cookie.
+        if jar
+            .store
+            .get(&key.0, &key.1, &key.2)
+            .is_some_and(|stored| stored.http_only() == Some(true))
+        {
+            return;
+        }
+        jar.insert_stored(candidate, url);
     }
 
     pub fn len(&self) -> usize {
@@ -366,6 +380,17 @@ mod tests {
         );
         // Script-set cookies are sent with requests like any other.
         assert!(jar.request_header(&url).unwrap().contains("mine=3"));
+    }
+
+    #[test]
+    fn protected_server_values_survive_script_writes() {
+        let jar = CookieJar::new();
+        let url = Url::parse("https://example.test/").unwrap();
+        set(&jar, &url, &["server=original; HttpOnly; Path=/; Secure"]);
+        jar.store_from_script(&url, "server=edited; Path=/; Secure");
+        jar.store_from_script(&url, "server=; Max-Age=0; Path=/; Secure");
+        assert!(jar.script_header(&url).is_empty());
+        assert_eq!(jar.request_header(&url).as_deref(), Some("server=original"));
     }
 
     #[test]
