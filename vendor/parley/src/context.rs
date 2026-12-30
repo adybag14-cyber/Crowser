@@ -71,7 +71,21 @@ impl<B: Brush> LayoutContext<B> {
         features: &[([u8; 4], u16)],
         variations: &[([u8; 4], f32)],
     ) {
-        self.scx.set_face_settings(blob, features, variations);
+        self.set_face_settings_with_slant(blob, features, variations, None);
+    }
+
+    /// Apply variation defaults and an optional inclusive CSS oblique
+    /// angle range (in degrees) to one face. A missing range is auto.
+    pub fn set_face_settings_with_slant(
+        &mut self,
+        blob: u64,
+        features: &[([u8; 4], u16)],
+        variations: &[([u8; 4], f32)],
+        slant: Option<(f32, f32)>,
+    ) {
+        let slant = slant.filter(|&(min, max)| min >= -90.0 && min <= max && max <= 90.0);
+        self.scx
+            .set_face_settings(blob, features, variations, slant);
     }
 
     /// Restrict one registered font resource to sorted, disjoint inclusive ranges.

@@ -25134,3 +25134,78 @@ fn offline_audio_clock_advances_in_quanta_without_padding_the_buffer() {
     ]);
     assert_eq!(out, json!([256, 129, 129]));
 }
+
+#[test]
+fn slant_bounds_are_per_face_and_explicit_coordinates_have_priority() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    // Give the fixture's width-changing axis the registered slant tag.
+    // The visible edge now measures the coordinate in the range 0..1.
+    let mut bytes = include_bytes!("glyph-axis.ttf").to_vec();
+    let axis = bytes.windows(4).position(|v| v == b"WIDE").unwrap();
+    bytes[axis..axis + 4].copy_from_slice(b"slnt");
+    let font = STANDARD.encode(bytes);
+    for (descriptor, edges) in [
+        ("auto", [35, 85, 35, 35, 48, 85]),
+        ("normal", [35, 35, 35, 35, 35, 85]),
+        ("oblique -.5deg 0deg", [35, 60, 35, 35, 48, 85]),
+        ("oblique 0grad -.5deg", [35, 60, 35, 35, 48, 85]),
+        ("oblique -.5deg", [60, 60, 60, 60, 60, 85]),
+        (
+            "oblique -.5deg 0deg;font-style:oblique -92deg",
+            [35, 60, 35, 35, 48, 85],
+        ),
+        (
+            "oblique -.5deg 0deg;font-variation-settings:'slnt' .75",
+            [73, 73, 73, 73, 73, 85],
+        ),
+    ] {
+        let page = format!(
+            r#"<!doctype html><style>@font-face{{font-family:Adjust;src:url(data:font/ttf;base64,{font});font-style:{descriptor}}}body{{margin:0;font:100px/1 Adjust;color:black;font-synthesis:none}}</style><span>A</span><span style="font-style:oblique -1deg">A</span><span style="font-style:oblique 1deg">A</span><span style="font-style:italic">A</span><span style="font-style:oblique -.25deg">A</span><span style="font-variation-settings:'slnt' 1">A</span>"#
+        );
+        let png = run(&["screenshot", "--viewport", "602x105", "--html", &page]);
+        let im = image::load_from_memory(&png).unwrap().to_rgb8();
+        for (index, end) in edges.into_iter().enumerate() {
+            let x = index as u32 * 100;
+            assert!(
+                im.get_pixel(x + end - 2, 40).0[0] < 128,
+                "ink {index} {descriptor}"
+            );
+            assert!(
+                im.get_pixel(x + end + 2, 40).0[0] > 128,
+                "edge {index} {descriptor}"
+            );
+        }
+    }
+}
+
+#[test]
+fn deleting_and_clearing_script_fonts_recompute_live_geometry() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let font = STANDARD.encode(include_bytes!("glyph-axis.ttf"));
+    let expr = r#"(async()=>{
+ const src='url(data:font/ttf;base64,DATA)';
+ const host=document.createElement('div');
+ host.style.cssText='position:absolute;display:block;font:100px/1 ScriptAngle';
+ host.textContent='A';
+ document.body.appendChild(host);
+ const read=()=>Math.round(host.getBoundingClientRect().width);
+ const before=read();
+ const face=new FontFace("ScriptAngle",src);
+ await face.load();
+ document.fonts.add(face);
+ const added=read();
+ const removed=document.fonts.delete(face);
+ const after=read();
+ document.fonts.add(face);
+ const again=read();
+ document.fonts.clear();
+ return [before,added,removed,after,again,read()];
+})()"#
+        .replace("DATA", &font);
+    let values = json(&["eval", "--html", "<!doctype html><body>", "--script", &expr]);
+    assert_ne!(values[0], 100);
+    assert_eq!(
+        values,
+        json!([values[0], 100, true, values[0], 100, values[0]])
+    );
+}

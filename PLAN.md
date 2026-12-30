@@ -1036,9 +1036,9 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [ ] Use the 02:10 UTC request as the start of the additional performance window. Keep the earlier full-suite and timing checkpoint and continue work through 18:10 UTC on December 30.
 - [x] Keep framework bundles, seeds, order balancing, validated output, viewport and all five release settings fixed. Use the same current Blood and Chrome controls. Include all 20 operations and all six process-tree memory workloads.
 - [x] Profile whole-frame execution and count dynamic operations in the independent VM with local diagnostic builds. Target the highest measured costs, including allocation, dispatch, calls, property access and layout.
-- [ ] Test each new path for side effects, reentrancy, fallbacks, collection and exceptions. Keep the original VM available on a failed optimization guard.
-- [ ] Improve rendering and functionality in areas with the largest verified Chrome gaps. Use the full pinned inventory for release-level comparisons and leave failed or unreported results in the denominator.
-- [ ] Keep registration and any release material private drafts and avoid publication or upload.
+- [x] Test each new path for side effects, reentrancy, fallbacks, collection and exceptions. Keep the original VM available on a failed optimization guard.
+- [x] Improve rendering and functionality in areas with the largest verified Chrome gaps. Use the full pinned inventory for release-level comparisons and leave failed or unreported results in the denominator.
+- [x] Keep registration and any release material private drafts and avoid publication or upload.
 
 - [x] Profile the four production bundles with independent VM counters. Test discarded expression lowering against getter reentry, primitive coercion, short circuits and exceptions.
 
@@ -1191,3 +1191,9 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Render every Unicode letter through MCP, compare the blank list with Unicode properties and confirm that the viewer and change report preserve each result’s scope.
 
 - [x] Observe heap reclamation with two live tabs, interrupted waits, a pending promise and verified production applications after a pause.
+
+- [x] Recheck optimized idle memory, variable font bounds, live scripted font removal and independently verified comparisons on the five repeated WPT groups.
+
+- [ ] Close the remaining individual URL gaps against Blood and Chrome on a single build. The dev.89 five-group results do not replace the full inventory on dev.79.
+- [ ] Beat both controls on all 20 framework operations and reduce active process-tree memory across all applications. Keep idle reclamation separate.
+- [ ] Run the dev.91 font paths on macOS hardware and repeat the full inventory and optimized benchmarks after the latest changes.

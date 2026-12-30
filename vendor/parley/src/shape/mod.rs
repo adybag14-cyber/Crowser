@@ -95,6 +95,7 @@ impl Default for ShapeContext {
 
 struct FaceSettings {
     blob: u64,
+    slant: Option<(f32, f32)>,
     features: Vec<FontFeature>,
     variations: Vec<FontVariation>,
 }
@@ -105,17 +106,20 @@ impl ShapeContext {
         blob: u64,
         features: &[([u8; 4], u16)],
         variations: &[([u8; 4], f32)],
+        slant: Option<(f32, f32)>,
     ) {
         use crate::setting::Tag;
-        if features.is_empty() && variations.is_empty() && self.face_settings.is_empty() {
+        let empty = features.is_empty() && variations.is_empty() && slant.is_none();
+        if empty && self.face_settings.is_empty() {
             return;
         }
         self.face_settings.retain(|entry| entry.blob != blob);
-        if features.is_empty() && variations.is_empty() {
+        if empty {
             return;
         }
         self.face_settings.push(FaceSettings {
             blob,
+            slant,
             features: features
                 .iter()
                 .map(|(tag, n)| FontFeature::new(Tag::new(tag), *n))
@@ -163,6 +167,7 @@ impl FaceData {
         &self,
         item: &Item,
         attrs: &fontique::Attributes,
+        slant: Option<(f32, f32)>,
         explicit: Option<&[FontVariation]>,
         out: &mut Vec<FontVariation>,
     ) {
@@ -176,6 +181,22 @@ impl FaceData {
         };
         if self.optical && item.auto_optical_size {
             push(b"opsz", item.size);
+        }
+        if let Some((lo, hi)) = slant {
+            // Restrict only the high-level style. Descriptor variations
+            // and explicit CSS coordinates are applied later in the cascade.
+            if self.italic {
+                push(b"ital", 0.);
+            }
+            if self.slant {
+                let requested = match attrs.style {
+                    FontStyle::Normal => 0.,
+                    FontStyle::Italic => 14.,
+                    FontStyle::Oblique(angle) => angle.unwrap_or(14.),
+                };
+                push(b"slnt", -requested.clamp(lo, hi));
+            }
+            return;
         }
         match attrs.style {
             FontStyle::Italic if self.italic => push(b"ital", 1.0),
@@ -587,11 +608,17 @@ fn shape_item<'a, B: Brush>(
         );
         let supplied = rcx.variations(item.variations);
         let mut variations = Vec::new();
-        shaper_data.defaults(item, &font.attrs, supplied, &mut variations);
         let defaults = scx
             .face_settings
             .iter()
             .find(|f| f.blob == font.font.blob.id());
+        shaper_data.defaults(
+            item,
+            &font.attrs,
+            defaults.and_then(|f| f.slant),
+            supplied,
+            &mut variations,
+        );
         if let Some(face) = defaults {
             for setting in &face.variations {
                 if !supplied
@@ -1062,5 +1089,8 @@ impl PartialEq for SelectedFont {
             && self.font.index == other.font.index
             && self.font.blob.id() == other.font.blob.id()
             && self.font.synthesis == other.font.synthesis
+            // Adjacent spans can produce different slnt values even if
+            // Fontique picked the same resource and synthesis hints.
+            && self.attrs.style == other.attrs.style
     }
 }

@@ -19,11 +19,20 @@ impl WebFonts {
     pub fn stylesheet(&mut self, css: &str, base: &Url, opts: &StyleOptions) {
         self.0.stylesheet(css, base, opts);
     }
-    pub fn load(self, tab: &Tab, job: &Job) -> Arc<Mutex<Fonts>> {
-        if self.0.faces.is_empty() || job.blocked("font") {
+    pub fn load(self, tab: &Tab, job: &Job, document: catpaw_dom::NodeId) -> Arc<Mutex<Fonts>> {
+        if job.blocked("font") {
             return catpaw_text::shared_fonts();
         }
-        let mut fonts = Fonts::new();
+        let active = match &tab.content {
+            crate::page::Content::Live(page) => {
+                catpaw_web::capture_loaded_fonts(page.state(), document)
+            }
+            _ => None,
+        };
+        if self.0.faces.is_empty() && active.is_none() {
+            return catpaw_text::shared_fonts();
+        }
+        let mut fonts = active.unwrap_or_else(Fonts::new);
         let mut remaining = PAGE_LIMIT;
         let mut requests = 0;
         let started = Instant::now();
@@ -61,9 +70,12 @@ impl WebFonts {
                 let id = blob.id();
                 let registered = fonts.font_cx.collection.register_fonts(blob, Some(info));
                 if !registered.is_empty() {
-                    fonts
-                        .layout_cx
-                        .set_face_settings(id, &face.features, &face.variations);
+                    fonts.layout_cx.set_face_settings_with_slant(
+                        id,
+                        &face.features,
+                        &face.variations,
+                        face.slant_range,
+                    );
                     fonts.layout_cx.set_coverage(id, &face.ranges);
                     continue 'family;
                 }

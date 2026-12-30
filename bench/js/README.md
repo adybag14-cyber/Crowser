@@ -284,3 +284,14 @@ node bench/js/idle_framework.mjs "$CROWSER" "$BUNDLES" react react-idle.json
 ```
 
 The second driver updates the same 1,000 keyed records as the timing study. Repeat for preact, vue and svelte. The driver verifies the production bundle hashes, all row values and update geometry before the pause, then checks the values again and validates a restore. The reported measurements include managed heap bytes and process memory in KiB. The pauses exercise automatic collection. Do not compare their durations to the timing study.
+
+For a matched dev.89 and dev.90 comparison, copy each executable into a fresh private tmpfs and check the hashes first. Start a fresh browser per sample, alternating the earlier and later builds for each application and reversing the first build on alternate rounds. The verifier expects four rounds by default, with react, vue, preact and svelte in that order. In round zero start with dev.89 on React and Preact. Name the files `idle-native90-APP-ROUND-BUILD.json` with the lowercase application name, zero-based round number and build number. Then run the graph driver with 45,000 objects in baseline mode on dev.89 and in check, active and pending modes on dev.90. Name these files `idle-native90-graph-MODE.json`.
+
+```sh
+python3 -B bench/js/idle_report.py "$samples" "$output" "$previous" "$current"
+python3 -B bench/js/idle_report.py "$samples" "$output" "$previous" "$current" --check
+```
+
+### Font lifetime in DevTools
+
+Run `node bench/js/font_lifetime.mjs "$CROWSER" tests/glyph-axis.ttf "$PNG_DECODER" result.json` in the same loopback lab. Use the PNG decoder from the interaction fixtures. This test changes the fixture’s axis tag in memory and checks a measurable edge of each glyph. The tab first adds a scripted font, then deletes, adds and clears it. Viewport, expanded and clipped screenshots must agree. A second tab with the same family name must remain unaffected. The second scenario combines the scripted font with a stylesheet face.

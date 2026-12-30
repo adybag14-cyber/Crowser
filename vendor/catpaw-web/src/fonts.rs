@@ -42,6 +42,11 @@ pub struct FontFaceSetObject {
 }
 platform_object!(FontFaceSetObject, FontFaceSet);
 
+enum LiveFace {
+    Stylesheet(Box<(Face, Arc<Vec<u8>>)>),
+    Script(ObjectId),
+}
+
 /// Each document's `fonts`, pinned for the page's lifetime.
 #[derive(Default)]
 pub struct FontSets {
@@ -52,6 +57,7 @@ pub struct FontSets {
     requests: Cell<usize>,
     seen: RefCell<HashSet<u64>>,
     registered: RefCell<HashSet<ObjectId>>,
+    sources: RefCell<Vec<LiveFace>>,
 }
 
 pub(crate) fn collection(page: &PageState) -> Arc<Mutex<Fonts>> {
@@ -103,6 +109,16 @@ fn register(page: &PageState, face: &Face, bytes: Arc<Vec<u8>>) -> bool {
     let mut target = page.fonts.private.borrow_mut();
     let fonts = target.get_or_insert_with(|| Arc::new(Mutex::new(Fonts::new())));
     let mut f = fonts.lock().unwrap_or_else(|e| e.into_inner());
+    if !register_data(&mut f, face, bytes) {
+        return false;
+    }
+    page.fonts
+        .generation
+        .set(page.fonts.generation.get().wrapping_add(1));
+    true
+}
+
+fn register_data(f: &mut Fonts, face: &Face, bytes: Arc<Vec<u8>>) -> bool {
     let family = face.family.trim().trim_matches(['\'', '"']);
     let info = FontInfoOverride {
         family_name: Some(catpaw_style::fonts::family_key(family)),
@@ -118,12 +134,13 @@ fn register(page: &PageState, face: &Face, bytes: Arc<Vec<u8>>) -> bool {
         .register_fonts(blob, Some(info))
         .is_empty();
     if added {
-        f.layout_cx
-            .set_face_settings(id, &face.features, &face.variations);
+        f.layout_cx.set_face_settings_with_slant(
+            id,
+            &face.features,
+            &face.variations,
+            face.slant_range,
+        );
         f.layout_cx.set_coverage(id, &face.ranges);
-        page.fonts
-            .generation
-            .set(page.fonts.generation.get().wrapping_add(1));
     }
     added
 }
@@ -134,31 +151,123 @@ pub(crate) fn style_source(page: &PageState, key: u64, base: &url::Url, text: &s
     }
     let mut parser = WebFonts::default();
     parser.stylesheet(text, base, &crate::media::device(page));
-    for src in parser.faces {
-        if let Some(bytes) = download(page, &src) {
-            register(page, &src, bytes);
+    for mut src in parser.faces {
+        if let Some(bytes) = download(page, &src)
+            && register(page, &src, bytes.clone())
+        {
+            // A data URL may be much larger than the face descriptors.
+            src.sources = Vec::new();
+            page.fonts
+                .sources
+                .borrow_mut()
+                .push(LiveFace::Stylesheet(Box::new((src, bytes))));
         }
     }
+}
+
+fn script_spec(f: &mut FontFaceObject) -> Option<(Face, Arc<Vec<u8>>)> {
+    let data = f.data.clone()?;
+
+    let mut spec = Face {
+        family: f.family.clone(),
+        ..Default::default()
+    };
+    let _ = spec.set_style(&mut cssparser::Parser::new(&f.descriptors.style));
+    spec.apply_descriptors(
+        &f.descriptors.feature_settings,
+        &f.descriptors.variation_settings,
+        &f.descriptors.unicode_range,
+    );
+    Some((spec, data))
+}
+
+/// Rebuild the scripted part of the font collection for an independent
+/// capture layout. Read only this document's current set and reuse decoded
+/// bytes. Do not dispatch loading, run script, or alter the live collection.
+pub fn capture_loaded_fonts(page: &PageState, document: NodeId) -> Option<Fonts> {
+    if !page.config.load_fonts || page.fonts.registered.borrow().is_empty() {
+        return None;
+    }
+    let set = *page.fonts.by_document.borrow().get(&document)?;
+    let ids = page
+        .with::<FontFaceSetObject, _>(set, |s| s.faces.clone())
+        .ok()?;
+    let mut snapshot = None;
+    for id in ids {
+        if !page.fonts.registered.borrow().contains(&id) {
+            continue;
+        }
+        if let Ok(Some((spec, data))) = page.with::<FontFaceObject, _>(id, script_spec) {
+            register_data(snapshot.get_or_insert_with(Fonts::new), &spec, data);
+        }
+    }
+    snapshot
+}
+
+/// A face can belong to more than one FontFaceSet. Drop it from the
+/// renderer only after the last membership goes away. Fontique does not
+/// remove individual resources, so replay the remaining registrations in
+/// order without fetching, decoding or duplicating the font file buffers.
+fn retire(page: &PageState, removed: &[ObjectId]) {
+    if !removed
+        .iter()
+        .any(|id| page.fonts.registered.borrow().contains(id))
+    {
+        return;
+    }
+    let mut live = HashSet::new();
+    for &set in page.fonts.by_document.borrow().values() {
+        let _ = page.with::<FontFaceSetObject, _>(set, |s| live.extend(s.faces.iter().copied()));
+    }
+    let mut registered = page.fonts.registered.borrow_mut();
+    let before = registered.len();
+    registered.retain(|id| live.contains(id));
+    if registered.len() == before {
+        return;
+    }
+    let mut sources = page.fonts.sources.borrow_mut();
+    sources.retain(|source| match source {
+        LiveFace::Stylesheet(_) => true,
+        LiveFace::Script(id) => registered.contains(id),
+    });
+    drop(registered);
+    let mut rebuilt = None;
+    for source in sources.iter() {
+        match source {
+            LiveFace::Stylesheet(data) => {
+                let (spec, bytes) = data.as_ref();
+                register_data(rebuilt.get_or_insert_with(Fonts::new), spec, bytes.clone());
+            }
+            LiveFace::Script(id) => {
+                if let Ok(Some((spec, data))) = page.with::<FontFaceObject, _>(*id, script_spec) {
+                    register_data(rebuilt.get_or_insert_with(Fonts::new), &spec, data);
+                }
+            }
+        }
+    }
+    drop(sources);
+    *page.fonts.private.borrow_mut() = rebuilt.map(|f| Arc::new(Mutex::new(f)));
+    page.fonts
+        .generation
+        .set(page.fonts.generation.get().wrapping_add(1));
+    page.styles
+        .edits
+        .set(page.styles.edits.get().wrapping_add(1));
+    crate::layout::invalidate_resources(page);
 }
 
 fn activate(cx: &Cx<'_>, id: ObjectId) {
     if !cx.page.config.load_fonts || cx.page.fonts.registered.borrow().contains(&id) {
         return;
     }
-    if let Ok((spec, Some(bytes))) = face(cx, id, |f| {
-        let mut spec = Face {
-            family: f.family.clone(),
-            ..Default::default()
-        };
-        spec.apply_descriptors(
-            &f.descriptors.feature_settings,
-            &f.descriptors.variation_settings,
-            &f.descriptors.unicode_range,
-        );
-        (spec, f.data.clone())
-    }) {
+    if let Ok(Some((spec, bytes))) = face(cx, id, script_spec) {
         if register(cx.page, &spec, bytes) {
             cx.page.fonts.registered.borrow_mut().insert(id);
+            cx.page
+                .fonts
+                .sources
+                .borrow_mut()
+                .push(LiveFace::Script(id));
             cx.page
                 .styles
                 .edits
@@ -347,13 +456,15 @@ impl web::FontFaceSetImpl for Web {
             s.faces.len() != before
         })?;
         if removed {
+            retire(cx.page, &[font]);
             cx.unpin(font);
         }
         Ok(removed)
     }
 
     fn clear(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<()> {
-        let faces = set(cx, this, std::mem::take)?.faces;
+        let faces = set(cx, this, |s| std::mem::take(&mut s.faces))?;
+        retire(cx.page, &faces);
         for face in faces {
             cx.unpin(face);
         }

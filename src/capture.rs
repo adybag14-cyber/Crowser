@@ -212,7 +212,7 @@ pub fn paint(
                 }
             }
         }
-        let fonts = web_fonts.load(tab, j);
+        let fonts = web_fonts.load(tab, j, d.document());
         styles.set_fonts(&fonts, 0);
         let backgrounds = std::cell::RefCell::new(std::collections::HashMap::new());
         let background_size = std::cell::Cell::new(0usize);

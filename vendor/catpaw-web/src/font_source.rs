@@ -14,6 +14,7 @@ pub struct Face {
     pub sources: Vec<Url>,
     pub weight: Option<FontWeight>,
     pub style: Option<FontStyle>,
+    pub slant_range: Option<(f32, f32)>,
     pub features: Vec<([u8; 4], u16)>,
     pub ranges: Vec<(u32, u32)>,
     pub variations: Vec<([u8; 4], f32)>,
@@ -106,7 +107,55 @@ fn variation(p: &mut Parser<'_>) -> Result<f32, ParseError<()>> {
     }
 }
 
+fn oblique_angle(p: &mut Parser<'_>) -> Result<f32, ParseError<()>> {
+    let Token::Dimension { value, unit, .. } = p.next()? else {
+        return Err(ParseError::unexpected_token());
+    };
+    let degrees = match unit.to_ascii_lowercase().as_str() {
+        "deg" => *value,
+        "rad" => value.to_degrees(),
+        "grad" => *value * 0.9,
+        "turn" => *value * 360.0,
+        _ => return Err(ParseError::unexpected_token()),
+    };
+    if !(-90.0..=90.0).contains(&degrees) {
+        return Err(ParseError::unexpected_token());
+    }
+    Ok(degrees)
+}
+
 impl Face {
+    /// Store CSS degrees here. The OpenType slnt axis uses the opposite sign.
+    /// Parse the full descriptor before replacing a preceding valid declaration.
+    pub(super) fn set_style(&mut self, p: &mut Parser<'_>) -> Result<(), ParseError<()>> {
+        let (style, range) = match p.expect_ident()?.to_ascii_lowercase().as_str() {
+            "auto" => (None, None),
+            "normal" => (Some(FontStyle::Normal), Some((0., 0.))),
+            "italic" => (Some(FontStyle::Italic), None),
+            "oblique" => {
+                let a = if p.is_exhausted() {
+                    14.
+                } else {
+                    oblique_angle(p)?
+                };
+                let b = if p.is_exhausted() {
+                    a
+                } else {
+                    oblique_angle(p)?
+                };
+                let (lo, hi) = (a.min(b), a.max(b));
+                (
+                    Some(FontStyle::Oblique(Some(14.0_f32.clamp(lo, hi)))),
+                    Some((lo, hi)),
+                )
+            }
+            _ => return Err(ParseError::unexpected_token()),
+        };
+        p.expect_exhausted()?;
+        self.style = style;
+        self.slant_range = range;
+        Ok(())
+    }
     pub(super) fn apply_descriptors(&mut self, features: &str, variations: &str, ranges: &str) {
         if let Ok(ranges) = unicode_ranges(&mut Parser::new(ranges)) {
             self.ranges = ranges;
@@ -168,14 +217,7 @@ fn descriptor(p: &mut Parser<'_>, face: &mut Face, base: &Url) -> Result<(), Par
             };
             face.weight = Some(FontWeight::new(weight));
         }
-        "font-style" => {
-            face.style = match p.expect_ident()?.to_ascii_lowercase().as_str() {
-                "normal" => Some(FontStyle::Normal),
-                "italic" => Some(FontStyle::Italic),
-                "oblique" => Some(FontStyle::Oblique(None)),
-                _ => None,
-            };
-        }
+        "font-style" => face.set_style(p)?,
         _ => {}
     }
     while p.next().is_ok() {}

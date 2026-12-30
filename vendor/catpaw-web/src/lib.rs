@@ -47,6 +47,7 @@ pub mod overlays;
 pub use file_api::{cloned_file_list, message_blob_bytes, read_sync, snapshot_files};
 pub mod font_source;
 mod fonts;
+pub use fonts::capture_loaded_fonts;
 mod forms;
 mod fragment;
 pub mod frames;
