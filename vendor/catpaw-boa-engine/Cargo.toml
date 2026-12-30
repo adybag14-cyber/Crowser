@@ -85,6 +85,7 @@ intl = [
     "dep:icu_segmenter",
     "dep:icu_decimal",
     "dep:icu_experimental",
+    "dep:flate2",
     "dep:writeable",
     "dep:sys-locale",
     "dep:yoke",
@@ -233,6 +234,10 @@ version = "~2.3.0"
 features = ["serde"]
 optional = true
 default-features = false
+
+[dependencies.flate2]
+version = "1"
+optional = true
 
 [dependencies.icu_experimental]
 version = "=0.6.0"

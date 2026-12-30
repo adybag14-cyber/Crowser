@@ -1119,3 +1119,7 @@ Crowser exchanges bytes between a page-visible ArrayBuffer and the interpreter s
 ### Locale preferences
 
 The native Intl.Locale methods expose calendars, collations, hour cycles, numbering systems, regional time zones, text direction and week information. Calendar aliases and valid first-day overrides are normalized while preserving the option access order. The record stores longer primary languages separately from ICU’s narrow language field. Direct string representations and canonical locale lists preserve the complete tag. Service-specific ICU data lookups still use the undetermined-language fallback for an unregistered extended language. CLDR table generation checks the three archive digests and compares the local license files.
+
+### Localized label data
+
+Intl.DisplayNames uses ICU to label scripts, languages and territories. A separate compiled CLDR table supplies localized currency, calendar and date-field labels for 766 locale identifiers. Each formatter decodes only its own category and locale, with identical data blocks shared on disk and a bounded weak cache for live maps. The 670,312-byte payload embeds in the executable. Regeneration validates the three archive digests and CLDR licenses. The currency list includes historical names exposed by the same source.

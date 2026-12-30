@@ -81,8 +81,10 @@ macro_rules! impl_service_preferences {
 mod catalogue;
 pub(crate) mod collator;
 pub(crate) mod date_time_format;
+mod display_names;
 mod duration_format;
 pub(crate) mod list_format;
+pub(crate) use display_names::DisplayNames;
 pub(crate) use duration_format::DurationFormat;
 mod relative_time_format;
 mod time_format;
@@ -154,6 +156,15 @@ impl IntrinsicObject for Intl {
                     .duration_format()
                     .constructor(),
                 DurationFormat::ATTRIBUTE,
+            )
+            .static_property(
+                DisplayNames::NAME,
+                realm
+                    .intrinsics()
+                    .constructors()
+                    .display_names()
+                    .constructor(),
+                DisplayNames::ATTRIBUTE,
             )
             .static_property(
                 ListFormat::NAME,

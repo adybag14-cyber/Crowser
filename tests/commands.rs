@@ -18417,3 +18417,127 @@ fn locale_retains_long_primary_languages_and_reports_numbering_preferences() {
         ])
     );
 }
+
+#[test]
+fn display_names_use_language_region_script_and_localized_field_data() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (() => {
+         const of=(type,code,language="en",options={})=>new Intl.DisplayNames(language,{type,...options}).of(code);
+         const region=of("region","us");
+         const dateName=of("dateTimeField","month","fr");
+         const currency=of("currency","usd");
+         const calendar=of("calendar","gregory");
+         const names=new Intl.DisplayNames("de",{type:"language",languageDisplay:"standard"});
+         return [region,of("script","latn"),of("language","fr"),dateName,currency,calendar,
+          of("calendar","islamicc")===of("calendar","islamic-civil"),
+          of("calendar","nonknown"),of("currency","ZZA","en",{fallback:"none"})===undefined,
+          Object.keys(names.resolvedOptions()),names.resolvedOptions().languageDisplay,names.of("en-US").includes("Englisch")];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            "United States",
+            "Latin",
+            "French",
+            "mois",
+            "US Dollar",
+            "Gregorian Calendar",
+            true,
+            "nonknown",
+            true,
+            ["locale", "style", "type", "fallback", "languageDisplay"],
+            "standard",
+            true
+        ])
+    );
+}
+
+#[test]
+fn display_names_validate_before_fallback_and_observe_option_order() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (() => {
+         const seen=[];
+         const opts=new Proxy({type:"region"},{get(o,key){seen.push(String(key));return o[key]}});
+         const d=new Intl.DisplayNames("en",opts);
+         const result=[seen,d.resolvedOptions().languageDisplay===undefined];
+         for(const f of [
+           ()=>new Intl.DisplayNames("en",{}),
+           ()=>new Intl.DisplayNames("en",{type:"language"}).of("en-US-u-ca-gregory"),
+           ()=>d.of("USA"),()=>new Intl.DisplayNames("en",{type:"script"}).of("abc"),
+           ()=>new Intl.DisplayNames("fr",{type:"currency"}).of("US1"),
+           ()=>new Intl.DisplayNames("es",{type:"dateTimeField"}).of("dow"),
+           ()=>Intl.DisplayNames.prototype.of.call({},"US")
+         ]){
+           try{f();result.push(false)}catch(e){result.push(e.name)}
+         }
+         return result;
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            [
+                "localeMatcher",
+                "style",
+                "type",
+                "fallback",
+                "languageDisplay"
+            ],
+            true,
+            "TypeError",
+            "RangeError",
+            "RangeError",
+            "RangeError",
+            "RangeError",
+            "RangeError",
+            "TypeError"
+        ])
+    );
+}
+
+#[test]
+fn supported_values_match_currency_names_and_canonical_unicode_extensions() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (() => {
+         const c=Intl.supportedValuesOf("currency"), tz=Intl.supportedValuesOf("timeZone");
+         const names=new Intl.DisplayNames("en",{type:"currency",fallback:"none"});
+         return [c.length>200,c.includes("ADP"),typeof names.of("ADP"),tz.includes("Etc/GMT-1"),tz.includes("Etc/GMT+12"),
+           Intl.getCanonicalLocales(["de-u-ks-primary","zh-u-tz-cnckg","en-u-ms-imperial","und-t-m0-names"])];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            true,
+            true,
+            "string",
+            true,
+            true,
+            [
+                "de-u-ks-level1",
+                "zh-u-tz-cnsha",
+                "en-u-ms-uksystem",
+                "und-t-m0-prprname"
+            ]
+        ])
+    );
+}

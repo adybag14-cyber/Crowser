@@ -365,7 +365,7 @@ impl BuiltInConstructor for Locale {
             .locale_canonicalizer()?
             .canonicalize(tag);
 
-        canonicalize_calendar(tag);
+        canonicalize_extensions(tag);
         let locale = JsObject::from_proto_and_data_with_shared_shape(
             context.root_shape(),
             prototype,

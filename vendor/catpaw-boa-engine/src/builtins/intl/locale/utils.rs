@@ -163,23 +163,39 @@ pub(super) fn locale_from_value(tag: &JsValue, context: &mut Context) -> JsResul
             _ => {}
         }
     }
-    canonicalize_calendar(&mut tag);
+    canonicalize_extensions(&mut tag);
     Ok(LocaleRecord { tag, extended })
 }
 
-pub(super) fn canonicalize_calendar(tag: &mut Locale) {
-    if let Some(ca) = tag
-        .extensions
-        .unicode
-        .keywords
-        .get_mut(&icu_locale::extensions_unicode_key!("ca"))
-    {
-        let name = match ca.to_string().as_str() {
-            "islamicc" => "islamic-civil",
-            "ethiopic-amete-alem" => "ethioaa",
-            _ => return,
-        };
-        *ca = name.parse().expect("Unicode calendar alias");
+pub(super) fn canonicalize_extensions(tag: &mut Locale) {
+    use super::super::catalogue::{TRANSFORM_ALIASES, UNICODE_ALIASES};
+    let fields = &mut tag.extensions.unicode.keywords;
+    if !fields.is_empty() {
+        let keys: Vec<_> = fields.iter().map(|(k, _)| *k).collect();
+        for key in keys {
+            let Some(value) = fields.get_mut(&key) else {
+                continue;
+            };
+            let raw = value.to_string();
+            if let Ok(pos) = UNICODE_ALIASES
+                .binary_search_by_key(&(key.as_str(), raw.as_str()), |&(k, item, _)| (k, item))
+            {
+                *value = UNICODE_ALIASES[pos]
+                    .2
+                    .parse()
+                    .expect("CLDR Unicode extension alias");
+            }
+        }
+    }
+    let fields = &mut tag.extensions.transform.fields;
+    if !fields.is_empty() {
+        for &(key, alias, canonical) in TRANSFORM_ALIASES {
+            let key: icu_locale::extensions::transform::Key =
+                key.parse().expect("CLDR transform key");
+            if fields.get(&key).is_some_and(|v| v.to_string() == alias) {
+                fields.set(key, canonical.parse().expect("CLDR transform alias"));
+            }
+        }
     }
 }
 
