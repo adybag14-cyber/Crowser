@@ -1,0 +1,1375 @@
+{
+  "runs": 12,
+  "warmup": 1,
+  "utc": "2026-12-30T07:55:33.963Z",
+  "manifest": {
+    "lock": "8bcf0d28fdcdf0b14db14d86820f68842e34886bc3af8600ba8bd1451ce17f6b",
+    "generator": "51d32a552b934c2ac67f9118218e4eded1798d21f64bd42795e35547b1c2d001",
+    "entries": [
+      {
+        "id": "react",
+        "version": "18.3.1",
+        "bytes": 143284,
+        "script": "f8d9017dfb3446da0d6862e4bc8c2b3b1a4c40e96864ec0ee0f977768439470c",
+        "html": "9b6a5173ac3460ded61f243753f1eee04e6f96d21cc8845abc9b7afb034cfeec"
+      },
+      {
+        "id": "preact",
+        "version": "10.28.2",
+        "bytes": 11335,
+        "script": "f10e561c47eb2de00200d64a3b7c367abda9ba20e75526a23ffcb1cd395ba9b5",
+        "html": "9b6a5173ac3460ded61f243753f1eee04e6f96d21cc8845abc9b7afb034cfeec"
+      },
+      {
+        "id": "vue",
+        "version": "3.0.0",
+        "bytes": 50649,
+        "script": "46befa045e6da7c1879ef3c5f4729dcaba21d65a28d02575706d218724c2a351",
+        "html": "9b6a5173ac3460ded61f243753f1eee04e6f96d21cc8845abc9b7afb034cfeec"
+      },
+      {
+        "id": "svelte",
+        "version": "5.63.0",
+        "bytes": 72180,
+        "script": "bead4a06b23a32b97713eeff54b69c4fbd530aff2fc68bf4f79c9824c51a137c",
+        "html": "9b6a5173ac3460ded61f243753f1eee04e6f96d21cc8845abc9b7afb034cfeec"
+      }
+    ]
+  },
+  "browsers": {
+    "crowser": {
+      "product": "Crowser/0.3.2-dev.49",
+      "sha256": "0e921344493c3eeeadb9145478067792d836f015ab9cc291a9b459f1340226bd",
+      "flags": []
+    },
+    "blood": {
+      "product": "Chrome/151.0.0.0",
+      "sha256": "6cd83be6e387386ed6bb9106ce8cf79604e10cb27baed76771a5b1b610de897b",
+      "flags": []
+    },
+    "chrome": {
+      "product": "HeadlessChrome/151.0.7922.108",
+      "sha256": "7b719beae531fa7a2d17e07e7f3482052e0e35c4ef763eb5d5c0761a73cd4010",
+      "flags": [
+        "--headless=new",
+        "--no-sandbox",
+        "--disable-gpu",
+        "--disable-lcd-text",
+        "--font-render-hinting=slight",
+        "--hide-scrollbars",
+        "--disable-back-forward-cache"
+      ]
+    }
+  },
+  "orders": [
+    [
+      "crowser",
+      "blood",
+      "chrome"
+    ],
+    [
+      "blood",
+      "chrome",
+      "crowser"
+    ],
+    [
+      "chrome",
+      "crowser",
+      "blood"
+    ],
+    [
+      "chrome",
+      "blood",
+      "crowser"
+    ],
+    [
+      "blood",
+      "crowser",
+      "chrome"
+    ],
+    [
+      "crowser",
+      "chrome",
+      "blood"
+    ]
+  ],
+  "cpu": "Intel(R) Core(TM) i9-10980HK CPU @ 2.40GHz",
+  "platform": "linux",
+  "node": "v24.24.0",
+  "transport": "7badc057f9931d8a003a6e457a3235bdc3b21c7f3d79233cc30d3ffe8e8890d9",
+  "driver": "ade809ac143b35fdcdf1d17b17466b6d45d56db7640f6167096679b1b3b710f1",
+  "scenarios": [
+    {
+      "id": "react",
+      "samples": [
+        {
+          "seed": 182,
+          "ns": {
+            "crowser": {
+              "load": 318923334,
+              "update": 213629348,
+              "move": 162807055,
+              "filter": 115169065,
+              "restore": 256638393
+            },
+            "blood": {
+              "load": 108438925,
+              "update": 103301671,
+              "move": 61387148,
+              "filter": 41920224,
+              "restore": 82759656
+            },
+            "chrome": {
+              "load": 161348450,
+              "update": 27051457,
+              "move": 19032929,
+              "filter": 23929786,
+              "restore": 27388554
+            }
+          }
+        },
+        {
+          "seed": 253,
+          "ns": {
+            "blood": {
+              "load": 144979398,
+              "update": 89844193,
+              "move": 63158533,
+              "filter": 41091131,
+              "restore": 80611276
+            },
+            "chrome": {
+              "load": 167041500,
+              "update": 28244447,
+              "move": 25598670,
+              "filter": 27965649,
+              "restore": 24368081
+            },
+            "crowser": {
+              "load": 369660282,
+              "update": 195646045,
+              "move": 140319342,
+              "filter": 96201337,
+              "restore": 240933040
+            }
+          }
+        },
+        {
+          "seed": 324,
+          "ns": {
+            "chrome": {
+              "load": 150506951,
+              "update": 20318718,
+              "move": 24305482,
+              "filter": 16263254,
+              "restore": 18896230
+            },
+            "crowser": {
+              "load": 302689788,
+              "update": 162068548,
+              "move": 196933637,
+              "filter": 100072404,
+              "restore": 203333779
+            },
+            "blood": {
+              "load": 125651876,
+              "update": 80465280,
+              "move": 59466468,
+              "filter": 42195323,
+              "restore": 78682296
+            }
+          }
+        },
+        {
+          "seed": 395,
+          "ns": {
+            "chrome": {
+              "load": 131957719,
+              "update": 28528745,
+              "move": 22927695,
+              "filter": 16604251,
+              "restore": 17761041
+            },
+            "blood": {
+              "load": 151756443,
+              "update": 79177692,
+              "move": 77675705,
+              "filter": 33154004,
+              "restore": 71980520
+            },
+            "crowser": {
+              "load": 346716271,
+              "update": 178814768,
+              "move": 163568158,
+              "filter": 96147999,
+              "restore": 211702458
+            }
+          }
+        },
+        {
+          "seed": 466,
+          "ns": {
+            "blood": {
+              "load": 155071866,
+              "update": 106550270,
+              "move": 76928441,
+              "filter": 48821191,
+              "restore": 67056663
+            },
+            "crowser": {
+              "load": 297708387,
+              "update": 174867820,
+              "move": 200049706,
+              "filter": 83798555,
+              "restore": 206227929
+            },
+            "chrome": {
+              "load": 136581298,
+              "update": 26417871,
+              "move": 25560581,
+              "filter": 22307622,
+              "restore": 23109612
+            }
+          }
+        },
+        {
+          "seed": 537,
+          "ns": {
+            "crowser": {
+              "load": 380407159,
+              "update": 178471477,
+              "move": 170061443,
+              "filter": 110992359,
+              "restore": 218377249
+            },
+            "chrome": {
+              "load": 143054789,
+              "update": 23356602,
+              "move": 28686657,
+              "filter": 19616534,
+              "restore": 19652534
+            },
+            "blood": {
+              "load": 122993558,
+              "update": 67213131,
+              "move": 77471744,
+              "filter": 34692306,
+              "restore": 63317464
+            }
+          }
+        },
+        {
+          "seed": 608,
+          "ns": {
+            "blood": {
+              "load": 121564471,
+              "update": 96820681,
+              "move": 100915046,
+              "filter": 34724006,
+              "restore": 66563437
+            },
+            "chrome": {
+              "load": 139222022,
+              "update": 27303769,
+              "move": 36443892,
+              "filter": 17197255,
+              "restore": 19230337
+            },
+            "crowser": {
+              "load": 307527600,
+              "update": 174060129,
+              "move": 178854750,
+              "filter": 106460079,
+              "restore": 221905279
+            }
+          }
+        },
+        {
+          "seed": 679,
+          "ns": {
+            "chrome": {
+              "load": 137991305,
+              "update": 24741886,
+              "move": 34529201,
+              "filter": 18755738,
+              "restore": 22145008
+            },
+            "crowser": {
+              "load": 339837160,
+              "update": 202986845,
+              "move": 232657987,
+              "filter": 121805847,
+              "restore": 250399736
+            },
+            "blood": {
+              "load": 126334009,
+              "update": 72194876,
+              "move": 98301951,
+              "filter": 44497116,
+              "restore": 90113122
+            }
+          }
+        },
+        {
+          "seed": 750,
+          "ns": {
+            "chrome": {
+              "load": 127137602,
+              "update": 28362555,
+              "move": 38546367,
+              "filter": 18893737,
+              "restore": 23389798
+            },
+            "blood": {
+              "load": 130974169,
+              "update": 86365354,
+              "move": 107569271,
+              "filter": 48041785,
+              "restore": 70368193
+            },
+            "crowser": {
+              "load": 273098344,
+              "update": 149956306,
+              "move": 236027964,
+              "filter": 92050506,
+              "restore": 208488002
+            }
+          }
+        },
+        {
+          "seed": 821,
+          "ns": {
+            "blood": {
+              "load": 122290645,
+              "update": 69433301,
+              "move": 114144916,
+              "filter": 52500948,
+              "restore": 88347639
+            },
+            "crowser": {
+              "load": 383898193,
+              "update": 197273400,
+              "move": 300459613,
+              "filter": 113666410,
+              "restore": 242668386
+            },
+            "chrome": {
+              "load": 157193432,
+              "update": 30873332,
+              "move": 45700202,
+              "filter": 19235033,
+              "restore": 21697711
+            }
+          }
+        },
+        {
+          "seed": 892,
+          "ns": {
+            "crowser": {
+              "load": 333317498,
+              "update": 162958582,
+              "move": 217016312,
+              "filter": 102940604,
+              "restore": 183270705
+            },
+            "chrome": {
+              "load": 144935240,
+              "update": 26932266,
+              "move": 49879967,
+              "filter": 20772519,
+              "restore": 24677285
+            },
+            "blood": {
+              "load": 120199255,
+              "update": 81897088,
+              "move": 148232711,
+              "filter": 46127199,
+              "restore": 64229442
+            }
+          }
+        },
+        {
+          "seed": 963,
+          "ns": {
+            "crowser": {
+              "load": 358310187,
+              "update": 188361164,
+              "move": 255362682,
+              "filter": 104455193,
+              "restore": 203456435
+            },
+            "blood": {
+              "load": 129449876,
+              "update": 96183365,
+              "move": 138679997,
+              "filter": 32856015,
+              "restore": 73047066
+            },
+            "chrome": {
+              "load": 170072425,
+              "update": 28193956,
+              "move": 57475502,
+              "filter": 20296924,
+              "restore": 25943475
+            }
+          }
+        }
+      ],
+      "errors": {}
+    },
+    {
+      "id": "preact",
+      "samples": [
+        {
+          "seed": 182,
+          "ns": {
+            "crowser": {
+              "load": 227439234,
+              "update": 152520415,
+              "move": 249662132,
+              "filter": 123064183,
+              "restore": 192772050
+            },
+            "blood": {
+              "load": 82710749,
+              "update": 57924374,
+              "move": 148024156,
+              "filter": 64829212,
+              "restore": 107274127
+            },
+            "chrome": {
+              "load": 97851913,
+              "update": 18535632,
+              "move": 39434242,
+              "filter": 20404615,
+              "restore": 22387297
+            }
+          }
+        },
+        {
+          "seed": 253,
+          "ns": {
+            "blood": {
+              "load": 75517515,
+              "update": 57230980,
+              "move": 115681551,
+              "filter": 72083247,
+              "restore": 120372309
+            },
+            "chrome": {
+              "load": 107436527,
+              "update": 15679658,
+              "move": 35491678,
+              "filter": 17479742,
+              "restore": 19629222
+            },
+            "crowser": {
+              "load": 195412129,
+              "update": 121776597,
+              "move": 295336925,
+              "filter": 122875887,
+              "restore": 219542612
+            }
+          }
+        },
+        {
+          "seed": 324,
+          "ns": {
+            "chrome": {
+              "load": 112480082,
+              "update": 21250008,
+              "move": 41160327,
+              "filter": 18732031,
+              "restore": 16811848
+            },
+            "crowser": {
+              "load": 199525394,
+              "update": 146123578,
+              "move": 234347681,
+              "filter": 136465465,
+              "restore": 218668222
+            },
+            "blood": {
+              "load": 105971441,
+              "update": 61980640,
+              "move": 134517884,
+              "filter": 51073139,
+              "restore": 100076396
+            }
+          }
+        },
+        {
+          "seed": 395,
+          "ns": {
+            "chrome": {
+              "load": 100722373,
+              "update": 16040208,
+              "move": 39058633,
+              "filter": 17204394,
+              "restore": 19641565
+            },
+            "blood": {
+              "load": 85557078,
+              "update": 45847652,
+              "move": 157252623,
+              "filter": 49094514,
+              "restore": 76725784
+            },
+            "crowser": {
+              "load": 227130488,
+              "update": 170112069,
+              "move": 316550223,
+              "filter": 126062295,
+              "restore": 229747960
+            }
+          }
+        },
+        {
+          "seed": 466,
+          "ns": {
+            "blood": {
+              "load": 120841059,
+              "update": 54652148,
+              "move": 139284839,
+              "filter": 69040277,
+              "restore": 120478763
+            },
+            "crowser": {
+              "load": 218566495,
+              "update": 134818293,
+              "move": 241283224,
+              "filter": 153902267,
+              "restore": 255484357
+            },
+            "chrome": {
+              "load": 100369311,
+              "update": 15989161,
+              "move": 31223029,
+              "filter": 17572647,
+              "restore": 17969144
+            }
+          }
+        },
+        {
+          "seed": 537,
+          "ns": {
+            "crowser": {
+              "load": 214711634,
+              "update": 128076288,
+              "move": 242872891,
+              "filter": 128008689,
+              "restore": 215048034
+            },
+            "chrome": {
+              "load": 107396369,
+              "update": 14277176,
+              "move": 28934849,
+              "filter": 17050852,
+              "restore": 26703269
+            },
+            "blood": {
+              "load": 91389307,
+              "update": 55112122,
+              "move": 95500772,
+              "filter": 61761465,
+              "restore": 90523915
+            }
+          }
+        },
+        {
+          "seed": 608,
+          "ns": {
+            "blood": {
+              "load": 93931886,
+              "update": 54283429,
+              "move": 94771478,
+              "filter": 51247060,
+              "restore": 92320079
+            },
+            "chrome": {
+              "load": 119366170,
+              "update": 20417765,
+              "move": 31143984,
+              "filter": 26477306,
+              "restore": 16946456
+            },
+            "crowser": {
+              "load": 230224864,
+              "update": 121370118,
+              "move": 210492081,
+              "filter": 162243947,
+              "restore": 222883286
+            }
+          }
+        },
+        {
+          "seed": 679,
+          "ns": {
+            "chrome": {
+              "load": 97261427,
+              "update": 16814749,
+              "move": 22566298,
+              "filter": 19776623,
+              "restore": 17200446
+            },
+            "crowser": {
+              "load": 192601874,
+              "update": 153022028,
+              "move": 212976792,
+              "filter": 129455241,
+              "restore": 256540203
+            },
+            "blood": {
+              "load": 81665868,
+              "update": 45188496,
+              "move": 118288640,
+              "filter": 53026126,
+              "restore": 74531933
+            }
+          }
+        },
+        {
+          "seed": 750,
+          "ns": {
+            "chrome": {
+              "load": 110852808,
+              "update": 17037247,
+              "move": 19967522,
+              "filter": 18803232,
+              "restore": 18409735
+            },
+            "blood": {
+              "load": 89291001,
+              "update": 48538066,
+              "move": 80859577,
+              "filter": 55329205,
+              "restore": 103009379
+            },
+            "crowser": {
+              "load": 262823150,
+              "update": 146911587,
+              "move": 179859492,
+              "filter": 148526773,
+              "restore": 297053345
+            }
+          }
+        },
+        {
+          "seed": 821,
+          "ns": {
+            "blood": {
+              "load": 99864808,
+              "update": 48937562,
+              "move": 66450906,
+              "filter": 52378133,
+              "restore": 102076188
+            },
+            "crowser": {
+              "load": 225514587,
+              "update": 165737020,
+              "move": 166513898,
+              "filter": 162498230,
+              "restore": 211101950
+            },
+            "chrome": {
+              "load": 110151340,
+              "update": 18247157,
+              "move": 19026651,
+              "filter": 20623939,
+              "restore": 25677500
+            }
+          }
+        },
+        {
+          "seed": 892,
+          "ns": {
+            "crowser": {
+              "load": 236224655,
+              "update": 146011559,
+              "move": 153887698,
+              "filter": 131864771,
+              "restore": 271655280
+            },
+            "chrome": {
+              "load": 106762267,
+              "update": 15271481,
+              "move": 18149859,
+              "filter": 17521464,
+              "restore": 21367733
+            },
+            "blood": {
+              "load": 103055095,
+              "update": 45201747,
+              "move": 66001085,
+              "filter": 62141416,
+              "restore": 94560262
+            }
+          }
+        },
+        {
+          "seed": 963,
+          "ns": {
+            "crowser": {
+              "load": 250245549,
+              "update": 128961594,
+              "move": 147742149,
+              "filter": 132571867,
+              "restore": 241901916
+            },
+            "blood": {
+              "load": 95807654,
+              "update": 54827673,
+              "move": 47827528,
+              "filter": 54258678,
+              "restore": 94243367
+            },
+            "chrome": {
+              "load": 93656971,
+              "update": 16463472,
+              "move": 12654302,
+              "filter": 16110175,
+              "restore": 19574447
+            }
+          }
+        }
+      ],
+      "errors": {}
+    },
+    {
+      "id": "vue",
+      "samples": [
+        {
+          "seed": 182,
+          "ns": {
+            "crowser": {
+              "load": 179060808,
+              "update": 88813461,
+              "move": 88932583,
+              "filter": 56299720,
+              "restore": 113360632
+            },
+            "blood": {
+              "load": 71803760,
+              "update": 56892814,
+              "move": 43709249,
+              "filter": 27667715,
+              "restore": 41765870
+            },
+            "chrome": {
+              "load": 117526990,
+              "update": 12140175,
+              "move": 17755717,
+              "filter": 16569329,
+              "restore": 17408121
+            }
+          }
+        },
+        {
+          "seed": 253,
+          "ns": {
+            "blood": {
+              "load": 85415719,
+              "update": 51717067,
+              "move": 57748505,
+              "filter": 47698509,
+              "restore": 78882488
+            },
+            "chrome": {
+              "load": 125447208,
+              "update": 16748228,
+              "move": 20894585,
+              "filter": 20850086,
+              "restore": 17360522
+            },
+            "crowser": {
+              "load": 183933206,
+              "update": 116872997,
+              "move": 128773975,
+              "filter": 80054277,
+              "restore": 139186668
+            }
+          }
+        },
+        {
+          "seed": 324,
+          "ns": {
+            "chrome": {
+              "load": 116945597,
+              "update": 15182244,
+              "move": 30151990,
+              "filter": 20548689,
+              "restore": 14642250
+            },
+            "crowser": {
+              "load": 175903391,
+              "update": 98960782,
+              "move": 96521308,
+              "filter": 58763196,
+              "restore": 115409413
+            },
+            "blood": {
+              "load": 68626694,
+              "update": 36851121,
+              "move": 38230907,
+              "filter": 24020453,
+              "restore": 55489330
+            }
+          }
+        },
+        {
+          "seed": 395,
+          "ns": {
+            "chrome": {
+              "load": 108297587,
+              "update": 11456582,
+              "move": 27917213,
+              "filter": 25815435,
+              "restore": 17352522
+            },
+            "blood": {
+              "load": 81652061,
+              "update": 42138067,
+              "move": 51882967,
+              "filter": 34982841,
+              "restore": 49678290
+            },
+            "crowser": {
+              "load": 195725689,
+              "update": 95198622,
+              "move": 103160141,
+              "filter": 61537168,
+              "restore": 123947326
+            }
+          }
+        },
+        {
+          "seed": 466,
+          "ns": {
+            "blood": {
+              "load": 85305424,
+              "update": 42457264,
+              "move": 41671972,
+              "filter": 35228438,
+              "restore": 55682628
+            },
+            "crowser": {
+              "load": 157472583,
+              "update": 74314837,
+              "move": 106624205,
+              "filter": 63827745,
+              "restore": 129901467
+            },
+            "chrome": {
+              "load": 133838727,
+              "update": 14842547,
+              "move": 30292289,
+              "filter": 17676918,
+              "restore": 14816648
+            }
+          }
+        },
+        {
+          "seed": 537,
+          "ns": {
+            "crowser": {
+              "load": 151621614,
+              "update": 73955659,
+              "move": 92245601,
+              "filter": 63507751,
+              "restore": 118489075
+            },
+            "chrome": {
+              "load": 108076264,
+              "update": 12246294,
+              "move": 29763343,
+              "filter": 19367033,
+              "restore": 14900371
+            },
+            "blood": {
+              "load": 81561195,
+              "update": 41828238,
+              "move": 47176792,
+              "filter": 27022366,
+              "restore": 50230965
+            }
+          }
+        },
+        {
+          "seed": 608,
+          "ns": {
+            "blood": {
+              "load": 65859231,
+              "update": 36808181,
+              "move": 51615054,
+              "filter": 30717334,
+              "restore": 39200761
+            },
+            "chrome": {
+              "load": 101475422,
+              "update": 13406184,
+              "move": 28589053,
+              "filter": 21687312,
+              "restore": 19442832
+            },
+            "crowser": {
+              "load": 220319695,
+              "update": 78914618,
+              "move": 119398268,
+              "filter": 62740158,
+              "restore": 119238869
+            }
+          }
+        },
+        {
+          "seed": 679,
+          "ns": {
+            "chrome": {
+              "load": 99523039,
+              "update": 10461210,
+              "move": 18090644,
+              "filter": 18325542,
+              "restore": 22878502
+            },
+            "crowser": {
+              "load": 250342538,
+              "update": 127236701,
+              "move": 128548090,
+              "filter": 68893805,
+              "restore": 130845870
+            },
+            "blood": {
+              "load": 93485693,
+              "update": 51744553,
+              "move": 58443695,
+              "filter": 37602676,
+              "restore": 51450756
+            }
+          }
+        },
+        {
+          "seed": 750,
+          "ns": {
+            "chrome": {
+              "load": 111340839,
+              "update": 15689765,
+              "move": 21018819,
+              "filter": 14519675,
+              "restore": 13238986
+            },
+            "blood": {
+              "load": 67773615,
+              "update": 40189953,
+              "move": 41682740,
+              "filter": 30775035,
+              "restore": 48634881
+            },
+            "crowser": {
+              "load": 201713961,
+              "update": 72012479,
+              "move": 94994381,
+              "filter": 82099892,
+              "restore": 143064266
+            }
+          }
+        },
+        {
+          "seed": 821,
+          "ns": {
+            "blood": {
+              "load": 73018370,
+              "update": 36874082,
+              "move": 35879991,
+              "filter": 43177028,
+              "restore": 48198284
+            },
+            "crowser": {
+              "load": 159996621,
+              "update": 60373980,
+              "move": 101100629,
+              "filter": 52828045,
+              "restore": 120787260
+            },
+            "chrome": {
+              "load": 121869451,
+              "update": 14416376,
+              "move": 25721278,
+              "filter": 20985219,
+              "restore": 21249817
+            }
+          }
+        },
+        {
+          "seed": 892,
+          "ns": {
+            "crowser": {
+              "load": 200972575,
+              "update": 101836371,
+              "move": 95443412,
+              "filter": 80937000,
+              "restore": 120025560
+            },
+            "chrome": {
+              "load": 117298377,
+              "update": 11000332,
+              "move": 16214400,
+              "filter": 18726385,
+              "restore": 20378174
+            },
+            "blood": {
+              "load": 85619172,
+              "update": 40663049,
+              "move": 45050823,
+              "filter": 30881410,
+              "restore": 36485875
+            }
+          }
+        },
+        {
+          "seed": 963,
+          "ns": {
+            "crowser": {
+              "load": 155785040,
+              "update": 77376723,
+              "move": 108116834,
+              "filter": 77348923,
+              "restore": 125416128
+            },
+            "blood": {
+              "load": 85231376,
+              "update": 39475657,
+              "move": 35897479,
+              "filter": 44795824,
+              "restore": 56517452
+            },
+            "chrome": {
+              "load": 115430690,
+              "update": 16083201,
+              "move": 14649410,
+              "filter": 21988065,
+              "restore": 20149476
+            }
+          }
+        }
+      ],
+      "errors": {}
+    },
+    {
+      "id": "svelte",
+      "samples": [
+        {
+          "seed": 182,
+          "ns": {
+            "crowser": {
+              "load": 266147465,
+              "update": 25542244,
+              "move": 31963904,
+              "filter": 23797254,
+              "restore": 99017292
+            },
+            "blood": {
+              "load": 88055359,
+              "update": 13098119,
+              "move": 10407236,
+              "filter": 11398529,
+              "restore": 24521449
+            },
+            "chrome": {
+              "load": 133632280,
+              "update": 8492548,
+              "move": 12990321,
+              "filter": 16717398,
+              "restore": 19382181
+            }
+          }
+        },
+        {
+          "seed": 253,
+          "ns": {
+            "blood": {
+              "load": 97920499,
+              "update": 14088913,
+              "move": 9694940,
+              "filter": 10803734,
+              "restore": 30100615
+            },
+            "chrome": {
+              "load": 131772791,
+              "update": 12199725,
+              "move": 14586711,
+              "filter": 17224995,
+              "restore": 30920810
+            },
+            "crowser": {
+              "load": 245813893,
+              "update": 16299600,
+              "move": 17962990,
+              "filter": 23134158,
+              "restore": 106349548
+            }
+          }
+        },
+        {
+          "seed": 324,
+          "ns": {
+            "chrome": {
+              "load": 125004833,
+              "update": 8010251,
+              "move": 12854422,
+              "filter": 13894815,
+              "restore": 24064552
+            },
+            "crowser": {
+              "load": 269264650,
+              "update": 21092971,
+              "move": 27155569,
+              "filter": 20730518,
+              "restore": 111588024
+            },
+            "blood": {
+              "load": 89296319,
+              "update": 9862214,
+              "move": 11382200,
+              "filter": 8236428,
+              "restore": 26502368
+            }
+          }
+        },
+        {
+          "seed": 395,
+          "ns": {
+            "chrome": {
+              "load": 125315449,
+              "update": 10173814,
+              "move": 17300055,
+              "filter": 17835650,
+              "restore": 21242322
+            },
+            "blood": {
+              "load": 80685423,
+              "update": 16525062,
+              "move": 13212889,
+              "filter": 17942849,
+              "restore": 25805083
+            },
+            "crowser": {
+              "load": 293121442,
+              "update": 15923466,
+              "move": 20412529,
+              "filter": 21215222,
+              "restore": 80553724
+            }
+          }
+        },
+        {
+          "seed": 466,
+          "ns": {
+            "blood": {
+              "load": 97228185,
+              "update": 10842609,
+              "move": 10345714,
+              "filter": 7145840,
+              "restore": 32499228
+            },
+            "crowser": {
+              "load": 302602965,
+              "update": 19784934,
+              "move": 32886925,
+              "filter": 20901825,
+              "restore": 106837805
+            },
+            "chrome": {
+              "load": 134226476,
+              "update": 11017708,
+              "move": 19629535,
+              "filter": 14143282,
+              "restore": 18182648
+            }
+          }
+        },
+        {
+          "seed": 537,
+          "ns": {
+            "crowser": {
+              "load": 260524419,
+              "update": 23314105,
+              "move": 27129273,
+              "filter": 19204839,
+              "restore": 94530308
+            },
+            "chrome": {
+              "load": 119194902,
+              "update": 12182898,
+              "move": 21649319,
+              "filter": 15109074,
+              "restore": 22742910
+            },
+            "blood": {
+              "load": 114176445,
+              "update": 9813718,
+              "move": 11523504,
+              "filter": 8792226,
+              "restore": 24300697
+            }
+          }
+        },
+        {
+          "seed": 608,
+          "ns": {
+            "blood": {
+              "load": 128564224,
+              "update": 15096973,
+              "move": 11573103,
+              "filter": 11509704,
+              "restore": 31843733
+            },
+            "chrome": {
+              "load": 128928322,
+              "update": 8065032,
+              "move": 21462420,
+              "filter": 18960341,
+              "restore": 18323847
+            },
+            "crowser": {
+              "load": 234929035,
+              "update": 16605462,
+              "move": 33024024,
+              "filter": 30537145,
+              "restore": 117311119
+            }
+          }
+        },
+        {
+          "seed": 679,
+          "ns": {
+            "chrome": {
+              "load": 149847948,
+              "update": 10078115,
+              "move": 19089640,
+              "filter": 19479837,
+              "restore": 27633269
+            },
+            "crowser": {
+              "load": 367022033,
+              "update": 23458204,
+              "move": 32884225,
+              "filter": 25056490,
+              "restore": 116330728
+            },
+            "blood": {
+              "load": 116327629,
+              "update": 12777993,
+              "move": 13023792,
+              "filter": 12116199,
+              "restore": 34236314
+            }
+          }
+        },
+        {
+          "seed": 750,
+          "ns": {
+            "chrome": {
+              "load": 137776350,
+              "update": 10977908,
+              "move": 12867192,
+              "filter": 13798585,
+              "restore": 20073733
+            },
+            "blood": {
+              "load": 95467403,
+              "update": 14416780,
+              "move": 8712927,
+              "filter": 13611386,
+              "restore": 24504395
+            },
+            "crowser": {
+              "load": 235585333,
+              "update": 23427304,
+              "move": 27623569,
+              "filter": 23565704,
+              "restore": 117940916
+            }
+          }
+        },
+        {
+          "seed": 821,
+          "ns": {
+            "blood": {
+              "load": 80616228,
+              "update": 11528404,
+              "move": 9347222,
+              "filter": 13523187,
+              "restore": 29228256
+            },
+            "crowser": {
+              "load": 239449303,
+              "update": 16159365,
+              "move": 22360612,
+              "filter": 16623760,
+              "restore": 95708397
+            },
+            "chrome": {
+              "load": 124937653,
+              "update": 12310097,
+              "move": 21389021,
+              "filter": 18508345,
+              "restore": 42385845
+            }
+          }
+        },
+        {
+          "seed": 892,
+          "ns": {
+            "crowser": {
+              "load": 267879853,
+              "update": 21015924,
+              "move": 21716618,
+              "filter": 32264129,
+              "restore": 109720380
+            },
+            "chrome": {
+              "load": 124254159,
+              "update": 11503104,
+              "move": 10682010,
+              "filter": 14093082,
+              "restore": 28815658
+            },
+            "blood": {
+              "load": 88171661,
+              "update": 11470304,
+              "move": 9637719,
+              "filter": 11061107,
+              "restore": 31305338
+            }
+          }
+        },
+        {
+          "seed": 963,
+          "ns": {
+            "crowser": {
+              "load": 264603783,
+              "update": 21479520,
+              "move": 17065657,
+              "filter": 16995058,
+              "restore": 93693215
+            },
+            "blood": {
+              "load": 85785282,
+              "update": 13708685,
+              "move": 9985916,
+              "filter": 7314538,
+              "restore": 31822534
+            },
+            "chrome": {
+              "load": 121947079,
+              "update": 10796409,
+              "move": 10171515,
+              "filter": 13317188,
+              "restore": 19550536
+            }
+          }
+        }
+      ],
+      "errors": {}
+    }
+  ]
+}

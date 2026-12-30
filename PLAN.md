@@ -1103,3 +1103,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Verify accessible image bounds against a live AT-SPI client and expose form, disclosure, status and MathML semantics.
 
 - [x] Exercise native AT-SPI editing, multi-selection, Unicode, state events, invalid positions and excluded fields on a private desktop.
+
+- [x] Compare the property-cache, JS call and DOM storage changes on optimized builds, measure individual regions of process memory, and retain all regressions and inconclusive intervals in the evidence.
