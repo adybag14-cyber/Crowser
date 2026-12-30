@@ -1085,3 +1085,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Support live SVG numeric and list properties and compare all 107 SVG type URLs to the pinned reference inventory.
 
 - [x] Implement native SVG time control and sampled animation for live values, geometry and screenshots. Compare upstream types and animation pilots and five static scene renders.
+
+- [x] Recheck the optimized VM and nested layout together with two alternating Crowser comparisons, current external controls, full browser-tree PSS and unaltered application tests.
