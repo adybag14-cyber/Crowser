@@ -92,6 +92,8 @@ enum Step {
     Read(Reg, Reg, usize),
     Binary(Opcode, Reg, Reg, Reg),
     Not(Reg),
+    TypeTest(Reg, Reg, u8),
+    TypeBranch(Reg, u8, usize),
     Branch(Reg, bool, usize),
     IntBranch(Reg, Opcode, i8, bool, usize),
     NullBranch(Reg, bool, bool, usize),
@@ -123,6 +125,23 @@ impl Program {
         let raw = |address: Address| address.as_u32() as usize;
         for (pc, opcode, inst) in InstructionIterator::new(&code.bytecode) {
             offsets.try_push((pc, steps.len())).ok()?;
+            if let I::GetArgumentRange {
+                index,
+                first,
+                count,
+            } = inst
+            {
+                if steps.len() + usize::from(count) > MAX_STEPS {
+                    return None;
+                }
+                for i in 0..u32::from(count) {
+                    steps.push(Step::Arg(
+                        (u32::from(first) + i).into(),
+                        usize::from(index) + i as usize,
+                    ));
+                }
+                continue;
+            }
             if let I::GetArgumentPair {
                 index,
                 first,
@@ -173,6 +192,12 @@ impl Program {
                 | I::LessThanOrEq { dst, lhs, rhs }
                 | I::GreaterThan { dst, lhs, rhs }
                 | I::GreaterThanOrEq { dst, lhs, rhs } => Step::Binary(opcode, dst, lhs, rhs),
+                I::TestType { dst, value, tag } => Step::TypeTest(dst, value, tag),
+                I::JumpIfType {
+                    address,
+                    value,
+                    tag,
+                } => Step::TypeBranch(value, tag, raw(address)),
                 I::LogicalNot { value } => Step::Not(value),
                 I::JumpIfFalse { address, value } | I::LogicalAnd { address, value } => {
                     Step::Branch(value, false, raw(address))
@@ -213,7 +238,8 @@ impl Program {
             return None;
         }
         for (i, step) in steps.iter_mut().enumerate() {
-            if let Step::Jump(target)
+            if let Step::TypeBranch(_, _, target)
+            | Step::Jump(target)
             | Step::Branch(_, _, target)
             | Step::IntBranch(_, _, _, _, target)
             | Step::NullBranch(_, _, _, target) = step
@@ -296,6 +322,15 @@ impl Program {
                 Step::Binary(op, dst, a, b) => {
                     regs[usize::from(dst)] =
                         Self::binary(op, &regs[usize::from(a)], &regs[usize::from(b)])?
+                }
+                Step::TypeTest(dst, value, tag) => {
+                    regs[usize::from(dst)] =
+                        super::opcode::type_test(&regs[usize::from(value)], tag).into()
+                }
+                Step::TypeBranch(reg, tag, target) => {
+                    if super::opcode::type_test(&regs[usize::from(reg)], tag) {
+                        pc = target;
+                    }
                 }
                 Step::Not(r) => regs[usize::from(r)] = (!regs[usize::from(r)].to_boolean()).into(),
                 Step::Branch(r, test, target) => {

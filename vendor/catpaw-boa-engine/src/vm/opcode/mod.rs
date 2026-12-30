@@ -510,6 +510,65 @@ macro_rules! generate_opcodes {
     }
 }
 
+// Bit zero reverses the predicate. Keep the literal-null tests separate
+// from typeof "object" and "undefined" so null never coerces its peer.
+pub(crate) const NULL_STRICT: u8 = 16;
+pub(crate) const NULL_LOOSE: u8 = 18;
+const TYPE_NAMES: [&str; 8] = [
+    "undefined",
+    "object",
+    "function",
+    "string",
+    "number",
+    "boolean",
+    "bigint",
+    "symbol",
+];
+
+pub(crate) fn type_test_code(name: &crate::JsString, negate: bool) -> Option<u8> {
+    let id = TYPE_NAMES.iter().position(|text| name == *text)?;
+    Some((id as u8) * 2 + u8::from(negate))
+}
+
+#[inline]
+pub(super) fn type_test(value: &crate::JsValue, tag: u8) -> bool {
+    let result = match tag & !1 {
+        NULL_STRICT => value.is_null(),
+        NULL_LOOSE => value.equal_without_conversion(&crate::JsValue::null()) == Some(true),
+        _ => value.type_of() == TYPE_NAMES[usize::from(tag >> 1)],
+    };
+    result ^ (tag & 1 != 0)
+}
+
+struct TestType;
+impl TestType {
+    #[inline(always)]
+    fn operation((dst, value, tag): (RegisterOperand, RegisterOperand, u8), context: &mut Context) {
+        let result = type_test(context.vm.get_register(value.into()), tag);
+        context.vm.set_register(dst.into(), result.into());
+    }
+}
+impl Operation for TestType {
+    const NAME: &'static str = "TestType";
+    const INSTRUCTION: &'static str = "INST - TestType";
+    const COST: u8 = 3;
+}
+
+struct JumpIfType;
+impl JumpIfType {
+    #[inline(always)]
+    fn operation((address, value, tag): (Address, RegisterOperand, u8), context: &mut Context) {
+        if type_test(context.vm.get_register(value.into()), tag) {
+            context.vm.frame_mut().pc = address.into();
+        }
+    }
+}
+impl Operation for JumpIfType {
+    const NAME: &'static str = "JumpIfType";
+    const INSTRUCTION: &'static str = "INST - JumpIfType";
+    const COST: u8 = 3;
+}
+
 /// Keep short, frequent instruction sequences in the synchronous loop.
 /// Only consume an instruction after checking its exact opcode at the
 /// current PC. The handler still decodes operands and advances the PC.
@@ -584,6 +643,7 @@ pub(crate) fn dispatch_sync(
         Opcode::GetName => handle_get_name(context, pc),
         Opcode::GetArgument => handle_get_argument(context, pc),
         Opcode::GetArgumentPair => handle_get_argument_pair(context, pc),
+        Opcode::GetArgumentRange => handle_get_argument_range(context, pc),
         Opcode::PushRegisterPair => handle_push_register_pair(context, pc),
         Opcode::PushFromRegister => handle_push_from_register(context, pc),
         Opcode::PopIntoRegister => handle_pop_into_register(context, pc),
@@ -2333,12 +2393,12 @@ generate_opcodes! {
     Reserved31 => Reserved,
     /// Reserved [`Opcode`].
     Reserved32 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved33 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved34 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved35 => Reserved,
+    /// Branch on a static typeof comparison.
+    JumpIfType { address:Address, value:RegisterOperand, tag:u8 },
+    /// Test a value against a static typeof tag.
+    TestType { dst:RegisterOperand, value:RegisterOperand, tag:u8 },
+    /// Move a bounded contiguous run of simple parameters into registers.
+    GetArgumentRange { index:IndexOperand, first:RegisterOperand, count:u8 },
     /// Select a case by strict equality against literal keys.
     SwitchLiteral { value:RegisterOperand, index:IndexOperand },
     /// A bitwise operation with a literal integer right-hand operand.

@@ -496,6 +496,14 @@ impl CodeBlock {
                 mask,
                 nonzero,
             } => format!("value:{value}, mask:{mask}, nonzero:{nonzero}, address:{address}"),
+            Instruction::TestType { dst, value, tag } => {
+                format!("dst:{dst}, value:{value}, tag:{tag}")
+            }
+            Instruction::JumpIfType {
+                address,
+                value,
+                tag,
+            } => format!("address:{address}, value:{value}, tag:{tag}"),
             Instruction::JumpIfInteger {
                 address,
                 value,
@@ -566,6 +574,11 @@ impl CodeBlock {
                 binding_index,
                 callee,
             } => format!("binding_index:{binding_index}, callee:{callee}"),
+            Instruction::GetArgumentRange {
+                index,
+                first,
+                count,
+            } => format!("index:{index}, first:{first}, count:{count}"),
             Instruction::GetArgumentPair {
                 index,
                 first,
@@ -974,10 +987,7 @@ impl CodeBlock {
             | Instruction::Reserved29
             | Instruction::Reserved30
             | Instruction::Reserved31
-            | Instruction::Reserved32
-            | Instruction::Reserved33
-            | Instruction::Reserved34
-            | Instruction::Reserved35 => unreachable!("Reserved opcodes are unreachable"),
+            | Instruction::Reserved32 => unreachable!("Reserved opcodes are unreachable"),
         }
     }
 }

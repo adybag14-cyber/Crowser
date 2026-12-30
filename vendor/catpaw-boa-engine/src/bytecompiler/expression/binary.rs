@@ -24,6 +24,39 @@ impl ByteCompiler<'_> {
                 });
             }
             BinaryOp::Relational(op) => {
+                use crate::vm::opcode::{NULL_LOOSE, NULL_STRICT};
+                use boa_ast::expression::literal::LiteralKind;
+                let test = match op {
+                    RelationalOp::Equal => Some(NULL_LOOSE),
+                    RelationalOp::NotEqual => Some(NULL_LOOSE | 1),
+                    RelationalOp::StrictEqual => Some(NULL_STRICT),
+                    RelationalOp::StrictNotEqual => Some(NULL_STRICT | 1),
+                    _ => None,
+                };
+                if let Some(test) = test {
+                    let is_null = |expr: &Expression| matches!(expr.flatten(),Expression::Literal(v) if matches!(v.kind(),LiteralKind::Null));
+                    let input = if is_null(binary.rhs()) {
+                        Some(binary.lhs())
+                    } else if is_null(binary.lhs()) {
+                        Some(binary.rhs())
+                    } else {
+                        None
+                    };
+                    if let Some(input) = input {
+                        self.compile_expr_operand(input, |compiler, value| {
+                            compiler
+                                .bytecode
+                                .emit_test_type(dst.variable(), value, test)
+                        });
+                        return;
+                    }
+                }
+                if let Some((target, tag)) = self.type_comparison(op, binary) {
+                    self.compile_type_input(target, |compiler, value| {
+                        compiler.bytecode.emit_test_type(dst.variable(), value, tag);
+                    });
+                    return;
+                }
                 self.compile_expr_operand(binary.lhs(), |self_, lhs| {
                     self_.compile_binary_relational(op, binary.rhs(), dst, lhs);
                 });

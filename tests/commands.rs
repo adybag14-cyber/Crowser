@@ -20173,3 +20173,244 @@ fn discarded_logical_branch_keeps_a_value_when_the_result_escapes() {
         ])
     );
 }
+
+#[test]
+fn contiguous_parameters_handle_defaults_duplicates_rest_and_missing_values() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (()=>{
+         function args(a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r) {
+           return [a,d,p,q,r];
+         }
+         function mixed(a,b,c,d=a+b+c,e,f,g,...rest){
+           return [d,e,g,rest.join(",")];
+         }
+         function duplicate(a,b,a,c,d,e){return [a,b,c,d,e]}
+         function captured(a,b,c,d,e,f){return [a,()=>b,c,d,e,f]}
+         const closure=captured(1,2,3,4,5,6);
+         return [args(0,1),args(...Array.from({length:19},(_,i)=>i)),
+           mixed(1,2,3,undefined,5,6,7,8,9),duplicate(1,2,3,4,5,6),
+           closure[1](),closure[5]];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            [0, null, null, null, null],
+            [0, 3, 15, 16, 17],
+            [6, 5, 7, "8,9"],
+            [3, 2, 4, 5, 6],
+            2,
+            6
+        ])
+    );
+}
+
+#[test]
+fn ordinary_and_constructed_parameter_batches_keep_arguments_and_rest_identity() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (()=>{
+         function Together(a,b,c,d,e){
+           return [a,b,c,d,e,arguments[4],arguments.length];
+         }
+         function mapped(a,b,c,d,e) {arguments[3]=50;e=60;return [a,d,arguments[4]]}
+         function Point(a,b,c,d,e){this.fields=[a,b,c,d,e]}
+         class Derived extends Point {}
+         function f(a,b,c,d){ return a+b+c+d; }
+         return [Together(1,2,3,4,5,6),mapped(1,2,3,4,5),
+           new Derived(1,2,3,4,5).fields, new Point(2).fields,
+           f.call(null,1,2,3,4),f.bind(null,2,3)(4,5)];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            [1, 2, 3, 4, 5, 5, 6],
+            [1, 50, 60],
+            [1, 2, 3, 4, 5],
+            [2, null, null, null, null],
+            10,
+            14
+        ])
+    );
+}
+
+#[test]
+fn fresh_locals_do_not_inherit_recycled_parameter_or_iterator_temporaries() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (()=>{
+         function f(a,b,c,d,e,...args) {
+           var x,y,z;
+           const cold=[x,y,z];
+           x=a; y=b; z=c;
+           return [cold,[x,y,z],args.length];
+         }
+         function g({x},[b],c,d,e,f){
+           var unused;
+           return [x,b,e,unused===undefined];
+         }
+         let error;
+         try{(function(a,b,c,d=e,e=10){})(1,2,3)}catch(e){error=e.name}
+         return [f("a","b","c",1,2,3),f(1,2,3),g({x:1},[5],7,8,9,10),error];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            [[null, null, null], ["a", "b", "c"], 1],
+            [[null, null, null], [1, 2, 3], 0],
+            [1, 5, 9, true],
+            "ReferenceError"
+        ])
+    );
+}
+
+#[test]
+fn typeof_literal_checks_read_once_and_preserve_identifier_errors() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (()=>{
+         const errors=[];
+         const seen=[];
+         function typed(o){
+           if(typeof o.item==="number")return 1;
+           return "string"===typeof o.item?2:0;
+         }
+         const obj={get item(){seen.push("r");return "x"}};
+         const x=typed(obj),y=typed({item:2});
+         function blocked(){return typeof later==="undefined";let later}
+         try{blocked()}catch(e){errors.push(e.name)}
+         const noName=typeof undeclaredLocalForTypeof==="undefined";
+         let threw=false;
+         try{if(typeof ({get x(){throw 9}}).x!=="object")seen.push("bad")}catch(e){threw=e===9}
+         return [x,y,seen,errors,noName,threw];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([2, 1, ["r", "r"], ["ReferenceError"], true, true])
+    );
+}
+
+#[test]
+fn typeof_comparison_specialization_handles_tags_either_order_and_mixed_control() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (()=>{
+         function compare(x){
+           const flags=[typeof x==="undefined","object"===typeof x,typeof x=="function",
+               "number"==typeof x,typeof x==="string","bigint"==typeof x,typeof x==="symbol",typeof x=="boolean"];
+           let count=0;
+           if (typeof x!=="undefined"&&typeof x!=="object")count++;
+           if ("function"!=typeof x || typeof x==="bigint")count+=2;
+           return [flags.indexOf(true),count];
+         }
+         return [undefined,null,{},()=>{},2,NaN,"string",1n,Symbol(),false].map(compare);
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            [0, 2],
+            [1, 2],
+            [1, 2],
+            [2, 1],
+            [3, 3],
+            [3, 3],
+            [4, 3],
+            [5, 3],
+            [6, 3],
+            [7, 3]
+        ])
+    );
+}
+
+#[test]
+fn typeof_checks_see_live_shadowed_values_and_reentrant_property_access() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (()=>{
+         let k=0;
+         function flip(flag){
+           let slot=1;
+           const record={get value(){k++;slot=flag?true:"str";return slot}};
+           const was=typeof slot==="number";
+           const ok=typeof record.value==="boolean";
+           return [was,ok,typeof slot==="string"];
+         }
+         const f=x=>typeof x==="string";
+         return [flip(true),flip(false),k,["a",null,3].map(f),typeof null==="null"];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            [true, true, false],
+            [true, false, true],
+            2,
+            [true, false, false],
+            false
+        ])
+    );
+}
+
+#[test]
+fn null_comparison_results_preserve_ordinary_name_errors_and_avoid_coercion() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (()=>{
+         const obj={valueOf(){throw 0},toString(){throw 1}};
+         function classify(x){return [null===x,x!==null,null==x,x!=null]}
+         let error;
+         try{const flag=missingForNullCheck==null}catch(e){error=e.name}
+         return [classify(undefined),classify(null),classify(obj),classify(0),error];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            [false, true, true, false],
+            [true, false, true, false],
+            [false, true, false, true],
+            [false, true, false, true],
+            "ReferenceError"
+        ])
+    );
+}

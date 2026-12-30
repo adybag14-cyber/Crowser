@@ -1421,6 +1421,63 @@ impl<'ctx> ByteCompiler<'ctx> {
         }
     }
 
+    /// Compare a typeof expression to a string literal without storing
+    /// either string in a register. Match the operand in either order.
+    fn type_comparison<'b>(
+        &self,
+        op: RelationalOp,
+        binary: &'b Binary,
+    ) -> Option<(&'b Expression, u8)> {
+        use boa_ast::expression::{literal::LiteralKind, operator::unary::UnaryOp};
+        let negate = match op {
+            RelationalOp::StrictEqual | RelationalOp::Equal => false,
+            RelationalOp::StrictNotEqual | RelationalOp::NotEqual => true,
+            _ => return None,
+        };
+        let (target, literal) = match (binary.lhs().flatten(), binary.rhs().flatten()) {
+            (Expression::Unary(test), Expression::Literal(l))
+            | (Expression::Literal(l), Expression::Unary(test))
+                if test.op() == UnaryOp::TypeOf =>
+            {
+                (test.target().flatten(), l)
+            }
+            _ => return None,
+        };
+        let LiteralKind::String(sym) = literal.kind() else {
+            return None;
+        };
+        let name = sym.to_js_string(self.interner());
+        let tag = crate::vm::opcode::type_test_code(&name, negate)?;
+        Some((target, tag))
+    }
+
+    fn compile_type_input(
+        &mut self,
+        expr: &Expression,
+        f: impl FnOnce(&mut Self, RegisterOperand),
+    ) {
+        if let Expression::Identifier(ident) = expr {
+            if !self.in_with
+                && let Some(reg) = self.local_operand(expr)
+            {
+                f(self, reg);
+                return;
+            }
+            // A non-existent name is allowed under typeof. The existing
+            // binding opcode still rejects lexical reads before initialization.
+            let binding = self
+                .lexical_scope
+                .get_identifier_reference(self.resolve_identifier_expect(*ident));
+            let index = self.get_binding(&binding);
+            let value = self.register_allocator.alloc();
+            self.emit_binding_access(BindingAccessOpcode::GetNameOrUndefined, &index, &value);
+            f(self, value.variable());
+            self.register_allocator.dealloc(value);
+        } else {
+            self.compile_expr_operand(expr, f);
+        }
+    }
+
     fn try_fused_comparison_branch(
         &mut self,
         op: RelationalOp,
@@ -1432,6 +1489,20 @@ impl<'ctx> ByteCompiler<'ctx> {
         use RelationalOp::{Equal, NotEqual, StrictEqual, StrictNotEqual};
         use boa_ast::expression::literal::LiteralKind;
 
+        if hoisted.is_none()
+            && let Some((target, tag)) = self.type_comparison(op, binary)
+        {
+            let mut index = Self::DUMMY_ADDRESS;
+            self.compile_type_input(target, |c, reg| {
+                index = c.next_opcode_location();
+                c.bytecode.emit_jump_if_type(
+                    Self::DUMMY_ADDRESS,
+                    reg,
+                    if expected { tag } else { tag ^ 1 },
+                );
+            });
+            return Some(Label { index });
+        }
         if matches!(op, StrictEqual | StrictNotEqual | Equal | NotEqual) {
             let is_null = |e: &Expression| matches!(e.flatten(),Expression::Literal(l) if matches!(l.kind(),LiteralKind::Null));
             let other = if is_null(binary.lhs()) {

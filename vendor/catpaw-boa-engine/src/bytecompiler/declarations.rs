@@ -372,6 +372,20 @@ pub(crate) fn prepare_eval_declaration_instantiation(
 }
 
 impl ByteCompiler<'_> {
+    fn parameter_run(&mut self, start: u32, first: u32, count: u8) {
+        match count {
+            0 => {}
+            1 => self.bytecode.emit_get_argument(start.into(), first.into()),
+            2 => {
+                self.bytecode
+                    .emit_get_argument_pair(start.into(), first.into(), (first + 1).into())
+            }
+            _ => self
+                .bytecode
+                .emit_get_argument_range(start.into(), first.into(), count),
+        }
+    }
+
     /// `GlobalDeclarationInstantiation ( script, env )`
     ///
     /// More information:
@@ -1046,7 +1060,7 @@ impl ByteCompiler<'_> {
         //    a. Perform ? IteratorBindingInitialization of formals with arguments iteratorRecord and undefined.
         // 26. Else,
         //    a. Perform ? IteratorBindingInitialization of formals with arguments iteratorRecord and env.
-        let mut pending: Option<(u32, u32)> = None;
+        let mut pending: Option<(u32, u32, u8)> = None;
         for (i, parameter) in formals.as_ref().iter().enumerate() {
             // A plain, non-captured parameter is already a register. Load
             // directly into that slot, keeping defaults (including TDZ),
@@ -1060,21 +1074,19 @@ impl ByteCompiler<'_> {
                 if binding.local()
                     && let super::BindingKind::Local(Some(dst)) = self.insert_binding(binding)
                 {
-                    if let Some((position, first)) = pending.take() {
-                        self.bytecode.emit_get_argument_pair(
-                            position.into(),
-                            first.into(),
-                            dst.into(),
-                        );
-                    } else {
-                        pending = Some((i as u32, dst));
+                    if let Some((position, first, count)) = pending.take() {
+                        if count < 16 && first + u32::from(count) == dst {
+                            pending = Some((position, first, count + 1));
+                            continue;
+                        }
+                        self.parameter_run(position, first, count);
                     }
+                    pending = Some((i as u32, dst, 1));
                     continue;
                 }
             }
-            if let Some((position, first)) = pending.take() {
-                self.bytecode
-                    .emit_get_argument(position.into(), first.into());
+            if let Some((position, first, count)) = pending.take() {
+                self.parameter_run(position, first, count);
             }
             let value = self.register_allocator.alloc();
             if parameter.is_rest_param() {
@@ -1106,9 +1118,8 @@ impl ByteCompiler<'_> {
             self.register_allocator.dealloc(value);
         }
 
-        if let Some((position, first)) = pending {
-            self.bytecode
-                .emit_get_argument(position.into(), first.into());
+        if let Some((position, first, count)) = pending {
+            self.parameter_run(position, first, count);
         }
         if generator {
             if self.is_async() {
@@ -1122,85 +1133,91 @@ impl ByteCompiler<'_> {
         // 27. If hasParameterExpressions is false, then
         // 28. Else,
         #[allow(unused_variables, unused_mut)]
-        let (mut instantiated_var_names, mut variable_scope) =
-            if let Some(scope) = scopes.parameters_scope() {
-                // a. NOTE: A separate Environment Record is needed to ensure that closures created by
-                //          expressions in the formal parameter list do not have
-                //          visibility of declarations in the function body.
-                // b. Let varEnv be NewDeclarativeEnvironment(env).
-                // c. Set the VariableEnvironment of calleeContext to varEnv.
-                drop(self.push_declarative_scope(Some(scope)));
+        let (mut instantiated_var_names, mut variable_scope) = if let Some(scope) =
+            scopes.parameters_scope()
+        {
+            // a. NOTE: A separate Environment Record is needed to ensure that closures created by
+            //          expressions in the formal parameter list do not have
+            //          visibility of declarations in the function body.
+            // b. Let varEnv be NewDeclarativeEnvironment(env).
+            // c. Set the VariableEnvironment of calleeContext to varEnv.
+            drop(self.push_declarative_scope(Some(scope)));
 
-                let mut variable_scope = self.lexical_scope.clone();
+            let mut variable_scope = self.lexical_scope.clone();
 
-                // d. Let instantiatedVarNames be a new empty List.
-                let mut instantiated_var_names = Vec::new();
+            // d. Let instantiatedVarNames be a new empty List.
+            let mut instantiated_var_names = Vec::new();
 
-                // e. For each element n of varNames, do
-                for n in var_names {
-                    // i. If instantiatedVarNames does not contain n, then
-                    if !instantiated_var_names.contains(&n) {
-                        // 1. Append n to instantiatedVarNames.
-                        instantiated_var_names.push(n);
+            // e. For each element n of varNames, do
+            for n in var_names {
+                // i. If instantiatedVarNames does not contain n, then
+                if !instantiated_var_names.contains(&n) {
+                    // 1. Append n to instantiatedVarNames.
+                    instantiated_var_names.push(n);
 
-                        let n_string = n.to_js_string(self.interner());
+                    let n_string = n.to_js_string(self.interner());
 
-                        // 2. Perform ! varEnv.CreateMutableBinding(n, false).
-                        let binding = variable_scope
+                    // 2. Perform ! varEnv.CreateMutableBinding(n, false).
+                    let binding = variable_scope
+                        .get_binding_reference(&n_string)
+                        .expect("must have binding");
+
+                    let value = self.register_allocator.alloc();
+                    // 3. If parameterBindings does not contain n, or if functionNames contains n, then
+                    if !parameter_bindings.contains(&n) || function_names.contains(&n) {
+                        // a. Let initialValue be undefined.
+                        self.bytecode.emit_store_undefined(value.variable());
+                    }
+                    // 4. Else,
+                    else {
+                        // a. Let initialValue be ! env.GetBindingValue(n, false).
+                        //
+                        // `env` holds the parameters: the scope outside
+                        // varEnv, not varEnv itself, whose binding for `n`
+                        // is the one being initialized here.
+                        let binding = scope
+                            .outer()
+                            .expect("varEnv is inside the parameter scope")
                             .get_binding_reference(&n_string)
                             .expect("must have binding");
-
-                        let value = self.register_allocator.alloc();
-                        // 3. If parameterBindings does not contain n, or if functionNames contains n, then
-                        if !parameter_bindings.contains(&n) || function_names.contains(&n) {
-                            // a. Let initialValue be undefined.
-                            self.bytecode.emit_store_undefined(value.variable());
-                        }
-                        // 4. Else,
-                        else {
-                            // a. Let initialValue be ! env.GetBindingValue(n, false).
-                            //
-                            // `env` holds the parameters: the scope outside
-                            // varEnv, not varEnv itself, whose binding for `n`
-                            // is the one being initialized here.
-                            let binding = scope
-                                .outer()
-                                .expect("varEnv is inside the parameter scope")
-                                .get_binding_reference(&n_string)
-                                .expect("must have binding");
-                            let index = self.get_binding(&binding);
-                            self.emit_binding_access(BindingAccessOpcode::GetName, &index, &value);
-                        }
-
-                        // 5. Perform ! varEnv.InitializeBinding(n, initialValue).
-                        let index = self.insert_binding(binding);
-                        self.emit_binding_access(BindingAccessOpcode::DefInitVar, &index, &value);
-                        self.register_allocator.dealloc(value);
-
-                        // 6. NOTE: A var with the same name as a formal parameter initially has
-                        //          the same value as the corresponding initialized parameter.
+                        let index = self.get_binding(&binding);
+                        self.emit_binding_access(BindingAccessOpcode::GetName, &index, &value);
                     }
+
+                    // 5. Perform ! varEnv.InitializeBinding(n, initialValue).
+                    let index = self.insert_binding(binding);
+                    self.emit_binding_access(BindingAccessOpcode::DefInitVar, &index, &value);
+                    self.register_allocator.dealloc(value);
+
+                    // 6. NOTE: A var with the same name as a formal parameter initially has
+                    //          the same value as the corresponding initialized parameter.
                 }
+            }
 
-                (instantiated_var_names, variable_scope)
-            } else {
-                // a. NOTE: Only a single Environment Record is needed for the parameters and top-level vars.
-                // b. Let instantiatedVarNames be a copy of the List parameterBindings.
-                let mut instantiated_var_names = parameter_bindings;
+            (instantiated_var_names, variable_scope)
+        } else {
+            // a. NOTE: Only a single Environment Record is needed for the parameters and top-level vars.
+            // b. Let instantiatedVarNames be a copy of the List parameterBindings.
+            let mut instantiated_var_names = parameter_bindings;
 
-                // c. For each element n of varNames, do
-                for n in var_names {
-                    // i. If instantiatedVarNames does not contain n, then
-                    if !instantiated_var_names.contains(&n) {
-                        // 1. Append n to instantiatedVarNames.
-                        instantiated_var_names.push(n);
+            // c. For each element n of varNames, do
+            for n in var_names {
+                // i. If instantiatedVarNames does not contain n, then
+                if !instantiated_var_names.contains(&n) {
+                    // 1. Append n to instantiatedVarNames.
+                    instantiated_var_names.push(n);
 
-                        let n = n.to_js_string(self.interner());
+                    let n = n.to_js_string(self.interner());
 
-                        // 2. Perform ! env.CreateMutableBinding(n, false).
-                        // 3. Perform ! env.InitializeBinding(n, undefined).
-                        let binding = scope.get_binding_reference(&n).expect("binding must exist");
-                        let index = self.insert_binding(binding);
+                    // 2. Perform ! env.CreateMutableBinding(n, false).
+                    // 3. Perform ! env.InitializeBinding(n, undefined).
+                    let binding = scope.get_binding_reference(&n).expect("binding must exist");
+                    let first_unused = self.register_allocator.high_water_mark();
+                    let index = self.insert_binding(binding);
+                    // Fresh frame slots already contain undefined. A recycled
+                    // slot could still hold a default parameter's temporary.
+                    if !matches!(&index,super::BindingKind::Local(Some(reg)) if *reg>=first_unused)
+                    {
                         self.emit_binding_access(
                             BindingAccessOpcode::DefInitVar,
                             &index,
@@ -1208,10 +1225,11 @@ impl ByteCompiler<'_> {
                         );
                     }
                 }
+            }
 
-                // d. Let varEnv be env.
-                (instantiated_var_names, scope)
-            };
+            // d. Let varEnv be env.
+            (instantiated_var_names, scope)
+        };
 
         // 29. NOTE: Annex B.3.2.1 adds additional steps at this point.
         // 29. If strict is false, then

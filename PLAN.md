@@ -1045,3 +1045,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Measure retained JS memory across large navigation and disposal while another tab stays open. Verify explicit collection preserves a reachable cycle and drops a released one.
 
 - [x] Collect dev.28 native controls, paired application timings and memory from the browser process trees. Keep the 20-operation timing goal open until every comparison passes.
+
+- [x] Exercise function argument runs and type comparisons through both compiled bytecode and small synchronous callback evaluation.

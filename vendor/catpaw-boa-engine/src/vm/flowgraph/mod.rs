@@ -115,6 +115,7 @@ impl CodeBlock {
                 | Instruction::JumpIfLooseEqual { address, .. }
                 | Instruction::JumpIfLooseDifferent { address, .. }
                 | Instruction::JumpIfMask { address, .. }
+                | Instruction::JumpIfType { address, .. }
                 | Instruction::JumpIfInteger { address, .. }
                 | Instruction::JumpIfLessThan { address, .. }
                 | Instruction::JumpIfLessThanOrEqual { address, .. }
@@ -209,6 +210,7 @@ impl CodeBlock {
                 | Instruction::New { .. }
                 | Instruction::SuperCall { .. }
                 | Instruction::ConcatToString { .. }
+                | Instruction::GetArgumentRange { .. }
                 | Instruction::GetArgumentPair { .. }
                 | Instruction::GetArgument { .. } => {
                     graph.add_node(previous_pc, NodeShape::None, label.into(), Color::None);
@@ -355,6 +357,7 @@ impl CodeBlock {
                 | Instruction::SetClassPrototype { .. }
                 | Instruction::SetHomeObject { .. }
                 | Instruction::GetHomeObject { .. }
+                | Instruction::TestType { .. }
                 | Instruction::TypeOf { .. }
                 | Instruction::LogicalNot { .. }
                 | Instruction::Pos { .. }
@@ -460,10 +463,7 @@ impl CodeBlock {
                 | Instruction::Reserved29
                 | Instruction::Reserved30
                 | Instruction::Reserved31
-                | Instruction::Reserved32
-                | Instruction::Reserved33
-                | Instruction::Reserved34
-                | Instruction::Reserved35 => unreachable!("Reserved opcodes are unreachable"),
+                | Instruction::Reserved32 => unreachable!("Reserved opcodes are unreachable"),
             }
         }
 

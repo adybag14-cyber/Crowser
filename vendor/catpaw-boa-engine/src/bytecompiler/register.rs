@@ -82,6 +82,11 @@ pub(crate) struct RegisterAllocator {
 }
 
 impl RegisterAllocator {
+    /// Registers at or above this high-water mark have never held a temporary.
+    pub(crate) fn high_water_mark(&self) -> u32 {
+        self.registers.len() as u32
+    }
+
     pub(crate) fn alloc(&mut self) -> Register {
         if let Some((i, register)) = self
             .registers
