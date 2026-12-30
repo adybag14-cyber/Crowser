@@ -62,6 +62,7 @@ pub struct InputState {
     /// The element under the pointer, as of the last move.
     hover: Cell<Option<NodeId>>,
     pointer: Cell<(f32, f32)>,
+    device: Cell<Option<PointerOptions>>,
     down_target: Cell<Option<(NodeId, i16)>>,
     drag_origin: Cell<Option<(NodeId, f32, f32)>>,
     active_drag: Cell<Option<dnd::Drag>>,
@@ -91,7 +92,7 @@ pub(crate) fn mouse_state(
     buttons: u16,
     detail: i32,
 ) -> UiEvent {
-    UiEvent {
+    let mut event = UiEvent {
         has_view: true,
         detail,
         client: (x.round() as i32, y.round() as i32),
@@ -102,7 +103,7 @@ pub(crate) fn mouse_state(
         // The legacy `which`: the button, counted from 1, while one is
         // pressed or for the press itself.
         which: if buttons != 0 || detail > 0 {
-            (button + 1) as u32
+            (i32::from(button) + 1) as u32
         } else {
             0
         },
@@ -117,6 +118,128 @@ pub(crate) fn mouse_state(
             ..Pointer::default()
         },
         ..UiEvent::default()
+    };
+    if let Some(options) = cx.page.input.device.get() {
+        let m = options.modifiers;
+        event.modifiers.alt = m & 1 != 0;
+        event.modifiers.ctrl = m & 2 != 0;
+        event.modifiers.meta = m & 4 != 0;
+        event.modifiers.shift = m & 8 != 0;
+        event.buttons = options.buttons;
+        event.pointer = Pointer {
+            pointer_id: options.id,
+            pointer_type: options.kind.to_owned(),
+            is_primary: options.primary,
+            width: options.width,
+            height: options.height,
+            pressure: options
+                .pressure
+                .unwrap_or(if options.buttons == 0 { 0. } else { 0.5 }),
+            tilt: options.tilt,
+            twist: options.twist,
+            tangential_pressure: options.tangential,
+        };
+    }
+    event
+}
+
+/// Metadata for one controller pointer sample. Only the dispatch in
+/// progress sees these values. DOM-initiated input keeps its own defaults.
+#[derive(Clone, Copy, Debug)]
+pub struct PointerOptions {
+    pub kind: &'static str,
+    pub id: i32,
+    pub primary: bool,
+    pub width: f64,
+    pub height: f64,
+    pub tilt: (i32, i32),
+    pub pressure: Option<f64>,
+    pub tangential: f64,
+    pub twist: i32,
+    pub buttons: u16,
+    pub modifiers: u32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum PointerPhase {
+    Move,
+    Button {
+        pressed: bool,
+        button: i16,
+        count: u8,
+    },
+    Cancel,
+}
+
+/// Dispatch an individual pointer phase while retaining native hit
+/// testing, activation, drag and focus behavior.
+pub fn dispatch_pointer(
+    cx: &mut Cx<'_>,
+    point: (f32, f32),
+    phase: PointerPhase,
+    options: PointerOptions,
+) {
+    let (x, y) = point;
+    let previous = cx.page.input.device.replace(Some(options));
+    match phase {
+        PointerPhase::Move => {
+            mouse_move(cx, x, y, options.buttons, false);
+        }
+        PointerPhase::Button {
+            pressed,
+            button,
+            count,
+        } => {
+            let m = options.modifiers;
+            let click = ClickOptions {
+                button,
+                count,
+                alt: m & 1 != 0,
+                ctrl: m & 2 != 0,
+                meta: m & 4 != 0,
+                shift: m & 8 != 0,
+            };
+            mouse_button(cx, x, y, pressed, Some(click));
+        }
+        PointerPhase::Cancel => {
+            mouse_button(cx, x, y, false, None);
+            cancel_pointer(cx, x, y);
+        }
+    }
+    cx.page.input.device.set(previous);
+}
+
+/// A wheel action can be cancelled by the target. Only an unconsumed
+/// event scrolls the closest scroll container or the viewport.
+pub fn dispatch_wheel(cx: &mut Cx<'_>, point: (f32, f32), delta: (f64, f64), modifiers: u32) {
+    let (x, y) = point;
+    let Some(target) = target_at(cx, x, y) else {
+        return;
+    };
+    let mut state = mouse_state(cx, x, y, 0, 0, 0);
+    state.modifiers.alt = modifiers & 1 != 0;
+    state.modifiers.ctrl = modifiers & 2 != 0;
+    state.modifiers.meta = modifiers & 4 != 0;
+    state.modifiers.shift = modifiers & 8 != 0;
+    state.wheel.delta = (delta.0, delta.1, 0.);
+    let event = ui_events::make(
+        cx,
+        InterfaceId::WheelEvent,
+        "wheel".into(),
+        (true, true, true),
+        state,
+    );
+    let event = trusted(cx, event);
+    if events::dispatch(cx, EventTargetRef::Node(target), event) && cx.dom().contains(target) {
+        let mut ancestor = Some(target);
+        while let Some(el) = ancestor {
+            if layout::scrolls_vertically(cx.page, el) {
+                layout::scroll_relative(cx, Some(el), delta.0 as f32, delta.1 as f32);
+                return;
+            }
+            ancestor = cx.dom().parent_element(el);
+        }
+        layout::scroll_relative(cx, None, delta.0 as f32, delta.1 as f32);
     }
 }
 
@@ -164,6 +287,8 @@ struct Key {
     key: String,
     code: String,
     key_code: u32,
+    repeat: bool,
+    location: u32,
     /// The character a press inserts, if any.
     text: Option<String>,
     modifiers: ui_events::Modifiers,
@@ -247,6 +372,8 @@ fn parse_key(spec: &str) -> Key {
         key,
         code,
         key_code,
+        repeat: false,
+        location: 0,
         text: if modifiers.ctrl || modifiers.meta || modifiers.alt {
             None
         } else {
@@ -270,8 +397,8 @@ fn key_state(key: &Key, char_code: u32) -> UiEvent {
         key: Keyboard {
             key: key.key.clone(),
             code: key.code.clone(),
-            location: 0,
-            repeat: false,
+            location: key.location,
+            repeat: key.repeat,
             is_composing: false,
             char_code,
             // A keypress gives its character as its key code too, as
@@ -644,7 +771,19 @@ pub fn mouse_button(cx: &mut Cx<'_>, x: f32, y: f32, pressed: bool, options: Opt
     };
     let count = i32::from(o.count);
     if pressed {
-        let Some(target) = pointer_move(cx, x, y) else {
+        let destination = if cx.page.input.device.get().is_some() {
+            // The controller has already moved this pointer. A press
+            // must not manufacture a second pointermove at the same point.
+            let t = target_at(cx, x, y);
+            if let Some(target) = t {
+                cx.page.input.pointer.set((x, y));
+                hover(cx, target, x, y, 0);
+            }
+            t
+        } else {
+            pointer_move(cx, x, y)
+        };
+        let Some(target) = destination else {
             cx.page.input.down_target.set(None);
             return;
         };
@@ -1257,9 +1396,47 @@ pub fn dispatch_key(
     code: &str,
     modifiers: u32,
 ) -> Result<(), InputError> {
+    dispatch_key_sample(
+        cx,
+        phase,
+        KeyboardSample {
+            name,
+            text,
+            code,
+            modifiers,
+            repeat: false,
+            location: 0,
+        },
+    )
+}
+
+pub struct KeyboardSample<'a> {
+    pub name: &'a str,
+    pub text: &'a str,
+    pub code: &'a str,
+    pub modifiers: u32,
+    pub repeat: bool,
+    pub location: u32,
+}
+
+pub fn dispatch_key_sample(
+    cx: &mut Cx<'_>,
+    phase: &str,
+    sample: KeyboardSample<'_>,
+) -> Result<(), InputError> {
+    let KeyboardSample {
+        name,
+        text,
+        code,
+        modifiers,
+        repeat,
+        location,
+    } = sample;
     let target = keyboard_target(cx).ok_or(InputError::Detached)?;
     let kind = editable(&cx.dom(), target);
     let mut key = parse_key(if name.is_empty() { text } else { name });
+    key.repeat = repeat;
+    key.location = location;
     key.modifiers.shift = modifiers & 8 != 0;
     key.modifiers.ctrl = modifiers & 2 != 0;
     key.modifiers.meta = modifiers & 4 != 0;

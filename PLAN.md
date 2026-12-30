@@ -1073,3 +1073,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Recheck the 20 framework operations and six full process memory workloads on the compact DOM build.
 
 - [x] Expose browser accessibility snapshots through a real isolated Linux desktop service and test role, table, relationship, text and live state behavior with upstream executors.
+
+- [x] Test held modifiers, key repeat, cancellation, pointer origins and synchronized action sources through both driver protocols.

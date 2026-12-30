@@ -1,4 +1,5 @@
 //! WebDriver BiDi dispatch on the browser's owning thread.
+pub(super) mod actions;
 pub(super) mod capture;
 mod preload;
 mod script;
@@ -22,6 +23,9 @@ impl std::fmt::Display for Fault {
 impl std::error::Error for Fault {}
 fn fault(code: &'static str, message: impl Into<String>) -> anyhow::Error {
     Fault(code, message.into()).into()
+}
+pub(super) fn fault_code(err: &anyhow::Error) -> Option<&'static str> {
+    err.downcast_ref::<Fault>().map(|f| f.0)
 }
 fn invalid(name: &str) -> anyhow::Error {
     fault("invalid argument", format!("Invalid {name}"))
@@ -814,6 +818,9 @@ impl Connection {
             "session.end" | "browser.close" => Ok(json!({})),
             "script.evaluate" | "script.callFunction" | "script.disown" => {
                 self.run_script(&mut t.browser, method, p, &views)
+            }
+            "input.performActions" | "input.releaseActions" => {
+                self.input_command(t, method, p, &views)
             }
             "script.addPreloadScript" => preload::add(&mut t.browser, p, &views),
             "script.removePreloadScript" => preload::remove(&mut t.browser, p),

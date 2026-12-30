@@ -1223,3 +1223,7 @@ The arena stores ordinary element data inline and allocates infrequent relations
 On Linux, a WebDriver session can register an application on a local AT-SPI bus. The browser actor builds owned snapshots. The event thread keeps object paths stable for state changes and replaces the accessible tree on structural changes. The service reports document URLs, element names, attributes, states, links, relations, basic text, ranges and table coordinates. Some interfaces, including editing and selection over AT-SPI, remain incomplete. The bridge needs a local session bus or an explicit AT-SPI address and respects `NO_AT_BRIDGE=1`. The command-line rendering path does not start it.
 
 The DOM binding exposes nullable role and ARIA string attributes on Element. Setters use the native attribute and custom-element reaction paths. Assigning null removes the attribute. ElementInternals defaults stay separate from the attributes authored on the element.
+
+### Controller input state
+
+Keyboard, pointer, wheel and pause sources share tick boundaries. The driver validates a request before dispatch and keeps held keys and buttons across commands. A release follows the cancellation list in reverse order. Pointer positions are relative to the viewport, the previous position or an element’s clipped center. Wheel movement honors cancellation and splits deltas across a timed tick. Ordinary page input still uses the native activation and editing paths. Touch and pen samples carry device properties but simultaneous contacts and platform gestures remain incomplete.

@@ -12,7 +12,7 @@ use crate::{
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use catpaw_dom::{NodeId, xpath};
-use catpaw_web::{agent, input};
+use catpaw_web::agent;
 pub(crate) use protocol::Preload;
 use serde_json::{Value as V, json};
 use std::{
@@ -41,6 +41,7 @@ pub(crate) struct Session {
     defer_loads: bool,
     pending: Option<Navigation>,
     connection: protocol::Connection,
+    inputs: protocol::actions::Inputs,
 }
 
 impl Default for Session {
@@ -52,6 +53,7 @@ impl Default for Session {
             defer_loads: false,
             pending: None,
             connection: protocol::Connection::default(),
+            inputs: protocol::actions::Inputs::default(),
         }
     }
 }
@@ -168,7 +170,14 @@ pub fn request(state: &State, r: &Request) -> Result<Response> {
         Ok(v) => json!([200, v]),
         Err(e) => {
             let msg = e.to_string();
-            let (s, code) = if msg.starts_with("no such window:") {
+            let (s, code) = if let Some(code) = protocol::fault_code(&e) {
+                let status = match code {
+                    "move target out of bounds" | "timeout" => 500,
+                    "no such element" | "no such node" | "no such frame" => 404,
+                    _ => 400,
+                };
+                (status, code)
+            } else if msg.starts_with("no such window:") {
                 (404, "no such window")
             } else if msg.starts_with("no such alert:") {
                 (404, "no such alert")
@@ -598,8 +607,8 @@ fn classic(tools: &mut Tools, method: &str, path: &str, p: &V) -> Result<V> {
                 _=>bail!("unsupported: element command")
             }
         }
-        ("POST", ["actions"]) => perform(b, &p["actions"])?,
-        ("DELETE", ["actions"]) => {}
+        ("POST", ["actions"]) => tools.webdriver.inputs.classic(b, p)?,
+        ("DELETE", ["actions"]) => tools.webdriver.inputs.release(b)?,
         (_, ["alert", cmd]) => {
             let page = b.tab_mut()?.live()?;
             let dialog = page
@@ -619,57 +628,6 @@ fn classic(tools: &mut Tools, method: &str, path: &str, p: &V) -> Result<V> {
     b.sync();
     Ok(V::Null)
 }
-fn perform(b: &mut Browser, actions: &V) -> Result<()> {
-    let mut pos = (0., 0.);
-    for source in actions.as_array().into_iter().flatten() {
-        for a in source["actions"].as_array().into_iter().flatten() {
-            let page = b.tab_mut()?.live()?;
-            let frame = page.current_frame();
-            match a["type"].as_str().unwrap_or_default() {
-                "keyDown" => {
-                    let k = a["value"].as_str().unwrap_or_default();
-                    page.press(key(k))?
-                }
-                "pointerMove" => {
-                    pos = (
-                        a["x"].as_f64().unwrap_or(0.) as f32,
-                        a["y"].as_f64().unwrap_or(0.) as f32,
-                    );
-                    if let Some(id) = a["origin"][ELEMENT].as_str() {
-                        let n = b.node(id)?;
-                        if let Some((x, y, w, h)) =
-                            agent::element_rect(b.tab_mut()?.live()?.state(), n)
-                        {
-                            pos.0 += x + w / 2.;
-                            pos.1 += y + h / 2.
-                        }
-                    }
-                    b.tab_mut()?
-                        .live()?
-                        .input_in(frame, |cx| Ok(input::pointer_move(cx, pos.0, pos.1)))?;
-                }
-                "pointerUp" => {
-                    page.input_in(frame, |cx| Ok(input::click_at(cx, pos.0, pos.1)))?;
-                }
-                "scroll" => {
-                    page.input_in(frame, |cx| {
-                        agent::scroll_by(
-                            cx,
-                            a["deltaX"].as_f64().unwrap_or_default() as _,
-                            a["deltaY"].as_f64().unwrap_or_default() as _,
-                        );
-                        Ok(())
-                    })?;
-                }
-                "pause" => b
-                    .tab_mut()?
-                    .advance(a["duration"].as_u64().unwrap_or_default().min(60_000)),
-                _ => {}
-            }
-        }
-    }
-    Ok(())
-}
 fn bidi_cmd(t: &mut Tools, name: &str, p: &V) -> Result<V> {
     let b = &mut t.browser;
     if !name.starts_with("browsingContext.")
@@ -683,11 +641,6 @@ fn bidi_cmd(t: &mut Tools, name: &str, p: &V) -> Result<V> {
             b.tab_mut()?.live()?.net().client().cookies().clear();
             Ok(json!({"partitionKey":{}}))
         }
-        "input.performActions" => {
-            perform(b, &p["actions"])?;
-            Ok(json!({}))
-        }
-        "input.releaseActions" => Ok(json!({})),
         _ => bail!("unsupported: {name}"),
     }
 }
