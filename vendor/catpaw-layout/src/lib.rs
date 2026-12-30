@@ -25,6 +25,7 @@ pub mod gaps;
 mod generated;
 mod inline;
 mod motion;
+mod nested_text;
 mod node_table;
 use node_table::NodeTable;
 pub mod projection;

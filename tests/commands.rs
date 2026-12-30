@@ -21200,3 +21200,148 @@ fn large_parameter_and_literal_indices_resume_on_the_full_operand_decoder() {
     ]);
     assert_eq!(actual, json!([[301, 255, 254, 253, 17, 1], "literal-287"]));
 }
+
+#[test]
+fn incremental_inline_edits_keep_ranges_reflow_overflow_and_repaint_background() {
+    let output = Command::new(env!("CARGO_BIN_EXE_crowser"))
+        .env("CATPAW_RENDER_STATS", "1")
+        .args([
+            "eval",
+            "--html",
+            r#"<!doctype html><style>
+     body {margin:0} main{width:220px;font:16px/22px monospace}
+     div{white-space:nowrap} .lit{background-color:rgb(198, 214, 239)}
+     b,span,i{margin:0 2px}
+     </style><main></main>"#,
+            "--script",
+            r#"
+     (()=>{
+       let parent=document.querySelector("main");
+       parent.innerHTML="<div><b>Key</b><span><i>demo</i></span></div>".repeat(12);
+       const row=parent.children[2], other=parent.children[7], last=parent.lastElementChild;
+       const first=row.querySelector("i"),next=other.querySelector("i");
+       function measure(){
+         let range=document.createRange();range.selectNodeContents(first);
+         let r=range.getBoundingClientRect();
+         return [parent.offsetHeight,last.offsetTop,r.width>0,r.top>=row.offsetTop,
+           row.scrollWidth>row.clientWidth,first.textContent.length]
+       }
+       const result=[measure()];
+       const old=first.firstChild;
+       row.className="lit"; first.textContent="edit"; next.firstChild.data="more";
+       result.push(measure(),old.isConnected,getComputedStyle(row).backgroundColor);
+       // Changing between two defined background colors is eligible
+       // even if the initial transparent-to-painted transition rebuilt.
+       row.style.backgroundColor="rgb(230, 187, 109)";
+       first.textContent="same"; next.firstChild.data="data";
+       if(parent.offsetHeight!==264||getComputedStyle(row).backgroundColor!=="rgb(230, 187, 109)")throw Error("repaint");
+       first.firstChild.data="abcdefghijklmnop".repeat(12);
+       result.push(measure());
+       row.className="";first.textContent="back";
+       result.push(measure());
+       first.style.display="block";first.textContent="next";
+       result.push(measure());
+       return result
+     })()
+     "#,
+        ])
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{log}");
+    let actual: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let plain = json!([264, 242, true, true, false, 4]);
+    assert_eq!(
+        actual,
+        json!([
+            plain,
+            plain,
+            false,
+            "rgb(198, 214, 239)",
+            [264, 242, true, true, true, 192],
+            plain,
+            [286, 264, true, true, false, 4]
+        ])
+    );
+    assert!(
+        log.lines().any(|l| l.contains("flow-text=true")
+            && l.contains("text-shaped=2 ")
+            && l.contains("text-kept=10 ")),
+        "{log}"
+    );
+}
+
+#[test]
+fn moving_inline_text_across_blocks_keeps_ownership_and_visible_ink() {
+    let actual = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+    *{margin:0}main{font:16px/24px monospace}div{height:24px}
+    </style><main><div><span id=a>left</span></div><div><i id=b>right</i></div><div>still</div></main>"#,
+        "--script",
+        r#"(()=>{
+      const s=document.getElementById("a"),i=document.getElementById("b");
+      const left=s.firstChild,right=i.firstChild;
+      const top=node=>{const range=document.createRange();range.selectNodeContents(node);return range.getBoundingClientRect().top};
+      const before=[top(left),top(right)];s.replaceChildren(right);i.replaceChildren(left);
+      const after=[top(left),top(right)];
+      return [after[0]>before[0],after[1]<before[1],s.textContent,i.textContent,
+              left.parentNode===i,right.parentNode===s]
+    })()"#,
+    ]);
+    assert_eq!(actual, json!([true, true, "right", "left", true, true]));
+}
+
+#[test]
+fn no_wrap_keeps_inline_edges_and_atomic_children_on_the_line() {
+    let actual = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+ body{margin:0;font:16px/22px monospace}section{width:90px;white-space:nowrap}span{padding-left:5px}
+ em{display:inline-block;width:12px;height:6px}
+ </style><section><b>A</b><span>B</span><em></em>longunbreakableword</section>"#,
+        "--script",
+        r#"
+ (()=>{
+   const s=document.querySelector("section"),last=s.lastChild;
+   let range=document.createRange();range.selectNodeContents(last);
+   const initial=[s.offsetHeight,s.scrollWidth>s.clientWidth,range.getBoundingClientRect().top<22];
+   last.data+="longer";
+   const update=[s.offsetHeight,s.scrollWidth>s.clientWidth];
+   s.style.whiteSpace="normal";
+   return [initial,update,s.offsetHeight>22];
+ })()
+ "#,
+    ]);
+    assert_eq!(actual, json!([[22, true, true], [22, true], true]));
+}
+
+#[test]
+fn reused_inline_edges_follow_a_changed_percentage_basis() {
+    let actual = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><style>
+ body{margin:0}p{margin:0;font:16px/20px monospace;width:200px}
+ span{margin-left:10%;padding-right:5%}
+ </style><p>start<span>target</span></p>"#,
+        "--script",
+        r#"
+ (()=>{
+   const p=document.querySelector("p"),s=p.querySelector("span"),r=document.createRange();
+   r.selectNodeContents(s);
+   const x=()=>r.getBoundingClientRect().left;
+   const a=x();
+   p.style.width="300px";
+   const b=x();
+   s.firstChild.data="mapped";
+   const c=x();
+   p.style.width="200px";
+   return [Math.round(b-a),Math.round(c-b),Math.round(x()-a),p.offsetHeight];
+ })()
+ "#,
+    ]);
+    assert_eq!(actual, json!([10, 0, 0, 20]));
+}

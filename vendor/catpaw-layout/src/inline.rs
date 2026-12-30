@@ -60,7 +60,7 @@ pub(crate) enum InlineItem {
 }
 
 /// Inputs affecting the line positions left in an otherwise unchanged,
-/// unfragmented paragraph. Never reuse float bands or edge reservations.
+/// unfragmented paragraph. Never reuse float bands or changed edges.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct LineInputs {
     pub width: f32,
@@ -1027,7 +1027,14 @@ impl InlineContext {
                 _ => None,
             });
             for (edge, width) in std::iter::once(first).chain(edges).zip(widths) {
-                edge.width = width;
+                // Percentages can change when the containing block changes,
+                // even if a paragraph's available line width stays constant.
+                if edge.width.to_bits() != width.to_bits() {
+                    self.line_inputs = None;
+                    self.flow_input = None;
+                    self.kept_lines = false;
+                    edge.width = width;
+                }
             }
         }
     }

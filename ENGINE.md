@@ -1231,3 +1231,7 @@ Keyboard, pointer, wheel and pause sources share tick boundaries. The driver val
 ### Small-operand instruction runs
 
 The synchronous interpreter can keep a frame and its program counter local for up to 128 simple instructions, stopping at the next host poll. The loop uses the normal bytecode layout. A wide operand, observable conversion, missed field cache, dynamic binding or reentrant operation returns to the general handler before any side effect at that instruction. Cached writes require a writable own data slot on an ordinary object with a matching immutable layout. Tracing, asynchronous execution and fuzz configurations retain their individual dispatch paths.
+
+### Incremental inline layout
+
+A text-only replacement can be nested under ordinary inline descendants. When the identities of the formatting roots, computed layout, participating children and viewport remain compatible, the renderer rebuilds the affected inline items and updates ownership for moved text. Reuse across changed styles requires the existing box compatibility check and unchanged dimensions. Reflow stops at an edited leaf only if its complete layout output still matches. Changes in line height, margins or overflow propagate to ancestors. Replaced content, shadow trees, generated text, atomic children, fragmentation and unverified changes use ordinary construction. Inline edges can retain line positions until a resolved width changes. The line breaker no longer creates a soft break after an inline box in nowrap text.

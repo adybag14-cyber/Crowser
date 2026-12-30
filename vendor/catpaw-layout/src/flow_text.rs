@@ -50,6 +50,17 @@ impl LayoutTree {
         if changes.is_empty() {
             return false;
         }
+        self.update_direct_text(input, changes, restyled)
+            || self.update_nested_text(input, changes, restyled)
+    }
+
+    fn update_direct_text(
+        &mut self,
+        input: &BuildInput<'_>,
+        changes: &[Change],
+        restyled: &[NodeId],
+    ) -> bool {
+        let dom = input.dom;
         let mut affected = HashSet::new();
         for change in changes {
             let parent = match *change {
@@ -120,37 +131,11 @@ impl LayoutTree {
             }
             replacements.push((id, old, new, context.flow_input));
         }
-        // The block layouter may consult neighboring floats, column
-        // offsets or adjusted physical axes. Do not retain those states.
-        let mut reused = Reused::default();
-        let mut local = replacements.iter().all(|item| item.3.is_some());
-        for b in self.boxes.values() {
-            if !matches!(b.kind, BoxKind::Block | BoxKind::InlineRoot)
-                || !matches!(
-                    b.style.clone_display().inside(),
-                    DisplayInside::Flow | DisplayInside::FlowRoot
-                )
-                || !matches!(b.positioning, Positioning::Static | Positioning::Relative)
-                || b.style.writing_mode.is_vertical()
-                || b.style.get_box().float.is_floating()
-                || b.style.get_column().is_multicol()
-                || b.has_legend
-                || !b.style.clone_contain().is_empty()
-                || crate::anchor_position::has_references(b)
-            {
-                return false;
-            }
-            if local && b.cache.has_measurements() {
-                local = false;
-            }
-            if let Some(text) = &b.inline {
-                if !text.boxes.is_empty() {
-                    return false;
-                }
-                reused.shaped += 1;
-                reused.kept_lines += usize::from(text.line_inputs.is_some());
-            }
-        }
+        let Some((mut reused, mut local)) =
+            self.validate_text_reflow(replacements.iter().all(|item| item.3.is_some()))
+        else {
+            return false;
+        };
         // Remove all old keys before adding the new ones. Moving two text
         // nodes in the same update must not erase an already rebound key.
         for &(id, old, _, _) in &replacements {
@@ -181,15 +166,59 @@ impl LayoutTree {
                 local = self.reflow_text_leaf(id, constraints);
             }
         }
+        self.finish_text_reflow(replacements.into_iter().map(|r| r.0), reused, local);
+        true
+    }
+
+    pub(crate) fn validate_text_reflow(&self, mut local: bool) -> Option<(Reused, bool)> {
+        // The block layouter may consult neighboring floats, column
+        // offsets or adjusted physical axes. Do not retain those states.
+        let mut reused = Reused::default();
+        for b in self.boxes.values() {
+            if !matches!(b.kind, BoxKind::Block | BoxKind::InlineRoot)
+                || !matches!(
+                    b.style.clone_display().inside(),
+                    DisplayInside::Flow | DisplayInside::FlowRoot
+                )
+                || !matches!(b.positioning, Positioning::Static | Positioning::Relative)
+                || b.style.writing_mode.is_vertical()
+                || b.style.get_box().float.is_floating()
+                || b.style.get_column().is_multicol()
+                || b.has_legend
+                || !b.style.clone_contain().is_empty()
+                || crate::anchor_position::has_references(b)
+            {
+                return None;
+            }
+            if local && b.cache.has_measurements() {
+                local = false;
+            }
+            if let Some(text) = &b.inline {
+                if !text.boxes.is_empty() {
+                    return None;
+                }
+                reused.shaped += 1;
+                reused.kept_lines += usize::from(text.line_inputs.is_some());
+            }
+        }
+        Some((reused, local))
+    }
+
+    pub(crate) fn finish_text_reflow(
+        &mut self,
+        changed: impl ExactSizeIterator<Item = crate::BoxId>,
+        mut reused: Reused,
+        local: bool,
+    ) {
         self.fingerprints_current = false;
         if local {
-            reused.laid_out = self.boxes.len() - replacements.len();
+            reused.laid_out = self.boxes.len() - changed.len();
             self.reused = reused;
-            return true;
+            return;
         }
         // If any output changed, invalidate all paths together, including
         // earlier leaves which were tentatively measured in this batch.
-        for (id, _, _, _) in replacements {
+        for id in changed {
             let mut at = Some(id);
             while let Some(current) = at {
                 let b = &mut self.boxes[current];
@@ -201,7 +230,6 @@ impl LayoutTree {
         crate::tree::perform_layout(self);
         crate::query::place(self);
         self.reused = reused;
-        true
     }
 
     /// Resize existing plain flow boxes or repaint a changed background

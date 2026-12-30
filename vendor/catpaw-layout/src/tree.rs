@@ -844,7 +844,9 @@ impl LayoutTree {
         let line_inputs = (!self.has_text_trim
             && !context.ops.annotated
             && context.ops.clear_breaks.is_empty()
-            && context.layout.inline_boxes().is_empty())
+            // Zero-id entries are inline edge widths, not atomic children.
+            // resolve_edges invalidates this record when a width changes.
+            && context.layout.inline_boxes().iter().all(|b|b.id==0))
         .then_some(LineInputs {
             width,
             indent: indent_amount,
