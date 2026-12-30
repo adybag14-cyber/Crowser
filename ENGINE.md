@@ -1301,3 +1301,7 @@ A simple constructor can predecode a list of field names, argument references an
 ### Object literal evaluation
 
 Plain object layouts record constants and register sources in property order. Temporary registers hold the results of all expressions that could execute script or precede a later side effect. Only the final group of already-resolved, local register reads can wait until allocation. Rest, computed names, duplicate keys, prototype changes and method definitions use the existing general creation path. Each evaluation receives its own storage.
+
+### Synchronous operations and frame calls
+
+Argument setup shares its transfer and default-value operations with the general interpreter. A copied field can take the short path only when the read is an own data value with no side effects. A missed write guard may then restart the operation without running a getter twice. The local loop retains host polls and falls back for conversions or exhausted loop limits. Direct same-origin window calls copy primitive values in the same JavaScript agent. The object wrappers, document generation checks, origins and postMessage transfer mechanisms retain their previous behavior.

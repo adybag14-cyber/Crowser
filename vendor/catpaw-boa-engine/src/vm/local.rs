@@ -128,6 +128,31 @@ impl Vm {
                         pc += 3;
                     }
                 }
+                O::GetArgumentRange | O::GetArgumentDefaults => {
+                    let (index, first) = (narrow!(1), narrow!(2));
+                    let count = bytes[pc + 3];
+                    opcode::GetArgumentRange::transfer(
+                        stack,
+                        rp,
+                        frame.arguments_range(),
+                        frame.construct(),
+                        index,
+                        first,
+                        count,
+                    );
+                    if op == O::GetArgumentDefaults {
+                        let defaults = u32::from_le_bytes(
+                            bytes[pc + 4..pc + 8].try_into().expect("initializer bits"),
+                        );
+                        opcode::GetArgumentDefaults::apply(
+                            &mut stack[rp + first..][..usize::from(count)],
+                            defaults,
+                        );
+                        pc += 8;
+                    } else {
+                        pc += 4;
+                    }
+                }
                 O::Pop => {
                     stack.pop().expect("value on the operand stack");
                     pc += 1;
@@ -183,6 +208,22 @@ impl Vm {
                     stack[dst] = v;
                     pc += 4;
                 }
+                O::CopyNamedField => {
+                    let (from, to) = (reg!(1), reg!(2));
+                    let _scratch = narrow!(3);
+                    let (read, write) = (narrow!(4), narrow!(5));
+                    let cache = &code.ic[read];
+                    let length = cache.name == boa_string::StaticJsStrings::LENGTH;
+                    // Only snapshot direct data here. A store miss may restart
+                    // this instruction, so the read must have no observable effect.
+                    let Some(v) = load(&stack[from], cache, length) else {
+                        break Some(op);
+                    };
+                    if !store(&stack[to], &v, &code.ic[write]) {
+                        break Some(op);
+                    }
+                    pc += 6;
+                }
                 O::SetPropertyByName => {
                     let (value, obj, ic) = (reg!(1), reg!(2), narrow!(3));
                     if !store(&stack[obj], &stack[value], &code.ic[ic]) {
@@ -228,6 +269,44 @@ impl Vm {
                     };
                     stack.extend(pair);
                     pc += 3;
+                }
+                O::IncrementLoopIteration => {
+                    if frame.loop_iteration_count > self.runtime_limits.loop_iteration_limit() {
+                        break Some(op);
+                    }
+                    frame.loop_iteration_count = frame.loop_iteration_count.wrapping_add(1);
+                    pc += 1;
+                }
+                O::TestType => {
+                    let (dst, src) = (reg!(1), reg!(2));
+                    stack[dst] = opcode::type_test(&stack[src], bytes[pc + 3]).into();
+                    pc += 4;
+                }
+                O::BitwiseLiteral => {
+                    let (dst, src) = (reg!(1), reg!(2));
+                    let Some(n) = stack[src].as_i32() else {
+                        break Some(op);
+                    };
+                    let literal = i32::from_le_bytes(
+                        bytes[pc + 4..pc + 8].try_into().expect("integer literal"),
+                    );
+                    stack[dst] =
+                        opcode::BitwiseLiteral::integer(n, O::decode(bytes[pc + 3]), literal);
+                    pc += 8;
+                }
+                O::JumpIfNotLessThan
+                | O::JumpIfNotGreaterThan
+                | O::JumpIfNotLessThanOrEqual
+                | O::JumpIfNotGreaterThanOrEqual => {
+                    let (a, b) = (&stack[reg!(5)], &stack[reg!(6)]);
+                    let result = match op {
+                        O::JumpIfNotLessThan => a.lt_fast(b),
+                        O::JumpIfNotGreaterThan => a.gt_fast(b),
+                        O::JumpIfNotLessThanOrEqual => a.le_fast(b),
+                        _ => a.ge_fast(b),
+                    };
+                    let Some(value) = result else { break Some(op) };
+                    pc = if value { pc + 7 } else { target!() };
                 }
                 O::Jump => pc = target!(),
                 O::JumpIfTrue

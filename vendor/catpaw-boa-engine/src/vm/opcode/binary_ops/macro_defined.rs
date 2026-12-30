@@ -79,6 +79,20 @@ pub(crate) struct BitwiseLiteral;
 
 impl BitwiseLiteral {
     #[inline(always)]
+    pub(crate) fn integer(n: i32, op: crate::vm::opcode::Opcode, literal: i32) -> JsValue {
+        use crate::vm::opcode::Opcode;
+        match op {
+            Opcode::BitAnd => (n & literal).into(),
+            Opcode::BitOr => (n | literal).into(),
+            Opcode::BitXor => (n ^ literal).into(),
+            Opcode::ShiftLeft => n.wrapping_shl(literal as u32).into(),
+            Opcode::ShiftRight => n.wrapping_shr(literal as u32).into(),
+            Opcode::UnsignedShiftRight => (n as u32).wrapping_shr(literal as u32).into(),
+            _ => unreachable!("invalid bitwise operator"),
+        }
+    }
+
+    #[inline(always)]
     pub(crate) fn operation(
         (dst, lhs, operator, literal): (RegisterOperand, RegisterOperand, u8, i32),
         context: &mut Context,
@@ -87,15 +101,7 @@ impl BitwiseLiteral {
         let value = context.vm.get_register(lhs.into());
         let op = Opcode::decode(operator);
         let result: JsValue = if let Some(n) = value.as_i32() {
-            match op {
-                Opcode::BitAnd => (n & literal).into(),
-                Opcode::BitOr => (n | literal).into(),
-                Opcode::BitXor => (n ^ literal).into(),
-                Opcode::ShiftLeft => n.wrapping_shl(literal as u32).into(),
-                Opcode::ShiftRight => n.wrapping_shr(literal as u32).into(),
-                Opcode::UnsignedShiftRight => (n as u32).wrapping_shr(literal as u32).into(),
-                _ => unreachable!("invalid bitwise operator"),
-            }
+            Self::integer(n, op, literal)
         } else {
             let left = value.clone();
             let right = JsValue::from(literal);

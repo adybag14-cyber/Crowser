@@ -73,14 +73,35 @@ impl GetArgumentRange {
         context: &mut Context,
     ) {
         let frame = context.vm.frame();
-        let args = frame.arguments_range();
-        let start = (args.start + usize::from(index)).min(args.end);
-        let end = (start + usize::from(count)).min(args.end);
+        let arguments = frame.arguments_range();
         let reg = frame.rp as usize;
         let constructor = frame.construct();
-        let (prefix, registers) = context.vm.stack.stack.split_at_mut(reg);
+        Self::transfer(
+            &mut context.vm.stack.stack,
+            reg,
+            arguments,
+            constructor,
+            usize::from(index),
+            usize::from(first),
+            count,
+        );
+    }
+
+    #[inline(always)]
+    pub(crate) fn transfer(
+        stack: &mut [crate::JsValue],
+        reg: usize,
+        args: std::ops::Range<usize>,
+        constructor: bool,
+        index: usize,
+        first: usize,
+        count: u8,
+    ) {
+        let start = (args.start + index).min(args.end);
+        let end = (start + usize::from(count)).min(args.end);
+        let (prefix, registers) = stack.split_at_mut(reg);
         let src = &mut prefix[start..end];
-        let dst = &mut registers[usize::from(first)..][..usize::from(count)];
+        let dst = &mut registers[first..][..usize::from(count)];
         let (present, absent) = dst.split_at_mut(src.len());
         if constructor {
             present.clone_from_slice(src);
@@ -127,12 +148,17 @@ impl GetArgumentDefaults {
 
     #[inline(always)]
     pub(crate) fn operation(
-        (index, first, count, mut defaults): (IndexOperand, RegisterOperand, u8, u32),
+        (index, first, count, defaults): (IndexOperand, RegisterOperand, u8, u32),
         context: &mut Context,
     ) {
         GetArgumentRange::operation((index, first, count), context);
         let offset = context.vm.frame().rp as usize + usize::from(first);
         let dst = &mut context.vm.stack.stack[offset..][..usize::from(count)];
+        Self::apply(dst, defaults);
+    }
+
+    #[inline(always)]
+    pub(crate) fn apply(dst: &mut [crate::JsValue], mut defaults: u32) {
         for value in dst {
             if value.is_undefined() {
                 *value = match defaults & 7 {

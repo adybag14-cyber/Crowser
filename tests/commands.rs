@@ -22644,3 +22644,92 @@ fn literal_templates_preserve_suspension_and_propagate_abrupt_completions() {
         json!([[1,11],{"before":9,"value":"resumed","x":"resumed","flag":true,"i":7,"after":"resumed"}])
     );
 }
+
+#[test]
+fn fast_local_ops_defer_getters_conversions_and_wide_operands_exactly_once() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(()=>{
+        function move(a,b,n=1,on=true,v=null){
+            if(on&&typeof a==="object")b.x=a.x;
+            return [(n<<2)|3, n>>>1, v];
+        }
+        const from={x:7},to={x:0};
+        for(let k=0;k<300;k++)move(from,to,k);
+        const trace=[to.x,move(from,to),move(from,to,-3,false,0)];
+        const target={set x(x){trace.push(x)}};
+        const source={get x(){trace.push("read");return 18}};
+        trace.push(move(source,target,{valueOf(){trace.push("num");return 2}}));
+        let hits=0;
+        const stop={valueOf(){hits++;return 3;}};
+        let i=0;
+        for(;i<stop;i++){}
+        let neg=0;
+        for(let j=2;j>=-2;j--)neg+=j;
+        const limits=[NaN,-Infinity,Infinity,1n,"4"];
+        trace.push(i,hits,neg,limits.map(v=>{if(v>2)return 1;if(v<=1)return -1;return 0;}));
+        try{move(from,to,1n)}catch(e){trace.push(e.name)}
+        // Force a wide read-cache index, even with narrow registers.
+        const fields=Array.from({length:300},(_,i)=>"a.d"+i+";").join("");
+        const copy=Function("a","b",fields+"b.x=a.x;return b");
+        trace.push(copy(source,target)===target);
+        return trace;
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            7,
+            [7, 0, null],
+            [-9, 2147483646, 0],
+            "read",
+            18,
+            "num",
+            "num",
+            [11, 1, null],
+            3,
+            4,
+            0,
+            [0, -1, 1, -1, 1],
+            "TypeError",
+            "read",
+            18,
+            true
+        ])
+    );
+}
+
+#[test]
+fn primitive_arguments_between_same_origin_windows_do_not_use_array_iteration() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(async()=>{
+    const calls=[],key=Symbol("key");
+    window.receive=function(...args){
+      calls.push(args[0],Object.is(args[1],-0),Number.isNaN(args[2]),args[3]===9017199254740993n,
+        args[4]===null,args[5]===undefined,args[6]===key,args[7]);
+      return args[6];
+    };
+    window.tokenForFrame=key;
+    const child=document.createElement("iframe");
+    const code='const p=parent; window.addEventListener("load",()=>{const result=p.receive(7,-0,NaN,9017199254740993n,null,undefined,p.tokenForFrame,"ready");document.body.dataset.sent=String(result===p.tokenForFrame)}); delete Array.prototype[Symbol.iterator]';
+    child.srcdoc="<body><script>"+code+"<\/script>";
+    await new Promise(done=>{child.onload=done;document.body.appendChild(child)});
+    return [calls,child.contentDocument.body.dataset.sent,typeof Array.prototype[Symbol.iterator]];
+})()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            [7, true, true, true, true, true, true, "ready"],
+            "true",
+            "function"
+        ])
+    );
+}

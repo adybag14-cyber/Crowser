@@ -764,8 +764,12 @@ fn invoke(
 /// Non-platform data types still use the structured message codec.
 fn transfer_property(from: &mut Context, to: &mut Context, value: &JsValue) -> JsResult<JsValue> {
     let Some(object) = value.as_object() else {
-        let data = encode(from, value)?;
-        return decode(to, data);
+        // Same-agent function calls pass primitives by value. They have
+        // no realm-specific prototype or mutable properties. Routing them
+        // through message serialization can observe the caller's modified
+        // intrinsics and loses symbol identity. Objects still pass through
+        // the checked window wrappers or structured clone below.
+        return Ok(value.clone());
     };
     let source = runtime(from);
     let dest = runtime(to);
