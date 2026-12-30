@@ -70,11 +70,11 @@ impl web::DOMImplementationImpl for Web {
             .page
             .with::<ImplementationObject, _>(this, |i| i.document)?;
         let mut dom = cx.dom_mut();
-        let doctype = dom.create(NodeKind::Doctype(DoctypeData {
+        let doctype = dom.create(NodeKind::Doctype(Box::new(DoctypeData {
             name,
             public_id,
             system_id,
-        }));
+        })));
         dom.adopt_subtree(doctype, document);
         Ok(doctype)
     }
@@ -121,10 +121,10 @@ impl web::DOMImplementationImpl for Web {
     ) -> Fallible<NodeId> {
         let document = new_document(cx, DocumentData::default());
         let mut dom = cx.dom_mut();
-        let doctype = dom.create(NodeKind::Doctype(DoctypeData {
+        let doctype = dom.create(NodeKind::Doctype(Box::new(DoctypeData {
             name: "html".to_string(),
             ..DoctypeData::default()
-        }));
+        })));
         dom.append_child(document, doctype);
         let html = dom.create_html_element("html", Vec::new());
         dom.append_child(document, html);

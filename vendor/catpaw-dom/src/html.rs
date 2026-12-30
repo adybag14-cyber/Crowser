@@ -413,11 +413,11 @@ impl TreeSink for Sink {
     ) {
         let doc = self.document;
         self.with(|dom| {
-            let n = dom.create(NodeKind::Doctype(DoctypeData {
+            let n = dom.create(NodeKind::Doctype(Box::new(DoctypeData {
                 name: String::from(&*name),
                 public_id: String::from(&*public_id),
                 system_id: String::from(&*system_id),
-            }));
+            })));
             dom.append_child(doc, n);
         });
     }

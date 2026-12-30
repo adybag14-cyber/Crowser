@@ -157,29 +157,59 @@ impl AttributePool {
     }
 }
 
+/// Optional relationships and custom element data. Text nodes share the
+/// arena stride with elements, so none of these fields belongs in every
+/// slot. Ordinary elements read the default without allocating a box.
+#[derive(Debug, Clone, Default)]
+pub struct ElementExtras {
+    /// For `<template>`: the DocumentFragment holding the template contents.
+    pub template_contents: Option<NodeId>,
+    /// Form owner assigned by the parser's form element pointer.
+    pub form_owner: Option<NodeId>,
+    /// What became of the element as a custom element.
+    pub custom_element_state: CustomElementState,
+    /// The `is` value of a customized built-in element.
+    pub is_value: Option<Box<str>>,
+    /// The shadow root attached to the element, if any.
+    pub shadow_root: Option<NodeId>,
+}
+
+static NO_ELEMENT_EXTRAS: ElementExtras = ElementExtras {
+    template_contents: None,
+    form_owner: None,
+    custom_element_state: CustomElementState::Undefined,
+    is_value: None,
+    shadow_root: None,
+};
+
+impl std::ops::Deref for ElementData {
+    type Target = ElementExtras;
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        self.extras.as_deref().unwrap_or(&NO_ELEMENT_EXTRAS)
+    }
+}
+impl std::ops::DerefMut for ElementData {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.extras.get_or_insert_with(Box::default)
+    }
+}
+
 /// Element-specific node data.
 #[derive(Debug, Clone)]
 pub struct ElementData {
     pub name: QualName,
     pub attrs: Attributes,
-    /// For `<template>`: the DocumentFragment holding the template contents.
-    pub template_contents: Option<NodeId>,
+    extras: Option<Box<ElementExtras>>,
     /// Set by the parser for `<annotation-xml encoding="text/html|application/xhtml+xml">`.
     pub mathml_annotation_xml_integration_point: bool,
     /// The parser's "already started" flag for `<script>`.
     pub script_already_started: bool,
     /// Dynamically created scripts default to async until explicitly set.
     pub script_force_async: bool,
-    /// Form owner assigned by the parser's form element pointer.
-    pub form_owner: Option<NodeId>,
-    /// What became of the element as a custom element.
-    pub custom_element_state: CustomElementState,
     /// The definition opted into the form lifecycle.
     pub form_associated: bool,
-    /// The `is` value of a customized built-in element.
-    pub is_value: Option<Box<str>>,
-    /// The shadow root attached to the element, if any.
-    pub shadow_root: Option<NodeId>,
     /// A parser-created descendant of a deferred shadow tree.
     pub defer_registry: bool,
     /// Selector state is distinct from the content attributes. Writes
@@ -217,15 +247,11 @@ impl ElementData {
         Self {
             name,
             attrs: attrs.into(),
-            template_contents: None,
+            extras: None,
             mathml_annotation_xml_integration_point: false,
             script_already_started: false,
             script_force_async: true,
-            form_owner: None,
-            custom_element_state: CustomElementState::Undefined,
             form_associated: false,
-            is_value: None,
-            shadow_root: None,
             defer_registry: false,
             focused: false,
             focus_within: false,
@@ -370,7 +396,7 @@ pub enum FragmentKind {
 pub enum NodeKind {
     // URL metadata is rare and larger than the data of ordinary elements.
     Document(Box<DocumentData>),
-    Doctype(DoctypeData),
+    Doctype(Box<DoctypeData>),
     Element(ElementData),
     Text(String),
     Comment(String),
@@ -845,7 +871,9 @@ impl Dom {
     /// not logged).
     pub fn set_is_value(&mut self, id: NodeId, is: Option<String>) {
         if let Some(el) = self.bookkeeping_mut(id) {
-            el.is_value = is.map(String::into_boxed_str);
+            if is.is_some() || el.extras.is_some() {
+                el.is_value = is.map(String::into_boxed_str);
+            }
         }
     }
 
@@ -1709,7 +1737,9 @@ impl Dom {
                 cloned.script_already_started = el.script_already_started;
                 cloned.mathml_annotation_xml_integration_point =
                     el.mathml_annotation_xml_integration_point;
-                cloned.is_value = el.is_value.clone();
+                if el.is_value.is_some() {
+                    cloned.is_value = el.is_value.clone();
+                }
                 cloned.defer_registry = el.defer_registry;
                 (NodeKind::Element(cloned), el.template_contents)
             }
@@ -1923,6 +1953,33 @@ mod tests {
         dom.insert_before(a, c, Some(b));
         assert_eq!(dom.root_of(d), doc);
         assert!(dom.descendants(copy).all(|n| dom.root_of(n) == copy));
+    }
+
+    #[test]
+    fn ordinary_elements_have_no_extra_allocation_and_keep_independent_state() {
+        let mut dom = Dom::new();
+        let first = p(&mut dom, "div");
+        let second = p(&mut dom, "span");
+        dom.set_is_value(first, None);
+        let a = dom.element(first).unwrap();
+        assert!(a.extras.is_none());
+        assert!(a.shadow_root.is_none() && a.form_owner.is_none());
+        assert_eq!(a.custom_element_state, CustomElementState::Undefined);
+        let original = a.clone();
+        let mut copy = original.clone();
+        copy.is_value = Some("custom-widget".into());
+        copy.form_owner = Some(second);
+        let mut another = copy.clone();
+        another.form_owner = None;
+        assert!(original.extras.is_none());
+        assert!(dom.element(second).unwrap().extras.is_none());
+        assert_eq!(copy.form_owner, Some(second));
+        assert_eq!(another.form_owner, None);
+        assert_eq!(another.is_value.as_deref(), Some("custom-widget"));
+        let other = dom.clone_subtree(first);
+        assert!(dom.element(other).unwrap().extras.is_none());
+        #[cfg(target_pointer_width = "64")]
+        assert!(std::mem::size_of::<Node>() <= 144);
     }
 
     #[test]

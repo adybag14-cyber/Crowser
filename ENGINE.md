@@ -1213,3 +1213,7 @@ A bytecode instruction can load up to ten consecutive positional parameters with
 ### Native accessor reflection and catch declarations
 
 Reading a property from compact object storage returns a complete accessor descriptor even when the browser installed only a getter or only a setter. A missing callback produces `undefined`. Changing an unconfigurable accessor still fails. In non-strict direct eval, an identifier catch parameter can shadow a variable declaration in the outer variable scope. A pattern binding or an intervening lexical declaration still prevents hoisting.
+
+### Per-element storage for optional relationships
+
+The arena stores ordinary element data inline and allocates infrequent relationships on the first write. Reads of default template, custom element, form owner and shadow root fields require no allocation. Doctype storage is boxed because only a few nodes carry those three strings. This reduces the size of the common node slot while retaining the same generational identifiers, mutation journal and detached subtree contents. It does not remove the remaining growth in node count during repeated document updates.

@@ -1061,3 +1061,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Reduce function-environment allocations, isolate repeated direct eval declarations and test literal defaults across calls, closures, constructors and recursion.
 
 - [x] Resolve the remaining catch-scope test and replay the WebDriver files affected by the earlier property reflection failure.
+
+- [x] Measure the inline memory cost of repeated DOM replacements and separate optional fields without dropping nodes or invalidating references.
