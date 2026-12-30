@@ -1,4 +1,4 @@
-(DOMException, objectToString, errors, unused, pipes, wasm, canvas, files, geometry) => {
+(DOMException, objectToString, errors, unused, pipes, wasm, canvas, files, geometry, _transferable, media) => {
   "use strict";
   // Only the record graph and raw byte payloads cross an engine boundary.
   // Keep one record per object; references use indexes even for cycles.
@@ -22,10 +22,15 @@
     let hasModule = false;
     const handles = new Map();
     for (let i = 0; i < ports.length; ++i) handles.set(ports[i], i);
-    const endpoints = new Map(), graphics = new Map();
+    const endpoints = new Map(), graphics = new Map(), resources = new Set();
     let nextPort = ports.length;
     for (const stream of streams) {
       const tag=objectToString.call(stream).slice(8,-1);
+      if(tag==="AudioData"){
+        media("validate",tag,stream);
+        resources.add(stream);
+        continue;
+      }
       if(tag==="OffscreenCanvas" || tag==="ImageBitmap") {
         if(canvas("validate",stream)!==tag) fail();
         const placeholder=tag==="OffscreenCanvas" && canvas("placeholder",stream);
@@ -105,6 +110,11 @@
           if (item.detached) fail();
           records.push([kind, bytes.push(item) - 1, item.resizable ? item.maxByteLength : null]);
           break;
+        case "AudioData": case "EncodedAudioChunk": case "EncodedVideoChunk": {
+          const [meta,storage] = media("pack",kind,item);
+          records.push([kind,meta,bytes.push(storage)-1]);
+          break;
+        }
         case "ImageData": {
           const pixels = canvas("pixels", item);
           if (!pixels || pixels[0].buffer.detached) fail();
@@ -137,11 +147,13 @@
     // attachment validation have all succeeded. A stream's private
     // transport never appears in the public MessageEvent.ports list.
     function commit() {
+      for (const item of resources) media("validate","AudioData",item);
       for (const [stream, [name]] of endpoints) if (pipes.kind(stream) !== name) fail();
       for(const [item,[kind]] of graphics) if(canvas('validate',item)!==kind) fail();
       const links = workList(), hidden = workList();
       try {
         for (const stream of streams) {
+          if(resources.has(stream)) continue;
           const g=graphics.get(stream);
           if(g && g[1]===null)continue;
           const link = g?canvas("link",stream):pipes.prepare(stream,endpoints.get(stream)[0]);
@@ -150,6 +162,7 @@
         }
         for (const link of links) link.start();
         for (const item of graphics.keys()) canvas("detach",item);
+        for (const item of resources) media("close","AudioData",item);
         return hidden;
       } catch (error) {
         for (const link of links) link.discard();
@@ -181,6 +194,8 @@
       switch (kind) {
         case "ReadableStream": case "WritableStream": case "TransformStream":
           objects[i] = pipes.receive(kind, ports[a], ports[a+1]); break;
+        case "AudioData": case "EncodedAudioChunk": case "EncodedVideoChunk":
+          objects[i]=media("receive",kind,a,bytes[b]); break;
         case "Object": objects[i] = {}; break;
         case "Array": objects[i] = new Array(b); break;
         case "Map": objects[i] = new Map(); break;

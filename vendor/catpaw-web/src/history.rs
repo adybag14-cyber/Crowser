@@ -507,7 +507,7 @@ fn push_or_replace(
     replace: bool,
     notify: bool,
 ) -> Fallible<()> {
-    let state = cx.script.structured_clone(&data)?;
+    let state = cx.script.clone_for_storage(&data)?;
     let current = cx.page.url.borrow().clone();
     // An absent, null or empty URL keeps the complete active URL,
     // including its fragment. Only a nonempty value uses the base URL.

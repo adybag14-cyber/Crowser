@@ -1357,3 +1357,7 @@ Both synchronous and general dispatch use the same indexed element checks. Direc
 ### Closure binding storage
 
 Function and lexical environments use two inline value slots followed by a boxed value slice for scopes with three to 32 bindings. A separate bit indicates whether a slot has been initialized. Clearing a binding drops the previous value and clears that bit. Dynamic eval can extend the environment while preserving both live values and uninitialized slots. The test driver records process memory before and after invoking every closure and after closing the tab.
+
+### Audio planes and encoded media data
+
+The new media classes load on demand. A handle retains private bytes and its own close state. A local clone can share immutable backing data. The message encoder validates a transfer list before detaching the source. A separate storage path rejects these media objects in history entries and database values. PCM conversion supports interleaved and planar unsigned 8-bit, signed 16- and 32-bit and 32-bit floating point samples. Identical layouts copy a bounded range directly. Conversion checks the actual buffer lengths and accounts for signed integer endpoints. Individual media buffers and conversion scratch space are capped at 64 MiB.

@@ -164,6 +164,12 @@ pub trait ScriptHost {
 
     /// The structured clone algorithm, within one realm.
     fn structured_clone(&mut self, value: &Value) -> Fallible<Value>;
+
+    /// Structured serialization for history and database storage rejects
+    /// values that can only travel in memory between active realms.
+    fn clone_for_storage(&mut self, value: &Value) -> Fallible<Value> {
+        self.structured_clone(value)
+    }
     fn clone_with_transfer(
         &mut self,
         value: &Value,

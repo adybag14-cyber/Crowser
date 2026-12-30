@@ -1,4 +1,4 @@
-(DOMException, objectToString, errorConstructors, port, pipes, wasm, canvas, files, geometry, transferable) => {
+(DOMException, objectToString, errorConstructors, port, pipes, wasm, canvas, files, geometry, transferable, media) => {
   "use strict";
   // The structured clone algorithm for values that stay in this realm.
   const transfer = ArrayBuffer.prototype.transfer;
@@ -9,7 +9,7 @@
     Int32Array, Uint32Array, BigInt64Array, BigUint64Array, Float32Array, Float64Array
   };
   if (typeof Float16Array === "function") typedArrays.Float16Array = Float16Array;
-  function structuredClone(value, options, collectPorts = false) {
+  function structuredClone(value, options, collectPorts = false, storage = false) {
     const ports = [];
     const seen = new Map(), commit = [];
     const tagOf = value => objectToString.call(value).slice(8, -1);
@@ -36,6 +36,9 @@
     function validate(item) {
       if (Object(item) !== item) throw new TypeError("A transferable must be an object");
       switch (tagOf(item)) {
+        case "AudioData":
+          media("validate","AudioData",item);
+          break;
         case "OffscreenCanvas":
         case "ImageBitmap":
           if (canvas("validate",item)!==tagOf(item)) fail("Invalid canvas");
@@ -68,6 +71,10 @@
     const links = [];
     for (const item of transfers) {
       switch (tagOf(item)) {
+        case "AudioData":
+          seen.set(item,media("clone","AudioData",item));
+          commit.push(()=>media("close","AudioData",item));
+          break;
         case "OffscreenCanvas":
         case "ImageBitmap":
           seen.set(item,canvas("move",item));
@@ -117,6 +124,9 @@
           return remember(new Date(input.getTime()));
         case "RegExp":
           return remember(new RegExp(input.source, input.flags));
+        case "AudioData": case "EncodedAudioChunk": case "EncodedVideoChunk":
+          if(storage) fail(tag);
+          return remember(media("clone",tag,input));
         case "ImageData": {
           const pixels = canvas("pixels", input);
           if (!pixels || detached.call(pixels[0].buffer)) fail("Invalid ImageData");

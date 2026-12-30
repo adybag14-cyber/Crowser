@@ -23753,3 +23753,177 @@ fn captured_slots_preserve_initialization_and_nested_eval_changes() {
         ])
     );
 }
+
+#[test]
+fn encoded_chunks_transfer_bytes_with_exact_view_bounds_and_metadata() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(()=>{
+ const input=new Uint8Array([13,14,15,16,17]);
+ const chunk=new EncodedAudioChunk({timestamp:-5,duration:5000,type:"key",data:input.subarray(1,4)});
+ input.fill(0);
+ const sent=new Uint8Array([9,8,7]);
+ const video=new EncodedVideoChunk({timestamp:55,type:"delta",data:sent,transfer:[sent.buffer]});
+ const output=new Uint8Array(6);
+ chunk.copyTo(output.subarray(1));
+ const result=[chunk.timestamp,chunk.duration,chunk.type,chunk.byteLength,Array.from(output),sent.byteLength,video.duration,video.type];
+ const untouched=new ArrayBuffer(2);
+ for(const run of [()=>video.copyTo(new Uint8Array(2)),()=>new EncodedAudioChunk({timestamp:1,type:"other",data:input}),
+         ()=>new EncodedVideoChunk({timestamp:1,type:"key",data:input,transfer:[untouched,untouched]})]){
+   try{run()}catch(err){result.push(err.name)}
+ }
+ result.push(untouched.byteLength);
+ const v=new VideoColorSpace({primaries:"bt2020",matrix:"bt2020-ncl",transfer:"pq"});
+ const cfg=v.toJSON();cfg.matrix="rgb";
+ result.push(v.primaries,v.matrix,v.transfer,v.fullRange);
+ return result;
+})()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            -5,
+            5000,
+            "key",
+            3,
+            [0, 14, 15, 16, 0, 0],
+            0,
+            null,
+            "delta",
+            "TypeError",
+            "TypeError",
+            "DataCloneError",
+            2,
+            "bt2020",
+            "bt2020-ncl",
+            "pq",
+            null
+        ])
+    );
+}
+
+#[test]
+fn audio_data_converts_planes_preserving_offsets_and_independent_close_state() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(()=>{
+ const a=new AudioData({format:"s16",numberOfFrames:4,numberOfChannels:2,sampleRate:8000,timestamp:-15,
+   data:new Int16Array([-32768,1024,16384,0,-8192,8192,0,32767])});
+ const b=a.clone();
+ const o=new Int16Array(4);
+ a.copyTo(o.subarray(1),{format:"s16-planar",planeIndex:1,frameOffset:1,frameCount:2});
+ const pcm=new Float32Array(4);
+ b.copyTo(pcm,{planeIndex:0,format:"f32-planar"});
+ const result=[a.duration,a.timestamp,a.allocationSize({format:"u8-planar",planeIndex:1}),Array.from(o),Array.from(pcm)];
+ a.close();a.close();
+ result.push(a.format,a.numberOfFrames,a.sampleRate,a.timestamp,b.numberOfFrames);
+ for (const f of [()=>a.clone(),()=>a.copyTo(o,{planeIndex:0}),()=>b.allocationSize({planeIndex:1}),()=>b.copyTo(o,{planeIndex:0})]){
+    try{f()}catch(e){result.push(e.name)}
+ }
+ const input=new Uint8Array([0,128,255]);
+ const c=new AudioData({format:"u8-planar",numberOfFrames:3,numberOfChannels:1,sampleRate:6000,timestamp:0,data:input,transfer:[input.buffer]});
+ const v=new Int16Array(3);
+ c.copyTo(v,{planeIndex:0,format:"s16"});
+ result.push(input.byteLength,Array.from(v));
+ return result;
+})()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            500,
+            -15,
+            4,
+            [0, 0, 8192, 0],
+            [-1, 0.5000152587890625, -0.25, 0],
+            null,
+            0,
+            0,
+            -15,
+            4,
+            "InvalidStateError",
+            "InvalidStateError",
+            "RangeError",
+            "RangeError",
+            0,
+            [-32768, 0, 32767]
+        ])
+    );
+}
+
+#[test]
+fn media_clone_and_message_transfers_preserve_aliases_and_rollback_failures() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(async()=>{
+  const c=new EncodedVideoChunk({timestamp:8,type:"key",data:new Uint8Array([1,2])});
+  const a=new AudioData({format:"u8",numberOfFrames:2,numberOfChannels:1,sampleRate:8000,timestamp:11,data:new Uint8Array([5,7])});
+  const local=structuredClone([c,c,a]);
+  const out=[local[0]===local[1],local[0]!==c,local[0].timestamp,local[2].numberOfFrames];
+  try{structuredClone([a,()=>{}],{transfer:[a]})}catch(e){out.push(e.name)}
+  out.push(a.numberOfFrames);
+  const channel=new MessageChannel(),value=new Promise(resolve=>channel.port2.onmessage=e=>resolve(e.data));
+  channel.port1.postMessage([a,a,c],[a]);
+  out.push(a.numberOfFrames);
+  const peer=await value;
+  const pcm=new Uint8Array(2),bits=new Uint8Array(2);
+  peer[0].copyTo(pcm,{planeIndex:0});peer[2].copyTo(bits);
+  peer[0].close();
+  out.push(peer[0]===peer[1],Array.from(pcm),Array.from(bits),local[2].numberOfFrames);
+  try{structuredClone(a)}catch(e){out.push(e.name)}
+  channel.port1.close();channel.port2.close();
+  return out;
+})()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true,
+            true,
+            8,
+            2,
+            "DataCloneError",
+            2,
+            0,
+            true,
+            [5, 7],
+            [1, 2],
+            2,
+            "DataCloneError"
+        ])
+    );
+}
+
+#[test]
+fn storage_rejects_media_in_nested_values_without_modifying_history() {
+    let out = json(&[
+        "eval",
+        "https://example.org/app",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(()=>{
+    history.replaceState({old:true},"");
+    const bytes=new Uint8Array([1,2,3,4]),log=[];
+    const chunk=new EncodedVideoChunk({data:bytes,timestamp:42,type:"key"});
+    const audio=new AudioData({format:"u8",numberOfChannels:1,numberOfFrames:4,timestamp:0,sampleRate:8000,data:bytes});
+    for(const item of [chunk,audio]){
+       try{history.pushState({rows:[item]},"")}catch(e){log.push(e.name)}
+    }
+    return [log,history.state.old,chunk.byteLength,audio.numberOfFrames]
+ })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([["DataCloneError", "DataCloneError"], true, 4, 4])
+    );
+}

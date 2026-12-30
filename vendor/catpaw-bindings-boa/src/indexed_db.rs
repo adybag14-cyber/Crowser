@@ -196,7 +196,7 @@ fn control(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue
         }
         "clone" => {
             let value = value_from_js(arg(args, 1), ctx)?;
-            let value = with_cx(ctx, |cx| cx.script.structured_clone(&value))
+            let value = with_cx(ctx, |cx| cx.script.clone_for_storage(&value))
                 .map_err(|e| exception_to_js(e, ctx))?;
             value.into_js(ctx)
         }

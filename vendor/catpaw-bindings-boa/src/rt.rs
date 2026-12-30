@@ -45,6 +45,8 @@ mod compression;
 mod indexed_db;
 #[path = "internals.rs"]
 mod internals_api;
+#[path = "media_data.rs"]
+pub(crate) mod media_data;
 #[path = "navigation.rs"]
 mod navigation;
 #[path = "overlays.rs"]
@@ -7498,6 +7500,9 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
                     .cloned()
                     .ok_or_else(illegal_invocation);
             }
+            key if media_data::NAMES.contains(&key) => {
+                media_data::api(ctx)?.get(JsString::from(key), ctx)?
+            }
             key if webnn::NAMES.contains(&key) => webnn::api(ctx)?.get(JsString::from(key), ctx)?,
             "Lock" | "LockManager" => web_locks::api(ctx)?.get(JsString::from(key), ctx)?,
             key if indexed_db::NAMES.contains(&key) => indexed_db::get(ctx, key)?,
@@ -8003,6 +8008,9 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
         ] {
             lazy_builtin(ctx, name);
         }
+    }
+    for &name in media_data::NAMES {
+        lazy_builtin(ctx, name);
     }
     for &name in indexed_db::NAMES {
         lazy_builtin(ctx, name);

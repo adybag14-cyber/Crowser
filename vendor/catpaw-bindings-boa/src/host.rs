@@ -251,6 +251,7 @@ impl<'a> BoaHost<'a> {
             let canvas = rt::canvas_codec(self.ctx);
             let files = rt::files_codec(self.ctx);
             let geometry = rt::geometry_codec(self.ctx);
+            let media = rt::media_data::bridge(self.ctx);
             // Check internal detach keys during preflight. A rejected memory
             // transfer must not detach earlier items in the same list.
             let transferable = NativeFunction::from_copy_closure(|_, args, _| {
@@ -273,6 +274,7 @@ impl<'a> BoaHost<'a> {
                         files,
                         geometry,
                         transferable.into(),
+                        media,
                     ],
                 )?
                 .as_object()
@@ -322,6 +324,7 @@ impl<'a> BoaHost<'a> {
         let canvas = rt::canvas_codec(self.ctx);
         let files = rt::files_codec(self.ctx);
         let geometry = rt::geometry_codec(self.ctx);
+        let media = rt::media_data::bridge(self.ctx);
         let codec = self
             .prelude_call(
                 |p| &p.make_cloner,
@@ -333,6 +336,8 @@ impl<'a> BoaHost<'a> {
                     canvas,
                     files,
                     geometry,
+                    JsValue::undefined(),
+                    media,
                 ],
             )?
             .as_object()
@@ -894,6 +899,12 @@ impl ScriptHost for BoaHost<'_> {
     fn structured_clone(&mut self, value: &Value) -> Fallible<Value> {
         let value = self.js_value(value);
         let result = self.clone_js(&[value]);
+        self.finish(result)
+    }
+
+    fn clone_for_storage(&mut self, value: &Value) -> Fallible<Value> {
+        let input = self.js_value(value);
+        let result = self.clone_js(&[input, JsValue::undefined(), false.into(), true.into()]);
         self.finish(result)
     }
 

@@ -126,7 +126,7 @@
         set,has,add,remove});
       return driver(source,args,asynchronous);
     },
-    makeCloner: (factory, port, pipes, wasm, canvas, files, geometry, transferable) => factory(DOMException, objectToString, errorConstructors, port, pipes, wasm, canvas, files, geometry, transferable),
+    makeCloner: (factory, port, pipes, wasm, canvas, files, geometry, transferable, media) => factory(DOMException, objectToString, errorConstructors, port, pipes, wasm, canvas, files, geometry, transferable, media),
     descriptors: {defineProperty: Object.defineProperty, getOwnPropertyDescriptor: Object.getOwnPropertyDescriptor},
     jsonParse: JSON.parse,
     jsonStringify: JSON.stringify,
