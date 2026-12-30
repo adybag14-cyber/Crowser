@@ -1539,6 +1539,147 @@ pub(crate) fn shape_sized_label(
     layout
 }
 
+// Resolve CSS switches into OpenType tags at the boundary shared by line
+// layout, controls and label measurement. Browser defaults have no list.
+// Explicit low-level settings come last and win for a repeated tag.
+fn font_features(
+    font: &style::properties::style_structs::Font,
+    vertical: bool,
+) -> FontFeatures<'static> {
+    use parley::setting::{FontFeature, Tag};
+    use style::computed_values::{
+        font_kerning::T as Kerning, font_variant_caps::T as Caps,
+        font_variant_position::T as Position,
+    };
+    use style::values::computed::font::{
+        FontVariantEastAsian as East, FontVariantLigatures as Lig, FontVariantNumeric as Num,
+    };
+    let lig = font.font_variant_ligatures;
+    let digits = font.font_variant_numeric;
+    let eastern = font.font_variant_east_asian;
+    if font.font_kerning == Kerning::Auto
+        && font.font_variant_caps == Caps::Normal
+        && font.font_variant_position == Position::Normal
+        && lig.is_empty()
+        && digits.is_empty()
+        && eastern.is_empty()
+        && font.font_feature_settings.0.is_empty()
+    {
+        return FontFeatures::empty();
+    }
+    let mut list = Vec::new();
+    let mut set = |tag: &[u8; 4], value| list.push(FontFeature::new(Tag::new(tag), value));
+    let kern = if vertical { b"vkrn" } else { b"kern" };
+    match font.font_kerning {
+        Kerning::Normal => set(kern, 1),
+        Kerning::None => set(kern, 0),
+        _ => {}
+    }
+    if !lig.is_empty() {
+        for (tag, on, off) in [
+            (b"liga", Lig::COMMON_LIGATURES, Lig::NO_COMMON_LIGATURES),
+            (b"clig", Lig::COMMON_LIGATURES, Lig::NO_COMMON_LIGATURES),
+            (
+                b"dlig",
+                Lig::DISCRETIONARY_LIGATURES,
+                Lig::NO_DISCRETIONARY_LIGATURES,
+            ),
+            (
+                b"hlig",
+                Lig::HISTORICAL_LIGATURES,
+                Lig::NO_HISTORICAL_LIGATURES,
+            ),
+            (b"calt", Lig::CONTEXTUAL, Lig::NO_CONTEXTUAL),
+        ] {
+            if lig.intersects(off | Lig::NONE) {
+                set(tag, 0);
+            } else if lig.contains(on) {
+                set(tag, 1);
+            }
+        }
+    }
+    match font.font_variant_caps {
+        Caps::SmallCaps => set(b"smcp", 1),
+        Caps::AllSmallCaps => {
+            set(b"smcp", 1);
+            set(b"c2sc", 1);
+        }
+        Caps::PetiteCaps => set(b"pcap", 1),
+        Caps::AllPetiteCaps => {
+            set(b"pcap", 1);
+            set(b"c2pc", 1);
+        }
+        Caps::Unicase => set(b"unic", 1),
+        Caps::TitlingCaps => set(b"titl", 1),
+        _ => {}
+    }
+    match font.font_variant_position {
+        Position::Sub => set(b"subs", 1),
+        Position::Super => set(b"sups", 1),
+        _ => {}
+    }
+    if !digits.is_empty() {
+        for (tag, bit) in [
+            (b"lnum", Num::LINING_NUMS),
+            (b"onum", Num::OLDSTYLE_NUMS),
+            (b"pnum", Num::PROPORTIONAL_NUMS),
+            (b"tnum", Num::TABULAR_NUMS),
+            (b"frac", Num::DIAGONAL_FRACTIONS),
+            (b"afrc", Num::STACKED_FRACTIONS),
+            (b"ordn", Num::ORDINAL),
+            (b"zero", Num::SLASHED_ZERO),
+        ] {
+            if digits.contains(bit) {
+                set(tag, 1);
+            }
+        }
+    }
+    if !eastern.is_empty() {
+        for (tag, bit) in [
+            (b"jp78", East::JIS78),
+            (b"jp83", East::JIS83),
+            (b"jp90", East::JIS90),
+            (b"jp04", East::JIS04),
+            (b"smpl", East::SIMPLIFIED),
+            (b"trad", East::TRADITIONAL),
+            (b"fwid", East::FULL_WIDTH),
+            (b"pwid", East::PROPORTIONAL_WIDTH),
+            (b"ruby", East::RUBY),
+        ] {
+            if eastern.contains(bit) {
+                set(tag, 1);
+            }
+        }
+    }
+    for option in font.font_feature_settings.0.iter() {
+        set(
+            &option.tag.0.to_be_bytes(),
+            u16::try_from(option.value).unwrap_or(u16::MAX),
+        );
+    }
+    list.reverse();
+    list.sort_by_key(|f| f.tag);
+    list.dedup_by_key(|f| f.tag);
+    FontFeatures::List(Cow::Owned(list))
+}
+
+fn font_axes(font: &style::properties::style_structs::Font) -> FontVariations<'static> {
+    use parley::setting::{FontVariation, Tag};
+    if font.font_variation_settings.0.is_empty() {
+        return FontVariations::List(Cow::Borrowed(&[]));
+    }
+    let mut settings = font
+        .font_variation_settings
+        .0
+        .iter()
+        .rev()
+        .map(|v| FontVariation::new(Tag::new(&v.tag.0.to_be_bytes()), v.value))
+        .collect::<Vec<_>>();
+    settings.sort_by_key(|f| f.tag);
+    settings.dedup_by_key(|f| f.tag);
+    FontVariations::List(Cow::Owned(settings))
+}
+
 /// The Parley style of text with these computed values.
 pub(crate) fn text_style(
     style: &ComputedValues,
@@ -1548,7 +1689,7 @@ pub(crate) fn text_style(
     let font = style.get_font();
     let text = style.get_inherited_text();
     let font_size = font.font_size.used_size.0.px();
-    let families: Vec<FontFamilyName<'static>> = font
+    let mut families = font
         .font_family
         .families
         .list
@@ -1563,8 +1704,12 @@ pub(crate) fn text_style(
                 }
             }
             SingleFontFamily::Generic(generic) => FontFamilyName::Generic(generic_family(*generic)),
-        })
-        .collect();
+        });
+    let family = if families.len() == 1 {
+        FontFamily::Single(families.next().expect("one font family"))
+    } else {
+        FontFamily::List(Cow::Owned(families.collect()))
+    };
     let line_height = match font.line_height {
         StyloLineHeight::Normal => LineHeight::MetricsRelative(1.0),
         StyloLineHeight::Number(n) => LineHeight::FontSizeRelative(n.0),
@@ -1595,13 +1740,16 @@ pub(crate) fn text_style(
         StyloTextWrapMode::Nowrap => TextWrapMode::NoWrap,
     };
     TextStyle {
-        font_family: FontFamily::List(Cow::Owned(families)),
+        font_family: family,
         font_size,
         font_width: attributes.width,
         font_style: attributes.style,
         font_weight: attributes.weight,
-        font_variations: FontVariations::List(Cow::Borrowed(&[])),
-        font_features: FontFeatures::List(Cow::Borrowed(&[])),
+        font_variations: font_axes(font),
+        font_features: font_features(font, style.writing_mode.is_vertical()),
+        language_override: font.font_language_override.0,
+        auto_optical_size: font.font_optical_sizing
+            == style::computed_values::font_optical_sizing::T::Auto,
         locale: None,
         brush,
         line_height,

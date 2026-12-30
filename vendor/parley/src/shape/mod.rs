@@ -27,7 +27,7 @@ use fontique::{self, Query, QueryFamily, QueryFont};
 mod cache;
 
 pub(crate) struct ShapeContext {
-    shape_data_cache: LruCache<cache::ShapeDataKey, harfrust::ShaperData>,
+    shape_data_cache: LruCache<cache::ShapeDataKey, FaceData>,
     shape_instance_cache: LruCache<cache::ShapeInstanceId, harfrust::ShaperInstance>,
     shape_plan_cache: LruCache<cache::ShapePlanId, harfrust::ShapePlan>,
     unicode_buffer: Option<harfrust::UnicodeBuffer>,
@@ -49,12 +49,95 @@ impl Default for ShapeContext {
     }
 }
 
+// The set of registered axes is fixed for a face. Check it once on a
+// shaper cache miss. Static fonts never need an extra variation list.
+struct FaceData {
+    shaper: harfrust::ShaperData,
+    optical: bool,
+    slant: bool,
+    italic: bool,
+}
+
+impl FaceData {
+    fn new(font: &QueryFont, shaper: harfrust::ShaperData) -> Self {
+        use skrifa::MetadataProvider;
+        let mut result = Self {
+            shaper,
+            optical: false,
+            slant: false,
+            italic: false,
+        };
+        if let Ok(face) = skrifa::FontRef::from_index(font.blob.as_ref(), font.index) {
+            for axis in face.axes().iter() {
+                match &axis.tag().to_be_bytes() {
+                    b"opsz" => result.optical = true,
+                    b"slnt" => result.slant = true,
+                    b"ital" => result.italic = true,
+                    _ => {}
+                }
+            }
+        }
+        result
+    }
+
+    fn defaults(
+        &self,
+        item: &Item,
+        attrs: &fontique::Attributes,
+        explicit: Option<&[FontVariation]>,
+        out: &mut Vec<FontVariation>,
+    ) {
+        use crate::setting::Tag;
+        use fontique::FontStyle;
+        let mut push = |name: &[u8; 4], value| {
+            let tag = Tag::new(name);
+            if !explicit.unwrap_or_default().iter().any(|s| s.tag == tag) {
+                out.push(FontVariation::new(tag, value));
+            }
+        };
+        if self.optical && item.auto_optical_size {
+            push(b"opsz", item.size);
+        }
+        match attrs.style {
+            FontStyle::Italic if self.italic => push(b"ital", 1.0),
+            FontStyle::Italic if self.slant => push(b"slnt", -14.0),
+            FontStyle::Oblique(degrees) if self.slant => push(b"slnt", -degrees.unwrap_or(14.0)),
+            _ => {}
+        }
+    }
+}
+
+fn language_tag(override_tag: u32) -> Option<harfrust::Language> {
+    if override_tag == 0 {
+        return None;
+    }
+    let tag = override_tag.to_be_bytes();
+    let mut bytes = *b"x-hbot    ";
+    let mut n = 6;
+    for b in tag {
+        if b == b' ' {
+            break;
+        }
+        if !b.is_ascii_alphanumeric() {
+            return None;
+        }
+        bytes[n] = b;
+        n += 1;
+    }
+    if n == 6 {
+        return None;
+    }
+    harfrust::Language::new(&bytes[..n])
+}
+
 struct Item {
     style_index: u16,
     size: f32,
     script: Script,
     level: u8,
     locale: Option<Language>,
+    language_override: u32,
+    auto_optical_size: bool,
     variations: Resolved<FontVariation>,
     features: Resolved<FontFeature>,
     word_spacing: f32,
@@ -102,6 +185,8 @@ pub(crate) fn shape_text<'a, B: Brush>(
             .find(|&script| real_script(script))
             .unwrap_or(Script::Latin),
         locale: style.locale,
+        language_override: style.language_override,
+        auto_optical_size: style.auto_optical_size,
         variations: style.font_variations,
         features: style.font_features,
         word_spacing: style.word_spacing,
@@ -129,6 +214,8 @@ pub(crate) fn shape_text<'a, B: Brush>(
             style = &styles[*style_index as usize];
             if !nearly_eq(style.font_size, item.size)
                 || style.locale != item.locale
+                || style.language_override != item.language_override
+                || style.auto_optical_size != item.auto_optical_size
                 || style.font_variations != item.variations
                 || style.font_features != item.features
                 || !nearly_eq(style.letter_spacing, item.letter_spacing)
@@ -181,6 +268,8 @@ pub(crate) fn shape_text<'a, B: Brush>(
             item.level = level;
             item.script = script;
             item.locale = style.locale;
+            item.language_override = style.language_override;
+            item.auto_optical_size = style.auto_optical_size;
             item.variations = style.font_variations;
             item.features = style.font_features;
             item.word_spacing = style.word_spacing;
@@ -390,19 +479,28 @@ fn shape_item<'a, B: Brush>(
         // Create harfrust shaper
         let shaper_data = scx.shape_data_cache.entry(
             cache::ShapeDataKey::new(font.font.blob.id(), font.font.index),
-            || harfrust::ShaperData::new(&font_ref),
+            || FaceData::new(&font.font, harfrust::ShaperData::new(&font_ref)),
         );
+        let supplied = rcx.variations(item.variations);
+        let mut variations = Vec::new();
+        shaper_data.defaults(item, &font.attrs, supplied, &mut variations);
+        let effective = if variations.is_empty() {
+            supplied
+        } else {
+            variations.extend_from_slice(supplied.unwrap_or_default());
+            Some(variations.as_slice())
+        };
         let instance = scx.shape_instance_cache.entry(
             cache::ShapeInstanceKey::new(
                 font.font.blob.id(),
                 font.font.index,
                 &font.font.synthesis,
-                rcx.variations(item.variations),
+                effective,
             ),
             || {
                 harfrust::ShaperInstance::from_variations(
                     &font_ref,
-                    variations_iter(&font.font.synthesis, rcx.variations(item.variations)),
+                    variations_iter(&font.font.synthesis, effective),
                 )
             },
         );
@@ -413,10 +511,11 @@ fn shape_item<'a, B: Brush>(
             harfrust::Direction::LeftToRight
         };
         let hb_script = script_to_harfrust(fb_script);
-        let language = item
-            .locale
-            .as_ref()
-            .and_then(|lang| lang.language().parse::<harfrust::Language>().ok());
+        let language = language_tag(item.language_override).or_else(|| {
+            item.locale
+                .as_ref()
+                .and_then(|lang| lang.language().parse::<harfrust::Language>().ok())
+        });
         scx.features.clear();
         for feature in rcx.features(item.features).unwrap_or(&[]) {
             scx.features.push(harfrust::Feature::new(
@@ -426,6 +525,7 @@ fn shape_item<'a, B: Brush>(
             ));
         }
         let harf_shaper = shaper_data
+            .shaper
             .shaper(&font_ref)
             .instance(Some(instance))
             .build();
@@ -438,7 +538,7 @@ fn shape_item<'a, B: Brush>(
                 hb_script,
                 language.clone(),
                 &scx.features,
-                rcx.variations(item.variations),
+                effective,
             ),
             || {
                 harfrust::ShapePlan::new(
@@ -526,6 +626,12 @@ fn variations_iter<'a>(
     synthesis
         .variation_settings()
         .iter()
+        .filter(move |(tag, _)| {
+            !item
+                .unwrap_or_default()
+                .iter()
+                .any(|v| v.tag.to_bytes() == tag.to_be_bytes())
+        })
         .map(|(tag, value)| harfrust::Variation {
             tag: *tag,
             value: *value,

@@ -1143,3 +1143,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Implement JavaScript ShadowRealm, exercise its module, error and callable semantics across same-origin documents, and run every file in the language selection.
 
 - [x] Check simpler font selection against full image bytes and measured glyph rectangles on mixed content while retaining the original shaping engine.
+
+- [x] Render CSS font properties with OpenType shaping and compare measured advances and the full CSS Fonts reference selection against the controls.

@@ -138,6 +138,10 @@ pub struct TextStyle<'family, 'settings, B: Brush> {
     pub font_features: FontFeatures<'settings>,
     /// Locale.
     pub locale: Option<Language>,
+    /// OpenType language system as a four-byte tag. Zero uses the locale.
+    pub language_override: u32,
+    /// Select the optical size of variable faces using the current font size.
+    pub auto_optical_size: bool,
     /// Brush for rendering text.
     pub brush: B,
     /// Underline decoration.
@@ -181,6 +185,8 @@ impl<B: Brush> Default for TextStyle<'static, 'static, B> {
             font_variations: FontVariations::empty(),
             font_features: FontFeatures::empty(),
             locale: None,
+            language_override: 0,
+            auto_optical_size: false,
             brush: B::default(),
             has_underline: false,
             underline_offset: None,

@@ -1345,3 +1345,7 @@ ShadowRealm creates a JavaScript global and standard intrinsics without installi
 ### Plain text font selection
 
 Within a single resolved style, printable ASCII without normalization or emoji handling can skip grapheme-by-grapheme font selection. The first candidate must cover every character. The shaper still receives the full text and original cluster positions. A coverage miss, a style change, a non-printable character or a more complex script follows the usual grapheme and fallback algorithm.
+
+### CSS-controlled shaping
+
+The layout layer maps kerning, ligatures, capitals, numerals, subscripts, superscripts and East Asian variants to OpenType features. Explicit feature settings override the earlier choices. Duplicate tags take the final value. The shaper’s per-font cache records supported optical size and slant axes. Explicit variation settings take priority. The effective coordinates and language participate in shaping cache lookups. A single font family uses the single-family representation. Static fonts do not acquire extra variation lists by default.

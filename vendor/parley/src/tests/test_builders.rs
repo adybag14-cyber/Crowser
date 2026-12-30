@@ -240,6 +240,8 @@ fn create_root_style() -> TextStyle<'static, 'static, ColorBrush> {
         font_variations: FontVariations::empty(), // TODO: Set a non-default value
         font_features: FontFeatures::empty(),     // TODO: Set a non-default value
         locale: Some("en-US".parse().unwrap()),
+        language_override: 0,
+        auto_optical_size: false,
         brush: ColorBrush::new(palette::css::GREEN),
         has_underline: true,
         underline_offset: Some(2.),

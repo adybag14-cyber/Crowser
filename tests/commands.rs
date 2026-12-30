@@ -23584,3 +23584,42 @@ fn simple_font_selection_keeps_the_same_shape_as_split_style_runs() {
     let out = json(&["eval", "--html", "<!doctype html>", "--script", script]);
     assert_eq!(out, json!([true, true, true, true, true, true, true]));
 }
+
+#[test]
+fn css_font_switches_and_explicit_feature_precedence_change_actual_ink_advances() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let data = STANDARD.encode(include_bytes!("feature-metrics.ttf"));
+    let expression=r#"(async()=>{
+ const style=document.createElement("style");
+ style.textContent='@font-face{font-family:CrowserMetrics;src:url("data:font/ttf;base64,DATA") format("truetype")}';
+ document.head.appendChild(style);
+ const row=document.createElement("span");
+ row.textContent="AV";row.style.cssText="display:inline-block;font:100px/1 CrowserMetrics";
+ document.body.appendChild(row);
+ const result=[];
+ row.getBoundingClientRect();
+ await document.fonts.load("100px CrowserMetrics","AVfi0a");
+ await document.fonts.ready;
+ const width=(text,css)=>{
+    row.style.cssText="display:inline-block;font:100px/1 CrowserMetrics;"+css;
+    row.textContent=text;
+    return Math.round(row.getBoundingClientRect().width);
+ };
+ result.push(width("AV","font-kerning:normal"),width("AV","font-kerning:none"),
+   width("AV",'font-kerning:none;font-feature-settings:"kern" 1'),
+   width("fi","font-variant-ligatures:normal"),width("fi","font-variant-ligatures:none"),
+   width("fi",'font-feature-settings:"liga" off, "liga" on'),
+   width("0","font-variant-numeric:normal"),width("0","font-variant-numeric:tabular-nums"),
+   width("0","font-variant-numeric:slashed-zero"),width("a","font-variant-caps:small-caps"),
+   width("a",'font-variant-caps:small-caps;font-feature-settings:"smcp" 0'));
+ return result;
+})()"#.replace("DATA",&data);
+    let value = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><body>",
+        "--script",
+        &expression,
+    ]);
+    assert_eq!(value, json!([80, 100, 80, 70, 100, 70, 40, 60, 80, 65, 50]));
+}
