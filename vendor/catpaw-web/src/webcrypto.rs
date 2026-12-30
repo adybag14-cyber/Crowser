@@ -962,28 +962,194 @@ fn aes_key_length(key: &[u8]) -> Result<()> {
     }
 }
 
-fn aes_gcm(key: &[u8], iv: &[u8], aad: &[u8], data: &[u8], encrypt: bool) -> Result<Vec<u8>> {
-    use aes_gcm::aead::{Aead, KeyInit, Payload};
-    if iv.len() != 12 {
-        return Err(not_supported("only 96-bit AES-GCM IVs are supported"));
+fn ghash_mul(x: u128, y: u128) -> u128 {
+    let mut z = 0u128;
+    let mut v = y;
+    for i in 0..128 {
+        if (x >> (127 - i)) & 1 != 0 {
+            z ^= v;
+        }
+        let lsb = v & 1;
+        v >>= 1;
+        if lsb != 0 {
+            v ^= 0xe100_0000_0000_0000_0000_0000_0000_0000;
+        }
     }
-    let nonce = aes_gcm::Nonce::from_slice(iv);
-    let payload = Payload { msg: data, aad };
-    macro_rules! run {
-        ($cipher:ty) => {{
-            let cipher = <$cipher>::new_from_slice(key).map_err(|_| operation("bad key"))?;
-            if encrypt {
-                cipher.encrypt(nonce, payload)
-            } else {
-                cipher.decrypt(nonce, payload)
+    z
+}
+
+fn ghash_update(y: &mut u128, h: u128, data: &[u8]) {
+    let mut chunks = data.chunks_exact(16);
+    for chunk in &mut chunks {
+        let block = u128::from_be_bytes(chunk.try_into().unwrap());
+        *y = ghash_mul(*y ^ block, h);
+    }
+    let rem = chunks.remainder();
+    if !rem.is_empty() {
+        let mut padded = [0u8; 16];
+        padded[..rem.len()].copy_from_slice(rem);
+        *y = ghash_mul(*y ^ u128::from_be_bytes(padded), h);
+    }
+}
+
+fn gcm_inc32(ctr: &mut [u8; 16]) {
+    let n = u32::from_be_bytes([ctr[12], ctr[13], ctr[14], ctr[15]]).wrapping_add(1);
+    ctr[12..16].copy_from_slice(&n.to_be_bytes());
+}
+
+fn aes_gcm_nist<C>(
+    key: &[u8],
+    iv: &[u8],
+    aad: &[u8],
+    data: &[u8],
+    tag_len: usize,
+    encrypt: bool,
+) -> Result<Vec<u8>>
+where
+    C: cipher::BlockEncrypt
+        + cipher::KeyInit
+        + cipher::BlockSizeUser<BlockSize = aes_gcm::aead::consts::U16>,
+{
+    let block_cipher = C::new_from_slice(key).map_err(|_| operation("bad key"))?;
+    let encrypt_block = |blk: [u8; 16]| -> [u8; 16] {
+        let mut g = cipher::generic_array::GenericArray::from(blk);
+        block_cipher.encrypt_block(&mut g);
+        g.into()
+    };
+    let h = u128::from_be_bytes(encrypt_block([0u8; 16]));
+    let j0 = if iv.len() == 12 {
+        let mut b = [0u8; 16];
+        b[..12].copy_from_slice(iv);
+        b[15] = 1;
+        b
+    } else {
+        let mut y = 0u128;
+        ghash_update(&mut y, h, iv);
+        let mut lb = [0u8; 16];
+        lb[8..16].copy_from_slice(&((iv.len() as u64).wrapping_mul(8)).to_be_bytes());
+        y = ghash_mul(y ^ u128::from_be_bytes(lb), h);
+        y.to_be_bytes()
+    };
+    let gctr = |input: &[u8]| -> Vec<u8> {
+        let mut out = input.to_vec();
+        let mut ctr = j0;
+        gcm_inc32(&mut ctr);
+        for chunk in out.chunks_mut(16) {
+            let ks = encrypt_block(ctr);
+            for (b, k) in chunk.iter_mut().zip(ks) {
+                *b ^= k;
             }
-            .map_err(|_| operation("AES-GCM failed: the data or tag is wrong"))
-        }};
+            gcm_inc32(&mut ctr);
+        }
+        out
+    };
+    let tag_mask = u128::from_be_bytes(encrypt_block(j0));
+    let compute_tag = |ciphertext: &[u8]| -> [u8; 16] {
+        let mut y = 0u128;
+        ghash_update(&mut y, h, aad);
+        ghash_update(&mut y, h, ciphertext);
+        let mut lb = [0u8; 16];
+        lb[..8].copy_from_slice(&((aad.len() as u64).wrapping_mul(8)).to_be_bytes());
+        lb[8..16].copy_from_slice(&((ciphertext.len() as u64).wrapping_mul(8)).to_be_bytes());
+        y = ghash_mul(y ^ u128::from_be_bytes(lb), h);
+        (y ^ tag_mask).to_be_bytes()
+    };
+    if encrypt {
+        let mut out = gctr(data);
+        let full_tag = compute_tag(&out);
+        out.extend_from_slice(&full_tag[..tag_len]);
+        Ok(out)
+    } else {
+        if data.len() < tag_len {
+            return Err(operation("AES-GCM failed: ciphertext shorter than tag"));
+        }
+        let (ct, provided) = data.split_at(data.len() - tag_len);
+        let full_tag = compute_tag(ct);
+        let diff = provided
+            .iter()
+            .zip(&full_tag[..tag_len])
+            .fold(0u8, |acc, (&a, &b)| acc | (a ^ b));
+        if diff != 0 {
+            return Err(operation("AES-GCM failed: the data or tag is wrong"));
+        }
+        Ok(gctr(ct))
+    }
+}
+
+fn aes_gcm_tag_length(cx: &mut Cx<'_>, params: &Params) -> Result<usize> {
+    let Some(value) = params.get(cx, "tagLength") else {
+        return Ok(16);
+    };
+    let number = match value {
+        Value::Number(n) => n,
+        Value::Null => 0.0,
+        Value::Bool(b) => {
+            if b {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                0.0
+            } else {
+                trimmed
+                    .parse::<f64>()
+                    .map_err(|_| Exception::type_error("invalid AES-GCM tagLength"))?
+            }
+        }
+        _ => return Err(Exception::type_error("invalid AES-GCM tagLength")),
+    };
+    let trunc = number.trunc();
+    if !trunc.is_finite() || !(0.0..=255.0).contains(&trunc) {
+        return Err(Exception::type_error("AES-GCM tagLength out of range"));
+    }
+    let bits = trunc as u8;
+    match bits {
+        32 | 64 | 96 | 104 | 112 | 120 | 128 => Ok(usize::from(bits / 8)),
+        _ => Err(operation("invalid AES-GCM tagLength")),
+    }
+}
+
+fn aes_gcm(
+    key: &[u8],
+    iv: &[u8],
+    aad: &[u8],
+    data: &[u8],
+    tag_len: usize,
+    encrypt: bool,
+) -> Result<Vec<u8>> {
+    use aes_gcm::aead::{Aead, KeyInit, Payload};
+    if iv.is_empty() {
+        return Err(operation("AES-GCM IV must not be empty"));
+    }
+    if iv.len() == 12 && tag_len == 16 {
+        let nonce = aes_gcm::Nonce::from_slice(iv);
+        let payload = Payload { msg: data, aad };
+        macro_rules! run {
+            ($cipher:ty) => {{
+                let cipher = <$cipher>::new_from_slice(key).map_err(|_| operation("bad key"))?;
+                if encrypt {
+                    cipher.encrypt(nonce, payload)
+                } else {
+                    cipher.decrypt(nonce, payload)
+                }
+                .map_err(|_| operation("AES-GCM failed: the data or tag is wrong"))
+            }};
+        }
+        return match key.len() {
+            16 => run!(aes_gcm::Aes128Gcm),
+            24 => run!(aes_gcm::AesGcm<aes::Aes192, aes_gcm::aead::consts::U12>),
+            32 => run!(aes_gcm::Aes256Gcm),
+            _ => Err(operation("bad key length")),
+        };
     }
     match key.len() {
-        16 => run!(aes_gcm::Aes128Gcm),
-        24 => run!(aes_gcm::AesGcm<aes::Aes192, aes_gcm::aead::consts::U12>),
-        32 => run!(aes_gcm::Aes256Gcm),
+        16 => aes_gcm_nist::<aes::Aes128>(key, iv, aad, data, tag_len, encrypt),
+        24 => aes_gcm_nist::<aes::Aes192>(key, iv, aad, data, tag_len, encrypt),
+        32 => aes_gcm_nist::<aes::Aes256>(key, iv, aad, data, tag_len, encrypt),
         _ => Err(operation("bad key length")),
     }
 }
@@ -1884,12 +2050,8 @@ fn encrypt_or_decrypt(
         ("AES-GCM", Material::Secret(k)) => {
             let iv = params.required_bytes(cx, "iv")?;
             let aad = params.bytes(cx, "additionalData").unwrap_or_default();
-            if let Some(tag) = params.number(cx, "tagLength")
-                && tag != 128.0
-            {
-                return Err(not_supported("only 128-bit AES-GCM tags are supported"));
-            }
-            aes_gcm(k, &iv, &aad, &data, encrypt)?
+            let tag_len = aes_gcm_tag_length(cx, &params)?;
+            aes_gcm(k, &iv, &aad, &data, tag_len, encrypt)?
         }
         ("AES-CBC", Material::Secret(k)) => {
             let iv = params.required_bytes(cx, "iv")?;

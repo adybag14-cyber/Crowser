@@ -25301,3 +25301,185 @@ fn extraction_handles_mathml_escaping_assistive_mathjax_section_rowspan_and_main
         "Read\n"
     );
 }
+
+#[test]
+fn webcrypto_aes_gcm_supports_arbitrary_iv_and_tag_lengths() {
+    let result = json(&[
+        "eval",
+        "https://example.test/",
+        "--html",
+        "<!doctype html><body>",
+        "--script",
+        r###"
+        (async ()=>{
+          const hex = b => Array.from(new Uint8Array(b), x => x.toString(16).padStart(2, "0")).join("");
+          const zeroKey = await crypto.subtle.importKey("raw", new Uint8Array(16), "AES-GCM", false, ["encrypt", "decrypt"]);
+          const nist1 = hex(await crypto.subtle.encrypt({name: "AES-GCM", iv: new Uint8Array(12), tagLength: 128}, zeroKey, new Uint8Array(0)));
+          const nist1_32 = hex(await crypto.subtle.encrypt({name: "AES-GCM", iv: new Uint8Array(12), tagLength: 32}, zeroKey, new Uint8Array(0)));
+          const nist1_96 = hex(await crypto.subtle.encrypt({name: "AES-GCM", iv: new Uint8Array(12), tagLength: 96}, zeroKey, new Uint8Array(0)));
+          const msg = new TextEncoder().encode("arbitrary iv and short tag payload");
+          const aad = new TextEncoder().encode("header-aad");
+          const iv256 = new Uint8Array(32).map((_, i) => i + 1);
+          const roundtrips = [];
+          for (const tagLength of [32, 64, 96, 104, 112, 120, 128]) {
+            const ct = await crypto.subtle.encrypt({name: "AES-GCM", iv: iv256, additionalData: aad, tagLength}, zeroKey, msg);
+            const pt = await crypto.subtle.decrypt({name: "AES-GCM", iv: iv256, additionalData: aad, tagLength}, zeroKey, ct);
+            roundtrips.push(ct.byteLength === msg.byteLength + tagLength / 8 && new TextDecoder().decode(pt) === "arbitrary iv and short tag payload");
+          }
+          const ctBad = new Uint8Array(await crypto.subtle.encrypt({name: "AES-GCM", iv: iv256, additionalData: aad, tagLength: 64}, zeroKey, msg));
+          ctBad[ctBad.length - 1] ^= 1;
+          const errors = [];
+          for (const op of [
+            () => crypto.subtle.decrypt({name: "AES-GCM", iv: iv256, additionalData: aad, tagLength: 64}, zeroKey, ctBad),
+            () => crypto.subtle.encrypt({name: "AES-GCM", iv: new Uint8Array(0)}, zeroKey, msg),
+            () => crypto.subtle.encrypt({name: "AES-GCM", iv: iv256, tagLength: 48}, zeroKey, msg),
+            () => crypto.subtle.encrypt({name: "AES-GCM", iv: iv256, tagLength: 300}, zeroKey, msg),
+          ]) {
+            try { await op(); errors.push("ok"); } catch (e) { errors.push(e.name); }
+          }
+          return [nist1, nist1_32, nist1_96, roundtrips.every(Boolean), errors];
+        })()
+        "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            "58e2fccefa7e3061367f1d57a4e7455a",
+            "58e2fcce",
+            "58e2fccefa7e3061367f1d57",
+            true,
+            [
+                "OperationError",
+                "OperationError",
+                "OperationError",
+                "TypeError"
+            ]
+        ])
+    );
+}
+
+#[test]
+fn pointer_and_mouse_events_preserve_fractional_coordinates() {
+    let result = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><body>",
+        "--script",
+        r###"
+        (()=>{
+          const pe = new PointerEvent("pointerdown", {screenX: 12.25, screenY: 34.5, clientX: 56.75, clientY: 78.125});
+          const me = new MouseEvent("mousemove", {screenX: 1.5, screenY: 2.25, clientX: 3.75, clientY: 4.5});
+          return [
+            pe.screenX, pe.screenY, pe.clientX, pe.clientY, pe.pageX, pe.pageY, pe.x, pe.y,
+            me.screenX, me.screenY, me.clientX, me.clientY
+          ];
+        })()
+        "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            12.25, 34.5, 56.75, 78.125, 56.75, 78.125, 56.75, 78.125, 1.5, 2.25, 3.75, 4.5
+        ])
+    );
+}
+
+#[test]
+fn form_controls_reflect_autocomplete_size_switch_and_form_overrides() {
+    let result = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><body>",
+        "--script",
+        r###"
+        (()=>{
+          const form = document.createElement("form");
+          const input = document.createElement("input");
+          const button = document.createElement("button");
+          const out = [form.autocomplete, input.size, input.formMethod, input.formEnctype, input.switch, button.formMethod, button.formEnctype];
+          form.setAttribute("autocomplete", "OFF");
+          out.push(form.autocomplete);
+          form.setAttribute("autocomplete", "bogus");
+          out.push(form.autocomplete);
+          input.setAttribute("formmethod", "POST");
+          input.setAttribute("formenctype", "text/plain");
+          input.switch = true;
+          button.setAttribute("formmethod", "invalid");
+          button.setAttribute("formenctype", "invalid");
+          out.push(input.formMethod, input.formEnctype, input.switch, input.hasAttribute("switch"), button.formMethod, button.formEnctype);
+          let zeroErr = "none";
+          try { input.size = 0; } catch (e) { zeroErr = e.name; }
+          input.size = 42;
+          out.push(zeroErr, input.size, input.getAttribute("size"));
+          return out;
+        })()
+        "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            "on",
+            20,
+            "",
+            "",
+            false,
+            "",
+            "",
+            "off",
+            "on",
+            "post",
+            "text/plain",
+            true,
+            true,
+            "get",
+            "application/x-www-form-urlencoded",
+            "IndexSizeError",
+            42,
+            "42"
+        ])
+    );
+}
+
+#[test]
+fn secondary_documents_keep_independent_quirks_and_xml_selector_case() {
+    let result = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><body><div class='Alpha'></div>",
+        "--script",
+        r###"
+        (()=>{
+          const parser = new DOMParser();
+          const quirks = parser.parseFromString("<div class='Alpha'></div>", "text/html");
+          const std = parser.parseFromString("<!doctype html><div class='Alpha'></div>", "text/html");
+          const xml = parser.parseFromString("<root><item foo='BAR'/></root>", "application/xml");
+          const qDiv = quirks.querySelector("div");
+          const sDiv = std.querySelector("div");
+          const xItem = xml.documentElement.firstChild;
+          return [
+            quirks.compatMode,
+            std.compatMode,
+            quirks.querySelector(".alpha") === qDiv,
+            qDiv.matches(".alpha"),
+            std.querySelector(".alpha") === null,
+            sDiv.matches(".alpha"),
+            xItem.matches("[foo='BAR']"),
+            xItem.matches("[FOO='BAR']")
+          ];
+        })()
+        "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            "BackCompat",
+            "CSS1Compat",
+            true,
+            true,
+            true,
+            false,
+            true,
+            false
+        ])
+    );
+}

@@ -73,6 +73,42 @@ pub fn get_string(cx: &mut Cx<'_>, this: NodeId, attr: &str) -> Fallible<String>
     Ok(value.unwrap_or_default())
 }
 
+pub fn get_form_autocomplete(cx: &mut Cx<'_>, this: NodeId) -> Fallible<String> {
+    Ok(match element::get_attr(cx, this, "autocomplete") {
+        Some(v) if v.eq_ignore_ascii_case("off") => "off",
+        _ => "on",
+    }
+    .to_string())
+}
+
+pub fn get_form_method(cx: &mut Cx<'_>, this: NodeId) -> Fallible<String> {
+    let Some(v) = element::get_attr(cx, this, "formmethod") else {
+        return Ok(String::new());
+    };
+    Ok(if v.eq_ignore_ascii_case("post") {
+        "post"
+    } else if v.eq_ignore_ascii_case("dialog") {
+        "dialog"
+    } else {
+        "get"
+    }
+    .to_string())
+}
+
+pub fn get_form_enctype(cx: &mut Cx<'_>, this: NodeId) -> Fallible<String> {
+    let Some(v) = element::get_attr(cx, this, "formenctype") else {
+        return Ok(String::new());
+    };
+    Ok(if v.eq_ignore_ascii_case("multipart/form-data") {
+        "multipart/form-data"
+    } else if v.eq_ignore_ascii_case("text/plain") {
+        "text/plain"
+    } else {
+        "application/x-www-form-urlencoded"
+    }
+    .to_string())
+}
+
 pub fn set_string(cx: &mut Cx<'_>, this: NodeId, attr: &str, value: String) -> Fallible<()> {
     element::set_attr(cx, this, attr, value)
 }

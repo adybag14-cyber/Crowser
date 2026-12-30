@@ -167,11 +167,18 @@ impl TDocument for CatNode {
     }
 
     fn is_html_document(&self) -> bool {
-        true
+        !self
+            .dom()
+            .document_data_of(self.id)
+            .is_some_and(|d| d.is_xml)
     }
 
     fn quirks_mode(&self) -> QuirksMode {
-        convert_quirks(self.dom().quirks_mode())
+        convert_quirks(
+            self.dom()
+                .document_data_of(self.id)
+                .map_or_else(|| self.dom().quirks_mode(), |d| d.quirks_mode),
+        )
     }
 
     fn shared_lock(&self) -> &SharedRwLock {
@@ -228,7 +235,7 @@ impl TNode for CatNode {
     }
 
     fn owner_doc(&self) -> Self::ConcreteDocument {
-        CatNode::new(self.dom().document())
+        CatNode::new(self.dom().owner_document(self.id))
     }
 
     fn is_in_document(&self) -> bool {

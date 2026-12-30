@@ -22,8 +22,8 @@ pub struct UiEvent {
     pub detail: i32,
     pub which: u32,
     pub modifiers: Modifiers,
-    pub screen: (i32, i32),
-    pub client: (i32, i32),
+    pub screen: (f64, f64),
+    pub client: (f64, f64),
     /// The window's scroll position when a user's pointer made the event;
     /// `None` for one script made.
     pub scroll: Option<(f32, f32)>,
@@ -190,10 +190,7 @@ fn ui<R>(cx: &Cx<'_>, this: ObjectId, f: impl FnOnce(&UiEvent) -> R) -> Fallible
 fn page_point(cx: &Cx<'_>, this: ObjectId) -> Fallible<(f64, f64)> {
     let (client, scroll) = ui(cx, this, |s| (s.client, s.scroll))?;
     let (sx, sy) = scroll.unwrap_or_else(|| layout::window_scroll(cx.page));
-    Ok((
-        f64::from(client.0) + f64::from(sx),
-        f64::from(client.1) + f64::from(sy),
-    ))
+    Ok((client.0 + f64::from(sx), client.1 + f64::from(sy)))
 }
 
 /// During dispatch the point is relative to the padding edge of
@@ -205,7 +202,7 @@ fn offset_point(cx: &Cx<'_>, this: ObjectId) -> Fallible<(f64, f64)> {
     if !dispatching {
         return page_point(cx, this);
     }
-    let (x, y) = ui(cx, this, |s| (f64::from(s.client.0), f64::from(s.client.1)))?;
+    let (x, y) = ui(cx, this, |s| s.client)?;
     if let Some(EventTargetRef::Node(node)) = target
         && cx.dom().contains(node)
         && cx.dom().is_element(node)
@@ -496,19 +493,19 @@ impl web::KeyboardEventImpl for Web {
 }
 
 impl web::MouseEventImpl for Web {
-    fn screen_x(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<i32> {
+    fn screen_x(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<f64> {
         ui(cx, this, |s| s.screen.0)
     }
 
-    fn screen_y(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<i32> {
+    fn screen_y(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<f64> {
         ui(cx, this, |s| s.screen.1)
     }
 
-    fn client_x(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<i32> {
+    fn client_x(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<f64> {
         ui(cx, this, |s| s.client.0)
     }
 
-    fn client_y(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<i32> {
+    fn client_y(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<f64> {
         ui(cx, this, |s| s.client.1)
     }
 
@@ -521,11 +518,11 @@ impl web::MouseEventImpl for Web {
     }
 
     fn x(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<f64> {
-        ui(cx, this, |s| f64::from(s.client.0))
+        ui(cx, this, |s| s.client.0)
     }
 
     fn y(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<f64> {
-        ui(cx, this, |s| f64::from(s.client.1))
+        ui(cx, this, |s| s.client.1)
     }
 
     fn offset_x(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<f64> {

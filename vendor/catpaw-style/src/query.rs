@@ -50,7 +50,7 @@ pub fn matches(dom: &Dom, element: NodeId, selectors: &Selectors) -> bool {
         return false;
     }
     with_query_context(dom, || {
-        let quirks = TDocument::quirks_mode(&CatNode::new(dom.document()));
+        let quirks = TDocument::quirks_mode(&CatNode::new(dom.owner_document(element)));
         dom_apis::element_matches(&CatNode::new(element), &selectors.0, quirks)
     })
 }
@@ -61,7 +61,7 @@ pub fn closest(dom: &Dom, element: NodeId, selectors: &Selectors) -> Option<Node
         return None;
     }
     with_query_context(dom, || {
-        let quirks = TDocument::quirks_mode(&CatNode::new(dom.document()));
+        let quirks = TDocument::quirks_mode(&CatNode::new(dom.owner_document(element)));
         dom_apis::element_closest(CatNode::new(element), &selectors.0, quirks).map(|e| e.id)
     })
 }

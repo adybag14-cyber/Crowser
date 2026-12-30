@@ -2660,10 +2660,10 @@ pub struct DragEventInit {
     pub modifier_super: bool,
     pub modifier_symbol: bool,
     pub modifier_symbol_lock: bool,
-    pub screen_x: i32,
-    pub screen_y: i32,
-    pub client_x: i32,
-    pub client_y: i32,
+    pub screen_x: f64,
+    pub screen_y: f64,
+    pub client_x: f64,
+    pub client_y: f64,
     pub button: i16,
     pub buttons: u16,
     pub related_target: Option<EventTargetRef>,
@@ -2857,10 +2857,10 @@ pub struct MouseEventInit {
     pub modifier_super: bool,
     pub modifier_symbol: bool,
     pub modifier_symbol_lock: bool,
-    pub screen_x: i32,
-    pub screen_y: i32,
-    pub client_x: i32,
-    pub client_y: i32,
+    pub screen_x: f64,
+    pub screen_y: f64,
+    pub client_x: f64,
+    pub client_y: f64,
     pub button: i16,
     pub buttons: u16,
     pub related_target: Option<EventTargetRef>,
@@ -2920,10 +2920,10 @@ pub struct PointerEventInit {
     pub modifier_super: bool,
     pub modifier_symbol: bool,
     pub modifier_symbol_lock: bool,
-    pub screen_x: i32,
-    pub screen_y: i32,
-    pub client_x: i32,
-    pub client_y: i32,
+    pub screen_x: f64,
+    pub screen_y: f64,
+    pub client_x: f64,
+    pub client_y: f64,
     pub button: i16,
     pub buttons: u16,
     pub related_target: Option<EventTargetRef>,
@@ -3127,10 +3127,10 @@ pub struct WheelEventInit {
     pub modifier_super: bool,
     pub modifier_symbol: bool,
     pub modifier_symbol_lock: bool,
-    pub screen_x: i32,
-    pub screen_y: i32,
-    pub client_x: i32,
-    pub client_y: i32,
+    pub screen_x: f64,
+    pub screen_y: f64,
+    pub client_x: f64,
+    pub client_y: f64,
     pub button: i16,
     pub buttons: u16,
     pub related_target: Option<EventTargetRef>,
@@ -6277,10 +6277,10 @@ pub trait MouseEventImpl {
     fn y(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<f64>;
     fn offset_x(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<f64>;
     fn offset_y(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<f64>;
-    fn screen_x(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<i32>;
-    fn screen_y(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<i32>;
-    fn client_x(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<i32>;
-    fn client_y(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<i32>;
+    fn screen_x(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<f64>;
+    fn screen_y(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<f64>;
+    fn client_x(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<f64>;
+    fn client_y(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<f64>;
     fn ctrl_key(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<bool>;
     fn shift_key(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<bool>;
     fn alt_key(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<bool>;

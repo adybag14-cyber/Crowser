@@ -964,20 +964,20 @@ impl FromJs for web::DragEventInit {
                 None => false,
             },
             screen_x: match rt::dictionary_member(&obj, "screenX", ctx)? {
-                Some(m) => (&m).to_i32(ctx)?,
-                None => (0) as i32,
+                Some(m) => rt::to_finite((&m), ctx)?,
+                None => 0_f64,
             },
             screen_y: match rt::dictionary_member(&obj, "screenY", ctx)? {
-                Some(m) => (&m).to_i32(ctx)?,
-                None => (0) as i32,
+                Some(m) => rt::to_finite((&m), ctx)?,
+                None => 0_f64,
             },
             client_x: match rt::dictionary_member(&obj, "clientX", ctx)? {
-                Some(m) => (&m).to_i32(ctx)?,
-                None => (0) as i32,
+                Some(m) => rt::to_finite((&m), ctx)?,
+                None => 0_f64,
             },
             client_y: match rt::dictionary_member(&obj, "clientY", ctx)? {
-                Some(m) => (&m).to_i32(ctx)?,
-                None => (0) as i32,
+                Some(m) => rt::to_finite((&m), ctx)?,
+                None => 0_f64,
             },
             button: match rt::dictionary_member(&obj, "button", ctx)? {
                 Some(m) => (&m).to_int16(ctx)?,
@@ -1946,20 +1946,20 @@ impl FromJs for web::MouseEventInit {
                 None => false,
             },
             screen_x: match rt::dictionary_member(&obj, "screenX", ctx)? {
-                Some(m) => (&m).to_i32(ctx)?,
-                None => (0) as i32,
+                Some(m) => rt::to_finite((&m), ctx)?,
+                None => 0_f64,
             },
             screen_y: match rt::dictionary_member(&obj, "screenY", ctx)? {
-                Some(m) => (&m).to_i32(ctx)?,
-                None => (0) as i32,
+                Some(m) => rt::to_finite((&m), ctx)?,
+                None => 0_f64,
             },
             client_x: match rt::dictionary_member(&obj, "clientX", ctx)? {
-                Some(m) => (&m).to_i32(ctx)?,
-                None => (0) as i32,
+                Some(m) => rt::to_finite((&m), ctx)?,
+                None => 0_f64,
             },
             client_y: match rt::dictionary_member(&obj, "clientY", ctx)? {
-                Some(m) => (&m).to_i32(ctx)?,
-                None => (0) as i32,
+                Some(m) => rt::to_finite((&m), ctx)?,
+                None => 0_f64,
             },
             button: match rt::dictionary_member(&obj, "button", ctx)? {
                 Some(m) => (&m).to_int16(ctx)?,
@@ -2261,20 +2261,20 @@ impl FromJs for web::PointerEventInit {
                 None => false,
             },
             screen_x: match rt::dictionary_member(&obj, "screenX", ctx)? {
-                Some(m) => (&m).to_i32(ctx)?,
-                None => (0) as i32,
+                Some(m) => rt::to_finite((&m), ctx)?,
+                None => 0_f64,
             },
             screen_y: match rt::dictionary_member(&obj, "screenY", ctx)? {
-                Some(m) => (&m).to_i32(ctx)?,
-                None => (0) as i32,
+                Some(m) => rt::to_finite((&m), ctx)?,
+                None => 0_f64,
             },
             client_x: match rt::dictionary_member(&obj, "clientX", ctx)? {
-                Some(m) => (&m).to_i32(ctx)?,
-                None => (0) as i32,
+                Some(m) => rt::to_finite((&m), ctx)?,
+                None => 0_f64,
             },
             client_y: match rt::dictionary_member(&obj, "clientY", ctx)? {
-                Some(m) => (&m).to_i32(ctx)?,
-                None => (0) as i32,
+                Some(m) => rt::to_finite((&m), ctx)?,
+                None => 0_f64,
             },
             button: match rt::dictionary_member(&obj, "button", ctx)? {
                 Some(m) => (&m).to_int16(ctx)?,
@@ -3290,20 +3290,20 @@ impl FromJs for web::WheelEventInit {
                 None => false,
             },
             screen_x: match rt::dictionary_member(&obj, "screenX", ctx)? {
-                Some(m) => (&m).to_i32(ctx)?,
-                None => (0) as i32,
+                Some(m) => rt::to_finite((&m), ctx)?,
+                None => 0_f64,
             },
             screen_y: match rt::dictionary_member(&obj, "screenY", ctx)? {
-                Some(m) => (&m).to_i32(ctx)?,
-                None => (0) as i32,
+                Some(m) => rt::to_finite((&m), ctx)?,
+                None => 0_f64,
             },
             client_x: match rt::dictionary_member(&obj, "clientX", ctx)? {
-                Some(m) => (&m).to_i32(ctx)?,
-                None => (0) as i32,
+                Some(m) => rt::to_finite((&m), ctx)?,
+                None => 0_f64,
             },
             client_y: match rt::dictionary_member(&obj, "clientY", ctx)? {
-                Some(m) => (&m).to_i32(ctx)?,
-                None => (0) as i32,
+                Some(m) => rt::to_finite((&m), ctx)?,
+                None => 0_f64,
             },
             button: match rt::dictionary_member(&obj, "button", ctx)? {
                 Some(m) => (&m).to_int16(ctx)?,
@@ -38443,6 +38443,38 @@ pub mod html_form_element {
         Ok(JsValue::undefined())
     }
 
+    fn get_autocomplete(
+        this_js: &JsValue,
+        _args: &[JsValue],
+        ctx: &mut Context,
+    ) -> JsResult<JsValue> {
+        let this = rt::this_node(this_js, I::HTMLFormElement, ctx)?;
+        let r = rt::with_cx(ctx, |cx| catpaw_web::reflect::get_form_autocomplete(cx, this));
+        rt::ret(r, ctx)
+    }
+
+    fn set_autocomplete(
+        this_js: &JsValue,
+        args: &[JsValue],
+        ctx: &mut Context,
+    ) -> JsResult<JsValue> {
+        rt::with_ce_reactions(ctx, |ctx| set_autocomplete_body(this_js, args, ctx))
+    }
+
+    fn set_autocomplete_body(
+        this_js: &JsValue,
+        args: &[JsValue],
+        ctx: &mut Context,
+    ) -> JsResult<JsValue> {
+        let this = rt::this_node(this_js, I::HTMLFormElement, ctx)?;
+        let a0 = rt::string_from_js(rt::arg(args, 0), ctx)?;
+        let r = rt::with_cx(ctx, |cx| {
+            catpaw_web::reflect::set_string(cx, this, "autocomplete", a0)
+        });
+        rt::ret(r, ctx)?;
+        Ok(JsValue::undefined())
+    }
+
     fn get_action(this_js: &JsValue, _args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         let this = rt::this_node(this_js, I::HTMLFormElement, ctx)?;
         let r = rt::with_cx(ctx, |cx| {
@@ -38779,6 +38811,11 @@ pub mod html_form_element {
                 name: "action",
                 getter: get_action,
                 setter: Some(set_action),
+            },
+            rt::AttrDef {
+                name: "autocomplete",
+                getter: get_autocomplete,
+                setter: Some(set_autocomplete),
             },
             rt::AttrDef {
                 name: "enctype",
@@ -41670,7 +41707,7 @@ pub mod html_input_element {
     fn get_size(this_js: &JsValue, _args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         let this = rt::this_node(this_js, I::HTMLInputElement, ctx)?;
         let r = rt::with_cx(ctx, |cx| {
-            catpaw_web::reflect::get_unsigned_long(cx, this, "size", 0, "none")
+            catpaw_web::reflect::get_unsigned_long(cx, this, "size", 20, "positive")
         });
         rt::ret(r, ctx)
     }
@@ -41683,7 +41720,95 @@ pub mod html_input_element {
         let this = rt::this_node(this_js, I::HTMLInputElement, ctx)?;
         let a0 = rt::arg(args, 0).to_u32(ctx)?;
         let r = rt::with_cx(ctx, |cx| {
-            catpaw_web::reflect::set_unsigned_long(cx, this, "size", a0, 0, "none")
+            catpaw_web::reflect::set_unsigned_long(cx, this, "size", a0, 20, "positive")
+        });
+        rt::ret(r, ctx)?;
+        Ok(JsValue::undefined())
+    }
+
+    fn get_form_enctype(
+        this_js: &JsValue,
+        _args: &[JsValue],
+        ctx: &mut Context,
+    ) -> JsResult<JsValue> {
+        let this = rt::this_node(this_js, I::HTMLInputElement, ctx)?;
+        let r = rt::with_cx(ctx, |cx| catpaw_web::reflect::get_form_enctype(cx, this));
+        rt::ret(r, ctx)
+    }
+
+    fn set_form_enctype(
+        this_js: &JsValue,
+        args: &[JsValue],
+        ctx: &mut Context,
+    ) -> JsResult<JsValue> {
+        rt::with_ce_reactions(ctx, |ctx| set_form_enctype_body(this_js, args, ctx))
+    }
+
+    fn set_form_enctype_body(
+        this_js: &JsValue,
+        args: &[JsValue],
+        ctx: &mut Context,
+    ) -> JsResult<JsValue> {
+        let this = rt::this_node(this_js, I::HTMLInputElement, ctx)?;
+        let a0 = rt::string_from_js(rt::arg(args, 0), ctx)?;
+        let r = rt::with_cx(ctx, |cx| {
+            catpaw_web::reflect::set_string(cx, this, "formenctype", a0)
+        });
+        rt::ret(r, ctx)?;
+        Ok(JsValue::undefined())
+    }
+
+    fn get_form_method(
+        this_js: &JsValue,
+        _args: &[JsValue],
+        ctx: &mut Context,
+    ) -> JsResult<JsValue> {
+        let this = rt::this_node(this_js, I::HTMLInputElement, ctx)?;
+        let r = rt::with_cx(ctx, |cx| catpaw_web::reflect::get_form_method(cx, this));
+        rt::ret(r, ctx)
+    }
+
+    fn set_form_method(
+        this_js: &JsValue,
+        args: &[JsValue],
+        ctx: &mut Context,
+    ) -> JsResult<JsValue> {
+        rt::with_ce_reactions(ctx, |ctx| set_form_method_body(this_js, args, ctx))
+    }
+
+    fn set_form_method_body(
+        this_js: &JsValue,
+        args: &[JsValue],
+        ctx: &mut Context,
+    ) -> JsResult<JsValue> {
+        let this = rt::this_node(this_js, I::HTMLInputElement, ctx)?;
+        let a0 = rt::string_from_js(rt::arg(args, 0), ctx)?;
+        let r = rt::with_cx(ctx, |cx| {
+            catpaw_web::reflect::set_string(cx, this, "formmethod", a0)
+        });
+        rt::ret(r, ctx)?;
+        Ok(JsValue::undefined())
+    }
+
+    fn get_switch(this_js: &JsValue, _args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+        let this = rt::this_node(this_js, I::HTMLInputElement, ctx)?;
+        let r = rt::with_cx(ctx, |cx| catpaw_web::reflect::get_bool(cx, this, "switch"));
+        rt::ret(r, ctx)
+    }
+
+    fn set_switch(this_js: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+        rt::with_ce_reactions(ctx, |ctx| set_switch_body(this_js, args, ctx))
+    }
+
+    fn set_switch_body(
+        this_js: &JsValue,
+        args: &[JsValue],
+        ctx: &mut Context,
+    ) -> JsResult<JsValue> {
+        let this = rt::this_node(this_js, I::HTMLInputElement, ctx)?;
+        let a0 = rt::arg(args, 0).to_boolean();
+        let r = rt::with_cx(ctx, |cx| {
+            catpaw_web::reflect::set_bool(cx, this, "switch", a0)
         });
         rt::ret(r, ctx)?;
         Ok(JsValue::undefined())
@@ -41956,6 +42081,16 @@ pub mod html_input_element {
                 setter: Some(set_form_action),
             },
             rt::AttrDef {
+                name: "formEnctype",
+                getter: get_form_enctype,
+                setter: Some(set_form_enctype),
+            },
+            rt::AttrDef {
+                name: "formMethod",
+                getter: get_form_method,
+                setter: Some(set_form_method),
+            },
+            rt::AttrDef {
                 name: "formNoValidate",
                 getter: get_form_no_validate,
                 setter: Some(set_form_no_validate),
@@ -42034,6 +42169,11 @@ pub mod html_input_element {
                 name: "step",
                 getter: get_step,
                 setter: Some(set_step),
+            },
+            rt::AttrDef {
+                name: "switch",
+                getter: get_switch,
+                setter: Some(set_switch),
             },
             rt::AttrDef {
                 name: "type",
@@ -57659,6 +57799,70 @@ pub mod html_button_element {
         Ok(JsValue::undefined())
     }
 
+    fn get_form_enctype(
+        this_js: &JsValue,
+        _args: &[JsValue],
+        ctx: &mut Context,
+    ) -> JsResult<JsValue> {
+        let this = rt::this_node(this_js, I::HTMLButtonElement, ctx)?;
+        let r = rt::with_cx(ctx, |cx| catpaw_web::reflect::get_form_enctype(cx, this));
+        rt::ret(r, ctx)
+    }
+
+    fn set_form_enctype(
+        this_js: &JsValue,
+        args: &[JsValue],
+        ctx: &mut Context,
+    ) -> JsResult<JsValue> {
+        rt::with_ce_reactions(ctx, |ctx| set_form_enctype_body(this_js, args, ctx))
+    }
+
+    fn set_form_enctype_body(
+        this_js: &JsValue,
+        args: &[JsValue],
+        ctx: &mut Context,
+    ) -> JsResult<JsValue> {
+        let this = rt::this_node(this_js, I::HTMLButtonElement, ctx)?;
+        let a0 = rt::string_from_js(rt::arg(args, 0), ctx)?;
+        let r = rt::with_cx(ctx, |cx| {
+            catpaw_web::reflect::set_string(cx, this, "formenctype", a0)
+        });
+        rt::ret(r, ctx)?;
+        Ok(JsValue::undefined())
+    }
+
+    fn get_form_method(
+        this_js: &JsValue,
+        _args: &[JsValue],
+        ctx: &mut Context,
+    ) -> JsResult<JsValue> {
+        let this = rt::this_node(this_js, I::HTMLButtonElement, ctx)?;
+        let r = rt::with_cx(ctx, |cx| catpaw_web::reflect::get_form_method(cx, this));
+        rt::ret(r, ctx)
+    }
+
+    fn set_form_method(
+        this_js: &JsValue,
+        args: &[JsValue],
+        ctx: &mut Context,
+    ) -> JsResult<JsValue> {
+        rt::with_ce_reactions(ctx, |ctx| set_form_method_body(this_js, args, ctx))
+    }
+
+    fn set_form_method_body(
+        this_js: &JsValue,
+        args: &[JsValue],
+        ctx: &mut Context,
+    ) -> JsResult<JsValue> {
+        let this = rt::this_node(this_js, I::HTMLButtonElement, ctx)?;
+        let a0 = rt::string_from_js(rt::arg(args, 0), ctx)?;
+        let r = rt::with_cx(ctx, |cx| {
+            catpaw_web::reflect::set_string(cx, this, "formmethod", a0)
+        });
+        rt::ret(r, ctx)?;
+        Ok(JsValue::undefined())
+    }
+
     fn get_form_no_validate(
         this_js: &JsValue,
         _args: &[JsValue],
@@ -57824,6 +58028,16 @@ pub mod html_button_element {
                 name: "formAction",
                 getter: get_form_action,
                 setter: Some(set_form_action),
+            },
+            rt::AttrDef {
+                name: "formEnctype",
+                getter: get_form_enctype,
+                setter: Some(set_form_enctype),
+            },
+            rt::AttrDef {
+                name: "formMethod",
+                getter: get_form_method,
+                setter: Some(set_form_method),
             },
             rt::AttrDef {
                 name: "formNoValidate",

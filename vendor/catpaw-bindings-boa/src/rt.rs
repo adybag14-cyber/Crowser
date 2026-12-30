@@ -5909,10 +5909,10 @@ fn init_legacy_event(
     }
     init.detail = arg(args, 4).to_i32(ctx)?;
     if mouse {
-        init.screen_x = arg(args, 5).to_i32(ctx)?;
-        init.screen_y = arg(args, 6).to_i32(ctx)?;
-        init.client_x = arg(args, 7).to_i32(ctx)?;
-        init.client_y = arg(args, 8).to_i32(ctx)?;
+        init.screen_x = f64::from(arg(args, 5).to_i32(ctx)?);
+        init.screen_y = f64::from(arg(args, 6).to_i32(ctx)?);
+        init.client_x = f64::from(arg(args, 7).to_i32(ctx)?);
+        init.client_y = f64::from(arg(args, 8).to_i32(ctx)?);
         init.ctrl_key = arg(args, 9).to_boolean();
         init.alt_key = arg(args, 10).to_boolean();
         init.shift_key = arg(args, 11).to_boolean();

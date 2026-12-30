@@ -95,8 +95,8 @@ pub(crate) fn mouse_state(
     let mut event = UiEvent {
         has_view: true,
         detail,
-        client: (x.round() as i32, y.round() as i32),
-        screen: (x.round() as i32, y.round() as i32),
+        client: (f64::from(x), f64::from(y)),
+        screen: (f64::from(x), f64::from(y)),
         scroll: Some(layout::window_scroll(cx.page)),
         button,
         buttons,
