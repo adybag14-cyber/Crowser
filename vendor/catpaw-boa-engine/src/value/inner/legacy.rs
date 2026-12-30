@@ -275,6 +275,15 @@ impl EnumBasedValue {
         }
     }
 
+    #[inline]
+    pub(crate) fn with_string<R>(&self, read: impl FnOnce(&JsString) -> R) -> Option<R> {
+        if let Self::String(text) = self {
+            Some(read(text))
+        } else {
+            None
+        }
+    }
+
     /// Converts the value to a boolean without cloning pointer types.
     #[must_use]
     #[inline]

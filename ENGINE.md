@@ -1405,3 +1405,9 @@ Iterator completion can be inspected on the current frame. Only private direct v
 The layout engine exposes the common single keywords for [text-spacing-trim](https://drafts.csswg.org/css-text-4/#text-spacing-trim-property). It classifies fullwidth punctuation by Unicode category, East Asian width and language convention. The shaper groups adjoining marks that need the OpenType half-width alternate, including pairs split between ordinary styles or different fallback faces. Explicit font width choices take priority. The implementation uses horizontal glyph advances for rotated text.
 
 The start and end rules currently know paragraph edges and hard breaks. Reconsidering punctuation at soft breaks, mixed spacing keywords, font-specific placement and expanded vertical shaping remain open.
+
+### Static query lists and observable wrappers
+
+Eligible selector queries retain an immutable array of native node identifiers for the current DOM revision. A fresh NodeList owns a reference to the array on each cache hit. Properties, identity and iterator state belong to each wrapper. Mutation invalidates future lookups and existing lists still see their original members. Live collections continue to refresh their own membership.
+
+At a task boundary the runtime may discard a reconstructible connected wrapper if it has only its cache reference. Weak observation, custom state, an indexed or private property, nonextensibility, a changed prototype or a cached same-object attribute prevents eviction. This does not remove the native node. A fresh read can reconstruct a plain wrapper with the existing identity. Immutable strings use a pointer shortcut and then fall back to content comparison. Strict equality keeps canonical NaN distinct and sends mixed numeric representations and signed zeros through numeric comparison.

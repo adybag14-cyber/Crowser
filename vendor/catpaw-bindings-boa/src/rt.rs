@@ -314,22 +314,14 @@ struct NodeReads {
 
 fn dom_read(original: NativeFunctionPointer, attribute: bool) -> NativeFunction {
     NativeFunction::from_copy_closure(move |this, args, ctx| {
-        let Some(Native::Node(id, iface)) = this.as_object().as_ref().and_then(direct_native)
-        else {
+        let Some(Native::Node(id, iface)) = this.with_object(direct_native).flatten() else {
             return original(this, args, ctx);
         };
-        let name = if attribute {
-            let Some(name) = args.first().and_then(JsValue::as_string) else {
-                return original(this, args, ctx);
-            };
-            // Coercions can mutate the DOM. Only already primitive names qualify.
-            if !iface.is_a(I::Element) || name.len() > 64 {
-                return original(this, args, ctx);
-            }
-            Some(name)
-        } else {
-            None
-        };
+        // Only already primitive names qualify. The general operation
+        // performs any conversion, which could itself mutate the DOM.
+        if attribute && (!iface.is_a(I::Element) || !args.first().is_some_and(JsValue::is_string)) {
+            return original(this, args, ctx);
+        }
         let rt = runtime(ctx);
         let version = rt.page.dom.borrow().version();
         {
@@ -337,21 +329,34 @@ fn dom_read(original: NativeFunctionPointer, attribute: bool) -> NativeFunction 
             if cache.version == version
                 && let Some(record) = cache.records.get(&id)
             {
-                let found = match &name {
-                    Some(name) => record
+                let found = if attribute {
+                    record
                         .attribute
                         .as_ref()
-                        .filter(|(key, _)| key == name)
-                        .map(|(_, v)| v),
-                    None => record.text.as_ref(),
+                        .filter(|(key, _)| args[0].with_string(|name| name == key) == Some(true))
+                        .map(|(_, v)| v)
+                } else {
+                    record.text.as_ref()
                 };
                 if let Some(value) = found {
                     return Ok(value.clone());
                 }
             }
         }
+        // Acquire ownership only when recording a cache miss.
+        let name = if attribute {
+            let Some(name) = args[0]
+                .with_string(|name| (name.len() <= 64).then(|| name.clone()))
+                .flatten()
+            else {
+                return original(this, args, ctx);
+            };
+            Some(name)
+        } else {
+            None
+        };
         let value = original(this, args, ctx)?;
-        if (value.is_null() || value.as_string().is_some_and(|s| s.len() <= 256))
+        if (value.is_null() || value.with_string(|s| s.len() <= 256) == Some(true))
             && version == rt.page.dom.borrow().version()
         {
             let mut cache = rt.dom_reads.borrow_mut();
@@ -432,7 +437,7 @@ pub struct Runtime {
     pub(crate) in_checkpoint: Cell<bool>,
     /// Number of wrapped objects at which the next sweep happens.
     sweep_at: Cell<usize>,
-    /// Reconsider detached wrappers after another batch of allocations.
+    /// Reconsider wrappers after another batch of allocations.
     node_sweep_at: Cell<usize>,
     /// Rejected promises nobody has handled yet.
     pub(crate) rejections: RefCell<Vec<JsObject>>,
@@ -1081,10 +1086,20 @@ impl Runtime {
             if !slot.cache.is_empty() || !dom.contains(id) {
                 return true;
             }
-            let packed = dom.is_packed_detached(id);
-            if !packed && dom.is_connected(id) {
+            // Connectivity keeps the native node alive. A pure wrapper
+            // can be made again only if no script, private slot, weak
+            // observer, callback cache or author property can distinguish it.
+            // Check the handle before traversing ancestors on large trees.
+            let Some(iface) = slot.wrapper.downcast_ref::<NodeWrapper>().map(|w| w.iface) else {
+                return true;
+            };
+            if !protos[iface as usize]
+                .as_ref()
+                .is_some_and(|proto| slot.wrapper.is_disposable_host_wrapper(proto))
+            {
                 return true;
             }
+            let packed = dom.is_packed_detached(id);
             if let Some(el) = dom.element(id) {
                 if !el.is_html()
                     || el.custom_element_state != catpaw_dom::CustomElementState::Undefined
@@ -1103,16 +1118,10 @@ impl Runtime {
             {
                 return true;
             }
-            let Some(iface) = slot.wrapper.downcast_ref::<NodeWrapper>().map(|w| w.iface) else {
-                return true;
-            };
-            let evict = protos[iface as usize]
-                .as_ref()
-                .is_some_and(|proto| slot.wrapper.is_disposable_host_wrapper(proto));
-            if evict && !packed {
+            if !packed && !dom.is_connected(id) {
                 dom.share_detached_attributes(id);
             }
-            !evict
+            false
         });
         if std::env::var_os("CATPAW_RENDER_STATS").is_some_and(|v| v != "0") {
             eprintln!(
@@ -1738,8 +1747,12 @@ fn direct_native(object: &JsObject) -> Option<Native> {
 // only for the global object and legacy platform object proxies.
 #[inline]
 fn native_value(value: &JsValue, ctx: &mut Context) -> Option<Native> {
-    let object = value.as_object()?;
-    direct_native(&object).or_else(|| runtime(ctx).indirect_native(&object, ctx))
+    // The direct path reads only the wrapper's IDs. On a miss, retain
+    // the owned object across the proxy or global-object lookup.
+    if let Some(direct) = value.with_object(direct_native)? {
+        return Some(direct);
+    }
+    runtime(ctx).indirect_native(&value.as_object()?, ctx)
 }
 
 pub fn node_from_js(v: &JsValue, iface: I, ctx: &mut Context) -> JsResult<NodeId> {

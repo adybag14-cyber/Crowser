@@ -1419,18 +1419,22 @@ impl web::ParentNodeImpl for Web {
             .query_cache
             .borrow()
             .get(&cx.dom(), this, &selectors)
-            .map(<[_]>::to_vec);
+            .cloned();
         if let Some(items) = cached {
-            return Ok(collections::static_node_list(cx.page, items));
+            return Ok(collections::snapshot_node_list(cx.page, items));
         }
         let parsed = parse_selectors(&selectors)?;
         crate::validation::before_selector(cx, this, &selectors);
         let items = catpaw_style::query::query_all(&cx.dom(), this, &parsed);
+        if !QueryCache::eligible(&selectors, items.len()) {
+            return Ok(collections::static_node_list(cx.page, items));
+        }
+        let snapshot: std::rc::Rc<[NodeId]> = items.into();
         cx.page
             .query_cache
             .borrow_mut()
-            .record(&cx.dom(), this, selectors, &items);
-        Ok(collections::static_node_list(cx.page, items))
+            .record(&cx.dom(), this, selectors, snapshot.clone());
+        Ok(collections::snapshot_node_list(cx.page, snapshot))
     }
 }
 
@@ -1448,14 +1452,14 @@ pub(crate) struct QueryCache {
 struct QuerySnapshot {
     root: NodeId,
     selector: String,
-    matches: Vec<NodeId>,
+    matches: std::rc::Rc<[NodeId]>,
 }
 
 impl QueryCache {
     const MAX_NODES: usize = 8192;
     const MAX_ENTRIES: usize = 12;
 
-    fn get(&self, dom: &Dom, root: NodeId, selector: &str) -> Option<&[NodeId]> {
+    fn get(&self, dom: &Dom, root: NodeId, selector: &str) -> Option<&std::rc::Rc<[NodeId]>> {
         if self.revision != Some((dom.version(), dom.quirks_mode())) {
             return None;
         }
@@ -1463,16 +1467,21 @@ impl QueryCache {
             .iter()
             .rev()
             .find(|s| s.root == root && s.selector == selector)
-            .map(|s| s.matches.as_slice())
+            .map(|s| &s.matches)
     }
 
-    fn record(&mut self, dom: &Dom, root: NodeId, selector: String, matches: &[NodeId]) {
-        if selector.len() > 512
-            || selector.contains([':', '\\'])
-            || matches.len() > Self::MAX_NODES / 2
-        {
-            return;
-        }
+    fn eligible(selector: &str, len: usize) -> bool {
+        selector.len() <= 512 && !selector.contains([':', '\\']) && len <= Self::MAX_NODES / 2
+    }
+
+    fn record(
+        &mut self,
+        dom: &Dom,
+        root: NodeId,
+        selector: String,
+        matches: std::rc::Rc<[NodeId]>,
+    ) {
+        debug_assert!(Self::eligible(&selector, matches.len()));
         let revision = Some((dom.version(), dom.quirks_mode()));
         if self.revision != revision {
             self.revision = revision;
@@ -1484,12 +1493,12 @@ impl QueryCache {
         {
             self.nodes -= self.entries.remove(0).matches.len();
         }
+        self.nodes += matches.len();
         self.entries.push(QuerySnapshot {
             root,
             selector,
-            matches: matches.to_vec(),
+            matches,
         });
-        self.nodes += matches.len();
     }
 }
 

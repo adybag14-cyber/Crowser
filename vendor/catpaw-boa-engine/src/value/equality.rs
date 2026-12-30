@@ -30,7 +30,17 @@ impl JsValue {
     /// This method is executed when doing strict equality comparisons with the `===` operator.
     /// For more information, check <https://tc39.es/ecma262/#sec-strict-equality-comparison>.
     #[must_use]
+    #[inline]
     pub fn strict_equals(&self, other: &Self) -> bool {
+        #[cfg(not(feature = "jsvalue-enum"))]
+        if let Some(equal) = self.0.strict_identity(&other.0) {
+            return equal;
+        }
+        self.compare_contents(other)
+    }
+
+    #[inline(never)]
+    fn compare_contents(&self, other: &Self) -> bool {
         Self::compare_typed(self, other, Number::equal, JsBigInt::equal)
     }
 
@@ -63,7 +73,7 @@ impl JsValue {
                 &x.as_bigint().expect("bigint"),
                 &y.as_bigint().expect("bigint"),
             ),
-            Type::String => x.as_string() == y.as_string(),
+            Type::String => x.with_string(|a| y.with_string(|b| a == b)) == Some(Some(true)),
             Type::Symbol => x.as_symbol() == y.as_symbol(),
         }
     }

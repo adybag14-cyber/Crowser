@@ -325,8 +325,15 @@ impl JsValue {
 
     /// Inspect an object without acquiring another owning handle.
     #[inline]
-    pub(crate) fn with_object<R>(&self, read: impl FnOnce(&JsObject) -> R) -> Option<R> {
+    pub fn with_object<R>(&self, read: impl FnOnce(&JsObject) -> R) -> Option<R> {
         self.0.with_object(read)
+    }
+
+    /// Inspect a string without copying the owning handle. The returned
+    /// result cannot borrow from the temporary view of the string.
+    #[inline]
+    pub fn with_string<R>(&self, read: impl FnOnce(&JsString) -> R) -> Option<R> {
+        self.0.with_string(read)
     }
 
     /// Consumes the value and return the inner object if it was an object.

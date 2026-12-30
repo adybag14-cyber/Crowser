@@ -24555,3 +24555,157 @@ fn punctuation_spacing_inherits_and_rejects_unrecognized_values() {
         ])
     );
 }
+
+#[test]
+fn repeated_static_queries_keep_independent_expandos_and_membership() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><main><b id=a>A</b><b id=b>B</b></main>",
+        "--script",
+        r#"(()=>{
+        const p=document.querySelector("main"),live=p.children;
+        const first=p.querySelectorAll("b"),second=p.querySelectorAll("b");
+        const i=first.values(),j=second.values();
+        first.memo=8;
+        const result=[first!==second,second.memo===undefined,i.next().value===first[0],j.next().value===first[0]];
+        const b=second[1];
+        b.textContent="updated";
+        b.remove();
+        p.prepend(document.createElement('b'));
+        for(let k=0;k<40;k++)p.querySelectorAll('b[data-q="'+k+'"]');
+        const now=p.querySelectorAll("b");
+        result.push(i.next().value===b,first.item(1).textContent,second[1]===b,first.memo,now[1]===first[0],live.item(0)===now[0],now!==second);
+        p.replaceChildren();
+        result.push(live.length,first.length,second.length,now.length,p.querySelectorAll("b").length);
+        return result;
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true, true, true, true, true, "updated", true, 8, true, true, true, 0, 2, 2, 2, 0
+        ])
+    );
+}
+
+#[test]
+fn string_identity_checks_preserve_content_unicode_and_numeric_comparisons() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><main data-x='equal'></main>",
+        "--script",
+        r#"(()=>{
+     let s="";
+     for(let i=0;i<400;i++)s+="éλ🌐";
+     let t=["éλ🌐".repeat(200),"éλ🌐".repeat(200)].join("");
+     const y=Symbol('x'),z=Symbol('x');
+     const main=document.querySelector("main"), get=Element.prototype.getAttribute;
+     const values=[s===s,s===t,s!==t+'x',s!==s.slice(1),new Set([s,t]).size,
+       y===y,y!==z,NaN===NaN,0===-0,Object.is(0,-0),Object.is(NaN,NaN),1n!==1,1==1n];
+     for(const key of ['data-x','DATA-X','data-'+'x'])values.push(get.call(main,key));
+     values.push(get.call(main,{toString(){main.setAttribute('data-x',s);return 'data-x'}})===t);
+     values.push(get.call(main,'data-x')===s);
+     try{get.call({},'data-x')}catch(e){values.push(e.name)}
+     return values;
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true,
+            true,
+            true,
+            true,
+            1,
+            true,
+            true,
+            false,
+            true,
+            false,
+            true,
+            true,
+            true,
+            "equal",
+            "equal",
+            "equal",
+            true,
+            true,
+            "TypeError"
+        ])
+    );
+}
+
+#[test]
+fn strict_comparison_preserves_different_numeric_representations_and_identity() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><p>",
+        "--script",
+        r#"(()=>{
+ const f64=new Float64Array([0,-0,42,NaN,Infinity,-Infinity]);
+ const o={},p=new Proxy(o,{});
+ const same=[o,p,f64,document,window,document.body,Symbol.iterator,null,undefined,true,false,12n];
+ const matrix=same.every((x,i)=>same.every((y,j)=>(x===y)===(i===j)));
+ return [matrix,f64[0]===f64[1],f64[1]===0,f64[2]===42,f64[3]!==f64[3],
+   Object.is(f64[1],0),Object.is(f64[3],NaN),f64[4]===Infinity,f64[5]===-Infinity,
+   new Set([0,-0,f64[1],f64[3],NaN]).size,BigInt("9999999999999")===9999999999999n,
+   0!==false,""!==false,1!==true,null!==undefined,o!==p];
+})()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true, true, true, true, true, false, true, true, true, 2, true, true, true, true, true,
+            true
+        ])
+    );
+}
+
+#[test]
+fn connected_wrapper_eviction_keeps_observable_identity_and_native_state() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><main></main>",
+        "--script",
+        r#"(()=>{
+  const parent=document.querySelector("main");
+  const keys=new WeakMap(), ids=new WeakSet();
+  const track={};
+  let clicks=0;
+  parent.innerHTML="<i>row</i>".repeat(2350);
+  const list=parent.querySelectorAll("i");
+  function populate(){
+    list[0].flag=81;
+    track.first=list[1];
+    track.weak=new WeakRef(list[2]);
+    keys.set(list[3],"third");
+    ids.add(list[4]);
+    list[5].addEventListener("check",()=>clicks++);
+    Object.preventExtensions(list[6]);
+    track.style=list[7].style;
+    list[8].setAttribute("data-k","affix");
+    Object.defineProperty(list[9],"custom",{value:"x"});
+    for(let i=10;i<list.length;i++) list[i].setAttribute("data-index",i);
+  }
+  populate();
+  return new Promise(resolve=>setTimeout(()=>{
+    const live=parent.children;
+    list[5].dispatchEvent(new Event("check"));
+    resolve([live.length,live[0].flag,track.first===live[1],track.weak.deref()===live[2],
+      keys.get(live[3]),ids.has(live[4]),clicks,Object.isExtensible(live[6]),
+      track.style===live[7].style,live[8].getAttribute("data-k"),live[9].custom,
+      list[2000]===live[2000],live[2000].getAttribute("data-index"),live[2099].textContent]);
+  },0));
+})()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            2350, 81, true, true, "third", true, 1, false, true, "affix", "x", true, "2000", "row"
+        ])
+    );
+}

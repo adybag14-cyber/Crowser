@@ -253,3 +253,7 @@ In the same unprivileged Linux loopback namespace, run `node bench/js/closure_me
 ### Bound date formatter lifetime
 
 Run `node bench/js/formatter_lifetime.mjs ./crowser observations.json 512 3` from the same Linux namespace. The last two arguments select the number of owners per batch and the number of batches in a single browser. Each observation follows two explicit collections. The driver checks method identity, callable behavior, owners reachable through weak references, JavaScript heap bytes and process memory in KiB. Compare live counts while all methods are held, after retaining just the last method and after releasing it. A rise in the heap counter across batches can reveal retention even when the process allocator reuses resident pages. Use separate quiet trials for timing.
+
+### Static query results
+
+In the same isolated Linux setup, use `node bench/js/snapshot_memory.mjs crowser ./crowser lists.json 1536 128,2048`. Each fresh process retains separate static node lists for an unchanged subtree. The driver checks per-list properties and indexed membership twice during growth and once after removing the matched elements. It samples the process tree before and after navigation. The two result sizes measure the effect of retaining many snapshots of a small or large set of nodes. Alternate builds in A, B, B, A order and use new output filenames each time.

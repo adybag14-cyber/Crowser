@@ -1171,3 +1171,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Count interpreter operations during framework updates, combine eligible transfers, and check observable order, wide operands and geometry on React, Vue, Preact and Svelte.
 
 - [x] Measure adjacent CJK punctuation across language, fallback face and style changes with original glyphs and the complete punctuation reference group.
+
+- [x] Measure repeated static list memory and verify weak references, method receivers, private state, identity and geometry after rebuilding unobserved connected wrappers.

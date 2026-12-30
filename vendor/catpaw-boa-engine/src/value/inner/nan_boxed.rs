@@ -577,6 +577,29 @@ impl NanBoxedValue {
         bits::is_string(self.value())
     }
 
+    /// Decide strict equality when identical bits suffice or a distinct
+    /// tagged value cannot be equal. JS doubles have one canonical NaN.
+    /// Distinct strings and bigints can still be equal by content, and
+    /// comparing numbers can require unboxing or treating both zeros alike.
+    #[inline(always)]
+    pub(crate) fn strict_identity(&self, other: &Self) -> Option<bool> {
+        let a = self.value();
+        let b = other.value();
+        if a == b {
+            return Some(a != f64::NAN.to_bits());
+        }
+        let identity_tag = |v: u64| {
+            matches!(
+                v & bits::MASK_KIND,
+                bits::MASK_OBJECT | bits::MASK_BOOLEAN | bits::MASK_OTHER
+            )
+        };
+        if identity_tag(a) || identity_tag(b) || (bits::is_integer32(a) && bits::is_integer32(b)) {
+            return Some(false);
+        }
+        None
+    }
+
     /// Returns the [`Type`] of this value using only the tag bits,
     /// without extracting or cloning the inner value.
     #[must_use]
@@ -742,6 +765,18 @@ impl NanBoxedValue {
         } else {
             None
         }
+    }
+
+    #[inline(always)]
+    pub(crate) fn with_string<R>(&self, read: impl FnOnce(&JsString) -> R) -> Option<R> {
+        if !self.is_string() {
+            return None;
+        }
+        // SAFETY: the checked tag identifies a live string. The source
+        // owns the handle across this call. The temporary ManuallyDrop
+        // neither releases it nor permits a reference to escape.
+        let text = unsafe { self.as_string_unchecked() };
+        Some(read(&text))
     }
 
     /// Returns the value as a [`JsString`] without checking the inner tag.

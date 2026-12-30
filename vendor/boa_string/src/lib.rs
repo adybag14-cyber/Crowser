@@ -922,7 +922,9 @@ impl Ord for JsString {
 impl PartialEq for JsString {
     #[inline]
     fn eq(&self, other: &Self) -> bool {
-        self.as_str() == other.as_str()
+        // Identity implies equal immutable content, including a deferred
+        // concatenation which has not been flattened yet.
+        self.ptr == other.ptr || self.as_str() == other.as_str()
     }
 }
 

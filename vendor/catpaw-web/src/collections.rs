@@ -396,9 +396,38 @@ fn compute(dom: &Dom, source: &ListSource) -> Vec<NodeId> {
     }
 }
 
+// Live collections replace their own vector when the DOM changes.
+// Multiple static lists can share one immutable snapshot while retaining
+// independent JavaScript wrapper identities, expandos and iterators.
+enum ListItems {
+    Owned(Vec<NodeId>),
+    Shared(std::rc::Rc<[NodeId]>),
+}
+
+impl std::ops::Deref for ListItems {
+    type Target = [NodeId];
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Owned(nodes) => nodes.as_slice(),
+            Self::Shared(nodes) => nodes.as_ref(),
+        }
+    }
+}
+
+pub(crate) fn snapshot_node_list(page: &PageState, items: std::rc::Rc<[NodeId]>) -> ObjectId {
+    page.alloc(NodeListObject(
+        ListState {
+            source: ListSource::Static,
+            items: ListItems::Shared(items),
+            version: u64::MAX,
+        },
+        InterfaceId::NodeList,
+    ))
+}
+
 struct ListState {
     source: ListSource,
-    items: Vec<NodeId>,
+    items: ListItems,
     /// The arena version `items` was computed for.
     version: u64,
 }
@@ -407,7 +436,7 @@ impl ListState {
     fn new(source: ListSource, items: Vec<NodeId>) -> Self {
         Self {
             source,
-            items,
+            items: ListItems::Owned(items),
             // Forces a first computation for live lists.
             version: u64::MAX,
         }
@@ -568,7 +597,7 @@ fn with_items<T: HasList, R>(
     };
     cx.page.with::<T, _>(id, |o| {
         let list = o.list();
-        list.items = items;
+        list.items = ListItems::Owned(items);
         list.version = version;
         f(&list.items)
     })
