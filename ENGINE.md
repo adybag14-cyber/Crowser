@@ -1161,3 +1161,7 @@ The VM reads the native slots of Temporal objects. Plain values are formatted as
 ### Interpreter dispatch and property sites
 
 The normal execution loop calls synchronous handlers directly. Chained named reads decode each operand again from the current frame, so exceptions and nested getters return control before the next lookup. Every step checks the existing instruction budget, and traced and fuzz-limited modes use the original dispatch path. When a named site has seen more layouts than its weak cache can hold, it can still remember two immutable own data layouts. No additional receiver, property value or GC handle is retained. Prototype and accessor paths keep their existing checks.
+
+### Editing commands and query state
+
+The editor looks up the selection’s actual editing host, reads computed styles over the selected text runs and retains typing overrides at the originating caret. Its document-specific mode flags and paragraph separator are independent of the styles of other documents. Inline formatting splits affected runs and restores the selection. List, block, indent, color and font commands update the actual tree. Complex selections across structural boundaries, whitespace normalization and undo history remain partial.

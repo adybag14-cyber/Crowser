@@ -19824,3 +19824,157 @@ fn chained_reads_restart_at_the_current_frame_after_reentry_and_exceptions() {
     ]);
     assert_eq!(result, json!([1, 2, 3, 4, "middle", 4]));
 }
+
+#[test]
+fn editor_tracks_scoped_modes_and_non_formatting_queries() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (()=>{
+         const other=document.implementation.createHTMLDocument("");
+         const check=()=>[document.queryCommandState("StyleWithCSS"),document.queryCommandValue("defaultParagraphSeparator")];
+         const before=check();
+         const changes=[document.execCommand("styleWithCSS",false,true),document.execCommand("defaultparagraphseparator",false,"p")];
+         const after=check();
+         const fields=["delete","insertText","nonesuch"].map(key=>[document.queryCommandIndeterm(key),document.queryCommandState(key),document.queryCommandValue(key)]);
+         return [before,changes,after,fields,other.queryCommandValue("defaultParagraphSeparator"),
+          other.queryCommandState("styleWithCSS"),document.execCommand("defaultParagraphSeparator",false,"table")];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            [false, "div"],
+            [true, true],
+            [true, "p"],
+            [[false, false, ""], [false, false, ""], [false, false, ""]],
+            "div",
+            false,
+            false
+        ])
+    );
+}
+
+#[test]
+fn editing_commands_read_mixed_selection_and_preserve_both_sides_of_a_toggle() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<!doctype html><div contenteditable><b>abcd</b>ef</div>"###,
+        "--script",
+        r###"
+        (()=>{
+         const root=document.querySelector("div"),s=getSelection();
+         s.selectAllChildren(root);
+         const before=[document.queryCommandIndeterm("bold"),document.queryCommandState("bold")];
+         const b=root.firstChild.firstChild;
+         s.setBaseAndExtent(b,1,b,3);
+         const ok=document.execCommand("bold");
+         return [before,ok,document.queryCommandState("bold"),s.toString(),root.innerHTML,root.textContent];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            [true, false],
+            true,
+            false,
+            "bc",
+            "<b>a</b>bc<b>d</b>ef",
+            "abcdef"
+        ])
+    );
+}
+
+#[test]
+fn editor_css_formatting_and_future_typing_follow_the_caret() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<!doctype html><div contenteditable>abcd</div>"###,
+        "--script",
+        r###"
+        (()=>{
+         const root=document.querySelector("div"),s=getSelection();
+         s.setBaseAndExtent(root.firstChild,1,root.firstChild,3);
+         document.execCommand("styleWithCSS",false,true);
+         const ok=document.execCommand("italic");
+         const state=document.queryCommandState("italic");
+         const styled=root.querySelector("span")?.style.fontStyle;
+         s.collapse(root.lastChild,1);
+         document.execCommand("bold");
+         const next=document.queryCommandState("bold");
+         document.execCommand("insertText",false,"!");
+         return [ok,state,styled,next,root.textContent,document.queryCommandState("bold")];
+        })()
+    "###,
+    ]);
+    assert_eq!(result, json!([true, true, "italic", true, "abcd!", true]));
+}
+
+#[test]
+fn editor_block_and_list_mutations_report_the_live_document() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<!doctype html><div contenteditable><p>test</p></div>"###,
+        "--script",
+        r###"
+        (()=>{
+         const root=document.querySelector("div"),s=getSelection();
+         const text=root.querySelector("p").firstChild;
+         s.setBaseAndExtent(text,0,text,4);
+         const before=document.queryCommandValue("formatBlock");
+         const ok=document.execCommand("formatBlock",false,"<h2>");
+         const title=document.queryCommandValue("formatBlock");
+         document.execCommand("insertOrderedList");
+         const ordered=document.queryCommandState("insertOrderedList");
+         const list=root.innerHTML;
+         document.execCommand("insertOrderedList");
+         return [before,ok,title,ordered,list,root.textContent,document.queryCommandState("insertOrderedList")];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            "p",
+            true,
+            "h2",
+            true,
+            "<ol><li>test</li></ol>",
+            "test",
+            false
+        ])
+    );
+}
+
+#[test]
+fn editor_color_and_font_queries_derive_values_from_local_selection() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<!doctype html><div contenteditable>test<span style="color: red">red</span></div>"###,
+        "--script",
+        r###"
+        (()=>{
+         const root=document.querySelector("div"),s=getSelection();
+         const select=n=>s.setBaseAndExtent(n,0,n,n.length);
+         select(root.firstChild);
+         const size=document.queryCommandValue("fontSize");
+         const ok=document.execCommand("fontSize",false,"5");
+         const larger=document.queryCommandValue("fontSize");
+         select(root.lastChild.firstChild);
+         const color=document.queryCommandValue("foreColor");
+         s.selectAllChildren(root);
+         return [size,ok,larger,color,document.queryCommandIndeterm("foreColor")];
+        })()
+    "###,
+    ]);
+    assert_eq!(result, json!(["3", true, "5", "rgb(255, 0, 0)", true]));
+}

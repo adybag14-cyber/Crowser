@@ -69,7 +69,7 @@
     enumerable: false,
   });
 
-  const editingSet = WeakSet, intrinsicString = String;
+  const editingSet = WeakSet, editingMap = WeakMap, intrinsicString = String;
   // Capture the evaluator and serializer once per realm. Page replacements
   // must remain visible to evaluated code without replacing the host bridge.
   const indirect = eval, encode = JSON.stringify, resolve = Promise.resolve.bind(Promise);
@@ -112,7 +112,7 @@
   return {
     DOMException,
     QuotaExceededError,
-    makeEditor: factory => factory(editingSet, intrinsicString),
+    makeEditor: factory => factory(editingSet, intrinsicString, editingMap),
     evaluateJson: source => apply(then, resolve(indirect(source)), [encodeResult]),
     makeCloner: (factory, port, pipes, wasm, canvas, files, geometry, transferable) => factory(DOMException, objectToString, errorConstructors, port, pipes, wasm, canvas, files, geometry, transferable),
     descriptors: {defineProperty: Object.defineProperty, getOwnPropertyDescriptor: Object.getOwnPropertyDescriptor},

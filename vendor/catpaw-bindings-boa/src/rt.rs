@@ -5433,6 +5433,7 @@ fn install_editing(ctx: &Context, proto: &JsObject) {
     let bind = |name: &'static str, operation: &'static str, length| {
         let call = NativeFunction::from_copy_closure(move |this, args, ctx| {
             this_node(this, I::Document, ctx)?;
+            require_args(args, length as usize, name)?;
             let f = editing_api(ctx)?
                 .get(JsString::from(operation), ctx)?
                 .as_callable()
@@ -5444,6 +5445,9 @@ fn install_editing(ctx: &Context, proto: &JsObject) {
     for name in [
         "queryCommandSupported",
         "queryCommandEnabled",
+        "queryCommandState",
+        "queryCommandIndeterm",
+        "queryCommandValue",
         "execCommand",
     ] {
         proto.insert_property(JsString::from(name), method_descriptor(bind(name, name, 1)));
