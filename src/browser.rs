@@ -82,6 +82,26 @@ pub struct Browser {
     refs: HashMap<String, (String, catpaw_engine::FrameId, NodeId)>,
     reverse: HashMap<(String, catpaw_engine::FrameId, NodeId), String>,
 }
+/// Dispose one document at a quiescent browser command boundary. A
+/// replacement can share its GC thread with other open tabs, so retain
+/// their roots and collect only after the old page has been dropped.
+fn discard_tab(tab: Tab, closed: bool) {
+    let large = tab.with_dom(|d| d.len() >= 1024);
+    let live = matches!(&tab.content, crate::page::Content::Live(_));
+    let occupied = large
+        || (live
+            && tab.url.scheme() != "about"
+            && boa_engine::gc::managed_heap_bytes().0 >= 4 * 1024 * 1024);
+    drop(tab);
+    if occupied || closed {
+        if live {
+            boa_engine::gc::collect_after_discard();
+        }
+        #[cfg(target_os = "linux")]
+        mimalloc::collect(true);
+    }
+}
+
 impl Browser {
     pub fn new(private: bool, files: bool) -> Self {
         let default = Session {
@@ -307,9 +327,11 @@ impl Browser {
                 page.close_popup(window.frame)?;
             }
         } else {
-            self.tabs
+            let old = self
+                .tabs
                 .remove(name)
                 .context("no_such_element: unknown tab")?;
+            discard_tab(old, true);
         }
         self.overrides.remove(name);
         self.crashed.remove(name);
@@ -485,7 +507,9 @@ impl Browser {
         let id = self.current.clone();
         self.invalidate(&id);
         self.crashed.remove(&id);
-        self.tabs.insert(id, tab);
+        if let Some(old) = self.tabs.insert(id, tab) {
+            discard_tab(old, false);
+        }
         Ok(())
     }
     pub fn travel(&mut self, delta: isize) -> Result<()> {

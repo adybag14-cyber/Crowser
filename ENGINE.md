@@ -1173,3 +1173,9 @@ The native regular-expression matcher receives the full Latin-1 or UTF-16 buffer
 ### Compiling discarded expressions
 
 Comma-separated assignments and side-effect-only branches can omit temporary return registers without omitting either operand’s required evaluation. A direct field assignment from another local field is eligible when both bases are non-escaping registers and both names are fixed. Reentrant getters can still change properties. A captured variable, a computed expression that can assign a different base, or a dynamic binding still takes its original snapshot. Calls and construction commit an assigned local only after returning successfully.
+
+### Document lifetime and heap accounting
+
+A full document replacement retires the old tab after successful loading. Once that tab has dropped its roots, the browser runs collection on large replacements and closed live tabs. The next collection threshold follows the remaining managed bytes with a minimum threshold. Linux workers ask the allocator to return free memory at the same boundary. Other tabs on the thread keep their roots. The DevTools heap command now reports the collector’s managed boxes and tracking space. The DOM arena estimate is returned separately. These counters exclude storage outside the collector, such as the backing memory of some containers and string buffers. For whole-process measurements use Linux process-tree samples.
+
+The [document lifetime fixture](bench/js/document_lifetime.mjs) checks automatic cleanup after navigation and explicit collection via the DevTools command in separate modes. It keeps one live tab throughout and checks the second document’s cycle before dropping it.

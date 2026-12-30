@@ -1041,3 +1041,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [ ] Keep registration and any release material private drafts and avoid publication or upload.
 
 - [x] Profile the four production bundles with independent VM counters. Test discarded expression lowering against getter reentry, primitive coercion, short circuits and exceptions.
+
+- [x] Measure retained JS memory across large navigation and disposal while another tab stays open. Verify explicit collection preserves a reachable cycle and drops a released one.

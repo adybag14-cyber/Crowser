@@ -883,11 +883,12 @@ impl Connection {
                 self.b.tab_mut()?.live()?.remove_inspector_binding(name);
             }
             "Runtime.getHeapUsage" => {
-                let bytes = self
+                let dom = self
                     .b
                     .tab()?
                     .with_dom(|d| d.len() * std::mem::size_of::<catpaw_dom::Node>());
-                return Ok(json!({"usedSize":bytes,"totalSize":bytes}));
+                let (used, total) = boa_engine::gc::managed_heap_bytes();
+                return Ok(json!({"usedSize":used,"totalSize":total,"embedderHeapUsedSize":dom}));
             }
             "Runtime.terminateExecution" => {
                 for pending in &mut self.evaluations {
@@ -1288,6 +1289,12 @@ impl Connection {
                 {
                     c.init.retain(|s| s != &src)
                 }
+            }
+            "HeapProfiler.collectGarbage" => {
+                self.b.tab()?;
+                boa_engine::gc::collect_after_discard();
+                #[cfg(target_os = "linux")]
+                mimalloc::collect(true);
             }
             _ if m.starts_with("Runtime.") => {
                 let id = p["executionContextId"]

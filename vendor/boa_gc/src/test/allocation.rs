@@ -64,3 +64,20 @@ mod miri {
         });
     }
 }
+
+#[test]
+fn discard_reclaims_cycles_and_preserves_a_separate_root() {
+    use crate::{Finalize, Gc, GcRefCell, Trace, collect_after_discard, managed_heap_bytes};
+    #[derive(Trace, Finalize)]
+    struct Link(GcRefCell<Option<Gc<Link>>>);
+    let live = Gc::new(43_u32);
+    let before = managed_heap_bytes().0;
+    let cycle = Gc::new(Link(GcRefCell::new(None)));
+    *cycle.0.borrow_mut() = Some(cycle.clone());
+    let (used, total) = managed_heap_bytes();
+    assert!(used > before && total >= used);
+    drop(cycle);
+    collect_after_discard();
+    assert_eq!(managed_heap_bytes().0, before);
+    assert_eq!(*live, 43);
+}

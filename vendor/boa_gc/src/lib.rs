@@ -530,6 +530,38 @@ impl Collector {
     }
 }
 
+/// Bytes held in the current thread's managed boxes and the capacity
+/// of their tracking arrays. External buffers are not part of the JS heap.
+#[must_use]
+pub fn managed_heap_bytes() -> (usize, usize) {
+    BOA_GC.with(|state| {
+        let gc = state.borrow();
+        let managed = gc.runtime.bytes_allocated;
+        let tracking = gc.strongs.capacity() * size_of::<GcErasedPointer>()
+            + gc.weaks.capacity() * size_of::<EphemeronPointer>()
+            + gc.weak_maps.capacity() * size_of::<ErasedWeakMapBoxPointer>();
+        (managed, managed.saturating_add(tracking))
+    })
+}
+
+/// After a document is discarded, the next GC trigger should reflect
+/// the remaining live realms instead of the largest previous document.
+/// This must run outside script execution, after dropping the old roots.
+pub fn collect_after_discard() {
+    BOA_GC.with(|state| {
+        let Ok(mut gc) = state.try_borrow_mut() else {
+            return;
+        };
+        if gc.runtime.bytes_allocated == 0 {
+            return;
+        }
+        Collector::collect(&mut gc);
+        let live = gc.runtime.bytes_allocated;
+        let headroom = live.saturating_mul(100) / gc.config.used_space_percentage;
+        gc.config.threshold = GcConfig::default().threshold.max(headroom);
+    });
+}
+
 /// Forcefully runs a garbage collection of all inaccessible nodes.
 pub fn force_collect() {
     BOA_GC.with(|current| {
