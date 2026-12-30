@@ -18,7 +18,7 @@ use crate::convert::script_to_harfrust;
 use crate::inline_box::InlineBox;
 use crate::lru_cache::LruCache;
 use crate::util::nearly_eq;
-use crate::{convert, FontData};
+use crate::{FontData, convert};
 use fontique::Language;
 use icu_properties::props::Script;
 
@@ -308,28 +308,42 @@ fn shape_item<'a, B: Brush>(
     let mut font_selector =
         FontSelector::new(fq, rcx, styles, first_style_index, fb_script, item.locale);
 
-    let grapheme_cluster_boundaries = analysis_data_sources
-        .grapheme_segmenter()
-        .segment_str(item_text);
+    let primary = font_selector.primary_for_ascii(item_text, item_infos);
+    let mut boundaries_iter = primary
+        .is_none()
+        .then(|| {
+            analysis_data_sources
+                .grapheme_segmenter()
+                .segment_str(item_text)
+        })
+        .into_iter()
+        .flatten()
+        .skip(1);
     let mut item_infos_iter = item_infos.iter();
     let mut code_unit_offset_in_string = text_range.start;
     let char_cluster = &mut scx.char_cluster;
-
-    // Build an iterator of boundaries and consume the first segment to seed the loop
-    let mut boundaries_iter = grapheme_cluster_boundaries.skip(1);
-    let mut last_boundary = 0_usize;
-    let Some(mut current_boundary) = boundaries_iter.next() else {
-        return; // No clusters
+    let mut current_boundary;
+    let mut current_font = if let Some(font) = primary {
+        // Only the range is consumed before shaping when a single font
+        // has been selected. No synthetic character or cluster is added.
+        char_cluster.clear();
+        char_cluster.start = text_range.start as u32;
+        char_cluster.end = text_range.end as u32;
+        current_boundary = item_text.len();
+        Some(font)
+    } else {
+        let Some(end) = boundaries_iter.next() else {
+            return;
+        };
+        current_boundary = end;
+        fill_cluster_in_place(
+            &item_text[..end],
+            &mut item_infos_iter,
+            &mut code_unit_offset_in_string,
+            char_cluster,
+        );
+        font_selector.select_font(char_cluster, analysis_data_sources)
     };
-
-    fill_cluster_in_place(
-        &item_text[last_boundary..current_boundary],
-        &mut item_infos_iter,
-        &mut code_unit_offset_in_string,
-        char_cluster,
-    );
-
-    let mut current_font = font_selector.select_font(char_cluster, analysis_data_sources);
 
     // Main segmentation loop (based on swash shape_clusters) - only within current item
     while let Some(font) = current_font.take() {
@@ -340,7 +354,7 @@ fn shape_item<'a, B: Brush>(
 
         for next_boundary in boundaries_iter.by_ref() {
             // Build next cluster in-place
-            last_boundary = current_boundary;
+            let last_boundary = current_boundary;
             current_boundary = next_boundary;
             fill_cluster_in_place(
                 &item_text[last_boundary..current_boundary],
@@ -571,6 +585,49 @@ impl<'a, 'b, B: Brush> FontSelector<'a, 'b, B> {
             variations,
             features,
         }
+    }
+
+    // A run of printable, unstyled ASCII clusters with full primary
+    // coverage cannot switch fonts midway. Retain the complete text for
+    // HarfRust, including spaces, kerning pairs and possible ligatures.
+    // Fall back at the first missing glyph rather than choosing a later
+    // face for text whose first few glyphs belong to the primary face.
+    fn primary_for_ascii(&mut self, text: &str, infos: &[(CharInfo, u16)]) -> Option<SelectedFont> {
+        if text.len() < 2
+            || text.len() != infos.len()
+            || !text.bytes().all(|b| (32..=126).contains(&b))
+            || infos.iter().any(|(info, style)| {
+                *style != self.style_index
+                    || info.is_emoji_or_pictograph()
+                    || info.force_normalize()
+                    || !info.contributes_to_shaping()
+            })
+        {
+            return None;
+        }
+        let mut selected = None;
+        let attrs = self.attrs;
+        self.query.matches_with(|font| {
+            let Some(map) = font.charmap() else {
+                return fontique::QueryStatus::Continue;
+            };
+            let mut known = 0_u128;
+            for b in text.bytes() {
+                let mask = 1_u128 << b;
+                if known & mask == 0 {
+                    if map.map(char::from(b)).unwrap_or_default() == 0 {
+                        return fontique::QueryStatus::Stop;
+                    }
+                    known |= mask;
+                }
+            }
+            selected = Some(SelectedFont {
+                font: font.clone(),
+                attrs,
+            });
+            fontique::QueryStatus::Stop
+        });
+        selected
     }
 
     fn select_font(

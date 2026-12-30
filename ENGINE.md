@@ -1341,3 +1341,7 @@ A byte module retains the response body and supplies an immutable Uint8Array as 
 ### Separate JavaScript realms and module ownership
 
 ShadowRealm creates a JavaScript global and standard intrinsics without installing a DOM. An indirect evaluation uses the existing compilation policy, execution limits and current task. Callable wrappers convert the receiver, arguments and result one by one. Non-callable objects cannot cross through those wrappers. Initial syntax errors differ from exceptions thrown by executing code, including nested evaluation. Same-origin frame views have their own constructors. Each realm keeps its own imported module map. The loader uses the page’s normal fetch rules and borrows valid UTF-8 response bytes during compilation. These language semantics do not provide process isolation.
+
+### Plain text font selection
+
+Within a single resolved style, printable ASCII without normalization or emoji handling can skip grapheme-by-grapheme font selection. The first candidate must cover every character. The shaper still receives the full text and original cluster positions. A coverage miss, a style change, a non-printable character or a more complex script follows the usual grapheme and fallback algorithm.

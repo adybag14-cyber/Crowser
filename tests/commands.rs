@@ -23560,3 +23560,27 @@ fn shadow_source_compilation_obeys_the_document_policy() {
     ]);
     assert_eq!(value, json!(["TypeError", "https://example.org/realm"]));
 }
+
+#[test]
+fn simple_font_selection_keeps_the_same_shape_as_split_style_runs() {
+    let script = r#"(()=>{
+       const results=[];
+       for(const text of ["AVATAR","office fit","09123456","e\u0301","مرحبا","a\tb","🇬🇧東京"]){
+          const line=document.createElement("div");
+          line.style.cssText="width:max-content;white-space:pre;font:22px serif";
+          document.body.appendChild(line);
+          line.textContent=text;
+          const width=line.getBoundingClientRect().width;
+          const range=document.createRange();range.selectNodeContents(line);
+          const ink=range.getBoundingClientRect().width;
+          line.textContent="";
+          const span=document.createElement("span");
+          span.textContent=text;line.appendChild(span);
+          results.push(width>0&&Math.abs(width-line.getBoundingClientRect().width)<0.01&&
+            Math.abs(ink-span.getBoundingClientRect().width)<0.1);
+       }
+       return results;
+    })()"#;
+    let out = json(&["eval", "--html", "<!doctype html>", "--script", script]);
+    assert_eq!(out, json!([true, true, true, true, true, true, true]));
+}
