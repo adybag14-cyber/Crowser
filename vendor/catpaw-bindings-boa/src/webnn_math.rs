@@ -324,3 +324,214 @@ pub(super) fn spatial(
     }
     Ok(())
 }
+
+fn coordinate(value: i128, limit: usize) -> usize {
+    if value < 0 {
+        (value + limit as i128).max(0) as usize
+    } else {
+        value.min(limit as i128 - 1) as usize
+    }
+}
+/// Gather and scatter raw elements with exact integer and NaN bit patterns.
+pub(super) fn indexed(
+    op: &str,
+    args: &[View<'_>],
+    dst: &Descriptor,
+    out: &mut [u8],
+    opts: &Json,
+) -> Checked<()> {
+    let scatter = op.starts_with("scatter");
+    let x = &args[0];
+    let indices = args.get(1).ok_or("Missing indices")?;
+    let dims = &x.desc.shape;
+    let ids = &indices.desc.shape;
+    let w = x.desc.kind.width();
+    if dst.kind != x.desc.kind || dims.is_empty() || !indices.desc.kind.integer() {
+        return Err("Invalid indexing types");
+    }
+    let updates = if scatter {
+        if dst.shape != *dims {
+            return Err("Invalid scatter result");
+        }
+        let values = args
+            .get(2)
+            .filter(|v| v.desc.kind == dst.kind)
+            .ok_or("Missing updates")?;
+        out.copy_from_slice(x.bytes);
+        values
+    } else {
+        x
+    };
+    let total = if scatter { updates.desc.len } else { dst.len };
+    let mut transfer = |pos: usize, target: usize, amount: usize| {
+        let (src, to) = if scatter {
+            (pos, target)
+        } else {
+            (target, pos)
+        };
+        out[to * w..(to + amount) * w].copy_from_slice(&updates.bytes[src * w..(src + amount) * w]);
+    };
+    if op.ends_with("ND") {
+        let rank = *ids
+            .last()
+            .filter(|&&v| v <= dims.len())
+            .ok_or("Invalid tuple length")?;
+        let step = stride(dims);
+        let slice = dims[rank..].iter().product::<usize>();
+        let groups = indices.desc.len / rank;
+        if groups.checked_mul(slice) != Some(total) {
+            return Err("Index tuple shape mismatch");
+        }
+        for g in 0..groups {
+            let mut offset = 0;
+            for i in 0..rank {
+                offset += coordinate(indices.int(g * rank + i), dims[i]) * step[i];
+            }
+            transfer(g * slice, offset, slice);
+        }
+    } else {
+        let axis = index(&opts["axis"], dims.len())?;
+        let n = dims[axis];
+        let inner = dims[axis + 1..].iter().product::<usize>();
+        let outer = dims[..axis].iter().product::<usize>();
+        if op == "gather" {
+            let count = indices.desc.len;
+            if count.checked_mul(inner).and_then(|v| v.checked_mul(outer)) != Some(total) {
+                return Err("Gather output shape mismatch");
+            }
+            for row in 0..outer {
+                for i in 0..count {
+                    let target = (row * n + coordinate(indices.int(i), n)) * inner;
+                    transfer((row * count + i) * inner, target, inner);
+                }
+            }
+        } else {
+            if ids.len() != dims.len()
+                || ids
+                    .iter()
+                    .enumerate()
+                    .any(|(i, &v)| i != axis && v != dims[i])
+                || indices.desc.len != total
+            {
+                return Err("Invalid indices shape");
+            }
+            for pos in 0..total {
+                let row = pos / inner / ids[axis];
+                let target = (row * n + coordinate(indices.int(pos), n)) * inner + pos % inner;
+                transfer(pos, target, 1);
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn quantize(
+    op: &str,
+    args: &[View<'_>],
+    dst: &Descriptor,
+    out: &mut [u8],
+) -> Checked<()> {
+    let [src, scale, zero] = args else {
+        return Err("Missing quantization operands");
+    };
+    let dims = &src.desc.shape;
+    let blocks = &scale.desc.shape;
+    if dims.len() != blocks.len()
+        || blocks != &zero.desc.shape
+        || dims != &dst.shape
+        || dims.iter().zip(blocks).any(|(n, d)| n % d != 0)
+    {
+        return Err("Invalid quantization dimensions");
+    }
+    let step = stride(blocks);
+    for i in 0..dst.len {
+        let mut v = i;
+        let mut pos = 0;
+        for k in (0..dims.len()).rev() {
+            pos += ((v % dims[k]) / (dims[k] / blocks[k])) * step[k];
+            v /= dims[k];
+        }
+        let factor = scale.float(pos);
+        let offset = zero.float(pos);
+        let x = src.float(i);
+        let result = if op == "quantizeLinear" {
+            (x / factor).round_ties_even() + offset
+        } else {
+            (x - offset) * factor
+        };
+        dst.kind.write(out, i, result);
+    }
+    Ok(())
+}
+
+pub(super) fn resample(
+    src: &View<'_>,
+    dst: &Descriptor,
+    out: &mut [u8],
+    opts: &Json,
+) -> Checked<()> {
+    let axes = integers(&opts["axes"])?;
+    let [y, x] = axes[..] else {
+        return Err("Invalid resampling axes");
+    };
+    let dims = &src.desc.shape;
+    let shape = &dst.shape;
+    if y == x
+        || y >= dims.len()
+        || x >= dims.len()
+        || dims.len() != shape.len()
+        || dims
+            .iter()
+            .enumerate()
+            .any(|(i, n)| i != y && i != x && *n != shape[i])
+    {
+        return Err("Resampling dimensions differ");
+    }
+    let step = stride(dims);
+    let linear = opts["mode"] == "linear";
+    let sample = |axis: usize, p: usize| {
+        let n = dims[axis];
+        if !linear {
+            let idx = (((2 * p + 1) as u64 * n as u64 - 1) / (2 * shape[axis]) as u64) as usize;
+            return (idx, idx, 0.);
+        }
+        let t =
+            (((p as f64) + 0.5) * n as f64 / shape[axis] as f64 - 0.5).clamp(0., (n - 1) as f64);
+        (t.floor() as usize, t.ceil() as usize, t.fract())
+    };
+    for i in 0..dst.len {
+        let mut k = i;
+        let mut base = 0;
+        let mut row = 0;
+        let mut col = 0;
+        for a in (0..shape.len()).rev() {
+            let pos = k % shape[a];
+            k /= shape[a];
+            if a == y {
+                row = pos
+            } else if a == x {
+                col = pos
+            } else {
+                base += pos * step[a];
+            }
+        }
+        let (top, bottom, fy) = sample(y, row);
+        let (left, right, fx) = sample(x, col);
+        let line = |r: usize| {
+            let row = base + step[y] * r;
+            let a = src.float(row + step[x] * left);
+            if fx == 0. {
+                a
+            } else {
+                a * (1. - fx) + src.float(row + step[x] * right) * fx
+            }
+        };
+        let v = if fy == 0. {
+            line(top)
+        } else {
+            line(top) * (1. - fy) + line(bottom) * fy
+        };
+        dst.kind.write(out, i, v);
+    }
+    Ok(())
+}

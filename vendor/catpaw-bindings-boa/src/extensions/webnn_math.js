@@ -145,4 +145,121 @@
       return result(b,op,args,a.dataType,shape,{layout,filterLayout,groups,window,padding,strides,dilations},o);
     });
   }
+  const indices=["int32","uint32","int64"];
+  for (const op of ["gather","gatherElements","scatterElements","gatherND","scatterND"]) {
+    const scatter=op.startsWith("scatter"), nd=op.endsWith("ND");
+    const fields={input:[all,1],indices:[indices,op==="gather"?0:1],output:[all,scatter?1:0]};
+    if (scatter) fields.updates=[all,nd?0:1];
+    register(op,scatter?3:2,fields,(b,x,i,updates,opts)=>{
+      const o=(scatter?opts:updates)||{};
+      const a=check(b,x,all,o,1), index=check(b,i,indices,o,op==="gather"?0:1);
+      const args=[a,index];
+      let dims,axis;
+      if (nd) {
+        const width=index.shape.at(-1);
+        if(width>a.shape.length)fail("Index tuple is too wide",o);
+        dims=index.shape.slice(0,-1).concat(a.shape.slice(width));
+      } else {
+        axis=axisOf(a,o.axis??0,o);
+        if(op==="gather") dims=a.shape.slice(0,axis).concat(index.shape,a.shape.slice(axis+1));
+        else {
+          if(index.shape.length!==a.shape.length || index.shape.some((v,k)=>k!==axis&&v!==a.shape[k]))
+            fail("Index shape differs outside the indexed axis",o);
+          dims=index.shape;
+        }
+      }
+      if(scatter){
+        const values=matching(b,updates,a,o);
+        if(!sameShape(dims,values.shape))fail("Updates have the wrong shape",o);
+        args.push(values);
+      }
+      return result(b,op,args,a.dataType,scatter?a.shape:dims,{axis},o);
+    });
+  }
+  for (const op of ["quantizeLinear","dequantizeLinear"]) {
+    const quant=op==="quantizeLinear", storage=["int8","uint8"];
+    const fields={input:[quant?floats:storage],scale:[floats],zeroPoint:[storage],output:[quant?storage:floats]};
+    register(op,3,fields,(b,x,s,z,o)=>{
+      const a=check(b,x,quant?floats:storage,o), scale=check(b,s,quant?[a.dataType]:floats,o);
+      const zeroPoint=check(b,z,quant?storage:[a.dataType],o);
+      if(scale.shape.length!==a.shape.length || !sameShape(scale.shape,zeroPoint.shape) ||
+        scale.shape.some((size,i)=>a.shape[i]%size!==0))fail("Invalid block quantization shape",o);
+      const type=quant?zeroPoint.dataType:scale.dataType;
+      return result(b,op,[a,scale,zeroPoint],type,a.shape,{},o);
+    });
+  }
+  register("resample2d",1,{input:image,output:image},(b,x,o)=>{
+    const a=check(b,x,floats,o,4,4);
+    const axes=axesOf(a,o?.axes??[2,3],o);
+    if(axes.length!==2)fail("Expected two resampling axes",o);
+    const mode=String(o?.mode??"nearest-neighbor");
+    if(!["nearest-neighbor","linear"].includes(mode))fail("Unknown interpolation mode",o);
+    const dims=a.shape.slice();
+    if(o?.sizes!==undefined){
+      const sizes=vector(o.sizes,null,2,o);
+      axes.forEach((k,i)=>dims[k]=sizes[i]);
+    }else{
+      const scales=Array.from(o?.scales??[1,1],v=>Math.fround(finite(v,o)));
+      if(scales.length!==2)fail("Expected two scale factors",o);
+      axes.forEach((k,i)=>dims[k]=dim(Math.floor(a.shape[k]*scales[i]),o));
+    }
+    return result(b,"resample2d",[a],a.dataType,dims,{axes,mode},o);
+  });
+  for(const name of ["gru","gruCell","lstm","lstmCell"]){
+    const cell=name.endsWith("Cell"), lstm=name.startsWith("lstm");
+    const rank=cell?2:3, shapeLimit=[floats,rank,rank],vectorLimit=[floats,rank-1,rank-1];
+    const fields={input:shapeLimit,weight:shapeLimit,recurrentWeight:shapeLimit,
+      bias:vectorLimit,recurrentBias:vectorLimit};
+    fields[cell?"hiddenState":"initialHiddenState"]=shapeLimit;
+    if(lstm){
+      fields.peepholeWeight=vectorLimit;
+      fields[cell?"cellState":"initialCellState"]=shapeLimit;
+    }
+    if(cell&&!lstm)fields.output=shapeLimit;
+    else{
+      fields.output0=shapeLimit;
+      fields.output1=lstm?shapeLimit:[floats,4,4];
+      if(!cell&&lstm)fields.output2=[floats,4,4];
+    }
+    register(name,cell&&lstm?6:5,fields,(b,x,w,r,...args)=>{
+      const initialHidden=cell?args.shift():undefined;
+      const initialCell=cell&&lstm?args.shift():undefined;
+      const steps=cell?1:count(args.shift());
+      const hidden=count(args.shift());
+      const o=args[0]||{};
+      if(!steps||!hidden)fail("Empty recurrent dimension",o);
+      const a=check(b,x,floats,o,rank,rank);
+      if(!cell&&steps!==a.shape[0])fail("Number of steps differs from input",o);
+      const batch=a.shape.at(-2),features=a.shape.at(-1),gateSize=(lstm?4:3)*hidden;
+      const direction=cell?"forward":String(o.direction??"forward");
+      const directions=direction==="both"?2:1;
+      if(!["forward","backward","both"].includes(direction))fail("Invalid sequence direction",o);
+      const layout=String(o.layout??(lstm?"iofg":"zrn"));
+      if(!(lstm?["iofg","ifgo"]:["zrn","rzn"]).includes(layout))fail("Invalid recurrent layout",o);
+      const activations=Array.from(o.activations??(lstm?["sigmoid","tanh","tanh"]:["sigmoid","tanh"]),String);
+      if(activations.length!==(lstm?3:2)||activations.some(x=>!["relu","tanh","sigmoid"].includes(x)))
+        fail("Invalid recurrent activation list",o);
+      const shaped=(...dims)=>cell?dims:[directions,...dims];
+      const output=shaped(batch,hidden);
+      const inputs=[a];
+      if(w===undefined || r===undefined)fail("Missing weight operand",o);
+      parameter(b,inputs,w,shaped(gateSize,features),o);
+      parameter(b,inputs,r,shaped(gateSize,hidden),o);
+      const params={hidden,steps,directions,layout,activations,direction,resetAfter:!!(o.resetAfter??true)};
+      params.bias=parameter(b,inputs,o.bias,shaped(gateSize),o);
+      params.recurrentBias=parameter(b,inputs,o.recurrentBias,shaped(gateSize),o);
+      params.initialHidden=parameter(b,inputs,cell?initialHidden:o.initialHiddenState,output,o);
+      if(lstm) {
+        params.peephole=parameter(b,inputs,o.peepholeWeight,shaped(3*hidden),o);
+        params.initialCell=parameter(b,inputs,cell?initialCell:o.initialCellState,output,o);
+      }
+      if(cell && (!params.initialHidden || (lstm && !params.initialCell)))fail("Missing cell state",o);
+      const make=(slot,shape)=>result(b,name,inputs,a.dataType,shape,{...params,slot},o);
+      const out=[make("hidden",output)];
+      if(cell&&!lstm)return out[0];
+      if(lstm)out.push(make("cell",output));
+      if(!cell&&o.returnSequence)out.push(make("sequence",[steps,...output]));
+      return out;
+    });
+  }
 })

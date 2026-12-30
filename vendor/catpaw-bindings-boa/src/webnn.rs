@@ -3,6 +3,9 @@
 //! lengths and dimensions before reading any caller-supplied storage.
 #[path = "webnn_math.rs"]
 mod math;
+#[path = "webnn_rnn.rs"]
+mod recurrent;
+
 use super::*;
 use float16::f16 as Half;
 use serde_json::Value as Json;
@@ -273,6 +276,14 @@ fn run(job: &Json, args: &[View<'_>], dst: &Descriptor, data: &mut [u8]) -> Chec
     let first = args.first().ok_or("Missing argument")?;
     let options = &job["options"];
     match op {
+        "gather" | "gatherElements" | "gatherND" | "scatterElements" | "scatterND" => {
+            return math::indexed(op, args, dst, data, options);
+        }
+        "quantizeLinear" | "dequantizeLinear" => return math::quantize(op, args, dst, data),
+        "resample2d" => return math::resample(first, dst, data, options),
+        "gru" | "gruCell" | "lstm" | "lstmCell" => {
+            return recurrent::run(op, args, dst, data, options);
+        }
         "matmul" | "gemm" => return math::matrix(args, dst, data, options),
         "instanceNormalization" | "layerNormalization" | "batchNormalization" => {
             return math::normalize(op, args, dst, data, options);

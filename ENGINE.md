@@ -1289,3 +1289,7 @@ The browser exposes WebNN in secure contexts and runs its own native CPU kernels
 ### Spatial and matrix operations
 
 The CPU backend handles batched matrix multiplication with broadcast batches, affine products, batch, instance and layer normalization, and grouped image filters. Kernels use the operand strides and declared layouts directly. Padded extents count against the tensor budget. Pooling rejects an output position with no samples in the original image and preserves 32-bit integer maxima. Transposed convolution shape inference uses the filter output channels per group. Building a CPU graph with uneven input channel partitions raises `NotSupportedError`. Query strings selecting a device in the upstream suite do not change the CPU backend.
+
+### Indexed and recurrent CPU operations
+
+Gather and scatter transfer the original bytes, preserving large integers. Linear quantization uses block coordinates, ties-to-even rounding and the target integer bounds. Bilinear interpolation samples pixel centers. The nearest option resolves ties to the smaller coordinate. Recurrent kernels keep state for one batch item at a time and place both directions in the original temporal order. Different requested output slots are computed independently. Execution is bounded by a CPU work limit, and some otherwise valid graphs can exceed the current backend limits.

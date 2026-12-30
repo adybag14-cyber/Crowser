@@ -1109,3 +1109,7 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Implement CPU tensor graphs with shape validation, independent storage, half precision, reductions and broadcast arithmetic. Keep diagnostic timeouts separate from verified computation results.
 
 - [x] Validate CPU matrix and image operations on real numeric data, grouped filters, integer extrema and the upstream descriptor tests.
+
+- [x] Repeat the DOM memory comparison under matching executable storage and keep primary disk results and alternate measurements separate.
+
+- [x] Exercise indexed and recurrent operators with exact numeric examples. Preserve the CPU memory budgets and report upstream cases that exceed them.

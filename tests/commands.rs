@@ -22406,3 +22406,89 @@ fn webnn_pooling_preserves_integer_extrema_and_rejects_empty_windows() {
         ])
     );
 }
+
+#[test]
+fn webnn_indexing_roundtrips_negative_positions_and_block_quantization() {
+    let out = json(&[
+        "eval",
+        "https://example.org/ml",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(async()=>{
+        const ctx=await navigator.ml.createContext(), b=new MLGraphBuilder(ctx);
+        const input=(shape,data)=>b.constant({shape,dataType:"float32"},new Float32Array(data));
+        const index=(shape,data)=>b.constant({shape,dataType:"int32"},new Int32Array(data));
+        const x=input([2,3],[1,2,3,4,5,6]), i=index([2,2],[1,-1,0,0]);
+        const selected=b.gatherND(x,i);
+        const changed=b.scatterND(x,i,input([2],[8,9]));
+        const picked=b.gatherElements(x,index([2,2],[-1,0,1,-2]),{axis:1});
+        const scale=input([2,1],[0.5,2]);
+        const zero=b.constant({shape:[2,1],dataType:"int8"},new Int8Array([2,-1]));
+        const back=b.dequantizeLinear(b.quantizeLinear(x,scale,zero),scale,zero);
+        const operations={selected,changed,picked,back};
+        const graph=await b.build(operations), outputs={};
+        for (const [k,v]of Object.entries(operations))outputs[k]=await ctx.createTensor({shape:v.shape,dataType:v.dataType,readable:true});
+        ctx.dispatch(graph,{},outputs);
+        return Promise.all(Object.values(outputs).map(async v=>Array.from(new Float32Array(await ctx.readTensor(v)))));
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([[6, 1], [9, 2, 3, 4, 5, 8], [3, 1, 5, 5], [1, 2, 3, 4, 4, 6]])
+    );
+}
+
+#[test]
+fn webnn_recurrence_and_bilinear_resampling_use_the_declared_axes() {
+    let out = json(&[
+        "eval",
+        "https://example.org/ml",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(async()=>{
+        const c=await navigator.ml.createContext(), b=new MLGraphBuilder(c);
+        const v=(shape,data)=>b.constant({shape,dataType:"float32"},new Float32Array(data));
+        const [hidden,seq]=b.gru(v([2,1,1],[1,3]),v([1,3,1],[0,0,1]),v([1,3,1],[0,0,0]),2,1,{returnSequence:true,activations:["sigmoid","relu"]});
+        const [h,state]=b.lstmCell(v([1,1],[3]),v([4,1],[1,1,1,1]),v([4,1],[0,0,0,0]),v([1,1],[0]),v([1,1],[1]),1,{activations:["relu","relu","relu"]});
+        const img=b.resample2d(v([1,1,2,2],[0,2,6,8]),{mode:"linear",sizes:[3,3]});
+        const ops={hidden,seq,h,state,img}, graph=await b.build(ops), out={};
+        for (const [k,s]of Object.entries(ops))out[k]=await c.createTensor({shape:s.shape,dataType:"float32",readable:true});
+        c.dispatch(graph,{},out);
+        return Promise.all(Object.values(out).map(async t=>Array.from(new Float32Array(await c.readTensor(t)))));
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([[1.75], [0.5, 1.75], [36], [12], [0, 1, 2, 3, 4, 5, 6, 7, 8]])
+    );
+}
+
+#[test]
+fn webnn_both_directions_keep_the_input_time_axis_and_resample_ties_go_lower() {
+    let out = json(&[
+        "eval",
+        "https://example.org/ml",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(async()=>{
+        const c=await navigator.ml.createContext(), b=new MLGraphBuilder(c);
+        const v=(shape,data)=>b.constant({shape,dataType:"float32"},new Float32Array(data));
+        const [hidden,sequence]=b.gru(v([2,1,1],[1,3]),v([2,3,1],[0,0,1,0,0,1]),v([2,3,1],[0,0,0,0,0,0]),
+            2,1,{direction:"both",returnSequence:true,activations:["sigmoid","relu"]});
+        const x=v([1,1,4,1],[6,4,3,7]);
+        const nearest=b.resample2d(x,{axes:[1,2],sizes:[1,3]});
+        const entries={hidden,sequence,nearest},graph=await b.build(entries),out={};
+        for(const [key,desc] of Object.entries(entries))
+            out[key]=await c.createTensor({readable:true,shape:desc.shape,dataType:desc.dataType});
+        c.dispatch(graph,{},out);
+        return Promise.all(Object.values(out).map(async t=>Array.from(new Float32Array(await c.readTensor(t)))));
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([[1.75, 1.25], [0.5, 1.25, 1.75, 1.5], [6, 4, 7]])
+    );
+}
