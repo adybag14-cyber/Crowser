@@ -1,0 +1,3602 @@
+{
+  "runs": 48,
+  "warmup": 3,
+  "utc": "2026-12-30T12:47:49.328Z",
+  "node": "v24.24.0",
+  "cpu": "Intel(R) Core(TM) i9-10980HK CPU @ 2.40GHz",
+  "platform": "linux",
+  "arch": "x64",
+  "sources": {
+    "transport": "7badc057f9931d8a003a6e457a3235bdc3b21c7f3d79233cc30d3ffe8e8890d9",
+    "workloads": "5260ca3c7e442febb8b88a1df78c154d095022102ddde4f6e8487ec508a5c2e7",
+    "interactions": "76aeed0be48818d459ff8fcee4fc07be609cac0de4b4d333ac44c23a2e3b4dff"
+  },
+  "png": "7f71e751014e2b694ecf3f5621f1f8046a73c926a64e1019271c3500f988557e",
+  "browsers": {
+    "crowser": {
+      "product": "Crowser/0.3.2-dev.61",
+      "sha256": "15c86b5d2a075ddac0b1eb616d1856594e59a8839b81424366656e8fd09d8473",
+      "flags": []
+    },
+    "blood": {
+      "product": "Chrome/151.0.0.0",
+      "sha256": "6cd83be6e387386ed6bb9106ce8cf79604e10cb27baed76771a5b1b610de897b",
+      "flags": []
+    },
+    "chrome": {
+      "product": "HeadlessChrome/151.0.7922.108",
+      "sha256": "7b719beae531fa7a2d17e07e7f3482052e0e35c4ef763eb5d5c0761a73cd4010",
+      "flags": [
+        "--headless=new",
+        "--no-sandbox",
+        "--disable-gpu",
+        "--disable-lcd-text",
+        "--font-render-hinting=slight",
+        "--hide-scrollbars",
+        "--disable-back-forward-cache"
+      ]
+    }
+  },
+  "orders": [
+    [
+      "crowser",
+      "blood",
+      "chrome"
+    ],
+    [
+      "blood",
+      "chrome",
+      "crowser"
+    ],
+    [
+      "chrome",
+      "crowser",
+      "blood"
+    ],
+    [
+      "chrome",
+      "blood",
+      "crowser"
+    ],
+    [
+      "blood",
+      "crowser",
+      "chrome"
+    ],
+    [
+      "crowser",
+      "chrome",
+      "blood"
+    ]
+  ],
+  "jobs": [
+    {
+      "id": "mount",
+      "title": "Create and lay out 1,000 rows",
+      "fixture": "83aae1bea718eff862f0d797cf1e9987cf1c88180c9fbafbdf70108fd12bf66f",
+      "samples": [
+        {
+          "seed": 1220,
+          "ns": {
+            "crowser": 17493462,
+            "blood": 8530437,
+            "chrome": 16529692
+          }
+        },
+        {
+          "seed": 1293,
+          "ns": {
+            "blood": 8451840,
+            "chrome": 18389234,
+            "crowser": 17154572
+          }
+        },
+        {
+          "seed": 1366,
+          "ns": {
+            "chrome": 13927271,
+            "crowser": 24178857,
+            "blood": 7265477
+          }
+        },
+        {
+          "seed": 1439,
+          "ns": {
+            "chrome": 13995070,
+            "blood": 9286514,
+            "crowser": 14995539
+          }
+        },
+        {
+          "seed": 1512,
+          "ns": {
+            "blood": 7851458,
+            "crowser": 14770745,
+            "chrome": 19543199
+          }
+        },
+        {
+          "seed": 1585,
+          "ns": {
+            "crowser": 19627597,
+            "chrome": 16432394,
+            "blood": 11239754
+          }
+        },
+        {
+          "seed": 1658,
+          "ns": {
+            "blood": 12871804,
+            "chrome": 19265008,
+            "crowser": 17164672
+          }
+        },
+        {
+          "seed": 1731,
+          "ns": {
+            "chrome": 19006721,
+            "crowser": 15381532,
+            "blood": 10317686
+          }
+        },
+        {
+          "seed": 1804,
+          "ns": {
+            "chrome": 15599725,
+            "blood": 8745633,
+            "crowser": 14592755
+          }
+        },
+        {
+          "seed": 1877,
+          "ns": {
+            "blood": 8790432,
+            "crowser": 15059041,
+            "chrome": 15766420
+          }
+        },
+        {
+          "seed": 1950,
+          "ns": {
+            "crowser": 14057872,
+            "chrome": 15197937,
+            "blood": 9796102
+          }
+        },
+        {
+          "seed": 2023,
+          "ns": {
+            "crowser": 15619024,
+            "blood": 7240580,
+            "chrome": 15809519
+          }
+        },
+        {
+          "seed": 2096,
+          "ns": {
+            "chrome": 29273608,
+            "crowser": 28946518,
+            "blood": 12009234
+          }
+        },
+        {
+          "seed": 2169,
+          "ns": {
+            "chrome": 16427600,
+            "blood": 8955627,
+            "crowser": 14863447
+          }
+        },
+        {
+          "seed": 2242,
+          "ns": {
+            "blood": 10963966,
+            "crowser": 15955314,
+            "chrome": 17207876
+          }
+        },
+        {
+          "seed": 2315,
+          "ns": {
+            "crowser": 13486695,
+            "chrome": 15396794,
+            "blood": 6723498
+          }
+        },
+        {
+          "seed": 2388,
+          "ns": {
+            "crowser": 12853595,
+            "blood": 8948696,
+            "chrome": 15222094
+          }
+        },
+        {
+          "seed": 2461,
+          "ns": {
+            "blood": 8046197,
+            "chrome": 18999792,
+            "crowser": 17807293
+          }
+        },
+        {
+          "seed": 2534,
+          "ns": {
+            "chrome": 17383393,
+            "blood": 9491796,
+            "crowser": 16940094
+          }
+        },
+        {
+          "seed": 2607,
+          "ns": {
+            "blood": 10682496,
+            "crowser": 17251098,
+            "chrome": 16297798
+          }
+        },
+        {
+          "seed": 2680,
+          "ns": {
+            "crowser": 15426098,
+            "chrome": 17991898,
+            "blood": 15025198
+          }
+        },
+        {
+          "seed": 2753,
+          "ns": {
+            "crowser": 14945999,
+            "blood": 8347699,
+            "chrome": 18412798
+          }
+        },
+        {
+          "seed": 2826,
+          "ns": {
+            "blood": 11466699,
+            "chrome": 16094598,
+            "crowser": 20006498
+          }
+        },
+        {
+          "seed": 2899,
+          "ns": {
+            "chrome": 17048998,
+            "crowser": 18307998,
+            "blood": 11925499
+          }
+        },
+        {
+          "seed": 2972,
+          "ns": {
+            "blood": 14887998,
+            "crowser": 24271897,
+            "chrome": 24931698
+          }
+        },
+        {
+          "seed": 3045,
+          "ns": {
+            "crowser": 17370698,
+            "chrome": 16709698,
+            "blood": 9398499
+          }
+        },
+        {
+          "seed": 3118,
+          "ns": {
+            "crowser": 17078398,
+            "blood": 12939499,
+            "chrome": 17750398
+          }
+        },
+        {
+          "seed": 3191,
+          "ns": {
+            "blood": 9060099,
+            "chrome": 19359998,
+            "crowser": 15840099
+          }
+        },
+        {
+          "seed": 3264,
+          "ns": {
+            "chrome": 15524098,
+            "crowser": 13750899,
+            "blood": 7714099
+          }
+        },
+        {
+          "seed": 3337,
+          "ns": {
+            "chrome": 20230198,
+            "blood": 8426799,
+            "crowser": 16447798
+          }
+        },
+        {
+          "seed": 3410,
+          "ns": {
+            "crowser": 13580099,
+            "chrome": 17458799,
+            "blood": 7936101
+          }
+        },
+        {
+          "seed": 3483,
+          "ns": {
+            "crowser": 14422202,
+            "blood": 8654502,
+            "chrome": 14429002
+          }
+        },
+        {
+          "seed": 3556,
+          "ns": {
+            "blood": 10396702,
+            "chrome": 17846703,
+            "crowser": 18500303
+          }
+        },
+        {
+          "seed": 3629,
+          "ns": {
+            "chrome": 16569002,
+            "crowser": 13283702,
+            "blood": 9104801
+          }
+        },
+        {
+          "seed": 3702,
+          "ns": {
+            "chrome": 18912403,
+            "blood": 10682102,
+            "crowser": 16846803
+          }
+        },
+        {
+          "seed": 3775,
+          "ns": {
+            "blood": 10717702,
+            "crowser": 14957503,
+            "chrome": 16353703
+          }
+        },
+        {
+          "seed": 3848,
+          "ns": {
+            "crowser": 25594804,
+            "blood": 12261302,
+            "chrome": 30082805
+          }
+        },
+        {
+          "seed": 3921,
+          "ns": {
+            "blood": 9800601,
+            "chrome": 16529102,
+            "crowser": 15479802
+          }
+        },
+        {
+          "seed": 3994,
+          "ns": {
+            "chrome": 20678403,
+            "crowser": 20106303,
+            "blood": 8768302
+          }
+        },
+        {
+          "seed": 4067,
+          "ns": {
+            "chrome": 17106603,
+            "blood": 10683302,
+            "crowser": 14534103
+          }
+        },
+        {
+          "seed": 4140,
+          "ns": {
+            "blood": 9058901,
+            "crowser": 15262702,
+            "chrome": 18675703
+          }
+        },
+        {
+          "seed": 4213,
+          "ns": {
+            "crowser": 15295102,
+            "chrome": 16022803,
+            "blood": 8998902
+          }
+        },
+        {
+          "seed": 4286,
+          "ns": {
+            "blood": 12114102,
+            "chrome": 15484103,
+            "crowser": 16781208
+          }
+        },
+        {
+          "seed": 4359,
+          "ns": {
+            "chrome": 15024307,
+            "crowser": 20154809,
+            "blood": 8794804
+          }
+        },
+        {
+          "seed": 4432,
+          "ns": {
+            "chrome": 16645807,
+            "blood": 12537105,
+            "crowser": 19072308
+          }
+        },
+        {
+          "seed": 4505,
+          "ns": {
+            "blood": 9066304,
+            "crowser": 19966909,
+            "chrome": 14129706
+          }
+        },
+        {
+          "seed": 4578,
+          "ns": {
+            "crowser": 17856007,
+            "chrome": 18913808,
+            "blood": 8638903
+          }
+        },
+        {
+          "seed": 4651,
+          "ns": {
+            "crowser": 19044508,
+            "blood": 10166105,
+            "chrome": 16159607
+          }
+        }
+      ],
+      "errors": {}
+    },
+    {
+      "id": "template",
+      "title": "Parse and lay out a 1,000-row template",
+      "fixture": "98b6528df2813a9d3c1b48a7b2639afbdd9e2bb76c8b9d3f80aacf306e23cf50",
+      "samples": [
+        {
+          "seed": 1220,
+          "ns": {
+            "crowser": 10232605,
+            "blood": 5658202,
+            "chrome": 23712810
+          }
+        },
+        {
+          "seed": 1293,
+          "ns": {
+            "blood": 5456402,
+            "chrome": 19103208,
+            "crowser": 11778605
+          }
+        },
+        {
+          "seed": 1366,
+          "ns": {
+            "chrome": 20597409,
+            "crowser": 10373004,
+            "blood": 9878104
+          }
+        },
+        {
+          "seed": 1439,
+          "ns": {
+            "chrome": 19944909,
+            "blood": 7021203,
+            "crowser": 11603307
+          }
+        },
+        {
+          "seed": 1512,
+          "ns": {
+            "blood": 7745506,
+            "crowser": 13162109,
+            "chrome": 17446812
+          }
+        },
+        {
+          "seed": 1585,
+          "ns": {
+            "crowser": 12318509,
+            "chrome": 15769811,
+            "blood": 10774208
+          }
+        },
+        {
+          "seed": 1658,
+          "ns": {
+            "blood": 11508308,
+            "chrome": 15549811,
+            "crowser": 9895307
+          }
+        },
+        {
+          "seed": 1731,
+          "ns": {
+            "chrome": 17158111,
+            "crowser": 12891409,
+            "blood": 8105605
+          }
+        },
+        {
+          "seed": 1804,
+          "ns": {
+            "chrome": 25478118,
+            "blood": 9091507,
+            "crowser": 12750709
+          }
+        },
+        {
+          "seed": 1877,
+          "ns": {
+            "blood": 8280706,
+            "crowser": 13043609,
+            "chrome": 13210609
+          }
+        },
+        {
+          "seed": 1950,
+          "ns": {
+            "crowser": 11870608,
+            "chrome": 12008809,
+            "blood": 9450607
+          }
+        },
+        {
+          "seed": 2023,
+          "ns": {
+            "crowser": 14590510,
+            "blood": 6656105,
+            "chrome": 19646513
+          }
+        },
+        {
+          "seed": 2096,
+          "ns": {
+            "chrome": 25135617,
+            "crowser": 20667815,
+            "blood": 11353808
+          }
+        },
+        {
+          "seed": 2169,
+          "ns": {
+            "chrome": 17884012,
+            "blood": 6197004,
+            "crowser": 10588507
+          }
+        },
+        {
+          "seed": 2242,
+          "ns": {
+            "blood": 7314705,
+            "crowser": 12953509,
+            "chrome": 16363712
+          }
+        },
+        {
+          "seed": 2315,
+          "ns": {
+            "crowser": 8567506,
+            "chrome": 16700311,
+            "blood": 12115509
+          }
+        },
+        {
+          "seed": 2388,
+          "ns": {
+            "crowser": 15072514,
+            "blood": 8933109,
+            "chrome": 21990921
+          }
+        },
+        {
+          "seed": 2461,
+          "ns": {
+            "blood": 9115609,
+            "chrome": 19049918,
+            "crowser": 10827010
+          }
+        },
+        {
+          "seed": 2534,
+          "ns": {
+            "chrome": 17399017,
+            "blood": 8005508,
+            "crowser": 11702811
+          }
+        },
+        {
+          "seed": 2607,
+          "ns": {
+            "blood": 9981210,
+            "crowser": 10537010,
+            "chrome": 19960019
+          }
+        },
+        {
+          "seed": 2680,
+          "ns": {
+            "crowser": 12216011,
+            "chrome": 19885518,
+            "blood": 11237410
+          }
+        },
+        {
+          "seed": 2753,
+          "ns": {
+            "crowser": 14261413,
+            "blood": 9722010,
+            "chrome": 19605819
+          }
+        },
+        {
+          "seed": 2826,
+          "ns": {
+            "blood": 9730209,
+            "chrome": 25191124,
+            "crowser": 13833113
+          }
+        },
+        {
+          "seed": 2899,
+          "ns": {
+            "chrome": 14117314,
+            "crowser": 10004110,
+            "blood": 7403807
+          }
+        },
+        {
+          "seed": 2972,
+          "ns": {
+            "blood": 10626611,
+            "crowser": 20855520,
+            "chrome": 24949824
+          }
+        },
+        {
+          "seed": 3045,
+          "ns": {
+            "crowser": 12184277,
+            "chrome": 18885790,
+            "blood": 9354799
+          }
+        },
+        {
+          "seed": 3118,
+          "ns": {
+            "crowser": 13835906,
+            "blood": 7182692,
+            "chrome": 18967286
+          }
+        },
+        {
+          "seed": 3191,
+          "ns": {
+            "blood": 7324386,
+            "chrome": 17325056,
+            "crowser": 13298430
+          }
+        },
+        {
+          "seed": 3264,
+          "ns": {
+            "chrome": 18745701,
+            "crowser": 13419427,
+            "blood": 7773768
+          }
+        },
+        {
+          "seed": 3337,
+          "ns": {
+            "chrome": 15516138,
+            "blood": 7479381,
+            "crowser": 10516451
+          }
+        },
+        {
+          "seed": 3410,
+          "ns": {
+            "crowser": 10485153,
+            "chrome": 14472083,
+            "blood": 8140053
+          }
+        },
+        {
+          "seed": 3483,
+          "ns": {
+            "crowser": 12694559,
+            "blood": 6923004,
+            "chrome": 17820140
+          }
+        },
+        {
+          "seed": 3556,
+          "ns": {
+            "blood": 7915663,
+            "chrome": 16550394,
+            "crowser": 11345116
+          }
+        },
+        {
+          "seed": 3629,
+          "ns": {
+            "chrome": 17229765,
+            "crowser": 9572091,
+            "blood": 7495680
+          }
+        },
+        {
+          "seed": 3702,
+          "ns": {
+            "chrome": 14886264,
+            "blood": 7557477,
+            "crowser": 11831795
+          }
+        },
+        {
+          "seed": 3775,
+          "ns": {
+            "blood": 9190908,
+            "crowser": 11432013,
+            "chrome": 12092684
+          }
+        },
+        {
+          "seed": 3848,
+          "ns": {
+            "crowser": 23540496,
+            "blood": 8254348,
+            "chrome": 24244966
+          }
+        },
+        {
+          "seed": 3921,
+          "ns": {
+            "blood": 7413784,
+            "chrome": 17727143,
+            "crowser": 11022429
+          }
+        },
+        {
+          "seed": 3994,
+          "ns": {
+            "chrome": 16071015,
+            "crowser": 12019187,
+            "blood": 6751412
+          }
+        },
+        {
+          "seed": 4067,
+          "ns": {
+            "chrome": 13546922,
+            "blood": 8201450,
+            "crowser": 11025030
+          }
+        },
+        {
+          "seed": 4140,
+          "ns": {
+            "blood": 9405799,
+            "crowser": 10800040,
+            "chrome": 15770728
+          }
+        },
+        {
+          "seed": 4213,
+          "ns": {
+            "crowser": 9787385,
+            "chrome": 14251396,
+            "blood": 6414628
+          }
+        },
+        {
+          "seed": 4286,
+          "ns": {
+            "blood": 6233336,
+            "chrome": 15102960,
+            "crowser": 11853997
+          }
+        },
+        {
+          "seed": 4359,
+          "ns": {
+            "chrome": 11034232,
+            "crowser": 9598393,
+            "blood": 8663333
+          }
+        },
+        {
+          "seed": 4432,
+          "ns": {
+            "chrome": 17875442,
+            "blood": 6636619,
+            "crowser": 9405601
+          }
+        },
+        {
+          "seed": 4505,
+          "ns": {
+            "blood": 6764013,
+            "crowser": 9242908,
+            "chrome": 14844670
+          }
+        },
+        {
+          "seed": 4578,
+          "ns": {
+            "crowser": 11546911,
+            "chrome": 19550971,
+            "blood": 6223436
+          }
+        },
+        {
+          "seed": 4651,
+          "ns": {
+            "crowser": 10914637,
+            "blood": 6443827,
+            "chrome": 14520384
+          }
+        }
+      ],
+      "errors": {}
+    },
+    {
+      "id": "patch",
+      "title": "Update 100 of 1,000 live rows",
+      "fixture": "4f82fc9c9d53de595c1cc5926d6e9fb729dae05dc0e7fdc134eaf3816387c196",
+      "samples": [
+        {
+          "seed": 1220,
+          "ns": {
+            "crowser": 2528592,
+            "blood": 3414855,
+            "chrome": 4884593
+          }
+        },
+        {
+          "seed": 1293,
+          "ns": {
+            "blood": 4094226,
+            "chrome": 4584205,
+            "crowser": 3059670
+          }
+        },
+        {
+          "seed": 1366,
+          "ns": {
+            "chrome": 4363215,
+            "crowser": 3637646,
+            "blood": 4002330
+          }
+        },
+        {
+          "seed": 1439,
+          "ns": {
+            "chrome": 5814653,
+            "blood": 3086669,
+            "crowser": 3847437
+          }
+        },
+        {
+          "seed": 1512,
+          "ns": {
+            "blood": 3443454,
+            "crowser": 3838537,
+            "chrome": 5544765
+          }
+        },
+        {
+          "seed": 1585,
+          "ns": {
+            "crowser": 3426254,
+            "chrome": 4553407,
+            "blood": 3506951
+          }
+        },
+        {
+          "seed": 1658,
+          "ns": {
+            "blood": 3219164,
+            "chrome": 5136482,
+            "crowser": 3447954
+          }
+        },
+        {
+          "seed": 1731,
+          "ns": {
+            "chrome": 7748671,
+            "crowser": 3754841,
+            "blood": 6200239
+          }
+        },
+        {
+          "seed": 1804,
+          "ns": {
+            "chrome": 6448728,
+            "blood": 3435155,
+            "crowser": 2930576
+          }
+        },
+        {
+          "seed": 1877,
+          "ns": {
+            "blood": 3240464,
+            "crowser": 2874279,
+            "chrome": 5665561
+          }
+        },
+        {
+          "seed": 1950,
+          "ns": {
+            "crowser": 5832655,
+            "chrome": 4723301,
+            "blood": 4331318
+          }
+        },
+        {
+          "seed": 2023,
+          "ns": {
+            "crowser": 2893478,
+            "blood": 3991131,
+            "chrome": 6817313
+          }
+        },
+        {
+          "seed": 2096,
+          "ns": {
+            "chrome": 6846211,
+            "crowser": 4494490,
+            "blood": 6627686
+          }
+        },
+        {
+          "seed": 2169,
+          "ns": {
+            "chrome": 4959689,
+            "blood": 3675692,
+            "crowser": 3473392
+          }
+        },
+        {
+          "seed": 2242,
+          "ns": {
+            "blood": 3024594,
+            "crowser": 2697894,
+            "chrome": 6900485
+          }
+        },
+        {
+          "seed": 2315,
+          "ns": {
+            "crowser": 2307595,
+            "chrome": 4981590,
+            "blood": 3308093
+          }
+        },
+        {
+          "seed": 2388,
+          "ns": {
+            "crowser": 2556794,
+            "blood": 3050293,
+            "chrome": 5141289
+          }
+        },
+        {
+          "seed": 2461,
+          "ns": {
+            "blood": 3279493,
+            "chrome": 5572388,
+            "crowser": 2774094
+          }
+        },
+        {
+          "seed": 2534,
+          "ns": {
+            "chrome": 4232891,
+            "blood": 4828290,
+            "crowser": 2263795
+          }
+        },
+        {
+          "seed": 2607,
+          "ns": {
+            "blood": 3048593,
+            "crowser": 2467494,
+            "chrome": 4835790
+          }
+        },
+        {
+          "seed": 2680,
+          "ns": {
+            "crowser": 2435295,
+            "chrome": 4450590,
+            "blood": 4388191
+          }
+        },
+        {
+          "seed": 2753,
+          "ns": {
+            "crowser": 3182793,
+            "blood": 3270092,
+            "chrome": 4398190
+          }
+        },
+        {
+          "seed": 2826,
+          "ns": {
+            "blood": 2771894,
+            "chrome": 8708181,
+            "crowser": 3811292
+          }
+        },
+        {
+          "seed": 2899,
+          "ns": {
+            "chrome": 5295588,
+            "crowser": 3481292,
+            "blood": 3729792
+          }
+        },
+        {
+          "seed": 2972,
+          "ns": {
+            "blood": 2249596,
+            "crowser": 3274493,
+            "chrome": 6167087
+          }
+        },
+        {
+          "seed": 3045,
+          "ns": {
+            "crowser": 2157196,
+            "chrome": 5738589,
+            "blood": 3614693
+          }
+        },
+        {
+          "seed": 3118,
+          "ns": {
+            "crowser": 2225195,
+            "blood": 3485093,
+            "chrome": 6439287
+          }
+        },
+        {
+          "seed": 3191,
+          "ns": {
+            "blood": 3239094,
+            "chrome": 4547191,
+            "crowser": 4070692
+          }
+        },
+        {
+          "seed": 3264,
+          "ns": {
+            "chrome": 6784487,
+            "crowser": 4795591,
+            "blood": 3965092
+          }
+        },
+        {
+          "seed": 3337,
+          "ns": {
+            "chrome": 5099890,
+            "blood": 3413993,
+            "crowser": 2320895
+          }
+        },
+        {
+          "seed": 3410,
+          "ns": {
+            "crowser": 2845994,
+            "chrome": 4486291,
+            "blood": 5016591
+          }
+        },
+        {
+          "seed": 3483,
+          "ns": {
+            "crowser": 2729795,
+            "blood": 3660993,
+            "chrome": 6580987
+          }
+        },
+        {
+          "seed": 3556,
+          "ns": {
+            "blood": 3199794,
+            "chrome": 4675291,
+            "crowser": 3506793
+          }
+        },
+        {
+          "seed": 3629,
+          "ns": {
+            "chrome": 6841886,
+            "crowser": 2351195,
+            "blood": 2876994
+          }
+        },
+        {
+          "seed": 3702,
+          "ns": {
+            "chrome": 7613885,
+            "blood": 6546488,
+            "crowser": 2916995
+          }
+        },
+        {
+          "seed": 3775,
+          "ns": {
+            "blood": 3493493,
+            "crowser": 6341888,
+            "chrome": 6371188
+          }
+        },
+        {
+          "seed": 3848,
+          "ns": {
+            "crowser": 2985694,
+            "blood": 3871093,
+            "chrome": 10876679
+          }
+        },
+        {
+          "seed": 3921,
+          "ns": {
+            "blood": 3684693,
+            "chrome": 5377189,
+            "crowser": 2760095
+          }
+        },
+        {
+          "seed": 3994,
+          "ns": {
+            "chrome": 5226990,
+            "crowser": 3566793,
+            "blood": 5476489
+          }
+        },
+        {
+          "seed": 4067,
+          "ns": {
+            "chrome": 5677389,
+            "blood": 3292193,
+            "crowser": 2396295
+          }
+        },
+        {
+          "seed": 4140,
+          "ns": {
+            "blood": 3681092,
+            "crowser": 4340891,
+            "chrome": 5266390
+          }
+        },
+        {
+          "seed": 4213,
+          "ns": {
+            "crowser": 2708295,
+            "chrome": 4357492,
+            "blood": 3204894
+          }
+        },
+        {
+          "seed": 4286,
+          "ns": {
+            "blood": 3018994,
+            "chrome": 4377792,
+            "crowser": 3936192
+          }
+        },
+        {
+          "seed": 4359,
+          "ns": {
+            "chrome": 3919892,
+            "crowser": 2686695,
+            "blood": 3715793
+          }
+        },
+        {
+          "seed": 4432,
+          "ns": {
+            "chrome": 4510892,
+            "blood": 2990494,
+            "crowser": 3419294
+          }
+        },
+        {
+          "seed": 4505,
+          "ns": {
+            "blood": 2824695,
+            "crowser": 2360595,
+            "chrome": 6016088
+          }
+        },
+        {
+          "seed": 4578,
+          "ns": {
+            "crowser": 2400795,
+            "chrome": 6120688,
+            "blood": 2854394
+          }
+        },
+        {
+          "seed": 4651,
+          "ns": {
+            "crowser": 3181294,
+            "blood": 2692495,
+            "chrome": 5477489
+          }
+        }
+      ],
+      "errors": {}
+    },
+    {
+      "id": "query",
+      "title": "Select and read 500 matching rows",
+      "fixture": "2a0918f3b2a050676c5c746de61f53c78ef571e785d466c817a934edad3ac7ac",
+      "samples": [
+        {
+          "seed": 1220,
+          "ns": {
+            "crowser": 1855397,
+            "blood": 1754297,
+            "chrome": 3314094
+          }
+        },
+        {
+          "seed": 1293,
+          "ns": {
+            "blood": 1423797,
+            "chrome": 2545696,
+            "crowser": 2472696
+          }
+        },
+        {
+          "seed": 1366,
+          "ns": {
+            "chrome": 3955294,
+            "crowser": 1876196,
+            "blood": 1750997
+          }
+        },
+        {
+          "seed": 1439,
+          "ns": {
+            "chrome": 2247796,
+            "blood": 1616297,
+            "crowser": 1273498
+          }
+        },
+        {
+          "seed": 1512,
+          "ns": {
+            "blood": 2645995,
+            "crowser": 1659198,
+            "chrome": 3097594
+          }
+        },
+        {
+          "seed": 1585,
+          "ns": {
+            "crowser": 1440398,
+            "chrome": 2419295,
+            "blood": 1508398
+          }
+        },
+        {
+          "seed": 1658,
+          "ns": {
+            "blood": 1688897,
+            "chrome": 2125196,
+            "crowser": 2153896
+          }
+        },
+        {
+          "seed": 1731,
+          "ns": {
+            "chrome": 2965595,
+            "crowser": 1406497,
+            "blood": 1381798
+          }
+        },
+        {
+          "seed": 1804,
+          "ns": {
+            "chrome": 2457796,
+            "blood": 1612597,
+            "crowser": 1248398
+          }
+        },
+        {
+          "seed": 1877,
+          "ns": {
+            "blood": 1281398,
+            "crowser": 1176998,
+            "chrome": 3706793
+          }
+        },
+        {
+          "seed": 1950,
+          "ns": {
+            "crowser": 2007496,
+            "chrome": 2726096,
+            "blood": 1699297
+          }
+        },
+        {
+          "seed": 2023,
+          "ns": {
+            "crowser": 1482997,
+            "blood": 1270698,
+            "chrome": 2320996
+          }
+        },
+        {
+          "seed": 2096,
+          "ns": {
+            "chrome": 4135693,
+            "crowser": 2345596,
+            "blood": 4030493
+          }
+        },
+        {
+          "seed": 2169,
+          "ns": {
+            "chrome": 3953993,
+            "blood": 2413496,
+            "crowser": 2084996
+          }
+        },
+        {
+          "seed": 2242,
+          "ns": {
+            "blood": 1919897,
+            "crowser": 1700997,
+            "chrome": 4509892
+          }
+        },
+        {
+          "seed": 2315,
+          "ns": {
+            "crowser": 2080396,
+            "chrome": 2487896,
+            "blood": 2366796
+          }
+        },
+        {
+          "seed": 2388,
+          "ns": {
+            "crowser": 1387397,
+            "blood": 1911497,
+            "chrome": 2357596
+          }
+        },
+        {
+          "seed": 2461,
+          "ns": {
+            "blood": 2234297,
+            "chrome": 2122596,
+            "crowser": 2047696
+          }
+        },
+        {
+          "seed": 2534,
+          "ns": {
+            "chrome": 2413796,
+            "blood": 1782497,
+            "crowser": 1389098
+          }
+        },
+        {
+          "seed": 2607,
+          "ns": {
+            "blood": 4455892,
+            "crowser": 2109597,
+            "chrome": 3442094
+          }
+        },
+        {
+          "seed": 2680,
+          "ns": {
+            "crowser": 1706097,
+            "chrome": 3192994,
+            "blood": 2215596
+          }
+        },
+        {
+          "seed": 2753,
+          "ns": {
+            "crowser": 2317696,
+            "blood": 2411896,
+            "chrome": 3212594
+          }
+        },
+        {
+          "seed": 2826,
+          "ns": {
+            "blood": 2328896,
+            "chrome": 1958797,
+            "crowser": 1658497
+          }
+        },
+        {
+          "seed": 2899,
+          "ns": {
+            "chrome": 2502395,
+            "crowser": 1715097,
+            "blood": 2827096
+          }
+        },
+        {
+          "seed": 2972,
+          "ns": {
+            "blood": 1684797,
+            "crowser": 2071696,
+            "chrome": 3913794
+          }
+        },
+        {
+          "seed": 3045,
+          "ns": {
+            "crowser": 2317396,
+            "chrome": 2278196,
+            "blood": 1737898
+          }
+        },
+        {
+          "seed": 3118,
+          "ns": {
+            "crowser": 1660897,
+            "blood": 1681298,
+            "chrome": 2156496
+          }
+        },
+        {
+          "seed": 3191,
+          "ns": {
+            "blood": 1816997,
+            "chrome": 2023596,
+            "crowser": 2404396
+          }
+        },
+        {
+          "seed": 3264,
+          "ns": {
+            "chrome": 3689494,
+            "crowser": 1899497,
+            "blood": 1589697
+          }
+        },
+        {
+          "seed": 3337,
+          "ns": {
+            "chrome": 2360096,
+            "blood": 1793897,
+            "crowser": 1577397
+          }
+        },
+        {
+          "seed": 3410,
+          "ns": {
+            "crowser": 1267698,
+            "chrome": 3422594,
+            "blood": 1757697
+          }
+        },
+        {
+          "seed": 3483,
+          "ns": {
+            "crowser": 1616097,
+            "blood": 1558597,
+            "chrome": 2504896
+          }
+        },
+        {
+          "seed": 3556,
+          "ns": {
+            "blood": 1414097,
+            "chrome": 2263496,
+            "crowser": 1398498
+          }
+        },
+        {
+          "seed": 3629,
+          "ns": {
+            "chrome": 3380994,
+            "crowser": 1782397,
+            "blood": 2290396
+          }
+        },
+        {
+          "seed": 3702,
+          "ns": {
+            "chrome": 2806895,
+            "blood": 1917297,
+            "crowser": 1477097
+          }
+        },
+        {
+          "seed": 3775,
+          "ns": {
+            "blood": 1611797,
+            "crowser": 1427898,
+            "chrome": 3766193
+          }
+        },
+        {
+          "seed": 3848,
+          "ns": {
+            "crowser": 2546695,
+            "blood": 1573997,
+            "chrome": 3982993
+          }
+        },
+        {
+          "seed": 3921,
+          "ns": {
+            "blood": 2828895,
+            "chrome": 2532295,
+            "crowser": 1527698
+          }
+        },
+        {
+          "seed": 3994,
+          "ns": {
+            "chrome": 3563794,
+            "crowser": 2082597,
+            "blood": 2285097
+          }
+        },
+        {
+          "seed": 4067,
+          "ns": {
+            "chrome": 2285696,
+            "blood": 1768698,
+            "crowser": 1340098
+          }
+        },
+        {
+          "seed": 4140,
+          "ns": {
+            "blood": 1581798,
+            "crowser": 1976697,
+            "chrome": 2673696
+          }
+        },
+        {
+          "seed": 4213,
+          "ns": {
+            "crowser": 1477098,
+            "chrome": 2030297,
+            "blood": 1746697
+          }
+        },
+        {
+          "seed": 4286,
+          "ns": {
+            "blood": 1491698,
+            "chrome": 2213797,
+            "crowser": 1330198
+          }
+        },
+        {
+          "seed": 4359,
+          "ns": {
+            "chrome": 1937097,
+            "crowser": 1933997,
+            "blood": 2466396
+          }
+        },
+        {
+          "seed": 4432,
+          "ns": {
+            "chrome": 2079397,
+            "blood": 1466898,
+            "crowser": 1441698
+          }
+        },
+        {
+          "seed": 4505,
+          "ns": {
+            "blood": 1694798,
+            "crowser": 1444498,
+            "chrome": 2147997
+          }
+        },
+        {
+          "seed": 4578,
+          "ns": {
+            "crowser": 1510898,
+            "chrome": 3365295,
+            "blood": 2512096
+          }
+        },
+        {
+          "seed": 4651,
+          "ns": {
+            "crowser": 1325898,
+            "blood": 1547198,
+            "chrome": 2229897
+          }
+        }
+      ],
+      "errors": {}
+    },
+    {
+      "id": "events",
+      "title": "Dispatch 1,000 bubbling events",
+      "fixture": "8726b35526821d973cc6a38022482ef9a5926766b902b65cad0eb8aadcc2e8b1",
+      "samples": [
+        {
+          "seed": 1220,
+          "ns": {
+            "crowser": 5699192,
+            "blood": 8966187,
+            "chrome": 5041693
+          }
+        },
+        {
+          "seed": 1293,
+          "ns": {
+            "blood": 5802892,
+            "chrome": 7054489,
+            "crowser": 7614489
+          }
+        },
+        {
+          "seed": 1366,
+          "ns": {
+            "chrome": 8403387,
+            "crowser": 7608389,
+            "blood": 8361088
+          }
+        },
+        {
+          "seed": 1439,
+          "ns": {
+            "chrome": 6259591,
+            "blood": 10270685,
+            "crowser": 11422283
+          }
+        },
+        {
+          "seed": 1512,
+          "ns": {
+            "blood": 7295089,
+            "crowser": 8127288,
+            "chrome": 7831289
+          }
+        },
+        {
+          "seed": 1585,
+          "ns": {
+            "crowser": 10728284,
+            "chrome": 5397992,
+            "blood": 8710187
+          }
+        },
+        {
+          "seed": 1658,
+          "ns": {
+            "blood": 7359389,
+            "chrome": 5958392,
+            "crowser": 11287583
+          }
+        },
+        {
+          "seed": 1731,
+          "ns": {
+            "chrome": 5189292,
+            "crowser": 7155890,
+            "blood": 7518889
+          }
+        },
+        {
+          "seed": 1804,
+          "ns": {
+            "chrome": 5742692,
+            "blood": 7917188,
+            "crowser": 8443988
+          }
+        },
+        {
+          "seed": 1877,
+          "ns": {
+            "blood": 7548089,
+            "crowser": 8517487,
+            "chrome": 5165293
+          }
+        },
+        {
+          "seed": 1950,
+          "ns": {
+            "crowser": 13750680,
+            "chrome": 6128591,
+            "blood": 8963687
+          }
+        },
+        {
+          "seed": 2023,
+          "ns": {
+            "crowser": 11214583,
+            "blood": 8377788,
+            "chrome": 5427992
+          }
+        },
+        {
+          "seed": 2096,
+          "ns": {
+            "chrome": 8909887,
+            "crowser": 10699084,
+            "blood": 8646988
+          }
+        },
+        {
+          "seed": 2169,
+          "ns": {
+            "chrome": 5266692,
+            "blood": 9700886,
+            "crowser": 5422592
+          }
+        },
+        {
+          "seed": 2242,
+          "ns": {
+            "blood": 8063888,
+            "crowser": 8666187,
+            "chrome": 5268593
+          }
+        },
+        {
+          "seed": 2315,
+          "ns": {
+            "crowser": 5660092,
+            "chrome": 4354093,
+            "blood": 8697288
+          }
+        },
+        {
+          "seed": 2388,
+          "ns": {
+            "crowser": 6481291,
+            "blood": 5662091,
+            "chrome": 8546588
+          }
+        },
+        {
+          "seed": 2461,
+          "ns": {
+            "blood": 5861492,
+            "chrome": 6917990,
+            "crowser": 5267192
+          }
+        },
+        {
+          "seed": 2534,
+          "ns": {
+            "chrome": 6139291,
+            "blood": 9541386,
+            "crowser": 9131387
+          }
+        },
+        {
+          "seed": 2607,
+          "ns": {
+            "blood": 7746189,
+            "crowser": 5053692,
+            "chrome": 7397390
+          }
+        },
+        {
+          "seed": 2680,
+          "ns": {
+            "crowser": 6200991,
+            "chrome": 6329891,
+            "blood": 8186788
+          }
+        },
+        {
+          "seed": 2753,
+          "ns": {
+            "crowser": 10543084,
+            "blood": 7147790,
+            "chrome": 6481590
+          }
+        },
+        {
+          "seed": 2826,
+          "ns": {
+            "blood": 6093691,
+            "chrome": 5225292,
+            "crowser": 7690991
+          }
+        },
+        {
+          "seed": 2899,
+          "ns": {
+            "chrome": 4295095,
+            "crowser": 5596693,
+            "blood": 7082491
+          }
+        },
+        {
+          "seed": 2972,
+          "ns": {
+            "blood": 7879090,
+            "crowser": 9891588,
+            "chrome": 8731889
+          }
+        },
+        {
+          "seed": 3045,
+          "ns": {
+            "crowser": 7702290,
+            "chrome": 9370289,
+            "blood": 7031691
+          }
+        },
+        {
+          "seed": 3118,
+          "ns": {
+            "crowser": 10075388,
+            "blood": 7520891,
+            "chrome": 7924690
+          }
+        },
+        {
+          "seed": 3191,
+          "ns": {
+            "blood": 8580990,
+            "chrome": 7406290,
+            "crowser": 7148592
+          }
+        },
+        {
+          "seed": 3264,
+          "ns": {
+            "chrome": 7976291,
+            "crowser": 7226991,
+            "blood": 9234488
+          }
+        },
+        {
+          "seed": 3337,
+          "ns": {
+            "chrome": 6869892,
+            "blood": 9833088,
+            "crowser": 6980791
+          }
+        },
+        {
+          "seed": 3410,
+          "ns": {
+            "crowser": 9587588,
+            "chrome": 6516592,
+            "blood": 8977489
+          }
+        },
+        {
+          "seed": 3483,
+          "ns": {
+            "crowser": 6219492,
+            "blood": 11381786,
+            "chrome": 7721691
+          }
+        },
+        {
+          "seed": 3556,
+          "ns": {
+            "blood": 9336289,
+            "chrome": 5791693,
+            "crowser": 8937689
+          }
+        },
+        {
+          "seed": 3629,
+          "ns": {
+            "chrome": 8100990,
+            "crowser": 12554685,
+            "blood": 7670591
+          }
+        },
+        {
+          "seed": 3702,
+          "ns": {
+            "chrome": 5832393,
+            "blood": 7763390,
+            "crowser": 7683391
+          }
+        },
+        {
+          "seed": 3775,
+          "ns": {
+            "blood": 6945191,
+            "crowser": 10073588,
+            "chrome": 7113791
+          }
+        },
+        {
+          "seed": 3848,
+          "ns": {
+            "crowser": 7668391,
+            "blood": 10670887,
+            "chrome": 9712488
+          }
+        },
+        {
+          "seed": 3921,
+          "ns": {
+            "blood": 8883089,
+            "chrome": 5655493,
+            "crowser": 9791788
+          }
+        },
+        {
+          "seed": 3994,
+          "ns": {
+            "chrome": 5271493,
+            "crowser": 10942087,
+            "blood": 5317593
+          }
+        },
+        {
+          "seed": 4067,
+          "ns": {
+            "chrome": 7602190,
+            "blood": 6892192,
+            "crowser": 8432090
+          }
+        },
+        {
+          "seed": 4140,
+          "ns": {
+            "blood": 6793492,
+            "crowser": 9040089,
+            "chrome": 5600993
+          }
+        },
+        {
+          "seed": 4213,
+          "ns": {
+            "crowser": 11144986,
+            "chrome": 5320893,
+            "blood": 11725786
+          }
+        },
+        {
+          "seed": 4286,
+          "ns": {
+            "blood": 7291391,
+            "chrome": 7946690,
+            "crowser": 7860390
+          }
+        },
+        {
+          "seed": 4359,
+          "ns": {
+            "chrome": 9395289,
+            "crowser": 6810491,
+            "blood": 9214589
+          }
+        },
+        {
+          "seed": 4432,
+          "ns": {
+            "chrome": 5577193,
+            "blood": 10023687,
+            "crowser": 7965491
+          }
+        },
+        {
+          "seed": 4505,
+          "ns": {
+            "blood": 12746285,
+            "crowser": 10141887,
+            "chrome": 7483891
+          }
+        },
+        {
+          "seed": 4578,
+          "ns": {
+            "crowser": 8864989,
+            "chrome": 5009593,
+            "blood": 11452186
+          }
+        },
+        {
+          "seed": 4651,
+          "ns": {
+            "crowser": 7753390,
+            "blood": 7869691,
+            "chrome": 5524793
+          }
+        }
+      ],
+      "errors": {}
+    },
+    {
+      "id": "layout",
+      "title": "Restyle and measure 1,000 rows",
+      "fixture": "284b62b3fcc3453c9941b0efb335cf7debd275dcf7640cbe1a711a66790182b3",
+      "samples": [
+        {
+          "seed": 1220,
+          "ns": {
+            "crowser": 4051496,
+            "blood": 5001195,
+            "chrome": 13267786
+          }
+        },
+        {
+          "seed": 1293,
+          "ns": {
+            "blood": 5529594,
+            "chrome": 12932587,
+            "crowser": 4473896
+          }
+        },
+        {
+          "seed": 1366,
+          "ns": {
+            "chrome": 13017587,
+            "crowser": 7634292,
+            "blood": 5262994
+          }
+        },
+        {
+          "seed": 1439,
+          "ns": {
+            "chrome": 12890187,
+            "blood": 4136396,
+            "crowser": 3754096
+          }
+        },
+        {
+          "seed": 1512,
+          "ns": {
+            "blood": 3507996,
+            "crowser": 4392395,
+            "chrome": 14030586
+          }
+        },
+        {
+          "seed": 1585,
+          "ns": {
+            "crowser": 5777694,
+            "chrome": 14307585,
+            "blood": 3877096
+          }
+        },
+        {
+          "seed": 1658,
+          "ns": {
+            "blood": 5610595,
+            "chrome": 11313389,
+            "crowser": 5151895
+          }
+        },
+        {
+          "seed": 1731,
+          "ns": {
+            "chrome": 13120887,
+            "crowser": 4256295,
+            "blood": 4379695
+          }
+        },
+        {
+          "seed": 1804,
+          "ns": {
+            "chrome": 13472987,
+            "blood": 4944495,
+            "crowser": 4082396
+          }
+        },
+        {
+          "seed": 1877,
+          "ns": {
+            "blood": 3746196,
+            "crowser": 4934895,
+            "chrome": 10355789
+          }
+        },
+        {
+          "seed": 1950,
+          "ns": {
+            "crowser": 3186697,
+            "chrome": 13842199,
+            "blood": 4624935
+          }
+        },
+        {
+          "seed": 2023,
+          "ns": {
+            "crowser": 6858503,
+            "blood": 6749205,
+            "chrome": 11858434
+          }
+        },
+        {
+          "seed": 2096,
+          "ns": {
+            "chrome": 3187956,
+            "crowser": 1185684,
+            "blood": 1037086
+          }
+        },
+        {
+          "seed": 2169,
+          "ns": {
+            "chrome": 13954007,
+            "blood": 4059544,
+            "crowser": 4193142
+          }
+        },
+        {
+          "seed": 2242,
+          "ns": {
+            "blood": 3855847,
+            "crowser": 5798520,
+            "chrome": 11866537
+          }
+        },
+        {
+          "seed": 2315,
+          "ns": {
+            "crowser": 3962646,
+            "chrome": 10908349,
+            "blood": 3941645
+          }
+        },
+        {
+          "seed": 2388,
+          "ns": {
+            "crowser": 3377153,
+            "blood": 3243855,
+            "chrome": 11641939
+          }
+        },
+        {
+          "seed": 2461,
+          "ns": {
+            "blood": 3549551,
+            "chrome": 13453715,
+            "crowser": 6689608
+          }
+        },
+        {
+          "seed": 2534,
+          "ns": {
+            "chrome": 9136174,
+            "blood": 3787047,
+            "crowser": 6019917
+          }
+        },
+        {
+          "seed": 2607,
+          "ns": {
+            "blood": 6126916,
+            "crowser": 4585137,
+            "chrome": 10432856
+          }
+        },
+        {
+          "seed": 2680,
+          "ns": {
+            "crowser": 3885546,
+            "chrome": 10734552,
+            "blood": 3403554
+          }
+        },
+        {
+          "seed": 2753,
+          "ns": {
+            "crowser": 3699349,
+            "blood": 4405739,
+            "chrome": 15023593
+          }
+        },
+        {
+          "seed": 2826,
+          "ns": {
+            "blood": 4042244,
+            "chrome": 10656953,
+            "crowser": 5258928
+          }
+        },
+        {
+          "seed": 2899,
+          "ns": {
+            "chrome": 10023262,
+            "crowser": 4039444,
+            "blood": 3131556
+          }
+        },
+        {
+          "seed": 2972,
+          "ns": {
+            "blood": 1001886,
+            "crowser": 908287,
+            "chrome": 2434066
+          }
+        },
+        {
+          "seed": 3045,
+          "ns": {
+            "crowser": 5110430,
+            "chrome": 12793924,
+            "blood": 5077730
+          }
+        },
+        {
+          "seed": 3118,
+          "ns": {
+            "crowser": 5187628,
+            "blood": 4572837,
+            "chrome": 13373515
+          }
+        },
+        {
+          "seed": 3191,
+          "ns": {
+            "blood": 4779534,
+            "chrome": 12597827,
+            "crowser": 7898091
+          }
+        },
+        {
+          "seed": 3264,
+          "ns": {
+            "chrome": 10568454,
+            "crowser": 3634550,
+            "blood": 2873060
+          }
+        },
+        {
+          "seed": 3337,
+          "ns": {
+            "chrome": 13421715,
+            "blood": 5444627,
+            "crowser": 8963079
+          }
+        },
+        {
+          "seed": 3410,
+          "ns": {
+            "crowser": 4867234,
+            "chrome": 15312293,
+            "blood": 3684350
+          }
+        },
+        {
+          "seed": 3483,
+          "ns": {
+            "crowser": 4313942,
+            "blood": 4095545,
+            "chrome": 13833312
+          }
+        },
+        {
+          "seed": 3556,
+          "ns": {
+            "blood": 4684437,
+            "chrome": 12598929,
+            "crowser": 6845507
+          }
+        },
+        {
+          "seed": 3629,
+          "ns": {
+            "chrome": 11529043,
+            "crowser": 7497399,
+            "blood": 4745936
+          }
+        },
+        {
+          "seed": 3702,
+          "ns": {
+            "chrome": 10623456,
+            "blood": 3232756,
+            "crowser": 3999546
+          }
+        },
+        {
+          "seed": 3775,
+          "ns": {
+            "blood": 3572851,
+            "crowser": 3664850,
+            "chrome": 11636842
+          }
+        },
+        {
+          "seed": 3848,
+          "ns": {
+            "crowser": 910887,
+            "blood": 1376981,
+            "chrome": 2858162
+          }
+        },
+        {
+          "seed": 3921,
+          "ns": {
+            "blood": 4020145,
+            "chrome": 6938706,
+            "crowser": 2937560
+          }
+        },
+        {
+          "seed": 3994,
+          "ns": {
+            "chrome": 11001551,
+            "crowser": 4087945,
+            "blood": 4262542
+          }
+        },
+        {
+          "seed": 4067,
+          "ns": {
+            "chrome": 10473357,
+            "blood": 3489352,
+            "crowser": 4160744
+          }
+        },
+        {
+          "seed": 4140,
+          "ns": {
+            "blood": 2941960,
+            "crowser": 4710136,
+            "chrome": 13768413
+          }
+        },
+        {
+          "seed": 4213,
+          "ns": {
+            "crowser": 7263501,
+            "chrome": 9356673,
+            "blood": 3723849
+          }
+        },
+        {
+          "seed": 4286,
+          "ns": {
+            "blood": 4731336,
+            "chrome": 12103936,
+            "crowser": 3248156
+          }
+        },
+        {
+          "seed": 4359,
+          "ns": {
+            "chrome": 9384573,
+            "crowser": 3520653,
+            "blood": 3138257
+          }
+        },
+        {
+          "seed": 4432,
+          "ns": {
+            "chrome": 13912912,
+            "blood": 3190357,
+            "crowser": 5983219
+          }
+        },
+        {
+          "seed": 4505,
+          "ns": {
+            "blood": 5397027,
+            "crowser": 3907447,
+            "chrome": 15249593
+          }
+        },
+        {
+          "seed": 4578,
+          "ns": {
+            "crowser": 5393726,
+            "chrome": 11414045,
+            "blood": 3940546
+          }
+        },
+        {
+          "seed": 4651,
+          "ns": {
+            "crowser": 3424753,
+            "blood": 3954847,
+            "chrome": 12840027
+          }
+        }
+      ],
+      "errors": {}
+    },
+    {
+      "id": "json",
+      "title": "Parse and aggregate 10,000 objects",
+      "fixture": "c4fccaa09d513b81ccaae82df31c2fe2350c000b771952cb8d9bdad51785afa1",
+      "samples": [
+        {
+          "seed": 1220,
+          "ns": {
+            "crowser": 8138391,
+            "blood": 17451267,
+            "chrome": 7835296
+          }
+        },
+        {
+          "seed": 1293,
+          "ns": {
+            "blood": 21185317,
+            "chrome": 5016533,
+            "crowser": 10427461
+          }
+        },
+        {
+          "seed": 1366,
+          "ns": {
+            "chrome": 4863035,
+            "crowser": 10402861,
+            "blood": 27372035
+          }
+        },
+        {
+          "seed": 1439,
+          "ns": {
+            "chrome": 5521426,
+            "blood": 20232330,
+            "crowser": 11279649
+          }
+        },
+        {
+          "seed": 1512,
+          "ns": {
+            "blood": 18955147,
+            "crowser": 13222223,
+            "chrome": 7989193
+          }
+        },
+        {
+          "seed": 1585,
+          "ns": {
+            "crowser": 10093565,
+            "chrome": 6416414,
+            "blood": 20522826
+          }
+        },
+        {
+          "seed": 1658,
+          "ns": {
+            "blood": 19809535,
+            "chrome": 8394388,
+            "crowser": 7494400
+          }
+        },
+        {
+          "seed": 1731,
+          "ns": {
+            "chrome": 3832049,
+            "crowser": 9952667,
+            "blood": 14025312
+          }
+        },
+        {
+          "seed": 1804,
+          "ns": {
+            "chrome": 4398841,
+            "blood": 16235784,
+            "crowser": 9429274
+          }
+        },
+        {
+          "seed": 1877,
+          "ns": {
+            "blood": 16090285,
+            "crowser": 6527812,
+            "chrome": 4487240
+          }
+        },
+        {
+          "seed": 1950,
+          "ns": {
+            "crowser": 7845095,
+            "chrome": 3713950,
+            "blood": 15184698
+          }
+        },
+        {
+          "seed": 2023,
+          "ns": {
+            "crowser": 9028579,
+            "blood": 15279496,
+            "chrome": 3320255
+          }
+        },
+        {
+          "seed": 2096,
+          "ns": {
+            "chrome": 6365415,
+            "crowser": 9957767,
+            "blood": 17243770
+          }
+        },
+        {
+          "seed": 2169,
+          "ns": {
+            "chrome": 6638411,
+            "blood": 17291169,
+            "crowser": 5757723
+          }
+        },
+        {
+          "seed": 2242,
+          "ns": {
+            "blood": 13863615,
+            "crowser": 6179417,
+            "chrome": 7065206
+          }
+        },
+        {
+          "seed": 2315,
+          "ns": {
+            "crowser": 6056719,
+            "chrome": 3741550,
+            "blood": 17642864
+          }
+        },
+        {
+          "seed": 2388,
+          "ns": {
+            "crowser": 11266049,
+            "blood": 19292544,
+            "chrome": 5989121
+          }
+        },
+        {
+          "seed": 2461,
+          "ns": {
+            "blood": 14315212,
+            "chrome": 6438815,
+            "crowser": 5796324
+          }
+        },
+        {
+          "seed": 2534,
+          "ns": {
+            "chrome": 3986147,
+            "blood": 14165214,
+            "crowser": 10361464
+          }
+        },
+        {
+          "seed": 2607,
+          "ns": {
+            "blood": 20578130,
+            "crowser": 11011856,
+            "chrome": 4104646
+          }
+        },
+        {
+          "seed": 2680,
+          "ns": {
+            "crowser": 8436289,
+            "chrome": 6418615,
+            "blood": 19259647
+          }
+        },
+        {
+          "seed": 2753,
+          "ns": {
+            "crowser": 8579687,
+            "blood": 17765766,
+            "chrome": 4333643
+          }
+        },
+        {
+          "seed": 2826,
+          "ns": {
+            "blood": 14297712,
+            "chrome": 3471854,
+            "crowser": 6430516
+          }
+        },
+        {
+          "seed": 2899,
+          "ns": {
+            "chrome": 6264018,
+            "crowser": 7748098,
+            "blood": 14162614
+          }
+        },
+        {
+          "seed": 2972,
+          "ns": {
+            "blood": 13495322,
+            "crowser": 7539601,
+            "chrome": 9024881
+          }
+        },
+        {
+          "seed": 3045,
+          "ns": {
+            "crowser": 16171287,
+            "chrome": 5783324,
+            "blood": 19269547
+          }
+        },
+        {
+          "seed": 3118,
+          "ns": {
+            "crowser": 11190353,
+            "blood": 17212074,
+            "chrome": 7002808
+          }
+        },
+        {
+          "seed": 3191,
+          "ns": {
+            "blood": 21490917,
+            "chrome": 5024834,
+            "crowser": 9661273
+          }
+        },
+        {
+          "seed": 3264,
+          "ns": {
+            "chrome": 5803424,
+            "crowser": 10884957,
+            "blood": 15879291
+          }
+        },
+        {
+          "seed": 3337,
+          "ns": {
+            "chrome": 6480115,
+            "blood": 17642168,
+            "crowser": 9632273
+          }
+        },
+        {
+          "seed": 3410,
+          "ns": {
+            "crowser": 10520761,
+            "chrome": 4019847,
+            "blood": 14559209
+          }
+        },
+        {
+          "seed": 3483,
+          "ns": {
+            "crowser": 7655600,
+            "blood": 15684193,
+            "chrome": 4556840
+          }
+        },
+        {
+          "seed": 3556,
+          "ns": {
+            "blood": 19366545,
+            "chrome": 4143446,
+            "crowser": 8467389
+          }
+        },
+        {
+          "seed": 3629,
+          "ns": {
+            "chrome": 5886523,
+            "crowser": 11748746,
+            "blood": 13967417
+          }
+        },
+        {
+          "seed": 3702,
+          "ns": {
+            "chrome": 4396442,
+            "blood": 20322433,
+            "crowser": 8827284
+          }
+        },
+        {
+          "seed": 3775,
+          "ns": {
+            "blood": 21198021,
+            "crowser": 6961609,
+            "chrome": 4308743
+          }
+        },
+        {
+          "seed": 3848,
+          "ns": {
+            "crowser": 9826571,
+            "blood": 12759132,
+            "chrome": 5384731
+          }
+        },
+        {
+          "seed": 3921,
+          "ns": {
+            "blood": 17031880,
+            "chrome": 4228445,
+            "crowser": 11703149
+          }
+        },
+        {
+          "seed": 3994,
+          "ns": {
+            "chrome": 8875585,
+            "crowser": 8623288,
+            "blood": 15189304
+          }
+        },
+        {
+          "seed": 4067,
+          "ns": {
+            "chrome": 4221546,
+            "blood": 15072705,
+            "crowser": 9329179
+          }
+        },
+        {
+          "seed": 4140,
+          "ns": {
+            "blood": 18660058,
+            "crowser": 5888924,
+            "chrome": 9024483
+          }
+        },
+        {
+          "seed": 4213,
+          "ns": {
+            "crowser": 8311993,
+            "chrome": 6556316,
+            "blood": 22718907
+          }
+        },
+        {
+          "seed": 4286,
+          "ns": {
+            "blood": 25028876,
+            "chrome": 5307131,
+            "crowser": 7178407
+          }
+        },
+        {
+          "seed": 4359,
+          "ns": {
+            "chrome": 6885911,
+            "crowser": 7410304,
+            "blood": 15337602
+          }
+        },
+        {
+          "seed": 4432,
+          "ns": {
+            "chrome": 5721526,
+            "blood": 15230003,
+            "crowser": 7430304
+          }
+        },
+        {
+          "seed": 4505,
+          "ns": {
+            "blood": 20944829,
+            "crowser": 9337579,
+            "chrome": 5325131
+          }
+        },
+        {
+          "seed": 4578,
+          "ns": {
+            "crowser": 11086256,
+            "chrome": 5495288,
+            "blood": 20123158
+          }
+        },
+        {
+          "seed": 4651,
+          "ns": {
+            "crowser": 6663386,
+            "blood": 20102758,
+            "chrome": 6438987
+          }
+        }
+      ],
+      "errors": {}
+    },
+    {
+      "id": "models",
+      "title": "Build, filter and sort 10,000 records",
+      "fixture": "7b1723ae9e7150f3bee370b7ca6718ded11c32616f2c8c0e42d92892c3a60d21",
+      "samples": [
+        {
+          "seed": 1220,
+          "ns": {
+            "crowser": 21402755,
+            "blood": 23961350,
+            "chrome": 7101185
+          }
+        },
+        {
+          "seed": 1293,
+          "ns": {
+            "blood": 30628735,
+            "chrome": 5747588,
+            "crowser": 19090760
+          }
+        },
+        {
+          "seed": 1366,
+          "ns": {
+            "chrome": 6296387,
+            "crowser": 20260357,
+            "blood": 28139741
+          }
+        },
+        {
+          "seed": 1439,
+          "ns": {
+            "chrome": 6018988,
+            "blood": 24968647,
+            "crowser": 20789156
+          }
+        },
+        {
+          "seed": 1512,
+          "ns": {
+            "blood": 27306142,
+            "crowser": 20086358,
+            "chrome": 8587782
+          }
+        },
+        {
+          "seed": 1585,
+          "ns": {
+            "crowser": 19723263,
+            "chrome": 5230890,
+            "blood": 33722036
+          }
+        },
+        {
+          "seed": 1658,
+          "ns": {
+            "blood": 34310235,
+            "chrome": 4902390,
+            "crowser": 27021549
+          }
+        },
+        {
+          "seed": 1731,
+          "ns": {
+            "chrome": 8459184,
+            "crowser": 19382463,
+            "blood": 29807044
+          }
+        },
+        {
+          "seed": 1804,
+          "ns": {
+            "chrome": 7139186,
+            "blood": 28943546,
+            "crowser": 17860066
+          }
+        },
+        {
+          "seed": 1877,
+          "ns": {
+            "blood": 39931325,
+            "crowser": 19445163,
+            "chrome": 6884387
+          }
+        },
+        {
+          "seed": 1950,
+          "ns": {
+            "crowser": 16891868,
+            "chrome": 5652889,
+            "blood": 28220547
+          }
+        },
+        {
+          "seed": 2023,
+          "ns": {
+            "crowser": 27208848,
+            "blood": 37143730,
+            "chrome": 6888387
+          }
+        },
+        {
+          "seed": 2096,
+          "ns": {
+            "chrome": 9401082,
+            "crowser": 30416443,
+            "blood": 33615837
+          }
+        },
+        {
+          "seed": 2169,
+          "ns": {
+            "chrome": 12235777,
+            "blood": 29312444,
+            "crowser": 28927446
+          }
+        },
+        {
+          "seed": 2242,
+          "ns": {
+            "blood": 31954340,
+            "crowser": 23102056,
+            "chrome": 8167485
+          }
+        },
+        {
+          "seed": 2315,
+          "ns": {
+            "crowser": 22177958,
+            "chrome": 7857785,
+            "blood": 33960736
+          }
+        },
+        {
+          "seed": 2388,
+          "ns": {
+            "crowser": 22867057,
+            "blood": 39199226,
+            "chrome": 4975890
+          }
+        },
+        {
+          "seed": 2461,
+          "ns": {
+            "blood": 32763738,
+            "chrome": 5310990,
+            "crowser": 26341052
+          }
+        },
+        {
+          "seed": 2534,
+          "ns": {
+            "chrome": 8941985,
+            "blood": 38503835,
+            "crowser": 23884259
+          }
+        },
+        {
+          "seed": 2607,
+          "ns": {
+            "blood": 30364649,
+            "crowser": 20068366,
+            "chrome": 7193888
+          }
+        },
+        {
+          "seed": 2680,
+          "ns": {
+            "crowser": 21932263,
+            "chrome": 7167188,
+            "blood": 36714238
+          }
+        },
+        {
+          "seed": 2753,
+          "ns": {
+            "crowser": 23516261,
+            "blood": 33245044,
+            "chrome": 5186292
+          }
+        },
+        {
+          "seed": 2826,
+          "ns": {
+            "blood": 34604142,
+            "chrome": 5755490,
+            "crowser": 25544257
+          }
+        },
+        {
+          "seed": 2899,
+          "ns": {
+            "chrome": 5375591,
+            "crowser": 22813161,
+            "blood": 42527128
+          }
+        },
+        {
+          "seed": 2972,
+          "ns": {
+            "blood": 36246339,
+            "crowser": 21879563,
+            "chrome": 8931685
+          }
+        },
+        {
+          "seed": 3045,
+          "ns": {
+            "crowser": 24694558,
+            "chrome": 11883780,
+            "blood": 28184352
+          }
+        },
+        {
+          "seed": 3118,
+          "ns": {
+            "crowser": 20789365,
+            "blood": 29953549,
+            "chrome": 9702884
+          }
+        },
+        {
+          "seed": 3191,
+          "ns": {
+            "blood": 26699955,
+            "chrome": 8935485,
+            "crowser": 21290864
+          }
+        },
+        {
+          "seed": 3264,
+          "ns": {
+            "chrome": 5500791,
+            "crowser": 18869469,
+            "blood": 27193954
+          }
+        },
+        {
+          "seed": 3337,
+          "ns": {
+            "chrome": 4430692,
+            "blood": 32650645,
+            "crowser": 22825161
+          }
+        },
+        {
+          "seed": 3410,
+          "ns": {
+            "crowser": 18123669,
+            "chrome": 7099988,
+            "blood": 29185551
+          }
+        },
+        {
+          "seed": 3483,
+          "ns": {
+            "crowser": 20565967,
+            "blood": 30496955,
+            "chrome": 5042192
+          }
+        },
+        {
+          "seed": 3556,
+          "ns": {
+            "blood": 27317960,
+            "chrome": 4752793,
+            "crowser": 21238468
+          }
+        },
+        {
+          "seed": 3629,
+          "ns": {
+            "chrome": 4847093,
+            "crowser": 20677969,
+            "blood": 24822964
+          }
+        },
+        {
+          "seed": 3702,
+          "ns": {
+            "chrome": 7254890,
+            "blood": 33256350,
+            "crowser": 19677271
+          }
+        },
+        {
+          "seed": 3775,
+          "ns": {
+            "blood": 28376158,
+            "crowser": 21027368,
+            "chrome": 6802790
+          }
+        },
+        {
+          "seed": 3848,
+          "ns": {
+            "crowser": 23975064,
+            "blood": 26363561,
+            "chrome": 11597583
+          }
+        },
+        {
+          "seed": 3921,
+          "ns": {
+            "blood": 36200246,
+            "chrome": 13153581,
+            "crowser": 32192552
+          }
+        },
+        {
+          "seed": 3994,
+          "ns": {
+            "chrome": 9595785,
+            "crowser": 21342369,
+            "blood": 33498051
+          }
+        },
+        {
+          "seed": 4067,
+          "ns": {
+            "chrome": 7801789,
+            "blood": 30769054,
+            "crowser": 19185071
+          }
+        },
+        {
+          "seed": 4140,
+          "ns": {
+            "blood": 35623747,
+            "crowser": 24270764,
+            "chrome": 6486490
+          }
+        },
+        {
+          "seed": 4213,
+          "ns": {
+            "crowser": 24455363,
+            "chrome": 6312691,
+            "blood": 31157250
+          }
+        },
+        {
+          "seed": 4286,
+          "ns": {
+            "blood": 31115110,
+            "chrome": 6092345,
+            "crowser": 25354757
+          }
+        },
+        {
+          "seed": 4359,
+          "ns": {
+            "chrome": 5429162,
+            "crowser": 23689399,
+            "blood": 28255683
+          }
+        },
+        {
+          "seed": 4432,
+          "ns": {
+            "chrome": 5611658,
+            "blood": 29703045,
+            "crowser": 21940145
+          }
+        },
+        {
+          "seed": 4505,
+          "ns": {
+            "blood": 34925320,
+            "crowser": 20366287,
+            "chrome": 6978124
+          }
+        },
+        {
+          "seed": 4578,
+          "ns": {
+            "crowser": 21074169,
+            "chrome": 6219243,
+            "blood": 28988769
+          }
+        },
+        {
+          "seed": 4651,
+          "ns": {
+            "crowser": 23795001,
+            "blood": 31088917,
+            "chrome": 5991549
+          }
+        }
+      ],
+      "errors": {}
+    },
+    {
+      "id": "paint",
+      "title": "Repaint and capture 300 tiles",
+      "fixture": "7c90f11c87d6af19edb7982eb23c5cbd6557d6cff3bc9af1d204c05fceb4116c",
+      "samples": [
+        {
+          "seed": 1220,
+          "ns": {
+            "crowser": 9081271,
+            "blood": 9289566,
+            "chrome": 52748271
+          }
+        },
+        {
+          "seed": 1293,
+          "ns": {
+            "blood": 8273992,
+            "chrome": 52957566,
+            "crowser": 7747404
+          }
+        },
+        {
+          "seed": 1366,
+          "ns": {
+            "chrome": 38575528,
+            "crowser": 10991123,
+            "blood": 11484811
+          }
+        },
+        {
+          "seed": 1439,
+          "ns": {
+            "chrome": 49390461,
+            "blood": 10339742,
+            "crowser": 10438739
+          }
+        },
+        {
+          "seed": 1512,
+          "ns": {
+            "blood": 9151272,
+            "crowser": 11252818,
+            "chrome": 45475063
+          }
+        },
+        {
+          "seed": 1585,
+          "ns": {
+            "crowser": 11102122,
+            "chrome": 38251743,
+            "blood": 7921702
+          }
+        },
+        {
+          "seed": 1658,
+          "ns": {
+            "blood": 7655509,
+            "chrome": 42901127,
+            "crowser": 8718282
+          }
+        },
+        {
+          "seed": 1731,
+          "ns": {
+            "chrome": 41415464,
+            "crowser": 7798106,
+            "blood": 10973026
+          }
+        },
+        {
+          "seed": 1804,
+          "ns": {
+            "chrome": 54385240,
+            "blood": 13385365,
+            "crowser": 11043224
+          }
+        },
+        {
+          "seed": 1877,
+          "ns": {
+            "blood": 11311617,
+            "crowser": 9024974,
+            "chrome": 43228419
+          }
+        },
+        {
+          "seed": 1950,
+          "ns": {
+            "crowser": 10290943,
+            "chrome": 38626634,
+            "blood": 14129347
+          }
+        },
+        {
+          "seed": 2023,
+          "ns": {
+            "crowser": 11693108,
+            "blood": 10387140,
+            "chrome": 37077773
+          }
+        },
+        {
+          "seed": 2096,
+          "ns": {
+            "chrome": 42690033,
+            "crowser": 9896953,
+            "blood": 9746558
+          }
+        },
+        {
+          "seed": 2169,
+          "ns": {
+            "chrome": 47891012,
+            "blood": 9415166,
+            "crowser": 12402993
+          }
+        },
+        {
+          "seed": 2242,
+          "ns": {
+            "blood": 10681635,
+            "crowser": 11564713,
+            "chrome": 44029608
+          }
+        },
+        {
+          "seed": 2315,
+          "ns": {
+            "crowser": 9794058,
+            "chrome": 49351276,
+            "blood": 8328594
+          }
+        },
+        {
+          "seed": 2388,
+          "ns": {
+            "crowser": 9290269,
+            "blood": 7881704,
+            "chrome": 54662244
+          }
+        },
+        {
+          "seed": 2461,
+          "ns": {
+            "blood": 8451791,
+            "chrome": 53800565,
+            "crowser": 10746134
+          }
+        },
+        {
+          "seed": 2534,
+          "ns": {
+            "chrome": 38417447,
+            "blood": 10891030,
+            "crowser": 10793132
+          }
+        },
+        {
+          "seed": 2607,
+          "ns": {
+            "blood": 9868256,
+            "crowser": 10531639,
+            "chrome": 37823461
+          }
+        },
+        {
+          "seed": 2680,
+          "ns": {
+            "crowser": 9903154,
+            "chrome": 44541495,
+            "blood": 8487090
+          }
+        },
+        {
+          "seed": 2753,
+          "ns": {
+            "crowser": 10453741,
+            "blood": 8958678,
+            "chrome": 43491621
+          }
+        },
+        {
+          "seed": 2826,
+          "ns": {
+            "blood": 10743633,
+            "chrome": 43432923,
+            "crowser": 10808232
+          }
+        },
+        {
+          "seed": 2899,
+          "ns": {
+            "chrome": 40614245,
+            "crowser": 10588768,
+            "blood": 9942670
+          }
+        },
+        {
+          "seed": 2972,
+          "ns": {
+            "blood": 11446468,
+            "crowser": 10781070,
+            "chrome": 42065580
+          }
+        },
+        {
+          "seed": 3045,
+          "ns": {
+            "crowser": 9276974,
+            "chrome": 41047483,
+            "blood": 9271074
+          }
+        },
+        {
+          "seed": 3118,
+          "ns": {
+            "crowser": 9124474,
+            "blood": 12144265,
+            "chrome": 51796153
+          }
+        },
+        {
+          "seed": 3191,
+          "ns": {
+            "blood": 10555670,
+            "chrome": 43060078,
+            "crowser": 13585961
+          }
+        },
+        {
+          "seed": 3264,
+          "ns": {
+            "chrome": 54103346,
+            "crowser": 11385668,
+            "blood": 11711767
+          }
+        },
+        {
+          "seed": 3337,
+          "ns": {
+            "chrome": 54816145,
+            "blood": 9640472,
+            "crowser": 10596970
+          }
+        },
+        {
+          "seed": 3410,
+          "ns": {
+            "crowser": 11333468,
+            "chrome": 39589887,
+            "blood": 9246573
+          }
+        },
+        {
+          "seed": 3483,
+          "ns": {
+            "crowser": 12791264,
+            "blood": 8436976,
+            "chrome": 41962481
+          }
+        },
+        {
+          "seed": 3556,
+          "ns": {
+            "blood": 8290577,
+            "chrome": 40421485,
+            "crowser": 7987078
+          }
+        },
+        {
+          "seed": 3629,
+          "ns": {
+            "chrome": 39397188,
+            "crowser": 8292377,
+            "blood": 8170878
+          }
+        },
+        {
+          "seed": 3702,
+          "ns": {
+            "chrome": 44253283,
+            "blood": 8521778,
+            "crowser": 8353378
+          }
+        },
+        {
+          "seed": 3775,
+          "ns": {
+            "blood": 10029773,
+            "crowser": 7930279,
+            "chrome": 43250786
+          }
+        },
+        {
+          "seed": 3848,
+          "ns": {
+            "crowser": 11704268,
+            "blood": 9388775,
+            "chrome": 49090170
+          }
+        },
+        {
+          "seed": 3921,
+          "ns": {
+            "blood": 11609569,
+            "chrome": 53323858,
+            "crowser": 11840068
+          }
+        },
+        {
+          "seed": 3994,
+          "ns": {
+            "chrome": 56625049,
+            "crowser": 11317270,
+            "blood": 12310768
+          }
+        },
+        {
+          "seed": 4067,
+          "ns": {
+            "chrome": 52636060,
+            "blood": 9908373,
+            "crowser": 10475673
+          }
+        },
+        {
+          "seed": 4140,
+          "ns": {
+            "blood": 10251072,
+            "crowser": 9053676,
+            "chrome": 52823860
+          }
+        },
+        {
+          "seed": 4213,
+          "ns": {
+            "crowser": 10125473,
+            "chrome": 43834783,
+            "blood": 9143175
+          }
+        },
+        {
+          "seed": 4286,
+          "ns": {
+            "blood": 9984674,
+            "chrome": 44538482,
+            "crowser": 8769178
+          }
+        },
+        {
+          "seed": 4359,
+          "ns": {
+            "chrome": 39612702,
+            "crowser": 9178677,
+            "blood": 11329872
+          }
+        },
+        {
+          "seed": 4432,
+          "ns": {
+            "chrome": 50982174,
+            "blood": 11947971,
+            "crowser": 10184475
+          }
+        },
+        {
+          "seed": 4505,
+          "ns": {
+            "blood": 8750679,
+            "crowser": 9731976,
+            "chrome": 48533481
+          }
+        },
+        {
+          "seed": 4578,
+          "ns": {
+            "crowser": 11599371,
+            "chrome": 45019488,
+            "blood": 9035978
+          }
+        },
+        {
+          "seed": 4651,
+          "ns": {
+            "crowser": 7603581,
+            "blood": 13724366,
+            "chrome": 49238879
+          }
+        }
+      ],
+      "errors": {}
+    }
+  ]
+}

@@ -13,3 +13,7 @@ bash bench/js/profile-build.sh check "$work"
 ```
 
 The training and final checks verify 173 live cards, 346 clicks, computed prices, the selected item counts and nonzero layout height. `JOBS` selects the build concurrency and defaults to two. Keep the same directory, toolchain and source for all stages. Run the trained executable at `$work/optimized` and an ordinary release build on held-out workloads. Record both binary digests and report the training method alongside any performance comparison. The instrumented executable is unsuitable for timing. This workflow is optional and leaves the default release configuration unchanged.
+
+## First local comparison
+
+The [dev.61 measurements](0.3.2-dev.61/PROFILE.md) use the trained binary. Dev.60 is the comparison build. The following development versions retain the ordinary native profile unless specifically labeled.
