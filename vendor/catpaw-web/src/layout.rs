@@ -2112,11 +2112,8 @@ fn render_tree_checked(
                 embedded_viewport(page, node, remaining)
                     .or_else(|| page.canvases.pixmap(node))
                     .or_else(|| crate::media_elements::video_frame(page, node).map(|v| v.0))
-                    .or_else(|| {
-                        page.canvases
-                            .image_for(node)
-                            .map(|image| image.as_ref().clone())
-                    })
+                    .map(std::sync::Arc::new)
+                    .or_else(|| page.canvases.display_image(node, page.clock.peek()))
             },
             vector: &|node| page.canvases.vector_for(node),
             background: &|_| {

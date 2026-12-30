@@ -48,6 +48,9 @@ pub struct Canvases {
     images: RefCell<HashMap<String, std::sync::Arc<Pixmap>>>,
     vectors: RefCell<HashMap<String, catpaw_paint::BackgroundImage>>,
     image_bytes: Cell<usize>,
+    // The sequence strongly owns its first bitmap, so each identity
+    // remains unique throughout its lifetime, even across CORS variants.
+    animations: RefCell<HashMap<usize, crate::raster_images::Sequence>>,
     requests: RefCell<HashMap<NodeId, ImageRequest>>,
     available: RefCell<HashMap<(String, Option<bool>), AvailableImage>>,
     lazy: RefCell<std::collections::HashSet<NodeId>>,
@@ -59,29 +62,7 @@ fn decode_image(bytes: &[u8]) -> Option<Pixmap> {
     if let Some(svg) = crate::svg_raster::render(bytes, None) {
         return Some(svg);
     }
-    use catpaw_paint::tiny_skia::ColorU8;
-    let reader = image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()?;
-    let (width, height) = reader.into_dimensions().ok()?;
-    if u64::from(width) * u64::from(height) > 16_777_216 {
-        return None;
-    }
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()?;
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(16384);
-    limits.max_image_height = Some(16384);
-    limits.max_alloc = Some(64 * 1024 * 1024);
-    reader.limits(limits);
-    let rgba = reader.decode().ok()?.into_rgba8();
-    let mut pix = Pixmap::new(rgba.width(), rgba.height())?;
-    for (dest, pixel) in pix.pixels_mut().iter_mut().zip(rgba.pixels()) {
-        let [r, g, b, a] = pixel.0;
-        *dest = ColorU8::from_rgba(r, g, b, a).premultiply();
-    }
-    Some(pix)
+    crate::raster_images::still(bytes, 16384)
 }
 
 /// Decode a page-owned Blob into an unconnected canvas in the same realm.
@@ -401,17 +382,16 @@ fn select_image(page: &PageState, node: NodeId, resuming: bool) {
                     && cache.image_serial(node) == serial
                     && cache.image_bytes.get() < 64 * 1024 * 1024
                 {
-                    let Some(pix) = decode_image(&bytes) else {
+                    let Some((pixels, total)) = cache.decode_bitmap(&bytes, cx.page.clock.peek())
+                    else {
                         cache.record_empty_vector(node, serial, &bytes, clean);
                         finish(cx, &selected);
                         return;
                     };
-                    let total = cache.image_bytes.get() + pix.data().len();
                     if total <= 64 * 1024 * 1024
                         && let Some(entry) = cache.requests.borrow_mut().get_mut(&node)
                     {
                         entry.origin_clean = clean;
-                        let pixels = std::sync::Arc::new(pix);
                         entry.pixels = Some(pixels.clone());
                         cache.available.borrow_mut().insert(
                             (selected.clone(), cross_origin),
@@ -435,7 +415,7 @@ fn select_image(page: &PageState, node: NodeId, resuming: bool) {
         crate::net::start_request(page, req, move |cx, result| {
             if let Ok(resp) = result {
                 let cache = &cx.page.canvases;
-                cache.store_image(url.as_str(), &resp.body);
+                cache.store_image_at(url.as_str(), &resp.body, cx.page.clock.peek());
                 if cache.image(url.as_str()).is_none() {
                     cache.record_empty_vector(node, serial, &resp.body, true);
                 }
@@ -505,6 +485,33 @@ impl Canvases {
             self.image(&entry.url)
         }
     }
+    /// Only display uses the animation clock. Canvas reads of an image
+    /// source keep the default image and the original origin-clean flag.
+    pub fn display_image(&self, node: NodeId, now: f64) -> Option<std::sync::Arc<Pixmap>> {
+        let original = self.image_for(node)?;
+        let key = std::sync::Arc::as_ptr(&original) as usize;
+        if let Some(sequence) = self.animations.borrow().get(&key) {
+            return Some(sequence.at(now));
+        }
+        Some(original)
+    }
+
+    fn decode_bitmap(&self, bytes: &[u8], now: f64) -> Option<(std::sync::Arc<Pixmap>, usize)> {
+        let used = self.image_bytes.get();
+        let free = crate::raster_images::IMAGE_BYTES.checked_sub(used)?;
+        if let Some(sequence) = crate::raster_images::animation(bytes, now, free, 16384) {
+            let image = sequence.first();
+            let total = used + sequence.bytes;
+            self.animations
+                .borrow_mut()
+                .insert(std::sync::Arc::as_ptr(&image) as usize, sequence);
+            return Some((image, total));
+        }
+        let pixels = std::sync::Arc::new(decode_image(bytes)?);
+        let total = used.checked_add(pixels.data().len())?;
+        (total <= crate::raster_images::IMAGE_BYTES).then_some((pixels, total))
+    }
+
     pub fn image(&self, url: &str) -> Option<std::sync::Arc<Pixmap>> {
         self.images.borrow().get(url).cloned()
     }
@@ -558,14 +565,17 @@ impl Canvases {
     }
     /// Only the embedding browser may supply an already authorized image.
     pub fn store_image(&self, url: &str, bytes: &[u8]) {
+        self.store_image_at(url, bytes, 0.0);
+    }
+
+    pub fn store_image_at(&self, url: &str, bytes: &[u8], now: f64) {
         let mut images = self.images.borrow_mut();
         if images.contains_key(url) || self.image_bytes.get() >= 64 * 1024 * 1024 {
             return;
         }
-        let Some(pix) = decode_image(bytes) else {
+        let Some((pix, total)) = self.decode_bitmap(bytes, now) else {
             return;
         };
-        let total = self.image_bytes.get() + pix.data().len();
         if total <= 64 * 1024 * 1024 {
             if total + bytes.len() <= 64 * 1024 * 1024
                 && let Some(vector) = crate::svg_raster::background(bytes)
@@ -575,7 +585,7 @@ impl Canvases {
             } else {
                 self.image_bytes.set(total);
             }
-            images.insert(url.to_owned(), std::sync::Arc::new(pix));
+            images.insert(url.to_owned(), pix);
         }
     }
     /// The bitmap of a canvas element, if a context was ever made.

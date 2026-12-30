@@ -20512,3 +20512,77 @@ fn named_field_copy_observes_original_base_if_a_getter_reassigns_it() {
     ]);
     assert_eq!(result, json!(["read", "next", true, "clone"]));
 }
+
+fn animated_square(plays: u32) -> String {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut bytes, 2, 2);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_animated(2, plays).unwrap();
+        let mut writer = encoder.write_header().unwrap();
+        writer.set_frame_delay(1, 2).unwrap();
+        writer
+            .write_image_data(&[252, 20, 16, 255].repeat(4))
+            .unwrap();
+        writer.set_frame_delay(1, 2).unwrap();
+        writer
+            .write_image_data(&[16, 42, 234, 255].repeat(4))
+            .unwrap();
+        writer.finish().unwrap();
+    }
+    format!("data:image/png;base64,{}", STANDARD.encode(bytes))
+}
+
+#[test]
+fn animated_png_capture_tracks_time_and_finite_playback() {
+    let pick = |plays, ms| {
+        let src = animated_square(plays);
+        let html = format!(
+            "<!doctype html><style>body{{margin:0}}img{{display:block;width:16px;height:16px}}</style><body><img src='{src}'><script>window.ready=true</script>"
+        );
+        let output = run(&[
+            "screenshot",
+            "--html",
+            &html,
+            "--viewport",
+            "24x24",
+            "--advance-ms",
+            ms,
+            "--animations",
+            "run",
+        ]);
+        let img = image::load_from_memory(&output).unwrap().to_rgb8();
+        img.get_pixel(8, 8).0
+    };
+    let a = [252, 20, 16];
+    let b = [16, 42, 234];
+    assert_eq!(pick(1, "10"), a);
+    assert_eq!(pick(1, "725"), b);
+    assert_eq!(pick(1, "1250"), b);
+    assert_eq!(pick(0, "1250"), a);
+    assert_eq!(pick(2, "1750"), b);
+}
+
+#[test]
+fn animated_png_canvas_uses_a_stable_source_image_at_late_times() {
+    let src = animated_square(0);
+    let html = format!(
+        "<!doctype html><img id='picture' src='{src}'><canvas width='2' height='2'></canvas>"
+    );
+    let result = json(&[
+        "eval",
+        "--html",
+        &html,
+        "--advance-ms",
+        "720",
+        "--script",
+        r#"(()=>{
+     const source=document.querySelector("img"),ctx=document.querySelector("canvas").getContext("2d");
+     ctx.drawImage(source,0,0);
+     return [source.naturalWidth,source.naturalHeight,...ctx.getImageData(0,0,1,1).data];
+    })()"#,
+    ]);
+    assert_eq!(result, json!([2, 2, 252, 20, 16, 255]));
+}

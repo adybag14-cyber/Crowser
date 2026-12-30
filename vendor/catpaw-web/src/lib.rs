@@ -30,6 +30,7 @@ mod css_events;
 pub mod cssom;
 pub mod custom_elements;
 mod dnd;
+pub mod raster_images;
 pub use dnd::change_transfer_files;
 mod document;
 pub mod element;

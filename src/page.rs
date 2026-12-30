@@ -750,7 +750,8 @@ impl Tab {
             })
             .unwrap_or((0, 0));
         if url.starts_with("data:") {
-            self.live()?.state().canvases.store_image(url, &bytes);
+            let page = self.live()?.state();
+            page.canvases.store_image_at(url, &bytes, page.clock.peek());
         }
         self.images.insert(url.to_owned(), bytes);
         self.live()?.image_ready(url, w, h);

@@ -77,7 +77,7 @@ pub struct Options {
 
 /// The bitmap behind a replaced element (a canvas), if it has one; asked
 /// for only when the element can show.
-pub type ReplacedContent<'a> = &'a dyn Fn(NodeId) -> Option<Pixmap>;
+pub type ReplacedContent<'a> = &'a dyn Fn(NodeId) -> Option<std::sync::Arc<Pixmap>>;
 
 /// A selected interval in untransformed text coordinates, already
 /// ordered by highlight priority and registration order.
@@ -2111,7 +2111,7 @@ mod tests {
             asked.set(asked.get() + 1);
             let mut bitmap = Pixmap::new(40, 30).expect("a bitmap");
             bitmap.fill(tiny_skia::Color::BLACK);
-            Some(bitmap)
+            Some(std::sync::Arc::new(bitmap))
         };
         let options = Options {
             width: 400,

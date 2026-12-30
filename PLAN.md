@@ -1049,3 +1049,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Exercise function argument runs and type comparisons through both compiled bytecode and small synchronous callback evaluation.
 
 - [x] Verify the dev.31 opcode counts using separate builds and run dev.32 field transfer tests against accessors, proxies, array length, primitive receivers and strict assignment.
+
+- [x] Support animated image frame selection, keep the source bitmap stable for canvas operations and verify screenshot equality with repeated images.

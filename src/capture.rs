@@ -29,21 +29,7 @@ fn bitmap(bytes: &[u8]) -> Option<Pixmap> {
     if let Some(svg) = catpaw_web::svg_raster::render(bytes, None) {
         return Some(svg);
     }
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()?;
-    let mut limits = image::Limits::default();
-    limits.max_alloc = Some(64 * 1024 * 1024);
-    limits.max_image_width = Some(8192);
-    limits.max_image_height = Some(8192);
-    reader.limits(limits);
-    let img = reader.decode().ok()?.to_rgba8();
-    let mut map = Pixmap::new(img.width(), img.height())?;
-    for (pixel, src) in map.pixels_mut().iter_mut().zip(img.pixels()) {
-        *pixel = catpaw_paint::tiny_skia::ColorU8::from_rgba(src[0], src[1], src[2], src[3])
-            .premultiply()
-    }
-    Some(map)
+    catpaw_web::raster_images::still(bytes, 8192)
 }
 /// The bundled font collection is addressable through generic families.
 pub(crate) fn font_fallback(css: &str) -> String {
@@ -147,6 +133,11 @@ pub fn paint(
                 "*{background-color:transparent!important;background-image:none!important}",
             )
         }
+        let mut counted = std::collections::HashSet::new();
+        let image_time = match &tab.content {
+            Content::Live(page) => page.state().clock.peek(),
+            Content::Static(_) => j.advance_ms as f64 + j.delay_ms as f64,
+        };
         let mut images = std::collections::HashMap::new();
         let mut densities = std::collections::HashMap::new();
         let mut vector_sources = std::collections::HashMap::new();
@@ -180,16 +171,18 @@ pub fn paint(
                 };
                 densities.insert(n, density);
                 if let Content::Live(page) = &tab.content
-                    && let Some(image) = page.state().canvases.image_for(n)
+                    && let Some(image) = page.state().canvases.display_image(n, image_time)
                 {
-                    size += image.data().len();
+                    if counted.insert(std::sync::Arc::as_ptr(&image) as usize) {
+                        size += image.data().len();
+                    }
                     if size > 128 * 1024 * 1024 {
                         break;
                     }
                     if let Some((svg, _)) = page.state().canvases.vector_for(n) {
                         vector_sources.insert(n, (svg, density));
                     }
-                    images.insert(n, image.as_ref().clone());
+                    images.insert(n, image);
                     continue;
                 }
                 if let Some(bytes) = tab
@@ -201,7 +194,9 @@ pub fn paint(
                             .ok()
                             .map(std::borrow::Cow::Owned)
                     })
-                    && let Some(map) = bitmap(&bytes)
+                    && let Some(map) = catpaw_web::svg_raster::render(&bytes, None)
+                        .map(std::sync::Arc::new)
+                        .or_else(|| catpaw_web::raster_images::displayed(&bytes, image_time, 8192))
                 {
                     size += map.data().len();
                     if size > 128 * 1024 * 1024 {
@@ -426,7 +421,7 @@ pub fn paint(
                     if used > 64 * 1024 * 1024 {
                         break;
                     }
-                    vectors.insert(node, pix);
+                    vectors.insert(node, std::sync::Arc::new(pix));
                 }
             }
             let frame_budget = std::cell::Cell::new(16 * 1024 * 1024);
@@ -443,10 +438,14 @@ pub fn paint(
                         .get(&id)
                         .or_else(|| images.get(&id))
                         .cloned()
-                        .or_else(|| catpaw_web::embedded_viewport(active?, id, &frame_budget))
-                        .or_else(|| active?.canvases.pixmap(id))
                         .or_else(|| {
-                            catpaw_web::media_elements::video_frame(active?, id).map(|v| v.0)
+                            catpaw_web::embedded_viewport(active?, id, &frame_budget)
+                                .map(std::sync::Arc::new)
+                        })
+                        .or_else(|| active?.canvases.pixmap(id).map(std::sync::Arc::new))
+                        .or_else(|| {
+                            catpaw_web::media_elements::video_frame(active?, id)
+                                .map(|v| std::sync::Arc::new(v.0))
                         })
                 },
                 controls: &|id| catpaw_web::capture_control_face(active.map(AsRef::as_ref), d, id),

@@ -1187,3 +1187,7 @@ Up to sixteen positional parameters can be moved into contiguous registers in a 
 ### Direct field transfer
 
 For a discarded fixed-name assignment between two non-escaping local registers, the compiler allocates independent read and write sites. The read completes before checking the destination’s current layout. An ordinary writable data slot can consume its result directly. An invalidated shape, accessor or proxy takes the previously read value through normal assignment without invoking the source getter again.
+
+### Animated image display and bitmap ownership
+
+The image cache owns the first bitmap and its time-indexed display sequence. Captures and embedded pages share immutable pixel buffers. The painter samples the frame at the page clock and holds the last frame at the end of a finite loop. Canvas reads retain the source bitmap and its origin checks. The animation cache permits up to 256 frames and 32 MiB for one sequence within the existing 64 MiB page image budget. Larger sequences fall back to a still image. A [repeated image fixture](bench/js/shared_images.mjs) samples peak process RSS in fresh instances and verifies all 20 painted positions plus the complete pixel digest.
