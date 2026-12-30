@@ -1189,3 +1189,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Recheck dev.89 against stable and dev.79 with matched application fixtures, 48 paired interactions, all four framework bundles, six memory workloads and real multilingual captures.
 
 - [x] Render every Unicode letter through MCP, compare the blank list with Unicode properties and confirm that the viewer and change report preserve each result’s scope.
+
+- [x] Observe heap reclamation with two live tabs, interrupted waits, a pending promise and verified production applications after a pause.

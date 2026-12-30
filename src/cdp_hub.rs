@@ -108,12 +108,52 @@ impl Hub {
     }
 }
 
+/// One collection opportunity after a burst of controller work. Only arm a
+/// timer for a substantial heap. Continuous traffic and pending browser
+/// deadlines take priority over idle work.
+#[derive(Default)]
+struct IdleCollection {
+    dirty: bool,
+    last: Option<std::time::Instant>,
+}
+
+impl IdleCollection {
+    const MIN_BYTES: usize = 4 * 1024 * 1024;
+    const QUIET: Duration = Duration::from_millis(1500);
+    const INTERVAL: Duration = Duration::from_secs(15);
+
+    fn command(&mut self, method: &str) {
+        match method {
+            "HeapProfiler.collectGarbage" => self.dirty = false,
+            "Runtime.getHeapUsage" | "Browser.getVersion" | "Target.getTargets" => {}
+            _ => self.dirty = true,
+        }
+    }
+
+    fn wait(&mut self, bytes: usize, now: std::time::Instant) -> Option<Duration> {
+        if !self.dirty || bytes < Self::MIN_BYTES {
+            self.dirty = false;
+            return None;
+        }
+        let remaining = self.last.map_or(Duration::ZERO, |last| {
+            Self::INTERVAL.saturating_sub(now.saturating_duration_since(last))
+        });
+        Some(Self::QUIET.max(remaining))
+    }
+
+    fn collected(&mut self, now: std::time::Instant) {
+        self.dirty = false;
+        self.last = Some(now);
+    }
+}
+
 fn run(mut options: Options, queue: mpsc::Receiver<Work>, busy: Busy) {
     let queue = std::rc::Rc::new(queue);
     let backlog = std::rc::Rc::new(std::cell::RefCell::new(std::collections::VecDeque::new()));
     let mut clients: HashMap<u64, Client> = HashMap::new();
     let mut browser = None;
     let startup = options.no_first_page;
+    let mut idle = IdleCollection::default();
     loop {
         let mut deadline = None;
         if let Some(shared) = browser.as_mut() {
@@ -163,6 +203,23 @@ fn run(mut options: Options, queue: mpsc::Receiver<Work>, busy: Busy) {
                 Ok(item) => item,
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        } else if idle.dirty
+            && let Some(wait) = idle.wait(
+                boa_engine::gc::managed_heap_bytes().0,
+                std::time::Instant::now(),
+            )
+        {
+            match queue.recv_timeout(wait) {
+                Ok(work) => work,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    // No script, modal dialog or protocol callback is on the
+                    // stack. The actor still owns all reachable tab roots.
+                    super::collect_quiescent_heap();
+                    idle.collected(std::time::Instant::now());
+                    continue;
+                }
             }
         } else {
             let Ok(item) = queue.recv() else { break };
@@ -385,6 +442,7 @@ fn run(mut options: Options, queue: mpsc::Receiver<Work>, busy: Busy) {
                     ));
                 }
                 let outstanding = c.evaluations.len();
+                idle.command(message["method"].as_str().unwrap_or_default());
                 let messages = c.handle(message);
                 let complete = c.evaluations.len() == outstanding;
                 if let Some(page) = dialog_page.as_ref().and_then(std::rc::Weak::upgrade) {
@@ -582,4 +640,48 @@ pub(super) fn serve_messages(
     }
     let _ = ws.close(None);
     Ok(())
+}
+
+#[cfg(test)]
+mod idle_tests {
+    use super::IdleCollection;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn idle_collection_only_arms_for_a_large_active_heap() {
+        let mut idle = IdleCollection::default();
+        let now = Instant::now();
+        let large = IdleCollection::MIN_BYTES;
+        assert_eq!(idle.wait(large, now), None);
+        idle.command("Runtime.evaluate");
+        assert_eq!(idle.wait(large - 1, now), None);
+        idle.command("Runtime.getHeapUsage");
+        assert_eq!(idle.wait(large, now), None);
+        idle.command("Runtime.callFunctionOn");
+        idle.command("Runtime.getHeapUsage");
+        assert_eq!(idle.wait(large, now), Some(IdleCollection::QUIET));
+        idle.command("HeapProfiler.collectGarbage");
+        assert_eq!(idle.wait(large, now), None);
+    }
+
+    #[test]
+    fn idle_collection_is_one_shot_and_rate_limited() {
+        let mut idle = IdleCollection::default();
+        let now = Instant::now();
+        let large = IdleCollection::MIN_BYTES * 2;
+        idle.command("Page.navigate");
+        assert_eq!(idle.wait(large, now), Some(IdleCollection::QUIET));
+        idle.collected(now);
+        assert_eq!(idle.wait(large, now), None);
+        idle.command("Runtime.evaluate");
+        let elapsed = Duration::from_secs(3);
+        assert_eq!(
+            idle.wait(large, now + elapsed),
+            Some(IdleCollection::INTERVAL - elapsed)
+        );
+        assert_eq!(
+            idle.wait(large, now + IdleCollection::INTERVAL),
+            Some(IdleCollection::QUIET)
+        );
+    }
 }

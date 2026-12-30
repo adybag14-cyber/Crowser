@@ -32,6 +32,15 @@ The [CPU-specific 0.3.1 build](bench/wpt/0.3.1/RECHECK.md) passed 16,610 functio
 
 The same build completed [92 application checks](bench/js/0.3.1/README.md). The [memory measurements](bench/js/0.3.1/MEMORY.md) show how repeated list replacements affect resident memory. [Repeated interactions](bench/js/0.3.1/REPEAT.md) and [DevTools timings](bench/dev/0.3.1-cdp-latency.md) use separate workloads.
 
+## Development checks for 0.3.2
+
+These local measurements cover development builds. The stable downloads above remain on 0.3.1.
+
+- **Application speed.** The [dev.89 comparison against 0.3.1](bench/js/0.3.2-dev.89/PAIRED-FRAMEWORKS-0.3.1.md) found faster results for 16 of 20 framework operations and four inconclusive comparisons. In [nine other actions](bench/js/0.3.2-dev.89/PAIRED-0.3.1.md), JSON aggregation improved but list creation and template replacement took longer. Blood 0.1.12 and Chrome 151 still led dev.89 on every production framework timing.
+- **Memory.** Across six workloads the dev.89 process tree used less proportional memory than Chrome on six and less than Blood on two. [Single-process resident memory](bench/js/0.3.2-dev.89/MEMORY.md) decreased from stable on repeated list replacements and increased on the four framework runs. Dev.90 adds an [idle collection check](bench/js/README.md#quiet-tabs) for large JavaScript heaps in DevTools sessions.
+- **Compatibility.** Dev.79 completed 99,193 of the [130,328 pinned WPT URLs](bench/wpt/dashboard/README.md), compared with 96,731 for Blood 0.1.12 and 117,148 for Chrome 159. Crowser still missed 7,017 URLs Blood passed and 21,232 Chrome passed. Subsequent runs covering particular groups remain separate.
+- **Text and capture.** [Installed font fallback](TESTING.md#installed-typefaces-and-language-coverage) addresses missing characters across CLI, MCP and live screenshots. Individual characters still require a suitable font on the machine. The [script survey](TESTING.md#unicode-script-inventory) covers all 171 Unicode 17 script values with letters.
+
 ## Measurements leading up to 0.3.1
 
 The [comparison with Blood and Chrome](bench/README.md) covers dev.16. The [CSS follow-up](bench/wpt/0.3.1-dev.17-focused/README.md) covers the subsequent changes included in 0.3.1. Its six recovered files stay separate from the earlier full run.

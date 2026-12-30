@@ -1292,9 +1292,7 @@ impl Connection {
             }
             "HeapProfiler.collectGarbage" => {
                 self.b.tab()?;
-                boa_engine::gc::collect_after_discard();
-                #[cfg(target_os = "linux")]
-                mimalloc::collect(true);
+                collect_quiescent_heap();
             }
             _ if m.starts_with("Runtime.") => {
                 let id = p["executionContextId"]
@@ -1605,6 +1603,13 @@ impl Connection {
         std::mem::take(&mut self.events)
     }
 }
+/// Called only on the owning controller thread between script invocations.
+fn collect_quiescent_heap() {
+    boa_engine::gc::collect_after_discard();
+    #[cfg(target_os = "linux")]
+    mimalloc::collect(true);
+}
+
 pub fn serve(state: &State, request: &Request, ws: WebSocket<TcpStream>) -> Result<()> {
     let Some(id) = request
         .path

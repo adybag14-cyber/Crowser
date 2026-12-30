@@ -271,3 +271,16 @@ For a second earlier release, generate a new sequence with the same paired drive
 The optional language study uses a fresh Linux namespace with only loopback, local font directories and the Ubuntu Noto core and CJK fonts mounted at the system font location. Use the same machine, node, transport and browser binaries for all frames. Run `node bench/js/letter_frames.mjs "$PREVIOUS" "$CROWSER" "$BLOOD" "$CHROME" frames` with the recorded Linux executables. The Linux driver uses two warmups and 12 rotations. Every capture follows an update to 60 text cells in the active tab. The elapsed time includes changing the content, getting layout information and receiving a PNG through DevTools. Verify with `python3 -B bench/js/letter_frames.py frames frame-report`, then add `--check`. Pillow is required. The report pins the four executable hashes from this particular comparison. Keep failed glyph checks visible. The row timings cover the full capture operation.
 
 Use `node bench/js/startup_mappings.mjs "$STABLE" "$PREVIOUS" "$CROWSER" mappings.json` to inspect which memory mappings contribute to an empty tab and a small rendered page. Run under the same private Linux setup. Copy the three verified native executables into a fresh, private tmpfs before starting. Each version runs once in each of six orderings. The driver reads smaps for its own direct child. An anonymous page can lie inside a file mapping, so the anonymous and mapping values should not be added together. Keep this separate from the primary process-tree numbers.
+
+To make the earlier release selectable in the timing viewer, run `python3 -B bench/js/benchmark_explorer.py "$root" 0.3.2-dev.79 0.3.2-dev.89 --additional 0.3.1 --output "$root/interactions-0.3.2-dev.89/compare.html"` and verify with `--check`. Memory always uses the primary comparison. Switching between the two paired studies affects only the change column and its details.
+
+### Quiet tabs
+
+Use a private, unprivileged Linux environment with loopback and the existing DevTools transport. Run the following once per build and mode with new output paths. The heap check keeps a listener, a cycle and a WeakMap value alive in each of two tabs. A different graph is dropped, and the driver checks both tabs again after the pause and after explicit collection. For an earlier build without automatic collection use `baseline`. For the new build use `check`, `active` and `pending` to test the quiet case, intervening commands and an unresolved evaluation. Repeat the ordinary modes with 28,000 objects.
+
+```sh
+node bench/js/idle_heap.mjs "$CROWSER" idle.json 45000 check
+node bench/js/idle_framework.mjs "$CROWSER" "$BUNDLES" react react-idle.json
+```
+
+The second driver updates the same 1,000 keyed records as the timing study. Repeat for preact, vue and svelte. The driver verifies the production bundle hashes, all row values and update geometry before the pause, then checks the values again and validates a restore. The reported measurements include managed heap bytes and process memory in KiB. The pauses exercise automatic collection. Do not compare their durations to the timing study.
