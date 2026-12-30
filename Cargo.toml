@@ -1,6 +1,6 @@
 [package]
 name = "crowser"
-version = "0.3.2-dev.79"
+version = "0.3.2-dev.80"
 edition = "2024"
 license = "MIT"
 description = "A Rust port of Blood Browser's headless page and automation tools"

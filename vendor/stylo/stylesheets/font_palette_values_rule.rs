@@ -39,6 +39,15 @@ pub struct FontPaletteOverrideColor {
     color: SpecifiedColor,
 }
 
+impl FontPaletteOverrideColor {
+    /// Resolve a palette entry for a renderer that stores 16-bit CPAL indices.
+    pub fn resolved_entry(&self) -> Option<(u16, crate::color::AbsoluteColor)> {
+        let index = u16::try_from(self.index.0.resolve()?).ok()?;
+        let color = self.color.to_computed_color(None).ok()?;
+        Some((index, color.as_absolute().copied()?))
+    }
+}
+
 impl Parse for FontPaletteOverrideColor {
     fn parse(
         context: &ParserContext,

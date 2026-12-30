@@ -9,7 +9,6 @@ pub(crate) use composite::{blur_line, colorize};
 pub use float::FloatImage;
 use float::Samples;
 mod gradients;
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use catpaw_text::parley::style::{
@@ -965,7 +964,7 @@ pub struct Canvas2d {
     layers: Vec<Layer>,
     path: Path2d,
     fonts: Arc<Mutex<Fonts>>,
-    glyphs: HashMap<(u64, u32, u32, u32), Option<Path>>,
+    glyphs: crate::color_glyph::OutlineCache<Path, skrifa::instance::NormalizedCoord>,
 }
 
 fn bounded_size(w: u32, h: u32) -> (u32, u32) {
@@ -991,7 +990,7 @@ impl Canvas2d {
             layers: Vec::new(),
             path: Path2d::default(),
             fonts: shared_fonts(),
-            glyphs: HashMap::new(),
+            glyphs: crate::color_glyph::OutlineCache::new(),
         }
     }
 
@@ -1653,7 +1652,8 @@ impl Canvas2d {
     ) -> Option<Path> {
         use skrifa::MetadataProvider as _;
         let key = (font.data.id(), font.index, glyph, size.to_bits());
-        if let Some(cached) = self.glyphs.get(&key) {
+        let cache = self.glyphs.at(coords);
+        if let Some(cached) = cache.get(&key) {
             return cached.clone();
         }
         let path = (|| {
@@ -1673,7 +1673,7 @@ impl Canvas2d {
                 .ok()?;
             pen.builder.finish()
         })();
-        self.glyphs.insert(key, path.clone());
+        cache.insert(key, path.clone());
         path
     }
 
@@ -1754,13 +1754,22 @@ impl Canvas2d {
         let stroke_style = self.stroke();
         let mask = self.pattern_clip(&style);
         let mut glyphs = Vec::new();
+        let mut last = None;
+        let mut colors = None;
         for glyph in &shaped.glyphs {
-            let Some(path) = self.glyph_path(&glyph.font, glyph.id, glyph.size, &glyph.coords)
-            else {
-                continue;
-            };
-            glyphs.push((path, glyph.x, glyph.y));
+            let key = (glyph.font.data.id(), glyph.font.index);
+            if last != Some(key) {
+                colors = crate::color_glyph::ColorLayers::new(&glyph.font, None);
+                last = Some(key);
+            }
+            for (outline, tint) in crate::color_glyph::outlines(colors.as_ref(), glyph.id) {
+                if let Some(path) = self.glyph_path(&glyph.font, outline, glyph.size, &glyph.coords)
+                {
+                    glyphs.push((path, glyph.x, glyph.y, tint));
+                }
+            }
         }
+        let alpha = self.state.global_alpha.clamp(0., 1.);
         if !glyphs.is_empty() {
             let sample = if stroke {
                 self.state.float_stroke
@@ -1773,12 +1782,24 @@ impl Canvas2d {
                 base,
                 mask,
                 |pix, paint, base, clip| {
-                    for (path, x, y) in &glyphs {
+                    for (path, x, y, tint) in &glyphs {
                         let transform = base.pre_concat(Transform::from_translate(*x, *y));
                         if stroke {
                             pix.stroke_path(path, paint, &stroke_style, transform, clip);
                         } else {
-                            pix.fill_path(path, paint, FillRule::Winding, transform, clip);
+                            let layer = tint.map(|mut color| {
+                                color.0[3] *= alpha;
+                                let mut layer = color.paint();
+                                layer.blend_mode = paint.blend_mode;
+                                layer
+                            });
+                            pix.fill_path(
+                                path,
+                                layer.as_ref().unwrap_or(paint),
+                                FillRule::Winding,
+                                transform,
+                                clip,
+                            );
                         }
                     }
                 },
@@ -1794,13 +1815,23 @@ impl Canvas2d {
         let mut right = f32::NEG_INFINITY;
         let mut top = f32::INFINITY;
         let mut bottom = f32::NEG_INFINITY;
+        let mut last = None;
+        let mut colors = None;
         for glyph in &shaped.glyphs {
-            if let Some(path) = self.glyph_path(&glyph.font, glyph.id, glyph.size, &glyph.coords) {
-                let b = path.bounds();
-                left = left.min(glyph.x + b.left());
-                right = right.max(glyph.x + b.right());
-                top = top.min(glyph.y + b.top());
-                bottom = bottom.max(glyph.y + b.bottom());
+            let key = (glyph.font.data.id(), glyph.font.index);
+            if last != Some(key) {
+                colors = crate::color_glyph::ColorLayers::new(&glyph.font, None);
+                last = Some(key);
+            }
+            for (outline, _) in crate::color_glyph::outlines(colors.as_ref(), glyph.id) {
+                if let Some(path) = self.glyph_path(&glyph.font, outline, glyph.size, &glyph.coords)
+                {
+                    let b = path.bounds();
+                    left = left.min(glyph.x + b.left());
+                    right = right.max(glyph.x + b.right());
+                    top = top.min(glyph.y + b.top());
+                    bottom = bottom.max(glyph.y + b.bottom());
+                }
             }
         }
         let (dx, dy) = self.text_offsets(&metrics);

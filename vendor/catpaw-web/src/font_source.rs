@@ -10,6 +10,7 @@ pub const PAGE_LIMIT: usize = 32 * 1024 * 1024;
 #[derive(Default)]
 pub struct Face {
     pub family: String,
+    pub family_declared: bool,
     pub sources: Vec<Url>,
     pub weight: Option<FontWeight>,
     pub style: Option<FontStyle>,
@@ -124,21 +125,19 @@ fn descriptor(p: &mut Parser<'_>, face: &mut Face, base: &Url) -> Result<(), Par
     p.expect_colon()?;
     match name.to_ascii_lowercase().as_str() {
         "font-family" => {
-            let mut family = String::new();
-            while let Ok(t) = p.next() {
-                let word = match t {
-                    Token::Ident(s) => s,
-                    Token::QuotedString(s) if family.is_empty() => s,
-                    _ => return Err(ParseError::unexpected_token()),
-                };
-                if !family.is_empty() {
-                    family.push(' ')
+            let family = if let Ok(name) = p.try_parse(|p| p.expect_string_cloned()) {
+                p.expect_exhausted()?;
+                name.to_string()
+            } else {
+                let mut value = p.expect_ident()?.to_string();
+                while !p.is_exhausted() {
+                    value.push(' ');
+                    value.push_str(p.expect_ident()?);
                 }
-                family.push_str(word);
-            }
-            if !family.is_empty() {
-                face.family = family;
-            }
+                value
+            };
+            face.family = family;
+            face.family_declared = true;
         }
         "src" => {
             let mut sources = Vec::new();
@@ -197,7 +196,7 @@ fn scan(p: &mut Parser<'_>, base: &Url, opts: &StyleOptions, depth: usize, faces
                         descriptor(part, &mut face, base)
                     });
                 }
-                if !face.family.is_empty() && !face.sources.is_empty() {
+                if face.family_declared && !face.sources.is_empty() {
                     faces.push(face)
                 }
                 Ok(())

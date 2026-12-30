@@ -280,6 +280,7 @@ pub struct LayoutTree {
     pub(crate) generated: generated::Generated,
     pub(crate) viewport: Viewport,
     pub(crate) fonts: StdArc<Mutex<Fonts>>,
+    palettes: Vec<Arc<style::stylesheets::FontPaletteValuesRule>>,
     pub(crate) window_scroll: (f32, f32),
     snap_containers: Vec<BoxId>,
     pub(crate) scroll_offsets: HashMap<NodeId, (f32, f32)>,
@@ -306,6 +307,44 @@ pub struct Reused {
 }
 
 impl LayoutTree {
+    /// Resolve a palette against the resource that was actually selected
+    /// by the shaper, including document-specific font family aliases.
+    pub fn font_palette_rule(
+        &self,
+        font: &parley::FontData,
+        choice: &style::values::specified::FontPalette,
+    ) -> Option<&style::stylesheets::FontPaletteValuesRule> {
+        use catpaw_text::fontique::SourceKind;
+        use style_traits::ToCss;
+        if self.palettes.is_empty() {
+            return None;
+        }
+        let name = choice.to_css_string();
+        let mut fonts = self.fonts.lock().unwrap_or_else(|e| e.into_inner());
+        for rule in &self.palettes {
+            if rule.name.to_css_string() != name {
+                continue;
+            }
+            for family in &rule.family_names {
+                let Some(info) = fonts
+                    .font_cx
+                    .collection
+                    .family_by_name(catpaw_style::fonts::family_key(&family.name))
+                else {
+                    continue;
+                };
+                if info.fonts().iter().any(|face| {
+                    face.index() == font.index
+                        && matches!(&face.source().kind,
+                       SourceKind::Memory(blob) if blob.id()==font.data.id())
+                }) {
+                    return Some(rule);
+                }
+            }
+        }
+        None
+    }
+
     pub fn has_collapsed_border(&self, id: BoxId) -> bool {
         self.collapsed.contains_key(&id)
     }
@@ -400,6 +439,7 @@ impl LayoutTree {
             generated: generated::Generated::default(),
             viewport: input.viewport,
             fonts: input.fonts.clone(),
+            palettes: input.styles.font_palette_rules(),
             window_scroll: input.window_scroll,
             scroll_offsets: input.scroll_offsets.clone(),
             snap_containers: Vec::new(),

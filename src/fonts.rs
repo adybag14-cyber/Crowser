@@ -52,7 +52,7 @@ impl WebFonts {
                 };
                 remaining -= bytes.len();
                 let info = FontInfoOverride {
-                    family_name: Some(&face.family),
+                    family_name: Some(catpaw_style::fonts::family_key(&face.family)),
                     weight: face.weight,
                     style: face.style,
                     ..Default::default()

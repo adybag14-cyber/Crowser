@@ -82,6 +82,7 @@ pub(crate) fn set_prefs() {
         style_config::set_pref!("layout.css.tree-counting-functions.enabled", true);
         style_config::set_pref!("layout.css.progress-function.enabled", true);
         style_config::set_pref!("layout.variable_fonts.enabled", true);
+        style_config::set_pref!("layout.css.font-palette.enabled", true);
         style_config::set_pref!("layout.css.has-selector.enabled", true);
         style_config::set_pref!("layout.css.at-scope.enabled", true);
         style_config::set_pref!("layout.css.style-queries.enabled", true);
@@ -213,6 +214,21 @@ pub struct StyleEngine {
 const SHADOW_CACHE: usize = 512;
 
 impl StyleEngine {
+    /// Winning rules first, while retaining rules with the same name
+    /// that target distinct font families.
+    pub fn font_palette_rules(&self) -> Vec<Arc<style::stylesheets::FontPaletteValuesRule>> {
+        let mut rules = Vec::new();
+        for (data, _) in self.stylist.iter_extra_data_origins() {
+            rules.extend(
+                data.font_palette_values
+                    .iter()
+                    .rev()
+                    .map(|(rule, _)| rule.clone()),
+            );
+        }
+        rules
+    }
+
     /// The winning effective rule in document scope, including cascade
     /// layers and conditional stylesheet activation. Avoid holding a
     /// stylesheet read guard while resolving a fallback or extends chain.

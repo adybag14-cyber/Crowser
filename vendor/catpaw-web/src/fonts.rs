@@ -105,7 +105,7 @@ fn register(page: &PageState, face: &Face, bytes: Arc<Vec<u8>>) -> bool {
     let mut f = fonts.lock().unwrap_or_else(|e| e.into_inner());
     let family = face.family.trim().trim_matches(['\'', '"']);
     let info = FontInfoOverride {
-        family_name: Some(family),
+        family_name: Some(catpaw_style::fonts::family_key(family)),
         weight: face.weight,
         style: face.style,
         ..Default::default()

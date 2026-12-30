@@ -50,6 +50,7 @@ pub enum BackgroundImage {
 mod annotations;
 mod backgrounds;
 pub mod canvas;
+mod color_glyph;
 mod contour;
 pub mod controls;
 mod decoration;
@@ -282,7 +283,7 @@ fn paint_surface(
         clip_mask: ClipMask::default(),
         canvas_source: None,
         grid_backgrounds: HashSet::new(),
-        glyphs: HashMap::new(),
+        glyphs: color_glyph::OutlineCache::new(),
         font_boxes: HashMap::new(),
         replaced: content.replaced,
         vector: content.vector,
@@ -348,6 +349,12 @@ struct Stats {
     mask_cuts: usize,
 }
 
+#[derive(Clone, Copy, Default)]
+struct FaceInk {
+    bounds: Option<[f32; 4]>,
+    layered: bool,
+}
+
 struct Painter<'a> {
     layer: Option<TransitionLayer<'a>>,
     pixmap: &'a mut Pixmap,
@@ -365,9 +372,9 @@ struct Painter<'a> {
     canvas_source: Option<BoxId>,
     /// Glyph outlines at a size, by font, glyph and size.
     grid_backgrounds: HashSet<BoxId>,
-    glyphs: HashMap<(u64, u32, u32, u32), Option<Rc<Path>>>,
+    glyphs: color_glyph::OutlineCache<Rc<Path>, i16>,
     /// The box around every glyph of a font, by font.
-    font_boxes: HashMap<(u64, u32), Option<[f32; 4]>>,
+    font_boxes: HashMap<(u64, u32), FaceInk>,
     replaced: ReplacedContent<'a>,
     vector: &'a dyn Fn(NodeId) -> Option<(BackgroundImage, f32)>,
     fragment_effect: Option<FragmentEffect>,
@@ -1664,8 +1671,15 @@ impl Painter<'_> {
                 );
                 let origin_x = origin_x + dx * scale;
                 let origin_y = origin_y + dy * scale;
+                let face = self.font_box(font);
                 let glyphs_show = vertical
-                    || match self.run_ink(font, size, run.positioned_glyphs(), origin_x, origin_y) {
+                    || match self.run_ink(
+                        face.bounds,
+                        size,
+                        run.positioned_glyphs(),
+                        origin_x,
+                        origin_y,
+                    ) {
                         Some(ink) => !matches!(self.reach(ink), Reach::Nowhere),
                         None => true,
                     };
@@ -1698,91 +1712,109 @@ impl Painter<'_> {
                 self.annotations(id, style, &run, line.metrics(), (origin_x, origin_y));
                 let color = text_color(style);
                 self.draw_text_lines(&decorations, &run, (origin_x, origin_y), false);
-                if glyphs_show && (!color.is_transparent() || !highlights.is_empty()) {
+                if glyphs_show
+                    && (face.layered || !color.is_transparent() || !highlights.is_empty())
+                {
+                    let colors = if face.layered {
+                        color_glyph::ColorLayers::new(font, Some((style, tree)))
+                    } else {
+                        None
+                    };
                     let coords = run.run().normalized_coords();
                     let paint = color.paint();
                     for glyph in run.positioned_glyphs() {
-                        let Some(path) = self.glyph_path(font, glyph.id, size, coords) else {
-                            continue;
-                        };
-                        let transform = if vertical {
-                            let line = line.metrics();
-                            let block = if mode.is_vertical_rl() {
-                                track - glyph.y
-                            } else {
-                                line.block_min_coord + line.block_max_coord - glyph.y
+                        for (outline, tint) in color_glyph::outlines(colors.as_ref(), glyph.id) {
+                            let Some(path) = self.glyph_path(font, outline, size, coords) else {
+                                continue;
                             };
-                            // Align the baseline on the device-pixel grid, just
-                            // as horizontal runs do. Preserve subpixel advances.
-                            let ascent = metrics.ascent * scale;
-                            let x = (origin_x + block * scale + ascent).round() - ascent;
-                            let y = origin_y + glyph.x * scale;
-                            if mode.is_sideways_lr() {
-                                let y = origin_y + (tree.content_box(id).height - glyph.x) * scale;
-                                let x = (origin_x + (glyph.y - metrics.ascent) * scale).round()
-                                    + ascent;
-                                Transform::from_row(0., -scale, scale, 0., x, y)
-                            } else if style.writing_mode.is_upright() && mode.is_text_vertical() {
-                                let bounds = path.bounds();
-                                let center = if mode.is_vertical_rl() {
-                                    track - (line.block_max_coord + line.block_min_coord) * 0.5
+                            let transform = if vertical {
+                                let line = line.metrics();
+                                let block = if mode.is_vertical_rl() {
+                                    track - glyph.y
                                 } else {
-                                    (line.block_max_coord + line.block_min_coord) * 0.5
+                                    line.block_min_coord + line.block_max_coord - glyph.y
                                 };
+                                // Align the baseline on the device-pixel grid, just
+                                // as horizontal runs do. Preserve subpixel advances.
+                                let ascent = metrics.ascent * scale;
+                                let x = (origin_x + block * scale + ascent).round() - ascent;
+                                let y = origin_y + glyph.x * scale;
+                                if mode.is_sideways_lr() {
+                                    let y =
+                                        origin_y + (tree.content_box(id).height - glyph.x) * scale;
+                                    let x = (origin_x + (glyph.y - metrics.ascent) * scale).round()
+                                        + ascent;
+                                    Transform::from_row(0., -scale, scale, 0., x, y)
+                                } else if style.writing_mode.is_upright() && mode.is_text_vertical()
+                                {
+                                    let bounds = path.bounds();
+                                    let center = if mode.is_vertical_rl() {
+                                        track - (line.block_max_coord + line.block_min_coord) * 0.5
+                                    } else {
+                                        (line.block_max_coord + line.block_min_coord) * 0.5
+                                    };
+                                    Transform::from_translate(
+                                        origin_x
+                                            + (center - bounds.x() - bounds.width() * 0.5) * scale,
+                                        y + (size - bounds.height()) * scale * 0.5
+                                            - bounds.y() * scale,
+                                    )
+                                    .pre_scale(scale, scale)
+                                } else {
+                                    Transform::from_row(0., scale, -scale, 0., x, y)
+                                }
+                            } else {
                                 Transform::from_translate(
-                                    origin_x + (center - bounds.x() - bounds.width() * 0.5) * scale,
-                                    y + (size - bounds.height()) * scale * 0.5 - bounds.y() * scale,
+                                    origin_x + glyph.x * scale,
+                                    (origin_y + (glyph.y - metrics.ascent) * scale).round()
+                                        + metrics.ascent * scale,
                                 )
                                 .pre_scale(scale, scale)
-                            } else {
-                                Transform::from_row(0., scale, -scale, 0., x, y)
-                            }
-                        } else {
-                            Transform::from_translate(
-                                origin_x + glyph.x * scale,
-                                (origin_y + (glyph.y - metrics.ascent) * scale).round()
-                                    + metrics.ascent * scale,
-                            )
-                            .pre_scale(scale, scale)
-                        };
-                        let bounds = transformed_bounds(path.bounds(), transform);
-                        let highlight = if highlights.is_empty() {
-                            None
-                        } else {
-                            let inline = glyph.x + glyph.advance * 0.5;
-                            let block = glyph.y + (metrics.descent - metrics.ascent) * 0.5;
-                            let (x, y) = if mode.is_sideways_lr() {
-                                (block, origin.height - inline)
-                            } else if mode.is_vertical_rl() {
-                                (track - block, inline)
-                            } else if vertical {
-                                (
-                                    line.metrics().block_min_coord + line.metrics().block_max_coord
-                                        - block,
-                                    inline,
-                                )
-                            } else {
-                                (inline, block)
                             };
-                            highlights
-                                .iter()
-                                .rev()
-                                .find(|h| {
-                                    h.owner == id
-                                        && h.node == node
-                                        && h.rect.contains(origin.x + dx + x, origin.y + dy + y)
-                                })
-                                .map(|m| m.foreground.paint())
-                        };
-                        self.draw_clipped(bounds, |pixmap, mask| {
-                            pixmap.fill_path(
-                                &path,
-                                highlight.as_ref().unwrap_or(&paint),
-                                FillRule::Winding,
-                                transform,
-                                mask,
-                            );
-                        });
+                            let bounds = transformed_bounds(path.bounds(), transform);
+                            let highlight = if highlights.is_empty() {
+                                None
+                            } else {
+                                let inline = glyph.x + glyph.advance * 0.5;
+                                let block = glyph.y + (metrics.descent - metrics.ascent) * 0.5;
+                                let (x, y) = if mode.is_sideways_lr() {
+                                    (block, origin.height - inline)
+                                } else if mode.is_vertical_rl() {
+                                    (track - block, inline)
+                                } else if vertical {
+                                    (
+                                        line.metrics().block_min_coord
+                                            + line.metrics().block_max_coord
+                                            - block,
+                                        inline,
+                                    )
+                                } else {
+                                    (inline, block)
+                                };
+                                highlights
+                                    .iter()
+                                    .rev()
+                                    .find(|h| {
+                                        h.owner == id
+                                            && h.node == node
+                                            && h.rect.contains(origin.x + dx + x, origin.y + dy + y)
+                                    })
+                                    .map(|m| m.foreground.paint())
+                            };
+                            let layer_paint = tint.map(|c| c.paint());
+                            self.draw_clipped(bounds, |pixmap, mask| {
+                                pixmap.fill_path(
+                                    &path,
+                                    layer_paint
+                                        .as_ref()
+                                        .or(highlight.as_ref())
+                                        .unwrap_or(&paint),
+                                    FillRule::Winding,
+                                    transform,
+                                    mask,
+                                );
+                            });
+                        }
                     }
                 }
                 self.draw_text_lines(&decorations, &run, (origin_x, origin_y), true);
@@ -1796,14 +1828,14 @@ impl Painter<'_> {
     /// careless fonts); `None` when the font gives no box. Cheaper than the
     /// outlines, so that runs far from the output need none.
     fn run_ink(
-        &mut self,
-        font: &parley::FontData,
+        &self,
+        bounds: Option<[f32; 4]>,
         size: f32,
         glyphs: impl Iterator<Item = parley::Glyph>,
         origin_x: f32,
         origin_y: f32,
     ) -> Option<[f32; 4]> {
-        let [x_min, y_min, x_max, y_max] = self.font_box(font)?;
+        let [x_min, y_min, x_max, y_max] = bounds?;
         let mut at = [
             f32::INFINITY,
             f32::INFINITY,
@@ -1834,19 +1866,26 @@ impl Painter<'_> {
 
     /// The box around every glyph of a font (the head table's, which font
     /// tools keep up to date), in ems.
-    fn font_box(&mut self, font: &parley::FontData) -> Option<[f32; 4]> {
+    fn font_box(&mut self, font: &parley::FontData) -> FaceInk {
         *self
             .font_boxes
             .entry((font.data.id(), font.index))
             .or_insert_with(|| {
                 use skrifa::raw::TableProvider as _;
-                let font_ref = skrifa::FontRef::from_index(font.data.as_ref(), font.index).ok()?;
-                let head = font_ref.head().ok()?;
-                let em = f32::from(head.units_per_em());
-                (em > 0.0).then(|| {
-                    [head.x_min(), head.y_min(), head.x_max(), head.y_max()]
-                        .map(|v| f32::from(v) / em)
-                })
+                let Ok(face) = skrifa::FontRef::from_index(font.data.as_ref(), font.index) else {
+                    return FaceInk::default();
+                };
+                let bounds = face.head().ok().and_then(|head| {
+                    let em = f32::from(head.units_per_em());
+                    (em > 0.).then(|| {
+                        [head.x_min(), head.y_min(), head.x_max(), head.y_max()]
+                            .map(|v| f32::from(v) / em)
+                    })
+                });
+                FaceInk {
+                    bounds,
+                    layered: face.colr().is_ok() && face.cpal().is_ok(),
+                }
             })
     }
 
@@ -1858,7 +1897,8 @@ impl Painter<'_> {
         coords: &[i16],
     ) -> Option<Rc<Path>> {
         let key = (font.data.id(), font.index, glyph, size.to_bits());
-        if let Some(cached) = self.glyphs.get(&key) {
+        let cache = self.glyphs.at(coords);
+        if let Some(cached) = cache.get(&key) {
             return cached.clone();
         }
         let path = (|| {
@@ -1883,7 +1923,7 @@ impl Painter<'_> {
             pen.builder.finish()
         })()
         .map(Rc::new);
-        self.glyphs.insert(key, path.clone());
+        cache.insert(key, path.clone());
         path
     }
 }

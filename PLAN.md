@@ -1161,3 +1161,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Respect declared character ranges in font selection, fallback and metric calculations. Check normal and mixed runs and verify all CSS Fonts image references.
 
 - [x] Verify the instrumented and optimized catalog checks, compare the held-out workloads against the ordinary build and both controls and report all regressions.
+
+- [x] Verify an all-white sensitivity check with a real color glyph, test custom palette precedence and fallback, and separate outlines for differing variable-font coordinates.

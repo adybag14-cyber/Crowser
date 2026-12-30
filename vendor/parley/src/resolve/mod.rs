@@ -260,6 +260,14 @@ impl ResolveContext {
                 }
             }
         }
+        // When none of the listed names are available, use the UA's
+        // default face. An unresolved list must not suppress the text.
+        if self.tmp_families.is_empty() {
+            self.tmp_families.extend(
+                fcx.collection
+                    .generic_families(fontique::GenericFamily::Serif),
+            );
+        }
         let resolved = self.families.insert(&self.tmp_families);
         self.tmp_families.clear();
         resolved

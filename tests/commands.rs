@@ -24158,3 +24158,136 @@ fn css_range_limits_participate_in_single_font_and_mixed_run_selection() {
     ]);
     assert_eq!(out, json!([60, 100, 160, 40]));
 }
+
+#[test]
+fn color_glyphs_use_palette_layers_foreground_and_scoped_overrides() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let font = STANDARD.encode(include_bytes!("color-layers.ttf"));
+    let html=r#"<!doctype html><style>
+ @font-face{font-family:Layers;src:url(data:font/ttf;base64,DATA)}
+ @font-face{font-family:Plain;src:url(data:font/ttf;base64,DATA)}
+ @font-palette-values --example{font-family:Layers;base-palette:dark;override-colors:0 red,0 #0c2238}
+ body{margin:0;font:100px/1 Layers;color:#008000}
+ span{display:inline-block;width:100px;height:100px}
+ </style><span>A</span><span style="font-palette:light">A</span><span style="font-palette:dark">A</span><span style="font-palette:--example">A</span><span style="font-family:Plain;font-palette:--example">A</span>"#.replace("DATA",&font);
+    let png = run(&["screenshot", "--viewport", "510x104", "--html", &html]);
+    let pixels = image::load_from_memory(&png).unwrap().to_rgb8();
+    for (i, (a, b)) in [
+        ([255, 0, 0], [0, 0, 255]),
+        ([255, 255, 0], [0, 255, 255]),
+        ([255, 0, 255], [0, 255, 0]),
+        ([12, 34, 56], [0, 255, 0]),
+        ([255, 0, 0], [0, 0, 255]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let x = i as u32 * 100;
+        assert_eq!(pixels.get_pixel(x + 20, 40).0, a, "left {i}");
+        assert_eq!(
+            pixels.get_pixel(x + 50, 40).0,
+            [0, 128, 0],
+            "foreground {i}"
+        );
+        assert_eq!(pixels.get_pixel(x + 75, 40).0, b, "right {i}");
+    }
+}
+
+#[test]
+fn glyph_outline_cache_keeps_separate_variation_instances_with_equal_advances() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let font = STANDARD.encode(include_bytes!("glyph-axis.ttf"));
+    let html=r#"<!doctype html><style>
+@font-face{font-family:Axes;src:url(data:font/ttf;base64,DATA)}
+body{margin:0;font:100px/1 Axes;color:#264080}
+</style><span style="font-variation-settings:'WIDE' 0">A</span><span style="font-variation-settings:'WIDE' 1">A</span><span style="font-variation-settings:'WIDE' .5">A</span><span style="font-variation-settings:'WIDE' 0">A</span>"#.replace("DATA",&font);
+    let png = run(&["screenshot", "--viewport", "410x104", "--html", &html]);
+    let image = image::load_from_memory(&png).unwrap().to_rgb8();
+    for (index, end) in [35, 85, 60, 35].into_iter().enumerate() {
+        let x = index as u32 * 100;
+        assert_eq!(image.get_pixel(x + 9, 40).0, [38, 64, 128]);
+        assert_eq!(
+            image.get_pixel(x + end - 2, 40).0,
+            [38, 64, 128],
+            "ink {index}"
+        );
+        assert_eq!(
+            image.get_pixel(x + end + 2, 40).0,
+            [255, 255, 255],
+            "edge {index}"
+        );
+    }
+}
+
+#[test]
+fn canvas_filled_color_layers_and_ink_bounds_include_fixed_and_foreground_glyphs() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let font = STANDARD.encode(include_bytes!("color-layers.ttf"));
+    let expression=r#"(async()=>{
+ const style=document.createElement("style");
+ style.textContent='@font-face{font-family:Layers;src:url(data:font/ttf;base64,DATA)}body{font:100px/1 Layers;color:green}';
+ document.head.appendChild(style);document.body.textContent="A";
+ document.body.getBoundingClientRect();
+ await document.fonts.load("100px Layers","A");
+ await document.fonts.ready;
+ const canvas=document.createElement("canvas");canvas.width=110;canvas.height=110;
+ const c=canvas.getContext("2d");c.font="100px Layers";c.fillStyle='#008000';c.fillText("A",0,80);
+ const pix=x=>Array.from(c.getImageData(x,40,1,1).data);
+ const m=c.measureText("A");
+ return [pix(20),pix(50),pix(75),Math.round(m.width),Math.round(m.actualBoundingBoxRight)];
+})()"#.replace("DATA",&font);
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><body>",
+        "--script",
+        &expression,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            [255, 0, 0, 255],
+            [0, 128, 0, 255],
+            [0, 0, 255, 255],
+            100,
+            95
+        ])
+    );
+}
+
+#[test]
+fn missing_families_use_the_default_text_face_and_preserve_explicit_fallbacks() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><body>",
+        "--script",
+        r#"(()=>{
+   const width=family=>{
+    const span=document.createElement("span");span.textContent="Hello J";
+    span.style.cssText="display:inline-block;font-size:44px;font-family:"+family;
+    document.body.appendChild(span);return span.getBoundingClientRect().width;
+   };
+   const serif=width("serif"),mono=width("monospace");
+   return [serif>0,mono>0,width("missing-family-97")===serif,width("missing-family-97, monospace")===mono,
+     width("'not here',also-missing")===serif];
+ })()"#,
+    ]);
+    assert_eq!(out, json!([true, true, true, true, true]));
+}
+
+#[test]
+fn explicitly_empty_font_name_is_distinct_from_a_missing_descriptor() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let font = STANDARD.encode(include_bytes!("color-layers.ttf"));
+    let html = r#"<!doctype html><style>
+    @font-face{font-family:"";src:url(data:font/ttf;base64,DATA)}
+    @font-palette-values --night{font-family:"";base-palette:dark}
+    body{margin:0;font:100px/1 "";font-palette:--night}
+    </style>A"#
+        .replace("DATA", &font);
+    let png = run(&["screenshot", "--viewport", "120x104", "--html", &html]);
+    let image = image::load_from_memory(&png).unwrap().to_rgb8();
+    assert_eq!(image.get_pixel(20, 40).0, [255, 0, 255]);
+    assert_eq!(image.get_pixel(80, 40).0, [0, 255, 0]);
+}

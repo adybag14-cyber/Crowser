@@ -1696,7 +1696,9 @@ pub(crate) fn text_style(
                 if matches!(name, "-apple-system" | "BlinkMacSystemFont") {
                     FontFamilyName::Generic(GenericFamily::SystemUi)
                 } else {
-                    FontFamilyName::Named(Cow::Owned(name.to_string()))
+                    FontFamilyName::Named(Cow::Owned(
+                        catpaw_style::fonts::family_key(name).to_string(),
+                    ))
                 }
             }
             SingleFontFamily::Generic(generic) => FontFamilyName::Generic(generic_family(*generic)),

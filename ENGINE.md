@@ -1377,3 +1377,7 @@ Raw frames can use RGB or BGR packing with alpha or an opaque fourth channel, pl
 ### Font coverage and metrics
 
 The CSS font loader accepts individual Unicode code points, ranges and wildcards. It merges sorted, overlapping and adjoining ranges per downloaded font and keeps the current declaration intact when a later list fails to parse. A descriptor can contain up to 2,048 entries. Selection considers both coverage and the font’s character map, including on the single-font ASCII path. Font-relative metrics and inline baseline calculations skip faces whose declared ranges exclude the space character. Unrestricted pages use the earlier metrics path.
+
+### Color glyphs and absent fonts
+
+The painter reads COLR base and layer records and CPAL entries from the selected font. Palette type flags choose light and dark variants. Named palettes apply only when that family supplied the actual font resource. Layer order, foreground color entries and alpha survive clipping. The painter limits each glyph to 1,024 layers. COLR version 1 paint graphs and gradients remain incomplete. Canvas fill and bounds use the same layer records. The outline cache separates coordinate tuples for variable fonts and retains a direct path for static text. Quoted empty names remain distinct from an omitted descriptor. A font list with no usable family falls back to the default serif.

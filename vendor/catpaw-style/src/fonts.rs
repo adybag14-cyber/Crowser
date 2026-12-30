@@ -54,6 +54,13 @@ pub fn generic_family(generic: GenericFontFamily) -> GenericFamily {
     }
 }
 
+/// CSS permits an explicitly empty quoted family name. Fontique
+/// reserves an empty key for a missing name. U+0000 cannot occur in
+/// parsed CSS names, so this internal spelling cannot shadow an author.
+pub fn family_key(name: &str) -> &str {
+    if name.is_empty() { "\0" } else { name }
+}
+
 /// The families of a `font-family` list as Parley queries them.
 pub fn query_families(font: &Font) -> Vec<QueryFamily<'_>> {
     font.font_family
@@ -67,7 +74,7 @@ pub fn query_families(font: &Font) -> Vec<QueryFamily<'_>> {
                 if matches!(name, "-apple-system" | "BlinkMacSystemFont") {
                     QueryFamily::Generic(GenericFamily::SystemUi)
                 } else {
-                    QueryFamily::Named(name)
+                    QueryFamily::Named(family_key(name))
                 }
             }
             SingleFontFamily::Generic(generic) => QueryFamily::Generic(generic_family(*generic)),
@@ -99,7 +106,15 @@ pub fn first_metrics(
     let families = query_families(font);
     let attributes = query_attributes(font);
     if !fonts.layout_cx.has_coverage_limits() {
-        return fonts.metrics(families.into_iter(), attributes, size);
+        return fonts
+            .metrics(families.into_iter(), attributes, size)
+            .or_else(|| {
+                fonts.metrics(
+                    std::iter::once(QueryFamily::Generic(GenericFamily::Serif)),
+                    attributes,
+                    size,
+                )
+            });
     }
     let first = {
         use catpaw_text::fontique::QueryStatus;
@@ -121,7 +136,7 @@ pub fn first_metrics(
     };
     let key = first
         .map(QueryFamily::Id)
-        .unwrap_or(QueryFamily::Generic(GenericFamily::SansSerif));
+        .unwrap_or(QueryFamily::Generic(GenericFamily::Serif));
     fonts.metrics(std::iter::once(key), attributes, size)
 }
 

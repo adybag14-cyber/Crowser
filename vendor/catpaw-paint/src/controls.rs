@@ -406,17 +406,31 @@ impl Painter<'_> {
                 let font = run.run().font();
                 let size = run.run().font_size();
                 let coords = run.run().normalized_coords();
+                let colors = if self.font_box(font).layered {
+                    crate::color_glyph::ColorLayers::new(font, None)
+                } else {
+                    None
+                };
                 for glyph in run.positioned_glyphs() {
-                    let Some(path) = self.glyph_path(font, glyph.id, size, coords) else {
-                        continue;
-                    };
-                    let transform =
-                        Transform::from_translate(x + glyph.x * scale, y + glyph.y * scale)
-                            .pre_scale(scale, scale);
-                    let bounds = crate::transformed_bounds(path.bounds(), transform);
-                    self.draw_clipped(bounds, |pixmap, mask| {
-                        pixmap.fill_path(&path, &paint, FillRule::Winding, transform, mask);
-                    });
+                    for (outline, tint) in crate::color_glyph::outlines(colors.as_ref(), glyph.id) {
+                        let Some(path) = self.glyph_path(font, outline, size, coords) else {
+                            continue;
+                        };
+                        let transform =
+                            Transform::from_translate(x + glyph.x * scale, y + glyph.y * scale)
+                                .pre_scale(scale, scale);
+                        let bounds = crate::transformed_bounds(path.bounds(), transform);
+                        self.draw_clipped(bounds, |pixmap, mask| {
+                            let layer = tint.map(|c| c.paint());
+                            pixmap.fill_path(
+                                &path,
+                                layer.as_ref().unwrap_or(&paint),
+                                FillRule::Winding,
+                                transform,
+                                mask,
+                            );
+                        });
+                    }
                 }
             }
         }
