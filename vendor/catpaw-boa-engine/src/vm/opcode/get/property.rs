@@ -21,7 +21,7 @@ fn get_by_name<const LENGTH: bool>(
     Ok(())
 }
 
-fn read_by_name<const LENGTH: bool>(
+pub(in crate::vm::opcode) fn read_by_name<const LENGTH: bool>(
     object: RegisterOperand,
     receiver: RegisterOperand,
     index: IndexOperand,

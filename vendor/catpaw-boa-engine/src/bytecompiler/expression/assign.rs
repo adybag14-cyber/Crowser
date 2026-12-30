@@ -135,16 +135,31 @@ impl ByteCompiler<'_> {
             return false;
         };
         let rhs = assign.rhs().flatten();
-        // A fixed field read can call a getter, but a non-escaping
-        // register cannot be rebound by that getter. Captured variables,
-        // computed assignments and eval retain the original snapshot.
-        let fixed_read = matches!(rhs, Expression::PropertyAccess(PropertyAccess::Simple(read))
-            if matches!(read.field(),PropertyAccessField::Const(_))
-            && self.local_operand(read.target()).is_some());
+        // Both bases are initialized, non-escaping locals. An accessor
+        // can still change arbitrary object properties, so perform the
+        // original read before consulting the current write-side cache.
+        if let Expression::PropertyAccess(PropertyAccess::Simple(read)) = rhs
+            && let PropertyAccessField::Const(property) = read.field()
+            && let Some(source) = self.local_operand(read.target())
+            && let Some(target) = self.local_operand(access.target())
+        {
+            let mut compiler = self.position_guard(assign);
+            let read_site = compiler.field_site(property.sym());
+            let write_site = compiler.field_site(name.sym());
+            let scratch = compiler.register_allocator.alloc();
+            compiler.bytecode.emit_copy_named_field(
+                source,
+                target,
+                scratch.variable(),
+                read_site,
+                write_site,
+            );
+            compiler.register_allocator.dealloc(scratch);
+            return true;
+        }
         let plain = matches!(rhs, Expression::Literal(_)) || self.local_operand(rhs).is_some();
         if !plain
-            && !(self.local_operand(access.target()).is_some()
-                && (fixed_read || self.register_expression(rhs)))
+            && !(self.local_operand(access.target()).is_some() && self.register_expression(rhs))
         {
             return false;
         }

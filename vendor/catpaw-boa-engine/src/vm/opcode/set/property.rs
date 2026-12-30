@@ -10,6 +10,89 @@ use crate::{
 };
 use boa_macros::js_str;
 
+/// Call produce only after verifying that a direct write will succeed.
+/// No object loan may outlive this non-reentrant part of a store.
+#[inline]
+fn direct_store(
+    context: &Context,
+    base: RegisterOperand,
+    index: IndexOperand,
+    produce: impl FnOnce() -> crate::JsValue,
+) -> bool {
+    let base_value = context.vm.get_register(base.into());
+    base_value.with_object(|object| {
+        if !object.is_ordinary() {
+            return false;
+        }
+        let ic = &context.vm.frame().code_block().ic[usize::from(index)];
+        let borrowed = object.borrow();
+        let shape = borrowed.shape();
+        if let Some((_, slot)) = ic.get(shape) {
+            if slot.attributes.is_accessor_descriptor()
+                || slot.attributes.contains(SlotAttributes::PROTOTYPE)
+                || !slot.attributes.contains(SlotAttributes::WRITABLE)
+            {
+                return false;
+            }
+            drop(borrowed);
+            object.borrow_mut().properties_mut().storage[slot.index as usize] = produce();
+            return true;
+        }
+        if borrowed.extensible
+            && let Some(shape) = ic.append_shape(shape)
+        {
+            drop(borrowed);
+            let mut data = object.borrow_mut();
+            let properties = data.properties_mut();
+            properties.shape = shape;
+            properties.storage.push(produce());
+            return true;
+        }
+        false
+    }) == Some(true)
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CopyNamedField;
+impl CopyNamedField {
+    pub(crate) fn operation(
+        (source, target, scratch, read, write): (
+            RegisterOperand,
+            RegisterOperand,
+            RegisterOperand,
+            IndexOperand,
+            IndexOperand,
+        ),
+        context: &mut Context,
+    ) -> JsResult<()> {
+        use crate::vm::opcode::get::property::read_by_name;
+        use boa_string::StaticJsStrings;
+        let length =
+            context.vm.frame().code_block.ic[usize::from(read)].name == StaticJsStrings::LENGTH;
+        let mut value = Some(if length {
+            read_by_name::<true>(source, source, read, context)?
+        } else {
+            read_by_name::<false>(source, source, read, context)?
+        });
+        if direct_store(context, target, write, || {
+            value.take().expect("one direct write")
+        }) {
+            return Ok(());
+        }
+        // The getter has already run. Use its value for setters, proxies,
+        // strict errors and new properties without looking up the source again.
+        context
+            .vm
+            .set_register(scratch.into(), value.expect("write missed"));
+        set_by_name(scratch, target, target, write, context)
+    }
+}
+impl Operation for CopyNamedField {
+    const NAME: &'static str = "CopyNamedField";
+    const INSTRUCTION: &'static str = "INST - CopyNamedField";
+    const COST: u8 = 8;
+}
+
 fn set_by_name(
     value: RegisterOperand,
     base: RegisterOperand,
@@ -17,42 +100,14 @@ fn set_by_name(
     index: IndexOperand,
     context: &mut Context,
 ) -> JsResult<()> {
-    let base_value = context.vm.get_register(base.into());
     if u32::from(base) == u32::from(receiver)
-        && base_value.with_object(|object| {
-            if !object.is_ordinary() {
-                return false;
-            }
-            let ic = &context.vm.frame().code_block().ic[usize::from(index)];
-            let borrowed = object.borrow();
-            let shape = borrowed.shape();
-            let input = context.vm.get_register(value.into());
-            if let Some((_, slot)) = ic.get(shape) {
-                if slot.attributes.is_accessor_descriptor()
-                    || slot.attributes.contains(SlotAttributes::PROTOTYPE)
-                    || !slot.attributes.contains(SlotAttributes::WRITABLE)
-                {
-                    return false;
-                }
-                drop(borrowed);
-                object.borrow_mut().properties_mut().storage[slot.index as usize] = input.clone();
-                return true;
-            }
-            if borrowed.extensible
-                && let Some(shape) = ic.append_shape(shape)
-            {
-                drop(borrowed);
-                let mut data = object.borrow_mut();
-                let properties = data.properties_mut();
-                properties.shape = shape;
-                properties.storage.push(input.clone());
-                return true;
-            }
-            false
-        }) == Some(true)
+        && direct_store(context, base, index, || {
+            context.vm.get_register(value.into()).clone()
+        })
     {
         return Ok(());
     }
+    let base_value = context.vm.get_register(base.into());
     let object = if let Some(object) = base_value.as_object() {
         object
     } else {

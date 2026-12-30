@@ -731,6 +731,15 @@ impl CodeBlock {
                 let ic = &self.ic[u32::from(*ic_index) as usize];
                 format!("dst:{dst}, receiver:{receiver}, value:{value}, ic:{ic}")
             }
+            Instruction::CopyNamedField {
+                source,
+                target,
+                scratch,
+                read,
+                write,
+            } => {
+                format!("from:{source}, to:{target}, scratch:{scratch}, read:{read}, write:{write}")
+            }
             Instruction::SetPropertyByName {
                 value,
                 object,
@@ -986,8 +995,7 @@ impl CodeBlock {
             | Instruction::Reserved28
             | Instruction::Reserved29
             | Instruction::Reserved30
-            | Instruction::Reserved31
-            | Instruction::Reserved32 => unreachable!("Reserved opcodes are unreachable"),
+            | Instruction::Reserved31 => unreachable!("Reserved opcodes are unreachable"),
         }
     }
 }

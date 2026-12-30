@@ -20414,3 +20414,101 @@ fn null_comparison_results_preserve_ordinary_name_errors_and_avoid_coercion() {
         ])
     );
 }
+
+#[test]
+fn named_field_copies_follow_mutated_descriptors_with_one_read() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (()=>{
+         const effects=[];
+         function copy(to,from){to.v=from.v;return to}
+         const plain={v:0};
+         for(let i=0;i<80;i++)copy(plain,{v:i});
+         const src={get v(){
+           effects.push("get");
+           Object.defineProperty(plain,"v",{configurable:true,set(value){effects.push("write "+value)}});
+           return 20;
+         }};
+         copy(plain,src);
+         const obj={v:5};
+         copy(obj,obj);
+         const throwing={get v(){throw 8}};
+         try{copy(obj,throwing)}catch(e){effects.push("throw "+e)}
+         const proto={set v(x){effects.push("proto "+x)}};
+         copy(Object.create(proto),{v:17});
+         return [effects,obj.v];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([["get", "write 20", "throw 8", "proto 17"], 5])
+    );
+}
+
+#[test]
+fn named_field_copies_use_live_values_for_arrays_proxies_and_prototypes() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (()=>{
+         function setLength(destination,source){"use strict";destination.size=source.length}
+         const dest={};
+         setLength(dest,"abcde");
+         const log=[dest.size];
+         setLength(dest,["a","b"]);
+         log.push(dest.size);
+         const source=new Proxy({},{get(_,key){log.push(key);return 23}});
+         const receiver=new Proxy(dest,{set(t,k,v){log.push(k,v);return Reflect.set(t,k,v)}});
+         setLength(receiver,source);
+         Object.freeze(dest);
+         try{setLength(dest,source)}catch(e){log.push(e.name)}
+         const object=Object.create({length:5});
+         const other={};
+         setLength(other,object);
+         log.push(other.size);
+         object.length=11;
+         setLength(other,object);
+         log.push(other.size);
+         return log;
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([5, 2, "length", "size", 23, "length", "TypeError", 5, 11])
+    );
+}
+
+#[test]
+fn named_field_copy_observes_original_base_if_a_getter_reassigns_it() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (()=>{
+         let old={value:"old"},next={value:"next"};
+         function assign(a,b){a.value=b.value;return a}
+         function run(a,b){
+           const source={get value(){a=b;return "read"}};
+           a.value=source.value;
+           return a;
+         }
+         const free={};
+         const saved=run(old,next);
+         assign(free,{value:"clone"});
+         return [old.value,next.value,saved===next,free.value];
+        })()
+    "###,
+    ]);
+    assert_eq!(result, json!(["read", "next", true, "clone"]));
+}

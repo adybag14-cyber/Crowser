@@ -2391,8 +2391,8 @@ generate_opcodes! {
     Reserved30 => Reserved,
     /// Reserved [`Opcode`].
     Reserved31 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved32 => Reserved,
+    /// Copy a named property between two local receivers in a discarded store.
+    CopyNamedField { source:RegisterOperand, target:RegisterOperand, scratch:RegisterOperand, read:IndexOperand, write:IndexOperand },
     /// Branch on a static typeof comparison.
     JumpIfType { address:Address, value:RegisterOperand, tag:u8 },
     /// Test a value against a static typeof tag.

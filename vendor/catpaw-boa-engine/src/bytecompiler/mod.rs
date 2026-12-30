@@ -1066,6 +1066,18 @@ impl<'ctx> ByteCompiler<'ctx> {
         self.emit_set_named_operand(value.variable(), receiver, object.variable(), ident);
     }
 
+    /// Allocate independent read and write feedback even when a source
+    /// and destination share a property name.
+    fn field_site(&mut self, ident: Sym) -> crate::vm::opcode::IndexOperand {
+        let ic_index = self.ic.len() as u32;
+        let name_index = self.get_or_insert_name(ident);
+        let Constant::String(name) = &self.constants[name_index as usize] else {
+            unreachable!("property name")
+        };
+        self.ic.push(InlineCache::new(name.clone()));
+        ic_index.into()
+    }
+
     fn emit_set_named_operand(
         &mut self,
         value: RegisterOperand,
@@ -1073,24 +1085,17 @@ impl<'ctx> ByteCompiler<'ctx> {
         object: RegisterOperand,
         ident: Sym,
     ) {
-        let ic_index = self.ic.len() as u32;
-
-        let name_index = self.get_or_insert_name(ident);
-        let Constant::String(ref name) = self.constants[name_index as usize].clone() else {
-            unreachable!("there should be a string at index")
-        };
-        self.ic.push(InlineCache::new(name.clone()));
-
+        let ic_index = self.field_site(ident);
         if let Some(receiver) = receiver {
             self.bytecode.emit_set_property_by_name_with_this(
                 value,
                 receiver.variable(),
                 object,
-                ic_index.into(),
+                ic_index,
             );
         } else {
             self.bytecode
-                .emit_set_property_by_name(value, object, ic_index.into());
+                .emit_set_property_by_name(value, object, ic_index);
         }
     }
 

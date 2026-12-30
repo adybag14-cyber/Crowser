@@ -1183,3 +1183,7 @@ The [document lifetime fixture](bench/js/document_lifetime.mjs) checks automatic
 ### Function parameters and type checks
 
 Up to sixteen positional parameters can be moved into contiguous registers in a single instruction. Constructor calls preserve their original arguments. Mapped parameters, defaults, reused registers, rest and destructuring retain the existing initialization order. Fresh locals in a new frame start undefined, so the compiler skips the redundant write for previously unused slots. Static typeof comparisons consume the original value without creating two strings. The compiler keeps the distinction between a missing global, an uninitialized binding and an ordinary read of an unknown name. The existing abstract equality helper handles comparisons with null.
+
+### Direct field transfer
+
+For a discarded fixed-name assignment between two non-escaping local registers, the compiler allocates independent read and write sites. The read completes before checking the destination’s current layout. An ordinary writable data slot can consume its result directly. An invalidated shape, accessor or proxy takes the previously read value through normal assignment without invoking the source getter again.

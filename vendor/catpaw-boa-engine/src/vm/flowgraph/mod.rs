@@ -259,6 +259,7 @@ impl CodeBlock {
                 | Instruction::GetPropertyByName { .. }
                 | Instruction::GetPropertyByValue { .. }
                 | Instruction::GetPropertyByValuePush { .. }
+                | Instruction::CopyNamedField { .. }
                 | Instruction::SetPropertyByName { .. }
                 | Instruction::SetPropertyByNameWithThis { .. }
                 | Instruction::DefineOwnPropertyByName { .. }
@@ -462,8 +463,7 @@ impl CodeBlock {
                 | Instruction::Reserved28
                 | Instruction::Reserved29
                 | Instruction::Reserved30
-                | Instruction::Reserved31
-                | Instruction::Reserved32 => unreachable!("Reserved opcodes are unreachable"),
+                | Instruction::Reserved31 => unreachable!("Reserved opcodes are unreachable"),
             }
         }
 
