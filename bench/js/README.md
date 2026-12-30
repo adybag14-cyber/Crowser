@@ -232,3 +232,16 @@ python3 -B bench/js/current_controls.py "$version" "$directory" --check
 The original Crowser series uses single-process RSS. For a comparison between browsers, generate a second driver with `python3 -B bench/js/tree_memory.py --generate "$runner/measure_tree.mjs"`. Put `memory.mjs`, `transport.mjs`, `workloads.mjs` and `process_tree.mjs` in the same directory. In an isolated lab, invoke the generated file with Node, the browser name (`crowser`, `blood` or `chrome`), its executable, the framework directory, the destination JSON file and three repetitions. Use `crowser-tree.json`, `blood-tree.json` and `chrome-tree.json` next to the matched timing trials. Verify the output with `python3 -B bench/js/tree_memory.py --folder "$directory"` and repeat with `--check`.
 
 The sampler walks live descendants using the Linux task lists, including children started by other threads. It checks process IDs and start times on both sides of a sample. PSS apportions shared memory across processes. The largest observed sample can miss a short spike between operations. Keep the host quiet and close unrelated instances of each benchmark executable before making comparisons.
+
+## Current local controls and performance goals
+
+The private current-control series uses Blood 0.1.12 and Chrome 151. The [goal checker](framework_goals.py) reads two checked directories from that series, validates the browser identities, fixture manifests and sampling procedures, and reports the 20 framework operations, nine other interactions and six process-memory workloads separately. The performance conditions are independent of WPT conformance. Use the actual versions of the two runs in the following commands.
+
+```sh
+root=dist/wpt-local-5112853464612864
+python3 -B bench/js/framework_goals.py "$root" 0.3.2-dev.18 0.3.2-dev.28
+python3 -B bench/js/framework_goals.py "$root" 0.3.2-dev.18 0.3.2-dev.28 --check
+python3 -B bench/js/framework_goals.py "$root" 0.3.2-dev.18 0.3.2-dev.28 --check --require framework interaction memory improved
+```
+
+A framework or interaction win requires a faster paired interval against both controls. The memory goal compares the last process-tree PSS median with both controls. The improvement goal compares it with the preceding Crowser build. These descriptive memory medians have three trials per workload. See the [document lifetime diagnostic](document_lifetime.mjs) for a separate check that releasing one document preserves another tab's data.
