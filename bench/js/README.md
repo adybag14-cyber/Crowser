@@ -257,3 +257,7 @@ Run `node bench/js/formatter_lifetime.mjs ./crowser observations.json 512 3` fro
 ### Static query results
 
 In the same isolated Linux setup, use `node bench/js/snapshot_memory.mjs crowser ./crowser lists.json 1536 128,2048`. Each fresh process retains separate static node lists for an unchanged subtree. The driver checks per-list properties and indexed membership twice during growth and once after removing the matched elements. It samples the process tree before and after navigation. The two result sizes measure the effect of retaining many snapshots of a small or large set of nodes. Alternate builds in A, B, B, A order and use new output filenames each time.
+
+### Local performance explorer
+
+After producing the current control reports and both paired series, run `python3 -B bench/js/benchmark_explorer.py "$root" 0.3.2-dev.60 0.3.2-dev.79` and repeat with `--check`. The tool verifies the scorecard, sample order, input and browser identities and paired reports before embedding the observations in `interactions-0.3.2-dev.79/explorer.html`. Choose any two version labels with a matching control set and paired run. Select a framework or measurement and open an operation to inspect its intervals. The color bars share a scale within each row.

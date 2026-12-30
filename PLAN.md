@@ -1183,3 +1183,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Reduce per-scope allocation and check mutable bindings, dynamic lookups and retained memory at five closure widths.
 
 - [x] Recheck punctuation after line breaks and resizing. Verify numeric output, source lifetime, automation and timing in an independent offline audio graph.
+
+- [x] Check mapped and missing samples across every Unicode 17 script with letters, including the scripts outside the CLDR inventory. Verify missing shapes again with additional fonts.
