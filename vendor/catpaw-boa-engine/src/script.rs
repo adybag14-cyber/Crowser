@@ -58,10 +58,24 @@ struct Inner {
     source_text: SourceText,
     loaded_modules: GcRefCell<FxHashMap<crate::module::ModuleRequest, Module>>,
     host_defined: HostDefined,
+    #[unsafe_ignore_trace]
+    muted_errors: std::cell::Cell<bool>,
     path: Option<PathBuf>,
 }
 
 impl Script {
+    /// Keep the embedding's muted-error status on this classic script.
+    /// Functions and jobs may still refer to the record after parsing.
+    pub fn mute_errors(&self) {
+        self.inner.muted_errors.set(true);
+    }
+
+    /// Whether the host must suppress rejection events for this script.
+    #[must_use]
+    pub fn errors_muted(&self) -> bool {
+        self.inner.muted_errors.get()
+    }
+
     /// Gets the realm of this script.
     #[must_use]
     pub fn realm(&self) -> &Realm {
@@ -114,6 +128,7 @@ impl Script {
                 source_text,
                 loaded_modules: GcRefCell::default(),
                 host_defined: HostDefined::default(),
+                muted_errors: std::cell::Cell::new(false),
                 path,
             }),
         })

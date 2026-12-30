@@ -47,35 +47,44 @@ pub(crate) fn checkpoint(ctx: &mut Context, rt: &Runtime) {
     }
     rt.jobs.checkpoint(ctx);
 
-    // Promises rejected during this task that still have no handler.
+    // HTML queues a task for this checkpoint's rejected promises. A later
+    // handler (even one installed between tasks) can make an entry obsolete.
     let rejected = std::mem::take(&mut *rt.rejections.borrow_mut());
-    let mut reported = false;
-    for promise in rejected {
-        let Ok(promise) = JsPromise::from_object(promise) else {
-            continue;
-        };
-        if let PromiseState::Rejected(reason) = promise.state() {
-            let text = inspect::describe_thrown(&reason, ctx, &rt::describe_native);
-            let text = format!("Uncaught (in promise) {text}");
-            rt.page.errors.borrow_mut().push(text.clone());
-            // `unhandledrejection` listeners may claim the rejection.
-            let promise_value = Value::Opaque(rt::root(promise.into()));
-            let reason_value = rt::value_from_js(&reason, ctx).unwrap_or_default();
-            let unhandled = rt::with_cx(ctx, |cx| {
-                catpaw_web::events::report_unhandled_rejection(cx, promise_value, reason_value)
-            });
-            if unhandled {
-                rt.page.log(ConsoleLevel::Error, text);
+    if !rejected.is_empty() {
+        let mut pending = Vec::with_capacity(rejected.len());
+        for obj in rejected {
+            let Ok(promise) = JsPromise::from_object(obj.clone()) else {
+                continue;
+            };
+            if let PromiseState::Rejected(reason) = promise.state() {
+                let text = inspect::describe_thrown(&reason, ctx, &rt::describe_native);
+                let object = obj
+                    .downcast::<boa_engine::builtins::promise::Promise>()
+                    .expect("checked promise");
+                pending.push((object, reason, text));
             }
-            reported = true;
+        }
+        if !pending.is_empty() {
+            catpaw_web::event_loop::queue_task(&rt.page, "report promise rejections", move |cx| {
+                for (promise, reason, text) in pending {
+                    if promise.borrow().data().has_rejection_handler() {
+                        continue;
+                    }
+                    let value = Value::Opaque(rt::root(promise.clone().upcast().into()));
+                    let reason = Value::Opaque(rt::root(reason));
+                    let report = catpaw_web::events::report_unhandled_rejection(cx, value, reason);
+                    if report {
+                        let text = format!("Uncaught (in promise) {text}");
+                        cx.page.errors.borrow_mut().push(text.clone());
+                        cx.page.log(ConsoleLevel::Error, text);
+                    }
+                    // The promise itself is the weak-set membership bit.
+                    // No browser-owned strong handle survives dispatch.
+                    promise.borrow_mut().data_mut().note_unhandled_rejection();
+                }
+            });
         }
     }
-
-    if reported {
-        // Listeners may have queued microtasks of their own.
-        rt.jobs.checkpoint(ctx);
-    }
-
     rt.between_tasks(ctx);
     rt.in_checkpoint.set(false);
 }
@@ -157,6 +166,12 @@ impl<'a> BoaHost<'a> {
                     self.rt.page.workers.startup_parse_error();
                 }
             })?;
+            if page_script
+                && let Some(element) = self.rt.page.document_state.borrow().current_script
+                && catpaw_web::scripting::classic_errors_muted(&self.rt.page, element, url)
+            {
+                script.mute_errors();
+            }
             let expression = cacheable && script.is_single_expression();
             // Global lexical declarations can shadow bindings used by an
             // earlier expression. Invalidate before executing such a script.

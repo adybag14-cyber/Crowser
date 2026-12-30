@@ -462,6 +462,17 @@ pub fn request_print(cx: &mut Cx<'_>) {
     state.printing.set(false);
 }
 
+/// The classic script's error visibility is decided before running it.
+/// Keep this decision for callbacks even if the element is later removed.
+pub fn classic_errors_muted(page: &PageState, el: NodeId, url: &str) -> bool {
+    let base = page.url.borrow();
+    url != base.as_str()
+        && Url::parse(url).is_ok_and(|source| {
+            matches!(source.scheme(), "http" | "https") && source.origin() != base.origin()
+        })
+        && page.dom.borrow().attr(el, "crossorigin").is_none()
+}
+
 /// Runs a classic script and reports an uncaught exception.
 /// Runs a classic script whose source starts on line `line` of `url`
 /// (inline scripts start where their element does).
@@ -478,6 +489,7 @@ fn execute(cx: &mut Cx<'_>, el: NodeId, source: &str, url: &str, parser_inserted
             .parser_script_depth
             .set(scripts.parser_script_depth.get() + 1);
     }
+    let muted = classic_errors_muted(cx.page, el, url);
     let result = cx.script.eval_script(source, url, line);
     if parser_inserted {
         scripts
@@ -486,11 +498,7 @@ fn execute(cx: &mut Cx<'_>, el: NodeId, source: &str, url: &str, parser_inserted
     }
     cx.page.document_state.borrow_mut().current_script = previous;
     if let Err(e) = result {
-        let cross = Url::parse(url).is_ok_and(|source| {
-            matches!(source.scheme(), "http" | "https")
-                && source.origin() != cx.page.url.borrow().origin()
-        });
-        if cross && cx.dom().attr(el, "crossorigin").is_none() {
+        if muted {
             set_error_location(
                 cx.page,
                 catpaw_js::SourceSite {

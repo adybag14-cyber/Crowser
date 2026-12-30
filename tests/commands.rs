@@ -23248,3 +23248,64 @@ fn dynamic_deferred_import_waits_for_async_dependencies_without_running_the_impo
         json!(["async", "loaded", "Deferred Module", "body", 7, 7, true])
     );
 }
+
+#[test]
+fn unhandled_rejections_are_tasks_and_late_handlers_fire_once_on_the_same_promise() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><script>
+      window.seen=[];
+      document.addEventListener("readystatechange",()=>seen.push(document.readyState));
+      const reason={message:"later"};
+      const p=Promise.reject(reason);
+      const other=Promise.reject("handled");
+      queueMicrotask(()=>{seen.push("microtask");other.catch(()=>{});});
+      onload=()=>seen.push("load");
+      window.finished=new Promise(resolve=>{
+        addEventListener("unhandledrejection",e=>{
+          seen.push([e.type,e.promise===p,e.reason===reason,e.cancelable,e.isTrusted]);
+          e.preventDefault();
+          setTimeout(()=>{p.catch(()=>{});p.catch(()=>{});seen.push("caught")},1);
+        });
+        addEventListener("rejectionhandled",e=>{
+          seen.push([e.type,e.promise===p,e.reason===reason,e.cancelable,e.isTrusted]);
+          resolve(seen);
+        });
+      });
+    </script>"#,
+        "--script",
+        "finished",
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            "microtask",
+            "interactive",
+            ["unhandledrejection", true, true, true, true],
+            "complete",
+            "load",
+            "caught",
+            ["rejectionhandled", true, true, false, true]
+        ])
+    );
+}
+#[test]
+fn listeners_can_suppress_or_handle_pending_rejections_in_the_same_notification() {
+    let out = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><script>
+      window.events=[];
+      const p=Promise.reject("a"),q=Promise.reject("b");
+      addEventListener("unhandledrejection",e=>{
+        events.push(e.reason);e.preventDefault();
+        p.catch(()=>{});q.catch(()=>{});
+      });
+      addEventListener("rejectionhandled",()=>events.push("late"));
+    </script>"#,
+        "--script",
+        "new Promise(done=>setTimeout(()=>done(events),5))",
+    ]);
+    assert_eq!(out, json!(["a"]));
+}

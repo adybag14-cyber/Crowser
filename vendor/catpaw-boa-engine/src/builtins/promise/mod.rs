@@ -83,6 +83,7 @@ pub struct Promise {
     fulfill_reactions: Vec<ReactionRecord>,
     reject_reactions: Vec<ReactionRecord>,
     handled: bool,
+    rejection_reported: bool,
 }
 
 /// The operation type of the [`HostPromiseRejectionTracker`][fn] abstract operation.
@@ -462,7 +463,26 @@ impl Promise {
             fulfill_reactions: Vec::default(),
             reject_reactions: Vec::default(),
             handled: false,
+            rejection_reported: false,
         }
+    }
+
+    /// Whether a rejection task should skip this promise.
+    #[must_use]
+    pub const fn has_rejection_handler(&self) -> bool {
+        self.handled
+    }
+
+    /// Remember notification only if its listeners left this promise
+    /// unhandled. Store membership on the promise to avoid rooting it.
+    pub fn note_unhandled_rejection(&mut self) {
+        self.rejection_reported = !self.handled;
+    }
+
+    /// Consume the pending late-handled event flag.
+    #[must_use]
+    pub fn take_rejection_notice(&mut self) -> bool {
+        std::mem::take(&mut self.rejection_reported)
     }
 
     /// Gets the current state of the promise.

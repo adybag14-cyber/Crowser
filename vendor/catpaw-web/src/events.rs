@@ -1743,6 +1743,17 @@ pub fn report_unhandled_rejection(cx: &mut Cx<'_>, promise: Value, reason: Value
     dispatch(cx, EventTargetRef::Window, event)
 }
 
+/// A handler was attached after this rejection was reported. Unlike
+/// the first event, this notification has no default action to cancel.
+pub fn report_handled_rejection(cx: &mut Cx<'_>, promise: Value, reason: Value) {
+    let mut event = Event::new("rejectionhandled", false, false, cx.page.clock.peek());
+    event.iface = InterfaceId::PromiseRejectionEvent;
+    event.trusted = true;
+    event.data = EventData::PromiseRejection { promise, reason };
+    let event = cx.page.alloc(event);
+    dispatch(cx, EventTargetRef::Window, event);
+}
+
 fn derived_event(
     cx: &Cx<'_>,
     iface: InterfaceId,

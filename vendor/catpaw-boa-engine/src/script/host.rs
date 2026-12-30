@@ -113,6 +113,7 @@ impl Script {
                     source_text,
                     loaded_modules: GcRefCell::default(),
                     host_defined: HostDefined::default(),
+                    muted_errors: std::cell::Cell::new(false),
                     path: path.map(Into::into),
                 }),
             });

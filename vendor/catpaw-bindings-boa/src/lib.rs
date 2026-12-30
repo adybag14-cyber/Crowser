@@ -149,11 +149,40 @@ impl HostHooks for Hooks {
         let Some(rt) = rt::try_runtime(context) else {
             return;
         };
-        let promise: JsObject = promise.clone().upcast();
-        let mut rejections = rt.rejections.borrow_mut();
+        if let Some(boa_engine::vm::ActiveRunnable::Script(script)) =
+            context.get_active_script_or_module()
+            && script.errors_muted()
+        {
+            return;
+        }
         match operation {
-            OperationType::Reject => rejections.push(promise),
-            OperationType::Handle => rejections.retain(|p| !JsObject::equals(p, &promise)),
+            OperationType::Reject => rt.rejections.borrow_mut().push(promise.clone().upcast()),
+            OperationType::Handle => {
+                let object = promise.clone().upcast();
+                rt.rejections
+                    .borrow_mut()
+                    .retain(|p| !JsObject::equals(p, &object));
+                if !promise.borrow_mut().data_mut().take_rejection_notice() {
+                    return;
+                }
+                let Ok(p) = boa_engine::object::builtins::JsPromise::from_object(object.clone())
+                else {
+                    return;
+                };
+                let boa_engine::builtins::promise::PromiseState::Rejected(reason) = p.state()
+                else {
+                    return;
+                };
+                catpaw_web::event_loop::queue_task(
+                    &rt.page,
+                    "promise rejection handled",
+                    move |cx| {
+                        let value = Value::Opaque(rt::root(object.into()));
+                        let reason = Value::Opaque(rt::root(reason));
+                        catpaw_web::events::report_handled_rejection(cx, value, reason);
+                    },
+                );
+            }
         }
     }
 }
