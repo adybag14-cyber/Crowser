@@ -32,7 +32,9 @@ def render(data, version):
         raise ValueError("Each launch order must appear once per cycle")
     if hashlib.sha256((ROOT / "cdp_latency.mjs").read_bytes()).hexdigest() != data["script"]:
         raise ValueError("The driver has changed since this run")
-    native_trial = version.startswith("0.3.2-dev.")
+    # The 0.3.2 WPT release report uses Chrome 159 and Blood 0.1.12.
+    # The dedicated latency series keeps Chrome 151 and Blood 0.1.1.
+    native_trial = version == "0.3.2" or version.startswith("0.3.2-dev.")
     baseline = "0.3.1" if native_trial else version
     meta = json.loads((ROOT / "wpt" / baseline / "summary.json").read_text())
     if native_trial:

@@ -53,8 +53,56 @@ def since_preview(version, number):
     return suffix != "dev"
 
 
+def check_font_set(exe):
+    """The packaged program must update layout when a loaded face leaves the set."""
+    import base64
+    encoded = base64.b64encode((ROOT/"tests"/"glyph-axis.ttf").read_bytes()).decode("ascii")
+    script = """(async()=>{
+      const row = document.createElement('div');
+      row.style.cssText='position:absolute;display:block;font:100px/1 CrowserReleaseFixture';
+      row.textContent='A';
+      document.body.appendChild(row);
+      const measure=()=>Math.round(row.getBoundingClientRect().width);
+      const original=measure();
+      const face=new FontFace('CrowserReleaseFixture','url(data:font/ttf;base64,DATA)');
+      await face.load();
+      document.fonts.add(face);
+      const loaded=measure();
+      if (!document.fonts.delete(face)) throw Error('Deletion failed');
+      const after=measure();
+      document.fonts.add(face);
+      const again=measure();
+      document.fonts.clear();
+      return [original,loaded,after,again,measure()];
+    })()""".replace("DATA",encoded)
+    widths = json.loads(run(str(exe),"eval","--html","<!doctype html><body>","--script",script))
+    assert widths[0] != 100 and widths == [widths[0],100,widths[0],100,widths[0]], widths
+    print("Loaded, removed, re-added and cleared the document font", widths, flush=True)
+
+
+def check_han(exe):
+    """Exercise native macOS font discovery with the actual distributed binary."""
+    style = '<!doctype html><html lang="zh"><meta charset="utf-8"><style>body{margin:0;font:48px/72px serif}</style><body>'
+    groups = []
+    for options in [[],["--block","font"]]:
+        images = []
+        for char in ["", "\u0378", "中", "文"]:
+            data = subprocess.check_output([str(exe),"screenshot","--html",style+char,
+                                            "--viewport","120x88",*options], timeout=45)
+            assert data.startswith(b"\x89PNG\r\n\x1a\n")
+            images.append(data)
+        assert images[2] != images[3] and all(b not in images[:2] for b in images[2:]), options
+        groups.append(images[2:])
+    assert groups[0] == groups[1]
+    print("Native Han screenshot checks passed, including blocked web fonts", flush=True)
+
+
 def test(exe, version):
     assert run(str(exe),"version").strip() == "crowser " + version
+    if tuple(map(int,version.partition("-")[0].split("."))) >= (0,3,2):
+        check_font_set(exe)
+        if sys.platform == "darwin":
+            check_han(exe)
     if tuple(map(int, version.partition('-')[0].split('.'))) >= (0, 3, 1):
         large = "Promise.resolve(Array.from({length:3000},(_,i)=>[i,'row '+i]))"
         rows = json.loads(run(str(exe),"eval","--html","<body>","--script",large))

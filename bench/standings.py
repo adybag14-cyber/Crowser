@@ -125,6 +125,92 @@ def performance(v):
     return lines
 
 
+def full_standings(version):
+    """Check every URL and the released named-result archive before reporting."""
+    from framework_goals import verified, rows
+    from tree_memory import values
+    from memory_report import LISTS, APPS
+
+    sys.path.insert(0, str(ROOT.parent / "tests" / "wpt"))
+    from dashboard_explorer import load_report, outcomes
+    from dashboard_compare import KINDS, NAMES, RUN, sha
+    from dashboard_subtests import summary
+
+    folder = ROOT/"wpt"/version
+    report = load_report(folder)
+    total = report["total"]
+    if report["versions"]["crowser"] != version:
+        raise ValueError("Unexpected WPT version")
+    outcomes(folder, report, [])
+    audit = read(folder/"subtests.json")
+    if (audit["run"] != RUN or sha(folder/"subtests.jsonl.gz") != audit["gzip_sha256"] or
+            audit["reference"] != total["chrome_reported"] or audit["common"] != total["common"] or
+            summary(report, audit) != (folder/"SUBTESTS.md").read_bytes()):
+        raise ValueError("Changed named results")
+    data = verified((ROOT/"js"/version/"current").resolve())
+    for browser in ("crowser", "blood"):
+        if data[0]["browsers"][browser]["sha256"] != report["binaries"][browser]:
+            raise ValueError(f"{browser} differs between WPT and application checks")
+
+    lines = [
+        f"# Crowser {version} compared with Blood and Chrome", "",
+        f"The [full comparison](wpt/{version}/README.md) uses every URL in "
+        f"[Chrome run {RUN}](https://wpt.fyi/api/runs?run_id={RUN}). "
+        "Crowser and Blood ran locally on Linux x64. The same two executable hashes appear "
+        "in the application and WPT results. Portable downloads use generic CPU settings.", "",
+        "## Web Platform Tests", "",
+        f"[Every subtest](wpt/{version}/subtests.jsonl.gz) · "
+        f"[URL data](wpt/{version}/urls.csv.gz) · [Explorer](wpt/{version}/explorer.html)", "",
+    ]
+    for title, count, suffix in (("Named checks","chrome_reported","_passes_on_set"),
+                                 ("Complete URLs","ids","")):
+        lines += [f"### {title}", "",
+                  "| Group | Total | Crowser | Blood 0.1.12 | Chrome 159 |",
+                  "| --- | ---: | ---: | ---: | ---: |"]
+        for label, result in [(NAMES[k], report["groups"][k]) for k in KINDS]+[("Total", total)]:
+            if result[count]:
+                numbers = [result[count], *(result[engine+suffix] for engine in ENGINES)]
+                lines.append(f"| {label} | "+" | ".join(f"{n:,}" for n in numbers)+" |")
+        lines.append("")
+    lines += [
+        f"[Named results](wpt/{version}/SUBTESTS.md) match exact URL, name and duplicate occurrence. "
+        f"Missing checks earn zero. Of {total['common']:,} names all three reported, "
+        f"Crowser passed {total['crowser_common']:,}, Blood {total['blood_common']:,} "
+        f"and Chrome {total['chrome_common']:,}. Visual, print and crash checks contribute only page scores.", "",
+        f"Crowser missed {total['blood_only']:,} URLs that Blood passed and "
+        f"{total['chrome_only']:,} that Chrome passed. "
+        "The [inventory guide](wpt/dashboard/README.md) describes testdriver, transport and environment differences.", "",
+        "## Application checks and speed", "",
+        f"The [three-browser trials](js/{version}/current/README.md) used local Chrome 151. "
+        "The WebGL fallback expected by one application can fail when a browser provides WebGL. "
+        "Times include protocol handling. A faster verdict requires the paired 95% interval to favor Crowser.", "",
+        "| Measurement | Crowser | Blood 0.1.12 | Chrome 151 |", "| --- | ---: | ---: | ---: |",
+        "| Application checks passed | "+" | ".join(f"{data[2][k]} / 92" for k in ENGINES)+" |", "",
+        "| Measurement | Compared with | Faster | Slower | Inconclusive |",
+        "| --- | --- | ---: | ---: | ---: |"]
+    results = list(rows(data))
+    for activity, title, expected in [(False,"Framework operations",20),(True,"Other interactions",9)]:
+        selected = [result for group, _, _, result in results if (group=="interaction")==activity]
+        if len(selected)!=expected:
+            raise ValueError("Incomplete timings")
+        for engine in REFS:
+            score = Counter(row[engine] for row in selected)
+            lines.append(f"| {title} | {engine.title()} | {score['faster']} | {score['slower']} | {score['unclear']} |")
+    lines += ["", "## Final process-tree memory", "",
+              f"Median [proportional set size](js/{version}/current/PROCESS-MEMORY.md) in MiB "
+              "across three fresh processes per workload and browser. Lower values use less memory.", "",
+              "| Task | Crowser | Blood 0.1.12 | Chrome 151 |", "| --- | ---: | ---: | ---: |"]
+    for task in LISTS+APPS:
+        lines.append(f"| {task} | "+" | ".join(f"{values(data[3][k],task)[2]:.2f}" for k in ENGINES)+" |")
+    lines += ["",f"[Paired releases](js/{version}/PAIRED.md) · "
+              f"[Other paired actions](js/{version}/PAIRED-INTERACTIONS.md) · "
+              "[Earlier benchmark history](0.3.1-dev.16.md)", "",
+              f"Run `python3 -B bench/standings.py {version} --check` to verify this summary. "
+              "The [WPT guide](../tests/wpt/README.md#all-named-results-for-a-release) "
+              "explains verification against the original browser archives.", ""]
+    return lines
+
+
 def main():
     parser = ArgumentParser()
     parser.add_argument("version")
@@ -133,15 +219,21 @@ def main():
     v = args.version
     if Path(v).name != v or not v.startswith("0."):
         parser.error("Supply one Crowser version")
-    lines = [f"# Crowser {v} compared with Blood and Chrome", "",
-             "Linux x64, independent Rust engine, Blood Browser 0.1.1 and Chrome for Testing 151.0.7922.108. "
-             "The benchmarks use local inputs and a CPU-specific build. Portable packages use generic CPU flags.", "",
-             *coverage(v), *performance(v), "## Checks", "",
-             f"Run `python3 -B bench/standings.py {v} --check` after verifying the underlying "
-             "[JavaScript](js/README.md), [WPT](../tests/wpt/README.md) and command-line reports. "
-             "The [work log](../WORKLOG.md) records the superseded candidate, timeouts, retries and environment.", ""]
+    if (ROOT/"wpt"/v/"comparison.json").is_file():
+        lines = full_standings(v)
+        target = "README.md"
+    else:
+        # Keep the older directory-based studies separate from the full inventory.
+        target = f"{v}.md"
+        lines = [f"# Crowser {v} compared with Blood and Chrome", "",
+                 "Linux x64, independent Rust engine, Blood Browser 0.1.1 and Chrome for Testing 151.0.7922.108. "
+                 "The benchmarks use local inputs and a CPU-specific build. Portable packages use generic CPU flags.", "",
+                 *coverage(v), *performance(v), "## Checks", "",
+                 f"Run `python3 -B bench/standings.py {v} --check` after verifying the underlying "
+                 "[JavaScript](js/README.md), [WPT](../tests/wpt/README.md) and command-line reports. "
+                 "The [work log](../WORKLOG.md) records the superseded candidate, timeouts, retries and environment.", ""]
     data = "\n".join(lines)
-    out = ROOT / "README.md"
+    out = ROOT / target
     if args.check:
         if data != out.read_text(encoding="utf8"):
             raise SystemExit("Recomputed comparison differs")
