@@ -1,7 +1,10 @@
 use crate::{
     bytecompiler::{Access, ByteCompiler, FunctionSpec, MethodKind, Register, ToJsString},
     property::PropertyKey,
-    vm::{Constant, opcode::RecordLayout},
+    vm::{
+        Constant,
+        opcode::{RecordLayout, RecordValue},
+    },
 };
 use boa_ast::{
     Expression,
@@ -13,12 +16,13 @@ use thin_vec::ThinVec;
 
 impl ByteCompiler<'_> {
     /// For a list of immutable property names with ordinary data values,
-    /// the partial object cannot be observed. Evaluate the values from left
-    /// to right in distinct temporary registers, keeping them live across
-    /// calls, throws and suspensions. A single opcode consumes those slots.
+    /// the partial object cannot be observed. Preserve the evaluation order
+    /// across calls, writes, throws and suspensions. Only constants and the
+    /// final series of plain local reads may wait until object creation.
     fn compile_record(&mut self, literal: &ObjectLiteral, dst: &Register) -> bool {
         let props = literal.properties();
-        if !(2..=24).contains(&props.len()) {
+        use boa_ast::expression::literal::LiteralKind;
+        if !(2..=48).contains(&props.len()) {
             return false;
         }
         let mut fields = Vec::with_capacity(props.len());
@@ -39,10 +43,50 @@ impl ByteCompiler<'_> {
             if fields.iter().any(|(old, _)| old == &key) {
                 return false;
             }
-            fields.push((key, 0u32));
+            fields.push((key, RecordValue::Temporary(0)));
         }
-        let mut values = Vec::with_capacity(fields.len());
-        for (prop, (_, index)) in props.iter().zip(&mut fields) {
+        let mut tail = !self.in_with;
+        let mut needed = 0;
+        for (prop, (_, source)) in props.iter().zip(&mut fields).rev() {
+            if let PropertyDefinition::Property(_, expr) = prop
+                && let Expression::Literal(lit) = expr.flatten()
+            {
+                let literal = match lit.kind() {
+                    LiteralKind::Null => Some(RecordValue::Null),
+                    LiteralKind::Undefined => Some(RecordValue::Undefined),
+                    LiteralKind::Bool(v) => Some(RecordValue::Bool(*v)),
+                    LiteralKind::Int(v) => Some(RecordValue::Integer(*v)),
+                    LiteralKind::String(v) => Some(RecordValue::String(
+                        self.get_or_insert_string(v.to_js_string(self.interner())),
+                    )),
+                    _ => None,
+                };
+                if let Some(value) = literal {
+                    *source = value;
+                    continue;
+                }
+            }
+            if tail {
+                let local = match prop {
+                    PropertyDefinition::IdentifierReference(ident) => {
+                        self.local_operand(&Expression::Identifier(*ident))
+                    }
+                    PropertyDefinition::Property(_, expr) => self.local_operand(expr),
+                    _ => None,
+                };
+                if let Some(reg) = local {
+                    *source = RecordValue::Local(reg.into());
+                    continue;
+                }
+            }
+            tail = false;
+            needed += 1;
+        }
+        let mut values = Vec::with_capacity(needed);
+        for (prop, (_, source)) in props.iter().zip(&mut fields) {
+            if !matches!(source, RecordValue::Temporary(_)) {
+                continue;
+            }
             let value = self.register_allocator.alloc();
             match prop {
                 PropertyDefinition::IdentifierReference(ident) => {
@@ -51,7 +95,7 @@ impl ByteCompiler<'_> {
                 PropertyDefinition::Property(_, expr) => self.compile_expr(expr, &value),
                 _ => unreachable!("validated literal property"),
             }
-            *index = value.index();
+            *source = RecordValue::Temporary(value.index());
             values.push(value);
         }
         let index = self.constants.len() as u32;

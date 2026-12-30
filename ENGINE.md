@@ -1297,3 +1297,7 @@ Gather and scatter transfer the original bytes, preserving large integers. Linea
 ### Ordinary constructor initializers
 
 A simple constructor can predecode a list of field names, argument references and constants once. Ordinary construction still selects the prototype using the actual new target. The shortcut needs a new empty object, a verified sequence of own data slot additions, and the absence of every assigned name on each ancestor. The cached destination is weak. Both shared identity and revisions of mutable layouts are checked before a write. An unsupported operation, a changed ancestor, a pending deadline check or tracing selects normal interpretation. The fast path does not cache objects from previous invocations.
+
+### Object literal evaluation
+
+Plain object layouts record constants and register sources in property order. Temporary registers hold the results of all expressions that could execute script or precede a later side effect. Only the final group of already-resolved, local register reads can wait until allocation. Rest, computed names, duplicate keys, prototype changes and method definitions use the existing general creation path. Each evaluation receives its own storage.

@@ -34,16 +34,30 @@ impl Operation for StoreEmptyObject {
     const COST: u8 = 1;
 }
 
+/// Literal data and register references are encoded inside the layout.
+/// A borrowed local is always in the effect-free tail of the initializer.
+/// All earlier observable expressions use separate consuming registers.
+#[derive(Clone, Debug, boa_gc::Trace, boa_gc::Finalize)]
+pub(crate) enum RecordValue {
+    Temporary(u32),
+    Local(u32),
+    String(u32),
+    Integer(i32),
+    Bool(bool),
+    Null,
+    Undefined,
+}
+
 /// Only the property layout is shared. Each invocation receives its own
 /// storage and never borrows values from a prior object or realm.
 #[derive(Clone, Debug, boa_gc::Trace, boa_gc::Finalize)]
 pub(crate) struct RecordLayout {
-    pub(crate) fields: Vec<(JsString, u32)>,
+    pub(crate) fields: Vec<(JsString, RecordValue)>,
     template: boa_gc::GcRefCell<Option<ObjectTemplate>>,
 }
 
 impl RecordLayout {
-    pub(crate) fn new(fields: Vec<(JsString, u32)>) -> Self {
+    pub(crate) fn new(fields: Vec<(JsString, RecordValue)>) -> Self {
         Self {
             fields,
             template: boa_gc::GcRefCell::new(None),
@@ -78,7 +92,20 @@ impl StoreRecord {
         let values = layout
             .fields
             .iter()
-            .map(|(_, reg)| context.vm.take_register(*reg as usize))
+            .map(|(_, source)| match *source {
+                RecordValue::Temporary(reg) => context.vm.take_register(reg as usize),
+                RecordValue::Local(reg) => context.vm.get_register(reg as usize).clone(),
+                RecordValue::Null => crate::JsValue::null(),
+                RecordValue::Undefined => crate::JsValue::undefined(),
+                RecordValue::Integer(n) => n.into(),
+                RecordValue::Bool(b) => b.into(),
+                RecordValue::String(index) => {
+                    let Constant::String(ref s) = code.constants[index as usize] else {
+                        unreachable!("record literal constant")
+                    };
+                    s.clone().into()
+                }
+            })
             .collect();
         let object = template.create(OrdinaryObject, values);
         context.vm.set_register(dst.into(), object.into());

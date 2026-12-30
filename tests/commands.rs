@@ -22587,3 +22587,60 @@ fn ordinary_constructor_fallback_preserves_new_target_and_side_effect_order() {
         json!(["prototype", 1, 2, 1, true, 3, "red", 1, 7, true])
     );
 }
+
+#[test]
+fn literal_templates_snapshot_left_to_right_without_retaining_values_or_aliasing_locals() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(()=>{
+        let calls=0;
+        function make(a,b) {
+            let v=a;
+            const o={before:v, clear:null, on:true, x:(calls++,v=b),
+                copy:v, literal:"hi", whole:-7, decimal:1.75, v, again:v, empty:false};
+            v="after";
+            return [o,v,b===o.v,a===o.before];
+        }
+        let first;
+        for(let i=0;i<150;i++)first=make({id:i},"q");
+        const second=make("alpha","beta");
+        second[0].literal="other";
+        function dynamic(a){with({a:42})return {x:a,a,ok:true};}
+        function duplicate(a){return {k:a,m:4,k:7};}
+        return [calls,first,second[0].before,second[0].again,first[0].literal,
+            Object.keys(first[0]),dynamic(9),duplicate(5)];
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([151,[{"before":{"id":149},"clear":null,"on":true,"x":"q","copy":"q","literal":"hi","whole":-7,"decimal":1.75,"v":"q","again":"q","empty":false},"after",true,true],"alpha","beta","hi",["before","clear","on","x","copy","literal","whole","decimal","v","again","empty"],{"x":42,"a":42,"ok":true},{"k":7,"m":4}])
+    );
+}
+
+#[test]
+fn literal_templates_preserve_suspension_and_propagate_abrupt_completions() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(async()=>{
+        const log=[];
+        async function run(a){
+            let x=a;
+            const o={before:x, value:await Promise.resolve(x="resumed"), x, flag:true, i:7, after:x};
+            return o;
+        }
+        function fail(){throw 11;}
+        try{const b={a:log.push(1),b:null,c:fail(),d:log.push(2)};}catch(e){log.push(e)}
+        return [log,await run(9)];
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([[1,11],{"before":9,"value":"resumed","x":"resumed","flag":true,"i":7,"after":"resumed"}])
+    );
+}
