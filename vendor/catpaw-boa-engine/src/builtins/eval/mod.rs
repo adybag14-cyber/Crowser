@@ -290,17 +290,26 @@ impl Eval {
             }
         });
 
-        let (var_environment, mut variable_scope) =
-            if let Some(e) = context.vm.frame().environments.outer_function_environment() {
-                (e.0, e.1)
-            } else {
-                (
-                    context.realm().environment().clone(),
-                    context.realm().scope().clone(),
-                )
-            };
+        let (var_environment, mut variable_scope) = if let Some(e) = context
+            .vm
+            .frame()
+            .environments
+            .outer_function_environment(!strict)
+        {
+            (e.0, e.1)
+        } else {
+            (
+                context.realm().environment().clone(),
+                context.realm().scope().clone(),
+            )
+        };
 
         let lexical_scope = lexical_scope.unwrap_or(context.realm().scope().clone());
+        let lexical_scope = if direct && !variable_scope.is_global() {
+            lexical_scope.with_eval_scope(&variable_scope)
+        } else {
+            lexical_scope
+        };
         let lexical_scope = Scope::new(lexical_scope, strict);
 
         let mut annex_b_function_names = Vec::new();

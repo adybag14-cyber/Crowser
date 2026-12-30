@@ -288,6 +288,56 @@ impl Scope {
         }
     }
 
+    /// Snapshot this invocation's bindings without changing lexical slots
+    /// or the IDs already referenced by compiled instructions.
+    #[must_use]
+    pub fn fork_for_eval(&self) -> Self {
+        self.with_parent_for_eval(self.inner.outer.clone())
+    }
+
+    fn with_parent_for_eval(&self, outer: Option<Self>) -> Self {
+        Self {
+            inner: Rc::new(Inner {
+                unique_id: self.inner.unique_id,
+                outer,
+                index: self.inner.index.clone(),
+                bindings: self.inner.bindings.clone(),
+                function: self.inner.function,
+                arrow: self.inner.arrow.clone(),
+                this_escaped: self.inner.this_escaped.clone(),
+                context: self.inner.context.clone(),
+            }),
+        }
+    }
+
+    /// Direct eval can run inside nested blocks. Rebind just the path
+    /// from that lexical scope to this invocation's private variable
+    /// scope, retaining intervening shadowing and declaration checks.
+    #[must_use]
+    pub fn with_eval_scope(&self, variable: &Self) -> Self {
+        let mut chain: Vec<&Self> = Vec::new();
+        let mut at = self;
+        loop {
+            if Rc::ptr_eq(&at.inner, &variable.inner) {
+                return self.clone();
+            }
+            if at.inner.unique_id == variable.inner.unique_id
+                && Rc::ptr_eq(&at.inner.context, &variable.inner.context)
+            {
+                let mut outer = variable.clone();
+                for scope in chain.into_iter().rev() {
+                    outer = scope.with_parent_for_eval(Some(outer));
+                }
+                return outer;
+            }
+            let Some(parent) = at.outer() else {
+                return self.clone();
+            };
+            chain.push(at);
+            at = parent;
+        }
+    }
+
     /// Checks if the scope has only local bindings.
     #[must_use]
     pub fn all_bindings_local(&self) -> bool {

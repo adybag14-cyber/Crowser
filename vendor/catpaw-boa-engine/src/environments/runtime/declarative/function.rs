@@ -1,17 +1,26 @@
 use boa_ast::scope::Scope;
 use boa_gc::{Finalize, GcRefCell, Trace, custom_trace};
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 
 use crate::{JsNativeError, JsObject, JsResult, JsValue, builtins::function::OrdinaryFunction};
+
+/// Only sloppy direct eval can add deletable variables to a function.
+/// Keep this state out of ordinary closures. Slot numbers in the
+/// compiled function remain stable for the entire invocation.
+#[derive(Debug)]
+struct EvalBindings {
+    scope: Scope,
+    first: usize,
+    deleted: RefCell<Vec<bool>>,
+}
 
 #[derive(Debug, Trace, Finalize)]
 pub(crate) struct FunctionEnvironment {
     bindings: GcRefCell<Vec<Option<JsValue>>>,
+    // Only compile-time metadata, integers and deletion flags.
     #[unsafe_ignore_trace]
-    deletable_bindings: RefCell<Vec<bool>>,
-    #[unsafe_ignore_trace]
-    deleted_bindings: RefCell<Vec<bool>>,
-    slots: Box<FunctionSlots>,
+    eval: OnceCell<Box<EvalBindings>>,
+    slots: FunctionSlots,
 
     // Safety: Nothing in `Scope` needs tracing.
     #[unsafe_ignore_trace]
@@ -23,9 +32,8 @@ impl FunctionEnvironment {
     pub(crate) fn new(bindings_count: u32, slots: FunctionSlots, scope: Scope) -> Self {
         Self {
             bindings: GcRefCell::new(vec![None; bindings_count as usize]),
-            deletable_bindings: RefCell::new(vec![false; bindings_count as usize]),
-            deleted_bindings: RefCell::new(vec![false; bindings_count as usize]),
-            slots: Box::new(slots),
+            eval: OnceCell::new(),
+            slots,
             scope,
         }
     }
@@ -36,8 +44,21 @@ impl FunctionEnvironment {
     }
 
     /// Gets the compile time environment of this function environment.
-    pub(crate) const fn compile(&self) -> &Scope {
-        &self.scope
+    pub(crate) fn compile(&self) -> &Scope {
+        self.eval.get().map_or(&self.scope, |state| &state.scope)
+    }
+
+    pub(crate) fn eval_scope(&self) -> &Scope {
+        &self
+            .eval
+            .get_or_init(|| {
+                Box::new(EvalBindings {
+                    scope: self.scope.fork_for_eval(),
+                    first: self.bindings.borrow().len(),
+                    deleted: RefCell::new(Vec::new()),
+                })
+            })
+            .scope
     }
 
     /// Gets the binding value from the environment by it's index.
@@ -61,67 +82,55 @@ impl FunctionEnvironment {
     }
 
     pub(crate) fn extend_from_compile(&self) {
-        let compile_bindings_len = self.scope.num_bindings() as usize;
+        let Some(state) = self.eval.get() else { return };
+        let size = state.scope.num_bindings() as usize;
         let mut bindings = self.bindings.borrow_mut();
-        let bindings_len = bindings.len();
-
-        if compile_bindings_len <= bindings_len {
-            return;
+        if size > bindings.len() {
+            bindings.resize(size, None);
+            state.deleted.borrow_mut().resize(size - state.first, false);
         }
-
-        bindings.resize(compile_bindings_len, None);
-
-        let mut deletable_bindings = self.deletable_bindings.borrow_mut();
-        deletable_bindings.resize(compile_bindings_len, false);
-        deletable_bindings[bindings_len..].fill(true);
-
-        self.deleted_bindings
-            .borrow_mut()
-            .resize(compile_bindings_len, false);
     }
 
+    #[inline]
     pub(crate) fn is_deleted_binding(&self, index: u32) -> bool {
-        self.deleted_bindings
-            .borrow()
-            .get(index as usize)
-            .copied()
-            .unwrap_or_default()
-    }
-
-    #[track_caller]
-    pub(crate) fn restore_deleted_binding(&self, index: u32) {
-        let index = index as usize;
-        if let Some(deleted) = self.deleted_bindings.borrow_mut().get_mut(index) {
-            *deleted = false;
-        }
-    }
-
-    #[track_caller]
-    pub(crate) fn delete_binding(&self, index: u32) -> bool {
-        let index = index as usize;
-
-        if self
-            .deleted_bindings
-            .borrow()
-            .get(index)
-            .copied()
-            .unwrap_or_default()
-        {
-            return true;
-        }
-
-        if !self
-            .deletable_bindings
-            .borrow()
-            .get(index)
-            .copied()
-            .unwrap_or_default()
-        {
+        let Some(state) = self.eval.get() else {
             return false;
-        }
+        };
+        let Some(slot) = (index as usize).checked_sub(state.first) else {
+            return false;
+        };
+        state
+            .deleted
+            .borrow()
+            .get(slot)
+            .copied()
+            .unwrap_or_default()
+    }
 
-        self.bindings.borrow_mut()[index] = None;
-        self.deleted_bindings.borrow_mut()[index] = true;
+    pub(crate) fn restore_deleted_binding(&self, index: u32) {
+        if let Some(state) = self.eval.get()
+            && let Some(slot) = (index as usize).checked_sub(state.first)
+            && let Some(deleted) = state.deleted.borrow_mut().get_mut(slot)
+        {
+            *deleted = false
+        }
+    }
+
+    pub(crate) fn delete_binding(&self, index: u32) -> bool {
+        let Some(state) = self.eval.get() else {
+            return false;
+        };
+        let Some(slot) = (index as usize).checked_sub(state.first) else {
+            return false;
+        };
+        let mut flags = state.deleted.borrow_mut();
+        let Some(deleted) = flags.get_mut(slot) else {
+            return false;
+        };
+        if !*deleted {
+            self.bindings.borrow_mut()[index as usize] = None;
+            *deleted = true;
+        }
         true
     }
 
@@ -259,7 +268,7 @@ pub(crate) struct FunctionSlots {
 }
 
 impl FunctionSlots {
-    /// Creates a new `FunctionSluts`.
+    /// Creates a new `FunctionSlots`.
     pub(crate) fn new(
         this: ThisBindingStatus,
         function_object: JsObject,

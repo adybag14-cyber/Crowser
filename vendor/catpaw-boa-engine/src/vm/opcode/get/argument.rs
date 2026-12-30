@@ -97,3 +97,59 @@ impl Operation for GetArgumentRange {
     const INSTRUCTION: &'static str = "INST - GetArgumentRange";
     const COST: u8 = 32;
 }
+
+/// Encoded parameter initializers never read another binding, call
+/// script, or create a mutable object. An explicit undefined takes the
+/// initializer just like a missing argument. Other values pass through.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct GetArgumentDefaults;
+impl GetArgumentDefaults {
+    /// Encode up to ten consecutive parameters in one u32. Zero
+    /// means the parameter has no initializer.
+    pub(crate) fn literal(expr: Option<&boa_ast::Expression>) -> Option<u32> {
+        use boa_ast::{Expression, expression::literal::LiteralKind};
+        let Some(expr) = expr else { return Some(0) };
+        if cfg!(any(feature = "trace", feature = "fuzz")) {
+            return None;
+        }
+        let Expression::Literal(value) = expr.flatten() else {
+            return None;
+        };
+        match value.kind() {
+            LiteralKind::Null => Some(1),
+            LiteralKind::Bool(false) => Some(2),
+            LiteralKind::Bool(true) => Some(3),
+            LiteralKind::Int(0) => Some(4),
+            LiteralKind::Int(1) => Some(5),
+            _ => None,
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn operation(
+        (index, first, count, mut defaults): (IndexOperand, RegisterOperand, u8, u32),
+        context: &mut Context,
+    ) {
+        GetArgumentRange::operation((index, first, count), context);
+        let offset = context.vm.frame().rp as usize + usize::from(first);
+        let dst = &mut context.vm.stack.stack[offset..][..usize::from(count)];
+        for value in dst {
+            if value.is_undefined() {
+                *value = match defaults & 7 {
+                    1 => crate::JsValue::null(),
+                    2 => false.into(),
+                    3 => true.into(),
+                    4 => 0.into(),
+                    5 => 1.into(),
+                    _ => crate::JsValue::undefined(),
+                };
+            }
+            defaults >>= 3;
+        }
+    }
+}
+impl Operation for GetArgumentDefaults {
+    const NAME: &'static str = "GetArgumentDefaults";
+    const INSTRUCTION: &'static str = "INST - GetArgumentDefaults";
+    const COST: u8 = 40;
+}

@@ -644,6 +644,7 @@ pub(crate) fn dispatch_sync(
         Opcode::GetArgument => handle_get_argument(context, pc),
         Opcode::GetArgumentPair => handle_get_argument_pair(context, pc),
         Opcode::GetArgumentRange => handle_get_argument_range(context, pc),
+        Opcode::GetArgumentDefaults => handle_get_argument_defaults(context, pc),
         Opcode::PushRegisterPair => handle_push_register_pair(context, pc),
         Opcode::PushFromRegister => handle_push_from_register(context, pc),
         Opcode::PopIntoRegister => handle_pop_into_register(context, pc),
@@ -2389,8 +2390,8 @@ generate_opcodes! {
     Reserved29 => Reserved,
     /// Reserved [`Opcode`].
     Reserved30 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved31 => Reserved,
+    /// A run of positional arguments with side-effect-free primitive defaults.
+    GetArgumentDefaults {index:IndexOperand,first:RegisterOperand,count:u8,defaults:u32},
     /// Copy a named property between two local receivers in a discarded store.
     CopyNamedField { source:RegisterOperand, target:RegisterOperand, scratch:RegisterOperand, read:IndexOperand, write:IndexOperand },
     /// Branch on a static typeof comparison.

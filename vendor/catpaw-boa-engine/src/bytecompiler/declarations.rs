@@ -372,7 +372,12 @@ pub(crate) fn prepare_eval_declaration_instantiation(
 }
 
 impl ByteCompiler<'_> {
-    fn parameter_run(&mut self, start: u32, first: u32, count: u8) {
+    fn parameter_run(&mut self, start: u32, first: u32, count: u8, defaults: u32) {
+        if defaults != 0 {
+            self.bytecode
+                .emit_get_argument_defaults(start.into(), first.into(), count, defaults);
+            return;
+        }
         match count {
             0 => {}
             1 => self.bytecode.emit_get_argument(start.into(), first.into()),
@@ -1060,13 +1065,14 @@ impl ByteCompiler<'_> {
         //    a. Perform ? IteratorBindingInitialization of formals with arguments iteratorRecord and undefined.
         // 26. Else,
         //    a. Perform ? IteratorBindingInitialization of formals with arguments iteratorRecord and env.
-        let mut pending: Option<(u32, u32, u8)> = None;
+        let mut pending: Option<(u32, u32, u8, u32)> = None;
         for (i, parameter) in formals.as_ref().iter().enumerate() {
-            // A plain, non-captured parameter is already a register. Load
-            // directly into that slot, keeping defaults (including TDZ),
-            // rest, mapped arguments and destructuring on the full path.
+            // A non-captured parameter is already a register. Keep
+            // dependent initializers (including TDZ), mapped arguments,
+            // rest and destructuring on their full evaluation paths.
             if !parameter.is_rest_param()
-                && parameter.variable().init().is_none()
+                && let Some(tag) =
+                    crate::vm::opcode::GetArgumentDefaults::literal(parameter.variable().init())
                 && let Binding::Identifier(ident) = parameter.variable().binding()
             {
                 let name = ident.to_js_string(self.interner());
@@ -1074,19 +1080,26 @@ impl ByteCompiler<'_> {
                 if binding.local()
                     && let super::BindingKind::Local(Some(dst)) = self.insert_binding(binding)
                 {
-                    if let Some((position, first, count)) = pending.take() {
-                        if count < 16 && first + u32::from(count) == dst {
-                            pending = Some((position, first, count + 1));
+                    if let Some((position, first, count, defaults)) = pending.take() {
+                        if (count < 10 || (count < 16 && defaults == 0 && tag == 0))
+                            && first + u32::from(count) == dst
+                        {
+                            let flags = if tag == 0 {
+                                defaults
+                            } else {
+                                defaults | (tag << (3 * count))
+                            };
+                            pending = Some((position, first, count + 1, flags));
                             continue;
                         }
-                        self.parameter_run(position, first, count);
+                        self.parameter_run(position, first, count, defaults);
                     }
-                    pending = Some((i as u32, dst, 1));
+                    pending = Some((i as u32, dst, 1, tag));
                     continue;
                 }
             }
-            if let Some((position, first, count)) = pending.take() {
-                self.parameter_run(position, first, count);
+            if let Some((position, first, count, defaults)) = pending.take() {
+                self.parameter_run(position, first, count, defaults);
             }
             let value = self.register_allocator.alloc();
             if parameter.is_rest_param() {
@@ -1118,8 +1131,8 @@ impl ByteCompiler<'_> {
             self.register_allocator.dealloc(value);
         }
 
-        if let Some((position, first, count)) = pending {
-            self.parameter_run(position, first, count);
+        if let Some((position, first, count, defaults)) = pending {
+            self.parameter_run(position, first, count, defaults);
         }
         if generator {
             if self.is_async() {

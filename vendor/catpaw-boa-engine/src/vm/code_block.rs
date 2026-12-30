@@ -574,6 +574,12 @@ impl CodeBlock {
                 binding_index,
                 callee,
             } => format!("binding_index:{binding_index}, callee:{callee}"),
+            Instruction::GetArgumentDefaults {
+                index,
+                first,
+                count,
+                defaults,
+            } => format!("index:{index}, first:{first}, count:{count}, defaults:{defaults}"),
             Instruction::GetArgumentRange {
                 index,
                 first,
@@ -994,8 +1000,7 @@ impl CodeBlock {
             | Instruction::Reserved27
             | Instruction::Reserved28
             | Instruction::Reserved29
-            | Instruction::Reserved30
-            | Instruction::Reserved31 => unreachable!("Reserved opcodes are unreachable"),
+            | Instruction::Reserved30 => unreachable!("Reserved opcodes are unreachable"),
         }
     }
 }

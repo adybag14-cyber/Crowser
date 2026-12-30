@@ -86,12 +86,20 @@ impl EnvironmentStack {
     }
 
     /// Gets the next outer function environment.
-    pub(crate) fn outer_function_environment(&self) -> Option<(Gc<DeclarativeEnvironment>, Scope)> {
+    pub(crate) fn outer_function_environment(
+        &self,
+        extend: bool,
+    ) -> Option<(Gc<DeclarativeEnvironment>, Scope)> {
         for (env, _) in self.iter_from_tip() {
             if let Some(decl) = env.as_declarative()
                 && let Some(function_env) = decl.kind().as_function()
             {
-                return Some((decl.clone(), function_env.compile().clone()));
+                let scope = if extend {
+                    function_env.eval_scope()
+                } else {
+                    function_env.compile()
+                };
+                return Some((decl.clone(), scope.clone()));
             }
         }
         None

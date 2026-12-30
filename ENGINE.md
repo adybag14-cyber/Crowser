@@ -1205,3 +1205,7 @@ APNG frames use the same memory ceiling and page clock as other animated images.
 ### Releasing callback owners on navigation
 
 A command that can navigate a page keeps a weak reference to the dialog owner. It clears the dialog handler when the same page survives the command. Once a document is dropped, the engine drains only native callback handles whose last owner was released. This lets the existing discard collection reclaim listeners, observers and ports together with the objects they captured. The `callbacks` mode of `bench/js/document_lifetime.mjs` compares the automatic cleanup with an explicit collection while another tab remains open.
+
+### Default arguments and eval scope
+
+A bytecode instruction can load up to ten consecutive positional parameters with simple literal defaults. An omitted parameter and explicit `undefined` use the default. Constructors preserve the original arguments. Captured, destructured and computed defaults keep their original evaluation order. The normal function record no longer allocates two deletion maps and a separate box for its slots. Direct non-strict eval creates a private copy of the function scope on first use and only stores deletion flags for the additional names. Lexical blocks above the function preserve their binding positions when resolving the private scope.

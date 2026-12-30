@@ -210,6 +210,7 @@ impl CodeBlock {
                 | Instruction::New { .. }
                 | Instruction::SuperCall { .. }
                 | Instruction::ConcatToString { .. }
+                | Instruction::GetArgumentDefaults { .. }
                 | Instruction::GetArgumentRange { .. }
                 | Instruction::GetArgumentPair { .. }
                 | Instruction::GetArgument { .. } => {
@@ -462,8 +463,7 @@ impl CodeBlock {
                 | Instruction::Reserved27
                 | Instruction::Reserved28
                 | Instruction::Reserved29
-                | Instruction::Reserved30
-                | Instruction::Reserved31 => unreachable!("Reserved opcodes are unreachable"),
+                | Instruction::Reserved30 => unreachable!("Reserved opcodes are unreachable"),
             }
         }
 

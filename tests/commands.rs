@@ -20667,3 +20667,225 @@ fn partial_interlaced_png_displays_received_rows() {
     assert_eq!(frame.get_pixel(0, 0).0, [27, 141, 239]);
     assert_eq!(frame.get_pixel(4, 4).0, [27, 141, 239]);
 }
+
+#[test]
+fn repeated_calls_delete_only_their_own_eval_variables() {
+    let got = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><title>Function environments</title>",
+        "--script",
+        r#"
+(function(){
+  const out=[];
+  function scope(x){
+    const get=()=>x;
+    var staticSlot=17;
+    eval("var added=x+2");
+    out.push(get(),added,eval("delete staticSlot"),eval("delete added"),typeof added);
+    eval("var second=x+5");
+    out.push(second,typeof added,eval("delete added"));
+    eval("var added=second+10");
+    out.push(added,eval("delete second"),typeof second,staticSlot);
+    return ()=>[x,added];
+  }
+  const first=scope(1);
+  const next=scope(20);
+  return [out,first(),next()];
+})()
+"#,
+    ]);
+    assert_eq!(
+        got,
+        json!([
+            [
+                1,
+                3,
+                false,
+                true,
+                "undefined",
+                6,
+                "undefined",
+                true,
+                16,
+                true,
+                "undefined",
+                17,
+                20,
+                22,
+                false,
+                true,
+                "undefined",
+                25,
+                "undefined",
+                true,
+                35,
+                true,
+                "undefined",
+                17
+            ],
+            [1, 16],
+            [20, 35]
+        ])
+    );
+}
+
+#[test]
+fn recursive_eval_keeps_block_and_function_declarations_separate() {
+    let got = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><title>Function environments</title>",
+        "--script",
+        r#"
+(function(){
+  function walk(n){
+    let snap=()=>typeof value;
+    let results=[snap()];
+    {
+      let local=n+100;
+      eval("var value=local");
+      results.push(eval("'use strict'; value"),snap());
+    }
+    let read = ()=>value;
+    let child=n===0 ? []:walk(n-1);
+    results.push(read(),child,delete value,snap());
+    return results;
+  }
+  return walk(2);
+})()
+"#,
+    ]);
+    assert_eq!(
+        got,
+        json!([
+            "undefined",
+            102,
+            "number",
+            102,
+            [
+                "undefined",
+                101,
+                "number",
+                101,
+                ["undefined", 100, "number", 100, [], true, "undefined"],
+                true,
+                "undefined"
+            ],
+            true,
+            "undefined"
+        ])
+    );
+}
+
+#[test]
+fn deleting_a_dynamic_binding_exposes_the_lexical_parent_again() {
+    let got = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><title>Function environments</title>",
+        "--script",
+        r#"
+(function(){
+  let value = "outer";
+  function scope(tag){
+    let read=()=>value;
+    const original=read();
+    eval("var value=tag");
+    const inner=read();
+    const dropped=eval("delete value");
+    return [original,inner,dropped,read()];
+  }
+  return [scope("first"),scope("second"),value];
+})()
+"#,
+    ]);
+    assert_eq!(
+        got,
+        json!([
+            ["outer", "first", true, "outer"],
+            ["outer", "second", true, "outer"],
+            "outer"
+        ])
+    );
+}
+
+#[test]
+fn simple_argument_defaults_keep_explicit_values_and_order() {
+    let got = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><title>Parameters</title>",
+        "--script",
+        r#"
+(function(){
+    function read(a,b=null,c=false,d=true,e=0,f=1,g,h=null,i=1,j=false,k=true,l=0,m=1,...rest){
+      return [a,b,c,d,e,f,g,h,i,j,k,l,m,rest];
+    }
+    const x={field:8};
+    return [read.length,read("a"),read("a",false,0,null,"",x,"tail",undefined,undefined,true,7,8,9,10,11)];
+})()
+"#,
+    ]);
+    assert_eq!(
+        got,
+        json!([1,["a",null,false,true,0,1,null,null,1,false,true,0,1,[]],["a",false,0,null,"",{"field":8},"tail",null,1,true,7,8,9,[10,11]]])
+    );
+}
+
+#[test]
+fn default_parameters_stop_at_observable_initializers_and_preserve_this() {
+    let got = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><title>Parameters</title>",
+        "--script",
+        r#"
+(function(){
+    let order=[];
+    function pick(a=1,b=(order.push(a),a+1),c=true,d=null,e=0,f=(order.push(c,d,e),b+e),{v}={v:22}){return [a,b,c,d,e,f,v]}
+    function record(a=null,b=1,c=false,d=true){return [a,b,c,d,arguments.length,arguments[0]===undefined,arguments[1]===undefined]}
+    function Entry(x=0,y=1,z=false){this.v=[x,y,z,new.target.name]}
+    class Sub extends Entry{}
+    let result=[pick(),pick(3,7,false,8,10,undefined,{v:5}),order,record(),record(undefined,8,null),new Sub(undefined,null,true).v];
+    try{ (function(a=b,b=1){return [a,b]})() }catch(e){result.push(e.name)}
+    return result
+})()
+"#,
+    ]);
+    assert_eq!(
+        got,
+        json!([
+            [1, 2, true, null, 0, 2, 22],
+            [3, 7, false, 8, 10, 17, 5],
+            [1, true, null, 0, false, 8, 10],
+            [null, 1, false, true, 0, true, true],
+            [null, 8, null, true, 3, true, false],
+            [0, null, true, "Sub"],
+            "ReferenceError"
+        ])
+    );
+}
+
+#[test]
+fn literal_argument_defaults_do_not_share_fresh_objects_or_mutate_closures() {
+    let got = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><title>Parameters</title>",
+        "--script",
+        r#"
+(function(){
+    function keep(a=0,b=null,c=true,d={v:a},e=()=>d){return [()=>++a,()=>b,c,d,e]}
+    const first=keep(),second=keep(9,3,undefined);
+    first[3].t=1;
+    function g(a=-0,b=1,c=(a=15),d=true,e=null){return [Object.is(a,-0),a,b,c,d,e]}
+    return [first[0](),first[0](),first[1](),second[0](),second[1](),first[4]()===first[3],first[3]!==second[3],second[4](),g(),g(undefined,undefined,11)];
+})()
+"#,
+    ]);
+    assert_eq!(
+        got,
+        json!([1,2,null,10,3,true,true,{"v":9},[false,15,1,15,true,null],[true,0,1,11,true,null]])
+    );
+}

@@ -1057,3 +1057,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Exercise partial interlaced streams, gamma, P3 color conversion and alpha across animated and static images. Verify frame disposal and correct the 16-bit animation path.
 
 - [x] Verify callback release on real navigation with a second live tab and check modal reentry, dialog replies, worker disposal and CDP handle lifetimes.
+
+- [x] Reduce function-environment allocations, isolate repeated direct eval declarations and test literal defaults across calls, closures, constructors and recursion.
