@@ -261,3 +261,13 @@ In the same isolated Linux setup, use `node bench/js/snapshot_memory.mjs crowser
 ### Local performance explorer
 
 After producing the current control reports and both paired series, run `python3 -B bench/js/benchmark_explorer.py "$root" 0.3.2-dev.60 0.3.2-dev.79` and repeat with `--check`. The tool verifies the scorecard, sample order, input and browser identities and paired reports before embedding the observations in `interactions-0.3.2-dev.79/explorer.html`. Choose any two version labels with a matching control set and paired run. Select a framework or measurement and open an operation to inspect its intervals. The color bars share a scale within each row.
+
+### Extra paired release
+
+For a second earlier release, generate a new sequence with the same paired drivers. Name the files `paired-frameworks-0.3.1.json` and `paired-interactions-0.3.1.json` under the new build. Run both `paired_builds.py` and `paired_interactions.py` with `--before 0.3.1 --after 0.3.2-dev.89 --additional` and repeat with `--check`. The primary dev.79 comparison remains in place.
+
+### Text capture and executable mappings
+
+The optional language study uses a fresh Linux namespace with only loopback, local font directories and the Ubuntu Noto core and CJK fonts mounted at the system font location. Use the same machine, node, transport and browser binaries for all frames. Run `node bench/js/letter_frames.mjs "$PREVIOUS" "$CROWSER" "$BLOOD" "$CHROME" frames` with the recorded Linux executables. The Linux driver uses two warmups and 12 rotations. Every capture follows an update to 60 text cells in the active tab. The elapsed time includes changing the content, getting layout information and receiving a PNG through DevTools. Verify with `python3 -B bench/js/letter_frames.py frames frame-report`, then add `--check`. Pillow is required. The report pins the four executable hashes from this particular comparison. Keep failed glyph checks visible. The row timings cover the full capture operation.
+
+Use `node bench/js/startup_mappings.mjs "$STABLE" "$PREVIOUS" "$CROWSER" mappings.json` to inspect which memory mappings contribute to an empty tab and a small rendered page. Run under the same private Linux setup. Copy the three verified native executables into a fresh, private tmpfs before starting. Each version runs once in each of six orderings. The driver reads smaps for its own direct child. An anonymous page can lie inside a file mapping, so the anonymous and mapping values should not be added together. Keep this separate from the primary process-tree numbers.

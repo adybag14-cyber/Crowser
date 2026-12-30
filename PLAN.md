@@ -1185,3 +1185,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Recheck punctuation after line breaks and resizing. Verify numeric output, source lifetime, automation and timing in an independent offline audio graph.
 
 - [x] Check mapped and missing samples across every Unicode 17 script with letters, including the scripts outside the CLDR inventory. Verify missing shapes again with additional fonts.
+
+- [x] Recheck dev.89 against stable and dev.79 with matched application fixtures, 48 paired interactions, all four framework bundles, six memory workloads and real multilingual captures.

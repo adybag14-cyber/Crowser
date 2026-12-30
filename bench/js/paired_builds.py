@@ -28,8 +28,9 @@ def paired_driver():
     return source.encode("utf8")
 
 
-def render(before, after):
-    data = json.loads((ROOT / after / "paired-frameworks.json").read_bytes())
+def render(before, after, additional=False):
+    name = f"paired-frameworks-{before}.json" if additional else "paired-frameworks.json"
+    data = json.loads((ROOT / after / name).read_bytes())
     if data["driver"] != hashlib.sha256(paired_driver()).hexdigest():
         raise ValueError("Different paired driver")
     if data["transport"] != digest(ROOT / "transport.mjs"):
@@ -68,7 +69,7 @@ def render(before, after):
             lines.append(f"| {scenario['id']} | {op} | {old:.2f} | {new:.2f} | {ratio} · {outcome} |")
     lines.extend(["", f"The trial ran on {data['cpu']} with {data['node']} on {data['platform']}. "
                   "These results compare specific workloads on this machine. "
-                  "[Samples](paired-frameworks.json) · [Generator](../paired_builds.py) · "
+                  f"[Samples]({name}) · [Generator](../paired_builds.py) · "
                   "[Three-browser study](FRAMEWORKS.md)", ""])
     return "\n".join(lines)
 
@@ -79,6 +80,8 @@ if __name__ == "__main__":
     p.add_argument("--check",action="store_true")
     p.add_argument("--before")
     p.add_argument("--after")
+    p.add_argument("--additional", action="store_true",
+                   help="Keep a second earlier-build comparison alongside the primary one")
     args=p.parse_args()
     if args.generate:
         with args.generate.open("xb") as dest:
@@ -86,8 +89,11 @@ if __name__ == "__main__":
     else:
         if not args.before or not args.after:
             p.error("Provide both version names")
-        result=render(args.before,args.after)
-        dest=ROOT/args.after/"PAIRED.md"
+        if any(Path(v).name != v or not v.startswith("0.") for v in (args.before, args.after)):
+            p.error("Use version names")
+        result=render(args.before,args.after,args.additional)
+        name = f"PAIRED-FRAMEWORKS-{args.before}.md" if args.additional else "PAIRED.md"
+        dest=ROOT/args.after/name
         if args.check:
             if result != dest.read_text(encoding="utf8"):
                 raise ValueError("Stale paired report")
