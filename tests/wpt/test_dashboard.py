@@ -5,6 +5,7 @@ import unittest
 
 from dashboard_collect import complete, direct, protocol
 from dashboard_compare import named, tally
+from dashboard_changes import delta
 from dashboard_names import read_results
 
 
@@ -33,6 +34,27 @@ class Results(unittest.TestCase):
         self.assertEqual(score["common"], 2)
         self.assertEqual(score["either_only"], 1)
         self.assertEqual(score["blood_only"], 1)
+
+    def test_named_transitions_distinguish_repeated_names_and_lost_coverage(self):
+        controls = ("OK", named([("a", "PASS"), ("b", "PASS"), ("a", "PASS"), ("c", "FAIL")]), False)
+        earlier = ("OK", named([("a", "PASS"), ("b", "PASS"), ("a", "FAIL")]), False)
+        later = ("OK", named([("a", "FAIL"), ("a", "PASS"), ("c", "PASS"), ("extra", "PASS")]), False)
+        counts = delta("testharness", dict(earlier=earlier, later=later, chrome=controls, blood=controls))
+        self.assertEqual((counts["named_gained"], counts["named_lost"]), (2, 2))
+        self.assertEqual((counts["new_reports"], counts["lost_reports"]), (1, 1))
+        self.assertEqual((counts["common"], counts["common_gained"], counts["common_lost"]), (2, 1, 1))
+        self.assertEqual((counts["gained"], counts["lost"]), (0, 0))
+
+    def test_timeout_changes_and_blank_visual_diagnostic(self):
+        passed, timeout = ("PASS", {}, False), ("TIMEOUT", {}, False)
+        counts = delta("reftest", dict(earlier=timeout, later=passed, chrome=passed, blood=("PASS", {}, True)))
+        self.assertEqual(counts["unavailable_before"], 1)
+        self.assertEqual(counts["gained"], 1)
+        self.assertEqual(counts["after"], 1)
+        self.assertEqual(counts["nonblank_later"], 0)
+        self.assertEqual(counts["nonblank_blood"], 0)
+        missing = delta("testharness", dict(earlier=timeout, later=timeout, chrome=timeout, blood=timeout))
+        self.assertEqual((missing["named_gained"], missing["gained"], missing["lost"]), (0, 0, 0))
 
     def test_disagreeing_aggregates_are_rejected(self):
         row = dict(id="a",status=0,subtests=[["x",1]],total=1,passed=1)

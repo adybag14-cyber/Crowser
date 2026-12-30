@@ -1027,3 +1027,6 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Check editor mode isolation, partial selection toggling, caret formatting, lists and computed color and font queries. Measure all three insertText pages separately from the eventual complete inventory.
 
 - [x] Measure the editing command selection on exact subtest identities. Verify the sticky matcher, Latin-1 path and Unicode bounds through browser checks and the upstream regex suite.
+
+- [x] Exercise duplicate labels, changes in reporting, timeouts and blank image diagnostics with dedicated tests. Verify the difference report against an unchanged full inventory.
+- [ ] Quantify URL and subtest gains and losses on both complete Crowser executions, including the fixed four-way intersection.

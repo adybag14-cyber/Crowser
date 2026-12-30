@@ -72,3 +72,14 @@ python3.12 -B tests/wpt/dashboard_compare.py --lab "$lab" --candidate "$version"
 ```
 
 The lead check requires all seven categories and a higher score than each control on both complete URLs and matching named subtests. The separate `--require-coverage` check fails if either control passed any URL that Crowser missed. A full report here is still a local comparison with a public reference.
+
+## Compare two local Crowser builds
+
+After checking the two complete reports, use the same lab containing the archived runs and Chrome index. Supply separate output directories for the earlier report, the later report and their differences.
+
+```sh
+python3.12 -B tests/wpt/dashboard_changes.py --lab "$lab" --earlier dist/wpt-before --later dist/wpt-after --output dist/wpt-changes
+python3.12 -B tests/wpt/dashboard_changes.py --lab "$lab" --earlier dist/wpt-before --later dist/wpt-after --output dist/wpt-changes --check
+```
+
+The [comparison script](../../../tests/wpt/dashboard_changes.py) reads the verified archives for both builds and the fixed Blood control. It counts newly reported and lost names separately from gains and losses in passing outcomes. The four-way intersection keeps only the subtests reported by both Crowser builds, Blood and Chrome. This supports a check for changes in coverage that could affect the apparent improvement. The visual cross-check excludes a URL for both local browsers if either passed with a blank image. Its counts stay separate from the main score.
