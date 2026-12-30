@@ -328,7 +328,7 @@ impl PageModuleLoader {
         if let Some(value) = response.header("referrer-policy") {
             catpaw_web::scripting::module_response_policy(&self.page, url, value);
         }
-        // Modules are always UTF-8.
+        // Keep the body intact until we know how it will be consumed.
         Ok(response.body)
     }
 }
@@ -345,15 +345,26 @@ impl PageModuleLoader {
         let source = self.fetch(base, url, kind).await.map_err(|e| {
             self.remember_error((url.to_string(), kind), e, true, &mut context.borrow_mut())
         })?;
+        let module = self.instantiate(url, kind, source, context)?;
+        self.modules
+            .borrow_mut()
+            .insert((url.to_string(), kind), module.clone());
+        Ok(module)
+    }
+
+    fn instantiate(
+        &self,
+        url: &Url,
+        kind: ModuleType,
+        source: Vec<u8>,
+        context: &RefCell<&mut Context>,
+    ) -> JsResult<Module> {
         // Byte imports preserve the exact payload, including a leading
         // byte order mark and malformed UTF-8. Decode text only on demand.
-        let text = |bytes: &[u8]| {
-            let decoded = String::from_utf8_lossy(bytes);
-            decoded
-                .strip_prefix('\u{FEFF}')
-                .unwrap_or(&decoded)
-                .to_owned()
-        };
+        fn text(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
+            let raw = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+            String::from_utf8_lossy(raw)
+        }
         let module = match kind {
             ModuleType::Bytes => {
                 let ctx = &mut **context.borrow_mut();
@@ -365,11 +376,11 @@ impl PageModuleLoader {
             }
             ModuleType::Json => {
                 let text = text(&source);
-                Module::parse_json(JsString::from(text.as_str()), &mut context.borrow_mut())?
+                Module::parse_json(JsString::from(text.as_ref()), &mut context.borrow_mut())?
             }
             ModuleType::Text => {
                 let text = text(&source);
-                let value = boa_engine::JsValue::from(JsString::from(text.as_str()));
+                let value = boa_engine::JsValue::from(JsString::from(text.as_ref()));
                 Module::from_value_as_default(value, &mut context.borrow_mut())
             }
             ModuleType::Css => {
@@ -389,7 +400,11 @@ impl PageModuleLoader {
                             disabled: false,
                         },
                     )?;
-                    <catpaw_web::Web as CSSStyleSheetImpl>::replace_sync(cx, id, text)?;
+                    <catpaw_web::Web as CSSStyleSheetImpl>::replace_sync(
+                        cx,
+                        id,
+                        text.into_owned(),
+                    )?;
                     Ok(id)
                 })
                 .map_err(|e| rt::exception_to_js(e, ctx))?;
@@ -402,15 +417,12 @@ impl PageModuleLoader {
                 let _span =
                     catpaw_web::profile::span_bytes("compile", || url.to_string(), text.len());
                 Module::parse(
-                    Source::from_bytes(&text).with_path(Path::new(url.as_str())),
+                    Source::from_bytes(text.as_bytes()).with_path(Path::new(url.as_str())),
                     None,
                     &mut context.borrow_mut(),
                 )?
             }
         };
-        self.modules
-            .borrow_mut()
-            .insert((url.to_string(), kind), module.clone());
         Ok(module)
     }
 }
@@ -489,6 +501,31 @@ impl ModuleLoader for PageModuleLoader {
             return Err(load_error("CSS modules require a document".into()));
         }
         catpaw_web::scripting::module_credentials(&self.page, &base, &url);
+        let owner = match &referrer {
+            Referrer::Module(m) => m.realm(),
+            Referrer::Script(s) => s.realm(),
+            Referrer::Realm(r) => r,
+        };
+        if owner.is_shadow() {
+            if kind == ModuleType::Css {
+                return Err(load_error("CSS modules require a document".into()));
+            }
+            let id = format!("{kind:?}|{url}");
+            if let Some(cached) = owner.shadow_import(&id) {
+                return cached;
+            }
+            let bytes = self.fetch(&base, &url, kind).await?;
+            // Concurrent loads can complete while the network is pending.
+            // Parse once, and never hold a context borrow over an await.
+            if let Some(cached) = owner.shadow_import(&id) {
+                return cached;
+            }
+            let previous = context.borrow_mut().enter_realm(owner.clone());
+            let result = self.instantiate(&url, kind, bytes, context);
+            context.borrow_mut().enter_realm(previous);
+            owner.remember_shadow_import(id, &result);
+            return result;
+        }
         let key = (url.to_string(), kind);
         if let Some(error) = self.errors.borrow().get(&key) {
             return Err(error.clone());

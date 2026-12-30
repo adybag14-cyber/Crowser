@@ -342,7 +342,7 @@ fn parse_import_attributes(
 /// [load]: https://tc39.es/ecma262/#sec-HostLoadImportedModule
 /// [finish]: https://tc39.es/ecma262/#sec-FinishLoadingImportedModule
 /// [continue]: https://tc39.es/ecma262/#sec-ContinueDynamicImport
-async fn load_dyn_import(
+pub(crate) async fn load_dyn_import(
     referrer: Referrer,
     request: ModuleRequest,
     cap: PromiseCapability,
@@ -595,9 +595,21 @@ impl ImportCall {
 
         // 1. Let referrer be GetActiveScriptOrModule().
         // 2. If referrer is null, set referrer to the current Realm Record.
-        let referrer = context
+        let mut referrer = context
             .get_active_script_or_module()
             .map_or_else(|| Referrer::Realm(context.realm().clone()), Into::into);
+        // Indirect eval may inherit an active script from its caller. A
+        // shadow realm must never add imports to another realm's script.
+        if context.realm().is_shadow() {
+            let owner = match &referrer {
+                Referrer::Realm(realm) => realm,
+                Referrer::Module(module) => module.realm(),
+                Referrer::Script(script) => script.realm(),
+            };
+            if owner != context.realm() {
+                referrer = Referrer::Realm(context.realm().clone());
+            }
+        }
 
         // 3. Let argRef be ? Evaluation of AssignmentExpression.
         // 4. Let specifier be ? GetValue(argRef).

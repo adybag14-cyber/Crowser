@@ -23429,3 +23429,134 @@ fn default_class_expressions_infer_names_before_their_static_elements() {
         json!(["default", "default", "kept", "field", "Specific"])
     );
 }
+
+#[test]
+fn shadow_realm_preserves_its_globals_and_wraps_every_nested_callable() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(()=>{
+        const r=new ShadowRealm(),other=new ShadowRealm(),seen=[];
+        r.evaluate("globalThis.marker=23; let lexical=98; undefined");
+        const f=r.evaluate("(function call(cb,x){return cb(marker,x)*2})");
+        seen.push(typeof marker,r.evaluate("typeof lexical"),other.evaluate("typeof marker"),
+            r.evaluate("typeof document"),f.name,f.length,f instanceof Function,
+            f((m,x)=>m+x,7),r.evaluate("Symbol.for('shared')")===Symbol.for("shared"));
+        const nested=r.evaluate("x=>()=>x");
+        seen.push(nested(1)(),nested(2)());
+        for(const op of [()=>f({},0),()=>f.call({},()=>1,2),
+          ()=>r.evaluate("({})"),()=>r.evaluate("throw new Error('hidden')"),
+          ()=>r.evaluate("let ("),()=>r.evaluate(4),()=>new f()]){
+            try{op()}catch(e){seen.push(e.name)}
+        }
+        seen.push(r.evaluate("marker"),typeof window);
+        return seen;
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            "undefined",
+            "undefined",
+            "undefined",
+            "undefined",
+            "call",
+            2,
+            true,
+            60,
+            true,
+            1,
+            2,
+            "TypeError",
+            "TypeError",
+            "TypeError",
+            "TypeError",
+            "SyntaxError",
+            "TypeError",
+            "TypeError",
+            23,
+            "object"
+        ])
+    );
+}
+
+#[test]
+fn shadow_realm_imports_keep_independent_module_maps_and_reject_object_exports() {
+    let out = json(&[
+        "eval",
+        "https://example.org/mod",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(async()=>{
+        const url="data:text/javascript,export%20let%20n%3D0%3Bexport%20function%20inc()%7Breturn%20%2B%2Bn%7D%3Bexport%20const%20obj%3D%7B%7D";
+        const a=new ShadowRealm(),b=new ShadowRealm(),page=await import(url);
+        const left=await a.importValue(url,"inc"),right=await b.importValue(url,"inc");
+        const result=[page.inc(),left(),left(),right(),page.n,await a.importValue(url,"n")];
+        for(const name of ["missing","obj"]){
+            try{await a.importValue(url,name)}catch(e){result.push(e.name)}
+        }
+        return result;
+    })()"#,
+    ]);
+    assert_eq!(out, json!([1, 1, 2, 1, 1, 2, "TypeError", "TypeError"]));
+}
+
+#[test]
+fn shadow_evaluations_use_the_callers_intrinsics_and_only_surface_initial_syntax_errors() {
+    let value = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><body>",
+        "--script",
+        r#"(()=>{
+   function child(){
+      const frame=document.createElement("iframe");
+      document.body.appendChild(frame);
+      return frame.contentWindow;
+   }
+   const a=child(),b=child(),scope=new a.ShadowRealm();
+   const run=(source)=>b.ShadowRealm.prototype.evaluate.call(scope,source);
+   const f=run("()=>()=>6");
+   const out=[f()(),Object.getPrototypeOf(f)===b.Function.prototype,
+              Object.getPrototypeOf(f())===b.Function.prototype,
+              scope.evaluate("fn=>Object.getPrototypeOf(fn)===Function.prototype")(()=>1)];
+   for(const op of [()=>scope.evaluate("..."),()=>scope.evaluate("eval('...')"),
+      ()=>run("throw new SyntaxError()"),()=>run("this"),()=>f.call({})]){
+      try{op()}catch(e){
+        out.push(e instanceof a.SyntaxError?'a-syntax':e instanceof a.TypeError?'a-type':
+            e instanceof b.TypeError?'b-type':e.name);
+      }
+   }
+   return out;
+ })()"#,
+    ]);
+    assert_eq!(
+        value,
+        json!([
+            6, true, true, true, "a-syntax", "a-type", "b-type", "b-type", "b-type"
+        ])
+    );
+}
+
+#[test]
+fn shadow_source_compilation_obeys_the_document_policy() {
+    let value = json(&[
+        "eval",
+        "https://example.org/realm",
+        "--html",
+        r#"<!doctype html>
+   <meta http-equiv="Content-Security-Policy" content="script-src 'nonce-go'">
+   <script nonce="go">
+     const results=[];
+     const r=new ShadowRealm();
+     try{results.push(r.evaluate("5+6"))}catch(e){results.push(e.name)}
+     results.push(document.URL);
+   </script>"#,
+        "--script",
+        "results",
+    ]);
+    assert_eq!(value, json!(["TypeError", "https://example.org/realm"]));
+}

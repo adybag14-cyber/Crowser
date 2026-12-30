@@ -1139,3 +1139,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Reduce per-node storage and exercise slot reuse, Unicode, large strings, read cache eviction and reattachment with live script handles.
 
 - [x] Check byte imports, immutable backing storage, separate module types and the timing of anonymous default class names against the upstream language tests.
+
+- [x] Implement JavaScript ShadowRealm, exercise its module, error and callable semantics across same-origin documents, and run every file in the language selection.

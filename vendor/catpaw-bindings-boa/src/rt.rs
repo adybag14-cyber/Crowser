@@ -6018,6 +6018,7 @@ fn install_frame_properties(ctx: &mut Context, proto: &JsObject) {
         "FinalizationRegistry",
         "Iterator",
         "Proxy",
+        "ShadowRealm",
         "DisposableStack",
         "AsyncDisposableStack",
         "Error",

@@ -113,8 +113,21 @@ impl Eval {
         x: &JsValue,
         direct: bool,
         lexical_scope: Option<Scope>,
+        strict: bool,
+        context: &mut Context,
+    ) -> JsResult<JsValue> {
+        Self::eval_with_phase(x, direct, lexical_scope, strict, context, &mut false)
+    }
+
+    /// The initial parse and the execution of the resulting script have
+    /// different error handling when the caller lives in another realm.
+    pub(super) fn eval_with_phase(
+        x: &JsValue,
+        direct: bool,
+        lexical_scope: Option<Scope>,
         mut strict: bool,
         context: &mut Context,
+        executing: &mut bool,
     ) -> JsResult<JsValue> {
         bitflags::bitflags! {
             /// Flags used to throw early errors on invalid `eval` calls.
@@ -410,6 +423,7 @@ impl Eval {
                 .push_lexical(lexical_scope.num_bindings_non_local(), global);
         }
 
+        *executing = true;
         context
             .eval_declaration_instantiation(&code_block)
             .inspect_err(|_| {

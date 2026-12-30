@@ -632,9 +632,10 @@ impl Context {
 
         let old_realm = self.enter_realm(realm);
 
-        builtins::set_default_global_bindings(self)?;
-
-        Ok(self.enter_realm(old_realm))
+        let result = builtins::set_default_global_bindings(self);
+        let created = self.enter_realm(old_realm);
+        result?;
+        Ok(created)
     }
 
     /// Get the [`RootShape`].

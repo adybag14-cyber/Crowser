@@ -1337,3 +1337,7 @@ The arena still uses generational node IDs. A four-byte location describes a liv
 ### Raw bytes in JavaScript modules
 
 A byte module retains the response body and supplies an immutable Uint8Array as its default export. The loader keeps byte, text, CSS, JSON and JavaScript module maps distinct by URL and requested type. Text modules and scripts still interpret a leading UTF-8 byte order mark. Anonymous parenthesized classes in a default export receive their inferred constructor name before static initialization. A method or field with the same name can then replace it.
+
+### Separate JavaScript realms and module ownership
+
+ShadowRealm creates a JavaScript global and standard intrinsics without installing a DOM. An indirect evaluation uses the existing compilation policy, execution limits and current task. Callable wrappers convert the receiver, arguments and result one by one. Non-callable objects cannot cross through those wrappers. Initial syntax errors differ from exceptions thrown by executing code, including nested evaluation. Same-origin frame views have their own constructors. Each realm keeps its own imported module map. The loader uses the page’s normal fetch rules and borrows valid UTF-8 response bytes during compilation. These language semantics do not provide process isolation.

@@ -30,6 +30,7 @@ pub mod proxy;
 pub mod reflect;
 pub mod regexp;
 pub mod set;
+mod shadow_realm;
 pub mod string;
 pub mod symbol;
 pub mod typed_array;
@@ -398,6 +399,7 @@ pub(crate) fn set_default_global_bindings(context: &mut Context) -> JsResult<()>
 
     global_binding::<BuiltInFunctionObject>(context)?;
     global_binding::<OrdinaryObject>(context)?;
+    shadow_realm::install(context)?;
     global_binding::<Math>(context)?;
     global_binding::<Json>(context)?;
     global_binding::<Array>(context)?;
