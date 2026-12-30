@@ -80,6 +80,18 @@ impl ByteCompiler<'_> {
     /// A class declaration binds the resulting class object to it's identifier.
     /// A class expression leaves the resulting class object on the stack for following operations.
     pub(crate) fn compile_class(&mut self, class: ClassSpec<'_>, dst: Option<&Register>) {
+        self.compile_class_with_name(class, dst, Sym::EMPTY_STRING);
+    }
+
+    /// A default export can give a class an inferred name. Set it on
+    /// the constructor before evaluating static methods, fields or blocks
+    /// without creating a lexical binding for that inferred name.
+    pub(super) fn compile_class_with_name(
+        &mut self,
+        class: ClassSpec<'_>,
+        dst: Option<&Register>,
+        fallback: Sym,
+    ) {
         // 11.2.2 Strict Mode Code - <https://tc39.es/ecma262/#sec-strict-mode-code>
         //  - All parts of a ClassDeclaration or a ClassExpression are strict mode code.
         let strict = self.strict();
@@ -87,7 +99,7 @@ impl ByteCompiler<'_> {
 
         let class_name = class
             .name
-            .map_or(Sym::EMPTY_STRING, Identifier::sym)
+            .map_or(fallback, Identifier::sym)
             .to_js_string(self.interner());
 
         let outer_scope = self.push_declarative_scope(class.name_scope);

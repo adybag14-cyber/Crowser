@@ -23344,3 +23344,88 @@ fn detached_dom_records_keep_edited_text_handles_and_siblings_across_checkpoints
         json!([true, true, "changedtail", true, true, "π9", false])
     );
 }
+
+#[test]
+fn bytes_modules_keep_raw_octets_and_do_not_share_the_text_or_script_cache_entry() {
+    let out = json(&[
+        "eval",
+        "https://example.org/types",
+        "--html",
+        r#"<!doctype html>
+       <script type="module">
+         import first from "data:application/octet-stream,%EF%BB%BF%61%00%FF%80" with { type: "bytes" };
+         window.first=first;
+       </script>"#,
+        "--script",
+        r#"(async()=>{
+       const binary="data:application/octet-stream,%EF%BB%BF%61%00%FF%80";
+       const bytes=await import(binary,{with:{type:"bytes"}});
+       const text=await import(binary,{with:{type:"text"}});
+       const raw=Array.from(bytes.default);
+       const failures=[];
+       for(const operation of [
+         ()=>bytes.default.set([13],2),()=>bytes.default.buffer.transfer(),()=>bytes.default.buffer.resize(1)]){
+            try{operation()}catch(e){failures.push(e.name)}
+       }
+       const other=await import(binary,{with:{type:"bytes"}});
+       let failure;
+       try{await import(binary)}catch(e){failure=e.name}
+       return [raw,bytes.default instanceof Uint8Array,first===other.default,first[2],text.default.charCodeAt(0),failure,first.buffer.immutable,failures];
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            [239, 187, 191, 97, 0, 255, 128],
+            true,
+            true,
+            191,
+            97,
+            "TypeError",
+            true,
+            ["TypeError", "TypeError", "TypeError"]
+        ])
+    );
+}
+
+#[test]
+fn deferred_byte_imports_create_the_same_uint8array_as_eager_and_never_execute_the_payload() {
+    let out = json(&[
+        "eval",
+        "https://example.org/types",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(async()=>{
+       const url="data:text/javascript,globalThis.changed%3D42";
+       const ns=await import.defer(url,{with:{type:"bytes"}});
+       const eager=await import(url,{with:{type:"bytes"}});
+       const empty=await import("data:text/plain,",{with:{type:"bytes"}});
+       return [typeof changed,ns.default===eager.default,new TextDecoder().decode(ns.default),empty.default.length];
+    })()"#,
+    ]);
+    assert_eq!(out, json!(["undefined", true, "globalThis.changed=42", 0]));
+}
+
+#[test]
+fn default_class_expressions_infer_names_before_their_static_elements() {
+    let out = json(&[
+        "eval",
+        "https://example.org/types",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(async()=>{
+      const make=async code=>(await import("data:text/javascript,"+encodeURIComponent("export default ("+code+")"))).default;
+      const simple=await make("class {static captured=this.name}");
+      const method=await make("class {static name(){return 'kept'}}");
+      const field=await make("class {static ['name']='field'}");
+      const supplied=await make("class Specific {}");
+      return [simple.name,simple.captured,method.name(),field.name,supplied.name];
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!(["default", "default", "kept", "field", "Specific"])
+    );
+}

@@ -1333,3 +1333,7 @@ A checkpoint queues a snapshot of outstanding rejections for later delivery. The
 ### Detached DOM storage
 
 The arena still uses generational node IDs. A four-byte location describes a live index or a packed page position, with exceptional locations stored in a side table. Short text and comment records refer to consecutive UTF-8 end offsets within their page. Large strings and shared elements keep separate storage. Expanding a page for a read never mutates the packed representation. At a mutable task boundary the arena can release materialized read copies after 16 page fills. Any write restores the entire affected page before changing links or content.
+
+### Raw bytes in JavaScript modules
+
+A byte module retains the response body and supplies an immutable Uint8Array as its default export. The loader keeps byte, text, CSS, JSON and JavaScript module maps distinct by URL and requested type. Text modules and scripts still interpret a leading UTF-8 byte order mark. Anonymous parenthesized classes in a default export receive their inferred constructor name before static initialization. A method or field with the same name can then replace it.

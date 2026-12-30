@@ -89,9 +89,22 @@ impl ByteCompiler<'_> {
                     }
                     ExportDeclaration::DefaultAssignmentExpression(expr) => {
                         let function = self.register_allocator.alloc();
-                        self.compile_expr(expr, &function);
+                        let named_class = if let boa_ast::Expression::ClassExpression(class) =
+                            expr.flatten()
+                            && class.name().is_none()
+                        {
+                            self.compile_class_with_name(
+                                class.as_ref().into(),
+                                Some(&function),
+                                Sym::DEFAULT,
+                            );
+                            true
+                        } else {
+                            self.compile_expr(expr, &function);
+                            false
+                        };
 
-                        if expr.is_anonymous_function_definition() {
+                        if !named_class && expr.is_anonymous_function_definition() {
                             let default = self
                                 .interner()
                                 .resolve_expect(Sym::DEFAULT)

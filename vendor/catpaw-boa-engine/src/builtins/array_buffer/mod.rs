@@ -311,6 +311,29 @@ impl ArrayBuffer {
     /// Fixed unshared buffers allocate only the requested number of pages.
     pub const WASM_LIMIT: u64 = 64 * 1024 * 1024;
 
+    /// Create fixed, immutable host data before exposing any JavaScript
+    /// view. Byte modules use this allocation directly without calling a
+    /// script-overridable transfer or slice method.
+    pub fn immutable_bytes(
+        bytes: &[u8],
+        context: &mut Context,
+    ) -> JsResult<crate::object::builtins::JsArrayBuffer> {
+        let mut data = create_byte_data_block(bytes.len() as u64, None, context)?;
+        data.copy_from_slice(bytes);
+        let mut buffer = Self::from_data(data, JsValue::undefined());
+        buffer.immutable = true;
+        let obj = JsObject::from_proto_and_data_with_shared_shape(
+            context.root_shape(),
+            context
+                .intrinsics()
+                .constructors()
+                .array_buffer()
+                .prototype(),
+            buffer,
+        );
+        crate::object::builtins::JsArrayBuffer::from_object(obj.upcast())
+    }
+
     pub(crate) fn from_data(data: AlignedVec<u8>, detach_key: JsValue) -> Self {
         Self {
             data: Some(data),

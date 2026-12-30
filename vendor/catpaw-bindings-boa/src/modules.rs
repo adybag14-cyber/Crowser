@@ -22,6 +22,7 @@ enum ModuleType {
     JavaScript,
     Json,
     Text,
+    Bytes,
     Css,
 }
 
@@ -43,6 +44,7 @@ impl ModuleType {
             Some("json") => Ok(Self::Json),
             Some("css") => Ok(Self::Css),
             Some("text") => Ok(Self::Text),
+            Some("bytes") => Ok(Self::Bytes),
             Some(other) => Err(load_error(format!("Unsupported module type: {other}"))),
         }
     }
@@ -60,7 +62,7 @@ impl ModuleType {
             }
             Self::Json => catpaw_web::scripting::json_mime(&essence),
             Self::Css => essence == "text/css",
-            Self::Text => true,
+            Self::Text | Self::Bytes => true,
         }
     }
 }
@@ -294,10 +296,11 @@ impl PageModuleLoader {
     /// Fetches a module's source. Awaited inside the engine's job
     /// executor, which brings responses in while the imports of a module
     /// are all on their way.
-    async fn fetch(&self, base: &Url, url: &Url, kind: ModuleType) -> JsResult<String> {
+    async fn fetch(&self, base: &Url, url: &Url, kind: ModuleType) -> JsResult<Vec<u8>> {
         let destination = match kind {
             ModuleType::Json => "json",
             ModuleType::Text => "text",
+            ModuleType::Bytes => "bytes",
             ModuleType::Css => "style",
             ModuleType::JavaScript => "script",
         };
@@ -326,8 +329,7 @@ impl PageModuleLoader {
             catpaw_web::scripting::module_response_policy(&self.page, url, value);
         }
         // Modules are always UTF-8.
-        let text = String::from_utf8_lossy(&response.body);
-        Ok(text.strip_prefix('\u{FEFF}').unwrap_or(&text).to_string())
+        Ok(response.body)
     }
 }
 
@@ -340,18 +342,38 @@ impl PageModuleLoader {
         kind: ModuleType,
         context: &RefCell<&mut Context>,
     ) -> JsResult<Module> {
-        let text = self.fetch(base, url, kind).await.map_err(|e| {
+        let source = self.fetch(base, url, kind).await.map_err(|e| {
             self.remember_error((url.to_string(), kind), e, true, &mut context.borrow_mut())
         })?;
+        // Byte imports preserve the exact payload, including a leading
+        // byte order mark and malformed UTF-8. Decode text only on demand.
+        let text = |bytes: &[u8]| {
+            let decoded = String::from_utf8_lossy(bytes);
+            decoded
+                .strip_prefix('\u{FEFF}')
+                .unwrap_or(&decoded)
+                .to_owned()
+        };
         let module = match kind {
+            ModuleType::Bytes => {
+                let ctx = &mut **context.borrow_mut();
+                let block =
+                    boa_engine::builtins::array_buffer::ArrayBuffer::immutable_bytes(&source, ctx)?;
+                let bytes =
+                    boa_engine::object::builtins::JsUint8Array::from_array_buffer(block, ctx)?;
+                Module::from_value_as_default(bytes.into(), ctx)
+            }
             ModuleType::Json => {
+                let text = text(&source);
                 Module::parse_json(JsString::from(text.as_str()), &mut context.borrow_mut())?
             }
             ModuleType::Text => {
+                let text = text(&source);
                 let value = boa_engine::JsValue::from(JsString::from(text.as_str()));
                 Module::from_value_as_default(value, &mut context.borrow_mut())
             }
             ModuleType::Css => {
+                let text = text(&source);
                 let ctx = &mut **context.borrow_mut();
                 let sheet = rt::with_cx(ctx, |cx| {
                     if cx.page.workers.role().is_some() {
@@ -375,6 +397,7 @@ impl PageModuleLoader {
                 Module::from_value_as_default(value, ctx)
             }
             ModuleType::JavaScript => {
+                let text = text(&source);
                 self.prefetch_imports(url, &text);
                 let _span =
                     catpaw_web::profile::span_bytes("compile", || url.to_string(), text.len());
