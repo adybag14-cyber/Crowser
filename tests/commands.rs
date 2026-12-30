@@ -22733,3 +22733,125 @@ fn primitive_arguments_between_same_origin_windows_do_not_use_array_iteration() 
         ])
     );
 }
+
+#[test]
+fn scroll_timelines_report_typed_progress_and_live_view_ranges() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(()=>{
+    const box=document.createElement("div");
+    box.style.cssText="width:100px;height:100px;overflow:auto";
+    document.body.appendChild(box);
+    box.innerHTML="<div style='height:180px'></div><div style='height:40px'></div><div style='height:280px'></div>";
+    const child=box.children[1];
+    const s=new ScrollTimeline({source:box}),v=new ViewTimeline({subject:child,inset:"10px 20px"});
+    const list=[s instanceof AnimationTimeline, v instanceof ScrollTimeline,v.source===box,s.axis,s.duration.toString(),s.currentTime.value,v.startOffset.value,v.endOffset.value];
+    box.scrollTop=120;
+    list.push(s.currentTime.value,v.currentTime.value,v.getCurrentTime("entry").value,v.getCurrentTime("contain").value);
+    child.remove();
+    list.push(v.source,v.currentTime,new ScrollTimeline({source:null}).currentTime);
+    for(const fn of [()=>new ViewTimeline({subject:{}}),()=>new ScrollTimeline({axis:"auto"}),()=>new ViewTimeline({subject:box,inset:"1em"})]){
+        try{fn()}catch(e){list.push(e.name)}
+    }
+    return list;
+})()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true,
+            true,
+            true,
+            "block",
+            "100%",
+            0,
+            100,
+            210,
+            30,
+            2000.0 / 110.0,
+            50,
+            -2000.0 / 30.0,
+            null,
+            null,
+            null,
+            "TypeError",
+            "TypeError",
+            "TypeError"
+        ])
+    );
+}
+
+#[test]
+fn scroll_linked_effects_update_rendered_styles_before_frame_callbacks() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><style>#box{overflow:auto;width:100px;height:100px}#pad{height:500px}#target{width:20px;height:7px}</style><div id=box><div id=pad></div></div><div id=target></div>",
+        "--script",
+        r#"(async()=>{
+        const box=document.querySelector('#box'),target=document.querySelector('#target');
+        const driver=new ScrollTimeline({source:box});
+        const a=target.animate([{width:"40px"},{width:"120px"}],{timeline:driver,fill:"both"});
+        const frame=()=>new Promise(resolve=>requestAnimationFrame(()=>resolve(target.offsetWidth)));
+        const result=[a.timeline===driver,a.playState,a.currentTime.value,await frame()];
+        box.scrollTop=200;
+        result.push(await frame(),a.currentTime.value,a.effect.getComputedTiming().progress,
+            a.effect.getComputedTiming().duration.toString(),a.effect.getTiming().duration,
+            target.getAnimations()[0]===a);
+        a.pause();
+        box.scrollTop=300;
+        result.push(await frame(),a.playState,a.currentTime.value);
+        a.play();box.scrollTop=400;
+        result.push(await frame(),a.currentTime.value);
+        a.cancel();box.scrollTop=100;
+        result.push(await frame(),a.playState,a.currentTime,target.getAnimations().length);
+        return result;
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true, "running", 0, 40, 80, 50, 0.5, "100%", "auto", true, 80, "paused", 50, 100, 75,
+            20, "idle", null, 0
+        ])
+    );
+}
+
+#[test]
+fn scroll_timeline_axis_tracks_writing_mode_and_inactive_sources() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><div id=source style='width:100px;height:100px;overflow:scroll'><div style='width:500px;height:500px'></div></div>",
+        "--script",
+        r#"(()=>{
+        const source=document.getElementById("source");
+        const axes=["x","y","block","inline"].map(axis=>new ScrollTimeline({source,axis}));
+        const current=()=>axes.map(a=>a.currentTime?.value??null);
+        const out=[new ScrollTimeline().source===document.scrollingElement,
+            document.timeline instanceof DocumentTimeline,document.timeline.duration];
+        source.scrollLeft=80;source.scrollTop=200;
+        out.push(current());
+        source.style.writingMode="vertical-rl";
+        source.scrollLeft=-80;source.scrollTop=200;
+        out.push(current());
+        source.style.display="none";
+        out.push(current());
+        return out;
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true,
+            true,
+            null,
+            [20, 50, 50, 20],
+            [20, 50, 20, 50],
+            [null, null, null, null]
+        ])
+    );
+}

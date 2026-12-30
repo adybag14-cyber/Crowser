@@ -1305,3 +1305,7 @@ Plain object layouts record constants and register sources in property order. Te
 ### Synchronous operations and frame calls
 
 Argument setup shares its transfer and default-value operations with the general interpreter. A copied field can take the short path only when the read is an own data value with no side effects. A missed write guard may then restart the operation without running a getter twice. The local loop retains host polls and falls back for conversions or exhausted loop limits. Direct same-origin window calls copy primitive values in the same JavaScript agent. The object wrappers, document generation checks, origins and postMessage transfer mechanisms retain their previous behavior.
+
+### Scroll and view timelines
+
+The animation API exposes typed percentage progress for scroll and view timelines. Views use the closest scroll container in the requested axis, logical writing direction, the subject bounds, scroll padding and explicit insets. Disconnected and unscrollable sources have unresolved time. A private per-document sampler runs before animation frame callbacks and advances the native effect by seeking its existing style slot. It keeps weak animation references and schedules a frame on scroll, without a permanent animation timer. Named CSS timeline rules, complex transformed views and full timing behavior remain incomplete.

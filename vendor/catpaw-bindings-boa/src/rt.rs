@@ -6530,6 +6530,16 @@ fn motion_api(ctx: &mut Context) -> JsResult<JsObject> {
     let base = rt.constructors.borrow()[I::Event as usize]
         .clone()
         .ok_or_else(illegal_invocation)?;
+    let sampler = NativeFunction::from_copy_closure(|_, args, ctx| {
+        let value = arg(args, 0);
+        let callback = if value.is_null() {
+            None
+        } else {
+            Some(callback_from_js(value, CallbackKind::Function, ctx)?)
+        };
+        catpaw_web::event_loop::set_timeline_sampler(&runtime(ctx).page, callback);
+        Ok(JsValue::undefined())
+    });
     let args = [
         function(ctx, read, "effects", 0, false).into(),
         function(ctx, update, "seek", 5, false).into(),
@@ -6537,6 +6547,7 @@ fn motion_api(ctx: &mut Context) -> JsResult<JsObject> {
         function(ctx, create, "create", 5, false).into(),
         function(ctx, event_fields, "eventFields", 1, false).into(),
         base.into(),
+        function(ctx, sampler, "installSampler", 1, false).into(),
     ];
     let api = extension_call(ctx, include_str!("extensions/motion.js"), &args)?
         .as_object()
@@ -7740,7 +7751,8 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
                 view_api(ctx)?.get(JsString::from(key), ctx)?
             }
             "Animation" | "CSSAnimation" | "CSSTransition" | "AnimationEvent"
-            | "TransitionEvent" => motion_api(ctx)?.get(JsString::from(key), ctx)?,
+            | "TransitionEvent" | "AnimationTimeline" | "DocumentTimeline" | "ScrollTimeline"
+            | "ViewTimeline" => motion_api(ctx)?.get(JsString::from(key), ctx)?,
             key if TRACK_TYPES.contains(&key) => tracks_api(ctx)?.get(JsString::from(key), ctx)?,
             key if STREAM_NAMES.contains(&key) => stream_api(ctx)?.get(JsString::from(key), ctx)?,
             _ => legacy_constructor(ctx, key)?,
@@ -7925,6 +7937,10 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
     if matches!(realm, Realm::Window) {
         for key in [
             "Animation",
+            "AnimationTimeline",
+            "DocumentTimeline",
+            "ScrollTimeline",
+            "ViewTimeline",
             "CSSAnimation",
             "CSSTransition",
             "AnimationEvent",

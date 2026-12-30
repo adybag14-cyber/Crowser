@@ -1,4 +1,4 @@
-(read, update, clock, create, fields, BaseEvent) => {
+(read, update, clock, create, fields, BaseEvent, installSampler) => {
   "use strict";
   const created=new WeakMap();
   function init(obj, options, transition) {
@@ -36,10 +36,211 @@
   const token=Symbol(), targets=new WeakMap(), states=new WeakMap();
   let sequence=0;
   const keyframes=new WeakMap();
-  const timeline={
-    get currentTime(){return clock();},
+  const timelines=new WeakMap();
+  function timelineState(object) {
+    const s=timelines.get(object);
+    if(!s) throw new TypeError("A timeline is required");
+    return s;
+  }
+  function timelineAxis(value="block"){
+    const axis=String(value);
+    if(!["block","inline","x","y"].includes(axis)) throw new TypeError("Invalid scroll axis");
+    return axis;
+  }
+  function dictionary(value) {
+    if(value!=null && Object(value)!==value)throw new TypeError("Expected an options dictionary");
+    return value??{};
+  }
+  function element(value) {
+    // Accept DOM elements from another realm too.
+    if(value==null)throw new TypeError("Expected an element");
+    Element.prototype.hasAttribute.call(value,"");
+    return value;
+  }
+  function axesOf(style,axis) {
+    const mode=style.writingMode||"horizontal-tb";
+    const vertical=mode!=="horizontal-tb";
+    const x=axis==="x" || (axis==="block"&&vertical) || (axis==="inline"&&!vertical);
+    const backwards=x?(vertical?mode.endsWith("-rl"):style.direction==="rtl"):
+      vertical && ((mode==="sideways-lr")!==(style.direction==="rtl"));
+    return {x,backwards};
+  }
+  function scrolling(node,style,x) {
+    if(style.display==="none"||style.display==="contents"||style.display==="inline")return false;
+    if(node===node.ownerDocument.scrollingElement)return true;
+    return ["auto","scroll","hidden","overlay"].includes(x?style.overflowX:style.overflowY);
+  }
+  function sourceFor(s){
+    if(!s.subject)return s.source;
+    const target=s.subject;
+    if(!target.isConnected)return null;
+    const own=getComputedStyle(target);
+    if(own.display==="none"||own.display==="contents")return null;
+    const root=target.ownerDocument.scrollingElement;
+    for(let el=target.parentElement??target.getRootNode().host;el;
+        el=el.parentElement??el.getRootNode().host){
+      const style=getComputedStyle(el);
+      if(style.display==="none") return null;
+      if(el===root)return root;
+      if(scrolling(el,style,axesOf(style,s.axis).x))return el;
+    }
+    return null;
+  }
+  function parseInset(option="auto"){
+    const values=typeof option==="string"?option.trim().split(/\s+/):
+      option!=null && typeof option[Symbol.iterator]==="function"?Array.from(option):[];
+    if(values.length===0||values.length>2)throw new TypeError("Expected one or two insets");
+    const result=values.map(v=>{
+      if(v instanceof CSSUnitValue){
+        if(v.unit==="percent")return [v.value,"%"];
+        if(v.unit==="px")return [v.value,"px"];
+        try{return [v.to("px").value,"px"];}catch{}
+        throw new TypeError("Inset must be an absolute length or a percentage");
+      }
+      const text=String(v).toLowerCase();
+      if(text==="auto")return null;
+      const m=/^([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)(px|%|pt|pc|mm|cm|in|q)?$/.exec(text);
+      if(!m||!Number.isFinite(+m[1])||(!m[2]&&+m[1]!==0))
+        throw new TypeError("Invalid view timeline inset");
+      if(!m[2]||m[2]==="px"||m[2]==="%")return [+m[1],m[2]||"px"];
+      return [new CSSUnitValue(+m[1],m[2]).to("px").value,"px"];
+    });
+    if(result.length===1)result.push(result[0]);
+    return result;
+  }
+  function insetPixels(v,property,length) {
+    if(!v){
+      const number=parseFloat(property);
+      if(!Number.isFinite(number))return 0;
+      return property.endsWith("%")?number*length/100:number;
+    }
+    return v[1]==="%"?v[0]*length/100:v[0];
+  }
+  function metrics(s){
+    const el=sourceFor(s);
+    if(!el?.isConnected)return null;
+    const style=getComputedStyle(el);
+    const {x,backwards}=axesOf(style,s.axis);
+    if(!scrolling(el,style,x))return null;
+    const root=el===el.ownerDocument.scrollingElement;
+    const port=x?el.clientWidth:el.clientHeight;
+    const range=(x?el.scrollWidth:el.scrollHeight)-port;
+    if(port<=0||range<=0)return null;
+    const pos=Math.abs(x?el.scrollLeft:el.scrollTop);
+    const scroll=[0,range];
+    if(!s.subject)return {pos,scroll,normal:scroll};
+    const rect=s.subject.getBoundingClientRect();
+    const start=x?"Left":"Top",end=x?"Right":"Bottom";
+    const inset=(i,key)=>insetPixels(s.inset[i],style["scrollPadding"+key],port);
+    const leading=inset(0,backwards?end:start);
+    const trailing=inset(1,backwards?start:end);
+    const base=root?0:(x?el.getBoundingClientRect().left+el.clientLeft:el.getBoundingClientRect().top+el.clientTop);
+    const subject=pos+(backwards?base+port-(x?rect.right:rect.bottom):(x?rect.left:rect.top)-base);
+    const size=x?rect.width:rect.height;
+    const first=subject-port+trailing,last=subject+size-leading;
+    const a=subject-leading,b=first+size;
+    const lo=Math.min(a,b),hi=Math.max(a,b);
+    const cover=[first,last];
+    return {pos,scroll,cover,normal:cover,contain:[lo,hi],entry:[first,lo],exit:[hi,last],
+      "entry-crossing":[first,b],"exit-crossing":[a,last]};
+  }
+  function progress(object,range="normal"){
+    const state=timelineState(object);
+    if(!state.axis)return clock()-state.origin;
+    const m=metrics(state);
+    const key=String(range)||"normal";
+    if(!m || !Object.prototype.hasOwnProperty.call(m,key) || !Array.isArray(m[key]))return null;
+    const [a,b]=m[key];
+    return b===a?null:CSS.percent(100*(m.pos-a)/(b-a));
+  }
+  class AnimationTimeline {
+    constructor(key,s) {
+      if(key!==token)throw new TypeError("Illegal constructor");
+      timelines.set(this,s);
+    }
+    get currentTime(){return progress(this);}
+    getCurrentTime(range="normal"){return progress(this,range);}
+    get duration(){return timelineState(this).axis?CSS.percent(100):null;}
+    get [Symbol.toStringTag](){return "AnimationTimeline";}
+  }
+  class DocumentTimeline extends AnimationTimeline {
+    constructor(options={}){
+      const origin=Number(dictionary(options).originTime??0);
+      if(!Number.isFinite(origin))throw new TypeError("A finite origin is required");
+      super(token,{origin});
+    }
     get [Symbol.toStringTag](){return "DocumentTimeline";}
-  };
+  }
+  class ScrollTimeline extends AnimationTimeline {
+    constructor(options={},settings){
+      if(options===token){super(token,settings);return;}
+      const opts=dictionary(options);
+      const axis=timelineAxis(opts.axis),raw=opts.source;
+      const source=raw===undefined?document.scrollingElement:raw===null?null:element(raw);
+      super(token,{source,axis});
+    }
+    get source(){return sourceFor(timelineState(this));}
+    get axis(){return timelineState(this).axis;}
+    get [Symbol.toStringTag](){return "ScrollTimeline";}
+  }
+  class ViewTimeline extends ScrollTimeline {
+    constructor(options){
+      const opts=dictionary(options);
+      const axis=timelineAxis(opts.axis),inset=parseInset(opts.inset),subject=element(opts.subject);
+      super(token,{axis,inset,subject});
+    }
+    get subject(){return timelineState(this).subject;}
+    get startOffset(){const m=metrics(timelineState(this));return m?CSS.px(m.cover[0]):null;}
+    get endOffset(){const m=metrics(timelineState(this));return m?CSS.px(m.cover[1]):null;}
+    get [Symbol.toStringTag](){return "ViewTimeline";}
+  }
+  const timeline=new DocumentTimeline();
+  // The rendering loop visits live scroll-driven animations before
+  // author frame callbacks. It does not poll when the page is idle.
+  const driven=new Set();
+  function sampleOne(a,force=false){
+    const s=state(a);
+    if(s.idle||!s.driven||s.sampling)return;
+    s.sampling=true;
+    try{
+      const progress=s.driver.currentTime;
+      const time=s.frozen??(progress==null?null:progress.value-s.offset);
+      s.percent=time;
+      if(force||time!==s.lastApplied){
+        const ms=time==null?0:time*limit(s)/100;
+        if(Number.isFinite(ms)) {
+          update(s.target,s.slot,false,ms,true,true);
+          s.lastApplied=time;
+        }
+      }
+    }finally{s.sampling=false;}
+  }
+  function sampleAll(){
+    for(const ref of [...driven]){
+      const handle=ref.deref();
+      if(!handle || state(handle).idle || !state(handle).driven){driven.delete(ref);continue;}
+      sampleOne(handle);
+    }
+    if(!driven.size)installSampler(null);
+  }
+  function attach(a,driver){
+    const s=state(a);
+    if(s.reference)driven.delete(s.reference);
+    s.driver=driver;
+    s.driven=!!timelines.get(driver)?.axis;
+    if(s.driven){
+      s.offset=0;s.frozen=null;s.percent=null;s.hold=null;s.lastApplied=undefined;
+      s.reference=new WeakRef(a);
+      driven.add(s.reference);
+      if(driven.size===1)installSampler(sampleAll);
+      sampleOne(a,true);
+    }else if(!driven.size)installSampler(null);
+  }
+  function percentage(value){
+    if(!(value instanceof CSSUnitValue) || value.unit!=="percent" || !Number.isFinite(value.value))
+      throw new DOMException("Expected a percentage time","NotSupportedError");
+    return value.value;
+  }
   function state(a){
     const s=states.get(a);
     if(!s) throw new TypeError("Illegal invocation");
@@ -76,12 +277,16 @@
       });
     }
     getTiming(){
-      const {delay,duration,iterations,fill,direction,easing}=state(this.owner);
-      return {delay,duration,iterations,iterationStart:0,endDelay:0,fill,direction,easing};
+      const s=state(this.owner);
+      const {delay,duration,iterations,fill,direction,easing}=s;
+      return {delay,duration:s.autoDuration?"auto":duration,iterations,iterationStart:0,endDelay:0,fill,direction,easing};
     }
     getComputedTiming(){
+      const s=state(this.owner);
       const t=this.getTiming();
-      const localTime=this.owner.currentTime;
+      const exposed=this.owner.currentTime;
+      const localTime=s.driven&&exposed!=null?exposed.value*limit(s)/100:exposed;
+      t.duration=s.duration;
       const activeDuration=t.duration*t.iterations;
       const endTime=Math.max(0,t.delay+activeDuration);
       const n=localTime==null?null:Math.min(t.iterations,Math.max(0,(localTime-t.delay)/t.duration));
@@ -93,6 +298,11 @@
         (t.direction==="alternate" && currentIteration%2===1) ||
         (t.direction==="alternate-reverse" && currentIteration%2===0);
       if (progress!==null && reflected) progress=1-progress;
+      if(s.driven){
+        const pct=value=>CSS.percent(endTime>0?value*100/endTime:0);
+        return {...t,duration:pct(t.duration),localTime:exposed,activeDuration:pct(activeDuration),
+          endTime:pct(endTime),currentIteration:progress===null?null:currentIteration,progress};
+      }
       return {...t,localTime,activeDuration,endTime,currentIteration:progress===null?null:currentIteration,progress};
     }
     get [Symbol.toStringTag](){return "KeyframeEffect";}
@@ -105,24 +315,59 @@
       states.set(this,s);this.id="";
     }
     get effect(){return state(this).effect;}
-    get timeline(){return timeline;}
-    get startTime(){const s=state(this);return s.hold!==null||s.idle?null:s.start;}
+    get timeline(){return state(this).driver??timeline;}
+    set timeline(value){
+      const s=state(this);
+      if(value===this.timeline)return;
+      if(!timelines.has(value))throw new TypeError("Expected an animation timeline");
+      if(s.transition)throw new DOMException("Cannot change a CSS transition timeline","NotSupportedError");
+      const before=this.currentTime;
+      const time=s.driven&&before!=null?before.value*limit(s)/100:before;
+      attach(this,value);
+      if(!s.driven&&!s.idle)send(this,time??0,false,true);
+    }
+    get startTime(){
+      const s=state(this);
+      if(s.idle)return null;
+      if(s.driven)return s.frozen===null?CSS.percent(s.offset):null;
+      return s.hold!==null?null:s.start-(timelineState(this.timeline).origin??0);
+    }
     set startTime(value){
+      const s=state(this);
+      if(s.driven&&value!==null){
+        s.offset=percentage(value);s.frozen=null;s.idle=false;sampleOne(this,true);return;
+      }
       if (value===null) this.pause();
-      else send(this, clock()-Number(value),false,state(this).hold!==null);
+      else send(this, this.timeline.currentTime-Number(value),false,state(this).hold!==null);
     }
     get currentTime(){
       const s=state(this);
       if (s.idle) return null;
+      if(s.driven){
+        sampleOne(this);
+        return s.percent===null?null:CSS.percent(s.percent);
+      }
       return s.hold??Math.min(limit(s),clock()-s.start);
     }
     set currentTime(value){
       if(value===null) {this.cancel();return;}
-      send(this,Number(value),state(this).hold!==null);
+      const s=state(this);
+      if(s.driven){
+        const n=percentage(value);
+        if(s.frozen!==null)s.frozen=n;
+        else s.offset=(s.driver.currentTime?.value??0)-n;
+        s.idle=false;sampleOne(this,true);
+        return;
+      }
+      send(this,Number(value),s.hold!==null);
     }
     get playState(){
       const s=state(this);
       if (s.idle) return "idle";
+      if(s.driven){
+        if(s.frozen!==null)return "paused";
+        return (this.currentTime?.value??0)>=100?"finished":"running";
+      }
       if (s.hold!==null) return "paused";
       return this.currentTime>=limit(s)?"finished":"running";
     }
@@ -136,7 +381,7 @@
             if (s.tick!==tick) return;
             if(s.idle) {s.tick=null;reject(new DOMException("Animation canceled","AbortError"));return;}
             if(this.playState==="finished") {s.tick=null;resolve(this);this.dispatchEvent(new Event("finish"));return;}
-            if(s.hold===null) requestAnimationFrame(tick);
+            if(s.driven?s.frozen===null:s.hold===null)requestAnimationFrame(tick);
           };
           s.tick=tick;
           queueMicrotask(tick);
@@ -144,9 +389,20 @@
       }
       return s.finished;
     }
-    pause(){send(this,this.currentTime??0,true,true);}
+    pause(){
+      const s=state(this);
+      if(s.driven){s.frozen=this.currentTime?.value??0;sampleOne(this,true);return;}
+      send(this,this.currentTime??0,true,true);
+    }
     play(){
       const s=state(this);
+      if(s.driven){
+        if(s.idle){s.idle=false;attach(this,s.driver);}
+        if(s.frozen!==null)s.offset=(s.driver.currentTime?.value??0)-s.frozen;
+        s.frozen=null;sampleOne(this,true);
+        if(s.tick)queueMicrotask(s.tick);
+        return;
+      }
       const restart=this.playState==="finished"||s.idle;
       const wasPaused=s.hold!==null;
       if(restart) s.finished=null;
@@ -156,11 +412,17 @@
     finish(){
       const end=limit(state(this));
       if(!Number.isFinite(end)) throw new DOMException("The animation repeats indefinitely","InvalidStateError");
-      send(this,end,false);
+      if(state(this).driven)this.currentTime=CSS.percent(100);
+      else send(this,end,false);
       state(this).tick?.();
     }
     cancel(){
       if (state(this).idle) return;
+      const s=state(this);
+      if(s.reference){
+        driven.delete(s.reference);
+        if(!driven.size)installSampler(null);
+      }
       send(this,null,false);
       state(this).tick?.();
       this.dispatchEvent(new Event("cancel"));
@@ -264,10 +526,16 @@
   function animate(input,options={}) {
     const items=frames(input);
     const opts=typeof options==="number"?{duration:options}:options??{};
-    const duration=opts.duration===undefined||opts.duration==="auto"?0:Number(opts.duration);
+    const driver=opts.timeline===undefined?timeline:opts.timeline;
+    if(!timelines.has(driver))throw new TypeError("Expected an animation timeline");
+    const driven=!!timelineState(driver).axis;
+    const autoDuration=opts.duration===undefined||opts.duration==="auto";
+    const duration=autoDuration?(driven?1000:0):Number(opts.duration);
     const delay=Number(opts.delay??0),iterations=Number(opts.iterations??1);
     if(!Number.isFinite(duration)||duration<0||!Number.isFinite(delay)||!(iterations>=0))
       throw new TypeError("Invalid animation timing");
+    if(driven&&!Number.isFinite(iterations))
+      throw new TypeError("A scroll-linked effect needs finite iterations");
     const direction=String(opts.direction??"normal");
     const composite=String(opts.composite??"replace");
     const iterationComposite=String(opts.iterationComposite??"replace");
@@ -300,13 +568,15 @@
     const serial=++sequence;
     if(!create(this,serial,blocks,style.cssText,iterationComposite==="accumulate"))throw new DOMException("An animation requires a styled target","InvalidStateError");
     if(!keyframes.has(this))keyframes.set(this,new Map());
-    const record={frames:items,serial,easing,duration,iterations,fill,delay,direction,composite,iterationComposite};
+    const record={frames:items,serial,easing,duration,iterations,fill,delay,direction,composite,iterationComposite,autoDuration:driven&&autoDuration};
     keyframes.get(this).set(serial,record);
     list(this,false);
     const animation=targets.get(this)?.get("script/"+serial);
     if(!animation) throw new DOMException("Animation could not be started","InvalidStateError");
+    if(driver!==timeline)attach(animation,driver);
     animation.id=String(opts.id??"");
     return animation;
   }
-  return {Animation,CSSAnimation,CSSTransition,AnimationEvent,TransitionEvent,timeline,list,animate};
+  return {AnimationTimeline,DocumentTimeline,ScrollTimeline,ViewTimeline,
+    Animation,CSSAnimation,CSSTransition,AnimationEvent,TransitionEvent,timeline,list,animate};
 }

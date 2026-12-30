@@ -258,6 +258,9 @@ const FRAME_MS: f64 = 1000.0 / 60.0;
 pub struct RafState {
     next_id: u32,
     callbacks: Vec<(u32, Callback)>,
+    // Installed only while a realm has scroll-linked effects. Never keep
+    // an outstanding timer solely because a timeline is attached.
+    timeline_sampler: Option<Callback>,
     /// When the next frame runs, if anything is waiting for it.
     deadline: Option<f64>,
     /// Callbacks of the frame being run that were cancelled before their turn.
@@ -281,6 +284,22 @@ pub(crate) fn request_frame(page: &PageState) {
     if raf.deadline.is_none() {
         let now = page.clock.peek();
         raf.deadline = Some(((now / FRAME_MS).floor() + 1.0) * FRAME_MS);
+    }
+}
+
+/// Register the binding's private frame sampler. It uses weak references
+/// to animations and releases this callback when the last one goes away.
+pub fn set_timeline_sampler(page: &PageState, callback: Option<Callback>) {
+    let active = callback.is_some();
+    page.raf.borrow_mut().timeline_sampler = callback;
+    if active {
+        request_frame(page);
+    }
+}
+
+pub(crate) fn scroll_timeline_changed(page: &PageState) {
+    if page.raf.borrow().timeline_sampler.is_some() {
+        request_frame(page);
     }
 }
 
@@ -326,6 +345,14 @@ fn run_frame_callbacks(cx: &mut Cx<'_>) {
     };
     crate::autofocus::flush(cx);
     crate::layout::advance_scrolls(cx);
+    // End the borrow before invoking code that might schedule another
+    // frame or cancel the last effect during a style or geometry read.
+    let sampler = cx.page.raf.borrow().timeline_sampler.clone();
+    if let Some(sampler) = sampler
+        && let Err(error) = cx.script.call(&sampler, &Value::Window, &[])
+    {
+        cx.report_exception(&error);
+    }
     let scripted = !callbacks.is_empty();
     let timestamp = Value::Number(cx.page.clock.peek());
     for (id, callback) in callbacks {

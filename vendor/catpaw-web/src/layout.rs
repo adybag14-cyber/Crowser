@@ -1226,6 +1226,7 @@ fn apply_scroll(page: &PageState, node: NodeId, root: bool, target: (f32, f32)) 
     page.layouts
         .scroll_version
         .set(page.layouts.scroll_version.get() + 1);
+    crate::event_loop::scroll_timeline_changed(page);
     scroll_event(page, node, root);
 }
 
