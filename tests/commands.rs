@@ -21751,3 +21751,60 @@ fn wide_call_operands_and_async_frames_share_return_semantics() {
     ]);
     assert_eq!(actual, json!([773, 40, 39, 40]));
 }
+
+#[test]
+fn detached_subtrees_keep_handles_ranges_and_listener_identity() {
+    let proc=Command::new(env!("CARGO_BIN_EXE_crowser"))
+        .env("CATPAW_RENDER_STATS","1")
+        .args(["eval","--html","<main></main>","--script",r#"
+         (async()=>{
+           const host=document.querySelector('main');
+           const markup=i=>Array.from({length:640},(_,k)=>'<section data-x="'+k+'"><b>'+i+'-'+k+'</b><!--end--><i>label</i></section>').join('');
+           host.innerHTML=markup(1);
+           const list=host.querySelectorAll('section'), kept=list[531], focus=kept.firstChild.firstChild;
+           const meta=new WeakMap([[kept,17]]);
+           let clicks=0; kept.addEventListener('click',()=>clicks++);
+           let records;
+           const observer=new MutationObserver(entries=>{records=entries;observer.disconnect()});
+           observer.observe(host,{childList:true});
+           host.replaceChildren();
+           const range=document.createRange();range.selectNodeContents(focus);
+           await new Promise(done=>setTimeout(done,0));
+           host.innerHTML=markup(2);
+           const text=list[534].firstChild.firstChild;
+           const out=[list.length,meta.get(list[531]),records[0].removedNodes[531]===kept,kept.firstChild.firstChild===focus,
+             range.toString(),text.data,kept.lastChild.previousSibling.data,host.children[531]!==kept];
+           host.appendChild(kept);
+           kept.firstChild.textContent="restored";
+           kept.setAttribute("data-x","new");
+           kept.click();
+           out.push(host.lastElementChild===kept,clicks,kept.textContent,focus.data,host.children[531].getAttribute("data-x"));
+           return out;
+         })()
+        "#]).output().unwrap();
+    assert!(
+        proc.status.success(),
+        "{}",
+        String::from_utf8_lossy(&proc.stderr)
+    );
+    let out: serde_json::Value = serde_json::from_slice(&proc.stdout).unwrap();
+    assert_eq!(
+        out,
+        json!([
+            640,
+            17,
+            true,
+            true,
+            "1-531",
+            "1-534",
+            "end",
+            true,
+            true,
+            1,
+            "restoredlabel",
+            "1-531",
+            "531"
+        ])
+    );
+    assert!(String::from_utf8_lossy(&proc.stderr).contains("detached nodes packed"));
+}

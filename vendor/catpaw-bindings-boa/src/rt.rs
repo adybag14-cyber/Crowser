@@ -1068,19 +1068,33 @@ impl Runtime {
         let protos = self.protos.borrow();
         let before = nodes.len();
         nodes.retain(|&id, slot| {
-            if !slot.cache.is_empty() || !dom.contains(id) || dom.is_connected(id) {
+            // A later wrapper sweep can reach an entire batch of packed
+            // subtrees. Inspect their element data in place. Recreating every
+            // page simply to discard a wrapper defeats the storage savings.
+            if !slot.cache.is_empty() || !dom.contains(id) {
                 return true;
             }
-            match dom.kind(id) {
-                catpaw_dom::NodeKind::Element(el)
-                    if el.is_html()
-                        && el.custom_element_state == catpaw_dom::CustomElementState::Undefined
-                        && !el.local_name().contains('-')
-                        && el.is_value.is_none()
-                        && !el.has_attr("is")
-                        && el.shadow_root.is_none() => {}
-                catpaw_dom::NodeKind::Text(_) | catpaw_dom::NodeKind::Comment(_) => {}
-                _ => return true,
+            let packed = dom.is_packed_detached(id);
+            if !packed && dom.is_connected(id) {
+                return true;
+            }
+            if let Some(el) = dom.element(id) {
+                if !el.is_html()
+                    || el.custom_element_state != catpaw_dom::CustomElementState::Undefined
+                    || el.local_name().contains('-')
+                    || el.is_value.is_some()
+                    || el.has_attr("is")
+                    || el.shadow_root.is_some()
+                {
+                    return true;
+                }
+            } else if !packed
+                && !matches!(
+                    dom.kind(id),
+                    catpaw_dom::NodeKind::Text(_) | catpaw_dom::NodeKind::Comment(_)
+                )
+            {
+                return true;
             }
             let Some(iface) = slot.wrapper.downcast_ref::<NodeWrapper>().map(|w| w.iface) else {
                 return true;
@@ -1088,7 +1102,7 @@ impl Runtime {
             let evict = protos[iface as usize]
                 .as_ref()
                 .is_some_and(|proto| slot.wrapper.is_disposable_host_wrapper(proto));
-            if evict {
+            if evict && !packed {
                 dom.share_detached_attributes(id);
             }
             !evict
@@ -1113,6 +1127,19 @@ impl Runtime {
         release_roots();
         ctx.clear_kept_objects();
         self.trim_node_wrappers();
+        if let Ok(mut dom) = self.page.dom.try_borrow_mut() {
+            let count = dom.compact_detached();
+            if count > 0 && std::env::var_os("CATPAW_RENDER_STATS").is_some_and(|v| v != "0") {
+                let (active, packed, expanded, entries) = dom.storage_counts();
+                eprintln!(
+                    "[render] {count} detached nodes packed, {} arena nodes",
+                    dom.len()
+                );
+                eprintln!(
+                    "[storage] active={active} packed={packed} expanded={expanded} pooled={entries}"
+                );
+            }
+        }
         if self.objects.borrow().len() >= self.sweep_at.get() {
             self.sweep(ctx);
         }

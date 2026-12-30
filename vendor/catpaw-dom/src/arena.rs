@@ -8,7 +8,10 @@
 
 use markup5ever::interface::QuirksMode;
 use markup5ever::{LocalName, Namespace, QualName, ns};
-use slotmap::{SlotMap, new_key_type};
+use slotmap::new_key_type;
+#[path = "node_store.rs"]
+mod node_store;
+use node_store::NodeStore;
 use url::Url;
 
 new_key_type! {
@@ -43,10 +46,10 @@ impl Attr {
 
 /// Element attributes are mutable during parsing. Detached elements can
 /// share an identical ordered list without sharing mutable DOM state.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Attributes(AttributeStorage);
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum AttributeStorage {
     Local(Vec<Attr>),
     Shared(std::sync::Arc<Vec<Attr>>),
@@ -160,7 +163,7 @@ impl AttributePool {
 /// Optional relationships and custom element data. Text nodes share the
 /// arena stride with elements, so none of these fields belongs in every
 /// slot. Ordinary elements read the default without allocating a box.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ElementExtras {
     /// For `<template>`: the DocumentFragment holding the template contents.
     pub template_contents: Option<NodeId>,
@@ -197,7 +200,7 @@ impl std::ops::DerefMut for ElementData {
 }
 
 /// Element-specific node data.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ElementData {
     pub name: QualName,
     pub attrs: Attributes,
@@ -543,7 +546,7 @@ pub struct Dom {
     blocked_style_attrs: std::collections::HashSet<NodeId>,
     /// Fast negative check. Inert or removed animations are filtered when sampled.
     svg_animations: bool,
-    nodes: SlotMap<NodeId, Node>,
+    nodes: NodeStore,
     detached_attrs: AttributePool,
     manual_slots: std::collections::HashMap<NodeId, Vec<NodeId>>,
     pub(crate) disabled_shadow: std::collections::HashSet<String>,
@@ -568,7 +571,7 @@ impl Default for Dom {
 impl Dom {
     /// Creates an arena containing one empty Document node.
     pub fn new() -> Self {
-        let mut nodes = SlotMap::with_key();
+        let mut nodes = NodeStore::new();
         let document = nodes.insert(Node::new(NodeKind::Document(Box::default())));
         nodes[document].owner = document;
         Self {
@@ -742,7 +745,7 @@ impl Dom {
     }
 
     pub fn element(&self, id: NodeId) -> Option<&ElementData> {
-        self.nodes.get(id).and_then(Node::as_element)
+        self.nodes.element(id)
     }
 
     /// Non-semantic wrappers do not interrupt the relationship between
@@ -881,7 +884,7 @@ impl Dom {
     }
 
     pub fn is_element(&self, id: NodeId) -> bool {
-        self.nodes.get(id).is_some_and(Node::is_element)
+        self.element(id).is_some()
     }
 
     /// True if `id` is an HTML element with the given local name.
@@ -1572,6 +1575,26 @@ impl Dom {
     pub fn detach(&mut self, id: NodeId) {
         self.unlink(id);
         self.set_tree_root(id, id);
+        self.nodes.detached(id);
+    }
+
+    /// Change only the backing storage of disconnected nodes. The next
+    /// access can reconstitute a fully linked tree with the original IDs.
+    /// Called at task boundaries, outside mutation and style traversal.
+    pub fn compact_detached(&mut self) -> usize {
+        self.nodes.compact(self.document)
+    }
+
+    /// Packed records are detached elements, comments or text. An actual
+    /// change always restores the page before changing its first link.
+    pub fn is_packed_detached(&self, id: NodeId) -> bool {
+        self.nodes.is_packed(id)
+    }
+
+    /// Diagnostic counts for active, packed and materialized nodes and
+    /// the number of distinct entries in the detached element pool.
+    pub fn storage_counts(&self) -> (usize, usize, usize, usize) {
+        self.nodes.counts()
     }
 
     /// Update only the moved light tree, never a host's separate roots.
@@ -1890,6 +1913,101 @@ impl Iterator for Ancestors<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_subtrees_preserve_links_identity_and_mutation_journal() {
+        let mut dom = Dom::new();
+        let doc = dom.document();
+        let host = dom.create_html_element("article", vec![]);
+        dom.append_child(doc, host);
+        let mut roots = Vec::new();
+        for i in 0..640 {
+            let root = dom.create_html_element("div", vec![Attr::html("class", "card")]);
+            let label = dom.create_html_element("label", vec![]);
+            let data = dom.create_text(format!("item {i}"));
+            let note = dom.create_comment("note");
+            let end = dom.create_cdata("last");
+            dom.append_child(host, root);
+            dom.append_child(root, label);
+            dom.append_child(label, data);
+            dom.append_child(root, note);
+            dom.append_child(root, end);
+            dom.detach(root);
+            roots.push((root, label, data, note, end));
+        }
+        let n = dom.len();
+        let before = dom.version();
+        assert_eq!(dom.compact_detached(), 640 * 5);
+        let counts = dom.storage_counts();
+        for &(root, _, data, _, _) in &roots {
+            assert!(dom.is_packed_detached(root));
+            assert_eq!(dom.element(root).unwrap().attr("class"), Some("card"));
+            assert!(dom.element(data).is_none());
+        }
+        assert_eq!(counts.2, 0);
+        assert_eq!(dom.storage_counts(), counts);
+        assert_eq!(dom.version(), before);
+        assert_eq!(dom.len(), n);
+        for (i, &(root, label, data, note, end)) in roots.iter().enumerate().step_by(17) {
+            assert_eq!(dom.root_of(data), root);
+            assert_eq!(dom.owner_document(label), doc);
+            assert_eq!(dom.children(root).collect::<Vec<_>>(), [label, note, end]);
+            assert_eq!(dom.node(data).as_text(), Some(format!("item {i}").as_str()));
+            assert_eq!(dom.node(end).prev_sibling(), Some(note));
+            assert_eq!(dom.node(note).next_sibling(), Some(end));
+            assert_eq!(dom.node(label).parent(), Some(root));
+            assert!(dom.node(end).cdata);
+            assert_eq!(dom.attr(root, "class"), Some("card"));
+        }
+        assert_eq!(dom.version(), before);
+        let (first, _, text, _, _) = roots[1];
+        dom.append_child(host, first);
+        dom.node_mut(first).as_element_mut().unwrap().set_attr(
+            QualName::new(None, ns!(), LocalName::from("class")),
+            "edited",
+        );
+        assert_eq!(dom.attr(first, "class"), Some("edited"));
+        assert_eq!(dom.attr(roots[2].0, "class"), Some("card"));
+        assert_eq!(dom.attr(roots[511].0, "class"), Some("card"));
+        assert_eq!(dom.root_of(text), doc);
+        let stale = roots[527];
+        dom.remove_subtree(stale.0);
+        let replacement = dom.create_text("replacement");
+        assert!(!dom.contains(stale.0));
+        assert!(dom.get(stale.2).is_none());
+        assert_ne!(stale.2, replacement);
+        assert_eq!(dom.node(roots[526].2).as_text(), Some("item 526"));
+    }
+
+    #[test]
+    fn reattached_duplicate_and_large_detachments_keep_their_links() {
+        let mut dom = Dom::new();
+        let doc = dom.document();
+        let host = dom.create_html_element("main", vec![]);
+        dom.append_child(doc, host);
+        let huge = dom.create_html_element("aside", vec![]);
+        dom.append_child(host, huge);
+        for _ in 0..300 {
+            let text = dom.create_text("z");
+            dom.append_child(huge, text);
+        }
+        dom.detach(huge);
+        let mut held = Vec::new();
+        for i in 0..600 {
+            let row = dom.create_html_element("div", vec![]);
+            dom.append_child(host, row);
+            dom.detach(row);
+            dom.append_child(host, row);
+            dom.detach(row);
+            if i % 2 == 0 {
+                dom.append_child(host, row);
+                held.push(row);
+            }
+        }
+        assert_eq!(dom.compact_detached(), 300);
+        assert_eq!(dom.children(host).collect::<Vec<_>>(), held);
+        assert_eq!(dom.children(huge).count(), 300);
+    }
 
     fn p(dom: &mut Dom, local: &str) -> NodeId {
         dom.create_html_element(local, vec![])

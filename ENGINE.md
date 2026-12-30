@@ -1257,3 +1257,7 @@ Each immutable data slot pairs a non-recycled layout ID with a 24-bit property o
 ### Synchronous calls between register-backed functions
 
 The interpreter can enter a function with no runtime environment to allocate by constructing the same frame directly. It uses this path only after classifying the code and checking the receiver and stack limits. Constructor calls, lexical environments needing allocation, primitive boxing and instrumentation retain normal dispatch. A terminal return can move its value to a caller register or discard an unused value after checking the exact continuation and polling budget. Calls that leave the VM still return through the ordinary host path.
+
+### Storage for detached subtrees
+
+A stable generation table maps each native handle to a live node or a page of smaller records. At task boundaries, the arena packs batches of simple detached light trees that fit in a page. Preorder and the index of each parent preserve their links. Element sharing requires equality of the full element data. Reads that require ordinary node references materialize a page once. A mutation first restores all page members to independent live slots. The identity table continues to own the handles until the usual subtree removal operation. This preserves unwrapped nodes referenced by static lists and observers. Active and complex trees remain in ordinary storage. The render diagnostics include counts for live, packed and expanded nodes.
