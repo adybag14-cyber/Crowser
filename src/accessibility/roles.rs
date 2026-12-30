@@ -31,7 +31,11 @@ pub(super) fn platform_role(d: &Dom, n: NodeId) -> (u32, &str) {
         }
     }
     match name {
-        "a" | "area" if has("href") => (role::LINK, "link"),
+        "a" | "area"
+            if has("href") || attr("onclick").is_some_and(|code| !code.trim().is_empty()) =>
+        {
+            (role::LINK, "link")
+        }
         "a" | "area" => (role::SECTION, "generic"),
         "img" if has("usemap") => (role::IMAGE_MAP, "img"),
         "img" | "svg" => (role::IMAGE, "img"),

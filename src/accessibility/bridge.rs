@@ -22,6 +22,9 @@ const A11Y: &str = "org.a11y.atspi.Accessible";
 const APP: &str = "org.a11y.atspi.Application";
 const DOC: &str = "org.a11y.atspi.Document";
 const IMAGE: &str = "org.a11y.atspi.Image";
+use super::actions;
+const EDIT: &str = "org.a11y.atspi.EditableText";
+const SELECT: &str = "org.a11y.atspi.Selection";
 const TEXT: &str = "org.a11y.atspi.Text";
 const VALUE: &str = "org.a11y.atspi.Value";
 const LINK: &str = "org.a11y.atspi.Hyperlink";
@@ -226,7 +229,7 @@ const ROLE_NAMES: &[&str] = &[
 pub(super) struct Bridge(watch::Sender<Arc<Tree>>);
 
 impl Bridge {
-    pub(super) fn start() -> Option<Self> {
+    pub(super) fn start(dispatcher: actions::Handler) -> Option<Self> {
         if std::env::var_os("NO_AT_BRIDGE").is_some_and(|v| v == "1") {
             return None;
         }
@@ -246,7 +249,7 @@ impl Bridge {
                 else {
                     return;
                 };
-                if let Err(e) = rt.block_on(serve(rx, ready))
+                if let Err(e) = rt.block_on(serve(rx, ready, dispatcher))
                     && std::env::var_os("CROWSER_ATSPI_TRACE").is_some()
                 {
                     eprintln!("AT-SPI stopped: {e}");
@@ -276,6 +279,9 @@ fn null() -> Object {
 }
 
 struct Service {
+    dispatcher: actions::Handler,
+    // Local to the document and never populated from a system clipboard.
+    clipboard: Option<(u64, String)>,
     bus: Connection,
     name: String,
     desktop: Object,
@@ -303,6 +309,7 @@ async fn address() -> zbus::Result<String> {
 async fn serve(
     mut receiver: watch::Receiver<Arc<Tree>>,
     ready: mpsc::SyncSender<()>,
+    dispatcher: actions::Handler,
 ) -> zbus::Result<()> {
     let addr = address().await?;
     if !addr.starts_with("unix:") {
@@ -328,6 +335,8 @@ async fn serve(
         .await?;
     let desktop = reply.body().deserialize::<Object>()?;
     let mut service = Service {
+        dispatcher,
+        clipboard: None,
         bus,
         name,
         desktop,
@@ -442,6 +451,12 @@ impl Service {
                 };
                 p.insert("ImageDescription", Value::from(description.as_str()));
                 p.insert("ImageLocale", Value::from(image.locale.as_str()));
+            }
+            SELECT if n.selectable_container() => {
+                p.insert(
+                    "NSelectedChildren",
+                    Value::from(self.tree.selected(i).len() as i32),
+                );
             }
             TEXT if let Some(text) = &n.text => {
                 p.insert("CharacterCount", Value::from(text.chars().count() as i32));
@@ -580,6 +595,88 @@ impl Service {
             }
             (IMAGE, "GetImageSize") if let Some(image) = &n.image => {
                 bus.reply(&h, &(image.rect[2], image.rect[3])).await
+            }
+            (SELECT, "GetSelectedChild") if n.selectable_container() => {
+                let index: i32 = body.deserialize()?;
+                let child = usize::try_from(index)
+                    .ok()
+                    .and_then(|k| self.tree.selected(id).get(k).copied())
+                    .map(|i| self.object(i))
+                    .unwrap_or_else(null);
+                bus.reply(&h, &(child,)).await
+            }
+            (SELECT, "IsChildSelected") if n.selectable_container() => {
+                let index: i32 = body.deserialize()?;
+                let selected = usize::try_from(index)
+                    .ok()
+                    .and_then(|k| n.children.get(k))
+                    .is_some_and(|&child| {
+                        self.tree.nodes[child].state & super::tree::state::SELECTED != 0
+                    });
+                bus.reply(&h, &selected).await
+            }
+            (SELECT, "SelectChild" | "DeselectChild" | "DeselectSelectedChild")
+                if n.selectable_container() =>
+            {
+                let index: i32 = body.deserialize()?;
+                let ok = self.tree.select(id, method, index, &self.dispatcher);
+                bus.reply(&h, &ok).await
+            }
+            (SELECT, "SelectAll" | "ClearSelection") if n.selectable_container() => {
+                let ok = self.tree.select(id, method, 0, &self.dispatcher);
+                bus.reply(&h, &ok).await
+            }
+            (EDIT, "SetTextContents") if n.editable() => {
+                let text: &str = body.deserialize()?;
+                let len = n.text.as_deref().unwrap_or_default().len();
+                let ok = self.tree.replace_text(id, 0..len, text, &self.dispatcher);
+                bus.reply(&h, &ok).await
+            }
+            (EDIT, "InsertText") if n.editable() => {
+                let (at, text, len): (i32, &str, i32) = body.deserialize()?;
+                let ok = n
+                    .text
+                    .as_deref()
+                    .and_then(|s| actions::text_span(s, at, at))
+                    .zip(actions::input_prefix(text, len))
+                    .is_some_and(|(span, insert)| {
+                        self.tree.replace_text(id, span, insert, &self.dispatcher)
+                    });
+                bus.reply(&h, &ok).await
+            }
+            (EDIT, "CopyText" | "CutText" | "DeleteText") if n.editable() => {
+                let (a, b): (i32, i32) = body.deserialize()?;
+                let text = n.text.as_deref().unwrap_or_default();
+                let mut ok = false;
+                if let Some(span) = actions::text_span(text, a, b)
+                    && let Some(epoch) = self.tree.epoch_at(id)
+                {
+                    ok = method == "CopyText"
+                        || self
+                            .tree
+                            .replace_text(id, span.clone(), "", &self.dispatcher);
+                    if ok && method != "DeleteText" && span.len() <= 1024 * 1024 {
+                        self.clipboard = Some((epoch, text[span].to_string()));
+                    }
+                }
+                if method == "CopyText" {
+                    bus.reply(&h, &()).await
+                } else {
+                    bus.reply(&h, &ok).await
+                }
+            }
+            (EDIT, "PasteText") if n.editable() => {
+                let at: i32 = body.deserialize()?;
+                let ok = self.clipboard.as_ref().is_some_and(|(epoch, value)| {
+                    self.tree.epoch_at(id) == Some(*epoch)
+                        && n.text
+                            .as_deref()
+                            .and_then(|s| actions::text_span(s, at, at))
+                            .is_some_and(|span| {
+                                self.tree.replace_text(id, span, value, &self.dispatcher)
+                            })
+                });
+                bus.reply(&h, &ok).await
             }
             (TEXT, "GetText") if let Some(text) = &n.text => {
                 let (start, end): (i32, i32) = body.deserialize()?;
@@ -754,6 +851,13 @@ impl Service {
             .await
     }
     async fn replace(&mut self, next: Arc<Tree>) -> zbus::Result<()> {
+        if self
+            .clipboard
+            .as_ref()
+            .is_some_and(|(epoch, _)| !next.documents.contains(epoch))
+        {
+            self.clipboard = None;
+        }
         // Preserve identities when the backing DOM nodes and topology
         // survive the operation. Announce state changes on the original
         // paths so existing assistive clients continue observing them.
@@ -795,6 +899,54 @@ impl Service {
                             )
                             .await?;
                     }
+                }
+                if let (Some(old), Some(new)) = (&a.text, &b.text)
+                    && old != new
+                    && b.role != role::PASSWORD_TEXT
+                {
+                    // Offsets count Unicode characters. Retain the longest
+                    // common prefix and suffix, including non-BMP text.
+                    let (offset, removed, inserted) = actions::text_change(old, new);
+                    for (kind, span) in [("delete", removed), ("insert", inserted)] {
+                        if span.is_empty() {
+                            continue;
+                        }
+                        self.bus
+                            .emit_signal(
+                                None::<&str>,
+                                path.as_str(),
+                                CHILDREN,
+                                "TextChanged",
+                                &(
+                                    kind,
+                                    offset as i32,
+                                    span.chars().count() as i32,
+                                    Value::from(span),
+                                    BTreeMap::<String, Value<'_>>::new(),
+                                ),
+                            )
+                            .await?;
+                    }
+                }
+                if (a.state ^ b.state) & super::tree::state::SELECTED != 0
+                    && let Some(parent) = b.parent
+                    && self.tree.nodes[parent].selectable_container()
+                {
+                    self.bus
+                        .emit_signal(
+                            None::<&str>,
+                            self.object(parent).1.as_str(),
+                            CHILDREN,
+                            "SelectionChanged",
+                            &(
+                                "",
+                                0i32,
+                                0i32,
+                                Value::from(0i32),
+                                BTreeMap::<String, Value<'_>>::new(),
+                            ),
+                        )
+                        .await?;
                 }
                 for (name, old, new) in [
                     ("accessible-name", &a.name, &b.name),

@@ -1,5 +1,6 @@
 //! Linux accessibility for WebDriver windows. Registration is limited to
 //! the session's own accessibility bus. CLI renders have no bus dependency.
+mod actions;
 mod attributes;
 mod bridge;
 mod mapping;
@@ -22,11 +23,18 @@ struct Key {
 pub(crate) struct Desktop {
     bridge: Bridge,
     last: Vec<Key>,
+    changed: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 impl Desktop {
-    pub(crate) fn start() -> Option<Self> {
+    pub(crate) fn start(dispatch: actions::Handler) -> Option<Self> {
+        let changed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = changed.clone();
         Some(Self {
-            bridge: Bridge::start()?,
+            bridge: Bridge::start(Box::new(move |mut request| {
+                request.dirty = Some(flag.clone());
+                dispatch(request)
+            }))?,
+            changed,
             last: Vec::new(),
         })
     }
@@ -52,7 +60,11 @@ impl Desktop {
                 focused,
             });
         }
-        if self.last == keys {
+        if !self
+            .changed
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+            && self.last == keys
+        {
             return;
         }
         let mut tree = Tree::new();
@@ -88,6 +100,15 @@ impl Desktop {
                         }
                     }
                     let node = &mut tree.nodes[i];
+                    if node.attrs.get("tag").is_some_and(|tag| tag == "option")
+                        && let Some(id) = node.source
+                    {
+                        if catpaw_web::agent::is_option_selected(p.state(), id) {
+                            node.state |= tree::state::SELECTED;
+                        } else {
+                            node.state &= !tree::state::SELECTED;
+                        }
+                    }
                     if node.text.is_some()
                         && let Some(id) = node.source
                         && let Some(value) = catpaw_web::agent::control_value(p.state(), id)
@@ -173,6 +194,56 @@ mod tests {
         );
     }
 
+    #[test]
+    fn text_actions_use_character_offsets_and_bounded_utf8_input() {
+        assert_eq!(actions::text_change("a🍇βc", "a🍇πc"), (2, "β", "π"));
+        assert_eq!(actions::text_change("abc", "ab🎨c"), (2, "", "🎨"));
+        assert_eq!(actions::text_change("紅色", "色"), (0, "紅", ""));
+        let s = "a🍇β";
+        let span = actions::text_span(s, 1, 2).unwrap();
+        assert_eq!(&s[span], "🍇");
+        assert_eq!(actions::text_span(s, 3, -1), Some(s.len()..s.len()));
+        assert!(actions::text_span(s, 2, 1).is_none());
+        assert!(actions::text_span(s, 4, 4).is_none());
+        assert!(actions::text_span(s, -1, 1).is_none());
+        assert_eq!(actions::input_prefix(s, 5), Some("a🍇"));
+        assert_eq!(actions::input_prefix(s, 3), None);
+        assert_eq!(actions::input_prefix(s, -1), Some(s));
+    }
+
+    #[test]
+    fn selection_and_editing_use_the_document_owning_the_control() {
+        let mut tree = sample(
+            "<select id=pick multiple size=3><option>A</option><option selected>B</option><option>C</option></select><input id=edit><input readonly id=read><input type=password id=private>",
+        );
+        let pick = id(&tree, "pick");
+        let b = tree.nodes[pick].children[1];
+        assert_eq!(tree.selected(pick), vec![b]);
+        assert!(tree.nodes[pick].selectable_container());
+        assert!(tree.nodes[id(&tree, "edit")].editable());
+        assert!(!tree.nodes[id(&tree, "read")].editable());
+        assert!(!tree.nodes[id(&tree, "private")].editable());
+        let handler: actions::Handler = Box::new(|_| true);
+        assert_eq!(tree.epoch_at(pick), None);
+        assert!(!tree.select(pick, "SelectChild", 2, &handler));
+        tree.documents.push(17);
+        assert_eq!(tree.epoch_at(pick), Some(17));
+        assert!(!tree.select(pick, "SelectChild", -1, &handler));
+        assert!(tree.select(pick, "SelectChild", 2, &handler));
+        assert!(tree.select(pick, "DeselectSelectedChild", 0, &handler));
+        assert!(!tree.select(pick, "DeselectSelectedChild", 1, &handler));
+        assert!(!tree.replace_text(id(&tree, "read"), 0..0, "x", &handler));
+        assert!(!tree.replace_text(id(&tree, "edit"), 1..2, "x", &handler));
+        assert!(tree.replace_text(id(&tree, "edit"), 0..0, "x", &handler));
+    }
+
+    #[test]
+    fn inactive_anchor_and_activatable_anchor_have_distinct_roles() {
+        let tree =
+            sample("<math><a id='inactive'>A</a><a id='active' onclick='void(0)'>B</a></math>");
+        assert_eq!(tree.nodes[id(&tree, "inactive")].role, role::SECTION);
+        assert_eq!(tree.nodes[id(&tree, "active")].role, role::LINK);
+    }
     #[test]
     fn form_names_states_and_two_way_descriptions() {
         let tree = sample(

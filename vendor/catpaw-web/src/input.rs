@@ -1707,6 +1707,33 @@ pub fn choose_files(
     Ok(())
 }
 
+/// Clear a select through the platform accessibility action.
+pub fn clear_options(cx: &mut Cx<'_>, select: NodeId) -> Result<(), InputError> {
+    {
+        let d = cx.dom();
+        if !d.contains(select) || !d.is_connected(select) {
+            return Err(InputError::Detached);
+        }
+        if !d.is_html_element(select, "select") {
+            return Err(InputError::NotEditable);
+        }
+        if forms::is_disabled(&d, select) {
+            return Err(InputError::Disabled);
+        }
+    }
+    focus_for_input(cx, Some(select));
+    let options = forms::selected_options(cx, select);
+    if options.is_empty() {
+        return Ok(());
+    }
+    for opt in options {
+        forms::select_option(cx, opt, false);
+    }
+    events::fire(cx, EventTargetRef::Node(select), "input", true, false);
+    events::fire(cx, EventTargetRef::Node(select), "change", true, false);
+    Ok(())
+}
+
 /// Selects exactly `options` of a `select` (only the first, in a
 /// single-select), with `input` and `change`, as a user picking them would.
 pub fn select_options(

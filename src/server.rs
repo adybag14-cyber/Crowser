@@ -88,8 +88,9 @@ impl Options {
     }
 }
 type Operation = Box<dyn FnOnce(&mut Tools) -> V + Send>;
+type CommandQueue = mpsc::SyncSender<(Operation, mpsc::Sender<V>)>;
 #[derive(Clone)]
-pub struct Actor(mpsc::SyncSender<(Operation, mpsc::Sender<V>)>);
+pub struct Actor(Arc<CommandQueue>);
 impl Actor {
     fn submit(
         &self,
@@ -149,6 +150,9 @@ impl State {
         #[cfg(target_os = "linux")]
         let driver = prefix == "wd-";
         let (tx, rx) = mpsc::sync_channel::<(Operation, mpsc::Sender<V>)>(16);
+        let tx = Arc::new(tx);
+        #[cfg(target_os = "linux")]
+        let weak = Arc::downgrade(&tx);
         std::thread::Builder::new()
             .stack_size(crate::STACK)
             .spawn(move || {
@@ -158,7 +162,24 @@ impl State {
                 tools.browser.contexts.get_mut("").unwrap().files = files;
                 #[cfg(target_os = "linux")]
                 let mut desktop = if driver {
-                    crate::accessibility::Desktop::start()
+                    // Only the browser thread may follow an accessibility
+                    // request into the live page. A weak sender lets closed
+                    // WebDriver sessions shut the bus down immediately.
+                    crate::accessibility::Desktop::start(Box::new(move |request| {
+                        let Some(channel) = weak.upgrade() else {
+                            return false;
+                        };
+                        let expires = Instant::now() + Duration::from_secs(2);
+                        let Ok(reply) = Actor(channel).submit(move |tools| {
+                            V::Bool(Instant::now() < expires && request.apply(&mut tools.browser))
+                        }) else {
+                            return false;
+                        };
+                        matches!(
+                            reply.recv_timeout(Duration::from_secs(3)),
+                            Ok(V::Bool(true))
+                        )
+                    }))
                 } else {
                     None
                 };

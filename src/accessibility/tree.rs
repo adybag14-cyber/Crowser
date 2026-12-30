@@ -74,6 +74,12 @@ impl Node {
         if self.document.is_some() {
             result.push("org.a11y.atspi.Document")
         }
+        if self.editable() {
+            result.push("org.a11y.atspi.EditableText")
+        }
+        if self.selectable_container() {
+            result.push("org.a11y.atspi.Selection")
+        }
         if self.text.is_some() {
             result.push("org.a11y.atspi.Text")
         }
@@ -93,6 +99,24 @@ impl Node {
             result.push("org.a11y.atspi.TableCell")
         }
         result
+    }
+    pub(super) fn editable(&self) -> bool {
+        self.text.is_some()
+            && self.role != role::PASSWORD_TEXT
+            && self.state & state::EDITABLE != 0
+            && self.state & state::READ_ONLY == 0
+            && self.state & state::ENABLED != 0
+    }
+    pub(super) fn selectable_container(&self) -> bool {
+        matches!(
+            self.role,
+            role::LIST_BOX
+                | role::PAGE_TAB_LIST
+                | role::MENU
+                | role::MENU_BAR
+                | role::TREE
+                | role::TREE_TABLE
+        ) || (self.role == role::TABLE && self.attrs.get("xml-roles").is_some_and(|s| s == "grid"))
     }
     pub(super) fn supports_range(&self) -> bool {
         matches!(

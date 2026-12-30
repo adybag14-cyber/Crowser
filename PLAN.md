@@ -1101,3 +1101,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Exercise loop, module, block, asynchronous and abrupt resource disposal and check all 431 upstream resource and stack files against the earlier builds.
 
 - [x] Verify accessible image bounds against a live AT-SPI client and expose form, disclosure, status and MathML semantics.
+
+- [x] Exercise native AT-SPI editing, multi-selection, Unicode, state events, invalid positions and excluded fields on a private desktop.

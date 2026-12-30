@@ -1277,3 +1277,7 @@ The interpreter allocates an internal disposal stack only in scopes with a resou
 ### Accessible image geometry
 
 The Linux WebDriver desktop snapshot includes the bounds of visible images in viewport and accessible-parent coordinates, plus inherited language and description. Addressable images answer native AT-SPI image queries. MathML table cells expose grid positions and spans. The first summary of a details element and the disclosure container advertise reciprocal relations. An unnamed form keeps its form role while a named one becomes a landmark.
+
+### Linux accessibility editing
+
+The AT-SPI service forwards editing and selection requests to the browser thread using a weak reference to the session queue. The browser checks the document epoch and node identity and verifies the current text before replacing a range. Native select controls use the page input path. Custom widgets use activation and must reflect the requested state. Text offsets are measured in Unicode characters and insertion lengths in UTF-8 bytes. A copy buffer belongs only to its document. Password and read-only controls are excluded from editable text. Change signals use the changed span and the original accessible object path. The integration test reads the resulting values through WebDriver.
