@@ -1004,7 +1004,7 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 
 - [x] Complete the full dev.7 raw run, measure the optimized dev.18 feature groups and connect the Navigation API to history traversal and frame prototypes.
 
-- [ ] Compare all seven groups again on one newer optimized executable with the same URL and subtest identities.
+- [x] Compare all seven groups again on one newer optimized executable with the same URL and subtest identities.
 - [x] Check both complete URL totals and exact named-subtest totals against Blood and Chrome. Report the common reported subset and missing records separately.
 - [x] Keep the private registration draft and benchmark reports local.
 
@@ -1029,7 +1029,7 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Measure the editing command selection on exact subtest identities. Verify the sticky matcher, Latin-1 path and Unicode bounds through browser checks and the upstream regex suite.
 
 - [x] Exercise duplicate labels, changes in reporting, timeouts and blank image diagnostics with dedicated tests. Verify the difference report against an unchanged full inventory.
-- [ ] Quantify URL and subtest gains and losses on both complete Crowser executions, including the fixed four-way intersection.
+- [x] Quantify URL and subtest gains and losses on both complete Crowser executions, including the fixed four-way intersection.
 
 ### Additional 16-hour local performance and compatibility work
 
@@ -1063,3 +1063,11 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Resolve the remaining catch-scope test and replay the WebDriver files affected by the earlier property reflection failure.
 
 - [x] Measure the inline memory cost of repeated DOM replacements and separate optional fields without dropping nodes or invalidating references.
+
+### Checked dev.28 results and follow-up
+
+- [x] Exceed Blood on the complete inventory for both complete URLs and named Chrome subtests. Check the comparison on names actually reported by all three.
+- [x] Exceed Blood on complete functional pages and verify visual results with blank matches removed from both sides.
+- [ ] Close the gap on Test262, crash and WebDriver groups and validate access through the desktop accessibility service.
+- [ ] Compare a newer native build on every group. Keep all omissions in the record. Both strict comparison checks remain open.
+- [ ] Recheck the 20 framework operations and six full process memory workloads on the compact DOM build.
