@@ -242,6 +242,8 @@ fn create_root_style() -> TextStyle<'static, 'static, ColorBrush> {
         locale: Some("en-US".parse().unwrap()),
         language_override: 0,
         auto_optical_size: false,
+        text_spacing_trim: Default::default(),
+        punctuation_placement: Default::default(),
         brush: ColorBrush::new(palette::css::GREEN),
         has_underline: true,
         underline_offset: Some(2.),

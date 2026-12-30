@@ -24476,3 +24476,82 @@ fn wide_arguments_after_captured_callees_are_not_partially_transferred() {
     ]);
     assert_eq!(out, json!([577, 289, 9, 41905]));
 }
+
+#[test]
+fn cjk_spacing_trims_adjoining_marks_across_styles_and_keeps_explicit_features() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let data = STANDARD.encode(include_bytes!("punctuation.ttf"));
+    let expression=r#"(async()=>{
+ const style=document.createElement('style');
+ style.textContent='@font-face{font-family:CrowserSpacing;src:url("data:font/ttf;base64,B64")}' ;
+ document.head.appendChild(style);
+ const row=document.createElement("span");
+ document.body.appendChild(row);
+ const width=(html,trim="normal",features="normal",lang="ja")=>{
+   row.lang=lang;
+   row.style.cssText='display:inline-block;font:40px/1 CrowserSpacing;white-space:nowrap;text-spacing-trim:'+trim+';font-feature-settings:'+features;
+   row.innerHTML=html;
+   return Math.round(row.getBoundingClientRect().width);
+ };
+ width('国（（国');
+ await document.fonts.load("40px CrowserSpacing","国（（国");
+ await document.fonts.ready;
+ const words=['国（（国','国）（国','国））国','国（）国','国・（国','国）・国','国）<span>（国</span>','国(（国','𠀀））国'];
+ const result=words.map(s=>width(s));
+ result.push(width('国（（国','space-all'),width('国（（国','normal','"halt" 0'),
+   width('国（国','normal','"halt" 1'),width('（国','trim-start'),width('国）','trim-both'),
+   width('国。・国','normal','normal','zh-Hant'),width('国。・国','normal','normal','ja'),
+   width('国：・国','normal','normal','zh-Hans'),width('国））国','normal'),
+   width('国（国','trim-all'),width('国（国','space-all'));
+ return result;
+})()"#.replace("B64",&data);
+    let result = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><body>",
+        "--script",
+        &expression,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            // The narrow-open case has two full ideographs, a narrow
+            // parenthesis and a trimmed one. At 40 px this totals 120 px.
+            140, 140, 140, 160, 140, 140, 140, 120, 140, 160, 160, 100, 60, 60, 160, 140, 140, 140,
+            100, 120
+        ])
+    );
+}
+
+#[test]
+fn punctuation_spacing_inherits_and_rejects_unrecognized_values() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><div style='text-spacing-trim:space-all'><span></span></div>",
+        "--script",
+        r#"(()=>{
+ const t=document.querySelector('span');
+ const value=()=>getComputedStyle(t).getPropertyValue("text-spacing-trim");
+ const result=[value()];
+ for(const v of ['trim-start','trim-all','space-first','trim-both','normal','auto','none']){
+   t.style.setProperty('text-spacing-trim',v);
+   result.push(value());
+ }
+ return result;
+})()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            "space-all",
+            "trim-start",
+            "trim-all",
+            "space-first",
+            "trim-both",
+            "normal",
+            "auto",
+            "auto"
+        ])
+    );
+}

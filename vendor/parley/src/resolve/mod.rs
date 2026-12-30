@@ -186,6 +186,8 @@ impl ResolveContext {
             locale: raw_style.locale,
             language_override: raw_style.language_override,
             auto_optical_size: raw_style.auto_optical_size,
+            text_spacing_trim: raw_style.text_spacing_trim,
+            punctuation_placement: raw_style.punctuation_placement,
             brush: raw_style.brush.clone(),
             source_tag: 0,
             underline: ResolvedDecoration {
@@ -421,6 +423,8 @@ pub(crate) struct ResolvedStyle<B: Brush> {
     pub(crate) locale: Option<Language>,
     pub(crate) language_override: u32,
     pub(crate) auto_optical_size: bool,
+    pub(crate) text_spacing_trim: crate::TextSpacingTrim,
+    pub(crate) punctuation_placement: crate::PunctuationPlacement,
     /// Brush for rendering text.
     pub(crate) brush: B,
     pub(crate) source_tag: u8,

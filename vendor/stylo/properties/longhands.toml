@@ -2682,6 +2682,15 @@ spec = "https://drafts.csswg.org/css-text-4/#hyphenate-char-limits"
 affects = "layout"
 boxed = true
 
+[text-spacing-trim]
+struct = "inherited_text"
+engine = "servo"
+spec = "https://drafts.csswg.org/css-text-4/#text-spacing-trim-property"
+animation_type = "discrete"
+affects = "layout"
+servo_restyle_damage = "rebuild_box"
+keyword = { values = ["normal", "auto", "space-all", "trim-start", "space-first", "trim-both", "trim-all"] }
+
 [line-break]
 type = "LineBreak"
 initial = "computed::LineBreak::Auto"

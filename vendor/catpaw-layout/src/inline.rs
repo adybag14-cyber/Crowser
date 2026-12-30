@@ -542,7 +542,12 @@ impl Ops {
     /// atomic boxes, in order.
     fn shape(&self, fonts: &mut Fonts, boxes: &[BoxId]) -> (parley::Layout<Brush>, String) {
         let Fonts { font_cx, layout_cx } = fonts;
-        let root = text_style(&self.root.0, self.root.1);
+        let mut root = text_style(&self.root.0, self.root.1);
+        root.punctuation_placement = match self.break_language {
+            Some("zh-Hant") => parley::PunctuationPlacement::Centered,
+            Some("zh") => parley::PunctuationPlacement::Edge,
+            _ => parley::PunctuationPlacement::CenteredColons,
+        };
         let mut builder = layout_cx.tree_builder(font_cx, 1.0, true, &root);
         let infer =
             self.root.0.clone_unicode_bidi() == style::computed_values::unicode_bidi::T::Plaintext;
@@ -590,6 +595,7 @@ impl Ops {
                     }
                     let mut span = text_style(style, *brush);
                     span.brush = *brush;
+                    span.punctuation_placement = root.punctuation_placement;
                     builder.push_tagged_span(span, *source as u8);
                 }
                 Op::BrushSpan(brush) => {
@@ -890,20 +896,42 @@ impl InlineContext {
                 *node = atomic.next().flatten();
             }
         }
-        // Only these two primary languages tailor ICU's CSS line rules.
-        // Inherited language can change without changing the computed style.
+        // Include the language in the shaping cache when punctuation can
+        // have different placement. Do not walk the ancestors of ASCII rows.
         if !ops.text.is_ascii()
-            && matches!(
+            && (matches!(
                 root_style.clone_line_break(),
                 LineBreak::Loose | LineBreak::Normal
-            )
+            ) || ops.text.contains([
+                '\u{3001}', '\u{3002}', '\u{ff0c}', '\u{ff0e}', '\u{ff1a}', '\u{ff1b}',
+            ]))
         {
-            let primary = catpaw_dom::language::language(dom, root_node, false)
-                .and_then(|lang| lang.split('-').next())
-                .unwrap_or_default();
-            ops.break_language = ["ja", "zh"]
-                .into_iter()
-                .find(|lang| lang.eq_ignore_ascii_case(primary));
+            let mut subtags = catpaw_dom::language::language(dom, root_node, false)
+                .unwrap_or_default()
+                .split('-');
+            let primary = subtags.next().unwrap_or_default();
+            if primary.eq_ignore_ascii_case("ja") {
+                ops.break_language = Some("ja");
+            } else if primary.eq_ignore_ascii_case("zh") {
+                let mut traditional = false;
+                for part in subtags {
+                    if part.eq_ignore_ascii_case("Hans") {
+                        traditional = false;
+                        break;
+                    }
+                    if part.eq_ignore_ascii_case("Hant") {
+                        traditional = true;
+                        break;
+                    }
+                    if ["TW", "HK", "MO"]
+                        .iter()
+                        .any(|v| part.eq_ignore_ascii_case(v))
+                    {
+                        traditional = true;
+                    }
+                }
+                ops.break_language = Some(if traditional { "zh-Hant" } else { "zh" });
+            }
         }
         ops.finish();
         if let Some((found, exact)) = shaped.and_then(|cache| cache.take(&ops)) {
@@ -1745,6 +1773,17 @@ pub(crate) fn text_style(
         font_weight: attributes.weight,
         font_variations: font_axes(font),
         font_features: font_features(font, style.writing_mode.is_vertical()),
+        text_spacing_trim: {
+            use parley::TextSpacingTrim as P;
+            use style::computed_values::text_spacing_trim::T;
+            match text.text_spacing_trim {
+                T::SpaceAll => P::SpaceAll,
+                T::TrimAll => P::TrimAll,
+                T::TrimStart => P::TrimStart,
+                T::TrimBoth => P::TrimBoth,
+                T::Normal | T::SpaceFirst | T::Auto => P::Normal,
+            }
+        },
         language_override: font.font_language_override.0,
         auto_optical_size: font.font_optical_sizing
             == style::computed_values::font_optical_sizing::T::Auto,

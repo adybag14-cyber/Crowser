@@ -1399,3 +1399,9 @@ The private memory experiment uses 512 and 4,096 live owners, drops all but one 
 When a local call target is read from a captured binding, adjacent local arguments can be copied in the same stack extension. This also applies to successive pairs of local arguments. A property read followed by a transfer of its temporary result can place the value directly on the operand stack. Each original instruction still consumes its own budget. Sequential moves preserve register dependencies. The interpreter takes the normal path for wide arguments, effectful property lookups and imminent interrupt polls.
 
 Iterator completion can be inspected on the current frame. Only private direct values from built-in iteration skip the observable property getter path. Binding initialization borrows its locator in both regular and short handlers.
+
+### CJK punctuation spacing
+
+The layout engine exposes the common single keywords for [text-spacing-trim](https://drafts.csswg.org/css-text-4/#text-spacing-trim-property). It classifies fullwidth punctuation by Unicode category, East Asian width and language convention. The shaper groups adjoining marks that need the OpenType half-width alternate, including pairs split between ordinary styles or different fallback faces. Explicit font width choices take priority. The implementation uses horizontal glyph advances for rotated text.
+
+The start and end rules currently know paragraph edges and hard breaks. Reconsidering punctuation at soft breaks, mixed spacing keywords, font-specific placement and expanded vertical shaping remain open.

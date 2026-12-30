@@ -25,6 +25,7 @@ use icu_properties::props::Script;
 use fontique::{self, Query, QueryFamily, QueryFont};
 
 mod cache;
+mod spacing;
 
 // Empty means the font's own cmap is authoritative. Custom ranges
 // arrive in sorted, disjoint order and never affect another blob.
@@ -214,6 +215,7 @@ struct Item {
     locale: Option<Language>,
     language_override: u32,
     auto_optical_size: bool,
+    half_width: bool,
     variations: Resolved<FontVariation>,
     features: Resolved<FontFeature>,
     word_spacing: f32,
@@ -263,6 +265,7 @@ pub(crate) fn shape_text<'a, B: Brush>(
         locale: style.locale,
         language_override: style.language_override,
         auto_optical_size: style.auto_optical_size,
+        half_width: false,
         variations: style.font_variations,
         features: style.font_features,
         word_spacing: style.word_spacing,
@@ -301,7 +304,17 @@ pub(crate) fn shape_text<'a, B: Brush>(
             }
         }
 
-        if level != item.level || script != item.script {
+        let half_width = !ch.is_ascii()
+            && spacing::half_width(
+                text,
+                byte_index,
+                char_index,
+                ch,
+                infos,
+                styles,
+                inline_boxes,
+            );
+        if level != item.level || script != item.script || half_width != item.half_width {
             break_run = true;
         }
 
@@ -353,6 +366,8 @@ pub(crate) fn shape_text<'a, B: Brush>(
             text_range.start = text_range.end;
             char_range.start = char_range.end;
         }
+
+        item.half_width = half_width;
 
         if let Some(deferred_boxes) = deferred_boxes {
             for box_idx in deferred_boxes {
@@ -632,6 +647,23 @@ fn shape_item<'a, B: Brush>(
                 feature.value as u32,
                 ..,
             ));
+        }
+        // Explicit width alternatives take precedence. The glyph stream
+        // currently uses horizontal advances even for rotated line boxes.
+        if item.half_width
+            && !scx.features.iter().any(|setting| {
+                matches!(
+                    &setting.tag.into_bytes(),
+                    b"halt" | b"vhal" | b"chws" | b"vchw"
+                ) || setting.value != 0
+                    && matches!(
+                        &setting.tag.into_bytes(),
+                        b"palt" | b"vpal" | b"pwid" | b"hwid" | b"fwid" | b"qwid" | b"twid"
+                    )
+            })
+        {
+            scx.features
+                .push(harfrust::Feature::new(harfrust::Tag::new(b"halt"), 1, ..));
         }
         let harf_shaper = shaper_data
             .shaper

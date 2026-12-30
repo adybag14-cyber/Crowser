@@ -1169,3 +1169,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Bound formatter storage per context, verify option getters and held methods after eviction, and compare JavaScript heap and whole-process samples on two sizes.
 
 - [x] Count interpreter operations during framework updates, combine eligible transfers, and check observable order, wide operands and geometry on React, Vue, Preact and Svelte.
+
+- [x] Measure adjacent CJK punctuation across language, fallback face and style changes with original glyphs and the complete punctuation reference group.

@@ -119,6 +119,34 @@ pub enum StyleProperty<'a, B: Brush> {
     TextWrapMode(TextWrapMode),
 }
 
+/// How fullwidth punctuation is spaced at hard breaks and between neighbors.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextSpacingTrim {
+    /// Do not enable half-width alternates automatically.
+    #[default]
+    SpaceAll,
+    /// Collapse adjoining punctuation.
+    Normal,
+    /// Also trim opening punctuation at the start of a line.
+    TrimStart,
+    /// Also trim closing punctuation at the end of a line.
+    TrimBoth,
+    /// Request a half-width alternate wherever possible.
+    TrimAll,
+}
+
+/// Placement of stops and colons in a CJK typeface.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PunctuationPlacement {
+    /// Stops align at the edge, colons in the middle.
+    #[default]
+    CenteredColons,
+    /// Both align at the edge.
+    Edge,
+    /// Both are centered.
+    Centered,
+}
+
 /// Unresolved styles.
 #[derive(Clone, PartialEq, Debug)]
 pub struct TextStyle<'family, 'settings, B: Brush> {
@@ -142,6 +170,10 @@ pub struct TextStyle<'family, 'settings, B: Brush> {
     pub language_override: u32,
     /// Select the optical size of variable faces using the current font size.
     pub auto_optical_size: bool,
+    /// Choice of fullwidth punctuation spacing.
+    pub text_spacing_trim: TextSpacingTrim,
+    /// Placement convention for colons and stops.
+    pub punctuation_placement: PunctuationPlacement,
     /// Brush for rendering text.
     pub brush: B,
     /// Underline decoration.
@@ -187,6 +219,8 @@ impl<B: Brush> Default for TextStyle<'static, 'static, B> {
             locale: None,
             language_override: 0,
             auto_optical_size: false,
+            text_spacing_trim: TextSpacingTrim::default(),
+            punctuation_placement: PunctuationPlacement::default(),
             brush: B::default(),
             has_underline: false,
             underline_offset: None,
