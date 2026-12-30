@@ -20,6 +20,8 @@ The [stable release](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3
 
 Verify the archive against [SHA256SUMS](https://github.com/adybag14-cyber/Crowser/releases/download/v0.3.2/SHA256SUMS). Extract it and run `./crowser version` or `.\crowser.exe version`. The [packaging guide](packaging/README.md) covers system requirements and verification. Android builds are command-line programs for API 26 and later. Use trusted inputs in isolation and read the [boundaries](#boundaries) before enabling remote control.
 
+[Verification of the ten downloads](packaging/README.md#032-release-evidence) includes both native Mac architectures and Android runtime tests. The [Windows x64 and Linux musl x64 downloads](bench/js/0.3.2/PORTABLE.md) matched all 27 JavaScript outputs, 12,000 rows and 921,600 RGBA pixels in the portable checks.
+
 ### What changed
 
 - **Text and screenshots** use installed fonts when a glyph is missing. This fixes the [Chinese screenshot issue](https://github.com/adybag14-cyber/Crowser/pull/1) reported by zibo2025. Loaded JavaScript fonts survive full-page and clipped captures. Removing a face updates layout. [Font checks](TESTING.md#installed-typefaces-and-language-coverage) describe how coverage depends on available fonts.

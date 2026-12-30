@@ -36,6 +36,22 @@ tar -xzf crowser-0.3.2-linux-musl-x64.tar.gz &&
 
 On macOS, select macos-arm64 or macos-x64 and use `shasum -a 256 -c -` in place of `sha256sum -c -`. Each archive contains BUILD.json with the exact source, compiler, build flags, platform, test type and executable digest.
 
+## 0.3.2 release evidence
+
+The [release](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.2) points to [23b2f0f](https://github.com/adybag14-cyber/Crowser/commit/23b2f0f3920b19f13a2291154015513b95ece7c7). The [main build](https://github.com/adybag14-cyber/Crowser/actions/runs/52836444484) produced nine archives. GitHub cancelled its Apple silicon job in the runner queue. A [native Apple silicon retry](https://github.com/adybag14-cyber/Crowser/actions/runs/52838304546) supplied the tenth archive. The separate [Android runtime checks](https://github.com/adybag14-cyber/Crowser/actions/runs/52838942904) passed on x64 and ARM64 using the two original Android archives. All three workflows used the same source revision.
+
+The [package records](../bench/dev/0.3.2-downloads.json) contain the target, source, compiler, flags, executable size and both SHA-256 digests for every build. The [published manifest](https://github.com/adybag14-cyber/Crowser/releases/download/v0.3.2/SHA256SUMS) has SHA-256 `a7c5cb6e9f9f3200c7a1ba791c6f28c82e7b15b7884f3f86af84ec48f6777872`. Every remote filename, size and digest matched the local package before and after publication. Both native Mac jobs passed the Chinese font fallback check. See [the Windows and Linux rendering comparison](../bench/js/0.3.2/PORTABLE.md).
+
+To reproduce the archive verification from the repository, use Python 3.12, Git and the GitHub CLI. The workflow artifacts are retained for seven days. After expiry, published downloads can still be checked against SHA256SUMS and the retained build records.
+
+```sh
+REV=$(git rev-list -n 1 v0.3.2)
+gh run download 52836444484 --dir dist/0.3.2
+gh run download 52838304546 --name crowser-macos-arm64 --dir dist/0.3.2/crowser-macos-arm64
+python3 packaging/verify.py dist/0.3.2 "$REV" --version 0.3.2 --record bench/dev/0.3.2-downloads.json
+python3 packaging/check_upload.py dist/0.3.2 "$REV" --version 0.3.2
+```
+
 ## 0.3.1 release evidence
 
 The [main workflow](https://github.com/adybag14-cyber/Crowser/actions/runs/52581903405) produced nine archives. The first Apple silicon runner was unavailable. The [native macOS ARM64 retry](https://github.com/adybag14-cyber/Crowser/actions/runs/52584674012) and the [two Android runtime jobs](https://github.com/adybag14-cyber/Crowser/actions/runs/52584689426) passed for [bd005ab](https://github.com/adybag14-cyber/Crowser/commit/bd005ab2f24b6c761b5279341513ce72752b49a9). The release uses the native Apple silicon binary. The Intel-hosted ARM64 fallback was stopped once a native runner started.
