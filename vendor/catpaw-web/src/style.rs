@@ -131,6 +131,19 @@ fn computed_value(cx: &Cx<'_>, element: NodeId, subject: Subject, property: &str
         }
         Subject::Nothing => return String::new(),
     };
+    if pseudo.is_none()
+        && cx.dom().may_have_svg_animations()
+        && let Some(mut value) = crate::svg_motion::value(cx.page, element, property)
+    {
+        if matches!(
+            property,
+            "x" | "y" | "cx" | "cy" | "r" | "rx" | "ry" | "width" | "height" | "stroke-width"
+        ) && value.parse::<f64>().is_ok()
+        {
+            value.push_str("px");
+        }
+        return value;
+    }
     let inset = pseudo.is_none()
         && (property.starts_with("inset")
             || matches!(property, "left" | "right" | "top" | "bottom"));

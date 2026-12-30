@@ -283,7 +283,7 @@ pub fn paint(
             // Screenshots and print use a separate render tree. Keep
             // container query lengths in sync with its actual viewport.
             let mut pass = 0;
-            let tree = loop {
+            let mut tree = loop {
                 let tree = LayoutTree::build(BuildInput {
                     dom: d,
                     styles,
@@ -345,6 +345,10 @@ pub fn paint(
             } else {
                 None
             };
+            let svg_frame = active.and_then(|page| catpaw_web::svg_motion::frame(page, d));
+            if let Some(frame) = &svg_frame {
+                tree.apply_svg_frame(d, styles, frame);
+            }
             if let Some(c) = &j.clip {
                 ensure!(c.width > 0. && c.height > 0., "bad_request: empty clip");
                 opts.scroll = (c.x, c.y);
@@ -406,13 +410,14 @@ pub fn paint(
                     continue;
                 }
                 if let Some(pix) = catpaw_web::svg_raster::render(
-                    catpaw_layout::svg::image(
+                    catpaw_layout::svg::image_at(
                         d,
                         styles,
                         node,
                         rect.width,
                         rect.height,
                         tree.viewport(),
+                        svg_frame.as_deref(),
                     )
                     .as_bytes(),
                     Some(size),

@@ -1,4 +1,4 @@
-(() => {
+((sample) => {
   "use strict";
   // Each live wrapper reads through to the current content attribute. Detached
   // objects own only their serialized value. List entries can switch between
@@ -48,7 +48,7 @@
     });
   }
   function attr(d) {
-    return d.el.getAttribute(d.name) ?? d.initial;
+    return (d.readonly ? sample.call(d.el,d.name) : undefined) ?? d.el.getAttribute(d.name) ?? d.initial;
   }
   function read(d) {
     if (d.list) sync(d.list);
@@ -94,7 +94,7 @@
   function ratio(d, u) {
     if (d.angle) return u === "rad" ? 180/Math.PI : u === "grad" ? 0.9 : u === "turn" ? 360 : 1;
     if (Object.hasOwn(factors,u)) return factors[u];
-    if (u === "%") return direction(d) / 100;
+    if (u === "%") return d.el ? direction(d) / 100 : 1;
     if (u === "vw") return innerWidth / 100;
     if (u === "vh") return innerHeight / 100;
     if (u === "vmin") return Math.min(innerWidth,innerHeight) / 100;
@@ -420,7 +420,7 @@
     constructor() { throw new TypeError("Illegal constructor"); }
     get baseVal() { return scalar(state(this)); }
     set baseVal(x) { write(state(this),serialized(finite(x))); }
-    get animVal() { return scalar(state(this)); }
+    get animVal() { return scalar({...state(this),readonly:true}); }
   }
   for (const Type of [SVGAnimatedLength,SVGAnimatedAngle,SVGAnimatedRect,SVGAnimatedPreserveAspectRatio,
                       SVGAnimatedLengthList,SVGAnimatedNumberList]) {

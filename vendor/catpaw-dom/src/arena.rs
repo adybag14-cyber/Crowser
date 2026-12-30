@@ -541,6 +541,8 @@ pub struct Dom {
     custom_states: std::collections::HashMap<NodeId, Vec<String>>,
     view_transitions: std::collections::HashMap<NodeId, Vec<String>>,
     blocked_style_attrs: std::collections::HashSet<NodeId>,
+    /// Fast negative check. Inert or removed animations are filtered when sampled.
+    svg_animations: bool,
     nodes: SlotMap<NodeId, Node>,
     detached_attrs: AttributePool,
     manual_slots: std::collections::HashMap<NodeId, Vec<NodeId>>,
@@ -583,6 +585,7 @@ impl Dom {
             custom_states: Default::default(),
             view_transitions: Default::default(),
             blocked_style_attrs: Default::default(),
+            svg_animations: false,
             manual_slots: Default::default(),
             disabled_shadow: Default::default(),
             changes: None,
@@ -915,9 +918,22 @@ impl Dom {
     /// Creates a detached node whose node document is the arena's own
     /// document.
     pub fn create(&mut self, kind: NodeKind) -> NodeId {
+        if let NodeKind::Element(el) = &kind
+            && el.name.ns == ns!(svg)
+            && matches!(
+                &*el.name.local,
+                "animate" | "animateColor" | "animateTransform" | "set"
+            )
+        {
+            self.svg_animations = true;
+        }
         let id = self.nodes.insert(Node::new(kind));
         self.nodes[id].owner = self.document;
         id
+    }
+
+    pub fn may_have_svg_animations(&self) -> bool {
+        self.svg_animations
     }
 
     /// Creates another document in the arena, such as the one `DOMParser`

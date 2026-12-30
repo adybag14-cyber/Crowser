@@ -2,6 +2,7 @@
 //! SVG renderer cannot see stylesheets outside the SVG subtree. Resolve both
 //! percentage translations and origins in the element's own reference box.
 use super::{LayoutTree, Rect, query};
+use catpaw_dom::serialize::SvgFrame;
 use catpaw_dom::{Dom, ElementData, NodeId, ns};
 use catpaw_style::StyleEngine;
 use kurbo::{BezPath, Shape};
@@ -170,11 +171,28 @@ pub fn image(
     height: f32,
     screen: super::Viewport,
 ) -> String {
-    let view = dom.element(root).map_or(Rect::default(), |e| {
-        viewport(e, Rect::new(0., 0., width, height))
-    });
+    image_at(dom, styles, root, width, height, screen, None)
+}
+
+pub fn image_at(
+    dom: &Dom,
+    styles: &StyleEngine,
+    root: NodeId,
+    width: f32,
+    height: f32,
+    screen: super::Viewport,
+    frame: Option<&SvgFrame>,
+) -> String {
+    let view = frame
+        .and_then(|f| f.element(dom, root))
+        .or_else(|| dom.element(root))
+        .map_or(Rect::default(), |e| {
+            viewport(e, Rect::new(0., 0., width, height))
+        });
     let resolve = |id| -> Option<String> {
-        let element = dom.element(id)?;
+        let element = frame
+            .and_then(|f| f.element(dom, id))
+            .or_else(|| dom.element(id))?;
         if element.name.ns != ns!(svg) {
             return None;
         }
@@ -276,7 +294,37 @@ pub fn image(
         );
         Some(css)
     };
-    catpaw_dom::serialize::svg_image_with_style(dom, root, width, height, &resolve)
+    let presented = |id| {
+        let mut css = resolve(id);
+        if let Some(f) = frame {
+            for property in [
+                "fill",
+                "stroke",
+                "color",
+                "opacity",
+                "fill-opacity",
+                "stroke-opacity",
+                "stroke-width",
+                "transform",
+                "visibility",
+                "display",
+                "stop-color",
+                "stop-opacity",
+                "flood-color",
+                "flood-opacity",
+            ] {
+                if let Some(value) = f.value(id, property) {
+                    let out = css.get_or_insert_with(String::new);
+                    if !out.is_empty() && !out.ends_with(';') {
+                        out.push(';');
+                    }
+                    let _ = write!(out, "{property}:{value};");
+                }
+            }
+        }
+        css
+    };
+    catpaw_dom::serialize::svg_image_at(dom, root, width, height, &presented, frame)
 }
 
 type Matrix = euclid::default::Transform2D<f32>;
@@ -1301,13 +1349,32 @@ impl LayoutTree {
     }
 
     pub(crate) fn collect_graphics(&mut self, dom: &Dom, styles: &StyleEngine) {
+        self.collect_frame(dom, styles, &SvgFrame::default())
+    }
+
+    pub fn apply_svg_frame(&mut self, dom: &Dom, styles: &StyleEngine, frame: &SvgFrame) {
+        if self.svg_generation == frame.generation || (self.svg_generation == 0 && frame.is_empty())
+        {
+            return;
+        }
+        self.graphics.clear();
+        self.clip_text.clear();
+        self.collect_frame(dom, styles, frame);
+        self.svg_generation = if frame.is_empty() {
+            0
+        } else {
+            frame.generation
+        };
+    }
+
+    fn collect_frame(&mut self, dom: &Dom, styles: &StyleEngine, frame: &SvgFrame) {
         use style::values::specified::ui::PointerEvents;
         for (owner, b) in &self.boxes {
             if b.kind != super::BoxKind::Replaced {
                 continue;
             }
             let Some(root) = b.node else { continue };
-            let Some(element) = dom.element(root) else {
+            let Some(element) = frame.element(dom, root) else {
                 continue;
             };
             if element.name.ns != ns!(svg) || &*element.name.local != "svg" {
@@ -1342,7 +1409,9 @@ impl LayoutTree {
                 }
             }
             for id in dom.descendants(root) {
-                let Some(el) = dom.element(id) else { continue };
+                let Some(el) = frame.element(dom, id) else {
+                    continue;
+                };
                 let name = &*el.name.local;
                 if name == "text"
                     && dom
@@ -1378,23 +1447,37 @@ impl LayoutTree {
                 let Some(style) = styles.primary_style(id) else {
                     continue;
                 };
-                if style.clone_display().is_none() {
+                if frame.value(id, "display") == Some("none")
+                    || (frame.value(id, "display").is_none() && style.clone_display().is_none())
+                {
                     continue;
                 }
                 let mut view = group.viewport;
                 let mut transform = group.transform;
                 let em = style.clone_font_size().used_size().px();
-                let local = local_transform(dom, id, view, &style, self.viewport)
+                let local = frame
+                    .value(id, "transform")
+                    .and_then(|s| s.parse::<svgtypes::Transform>().ok())
+                    .map(|m| {
+                        Matrix::new(
+                            m.a as f32, m.b as f32, m.c as f32, m.d as f32, m.e as f32, m.f as f32,
+                        )
+                    })
+                    .or_else(|| local_transform(dom, id, view, &style, self.viewport))
                     .unwrap_or_else(Matrix::identity);
                 transform = local.then(&transform);
                 let mut box_bounds = geometry(el, view, em, self.viewport);
                 if matches!(name, "rect" | "image" | "foreignObject")
                     && let Some(bounds) = &mut box_bounds
                 {
-                    if let Size::LengthPercentage(v) = style.clone_width() {
+                    if frame.value(id, "width").is_none()
+                        && let Size::LengthPercentage(v) = style.clone_width()
+                    {
                         bounds.width = v.0.resolve(Length::new(view.width)).px();
                     }
-                    if let Size::LengthPercentage(v) = style.clone_height() {
+                    if frame.value(id, "height").is_none()
+                        && let Size::LengthPercentage(v) = style.clone_height()
+                    {
                         bounds.height = v.0.resolve(Length::new(view.height)).px();
                     }
                 }

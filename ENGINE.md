@@ -1243,3 +1243,9 @@ Classic script arguments now cross the engine boundary as typed node handles. A 
 ### Live SVG values
 
 The Rust bindings install getters by SVG interface and defer loading the value conversion code until a property is used. Lengths, angles, numeric fields, view boxes, preserveAspectRatio, text placement lists and polygon points read their current attribute. Setters change the real element, so ordinary DOM invalidation and rendering apply. List entries retain identity while in use and detach after removal. Animated objects are distinct and read-only. Some font-relative conversions use approximations and the animation timeline is separate work.
+
+### SVG presentation at a sample time
+
+The page clock feeds independently pausable SVG timelines. One sample combines supported numeric, color and geometry values in begin-time order and retains fractional colors through additive layers. The private presentation copy contains only elements with active changes. Geometry queries, computed properties, animated DOM values and inline SVG rasterization use these samples. Changes never enter the author attribute journal. XML serialization and selectors continue to see authored values. A document that has never created a supported animation skips sampling. Tests exercise repeat boundaries, frozen values, time travel and static image equivalence.
+
+This is partial SMIL support. Event-based timing, complex pacing, path interpolation, animated CSS cascade interactions and nested viewport conversion remain incomplete.

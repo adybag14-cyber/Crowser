@@ -394,6 +394,11 @@ pub(crate) fn update_layout(page: &PageState, engine: &mut StyleEngine, dom: &Do
         }
         page.layouts.current.set(Some(stamp));
     }
+    if let Some(frame) = crate::svg_motion::frame(page, dom)
+        && let Some(tree) = page.layouts.tree.borrow_mut().as_mut()
+    {
+        tree.apply_svg_frame(dom, engine, &frame);
+    }
 }
 
 /// Whether an element is shown in the tree, or would be now.

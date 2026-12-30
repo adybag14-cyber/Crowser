@@ -1,8 +1,8 @@
 //! SVG elements: the interfaces script tells them apart by, and the string
 //! attributes that are objects there (`className`, `href`).
 //!
-//! Geometry queries use the layout tree. Animated values other than
-//! strings are still incomplete.
+//! Geometry queries use the layout tree. Typed attribute wrappers and
+//! animation sampling live in svg_values and svg_motion respectively.
 
 use catpaw_dom::{Dom, NodeId};
 use catpaw_js::{Fallible, ObjectId};
@@ -40,10 +40,15 @@ fn xlink_href(dom: &Dom, element: NodeId) -> Option<String> {
 
 /// The nearest ancestor `svg` element.
 fn owner_svg(dom: &Dom, element: NodeId) -> Option<NodeId> {
-    dom.ancestors(element).find(|&ancestor| {
-        dom.element(ancestor)
-            .is_some_and(|el| &*el.name.ns == SVG_NS && &*el.name.local == "svg")
-    })
+    dom.ancestors(element)
+        .take_while(|&ancestor| {
+            dom.element(ancestor)
+                .is_some_and(|el| &*el.name.ns == SVG_NS && &*el.name.local != "foreignObject")
+        })
+        .find(|&ancestor| {
+            dom.element(ancestor)
+                .is_some_and(|el| &*el.name.local == "svg")
+        })
 }
 
 impl web::SVGElementImpl for Web {

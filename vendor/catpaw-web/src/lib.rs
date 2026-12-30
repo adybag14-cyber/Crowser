@@ -99,6 +99,7 @@ pub mod web_locks;
 pub use style::{declaration_parent, rule_style};
 mod stylesheets;
 mod svg;
+pub mod svg_motion;
 pub mod svg_raster;
 mod traversal;
 mod ui_events;

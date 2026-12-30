@@ -21450,3 +21450,121 @@ fn svg_list_entries_keep_identity_and_detach_after_removal() {
         ])
     );
 }
+
+#[test]
+fn animated_svg_seeks_change_geometry_without_rewriting_author_values() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r##"<!doctype html><svg width="160" height="100" viewBox="0 0 160 100">
+    <rect x="10" width="20" height="20" fill="red">
+    <animate attributeName="width" from="20" to="80" begin="1s" dur="4s" fill="freeze"/>
+    <animate attributeName="x" by="20" begin="1s" dur="4s"/>
+    <animate attributeName="fill" values="red;blue" begin="1s" dur="4s" fill="freeze"/>
+    </rect></svg>"##,
+        "--script",
+        r#"(() => {
+      const svg=document.querySelector('svg'), r=document.querySelector('rect');
+      const w=r.width.animVal, x=r.x.animVal;
+      svg.pauseAnimations();
+      function snap(t){
+        svg.setCurrentTime(t);
+        return [svg.getCurrentTime(),w.value,x.value,r.getBBox().width,r.getBoundingClientRect().x-svg.getBoundingClientRect().x];
+      }
+      const out=[svg.animationsPaused(),snap(0),snap(3),getComputedStyle(r).fill,
+        getComputedStyle(r).width,snap(5),snap(1),r.getAttribute('width'),r.width.baseVal.value];
+      r.querySelector('animate').remove();
+      svg.setCurrentTime(3);
+      out.push(w.value,r.getBBox().width);
+      svg.unpauseAnimations();
+      out.push(svg.animationsPaused());
+      return out;
+    })()"#,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            true,
+            [0, 20, 10, 20, 10],
+            [3, 50, 20, 50, 20],
+            "rgb(128, 0, 128)",
+            "50px",
+            [5, 80, 10, 80, 10],
+            [1, 20, 10, 20, 10],
+            "20",
+            20,
+            20,
+            20,
+            false
+        ])
+    );
+}
+
+#[test]
+fn animated_svg_repeats_follow_key_times_and_independent_clocks() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r##"<!doctype html>
+    <svg><circle id="c" r="3"/><animate href="#c" attributeName="r" dur="2s" values="2;10;6" keyTimes="0;0.25;1" repeatCount="2" fill="freeze" accumulate="sum"/></svg>
+    <svg><circle id="d" r="10"><set attributeName="r" begin="1s" dur="2s" to="40"/></circle></svg>"##,
+        "--script",
+        r#"(() => {
+       const [a,b]=document.querySelectorAll('svg'), c=document.querySelector('#c'),d=document.querySelector('#d');
+       for(const el of [a,b]){el.pauseAnimations();el.setCurrentTime(0);}
+       const out=[];
+       for(const t of [0,0.25,0.5,2.5,4]){a.setCurrentTime(t);out.push(c.r.animVal.value);}
+       out.push(c.r.baseVal.value,d.r.animVal.value);
+       b.setCurrentTime(2);
+       out.push(d.r.animVal.value);
+       b.setCurrentTime(3);
+       out.push(d.r.animVal.value);
+       try{a.setCurrentTime(Infinity)}catch(e){out.push(e.name)}
+       return out;
+    })()"#,
+    ]);
+    assert_eq!(
+        result,
+        json!([2, 6, 10, 16, 12, 3, 10, 40, 10, "TypeError"])
+    );
+}
+
+#[test]
+fn svg_animations_resolve_length_axes_colors_and_add_before_rounding() {
+    let actual = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html>
+    <svg width="600" height="400"><g style="color:green">
+    <rect x="0" width="10" height="8" fill="currentColor" font-size="10px">
+      <animate attributeName="height" from="100" to="50%" dur="4s"/>
+      <animate attributeName="width" from="100px" to="20em" dur="4s"/>
+      <animate attributeName="color" from="red" to="blue" dur="4s"/>
+    </rect>
+    <circle fill="black" r="3">
+      <animate attributeName="fill" from="currentColor" to="green" dur="4s"/>
+    </circle>
+    <path fill="black">
+      <animate attributeName="fill" additive="sum" from="black" to="rgb(1,1,1)" dur="5s"/>
+      <animate attributeName="fill" additive="sum" from="black" to="rgb(1,1,1)" dur="5s"/>
+    </path>
+    </g></svg>"#,
+        "--script",
+        r#"(() => {
+      const svg=document.querySelector("svg"), r=svg.querySelector("rect");
+      svg.pauseAnimations();svg.setCurrentTime(2);
+      return [r.width.animVal.value,r.height.animVal.value,getComputedStyle(r).fill,
+        getComputedStyle(svg.querySelector("circle")).fill,getComputedStyle(svg.querySelector("path")).fill]
+    })()"#,
+    ]);
+    assert_eq!(
+        actual,
+        json!([
+            150,
+            150,
+            "rgb(128, 0, 128)",
+            "rgb(0, 128, 0)",
+            "rgb(1, 1, 1)"
+        ])
+    );
+}

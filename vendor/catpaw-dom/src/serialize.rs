@@ -7,7 +7,58 @@ use std::io;
 use html5ever::serialize::{Serialize, SerializeOpts, Serializer, TraversalScope, serialize};
 use markup5ever::{Namespace, ns};
 
-use crate::arena::{Dom, FragmentKind, NodeId, NodeKind};
+use crate::arena::{Dom, ElementData, FragmentKind, NodeId, NodeKind};
+use std::collections::HashMap;
+
+/// A sparse view of SVG presentation at one instant. Only animation targets
+/// need a private copy. Selectors, getAttribute and XMLSerializer keep using
+/// the original element without recording mutations during playback.
+#[derive(Default)]
+pub struct SvgFrame {
+    pub generation: u64,
+    elements: HashMap<NodeId, (ElementData, Vec<&'static str>)>,
+}
+
+impl SvgFrame {
+    pub fn is_empty(&self) -> bool {
+        self.elements.is_empty()
+    }
+    pub fn element<'a>(&'a self, dom: &'a Dom, id: NodeId) -> Option<&'a ElementData> {
+        self.elements
+            .get(&id)
+            .map(|e| &e.0)
+            .or_else(|| dom.element(id))
+    }
+    pub fn value(&self, id: NodeId, name: &str) -> Option<&str> {
+        let (el, properties) = self.elements.get(&id)?;
+        if properties.contains(&name) {
+            el.attr(name)
+        } else {
+            None
+        }
+    }
+    pub fn set(&mut self, dom: &Dom, id: NodeId, name: &'static str, value: String) {
+        let Some(element) = dom.element(id) else {
+            return;
+        };
+        let (el, names) = self
+            .elements
+            .entry(id)
+            .or_insert_with(|| (element.clone(), Vec::new()));
+        if !names.contains(&name) {
+            names.push(name)
+        }
+        el.set_attr(
+            crate::QualName::new(None, ns!(), crate::LocalName::from(name)),
+            value,
+        );
+    }
+}
+#[derive(Clone, Copy)]
+struct SvgPaint<'a> {
+    style: &'a dyn Fn(NodeId) -> Option<String>,
+    frame: Option<&'a SvgFrame>,
+}
 
 /// A node of a [`Dom`] viewed through html5ever's [`Serialize`] trait.
 pub struct SerializableNode<'a> {
@@ -361,13 +412,24 @@ pub fn svg_image_with_style(
     height: f32,
     style: &dyn Fn(NodeId) -> Option<String>,
 ) -> String {
+    svg_image_at(dom, id, width, height, style, None)
+}
+
+pub fn svg_image_at(
+    dom: &Dom,
+    id: NodeId,
+    width: f32,
+    height: f32,
+    style: &dyn Fn(NodeId) -> Option<String>,
+    frame: Option<&SvgFrame>,
+) -> String {
     let mut out = String::new();
     write_xml(
         dom,
         id,
         &mut Vec::new(),
         Some((width, height)),
-        Some(style),
+        Some(SvgPaint { style, frame }),
         &mut out,
     );
     out
@@ -378,7 +440,7 @@ fn write_xml(
     id: NodeId,
     bindings: &mut Vec<(String, Namespace)>,
     viewport: Option<(f32, f32)>,
-    resolved: Option<&dyn Fn(NodeId) -> Option<String>>,
+    resolved: Option<SvgPaint<'_>>,
     out: &mut String,
 ) {
     match dom.kind(id) {
@@ -411,6 +473,10 @@ fn write_xml(
             let _ = write!(out, "<?{target} {data}?>");
         }
         NodeKind::Element(el) => {
+            let el = resolved
+                .and_then(|r| r.frame)
+                .and_then(|f| f.element(dom, id))
+                .unwrap_or(el);
             let name = match &el.name.prefix {
                 Some(p) => format!("{p}:{}", el.name.local),
                 None => el.name.local.to_string(),
@@ -461,7 +527,7 @@ fn write_xml(
             if let Some((w, h)) = viewport {
                 let _ = write!(out, " width=\"{w}\" height=\"{h}\"");
             }
-            let extra = resolved.and_then(|resolve| resolve(id));
+            let extra = resolved.and_then(|resolve| (resolve.style)(id));
             if let Some(css) = extra.as_deref() {
                 let author = el.attr("style").unwrap_or("").trim().trim_end_matches(';');
                 // Standalone SVG style parsers can terminate the declaration
