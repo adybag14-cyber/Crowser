@@ -1125,3 +1125,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Connect script scroll and view timelines to layout and rendering, and compare typed progress and rendered geometry against upstream tests.
 
 - [x] Implement standalone effects, retargeting and normalized keyframes. Check computed styles and upstream animation files, retaining the remaining failures.
+
+- [x] Check default, minimum, maximum and margin constraints on the document root against local Chrome and Blood and remeasure root scrolling progress.

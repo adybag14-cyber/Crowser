@@ -23027,3 +23027,35 @@ fn property_indexed_keyframes_interpolate_gaps_after_explicit_offsets() {
         ])
     );
 }
+
+#[test]
+fn automatic_root_width_obeys_content_limits_before_resolving_margins() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><div></div>",
+        "--script",
+        r#"(async()=>{
+      const root=document.documentElement, width=innerWidth;
+      const box=css=>{root.style.cssText=css;return root.getBoundingClientRect()};
+      const a=box("min-width:100%;padding-right:100px");
+      const x=new ScrollTimeline({source:root,axis:"inline"});
+      const first=[a.width-width,root.scrollWidth-width,x.currentTime?.value];
+      root.scrollLeft=75;
+      await new Promise(requestAnimationFrame);
+      first.push(root.scrollLeft,x.currentTime?.value);
+      const b=box("min-width:100%;padding-right:100px;box-sizing:border-box");
+      const c=box("max-width:280px;padding:10px;border:3px solid");
+      const d=box("min-width:400px;max-width:200px");
+      const e=box("max-width:50%;margin:0 auto");
+      const f=box("min-width:100%;margin:0 30px");
+      const w=root.scrollWidth-width;
+      box("height:100vh;margin:10px 0 17px");
+      return [first,b.width-width,c.width,d.width,e.width/width,e.left/width,f.width-width,f.left,w,root.scrollHeight-innerHeight];
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([[100, 100, 0, 75, 75], 0, 306, 400, 0.5, 0.25, 0, 30, 60, 27])
+    );
+}

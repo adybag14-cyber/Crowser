@@ -706,8 +706,17 @@ fn document_scroll_size(page: &PageState, tree: &LayoutTree, dom: &Dom) -> (f32,
     if let Some(root) = tree.root() {
         let metrics = tree.scroll_metrics(root);
         let rect = tree.border_box(root);
-        width = width.max(metrics.scroll_width.max(rect.right()));
-        height = height.max(metrics.scroll_height.max(rect.bottom()));
+        // Positive trailing root margins contribute to the document
+        // range, but negative margins cannot erase actual border overflow.
+        let margin = tree.margin_box(root);
+        width = width
+            .max(metrics.scroll_width)
+            .max(rect.right())
+            .max(margin.right());
+        height = height
+            .max(metrics.scroll_height)
+            .max(rect.bottom())
+            .max(margin.bottom());
         // Absolute descendants positioned against the initial containing
         // block are placed separately from the root's layout children.
         // Fixed descendants do not increase the document scroll range.

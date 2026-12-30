@@ -113,7 +113,9 @@ pub fn compute_root_layout(tree: &mut impl LayoutPartialTree, root: NodeId, avai
             let styled_based_known_dimensions = known_dimensions
                 .or(min_max_definite_size)
                 .or(clamped_style_size)
-                .or(available_space_based_size)
+                // A stretched auto width still obeys the border-box min/max
+                // constraints. Descendant layout must see that clamped width.
+                .or(available_space_based_size.maybe_clamp(min_size, max_size))
                 .maybe_max(padding_border_size);
 
             known_dimensions = styled_based_known_dimensions;
