@@ -1,0 +1,382 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Crowser · Web Platform Tests</title>
+<style>
+:root{--ink:#172537;--muted:#586776;--line:#d9e1e6;--paper:#f4f7f8;--green:#006c59;--soft:#dff3eb;--red:#a03928;--blue:#315fc5;--rust:#aa522b;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--ink);background:var(--paper);font-size:15px;font-variant-numeric:tabular-nums}
+*{box-sizing:border-box}body,h1,h2,p{margin:0}
+a{color:#254f9e;text-underline-offset:3px}a:hover{text-decoration-thickness:2px}
+button,select,input{font:inherit;color:inherit}
+button,select{cursor:pointer}button,input,select{border:1px solid #bfcbd2;background:white;border-radius:7px;min-height:38px;padding:7px 12px}
+button:hover:not(:disabled),select:hover{background:#ecf3f6}
+button:disabled{opacity:.46;cursor:default}
+:focus-visible{outline:3px solid #8a64cc;outline-offset:3px}
+header{background:#112738;color:white}
+.wrap,main{max-width:1310px;padding:0 4.2%;margin:auto}
+header .wrap,.row,.brand{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header .wrap{min-height:64px}
+.brand{justify-content:flex-start;font-size:19px;font-weight:700;letter-spacing:-.04em}
+.brand span{font-weight:400;color:#b9c9d3;font-size:14px;letter-spacing:0;border-left:1px solid #536e7f;padding-left:15px;margin-left:5px}
+header a{color:#dce7ef;font-size:13px}
+main{padding-top:36px;padding-bottom:48px}
+h1{font-size:clamp(28px,3.5vw,42px);line-height:1.12;font-weight:710;letter-spacing:-.045em}
+h2{font-size:20px;font-weight:660;letter-spacing:-.03em}
+p{line-height:1.56;color:var(--muted)}
+.intro{margin:10px 0 22px;max-width:920px}
+.panel{background:white;border:1px solid var(--line);border-radius:13px}
+.summary{padding:21px 26px 0;margin:20px 0 30px}
+.switch{display:flex;padding:3px;background:#e9eff1;border-radius:9px;gap:3px}
+.switch button{background:transparent;border:0;font-size:14px;padding:6px 13px;min-height:32px}
+.switch button[aria-pressed="true"]{background:white;box-shadow:0 1px 4px #132a3a18;font-weight:650}
+.check{display:flex;align-items:center;gap:8px;font-size:14px}
+.check input{cursor:pointer;width:18px;min-height:18px;height:18px;accent-color:var(--green)}
+.check:has(:disabled){color:var(--muted)}
+.barlist{display:grid;gap:19px;margin:24px 0 22px}
+.score{display:grid;grid-template-columns:190px 1fr 102px 75px;align-items:center;gap:16px}
+.score .product{font-weight:650}.score .ver{font-weight:450;font-size:13px;color:var(--muted);margin-left:7px}
+.track{height:12px;border-radius:4px;background:#edf1f4;overflow:hidden}
+.track i{display:block;background:var(--green);height:100%;border-radius:4px}
+.score:nth-child(2) i{background:var(--rust)}
+.score:nth-child(3) i{background:var(--blue)}
+.score .n,.pct{text-align:right}.score .n{font-weight:690;font-size:18px}.pct{color:var(--muted);font-size:14px}
+.explanation{border-top:1px solid var(--line);padding:15px 0 16px;font-size:14px}
+#basis{margin:3px 0 0;font-size:13px}
+#counts{font-size:14px;color:var(--muted);line-height:1.5}
+.filters{display:grid;grid-template-columns:1.5fr minmax(135px,.72fr) minmax(180px,.98fr) minmax(135px,.77fr) auto;gap:12px;align-items:end;padding:18px 0 16px}
+.filters label{display:grid;gap:6px;color:var(--muted);font-size:13px;font-weight:550;min-width:0}
+.filters select,.filters input{color:var(--ink);font-size:14px;font-weight:400;min-width:0;max-width:100%;width:100%;height:42px}
+.filters button{font-size:14px;min-height:42px}
+#download{font-size:13px;min-height:33px}
+.data{overflow:hidden}
+.scroll{overflow:auto}
+table{border-spacing:0;width:100%;table-layout:fixed;min-width:820px;text-align:left;font-size:14px}
+th,td{padding:13px 15px;vertical-align:middle;border-bottom:1px solid var(--line)}
+th{text-align:left;font-size:13px;font-weight:650;color:#405365;background:#edf2f5}
+thead th:first-child{width:44%}thead th:last-child{width:12%}
+th em{display:block;font-size:12px;font-style:normal;font-weight:440;color:var(--muted)}
+td:first-child .test{display:flex;align-items:flex-start;gap:10px;border:0;padding:0;min-height:0;color:#243e56;font-family:ui-monospace,Consolas,monospace;text-align:left;font-size:13px;overflow-wrap:anywhere;line-height:1.45;max-width:100%;border-radius:2px}
+.test:before{content:"›";font-family:system-ui;font-size:19px;line-height:.87;margin-top:1px;color:#44708b}
+.test[aria-expanded="true"]:before{transform:rotate(90deg)}
+.meta{font-size:12px;margin:5px 0 0 16px;color:var(--muted);font-weight:450}
+.status{font-size:12px;line-height:1.45;display:inline-block;padding:3px 8px;border-radius:5px;font-weight:650;background:#f0f2f4;color:#576370}
+.status.ok{background:var(--soft);color:var(--green)}.status.bad{background:#ffebe5;color:var(--red)}
+.status.other{background:#fff1cd;color:#7e5300}
+.small{font-size:12px;color:var(--muted);margin-top:4px;display:block}
+tr.expand td{padding:17px 22px;background:#f7fafb}
+details{padding:18px 0 0;font-size:14px}summary{cursor:pointer;font-weight:620}
+details p{margin-top:10px;max-width:960px}code{overflow-wrap:anywhere;font-family:ui-monospace,Consolas,monospace;font-size:12px}
+.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:18px;font-size:13px}
+.stats p{margin-top:5px}
+nav{padding:14px 18px;font-size:14px}nav button{font-size:14px}
+#blankState,#loading{padding:35px 25px;text-align:center}
+#blankState[hidden],#app[hidden],#loading[hidden]{display:none}
+@media(max-width:915px){.filters{grid-template-columns:1fr 1fr}.filters label:first-child{grid-column:1/-1}.score{grid-template-columns:172px 1fr 92px 60px;gap:9px}.summary{padding-inline:17px}.brand span{display:none}}
+@media(max-width:600px){.score{grid-template-columns:1fr auto auto;gap:4px 14px}.score .track{grid-row:2;grid-column:1/4}.barlist{gap:16px}.score .n{font-size:16px}.intro{font-size:14px}main{padding-top:24px}.filters{gap:10px}.filters select{font-size:13px;padding-left:7px}header .wrap{min-height:56px}.switch{width:100%}.switch button{flex:1}.summary{padding-top:16px}.brand{font-size:17px}header a{font-size:12px}nav.row{justify-content:center}.stats{grid-template-columns:1fr 1fr}}
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <div class="brand">
+      <svg width="27" height="27" viewBox="0 0 28 28" aria-hidden="true"><path fill="none" d="M23.5 8A11 11 0 1 0 23.5 20" stroke="#5ee4bb" stroke-width="5" stroke-linecap="round"/><path d="m12 8 9 6-9 6z" fill="white"/></svg>
+      Crowser <span>Local comparison</span>
+    </div>
+    <a id="reference" target="_blank" rel="noreferrer" href="https://wpt.fyi/">Chrome reference ↗</a>
+  </div>
+</header>
+<main>
+  <h1>Web Platform Tests</h1>
+  <p id="loading" class="panel" role="status">Reading the local results…</p>
+  <div id="app" hidden>
+    <p class="intro" id="intro"></p>
+    <section class="summary panel" aria-label="Comparison of selected URLs">
+      <div class="row">
+        <div class="switch" role="group" aria-label="Measurement">
+          <button id="pages" aria-pressed="true">Complete URLs</button>
+          <button id="names" aria-pressed="false">Named subtests</button>
+        </div>
+        <label class="check"><input id="white" type="checkbox"> Exclude all-white passes</label>
+      </div>
+      <div class="barlist" id="scores"></div>
+      <p class="explanation" id="note"></p>
+    </section>
+    <section id="outcomes" aria-labelledby="outcomeTitle">
+      <div class="row">
+        <div>
+          <h2 id="outcomeTitle">URL results</h2>
+          <p id="basis">Select a URL to see reported checks and missing names.</p>
+        </div>
+        <button id="download">Save filtered CSV</button>
+      </div>
+      <div class="filters">
+        <label>URL contains<input type="search" id="search" placeholder="Search a path or filename" autocomplete="off"></label>
+        <label>Group<select id="group"><option value="">All seven groups</option></select></label>
+        <label>Show<select id="show">
+          <option value="all">All results</option>
+          <option value="chrome">Chrome passed, Crowser missed</option>
+          <option value="blood">Blood passed, Crowser missed</option>
+          <option value="both">Both passed, Crowser missed</option>
+          <option value="only">Only Crowser passed</option>
+          <option value="gained">New Crowser passes</option>
+          <option value="lost">Lost Crowser passes</option>
+          <option value="missing">Missing subtests</option>
+          <option value="timeout">Crowser timeouts</option>
+          <option value="blank">All-white Crowser passes</option>
+          <option value="errors">Crowser errors and crashes</option>
+          <option value="notrun">Crowser skips</option>
+          <option value="driver">Testdriver pages</option>
+          <option value="h3">HTTP/3 pages</option>
+        </select></label>
+        <label>Order by<select id="sort">
+          <option value="inventory">Group and URL</option>
+          <option value="miss">Missed Chrome passes</option>
+          <option value="count">Subtest count</option>
+          <option value="alpha">URL</option>
+        </select></label>
+        <button id="reset">Reset</button>
+      </div>
+      <p id="counts" role="status" aria-live="polite"></p>
+      <div class="panel data" style="margin-top:10px">
+        <div class="scroll">
+          <table>
+            <thead><tr><th scope="col">Test URL</th><th scope="col" id="colC">Crowser</th><th scope="col" id="colB">Blood</th><th scope="col" id="colH">Chrome</th><th scope="col">Change<em id="before"></em></th></tr></thead>
+            <tbody id="rows"></tbody>
+          </table>
+          <p id="blankState" hidden>No matching URLs. Reset the filters to see all results.</p>
+        </div>
+        <nav class="row" aria-label="Result pages">
+          <p id="position"></p>
+          <div class="row"><button id="prev">Previous</button><button id="next">Next</button></div>
+        </nav>
+      </div>
+    </section>
+    <details id="method">
+      <summary>How to read these results</summary>
+      <p>Crowser and Blood ran locally under Linux. The comparison uses the published Chrome run for the fixed list of URLs and named subtests. Repeated names are matched by occurrence within a URL. An unreported subtest receives no credit on this list. A named pass can occur on a page that failed overall.</p>
+      <p>A complete testharness, Test262, WebDriver or accessibility URL has a successful harness result and at least one reported subtest, all passing. Other groups require a passing page status. Timeouts, errors and missing results stay in the denominator.</p>
+      <p>The all-white filter withdraws credit for local visual passes with a fully white image. Some tests expect a blank result. The Chrome reference has no equivalent image flag. The standard totals keep these passes. Filters for changes and gaps use complete URLs. The named view changes the chart and cell counts only.</p>
+      <p>The local command-line runner lacks a testdriver action bridge and HTTP/3. WebDriver and accessibility use upstream executors. Print checks use PDFium. These results have not been submitted to wpt.fyi.</p>
+      <div id="identity"></div>
+    </details>
+  </div>
+</main>
+<script id="archive" type="application/octet-stream">@@FULL_WPT_DATA@@</script>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const names={testharness:"Functional",test262:"Test262",reftest:"Visual",crashtest:"Crash",
+  "print-reftest":"Print",wdspec:"WebDriver",aamtest:"Accessibility"};
+const products=["Crowser","Blood","Chrome","Earlier Crowser"];
+const keys=["crowser","blood","chrome","earlier"];
+const num=n=>n.toLocaleString("en-US");
+const el=(kind,content,cls)=>{
+  const node=document.createElement(kind);
+  if (content!==undefined) node.textContent=content;
+  if (cls) node.className=cls;
+  return node;
+};
+const badge=(label,style)=>el("span",label,"status "+style);
+const pageSize=40;
+let data,selected=[],start=0,mode="pages",exclude=false,timer;
+const C=3,B=10,H=17,P=24;
+// Each browser stores its harness status, page flags, local passed,
+// local reported, matched names, credited passes and missed Chrome passes.
+function win(r,i){return !!(r[i+1]&1)&&!(exclude&&(r[i+1]&2))}
+function white(r,i){return (r[i+1]&3)===3}
+function resultState(r,i){return data.states[r[i]]}
+function misses(r,key){
+  switch(key){
+    case "chrome":return win(r,H)&&!win(r,C);
+    case "blood":return win(r,B)&&!win(r,C);
+    case "both":return win(r,B)&&win(r,H)&&!win(r,C);
+    case "only":return !win(r,B)&&!win(r,H)&&win(r,C);
+    case "gained":return win(r,C)&&!win(r,P);
+    case "lost":return !win(r,C)&&win(r,P);
+    case "blank":return white(r,C);
+    case "missing":return r[H+3]>r[C+4];
+    case "timeout":return ["TIMEOUT","EXTERNAL-TIMEOUT"].includes(resultState(r,C));
+    case "errors":return ["ERROR","CRASH","INTERNAL-ERROR"].includes(resultState(r,C));
+    case "notrun":return ["NOTRUN","SKIP"].includes(resultState(r,C));
+    case "driver":return (r[2]&1)!==0;
+    case "h3":return (r[2]&2)!==0;
+    default:return true;
+  }
+}
+function update(){
+  const g=$("group").value,term=$("search").value.trim().toLowerCase(),
+        key=$("show").value,order=$("sort").value;
+  start=0;
+  exclude=$("white").checked;
+  const totals=[0,0,0],credit=[0,0,0],whites=[0,0,0];
+  let count=0,gain=0,loss=0,missing=0;
+  selected=[];
+  for(const r of data.rows){
+    if(g && data.groups[r[0]]!==g)continue;
+    if(term && !r[1].toLowerCase().includes(term))continue;
+    if(!misses(r,key))continue;
+    selected.push(r);
+    count+=r[H+3];
+    missing+=r[H+3]-r[C+4];
+    if(win(r,C)&&!win(r,P))gain++;
+    if(!win(r,C)&&win(r,P))loss++;
+    for(let i=0,j=C;i<3;i++,j+=7){
+      if(win(r,j))totals[i]++;
+      if(white(r,j))whites[i]++;
+      credit[i]+=r[j+5];
+    }
+  }
+  if(order==="count") selected.sort((a,b)=>b[H+3]-a[H+3]);
+  if(order==="miss") selected.sort((a,b)=>b[C+6]-a[C+6]);
+  if(order==="alpha") selected.sort((a,b)=>a[1]===b[1]?0:a[1]<b[1]?-1:1);
+  const named=mode==="names",sum=named?count:selected.length;
+  const values=named?credit:totals;
+  $("scores").replaceChildren();
+  for(let i=0;i<3;i++){
+    const value=values[i],pct=sum?100*value/sum:0;
+    const row=el("div",undefined,"score"),track=el("div",undefined,"track");
+    const bar=el("i"),browser=el("div",products[i],"product");
+    browser.append(el("span",data.versions[keys[i]].split(".").slice(0,i===2?1:10).join("."),"ver"));
+    bar.style.width=pct.toFixed(3)+"%";
+    track.append(bar);
+    row.append(browser,track,el("div",num(value),"n"),el("div",sum?pct.toFixed(2)+"%":"—","pct"));
+    $("scores").append(row);
+  }
+  $("note").textContent=named?
+    num(count)+" named Chrome subtests in this selection. Crowser did not report "+num(missing)+" of these names.":
+    num(selected.length)+" URLs selected. "+num(whites[0])+" Crowser and "+num(whites[1])+
+    " Blood passes had all-white images. These passes are "+(exclude?"excluded from the pass totals.":"included in the pass totals.")+
+    " Chrome has no equivalent flag.";
+  $("counts").textContent=num(selected.length)+" matching URLs · "+num(gain)+" gained and "+num(loss)+
+    " lost since "+data.versions.earlier+" · "+num(count)+" named Chrome subtests";
+  $("download").disabled=selected.length===0;
+  display();
+}
+function result(r,i){
+  const cell=el("td"),raw=resultState(r,i),pass=win(r,i),blank=white(r,i);
+  const label=blank?(pass?"White pass":"Excluded"):pass?"Pass":raw==="OK"?(r[i+3]?"Partial":"No checks"):raw.charAt(0)+raw.slice(1).replaceAll("_"," ").toLowerCase();
+  cell.append(badge(label,blank?"other":pass?"ok":raw==="NOTRUN"||raw==="SKIP"?"":"bad"));
+  if(mode==="names"){
+    cell.append(el("span",r[H+3]?num(r[i+5])+" / "+num(r[H+3]):"No names","small"));
+  }else if(r[i+3])cell.append(el("span",num(r[i+2])+" / "+num(r[i+3]),"small"));
+  return cell;
+}
+function detail(r){
+  const tr=el("tr",undefined,"expand"),td=el("td"),grid=el("div",undefined,"stats");
+  td.colSpan=5;
+  for(let k=0,i=C;k<4;k++,i+=7){
+    const box=el("div");
+    box.append(el("strong",products[k]));
+    const local=r[i+3] ? num(r[i+2])+" of "+num(r[i+3])+" checks passed." : "No named checks reported.";
+    box.append(el("p","Status "+resultState(r,i)+". "+local));
+    if(r[H+3]&&i!==H)box.append(el("p",num(r[i+5])+" passes on Chrome’s list. "+
+      num(r[H+3]-r[i+4])+" names absent. "+num(r[i+6])+" Chrome passes missed."));
+    if(white(r,i))box.append(el("p","The visual runner reported an all-white image."));
+    grid.append(box);
+  }
+  td.append(grid);tr.append(td);return tr;
+}
+function display(){
+  const tbody=$("rows");
+  tbody.replaceChildren();
+  for(const r of selected.slice(start,start+pageSize)){
+    const tr=el("tr"),head=el("td"),button=el("button","/"+r[1],"test");
+    button.setAttribute("aria-expanded","false");
+    button.addEventListener("click",()=>{
+      const opened=button.getAttribute("aria-expanded")==="true";
+      if(opened)tr.nextElementSibling.remove();
+      else tr.after(detail(r));
+      button.setAttribute("aria-expanded",String(!opened));
+    });
+    const flags=[names[data.groups[r[0]]]];
+    if(r[2]&1)flags.push("testdriver");
+    if(r[2]&2)flags.push("HTTP/3");
+    head.append(button,el("p",flags.join(" · "),"meta"));
+    const movement=el("td"),diff=Number(win(r,C))-Number(win(r,P));
+    if(diff)movement.append(badge(diff>0?"Gained":"Lost",diff>0?"ok":"bad"));
+    else movement.append(el("span","Same","small"));
+    tr.append(head,result(r,C),result(r,B),result(r,H),movement);
+    tbody.append(tr);
+  }
+  $("blankState").hidden=selected.length!==0;
+  $("position").textContent=selected.length?num(start+1)+"–"+num(Math.min(start+pageSize,selected.length))+" of "+num(selected.length):"No results";
+  $("prev").disabled=start===0;
+  $("next").disabled=start+pageSize>=selected.length;
+}
+function choose(id){
+  mode=id;
+  for(const key of ["pages","names"])$(key).setAttribute("aria-pressed",String(key===mode));
+  $("basis").textContent=mode==="names"?
+    "Counts show passes on Chrome’s named subtest list. Select a URL for local reporting details.":
+    "Counts show passes among each browser’s reported checks. Select a URL to compare coverage.";
+  update();
+}
+function exportRows(){
+  const header=["group","url","testdriver","http3"];
+  for(const label of keys){
+    for(const key of ["status","complete","white_pass","included_pass","passed","reported","matched","pass_on_chrome","missed_chrome_passes"])
+      header.push(label+"_"+key);
+  }
+  const lines=[header.join(",")];
+  const csv=s=>'"'+String(s).replaceAll('"','""')+'"';
+  for(const r of selected){
+    const row=[data.groups[r[0]],csv("/"+r[1]),r[2]&1,(r[2]&2)>>1];
+    for(const i of [C,B,H,P])row.push(csv(resultState(r,i)),r[i+1]&1,+white(r,i),+win(r,i),...r.slice(i+2,i+7));
+    lines.push(row.join(","));
+  }
+  const href=URL.createObjectURL(new Blob([lines.join("\r\n")+"\r\n"],{type:"text/csv;charset=utf-8"}));
+  const a=el("a");a.href=href;a.download="crowser-"+data.versions.crowser+"-selection.csv";
+  document.body.append(a);a.click();a.remove();
+  setTimeout(()=>URL.revokeObjectURL(href),10000);
+}
+async function openReport(){
+  const archive=$("archive");
+  const text=archive.textContent.trim();
+  const packed=typeof Uint8Array.fromBase64==="function" ? Uint8Array.fromBase64(text) :
+    Uint8Array.from(atob(text),s=>s.charCodeAt(0));
+  archive.remove();
+  const reader=new Blob([packed]).stream().pipeThrough(new DecompressionStream("gzip")).getReader();
+  const parts=[],decoder=new TextDecoder();
+  for(;;){
+    const {done,value}=await reader.read();
+    if(done)break;
+    parts.push(decoder.decode(value,{stream:true}));
+  }
+  parts.push(decoder.decode());
+  data=JSON.parse(parts.join(""));
+  if(!Array.isArray(data.rows)||data.rows.length!==130328)throw Error("Incomplete URL inventory");
+  $("reference").href="https://wpt.fyi/api/runs?run_id="+data.run;
+  $("intro").textContent="Compare all "+num(data.rows.length)+" URLs from the pinned Chrome run with local Linux results for Crowser and Blood. Open a row to inspect individual browser counts.";
+  $("before").textContent="from "+data.versions.earlier;
+  for(const k of data.groups){
+    const option=el("option",names[k]);option.value=k;$("group").append(option);
+  }
+  const identity=$("identity");
+  for(const [key,value] of [["Chrome run",data.run],["WPT revision",data.pin],
+      ["Reference browser",data.versions.chrome],["Crowser SHA-256",data.hashes.crowser],
+      ["Blood SHA-256",data.hashes.blood],["Earlier Crowser SHA-256",data.hashes.earlier]]){
+    const line=el("p",key+" ");line.append(el("code",value));identity.append(line);
+  }
+  $("search").addEventListener("input",()=>{clearTimeout(timer);timer=setTimeout(update,150)});
+  for(const id of ["group","show","sort","white"])$(id).addEventListener("change",update);
+  for(const id of ["names","pages"])$(id).addEventListener("click",()=>choose(id));
+  $("reset").addEventListener("click",()=>{
+    $("search").value="";$("group").value="";$("show").value="all";$("sort").value="inventory";
+    $("white").checked=false;choose("pages");
+  });
+  for(const [id,step] of [["next",pageSize],["prev",-pageSize]]){
+    $(id).addEventListener("click",()=>{start+=step;display();$("outcomes").scrollIntoView()});
+  }
+  $("download").addEventListener("click",exportRows);
+  update();
+  $("app").hidden=false;
+  $("loading").hidden=true;
+}
+openReport().catch(error=>{
+  $("loading").textContent="The report could not load. Use a browser with gzip stream support. "+String(error);
+});
+</script>
+</body>
+</html>
