@@ -47,7 +47,15 @@ pub(super) fn api(ctx: &mut Context) -> JsResult<JsObject> {
 /// bindings until it encounters a media object.
 pub(crate) fn bridge(ctx: &mut Context) -> JsValue {
     NativeFunction::from_copy_closure(|_, args, ctx| {
-        let codec = api(ctx)?
+        let provider = if arg(args, 1)
+            .as_string()
+            .is_some_and(|s| s == js_string!("VideoFrame"))
+        {
+            super::video_frame::api(ctx)?
+        } else {
+            api(ctx)?
+        };
+        let codec = provider
             .get(js_string!("codec"), ctx)?
             .as_callable()
             .ok_or_else(illegal_invocation)?;

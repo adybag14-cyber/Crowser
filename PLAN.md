@@ -1155,3 +1155,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Exercise stack reuse, literal defaults, callbacks, exception unwinding and larger captured scopes, including a 4,096-slot initialization and deletion check.
 
 - [x] Keep downloaded font settings with the resolved face and verify overrides across two families, duplicate tags, invalid descriptors and all 388 CSS Fonts reference files.
+
+- [x] Handle raw video frame storage, copy layouts, color conversion, canvas snapshots, display orientation, closing, cloning and message transfer. Compare actual pixel arrays with Chrome.

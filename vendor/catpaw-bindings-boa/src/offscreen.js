@@ -60,6 +60,41 @@
     if(!c) throw new TypeError("Illegal invocation");
     return c;
   }
+  let readVideo=null;
+  function videoSurface(obj){
+    if(!readVideo)return null;
+    const image=readVideo(obj);
+    if(!image)return null;
+    const [w,h,data,dw,dh]=image;
+    if(dw>32768||dh>32768||dw*dh>16777216) throw invalid("Frame is too large to display");
+    const surface=make(w,h);
+    restoreSurface(surface,data,w,h,"srgb",false);
+    if(w===dw&&h===dh)return surface;
+    const scaled=make(dw,dh);
+    context(scaled).drawImage(surface,0,0,dw,dh);
+    surface.width=0;
+    return scaled;
+  }
+  function readFrame(input){
+    let c=source(input);
+    const bitmap=frames.has(input),offscreen=canvases.has(input);
+    if(!bitmap&&!offscreen&&!(globalThis.HTMLCanvasElement&&c instanceof HTMLCanvasElement)){
+      const isImage=globalThis.HTMLImageElement&&c instanceof HTMLImageElement;
+      const isVideo=globalThis.HTMLVideoElement&&c instanceof HTMLVideoElement;
+      if(!isImage&&!isVideo)throw new TypeError("Expected a canvas or image");
+      if(isVideo&&!c.videoWidth) throw invalid("Video has no decoded frame");
+      const bitmap=snapshot(c,null,{});
+      c=frames.get(bitmap);
+    }
+    const w=c.width,h=c.height;
+    if(!w||!h||w>32768||h>32768||w*h>16777216)throw invalid("Unusable frame size");
+    if(!state(c,"clean"))throw new DOMException("Cannot read this image","SecurityError");
+    const colorSpace=state(c,"space")==="display-p3"?"display-p3":"srgb";
+    const ctx=context(c,colorSpace);
+    if(!ctx)throw invalid("The image cannot be read as a 2D surface");
+    const result=ctx.getImageData(0,0,w,h,{colorSpace,pixelFormat:"rgba-unorm8"});
+    return [w,h,result.data.buffer,colorSpace];
+  }
   function source(value) {
     if(detached.has(value)) throw invalid('Detached OffscreenCanvas');
     if(value instanceof ImageBitmap) {
@@ -67,7 +102,7 @@
       if(!canvas) throw invalid("Closed image bitmap");
       return canvas;
     }
-    return backing.get(value) ?? value;
+    return backing.get(value) ?? videoSurface(value) ?? value;
   }
   function context(c,colorSpace="srgb",wide=false) {
     const options={colorSpace,colorType:wide?"float16":"unorm8"};
@@ -131,7 +166,9 @@
     const options=args[0]??{};
     if(crop && (!crop[2] || !crop[3])) throw new RangeError("Empty crop");
     let src=input;
-    if(input instanceof Blob) {
+    const frame=videoSurface(input);
+    if(frame)src=frame;
+    else if(input instanceof Blob) {
       src=allocate(input);
     } else if(input instanceof ImageData) {
       src=make(input.width,input.height);
@@ -288,6 +325,8 @@
     fail();
   }
   function canvasTransfer(action,value,w,h,bytes,port,colorSpace="srgb",wide=false){
+    if(action==="videoReader"){readVideo=value;return;}
+    if(action==="readFrame")return readFrame(value);
     if(action==="receive"){
       checkedSize(w,h);
       if(value==="OffscreenCanvas"){

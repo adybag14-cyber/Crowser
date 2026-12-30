@@ -1082,7 +1082,7 @@ impl ScriptHost for BoaHost<'_> {
             .is_some_and(|cluster| cluster != self.rt.page.agent_cluster.get())
         {
             return Err(Exception::data_clone(
-                "OffscreenCanvas belongs to another agent cluster",
+                "Canvas or video resource belongs to another agent cluster",
             ));
         }
         if packet

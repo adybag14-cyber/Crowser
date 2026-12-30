@@ -24008,3 +24008,125 @@ fn font_face_defaults_are_scoped_to_the_resolved_resource_and_allow_element_over
     let out = json(&["eval", "--html", "<!doctype html><body>", "--script", &expr]);
     assert_eq!(out, json!([100, 70, 70, 60, 40, 100, 80, 80]));
 }
+
+#[test]
+fn frame_copy_honors_odd_chroma_sizes_plane_layouts_and_closing() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><body>",
+        "--script",
+        r#"(async()=>{
+ const data=new Uint8Array([9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25]);
+ const frame=new VideoFrame(data,{format:'I420',codedWidth:3,codedHeight:3,timestamp:-9,duration:123});
+ data.fill(0);
+ const rect={x:2,y:0,width:1,height:3};
+ const dst=new Uint8Array(15).fill(99);
+ const layout=[{offset:2,stride:2},{offset:9,stride:1},{offset:11,stride:2}];
+ const specs=await frame.copyTo(dst,{rect,layout});
+ const out=[frame.format,frame.allocationSize(),frame.allocationSize({rect}),frame.allocationSize({rect,layout}),specs.map(p=>[p.offset,p.stride]),Array.from(dst)];
+ const clone=frame.clone();
+ frame.close();
+ out.push(frame.codedWidth,frame.format,frame.timestamp,frame.duration,clone.visibleRect.width,clone.codedRect.height);
+ for(const job of [()=>clone.allocationSize({rect:{x:1,y:0,width:1,height:1}}),()=>clone.copyTo(new Uint8Array(2)),()=>frame.clone()]){
+  try{await job()}catch(e){out.push(e.name)}
+ }
+ return out;
+})()"#,
+    ]);
+    let expected:serde_json::Value=serde_json::from_str(r#"["I420",17,7,15,[[2,2],[9,1],[11,2]],[99,99,11,99,14,99,17,99,99,19,21,23,99,25,99],0,null,-9,123,3,3,"TypeError","TypeError","InvalidStateError"]"#).unwrap();
+    assert_eq!(out, expected);
+}
+
+#[test]
+fn video_frames_preserve_coded_pixels_and_apply_orientation_at_paint_time() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><body>",
+        "--script",
+        r#"(async()=>{
+ const data=new Uint8Array([255,0,0,255,0,255,0,255,0,0,255,255,255,255,255,255,255,0,255,255,0,255,255,255]);
+ const frame=new VideoFrame(data,{format:'RGBA',codedWidth:3,codedHeight:2,timestamp:1,rotation:90,flip:true,transfer:[data.buffer]});
+ const second=new VideoFrame(frame,{rotation:90,flip:true});
+ const target=new Uint8Array(4);
+ await frame.copyTo(target,{format:'BGRA',rect:{x:0,y:0,width:1,height:1}});
+ const result=[frame.displayWidth,frame.displayHeight,frame.flip,frame.rotation,second.rotation,second.flip,second.displayWidth,second.displayHeight,data.length,Array.from(target)];
+ const c=new OffscreenCanvas(2,3),g=c.getContext('2d');
+ g.drawImage(frame,0,0);
+ result.push(Array.from(g.getImageData(0,0,2,1).data),Array.from(g.getImageData(0,2,2,1).data));
+ const snapshot=new VideoFrame(c,{timestamp:5});
+ g.clearRect(0,0,2,3);
+ const pixel=new Uint8Array(4);
+ await snapshot.copyTo(pixel,{format:'RGBA',rect:{x:0,y:0,width:1,height:1}});
+ result.push(Array.from(pixel));
+ const cloned=structuredClone([frame,frame],{transfer:[frame]});
+ result.push(frame.format,cloned[0]===cloned[1],cloned[0].rotation,cloned[0].visibleRect.width);
+ return result;
+})()"#,
+    ]);
+    let expected:serde_json::Value=serde_json::from_str(r#"[2,3,true,90,0,false,3,2,0,[0,0,255,255],[255,0,0,255,255,255,255,255],[0,0,255,255,0,255,255,255],[255,0,0,255],null,true,90,3]"#).unwrap();
+    assert_eq!(out, expected);
+}
+
+#[test]
+fn interleaved_chroma_converts_to_rgb_and_transfers_as_native_planes() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><body>",
+        "--script",
+        r#"(async()=>{
+ const frame=new VideoFrame(new Uint8Array([16,235,16,235,128,128]),{format:"NV12",codedWidth:2,codedHeight:2,timestamp:123});
+ const rgb=new Uint8Array(16);
+ await frame.copyTo(rgb,{format:"RGBA"});
+ const result=[Array.from(rgb),frame.allocationSize(),frame.colorSpace.matrix];
+ const channel=new MessageChannel();
+ const got=new Promise(done=>channel.port2.onmessage=e=>done(e.data));
+ channel.port1.postMessage({frame},[frame]);
+ const other=(await got).frame;
+ const raw=new Uint8Array(6);
+ await other.copyTo(raw);
+ result.push(frame.codedWidth,other.format,other.timestamp,Array.from(raw));
+ channel.port1.close();channel.port2.close();
+ return result;
+})()"#,
+    ]);
+    let expected:serde_json::Value=serde_json::from_str(r#"[[0,0,0,255,255,255,255,255,0,0,0,255,255,255,255,255],6,"bt709",0,"NV12",123,[16,235,16,235,128,128]]"#).unwrap();
+    assert_eq!(out, expected);
+}
+
+#[test]
+fn frame_copy_reads_full_coded_planes_then_keeps_visible_data_and_opaque_padding() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(async()=>{
+ const a=new Uint8Array([11,12,13,0,21,22,23,97,31,32,33,254,41,42,43,64,51,52,53,1,61,62,63,255]);
+ const init={format:"RGBX",codedWidth:3,codedHeight:2,timestamp:90,rotation:1e20,visibleRect:{x:1,y:1,width:2,height:1}};
+ const f=new VideoFrame(a,init);
+ const out=new Uint8Array(12).fill(77);
+ await f.copyTo(out.subarray(2));
+ const v=new Uint8Array([90,91,92,93,94,95,96,97,98,99,100,101,102,103,104,105,11,12,13,14,21,22,23,24]);
+ const cropped=new VideoFrame(v,{timestamp:0,format:"I420",codedWidth:4,codedHeight:4,rotation:Number.MAX_VALUE,visibleRect:{x:2,y:2,width:2,height:2}});
+ const pixels=new Uint8Array(cropped.allocationSize());
+ await cropped.copyTo(pixels);
+ return [f.rotation,f.visibleRect.width,f.displayWidth,f.displayHeight,Array.from(out),a[19],cropped.rotation,Array.from(pixels)];
+})()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            270,
+            2,
+            1,
+            2,
+            [77, 77, 51, 52, 53, 255, 61, 62, 63, 255, 77, 77],
+            1,
+            90,
+            [100, 101, 104, 105, 14, 24]
+        ])
+    );
+}

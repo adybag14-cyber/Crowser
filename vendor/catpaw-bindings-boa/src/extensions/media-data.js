@@ -203,5 +203,6 @@
       default:failed();
     }
   }
-  return {...constructors,codec};
+  const tools={bytes,acquire,transfers,integer,choice,time,error,failed,tag,VideoColorSpace};
+  return {...constructors,codec,tools};
 };

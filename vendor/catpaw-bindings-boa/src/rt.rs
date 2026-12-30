@@ -55,6 +55,8 @@ mod overlay_api;
 mod svg_values;
 #[path = "trusted_types.rs"]
 pub(crate) mod trusted_types;
+#[path = "video_frame.rs"]
+mod video_frame;
 #[path = "wasm.rs"]
 pub(crate) mod wasm;
 #[path = "web_locks.rs"]
@@ -7500,6 +7502,7 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
                     .cloned()
                     .ok_or_else(illegal_invocation);
             }
+            "VideoFrame" => video_frame::api(ctx)?.get(js_string!("VideoFrame"), ctx)?,
             key if media_data::NAMES.contains(&key) => {
                 media_data::api(ctx)?.get(JsString::from(key), ctx)?
             }
@@ -8009,6 +8012,7 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
             lazy_builtin(ctx, name);
         }
     }
+    lazy_builtin(ctx, "VideoFrame");
     for &name in media_data::NAMES {
         lazy_builtin(ctx, name);
     }

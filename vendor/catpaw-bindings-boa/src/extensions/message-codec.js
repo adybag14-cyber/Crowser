@@ -19,16 +19,16 @@
 
   function encode(value, ports, streams) {
     const records = workList(), queue = workList(), objects = new Map(), bytes = workList();
-    let hasModule = false;
+    let hasModule = false,hasFrame=false;
     const handles = new Map();
     for (let i = 0; i < ports.length; ++i) handles.set(ports[i], i);
-    const endpoints = new Map(), graphics = new Map(), resources = new Set();
+    const endpoints = new Map(), graphics = new Map(), resources = new Map();
     let nextPort = ports.length;
     for (const stream of streams) {
       const tag=objectToString.call(stream).slice(8,-1);
-      if(tag==="AudioData"){
+      if(tag==="AudioData" || tag==="VideoFrame"){
         media("validate",tag,stream);
-        resources.add(stream);
+        resources.set(stream,tag);
         continue;
       }
       if(tag==="OffscreenCanvas" || tag==="ImageBitmap") {
@@ -110,7 +110,8 @@
           if (item.detached) fail();
           records.push([kind, bytes.push(item) - 1, item.resizable ? item.maxByteLength : null]);
           break;
-        case "AudioData": case "EncodedAudioChunk": case "EncodedVideoChunk": {
+        case "VideoFrame": case "AudioData": case "EncodedAudioChunk": case "EncodedVideoChunk": {
+          if(kind==="VideoFrame")hasFrame=true;
           const [meta,storage] = media("pack",kind,item);
           records.push([kind,meta,bytes.push(storage)-1]);
           break;
@@ -147,7 +148,7 @@
     // attachment validation have all succeeded. A stream's private
     // transport never appears in the public MessageEvent.ports list.
     function commit() {
-      for (const item of resources) media("validate","AudioData",item);
+      for (const [item,kind] of resources) media("validate",kind,item);
       for (const [stream, [name]] of endpoints) if (pipes.kind(stream) !== name) fail();
       for(const [item,[kind]] of graphics) if(canvas('validate',item)!==kind) fail();
       const links = workList(), hidden = workList();
@@ -162,14 +163,14 @@
         }
         for (const link of links) link.start();
         for (const item of graphics.keys()) canvas("detach",item);
-        for (const item of resources) media("close","AudioData",item);
+        for (const [item,kind] of resources) media("close",kind,item);
         return hidden;
       } catch (error) {
         for (const link of links) link.discard();
         throw error;
       }
     }
-    const bound=Array.from(graphics.values()).some(([kind])=>kind==="OffscreenCanvas");
+    const bound=hasFrame||Array.from(graphics.values()).some(([kind])=>kind==="OffscreenCanvas");
     return [[root, records], bytes, commit, hasModule, bound];
   }
 
@@ -194,7 +195,7 @@
       switch (kind) {
         case "ReadableStream": case "WritableStream": case "TransformStream":
           objects[i] = pipes.receive(kind, ports[a], ports[a+1]); break;
-        case "AudioData": case "EncodedAudioChunk": case "EncodedVideoChunk":
+        case "VideoFrame": case "AudioData": case "EncodedAudioChunk": case "EncodedVideoChunk":
           objects[i]=media("receive",kind,a,bytes[b]); break;
         case "Object": objects[i] = {}; break;
         case "Array": objects[i] = new Array(b); break;

@@ -1369,3 +1369,7 @@ The interpreter can use the existing argument positions for the initial register
 ### Downloaded font feature defaults
 
 Font feature and variation settings in a face descriptor are retained with the font resource that provided the glyphs. The fallback face in a family list does not inherit another face’s settings. Parsing supports up to 256 tag entries per descriptor. Each tag must contain four printable ASCII bytes. A later occurrence of a tag wins. Invalid descriptors do not partially update a previous value. Explicit element settings take priority. The layout and image paths share the same rules.
+
+### VideoFrame storage and painting
+
+Raw frames can use RGB or BGR packing with alpha or an opaque fourth channel, planar 4:2:0, 4:2:2 or 4:4:4, or interleaved NV12 chroma. Plane layout checks include offsets, stride, overlap and partial chroma samples. Copying a crop does not reinterpret source-plane offsets. CPU conversion and paint apply rotation and mirroring for display while copyTo reads unrotated samples. Local clones retain shared media bytes with independent lifetimes. Message transfers preserve the agent cluster restriction. Source payloads and converted surfaces are each limited to 64 MiB. Color conversion is partial, including limited handling of wide gamuts and no complete HDR pipeline. Encoders, decoders and WebGL remain separate work.

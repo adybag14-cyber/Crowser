@@ -36,8 +36,8 @@
     function validate(item) {
       if (Object(item) !== item) throw new TypeError("A transferable must be an object");
       switch (tagOf(item)) {
-        case "AudioData":
-          media("validate","AudioData",item);
+        case "AudioData": case "VideoFrame":
+          media("validate",tagOf(item),item);
           break;
         case "OffscreenCanvas":
         case "ImageBitmap":
@@ -71,10 +71,12 @@
     const links = [];
     for (const item of transfers) {
       switch (tagOf(item)) {
-        case "AudioData":
-          seen.set(item,media("clone","AudioData",item));
-          commit.push(()=>media("close","AudioData",item));
+        case "AudioData": case "VideoFrame": {
+          const kind=tagOf(item);
+          seen.set(item,media("clone",kind,item));
+          commit.push(()=>media("close",kind,item));
           break;
+        }
         case "OffscreenCanvas":
         case "ImageBitmap":
           seen.set(item,canvas("move",item));
@@ -124,7 +126,7 @@
           return remember(new Date(input.getTime()));
         case "RegExp":
           return remember(new RegExp(input.source, input.flags));
-        case "AudioData": case "EncodedAudioChunk": case "EncodedVideoChunk":
+        case "VideoFrame": case "AudioData": case "EncodedAudioChunk": case "EncodedVideoChunk":
           if(storage) fail(tag);
           return remember(media("clone",tag,input));
         case "ImageData": {
