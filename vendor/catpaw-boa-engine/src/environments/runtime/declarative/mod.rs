@@ -1,3 +1,4 @@
+mod bindings;
 mod function;
 mod global;
 mod lexical;

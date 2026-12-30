@@ -1353,3 +1353,7 @@ The layout layer maps kerning, ligatures, capitals, numerals, subscripts, supers
 ### Indexed elements and arithmetic
 
 Both synchronous and general dispatch use the same indexed element checks. Direct writes require the receiver to be the base. Dense slots, typed array bounds, immutable buffers and object-key conversion keep their existing checks. Array holes and inherited accessors take the normal path. Primitive comparisons and arithmetic use the existing conversion-free operations. Integer division preserves negative zero and the minimum signed integer modulo negative one produces negative zero. Postfix operators retain the old value, including on overflow or conversion.
+
+### Closure binding storage
+
+Function and lexical environments use two inline value slots followed by a boxed value slice for scopes with three to 32 bindings. A separate bit indicates whether a slot has been initialized. Clearing a binding drops the previous value and clears that bit. Dynamic eval can extend the environment while preserving both live values and uninitialized slots. The test driver records process memory before and after invoking every closure and after closing the tab.

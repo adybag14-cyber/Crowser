@@ -23691,3 +23691,65 @@ fn indexed_access_distinguishes_dense_slots_from_holes_and_calls_key_conversion_
     let expected:serde_json::Value=serde_json::from_str(r#"[[14,4,8],[14,4,8],[19,3,3],["get","get","get",7,"get"],[14,4,8],["length","0","length","1","length","2","length","1","1","1"],[1,1,1],1,true,"ordinary","own"]"#).unwrap();
     assert_eq!(value, expected);
 }
+
+#[test]
+fn captured_slots_preserve_initialization_and_nested_eval_changes() {
+    let result = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(()=>{
+ const result=[];
+ for(const size of [1,2,3,8,31,32,33,70,270]){
+    const names=Array.from({length:size},(_,i)=>"v"+i);
+    const make=Function("seed","let "+names.map((n,i)=>n+"=seed+"+i).join(",")+"; return ()=>["+names.join(",")+"];");
+    const left=make(99),right=make(7);
+    result.push(left().every((x,i)=>x===99+i)&&right().every((x,i)=>x===7+i));
+ }
+ const loops=[];
+ for(let x=0;x<4;x++){
+    const next=()=>[x,y];
+    try{next()}catch(e){if(x===0)result.push(e.name)}
+    let y=x===3?undefined:x+2;
+    loops.push(next);
+ }
+ result.push(loops[1](),loops[2](),loops[3]()[1]===undefined);
+ function grow(seed){
+    const first=()=>seed;
+    eval("var before=seed+1;");
+    const access=()=>[first(),before];
+    eval("var "+Array.from({length:35},(_,i)=>'added'+i+'=seed+'+i).join(','));
+    const last=()=>[access(),added34];
+    const sample=last();
+    const erased=eval("delete before");
+    let type;
+    try{access()}catch(e){type=e.name}
+    eval("var before=added3");
+    return [sample,erased,type,last()];
+ }
+ result.push(grow(10),grow(50));
+ return result;
+})()"#,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            "ReferenceError",
+            [1, 3],
+            [2, 4],
+            true,
+            [[[10, 11], 44], true, "ReferenceError", [[10, 13], 44]],
+            [[[50, 51], 84], true, "ReferenceError", [[50, 53], 84]]
+        ])
+    );
+}

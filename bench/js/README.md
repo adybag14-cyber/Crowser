@@ -245,3 +245,7 @@ python3 -B bench/js/framework_goals.py "$root" 0.3.2-dev.18 0.3.2-dev.28 --check
 ```
 
 A framework or interaction win requires a faster paired interval against both controls. The memory goal compares the last process-tree PSS median with both controls. The improvement goal compares it with the preceding Crowser build. These descriptive memory medians have three trials per workload. See the [document lifetime diagnostic](document_lifetime.mjs) for a separate check that releasing one document preserves another tab's data.
+
+### Closure memory
+
+In the same unprivileged Linux loopback namespace, run `node bench/js/closure_memory.mjs crowser ./crowser measurements.json 32000 1,2,8,32,33`. The driver starts one browser per width and verifies a checksum of every captured value halfway through and at the end. Each record includes process-tree samples in KiB, binary and source digests, and a final observation after navigation and disposal. For paired comparisons use fresh paths and alternate builds in A, B, B, A order. The workload measures retained closures. A comparison of application memory also needs the framework and list workloads above.

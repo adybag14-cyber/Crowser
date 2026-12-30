@@ -1,3 +1,4 @@
+use super::bindings::Bindings;
 use boa_ast::scope::Scope;
 use boa_gc::{Finalize, GcRefCell, Trace, custom_trace};
 use std::cell::{OnceCell, RefCell};
@@ -16,7 +17,7 @@ struct EvalBindings {
 
 #[derive(Debug, Trace, Finalize)]
 pub(crate) struct FunctionEnvironment {
-    bindings: GcRefCell<Vec<Option<JsValue>>>,
+    bindings: GcRefCell<Bindings>,
     // Only compile-time metadata, integers and deletion flags.
     #[unsafe_ignore_trace]
     eval: OnceCell<Box<EvalBindings>>,
@@ -31,7 +32,7 @@ impl FunctionEnvironment {
     /// Creates a new `FunctionEnvironment`.
     pub(crate) fn new(bindings_count: u32, slots: FunctionSlots, scope: Scope) -> Self {
         Self {
-            bindings: GcRefCell::new(vec![None; bindings_count as usize]),
+            bindings: GcRefCell::new(Bindings::new(bindings_count as usize)),
             eval: OnceCell::new(),
             slots,
             scope,
@@ -67,8 +68,9 @@ impl FunctionEnvironment {
     ///
     /// Panics if the binding value is out of range or not initialized.
     #[track_caller]
+    #[inline]
     pub(crate) fn get(&self, index: u32) -> Option<JsValue> {
-        self.bindings.borrow()[index as usize].clone()
+        self.bindings.borrow().get(index)
     }
 
     /// Sets the binding value from the environment by index.
@@ -77,8 +79,9 @@ impl FunctionEnvironment {
     ///
     /// Panics if the binding value is out of range.
     #[track_caller]
+    #[inline]
     pub(crate) fn set(&self, index: u32, value: JsValue) {
-        self.bindings.borrow_mut()[index as usize] = Some(value);
+        self.bindings.borrow_mut().set(index, value);
     }
 
     pub(crate) fn extend_from_compile(&self) {
@@ -86,7 +89,7 @@ impl FunctionEnvironment {
         let size = state.scope.num_bindings() as usize;
         let mut bindings = self.bindings.borrow_mut();
         if size > bindings.len() {
-            bindings.resize(size, None);
+            bindings.grow(size);
             state.deleted.borrow_mut().resize(size - state.first, false);
         }
     }
@@ -128,7 +131,7 @@ impl FunctionEnvironment {
             return false;
         };
         if !*deleted {
-            self.bindings.borrow_mut()[index as usize] = None;
+            self.bindings.borrow_mut().clear(index);
             *deleted = true;
         }
         true

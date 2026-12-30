@@ -1147,3 +1147,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Render CSS font properties with OpenType shaping and compare measured advances and the full CSS Fonts reference selection against the controls.
 
 - [x] Check arithmetic, numeric boundaries and indexed reads and writes with inherited accessors, typed arrays, conversion hooks and proxies.
+
+- [x] Pack captured variables while preserving initialization and deletion semantics. Add repeatable process-memory measurements and test promotion into wide scopes.
