@@ -6,7 +6,7 @@
       super();
       if (!arguments.length) throw new TypeError("A script URL is required");
       if (typeof options === "symbol") throw new TypeError("Invalid shared worker name");
-      const [worker, port] = connect(String(url),
+      const [worker, port] = connect(url,
         options != null && Object(options) !== options ? {name: String(options)} : options);
       ports.set(this, port);
       worker.addEventListener("error", e => {

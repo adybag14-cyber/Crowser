@@ -19456,3 +19456,170 @@ fn busy_script_forces_idle_timeout_once_with_no_remaining_budget() {
     ]);
     assert_eq!(result, json!([true, 0, true]));
 }
+
+#[test]
+fn trusted_types_are_distinct_native_values_with_policy_arguments() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (()=>{
+         const p=trustedTypes.createPolicy("sample",{createHTML:(x,y)=>x+y,createScript:()=>null,createScriptURL:s=>s});
+         const html=p.createHTML("plain"," text");
+         const script=p.createScript("unused");
+         const url=p.createScriptURL("/asset.js");
+         return [p.name,p instanceof TrustedTypePolicy,html instanceof TrustedHTML,
+             String(html),JSON.stringify(html),trustedTypes.isHTML(html),trustedTypes.isScript(html),
+             trustedTypes.isScript(script),String(script),trustedTypes.isScriptURL(url),
+             trustedTypes.emptyHTML===trustedTypes.emptyHTML,trustedTypes.defaultPolicy,
+             trustedTypes.getAttributeType("SCRIPT","src"),trustedTypes.getPropertyType("iframe","srcdoc")];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            "sample",
+            true,
+            true,
+            "plain text",
+            "\"plain text\"",
+            true,
+            false,
+            true,
+            "",
+            true,
+            true,
+            null,
+            "TrustedScriptURL",
+            "TrustedHTML"
+        ])
+    );
+}
+
+#[test]
+fn trusted_types_enforce_document_policy_and_route_plain_input_to_default() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<!doctype html><head><meta http-equiv="Content-Security-Policy" content="trusted-types editor default; require-trusted-types-for 'script'"></head><body><div id="output"></div>"###,
+        "--script",
+        r###"
+        (()=>{
+         const el=document.getElementById("output");
+         const errors=[];
+         for(const attempt of [
+            ()=>{el.innerHTML="raw"},
+            ()=>trustedTypes.createPolicy("other"),
+            ()=>{document.createElement("iframe").srcdoc="raw"},
+            ()=>{document.createElement("script").src="/asset.js"}
+         ])try{attempt();errors.push("miss")}catch(e){errors.push(e.name)}
+         const editor=trustedTypes.createPolicy("editor",{createHTML:text=>"<b>"+text+"</b>"});
+         el.innerHTML=editor.createHTML("approved");
+         const first=el.innerHTML;
+         let args;
+         const d=trustedTypes.createPolicy("default",{createHTML:(s,type,sink)=>{args=[s,type,sink];return "approved text"}});
+         el.innerHTML="hello";
+         return [errors,first,el.textContent,d===trustedTypes.defaultPolicy,args];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            ["TypeError", "TypeError", "TypeError", "TypeError"],
+            "<b>approved</b>",
+            "approved text",
+            true,
+            ["hello", "TrustedHTML", "Element innerHTML"]
+        ])
+    );
+}
+
+#[test]
+fn trusted_type_policy_reports_failed_assignments_and_permits_policy_output() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<!doctype html><head><meta http-equiv="Content-Security-Policy" content="trusted-types editor default; require-trusted-types-for 'script'"></head><body><div id="output"></div>"###,
+        "--script",
+        r###"
+        new Promise(resolve=>{
+         const p=trustedTypes.createPolicy("editor",{createHTML:x=>x});
+         const element=document.getElementById("output");
+         element.innerHTML=p.createHTML("original");
+         document.addEventListener("securitypolicyviolation",event=>{
+           resolve([element.textContent,event.disposition,event.effectiveDirective,event.blockedURI,event.sample]);
+         },{once:true});
+         try{element.innerHTML="plain value"}catch{}
+        })
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            "original",
+            "enforce",
+            "require-trusted-types-for",
+            "trusted-types-sink",
+            "Element innerHTML|plain value"
+        ])
+    );
+}
+
+#[test]
+fn trusted_script_compilation_rejects_plain_or_modified_sources() {
+    // Exercise authored script under the response policy. The final
+    // inspection only reads back the recorded result.
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<!doctype html><meta http-equiv="Content-Security-Policy" content="require-trusted-types-for 'script'"><body><script>
+        window.recorded = (()=>{
+         const errors=[];
+         const checked=f=>{try{f();errors.push("none")}catch(e){errors.push(e.name)}};
+         checked(()=>eval("1+1"));
+         checked(()=>new Function("return 1"));
+         const p=trustedTypes.createPolicy("values",{createScript:s=>s});
+         const first=eval(p.createScript("1+1"));
+         const second=new Function(p.createScript("return 3"))();
+         const sinks=[];
+         trustedTypes.createPolicy("default",{createScript:(s,kind,sink)=>{sinks.push(sink);return "changed"}});
+         checked(()=>eval("4"));
+         checked(()=>new Function("return 5"));
+         return [errors,first,second,sinks];
+        })();
+        </script>"###,
+        "--script",
+        "window.recorded",
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            ["EvalError", "EvalError", "EvalError", "EvalError"],
+            2,
+            3,
+            ["eval", "Function"]
+        ])
+    );
+}
+
+#[test]
+fn ordinary_eval_keeps_nonstring_identity_and_compiles_branded_scripts() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (()=>{
+         const ordinary={};
+         const p=trustedTypes.createPolicy("arithmetic",{createScript:s=>s});
+         return [eval(ordinary)===ordinary,eval(p.createScript("3*7")),eval(trustedTypes.emptyScript)===undefined];
+        })()
+    "###,
+    ]);
+    assert_eq!(result, json!([true, 21, true]));
+}

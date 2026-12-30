@@ -7511,7 +7511,7 @@ pub mod dom_parser {
         let _ = (this_js, args);
         let this = rt::this_object(this_js, I::DOMParser, ctx)?;
         rt::require_args(args, 2, "DOMParser.parseFromString")?;
-        let a0 = rt::string_from_js(rt::arg(args, 0), ctx)?;
+        let a0 = rt::trusted_types::sink(rt::arg(args, 0), 0, "DOMParser parseFromString", false, ctx)?;
         let a1 = <web::DOMParserSupportedType as FromJs>::from_js(rt::arg(args, 1), ctx)?;
         let r = rt::with_cx(ctx, |cx| {
             <Web as web::DOMParserImpl>::parse_from_string(cx, this, a0, a1)
@@ -13091,7 +13091,7 @@ pub mod node {
         let a0 = if rt::arg(args, 0).is_null_or_undefined() {
             None
         } else {
-            Some(rt::string_from_js(rt::arg(args, 0), ctx)?)
+            Some(rt::trusted_types::text_content(this, rt::arg(args, 0), false, ctx)?)
         };
         let r = rt::with_cx(ctx, |cx| {
             <Web as web::NodeImpl>::set_text_content(cx, this, a0)
@@ -16215,7 +16215,7 @@ pub mod range {
         let _ = (this_js, args);
         let this = rt::this_object(this_js, I::Range, ctx)?;
         rt::require_args(args, 1, "Range.createContextualFragment")?;
-        let a0 = rt::string_from_js(rt::arg(args, 0), ctx)?;
+        let a0 = rt::trusted_types::sink(rt::arg(args, 0), 0, "Range createContextualFragment", false, ctx)?;
         let r = rt::with_cx(ctx, |cx| {
             <Web as web::RangeImpl>::create_contextual_fragment(cx, this, a0)
         });
@@ -24062,7 +24062,12 @@ pub mod window {
         let _ = (this_js, args);
         rt::this_window(this_js, ctx)?;
         rt::require_args(args, 1, "Window.setTimeout")?;
-        let a0 = <web::StringOrFunction as FromJs>::from_js(rt::arg(args, 0), ctx)?;
+        let v = rt::arg(args, 0);
+        let a0 = if v.is_callable() {
+            <web::StringOrFunction as FromJs>::from_js(v, ctx)?
+        } else {
+            web::StringOrFunction::String(rt::trusted_types::sink(v, 1, "Window setTimeout", false, ctx)?)
+        };
         let a1 = if args.len() > 1 && !args[1].is_undefined() {
             rt::arg(args, 1).to_i32(ctx)?
         } else {
@@ -24105,7 +24110,12 @@ pub mod window {
         let _ = (this_js, args);
         rt::this_window(this_js, ctx)?;
         rt::require_args(args, 1, "Window.setInterval")?;
-        let a0 = <web::StringOrFunction as FromJs>::from_js(rt::arg(args, 0), ctx)?;
+        let v = rt::arg(args, 0);
+        let a0 = if v.is_callable() {
+            <web::StringOrFunction as FromJs>::from_js(v, ctx)?
+        } else {
+            web::StringOrFunction::String(rt::trusted_types::sink(v, 1, "Window setInterval", false, ctx)?)
+        };
         let a1 = if args.len() > 1 && !args[1].is_undefined() {
             rt::arg(args, 1).to_i32(ctx)?
         } else {
@@ -25168,7 +25178,7 @@ pub mod worker {
     fn ctor(new_target: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         rt::require_new(new_target, "Worker")?;
         rt::require_args(args, 1, "Worker constructor")?;
-        let a0 = rt::string_from_js(rt::arg(args, 0), ctx)?;
+        let a0 = rt::trusted_types::sink(rt::arg(args, 0), 2, "Worker constructor", false, ctx)?;
         let a1 = <web::WorkerOptions as FromJs>::from_js(rt::arg(args, 1), ctx)?;
         let r = rt::with_cx(ctx, |cx| <Web as web::WorkerImpl>::constructor(cx, a0, a1));
         let id = r.map_err(|e| rt::exception_to_js(e, ctx))?;
@@ -25468,7 +25478,7 @@ pub mod worker_global_scope {
         let a0 = args
             .iter()
             .skip(0)
-            .map(|v| Ok(rt::string_from_js(v, ctx)?))
+            .map(|v| rt::trusted_types::sink(v, 2, "WorkerGlobalScope importScripts", false, ctx))
             .collect::<JsResult<Vec<_>>>()?;
         let r = rt::with_cx(ctx, |cx| {
             <Web as web::WorkerGlobalScopeImpl>::import_scripts(cx, a0)
@@ -25523,7 +25533,12 @@ pub mod worker_global_scope {
         let _ = (this_js, args);
         rt::this_window(this_js, ctx)?;
         rt::require_args(args, 1, "WorkerGlobalScope.setTimeout")?;
-        let a0 = <web::StringOrFunction as FromJs>::from_js(rt::arg(args, 0), ctx)?;
+        let v = rt::arg(args, 0);
+        let a0 = if v.is_callable() {
+            <web::StringOrFunction as FromJs>::from_js(v, ctx)?
+        } else {
+            web::StringOrFunction::String(rt::trusted_types::sink(v, 1, "WorkerGlobalScope setTimeout", false, ctx)?)
+        };
         let a1 = if args.len() > 1 && !args[1].is_undefined() {
             rt::arg(args, 1).to_i32(ctx)?
         } else {
@@ -25566,7 +25581,12 @@ pub mod worker_global_scope {
         let _ = (this_js, args);
         rt::this_window(this_js, ctx)?;
         rt::require_args(args, 1, "WorkerGlobalScope.setInterval")?;
-        let a0 = <web::StringOrFunction as FromJs>::from_js(rt::arg(args, 0), ctx)?;
+        let v = rt::arg(args, 0);
+        let a0 = if v.is_callable() {
+            <web::StringOrFunction as FromJs>::from_js(v, ctx)?
+        } else {
+            web::StringOrFunction::String(rt::trusted_types::sink(v, 1, "WorkerGlobalScope setInterval", false, ctx)?)
+        };
         let a1 = if args.len() > 1 && !args[1].is_undefined() {
             rt::arg(args, 1).to_i32(ctx)?
         } else {
@@ -31683,11 +31703,7 @@ pub mod document {
     fn op_write_body(this_js: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         let _ = (this_js, args);
         let this = rt::this_node(this_js, I::Document, ctx)?;
-        let a0 = args
-            .iter()
-            .skip(0)
-            .map(|v| Ok(rt::string_from_js(v, ctx)?))
-            .collect::<JsResult<Vec<_>>>()?;
+        let a0 = rt::trusted_types::write(args, "Document write", ctx)?;
         let r = rt::with_cx(ctx, |cx| <Web as web::DocumentImpl>::write(cx, this, a0));
         rt::ret(r, ctx)
     }
@@ -31703,11 +31719,7 @@ pub mod document {
     ) -> JsResult<JsValue> {
         let _ = (this_js, args);
         let this = rt::this_node(this_js, I::Document, ctx)?;
-        let a0 = args
-            .iter()
-            .skip(0)
-            .map(|v| Ok(rt::string_from_js(v, ctx)?))
-            .collect::<JsResult<Vec<_>>>()?;
+        let a0 = rt::trusted_types::write(args, "Document writeln", ctx)?;
         let r = rt::with_cx(ctx, |cx| <Web as web::DocumentImpl>::writeln(cx, this, a0));
         rt::ret(r, ctx)
     }
@@ -33465,7 +33477,7 @@ pub mod element {
         ctx: &mut Context,
     ) -> JsResult<JsValue> {
         let this = rt::this_node(this_js, I::Element, ctx)?;
-        let a0 = rt::string_from_js_null_empty(rt::arg(args, 0), ctx)?;
+        let a0 = rt::trusted_types::sink(rt::arg(args, 0), 0, "Element innerHTML", true, ctx)?;
         let r = rt::with_cx(ctx, |cx| {
             <Web as web::ElementImpl>::set_inner_html(cx, this, a0)
         });
@@ -33493,7 +33505,7 @@ pub mod element {
         ctx: &mut Context,
     ) -> JsResult<JsValue> {
         let this = rt::this_node(this_js, I::Element, ctx)?;
-        let a0 = rt::string_from_js_null_empty(rt::arg(args, 0), ctx)?;
+        let a0 = rt::trusted_types::sink(rt::arg(args, 0), 0, "Element outerHTML", true, ctx)?;
         let r = rt::with_cx(ctx, |cx| {
             <Web as web::ElementImpl>::set_outer_html(cx, this, a0)
         });
@@ -33780,7 +33792,7 @@ pub mod element {
         let this = rt::this_node(this_js, I::Element, ctx)?;
         rt::require_args(args, 2, "Element.setAttribute")?;
         let a0 = rt::string_from_js(rt::arg(args, 0), ctx)?;
-        let a1 = rt::string_from_js(rt::arg(args, 1), ctx)?;
+        let a1 = rt::trusted_types::attribute(this, &a0, None, rt::arg(args, 1), ctx)?;
         let r = rt::with_cx(ctx, |cx| {
             <Web as web::ElementImpl>::set_attribute(cx, this, a0, a1)
         });
@@ -33809,7 +33821,7 @@ pub mod element {
             Some(rt::string_from_js(rt::arg(args, 0), ctx)?)
         };
         let a1 = rt::string_from_js(rt::arg(args, 1), ctx)?;
-        let a2 = rt::string_from_js(rt::arg(args, 2), ctx)?;
+        let a2 = rt::trusted_types::attribute(this, &a1, a0.as_deref(), rt::arg(args, 2), ctx)?;
         let r = rt::with_cx(ctx, |cx| {
             <Web as web::ElementImpl>::set_attribute_ns(cx, this, a0, a1, a2)
         });
@@ -34191,7 +34203,7 @@ pub mod element {
         let this = rt::this_node(this_js, I::Element, ctx)?;
         rt::require_args(args, 2, "Element.insertAdjacentHTML")?;
         let a0 = rt::string_from_js(rt::arg(args, 0), ctx)?;
-        let a1 = rt::string_from_js(rt::arg(args, 1), ctx)?;
+        let a1 = rt::trusted_types::sink(rt::arg(args, 1), 0, "Element insertAdjacentHTML", false, ctx)?;
         let r = rt::with_cx(ctx, |cx| {
             <Web as web::ElementImpl>::insert_adjacent_html(cx, this, a0, a1)
         });
@@ -35142,7 +35154,7 @@ pub mod html_element {
         ctx: &mut Context,
     ) -> JsResult<JsValue> {
         let this = rt::this_node(this_js, I::HTMLElement, ctx)?;
-        let a0 = rt::string_from_js_null_empty(rt::arg(args, 0), ctx)?;
+        let a0 = rt::trusted_types::text_content(this, rt::arg(args, 0), true, ctx)?;
         let r = rt::with_cx(ctx, |cx| {
             <Web as web::HTMLElementImpl>::set_inner_text(cx, this, a0)
         });
@@ -40103,7 +40115,7 @@ pub mod htmli_frame_element {
         ctx: &mut Context,
     ) -> JsResult<JsValue> {
         let this = rt::this_node(this_js, I::HTMLIFrameElement, ctx)?;
-        let a0 = rt::string_from_js(rt::arg(args, 0), ctx)?;
+        let a0 = rt::trusted_types::sink(rt::arg(args, 0), 0, "HTMLIFrameElement srcdoc", false, ctx)?;
         let r = rt::with_cx(ctx, |cx| {
             <Web as web::HTMLIFrameElementImpl>::set_srcdoc(cx, this, a0)
         });
@@ -45721,7 +45733,7 @@ pub mod html_script_element {
 
     fn set_src_body(this_js: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         let this = rt::this_node(this_js, I::HTMLScriptElement, ctx)?;
-        let a0 = rt::string_from_js(rt::arg(args, 0), ctx)?;
+        let a0 = rt::trusted_types::sink(rt::arg(args, 0), 2, "HTMLScriptElement src", false, ctx)?;
         let r = rt::with_cx(ctx, |cx| {
             catpaw_web::reflect::set_string(cx, this, "src", a0)
         });
@@ -45833,7 +45845,7 @@ pub mod html_script_element {
 
     fn set_text_body(this_js: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         let this = rt::this_node(this_js, I::HTMLScriptElement, ctx)?;
-        let a0 = rt::string_from_js(rt::arg(args, 0), ctx)?;
+        let a0 = rt::trusted_types::sink(rt::arg(args, 0), 1, "HTMLScriptElement text", false, ctx)?;
         let r = rt::with_cx(ctx, |cx| {
             <Web as web::HTMLScriptElementImpl>::set_text(cx, this, a0)
         });
@@ -54466,7 +54478,7 @@ pub mod shadow_root {
         ctx: &mut Context,
     ) -> JsResult<JsValue> {
         let this = rt::this_node(this_js, I::ShadowRoot, ctx)?;
-        let a0 = rt::string_from_js_null_empty(rt::arg(args, 0), ctx)?;
+        let a0 = rt::trusted_types::sink(rt::arg(args, 0), 0, "ShadowRoot innerHTML", true, ctx)?;
         let r = rt::with_cx(ctx, |cx| {
             <Web as web::ShadowRootImpl>::set_inner_html(cx, this, a0)
         });

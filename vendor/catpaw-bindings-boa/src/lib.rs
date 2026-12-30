@@ -81,6 +81,29 @@ fn offset_time_zone(minutes: i32) -> Option<String> {
 }
 
 impl HostHooks for Hooks {
+    fn trusted_script_source(&self, value: &boa_engine::JsValue) -> Option<boa_engine::JsString> {
+        rt::trusted_types::token(value, 1)
+    }
+    fn check_dynamic_source(
+        &self,
+        prefix: Option<&str>,
+        parameters: &[boa_engine::JsString],
+        body: &boa_engine::JsString,
+        trusted: bool,
+        context: &mut Context,
+    ) -> boa_engine::JsResult<()> {
+        if trusted {
+            return Ok(());
+        }
+        if let Some(rt) = rt::try_runtime(context)
+            && !rt.inspector_turn.get()
+            && catpaw_web::csp::trusted_sinks(&rt.page)
+        {
+            rt::trusted_types::dynamic(prefix, parameters, body, context)?;
+        }
+        Ok(())
+    }
+
     fn ensure_can_compile_strings(
         &self,
         _realm: boa_engine::realm::Realm,

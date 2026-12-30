@@ -466,6 +466,26 @@ impl BuiltInFunctionObject {
         };
         let current_realm = context.realm().clone();
 
+        let prefix = match (r#async, generator) {
+            (false, false) => "function",
+            (true, false) => "async function",
+            (false, true) => "function*",
+            (true, true) => "async function*",
+        };
+        let trusted = args
+            .iter()
+            .zip(param_list.iter().chain(std::iter::once(&body)))
+            .all(|(arg, s)| {
+                arg.is_object()
+                    && context.host_hooks().trusted_script_source(arg).as_ref() == Some(s)
+            });
+        context.host_hooks().check_dynamic_source(
+            Some(prefix),
+            &param_list,
+            &body,
+            trusted,
+            context,
+        )?;
         context.host_hooks().ensure_can_compile_strings(
             current_realm,
             &param_list,

@@ -49,6 +49,8 @@ mod internals_api;
 mod navigation;
 #[path = "overlays.rs"]
 mod overlay_api;
+#[path = "trusted_types.rs"]
+pub(crate) mod trusted_types;
 #[path = "wasm.rs"]
 pub(crate) mod wasm;
 #[path = "web_locks.rs"]
@@ -6720,10 +6722,21 @@ fn service_api(ctx: &mut Context) -> JsResult<JsObject> {
         Ok(JsValue::undefined())
     });
     let resource = function(ctx, resource, "setResourceHook", 1, false);
+    let script_input = NativeFunction::from_copy_closure(|_, args, ctx| {
+        let text = trusted_types::sink(
+            arg(args, 0),
+            2,
+            "ServiceWorkerContainer register",
+            false,
+            ctx,
+        )?;
+        Ok(JsString::from(text).into())
+    });
+    let script_input = function(ctx, script_input, "scriptInput", 1, false);
     let api = extension_call(
         ctx,
         include_str!("extensions/service-client.js"),
-        &[ctor.into(), resource.into()],
+        &[ctor.into(), resource.into(), script_input.into()],
     )?
     .as_object()
     .ok_or_else(|| type_error("Missing service interfaces"))?;
@@ -7330,6 +7343,7 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
                 cookie_api::api(ctx)?.get(JsString::from(key), ctx)?
             }
             key if IDLE_TYPES.contains(&key) => return idle_api(ctx, key),
+            key if trusted_types::NAMES.contains(&key) => trusted_types::get(ctx, key)?,
             "External" | "external" => {
                 let api = extension_call(ctx, include_str!("extensions/external.js"), &[])?
                     .as_object()
@@ -7555,7 +7569,13 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
             }
             "SharedWorker" => {
                 let connect = NativeFunction::from_copy_closure(|_, args, ctx| {
-                    let url = string_from_js(arg(args, 0), ctx)?;
+                    let url = trusted_types::sink(
+                        arg(args, 0),
+                        2,
+                        "SharedWorker constructor",
+                        false,
+                        ctx,
+                    )?;
                     let opts = catpaw_web::generated::WorkerOptions::from_js(arg(args, 1), ctx)?;
                     let (worker, port) =
                         with_cx(ctx, |cx| catpaw_web::workers::open_shared(cx, url, opts))
@@ -7632,6 +7652,7 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
     let initializer = if matches!(key, "CookieStore" | "CookieChangeEvent")
         || matches!(key, "Lock" | "LockManager")
         || TASK_TYPES.contains(&key)
+        || trusted_types::NAMES.contains(&key)
         || IDLE_TYPES.contains(&key)
         || navigation::NAMES.contains(&key)
         || key != "indexedDB" && indexed_db::NAMES.contains(&key)
@@ -7755,6 +7776,20 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
     for &key in STREAM_NAMES {
         lazy_builtin(ctx, key);
     }
+    for &name in trusted_types::NAMES {
+        lazy_builtin(ctx, name);
+    }
+    let trusted_get =
+        NativeFunction::from_copy_closure(|_, _, ctx| trusted_types::get(ctx, "trustedTypes"));
+    let trusted_get = function(ctx, trusted_get, "get trustedTypes", 0, false);
+    ctx.global_object().insert_property(
+        js_string!("trustedTypes"),
+        PropertyDescriptor::builder()
+            .get(trusted_get)
+            .enumerable(true)
+            .configurable(true)
+            .build(),
+    );
     typed::globals(ctx, realm);
     if matches!(realm, Realm::Window) {
         for key in [

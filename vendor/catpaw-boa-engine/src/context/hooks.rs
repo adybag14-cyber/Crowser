@@ -112,6 +112,25 @@ pub trait HostHooks {
         // The default implementation of HostPromiseRejectionTracker is to return unused.
     }
 
+    /// Optional host-defined script objects. Ordinary objects retain
+    /// ECMAScript eval's identity behavior.
+    fn trusted_script_source(&self, _value: &JsValue) -> Option<JsString> {
+        None
+    }
+
+    /// Additional policy check on the original dynamic code input. This
+    /// is independent of the usual HostEnsureCanCompileStrings hook.
+    fn check_dynamic_source(
+        &self,
+        _prefix: Option<&str>,
+        _parameters: &[JsString],
+        _body: &JsString,
+        _trusted: bool,
+        _context: &mut Context,
+    ) -> JsResult<()> {
+        Ok(())
+    }
+
     /// [`HostEnsureCanCompileStrings ( calleeRealm, parameterStrings, bodyString, direct )`][spec]
     ///
     /// # Requirements

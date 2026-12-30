@@ -1147,3 +1147,7 @@ A per-document idle queue runs callbacks behind ordinary tasks and rendering, or
 ### Document encodings and insecure subresource policy
 
 BOM, transport charset and the metadata prescan retain priority. The loader keeps its UTF-8 behavior for unlabeled valid UTF-8 and uses a bounded sample and chardetng for legacy content with enough non-ASCII bytes. ISO-2022-JP autodetection stays disabled. A request from a protected document checks embedding ancestors and its destination. Eligible image, audio and video URLs upgrade before origin and cache checks. Script, Fetch, WebSocket, frame and redirection paths reject mixed network requests. Local loopback URLs keep their trusted status. Top-level navigations are separate from embedded document checks.
+
+### Trusted Types and code compilation
+
+The host keeps typed HTML, script and script URL contents and registered callbacks in native realm objects. Policy names, duplicates and default-policy fallback use the document’s directives. The DOM bindings consult those checks before supported HTML and script mutations, string-based timers and worker creation. Worker entry responses supply their own policy headers. Local worker scripts inherit policy text. The evaluator recognizes script values and checks unapproved dynamic source before the usual CSP gate. Page-script and inspector evaluation have distinct entry points. Cross-realm adoption, full policy reporting and several string sinks still need coverage. The current implementation is incomplete.

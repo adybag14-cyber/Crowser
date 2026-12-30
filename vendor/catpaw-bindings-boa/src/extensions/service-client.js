@@ -1,6 +1,6 @@
 // One registration store per owning document. The engine performs script
 // validation and scheduling. No registration survives a closed document.
-((launch,setResourceHook) => {
+((launch,setResourceHook,scriptInput) => {
   "use strict";
   const registrations=new Map(), clients=new WeakMap(), states=new WeakMap();
   const marker=Symbol(), pending=new Map();
@@ -109,7 +109,7 @@
   }
   events(ServiceWorkerRegistration.prototype,["updatefound"]);
   async function create(script,options={},update=false){
-    const url=new URL(String(script),document.baseURI);
+    const url=new URL(update?script:scriptInput(script),document.baseURI);
     const scope=options?.scope===undefined?new URL("./",url):new URL(String(options.scope),document.baseURI);
     url.hash="";scope.hash="";
     const old=registrations.get(scope.href);

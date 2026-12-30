@@ -2568,14 +2568,18 @@ impl Page {
         }
         let mut service = owner_page.workers.take_service(local);
         let fetched = if let Some(service) = service.as_mut() {
-            Ok((url.clone(), std::mem::take(&mut service.bytes)))
+            Ok((
+                url.clone(),
+                std::mem::take(&mut service.bytes),
+                std::mem::take(&mut service.headers),
+            ))
         } else {
             match owner_page
                 .workers
                 .take_script(local)
                 .or_else(|| catpaw_web::net::local_response(&owner_page, &url))
             {
-                Some(Ok(response)) => Ok((response.url, response.body)),
+                Some(Ok(response)) => Ok((response.url, response.body, response.headers)),
                 Some(Err(e)) => Err(e),
                 None => workers::fetch_entry(
                     &owner_page,
@@ -2583,10 +2587,10 @@ impl Page {
                     owner_page.workers.is_shared(local),
                     module,
                 )
-                .map(|response| (response.url, response.body)),
+                .map(|response| (response.url, response.body, response.headers)),
             }
         };
-        let (script_url, body) = match fetched {
+        let (script_url, body, headers) = match fetched {
             Ok(fetched) => fetched,
             Err(e) => {
                 workers::worker_error(
@@ -2612,6 +2616,7 @@ impl Page {
         state.blob_urls = owner_page.blob_urls.clone();
         catpaw_web::channels::inherit_worker(&mut state, &owner_page);
         state.inherit_worker_storage(&owner_page);
+        catpaw_web::csp::install_worker(&state, &owner_page, &headers);
         state.agent_cluster.set(owner_page.agent_cluster.get());
         let state = Rc::new(state);
         let net = Rc::new(self.net.child());

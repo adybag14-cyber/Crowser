@@ -320,6 +320,7 @@ fn worker_response(url: Url, source: &str) -> net::NetResult {
 /// A service script must pass the registration policy before the embedder
 /// starts a worker. Keep the exact verified response for evaluation.
 pub struct ServiceSource {
+    pub headers: Vec<(String, String)>,
     pub bytes: Vec<u8>,
     pub scope: Url,
     pub client: Url,
@@ -408,6 +409,7 @@ pub fn register_service(
     cx.page.workers.service.borrow_mut().insert(
         id,
         ServiceSource {
+            headers: response.headers,
             bytes: response.body,
             scope,
             client,

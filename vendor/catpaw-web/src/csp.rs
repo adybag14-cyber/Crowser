@@ -20,8 +20,28 @@ struct Policy {
 pub(crate) struct State {
     policies: RefCell<Vec<Policy>>,
     metas: RefCell<HashSet<NodeId>>,
+    policy_names: RefCell<HashSet<String>>,
     style_elements: RefCell<HashMap<NodeId, (String, bool)>>,
     pub(crate) cssom_write: Cell<bool>,
+}
+
+/// Worker response headers establish a new policy list. Local scripts
+/// inherit a copy of the creator's policies, never its JS policy objects.
+pub fn install_worker(page: &PageState, owner: &PageState, headers: &[(String, String)]) {
+    if matches!(page.url.borrow().scheme(), "blob" | "data" | "about") {
+        for policy in owner.scripts.csp.policies.borrow().iter() {
+            install(page, &policy.original, policy.report_only);
+        }
+        return;
+    }
+    for (key, value) in headers {
+        if key.eq_ignore_ascii_case("content-security-policy") {
+            install(page, value, false);
+        }
+        if key.eq_ignore_ascii_case("content-security-policy-report-only") {
+            install(page, value, true);
+        }
+    }
 }
 
 pub(crate) fn install(page: &PageState, value: &str, report_only: bool) {
@@ -101,6 +121,16 @@ fn blocked_url(page: &PageState, url: &Url) -> String {
 }
 
 fn violation(page: &PageState, policy: &Policy, directive: &str, blocked: &str) {
+    violation_sample(page, policy, directive, blocked, String::new());
+}
+
+fn violation_sample(
+    page: &PageState,
+    policy: &Policy,
+    directive: &str,
+    blocked: &str,
+    sample: String,
+) {
     let original = policy.original.clone();
     let disposition = if policy.report_only {
         "report"
@@ -115,12 +145,12 @@ fn violation(page: &PageState, policy: &Policy, directive: &str, blocked: &str) 
         cx.pin(event);
         // Keep untrusted URLs and policy text as values. No response
         // header or author input is parsed as debugger or page code.
-        let setup = r#"(e,doc,uri,dir,policy,disposition)=>{
+        let setup = r#"(e,doc,uri,dir,policy,disposition,sample)=>{
             Object.defineProperties(e,{documentURI:{value:doc},blockedURI:{value:uri},
                 effectiveDirective:{value:dir},violatedDirective:{value:dir},
                 originalPolicy:{value:policy},disposition:{value:disposition},
                 sourceFile:{value:doc},lineNumber:{value:0},columnNumber:{value:0},
-                sample:{value:""},referrer:{value:document.referrer}});
+                sample:{value:sample},referrer:{value:document.referrer}});
         }"#;
         if let Ok(v) = cx.script.eval_script(setup, "crowser:policy-event", 1)
             && let Some(f) = cx.script.as_callback(&v)
@@ -135,6 +165,7 @@ fn violation(page: &PageState, policy: &Policy, directive: &str, blocked: &str) 
                     Value::String(directive),
                     Value::String(original),
                     Value::String(disposition.into()),
+                    Value::String(sample),
                 ],
             );
         }
@@ -142,6 +173,78 @@ fn violation(page: &PageState, policy: &Policy, directive: &str, blocked: &str) 
         events::dispatch(cx, target, event);
         cx.unpin(event);
     });
+}
+
+/// Trusted Types has its own directive grammar, without default-src fallback.
+/// The list of names is realm-local and records successful policies even
+/// when a policy directive is installed later via a meta element.
+pub fn register_trusted_policy(page: &PageState, name: &str) -> bool {
+    let state = &page.scripts.csp;
+    let duplicate = state.policy_names.borrow().contains(name);
+    let mut allowed = !(duplicate && name == "default");
+    for policy in state.policies.borrow().iter() {
+        let Some(list) = policy.directives.get("trusted-types") else {
+            continue;
+        };
+        let named = list
+            .iter()
+            .any(|value| value == "*" || (!value.starts_with('\'') && value == name));
+        if !named || (duplicate && (name == "default" || !has(list, "'allow-duplicates'"))) {
+            violation_sample(
+                page,
+                policy,
+                "trusted-types",
+                "trusted-types-policy",
+                name.chars().take(40).collect(),
+            );
+            allowed &= policy.report_only;
+        }
+    }
+    if allowed {
+        state.policy_names.borrow_mut().insert(name.to_owned());
+    }
+    allowed
+}
+
+fn requires_trusted(policy: &Policy) -> bool {
+    policy
+        .directives
+        .get("require-trusted-types-for")
+        .is_some_and(|list| has(list, "'script'"))
+}
+
+pub fn trusted_sinks(page: &PageState) -> bool {
+    page.scripts
+        .csp
+        .policies
+        .borrow()
+        .iter()
+        .any(requires_trusted)
+}
+
+/// The default policy already had the opportunity to supply an approved
+/// value. Fire a violation for each applicable policy even in report mode.
+pub fn report_untrusted_input(page: &PageState, sink: &str, input: &str) -> bool {
+    let mut allowed = true;
+    for policy in page
+        .scripts
+        .csp
+        .policies
+        .borrow()
+        .iter()
+        .filter(|p| requires_trusted(p))
+    {
+        let sample = format!("{}|{}", sink, input.chars().take(40).collect::<String>());
+        violation_sample(
+            page,
+            policy,
+            "require-trusted-types-for",
+            "trusted-types-sink",
+            sample,
+        );
+        allowed &= policy.report_only;
+    }
+    allowed
 }
 
 fn check(

@@ -1013,3 +1013,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Record scheduling, lock and Cookie Store pilot results independently of the full comparison. Verify cookie protections with synthetic local values.
 
 - [x] Check old and new fallback encodings, insecure resource upgrades, redirects, frames and WebSocket handling. Preserve the local-only scope.
+
+- [x] Add native Trusted Types brands, policy registration, DOM assignment checks and worker and dynamic compilation checks. Verify the authored-script path.
