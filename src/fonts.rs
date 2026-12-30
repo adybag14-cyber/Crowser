@@ -13,6 +13,33 @@ use std::{
 };
 use url::Url;
 
+// DejaVu lacks Han glyphs. Keep the system face behind CSS families and
+// share only its bytes across documents, never their @font-face registrations.
+#[cfg(target_os = "macos")]
+fn add_han_fallback(fonts: &mut Fonts) {
+    use catpaw_text::fontique::Script;
+    use std::sync::OnceLock;
+
+    static HAN: OnceLock<Option<Blob<u8>>> = OnceLock::new();
+    let Some(data) = HAN.get_or_init(|| {
+        [
+            "/System/Library/Fonts/Hiragino Sans GB.ttc",
+            "/System/Library/Fonts/STHeiti Light.ttc",
+        ]
+        .into_iter()
+        .find_map(|path| std::fs::read(path).ok())
+        .map(|bytes| Blob::new(Arc::new(bytes)))
+    }) else {
+        return;
+    };
+    let collection = &mut fonts.font_cx.collection;
+    let families = collection.register_fonts(data.clone(), None);
+    collection.append_fallbacks(
+        Script::from_bytes(*b"Hani"),
+        families.into_iter().map(|(id, _)| id),
+    );
+}
+
 #[derive(Default)]
 pub struct WebFonts(catpaw_web::font_source::WebFonts);
 impl WebFonts {
@@ -21,9 +48,23 @@ impl WebFonts {
     }
     pub fn load(self, tab: &Tab, job: &Job) -> Arc<Mutex<Fonts>> {
         if self.0.faces.is_empty() || job.blocked("font") {
+            #[cfg(not(target_os = "macos"))]
             return catpaw_text::shared_fonts();
+            #[cfg(target_os = "macos")]
+            {
+                static SHARED: std::sync::OnceLock<Arc<Mutex<Fonts>>> = std::sync::OnceLock::new();
+                return SHARED
+                    .get_or_init(|| {
+                        let mut fonts = Fonts::new();
+                        add_han_fallback(&mut fonts);
+                        Arc::new(Mutex::new(fonts))
+                    })
+                    .clone();
+            }
         }
         let mut fonts = Fonts::new();
+        #[cfg(target_os = "macos")]
+        add_han_fallback(&mut fonts);
         let mut remaining = PAGE_LIMIT;
         let mut requests = 0;
         let started = Instant::now();
