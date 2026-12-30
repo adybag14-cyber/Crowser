@@ -42,6 +42,8 @@ mod compression;
 mod indexed_db;
 #[path = "internals.rs"]
 mod internals_api;
+#[path = "navigation.rs"]
+mod navigation;
 #[path = "overlays.rs"]
 mod overlay_api;
 #[path = "wasm.rs"]
@@ -6213,9 +6215,17 @@ fn highlight_api(ctx: &mut Context) -> JsResult<JsObject> {
     Ok(api)
 }
 
+pub(crate) fn navigation_ready(rt: &Runtime) -> bool {
+    rt.builtins.borrow().contains_key(navigation::CACHE)
+}
+
 pub(crate) fn view_call(ctx: &mut Context, key: &str, args: &[JsValue]) -> JsResult<JsValue> {
-    view_api(ctx)?
-        .get(JsString::from(key), ctx)?
+    let api = if key.starts_with("history") {
+        navigation::api(ctx)?
+    } else {
+        view_api(ctx)?
+    };
+    api.get(JsString::from(key), ctx)?
         .as_callable()
         .ok_or_else(illegal_invocation)?
         .call(&JsValue::undefined(), args, ctx)
@@ -7480,11 +7490,12 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
             "Highlight" | "HighlightRegistry" => {
                 highlight_api(ctx)?.get(JsString::from(key), ctx)?
             }
-            "PageSwapEvent"
-            | "PageRevealEvent"
-            | "navigation"
-            | "ViewTransition"
-            | "ViewTransitionTypeSet" => view_api(ctx)?.get(JsString::from(key), ctx)?,
+            key if navigation::NAMES.contains(&key) || key == "navigation" => {
+                navigation::api(ctx)?.get(JsString::from(key), ctx)?
+            }
+            "PageSwapEvent" | "PageRevealEvent" | "ViewTransition" | "ViewTransitionTypeSet" => {
+                view_api(ctx)?.get(JsString::from(key), ctx)?
+            }
             "Animation" | "CSSAnimation" | "CSSTransition" | "AnimationEvent"
             | "TransitionEvent" => motion_api(ctx)?.get(JsString::from(key), ctx)?,
             key if TRACK_TYPES.contains(&key) => tracks_api(ctx)?.get(JsString::from(key), ctx)?,
@@ -7526,7 +7537,8 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
         );
         return;
     }
-    let initializer = if key != "indexedDB" && indexed_db::NAMES.contains(&key)
+    let initializer = if navigation::NAMES.contains(&key)
+        || key != "indexedDB" && indexed_db::NAMES.contains(&key)
         || matches!(
             key,
             "WebAssembly"
@@ -7630,7 +7642,10 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
         lazy_builtin(ctx, "ContentVisibilityAutoStateChangeEvent");
         lazy_builtin(ctx, "PageSwapEvent");
         lazy_builtin(ctx, "PageRevealEvent");
-        lazy_builtin(ctx, "navigation");
+        for &name in navigation::NAMES {
+            lazy_builtin(ctx, name);
+        }
+        navigation::install(ctx);
     }
     lazy_builtin(ctx, "DataTransferItem");
     lazy_builtin(ctx, "DataTransferItemList");

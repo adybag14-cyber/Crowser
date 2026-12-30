@@ -213,16 +213,6 @@
     get viewTransition() { return eventState(this).transition; }
     get [Symbol.toStringTag]() { return "PageRevealEvent"; }
   }
-  const current = Object.freeze({get url() {return location.href;}, sameDocument:true,
-    getState(){return structuredClone(history.state);} });
-  const navigation = new EventTarget();
-  const source = host("activation");
-  const prior = source ? Object.freeze({url:source[0],sameDocument:false}) : null;
-  Object.defineProperties(navigation, {
-    currentEntry:{get(){return current;},enumerable:true},
-    activation:{value:Object.freeze({entry:current,from:prior,navigationType:source?.[1] ?? "push"}),enumerable:true},
-    [Symbol.toStringTag]:{value:"Navigation"}
-  });
   function navigationEvent(kind, types, next, mode) {
     const outgoing = kind === "pageswap";
     let transition = null;
@@ -240,7 +230,7 @@
       publish(s.types);
     }
     const activation=next==null?null:Object.freeze({
-      from:current,entry:Object.freeze({url:next,sameDocument:false}),
+      from:globalThis.navigation.currentEntry,entry:Object.freeze({url:next,sameDocument:false}),
       navigationType:mode
     });
     return outgoing ? new PageSwapEvent(kind,{viewTransition:transition,activation})
@@ -262,6 +252,6 @@
     else requestAnimationFrame(()=>{s.end=later(end,0);});
     return true;
   }
-  return {ViewTransition, ViewTransitionTypeSet, start, active, navigation, PageSwapEvent,
+  return {ViewTransition, ViewTransitionTypeSet, start, active, PageSwapEvent,
     PageRevealEvent, navigationEvent, completeNavigation};
 }

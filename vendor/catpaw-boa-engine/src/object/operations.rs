@@ -53,6 +53,11 @@ impl IntegrityLevel {
 }
 
 impl JsObject {
+    /// Read the observable prototype, including a proxy's getPrototypeOf trap.
+    pub fn observed_prototype(&self, context: &mut Context) -> JsResult<Option<Self>> {
+        self.__get_prototype_of__(&mut InternalMethodPropertyContext::new(context))
+    }
+
     /// Check if object is extensible.
     ///
     /// More information:

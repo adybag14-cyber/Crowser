@@ -595,6 +595,10 @@ impl web::WindowSessionStorageImpl for Web {
 /// Navigates to `url`: within the document when only the fragment differs,
 /// otherwise by asking the embedder to load it.
 pub(crate) fn navigate(cx: &mut Cx<'_>, url: Url, replace: bool) {
+    navigate_from(cx, url, replace, None);
+}
+
+pub(crate) fn navigate_from(cx: &mut Cx<'_>, url: Url, replace: bool, source: Option<NodeId>) {
     if cx.page.frames.unloading() {
         return;
     }
@@ -613,6 +617,18 @@ pub(crate) fn navigate(cx: &mut Cx<'_>, url: Url, replace: bool) {
         b.set_fragment(None);
         a == b && url.fragment().is_some()
     };
+    let replace = replace
+        || (same_document
+            && source.is_none()
+            && (!cx.page.frames.completely_loaded() && !cx.page.has_transient_activation()));
+    let kind = if replace || url == current {
+        "replace"
+    } else {
+        "push"
+    };
+    if crate::history::begin_navigation(cx, &url, kind, "location", None, source, None) {
+        return;
+    }
     if !same_document {
         // An active document may already have beforeunload listeners
         // while its parser or its child frames are still loading. Notify
@@ -626,15 +642,18 @@ pub(crate) fn navigate(cx: &mut Cx<'_>, url: Url, replace: bool) {
     }
     cx.page.scripts.fragment_handled.set(true);
     if url == current {
+        crate::history::did_navigate(cx, "replace");
         // Explicit navigation to the same fragment still activates the
         // entry. A redundant assignment to Location.hash exits earlier.
         crate::fragment::navigate(cx, true);
         crate::history::fire_popstate(cx, Value::Null);
         return;
     }
-    let replace =
-        replace || (!cx.page.frames.completely_loaded() && !cx.page.has_transient_activation());
     crate::history::commit_entry(cx, url.clone(), Value::Null, replace);
+    crate::history::did_navigate(cx, kind);
+    if *cx.page.url.borrow() != url {
+        return;
+    }
     crate::fragment::navigate(cx, true);
     event_loop::queue_task(cx.page, "hashchange", move |cx| {
         crate::history::fire_hashchange(cx, &current, &url);
@@ -894,6 +913,9 @@ impl web::LocationImpl for Web {
     fn reload(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<()> {
         let url = current(cx, this, Clone::clone)?;
         if target(cx, this)?.is_none() {
+            if crate::history::begin_navigation(cx, &url, "reload", "location", None, None, None) {
+                return Ok(());
+            }
             *cx.page.navigation.borrow_mut() = Some(NavigationRequest {
                 reload: true,
                 ..NavigationRequest::get(url, true)

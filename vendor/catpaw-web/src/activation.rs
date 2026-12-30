@@ -348,6 +348,17 @@ fn follow_link(cx: &mut Cx<'_>, link: NodeId) {
         && url.scheme() != "javascript"
         && url.origin() == cx.page.url.borrow().origin()
     {
+        if crate::history::begin_navigation(
+            cx,
+            &url,
+            "push",
+            "download",
+            None,
+            Some(link),
+            Some(&name),
+        ) {
+            return;
+        }
         *cx.page.navigation.borrow_mut() = Some(crate::NavigationRequest {
             download: Some(name),
             ..crate::NavigationRequest::get(url, false)
@@ -371,5 +382,5 @@ fn follow_link(cx: &mut Cx<'_>, link: NodeId) {
         let _ = crate::frames::open_popup(cx, Some(url), &target, features);
         return;
     }
-    crate::window::navigate(cx, url, false);
+    crate::window::navigate_from(cx, url, false, Some(link));
 }

@@ -139,6 +139,77 @@ fn set_document_url(cx: &Cx<'_>, url: &Url) {
     cx.dom_mut().document_data_mut().url = Some(url.clone());
 }
 
+/// Notify the active document before a same- or cross-document history
+/// change. No DOM, history, or frame tree borrow survives the callback.
+/// A listener can cancel the change or take over the commit.
+pub(crate) fn begin_navigation(
+    cx: &mut Cx<'_>,
+    url: &Url,
+    kind: &str,
+    source: &str,
+    index: Option<usize>,
+    element: Option<catpaw_dom::NodeId>,
+    download: Option<&str>,
+) -> bool {
+    if !cx.script.has_navigation_api() {
+        return false;
+    }
+    let args = [
+        Value::String(url.to_string()),
+        Value::String(kind.into()),
+        Value::String(source.into()),
+        Value::Number(index.map_or(-1.0, |n| n as f64)),
+        element.map_or(Value::Null, Value::Node),
+        download.map_or(Value::Null, |v| Value::String(v.into())),
+    ];
+    matches!(
+        cx.script.navigation_lifecycle("historyBefore", &args),
+        Ok(Value::Bool(true))
+    )
+}
+
+pub(crate) fn did_navigate(cx: &mut Cx<'_>, kind: &str) {
+    if !cx.script.has_navigation_api() {
+        return;
+    }
+    let (index, url) = {
+        let history = cx.page.history.borrow();
+        (
+            history.index,
+            history.entries[history.index].url.to_string(),
+        )
+    };
+    let _ = cx.script.navigation_lifecycle(
+        "historyAfter",
+        &[
+            Value::String(kind.into()),
+            Value::Number(index as f64),
+            Value::String(url),
+        ],
+    );
+}
+
+/// The Navigation API follows the history URL checks. Only the navigation
+/// driver reports this commit, avoiding recursive navigate events.
+pub fn commit_navigation(cx: &mut Cx<'_>, url: String, replace: bool) -> Fallible<()> {
+    push_or_replace(cx, Value::Null, Some(url), replace, false)
+}
+
+pub fn scroll_to_fragment(cx: &mut Cx<'_>) {
+    cx.page.scripts.fragment_handled.set(true);
+    crate::fragment::navigate(cx, true);
+}
+
+pub fn queue_fragment_event(cx: &mut Cx<'_>, old: Url) {
+    let new_url = cx.page.url.borrow().clone();
+    if old.fragment() != new_url.fragment() && without_fragment(&old) == without_fragment(&new_url)
+    {
+        queue_task(cx.page, "hashchange", move |cx| {
+            fire_hashchange(cx, &old, &new_url)
+        });
+    }
+}
+
 /// Adds (or, with `replace`, overwrites) the current entry and makes `url`
 /// the document URL.
 pub(crate) fn commit_entry(cx: &Cx<'_>, url: Url, state: Value, replace: bool) {
@@ -240,13 +311,35 @@ pub fn traverse(cx: &mut Cx<'_>, delta: i32) {
             {
                 return;
             }
-            tree.histories.entry(top).or_default().cursor = end;
-            Some(path)
+            Some((path, end))
         }
     };
-    let Some(path) = path else {
+    let Some((path, end)) = path else {
         return traverse_local(cx, delta);
     };
+    // Dispatch before changing the joint cursor. If the active document
+    // cancels, a later traversal must still begin at the original entry.
+    if let Some(frame) = cx.page.frames.id()
+        && let Some(step) = path.iter().rev().find(|step| step.frame == frame)
+        && let Some((epoch, index)) = step.local
+        && epoch == cx.page.epoch
+    {
+        let target = if delta < 0 { index } else { index + 1 };
+        let movement = target as i64 - cx.page.history.borrow().index as i64;
+        if let Ok(movement) = i32::try_from(movement)
+            && cancel_traversal(cx, movement)
+        {
+            return;
+        }
+    }
+    {
+        let mut tree = tree.borrow_mut();
+        let state = tree.histories.entry(top).or_default();
+        if state.cursor as i64 + i64::from(delta) != end as i64 || end > state.steps.len() {
+            return;
+        }
+        state.cursor = end;
+    }
     // Collapse consecutive changes for the same target into one commit.
     let mut visited = std::collections::HashSet::new();
     for step in path.into_iter().rev() {
@@ -264,7 +357,7 @@ pub fn traverse(cx: &mut Cx<'_>, delta: i32) {
             let movement = target as i64 - page.history.borrow().index as i64;
             if let Ok(movement) = i32::try_from(movement) {
                 if cx.page.frames.id() == Some(step.frame) {
-                    traverse_local(cx, movement);
+                    apply_traversal(cx, movement);
                 } else {
                     queue_task(&page, "frame history traversal", move |cx| {
                         traverse_local(cx, movement)
@@ -281,7 +374,62 @@ pub fn traverse(cx: &mut Cx<'_>, delta: i32) {
     }
 }
 
+/// Convert a destination in the active document's entry list to a
+/// joint-history delta, accounting for intervening iframe navigations.
+pub fn traverse_entry(cx: &mut Cx<'_>, delta: i32) {
+    if delta == 0 {
+        return;
+    }
+    let joint = (|| {
+        let frame = cx.page.frames.id()?;
+        let top = cx.page.frames.top()?;
+        let target = cx
+            .page
+            .history
+            .borrow()
+            .index
+            .checked_add_signed(delta as isize)?;
+        let tree = cx.page.frames.tree();
+        let tree = tree.borrow();
+        let state = tree.histories.get(&top)?;
+        let key = if delta < 0 {
+            target
+        } else {
+            target.checked_sub(1)?
+        };
+        let index = state
+            .steps
+            .iter()
+            .position(|step| step.frame == frame && step.local == Some((cx.page.epoch, key)))?;
+        let cursor = if delta < 0 { index } else { index + 1 };
+        i32::try_from(cursor as i64 - state.cursor as i64).ok()
+    })();
+    traverse(cx, joint.unwrap_or(delta));
+}
+
+fn cancel_traversal(cx: &mut Cx<'_>, delta: i32) -> bool {
+    if delta == 0 || !cx.script.has_navigation_api() {
+        return false;
+    }
+    let entry = {
+        let history = cx.page.history.borrow();
+        history
+            .index
+            .checked_add_signed(delta as isize)
+            .and_then(|i| history.entries.get(i).map(|e| (i, e.url.clone())))
+    };
+    entry.is_some_and(|(target, url)| {
+        begin_navigation(cx, &url, "traverse", "traverse", Some(target), None, None)
+    })
+}
+
 fn traverse_local(cx: &mut Cx<'_>, delta: i32) {
+    if !cancel_traversal(cx, delta) {
+        apply_traversal(cx, delta)
+    }
+}
+
+fn apply_traversal(cx: &mut Cx<'_>, delta: i32) {
     let (old_url, new_url, state, restore, scroll) = {
         let mut history = cx.page.history.borrow_mut();
         let target = history.index as i64 + i64::from(delta);
@@ -329,6 +477,10 @@ fn traverse_local(cx: &mut Cx<'_>, delta: i32) {
     cx.page.navigation.borrow_mut().take();
     cx.page.frames.stop_navigation();
     set_document_url(cx, &new_url);
+    did_navigate(cx, "traverse");
+    if *cx.page.url.borrow() != new_url {
+        return;
+    }
     crate::fragment::navigate(cx, restore && scroll.is_none());
 
     fire_popstate(cx, state);
@@ -353,6 +505,7 @@ fn push_or_replace(
     data: Value,
     url: Option<String>,
     replace: bool,
+    notify: bool,
 ) -> Fallible<()> {
     let state = cx.script.structured_clone(&data)?;
     let current = cx.page.url.borrow().clone();
@@ -380,7 +533,14 @@ fn push_or_replace(
             parsed
         }
     };
+    let kind = if replace { "replace" } else { "push" };
+    if notify && begin_navigation(cx, &new_url, kind, "history", None, None, None) {
+        return Ok(());
+    }
     commit_entry(cx, new_url, state, replace);
+    if notify {
+        did_navigate(cx, kind);
+    }
     Ok(())
 }
 
@@ -409,6 +569,10 @@ impl web::HistoryImpl for Web {
 
     fn go(cx: &mut Cx<'_>, _this: ObjectId, delta: i32) -> Fallible<()> {
         if delta == 0 {
+            let current = cx.page.url.borrow().clone();
+            if begin_navigation(cx, &current, "reload", "location", None, None, None) {
+                return Ok(());
+            }
             *cx.page.navigation.borrow_mut() = Some(NavigationRequest {
                 reload: true,
                 ..NavigationRequest::get(cx.page.url.borrow().clone(), true)
@@ -436,7 +600,7 @@ impl web::HistoryImpl for Web {
         _unused: String,
         url: Option<String>,
     ) -> Fallible<()> {
-        push_or_replace(cx, data, url, false)
+        push_or_replace(cx, data, url, false, true)
     }
 
     fn replace_state(
@@ -446,6 +610,6 @@ impl web::HistoryImpl for Web {
         _unused: String,
         url: Option<String>,
     ) -> Fallible<()> {
-        push_or_replace(cx, data, url, true)
+        push_or_replace(cx, data, url, true, true)
     }
 }

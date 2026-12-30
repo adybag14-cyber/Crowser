@@ -41,6 +41,11 @@ pub trait ScriptHost {
     /// the scripting backend can enter that document now.
     fn notify_before_unload(&mut self, _target: ObjectId) {}
 
+    /// Whether a page has observed the Navigation API in this realm.
+    fn has_navigation_api(&self) -> bool {
+        false
+    }
+
     /// Build or complete a navigation transition in the current realm.
     fn navigation_lifecycle(&mut self, _step: &str, _args: &[Value]) -> Fallible<Value> {
         Ok(Value::Undefined)

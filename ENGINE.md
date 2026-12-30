@@ -1131,3 +1131,7 @@ The stream classes use a separate native codec per TransformStream. Crowser snap
 ### Number formatting and legacy receivers
 
 Locale patterns supply nonfinite labels, exponent separators, percent positions and range punctuation. The native renderer handles engineering and scientific exponents, numeric range parts, custom currency precision and decimal carry. A constructor called as an ordinary function can observe its actual receiver without relying on the outer frame. The receiver is restored after reentrant calls. Unit coverage, alternate numbering systems, and some compact and range formatting combinations still need work.
+
+### Navigation events and realm identity
+
+The native history and Location paths consult the active document’s Navigation API before mutating the joint history cursor. The page tracks entry identities separately from History state, clones navigation state on read and issues commit and finish promises. The renderer dispatches navigation, entry change, disposal and error events through its event loop. JS interception supports precommit, redirect, cancellation and same-document traversal. Cross-document continuity, frame teardown, form navigation and focus handling are partial. The same-origin bridge resolves the prototype in a checked peer context and maps standard prototypes to the receiving document’s frame view. Epoch and origin checks apply before and after the lookup.

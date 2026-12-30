@@ -973,7 +973,7 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Verify the complete Blood 0.1.12 Test262, reftest, crashtest, print, WebDriver and platform accessibility inventories against the Chrome URL set. Keep the launcher-only measurement out of comparisons.
 - [x] Validate 3,780 URLs across four groups on dev.4 and match all 1,325 BiDi script subtests by identity in development builds.
 - [x] Complete the remaining Blood testharness URLs with the original runner and preselected worker count.
-- [ ] Run all seven local groups on one optimized Crowser build. Verify normalized records against the raw reports, preserve every miss and compare names against Chrome.
+- [x] Run all seven local groups on one optimized Crowser build. Verify normalized records against the raw reports, preserve every miss and compare names against Chrome.
 - [ ] Recheck runtime and memory on the updated engine against the same executable digests and fixture inputs. Record clean wins, regressions and inconclusive timings separately.
 
 - [x] Measure the detached attribute pool in a diagnostic run, recheck mutations and verify upstream duration inputs including exact subsecond values.
@@ -1001,3 +1001,9 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Run all four compression formats across split views and empty chunks. Verify trailing data and damaged streams fail, and transferred text inputs produce no output.
 
 - [x] Match number formatting results to all three corresponding Test262 prefixes, and identify the remaining navigation gap using complete URL records.
+
+- [x] Complete the full dev.7 raw run, measure the optimized dev.18 feature groups and connect the Navigation API to history traversal and frame prototypes.
+
+- [ ] Compare all seven groups again on one newer optimized executable with the same URL and subtest identities.
+- [ ] Check both complete URL totals and exact named-subtest totals against Blood and Chrome. Report the common reported subset and missing records separately.
+- [ ] Keep the private registration draft and benchmark reports local.

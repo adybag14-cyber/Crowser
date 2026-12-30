@@ -519,6 +519,9 @@ pub(crate) const STOPPED: &str = "The window stopped loading";
 /// networking task source. Taking the callback first separates this
 /// generation from any new request issued before the task runs.
 pub fn stop(cx: &mut Cx<'_>) {
+    if cx.script.has_navigation_api() {
+        let _ = cx.script.navigation_lifecycle("historyStop", &[]);
+    }
     let page = cx.page;
     page.navigation.borrow_mut().take();
     page.frames.stop_navigation();

@@ -18885,3 +18885,260 @@ fn accounting_delimiters_and_compact_abbreviations_are_distinct_parts() {
         ])
     );
 }
+
+#[test]
+fn navigation_history_entry_identity_state_and_disposal_follow_native_history() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (()=> {
+          const n=navigation,start=n.currentEntry,events=[];
+          n.onnavigate=e=>events.push([e.navigationType,e.canIntercept,e.hashChange,e.isTrusted]);
+          n.oncurrententrychange=e=>events.push([e.navigationType,e.from.index,n.currentEntry.index]);
+          start.ondispose=()=>events.push("dispose");
+          const state={nested:{v:3}};
+          n.updateCurrentEntry({state});
+          state.nested.v=4;
+          const first=start.getState();first.nested.v=5;
+          const value=start.getState().nested.v;
+          history.replaceState({k:1},"","#r");
+          const r=n.currentEntry;
+          history.pushState({k:2},"","#p");
+          const p=n.currentEntry;
+          return [n instanceof Navigation,p instanceof NavigationHistoryEntry,value,
+            start.key===r.key,start.id!==r.id,r.key!==p.key,start.index,n.entries()[1]===p,n.canGoBack,n.canGoForward,
+            history.state.k,p.getState()===undefined,p.url===location.href,events];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            true,
+            true,
+            3,
+            true,
+            true,
+            true,
+            -1,
+            true,
+            true,
+            false,
+            2,
+            true,
+            true,
+            [
+                [null, 0, 0],
+                ["replace", true, false, true],
+                ["replace", -1, 0],
+                "dispose",
+                ["push", true, false, true],
+                ["push", 0, 1]
+            ]
+        ])
+    );
+}
+
+#[test]
+fn navigation_interception_commits_state_and_waits_for_handlers() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (async()=>{
+         const first=navigation.currentEntry, log=[],info={a:1};
+         const hold=Promise.withResolvers();
+         navigation.onnavigate=e=>{
+           log.push(e.info===info,e.destination.getState().v,e.destination.sameDocument,e.hashChange);
+           e.intercept({handler:()=>{log.push("run");return hold.promise}});
+         };
+         navigation.oncurrententrychange=e=>log.push(e.from===first);
+         navigation.onnavigatesuccess=()=>log.push("success");
+         const result=navigation.navigate("#one",{state:{v:5},info});
+         const next=await result.committed;
+         log.push(next.index,navigation.transition.from===first,location.hash,next.getState().v);
+         hold.resolve();
+         log.push((await result.finished)===next,navigation.transition===null);
+         return log;
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            true, 5, true, true, true, "run", 1, true, "#one", 5, "success", true, true
+        ])
+    );
+}
+
+#[test]
+fn navigation_cancellation_and_traversal_preserve_cursor_and_state() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (async()=>{
+         const n=navigation,a=n.currentEntry;
+         const b=await n.navigate("#b",{state:2}).finished;
+         const log=[];
+         n.onnavigate=e=>{if(e.info===5){e.signal.onabort=()=>log.push("aborted");e.preventDefault()}};
+         const canceled=n.navigate("#not",{info:5});
+         for(const p of [canceled.committed,canceled.finished]){
+          try{await p}catch(e){log.push(e.name)}
+         }
+         log.push(n.currentEntry===b,location.hash);
+         const result=await n.back().finished;
+         log.push(result===a,n.canGoForward,n.canGoBack);
+         const again=await n.traverseTo(b.key).finished;
+         log.push(again===b,again.getState(),location.hash);
+         return log;
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            "aborted",
+            "AbortError",
+            "AbortError",
+            true,
+            "#b",
+            true,
+            true,
+            false,
+            true,
+            2,
+            "#b"
+        ])
+    );
+}
+
+#[test]
+fn navigation_precommit_redirects_and_rejections_do_not_commit_stale_entries() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (async()=>{
+         const n=navigation,before=n.currentEntry;
+         n.onnavigate=e=>e.intercept({precommitHandler(controller){
+           if(e.info===1)throw new Error("blocked");
+           controller.redirect("#redirected",{state:3});
+         }});
+         const cancelled=n.navigate("#blocked",{info:1});
+         let reason;
+         try{await cancelled.finished}catch(e){reason=e.message}
+         const same=before===n.currentEntry;
+         const result=await n.navigate("#old",{info:2}).finished;
+         return [reason,same,location.hash,result.getState(),n.entries().length];
+        })()
+    "###,
+    ]);
+    assert_eq!(result, json!(["blocked", true, "#redirected", 3, 2]));
+}
+
+#[test]
+fn canceled_traversal_leaves_the_joint_cursor_and_entry_snapshot_unchanged() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (async()=>{
+         const n=navigation;
+         const a=n.currentEntry;
+         const b=await n.navigate("#b",{state:"b"}).finished;
+         const c=await n.navigate("#c",{state:"c"}).finished;
+         let destination;
+         n.onnavigate=e=>{destination=e.destination;e.preventDefault()};
+         let error;
+         try{await n.back().finished}catch(e){error=e.name}
+         const out=[n.currentEntry===c,error,destination.key===b.key,destination.index];
+         n.onnavigate=null;
+         const back=await n.back().finished;
+         out.push(back===b,location.hash,back.getState());
+         await n.navigate("#other",{history:"replace"}).finished;
+         out.push(destination.index,(await n.back().finished)===a);
+         return out;
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([true, "AbortError", true, 1, true, "#b", "b", -1, true])
+    );
+}
+
+#[test]
+fn navigation_native_fragment_state_reload_and_link_source_are_observable() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (async()=>{
+         const n=navigation;
+         const a=document.createElement("a");
+         a.href="#section";document.body.append(a);
+         n.updateCurrentEntry({state:{q:5}});
+         const out=[];
+         n.onnavigate=e=>{
+          out.push([e.navigationType,e.destination.getState()?.q,e.sourceElement===a,e.hashChange]);
+          if(e.navigationType==="reload") e.intercept();
+         };
+         n.oncurrententrychange=e=>out.push(e.navigationType);
+         a.click();
+         await Promise.resolve();
+         out.push(n.currentEntry.getState().q);
+         location.reload();
+         await Promise.resolve();
+         out.push(n.currentEntry.index);
+         return out;
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            ["push", 5, true, true],
+            "push",
+            5,
+            ["reload", 5, false, false],
+            "reload",
+            1
+        ])
+    );
+}
+
+#[test]
+fn peer_history_results_and_promises_use_the_frame_prototypes() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body><iframe srcdoc="<script>window.base={answer:42};window.custom=Object.create(base);window.bare=Object.create(null)</script>"></iframe>"###,
+        "--script",
+        r###"
+        (() => {
+         const w=document.querySelector("iframe").contentWindow,n=w.navigation;
+         const obj=n.back();
+         const custom=w.custom;
+         return [Object.getPrototypeOf(obj)===w.Object.prototype,
+           obj.committed instanceof w.Promise,obj.finished instanceof w.Promise,
+           n.currentEntry instanceof w.NavigationHistoryEntry,n instanceof w.Navigation,
+           Object.getPrototypeOf(custom)===w.base, Object.getPrototypeOf(w.bare)===null];
+        })()
+    "###,
+    ]);
+    assert_eq!(result, json!([true, true, true, true, true, true, true]));
+}

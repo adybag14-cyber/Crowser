@@ -441,6 +441,10 @@ impl ScriptHost for BoaHost<'_> {
         out
     }
 
+    fn has_navigation_api(&self) -> bool {
+        rt::navigation_ready(&self.rt)
+    }
+
     fn navigation_lifecycle(&mut self, step: &str, args: &[Value]) -> Fallible<Value> {
         let params = args.iter().map(|v| self.js_value(v)).collect::<Vec<_>>();
         self.enter();

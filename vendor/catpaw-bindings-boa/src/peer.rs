@@ -367,6 +367,81 @@ fn bound_target(args: &[JsValue]) -> JsResult<Bound> {
     Ok(binding.clone())
 }
 
+/// Preserve the prototype identity of objects returned by another active
+/// document. Intrinsics use the receiving context's existing per-frame
+/// realm. User prototypes stay behind the same checked wrapper as instances.
+fn peer_prototype(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let binding = bound_target(args)?;
+    let cell = bound_context(ctx, &binding.key)?;
+    let (value, builtin) = borrow_context(&cell, |peer| {
+        let native = runtime(peer);
+        let object = native.peers.original(&binding.key).ok_or_else(gone)?;
+        let proto = suspend(ctx, || object.observed_prototype(peer).map_err(failed))?;
+        bound_context(ctx, &binding.key)?;
+        let Some(proto) = proto else {
+            return Ok((JsValue::null(), None));
+        };
+        let intrinsics = peer.intrinsics().constructors();
+        for (name, ctor) in [
+            ("Object", intrinsics.object()),
+            ("Array", intrinsics.array()),
+            ("Promise", intrinsics.promise()),
+            ("Error", intrinsics.error()),
+            ("TypeError", intrinsics.type_error()),
+            ("RangeError", intrinsics.range_error()),
+        ] {
+            if JsObject::equals(&proto, &ctor.prototype()) {
+                return Ok((JsValue::null(), Some(name)));
+            }
+        }
+        let dom = native
+            .prelude
+            .borrow()
+            .as_ref()
+            .map(|p| p.dom_exception.clone());
+        if let Some(ctor) = dom {
+            let parent = suspend(ctx, || {
+                ctor.get(js_string!("prototype"), peer).map_err(failed)
+            })?;
+            bound_context(ctx, &binding.key)?;
+            if parent
+                .as_object()
+                .is_some_and(|p| JsObject::equals(&p, &proto))
+            {
+                return Ok((JsValue::null(), Some("DOMException")));
+            }
+        }
+        Ok((transfer_property(peer, ctx, &proto.into())?, None))
+    })?;
+    let Some(name) = builtin else {
+        return Ok(value);
+    };
+    let rt = runtime(ctx);
+    let target = with_cx(ctx, |cx| {
+        catpaw_web::frames::window_of(cx, binding.key.frame)
+    });
+    let WindowRef::Remote(id) = target else {
+        return Err(gone());
+    };
+    let doc = with_cx(ctx, |cx| catpaw_web::frames::window_document(cx, id))
+        .map_err(|e| exception_to_js(e, ctx))?
+        .ok_or_else(gone)?;
+    let window = rt.wrap_object(id, ctx)?;
+    let frame = frame_bindings(ctx, &rt, doc, &window)?;
+    let ctor = if name == "DOMException" {
+        frame.dom_exception
+    } else {
+        frame
+            .global
+            .get(JsString::from(name), ctx)?
+            .as_object()
+            .ok_or_else(gone)?
+    };
+    let proto = ctor.get(js_string!("prototype"), ctx)?;
+    bound_context(ctx, &binding.key)?;
+    Ok(proto)
+}
+
 fn read_property(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let binding = bound_target(args)?;
     let key = arg(args, 1);
@@ -804,6 +879,7 @@ fn transfer_property(from: &mut Context, to: &mut Context, value: &JsValue) -> J
         };
         JsProxy::builder(target)
             .get(read_property)
+            .get_prototype_of(peer_prototype)
             .has(has_property)
             .set(write_property)
             .own_keys(peer_keys)
