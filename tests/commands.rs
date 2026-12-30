@@ -25209,3 +25209,95 @@ fn deleting_and_clearing_script_fonts_recompute_live_geometry() {
         json!([values[0], 100, true, values[0], 100, values[0]])
     );
 }
+
+#[test]
+fn svg_text_uses_installed_fallback_for_han_glyphs() {
+    let snap = |ch: &str| {
+        let html = format!(
+            r#"<!doctype html><svg xmlns="http://www.w3.org/2000/svg" width="120" height="120"><rect width="120" height="120" fill="white"/><text x="20" y="80" font-size="48">{ch}</text></svg>"#
+        );
+        run(&["screenshot", "--viewport", "120x120", "--html", &html])
+    };
+    let a = image::load_from_memory(&snap("中")).unwrap().to_rgb8();
+    let b = image::load_from_memory(&snap("文")).unwrap().to_rgb8();
+    // Only assert distinct outlines when an installed Han font is present on the host.
+    let dom_a = image::load_from_memory(&run(&[
+        "screenshot",
+        "--viewport",
+        "120x120",
+        "--html",
+        r#"<!doctype html><p style="font-size:48px">中</p>"#,
+    ]))
+    .unwrap()
+    .to_rgb8();
+    let dom_b = image::load_from_memory(&run(&[
+        "screenshot",
+        "--viewport",
+        "120x120",
+        "--html",
+        r#"<!doctype html><p style="font-size:48px">文</p>"#,
+    ]))
+    .unwrap()
+    .to_rgb8();
+    if dom_a.as_raw() != dom_b.as_raw() {
+        assert_ne!(
+            a.as_raw(),
+            b.as_raw(),
+            "SVG text should distinguish Han glyphs when a host Han font exists"
+        );
+    }
+}
+
+#[test]
+fn extraction_handles_mathml_escaping_assistive_mathjax_section_rowspan_and_main_sidebars() {
+    let text = |args: &[&str]| String::from_utf8(run(args)).unwrap();
+    assert_eq!(
+        text(&[
+            "markdown",
+            "--html",
+            "<math><mo>{</mo><mn>50</mn><mo>%</mo><mo>}</mo></math>"
+        ]),
+        "$\\{50\\%\\}$\n"
+    );
+    assert_eq!(
+        text(&[
+            "markdown",
+            "--html",
+            r"<math><mtext>a\^~{}%#&amp;_$b</mtext></math>"
+        ]),
+        "$\\text{a\\textbackslash \\^{}\\~{}\\{\\}\\%\\#\\&\\_\\$b}$\n"
+    );
+    assert_eq!(
+        text(&[
+            "markdown",
+            "--html",
+            r#"<p>Half is <mjx-container class="MathJax" jax="CHTML"><mjx-math aria-hidden="true"></mjx-math><mjx-assistive-mml><math><mfrac><mn>1</mn><mn>2</mn></mfrac></math></mjx-assistive-mml></mjx-container> here."#
+        ]),
+        "Half is $\\frac{1}{2}$ here.\n"
+    );
+    assert_eq!(
+        text(&[
+            "markdown",
+            "--html",
+            r#"<p>A<mjx-container class="MathJax sr-only" data-tex="x"></mjx-container><mjx-container class="MathJax" hidden data-tex="y"></mjx-container><mjx-container class="MathJax" style="display:none" data-tex="z"></mjx-container>B</p>"#
+        ]),
+        "AB\n"
+    );
+    assert_eq!(
+        json(&[
+            "tables",
+            "--html",
+            "<table><thead><tr><th rowspan=2>A<th>B<tbody><tr><td>1<td>2</table>"
+        ]),
+        json!([[["A", "B"], ["1", "2"]]])
+    );
+    assert_eq!(
+        text(&[
+            "markdown",
+            "--main-only",
+            "--html",
+            r#"<main>Read<div class="sidebar">Related</div></main>"#
+        ]),
+        "Read\n"
+    );
+}

@@ -140,6 +140,8 @@ pub use builder::{RangedBuilder, StyleRunBuilder, TreeBuilder};
 pub use context::LayoutContext;
 pub use font::FontContext;
 pub use inline_box::{InlineBox, InlineBoxKind};
+#[cfg(feature = "std")]
+pub use shape::installed_fallback_blobs;
 #[doc(inline)]
 pub use layout::Layout;
 

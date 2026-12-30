@@ -3,23 +3,58 @@
 use catpaw_paint::tiny_skia::{Pixmap, Transform};
 use resvg::usvg;
 
-fn fonts() -> usvg::fontdb::Database {
+fn missing_svg_chars(bytes: &[u8]) -> Vec<char> {
+    if !bytes.iter().any(|&b| b >= 0x80) {
+        return Vec::new();
+    }
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for ch in text.chars() {
+        if !ch.is_ascii() && !out.contains(&ch) {
+            out.push(ch);
+            if out.len() >= 64 {
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn fonts_for(extra_chars: &[char]) -> usvg::fontdb::Database {
     use catpaw_text::fontique::{GenericFamily, QueryFamily, QueryStatus};
+    use catpaw_text::skrifa::MetadataProvider as _;
     let mut database = usvg::fontdb::Database::new();
-    let fonts = catpaw_text::shared_fonts();
-    let mut fonts = fonts.lock().unwrap_or_else(|e| e.into_inner());
-    let ctx = &mut fonts.font_cx;
-    let mut query = ctx.collection.query(&mut ctx.source_cache);
-    for family in [
-        GenericFamily::SansSerif,
-        GenericFamily::Serif,
-        GenericFamily::Monospace,
-    ] {
-        query.set_families(std::iter::once(QueryFamily::Generic(family)));
-        query.matches_with(|f| {
-            database.load_font_data(f.blob.as_ref().to_vec());
-            QueryStatus::Stop
-        });
+    let mut missing = extra_chars.to_vec();
+    {
+        let fonts = catpaw_text::shared_fonts();
+        let mut fonts = fonts.lock().unwrap_or_else(|e| e.into_inner());
+        let ctx = &mut fonts.font_cx;
+        let mut query = ctx.collection.query(&mut ctx.source_cache);
+        for family in [
+            GenericFamily::SansSerif,
+            GenericFamily::Serif,
+            GenericFamily::Monospace,
+        ] {
+            query.set_families(std::iter::once(QueryFamily::Generic(family)));
+            query.matches_with(|f| {
+                let raw = f.blob.as_ref();
+                if !missing.is_empty()
+                    && let Ok(face) = catpaw_text::skrifa::FontRef::from_index(raw, f.index)
+                {
+                    let cmap = face.charmap();
+                    missing.retain(|&ch| cmap.map(ch).is_none());
+                }
+                database.load_font_data(raw.to_vec());
+                QueryStatus::Stop
+            });
+        }
+    }
+    if !missing.is_empty() {
+        for blob in catpaw_text::parley::installed_fallback_blobs(missing) {
+            database.load_font_source(usvg::fontdb::Source::Binary(blob));
+        }
     }
     database.set_sans_serif_family("DejaVu Sans");
     database.set_serif_family("DejaVu Serif");
@@ -44,7 +79,8 @@ pub fn render(bytes: &[u8], size: Option<(u32, u32)>) -> Option<Pixmap> {
     if let Some((w, h)) = size {
         opt.default_size = usvg::Size::from_wh(w as f32, h as f32)?;
     }
-    let font = usvg::FontdbResolver::new(fonts);
+    let extra = missing_svg_chars(bytes);
+    let font = usvg::FontdbResolver::new(move || fonts_for(&extra));
     let resources = usvg::Resolvers {
         image_href: usvg::ImageHrefResolver {
             resolve_string: Box::new(|_, _, _| None),
@@ -91,7 +127,8 @@ pub fn fragment_effect(
         font_family: "DejaVu Sans".into(),
         ..Default::default()
     };
-    let font = usvg::FontdbResolver::new(fonts);
+    let extra = missing_svg_chars(markup);
+    let font = usvg::FontdbResolver::new(move || fonts_for(&extra));
     let resources = usvg::Resolvers {
         image_href: usvg::ImageHrefResolver {
             resolve_string: Box::new(|_, _, _| None),

@@ -188,8 +188,48 @@ impl<'a> Reader<'a> {
         if !d.is_element(n) {
             return false;
         }
-        if self.job.main_only && matches!(tag(d, n), "aside" | "nav" | "footer") {
-            return true;
+        if self.job.main_only && n != self.root && !matches!(tag(d, n), "body" | "main") {
+            if matches!(tag(d, n), "aside" | "nav" | "footer")
+                || matches!(
+                    self.attr(n, "role"),
+                    "navigation" | "complementary" | "contentinfo" | "banner"
+                )
+            {
+                return true;
+            }
+            for attr in ["id", "class"] {
+                let raw = self.attr(n, attr);
+                if raw.is_empty() {
+                    continue;
+                }
+                let lower = raw.to_ascii_lowercase();
+                if matches!(lower.as_str(), "ads" | "comments" | "menu") {
+                    return true;
+                }
+                for part in lower.split_ascii_whitespace() {
+                    if part.starts_with("has-") || part.starts_with("no-") {
+                        continue;
+                    }
+                    if [
+                        "sidebar",
+                        "cookie",
+                        "breadcrumb",
+                        "newsletter",
+                        "share-buttons",
+                        "advert",
+                        "social-links",
+                        "related-posts",
+                        "navbar",
+                        "pagination",
+                        "paywall",
+                    ]
+                    .iter()
+                    .any(|w| part.contains(w))
+                    {
+                        return true;
+                    }
+                }
+            }
         }
         if self.attr(n, "class").split_ascii_whitespace().any(|c| {
             matches!(
@@ -306,10 +346,13 @@ impl<'a> Reader<'a> {
         if depth > 512 {
             return;
         }
-        if md && matches!(tag(d, n), "script" | "math" | "mjx-container") && self.equation(n, w) {
+        if md && tag(d, n) == "script" && self.equation(n, w) {
             return;
         }
         if self.skip(n) {
+            return;
+        }
+        if md && matches!(tag(d, n), "math" | "mjx-container") && self.equation(n, w) {
             return;
         }
         if let Some(txt) = d.node(n).as_text() {

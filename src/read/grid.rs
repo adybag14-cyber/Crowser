@@ -33,10 +33,25 @@ impl Reader<'_> {
     fn grid(&self, t: Id, md: bool) -> Rows {
         let d = self.dom;
         let rows = self.rows(t);
-        let mut g: Vec<Vec<Option<String>>> = vec![vec![]; rows.len().min(65536)];
+        let row_count = rows.len().min(65536);
+        let sections: Vec<Id> = rows
+            .iter()
+            .take(row_count)
+            .map(|&id| {
+                d.parent(id)
+                    .filter(|&p| matches!(tag(d, p), "thead" | "tbody" | "tfoot"))
+                    .unwrap_or(t)
+            })
+            .collect();
+        let mut g: Vec<Vec<Option<String>>> = vec![vec![]; row_count];
         let mut width = 0;
         let mut bytes = 0;
         for (r, id) in rows.iter().copied().take(g.len()).enumerate() {
+            let section = sections[r];
+            let section_end = sections[r..]
+                .iter()
+                .position(|&s| s != section)
+                .map_or(g.len(), |off| r + off);
             let mut col = 0;
             for cell in d
                 .child_elements(id)
@@ -48,8 +63,8 @@ impl Reader<'_> {
                 let span = |a| self.attr(cell, a).trim().parse::<usize>().unwrap_or(1);
                 let w = span("colspan").clamp(1, 1000);
                 let h = match span("rowspan") {
-                    0 => g.len() - r,
-                    v => v.min(g.len() - r),
+                    0 => section_end - r,
+                    v => v.min(section_end - r),
                 };
                 width = width.max(col + w);
                 if width > 4096 || width * g.len() > 1_000_000 {

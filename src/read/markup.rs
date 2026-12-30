@@ -71,12 +71,60 @@ pub(super) fn language(d: &Dom, n: Id) -> String {
     }
     String::new()
 }
+fn escape_tex(s: &str, text_mode: bool) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if text_mode {
+            match c {
+                '\\' => out.push_str(r"\textbackslash "),
+                '^' => out.push_str(r"\^{}"),
+                '~' => out.push_str(r"\~{}"),
+                '{' | '}' | '%' | '#' | '&' | '_' | '$' => {
+                    out.push('\\');
+                    out.push(c);
+                }
+                _ => out.push(c),
+            }
+        } else {
+            match c {
+                '\\' => out.push_str(r"\backslash{}"),
+                '^' => out.push_str(r"\hat{\phantom{0}}"),
+                '~' => out.push_str(r"\tilde{\phantom{0}}"),
+                '{' | '}' | '%' | '#' | '&' | '_' | '$' => {
+                    out.push('\\');
+                    out.push(c);
+                }
+                _ => out.push(c),
+            }
+        }
+    }
+    out
+}
+
+fn math_token(s: &str) -> String {
+    match s {
+        "×" => "\\times ".into(),
+        "÷" => "\\div ".into(),
+        "−" => "-".into(),
+        "∞" => "\\infty ".into(),
+        "∑" => "\\sum ".into(),
+        "≤" => "\\le ".into(),
+        "≥" => "\\ge ".into(),
+        _ => escape_tex(s, false),
+    }
+}
+
 fn math(d: &Dom, n: Id, depth: usize) -> String {
     if depth >= 64 {
         return String::new();
     }
     if let Some(t) = d.node(n).as_text() {
-        return t.trim().to_string();
+        let trimmed = t.trim();
+        return if trimmed.is_empty() {
+            String::new()
+        } else {
+            math_token(trimmed)
+        };
     }
     let mut items = d
         .children(n)
@@ -103,33 +151,30 @@ fn math(d: &Dom, n: Id, depth: usize) -> String {
             let base = items.next().unwrap_or_default();
             format!("\\sqrt[{}]{{{base}}}", items.next().unwrap_or_default())
         }
-        "mtext" => format!("\\text{{{}}}", d.text_content(n)),
+        "mtext" => format!("\\text{{{}}}", escape_tex(d.text_content(n).trim(), true)),
         "semantics" => items.next().unwrap_or_default(),
         "annotation" | "annotation-xml" => String::new(),
-        "mo" => match d.text_content(n).as_str() {
-            "×" => "\\times ".into(),
-            "÷" => "\\div ".into(),
-            "−" => "-".into(),
-            "≤" => "\\le ".into(),
-            "≥" => "\\ge ".into(),
-            s => s.into(),
-        },
+        "mo" => math_token(d.text_content(n).trim()),
         _ => items.collect(),
     }
+}
+fn math_source(d: &Dom, n: Id) -> String {
+    d.attr(n, "alttext")
+        .map(str::to_string)
+        .or_else(|| {
+            first(d, n, r#"annotation[encoding="application/x-tex"]"#).map(|x| d.text_content(x))
+        })
+        .unwrap_or_else(|| math(d, n, 0))
 }
 impl Reader<'_> {
     pub(super) fn equation(&self, n: Id, w: &mut Writer) -> bool {
         let d = self.dom;
         let source = match tag(d, n) {
-            "math" => d
-                .attr(n, "alttext")
-                .map(str::to_string)
-                .or_else(|| {
-                    first(d, n, r#"annotation[encoding="application/x-tex"]"#)
-                        .map(|x| d.text_content(x))
-                })
-                .unwrap_or_else(|| math(d, n, 0)),
-            "mjx-container" => self.attr(n, "data-tex").to_string(),
+            "math" => math_source(d, n),
+            "mjx-container" => first(d, n, "math")
+                .map(|m| math_source(d, m))
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| self.attr(n, "data-tex").to_string()),
             "script" if self.attr(n, "type").starts_with("math/tex") => d.text_content(n),
             _ => return false,
         };

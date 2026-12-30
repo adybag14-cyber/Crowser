@@ -310,6 +310,7 @@ struct Source {
 struct Loaded {
     index: usize,
     size: usize,
+    raw: Arc<Vec<u8>>,
     collection: Collection,
     cache: SourceCache,
     families: Vec<(FamilyId, String)>,
@@ -326,12 +327,13 @@ impl Loaded {
         if size > MAX_FILE || size == 0 {
             return None;
         }
+        let raw = Arc::new(bytes);
         let mut collection = Collection::new(CollectionOptions {
             shared: false,
             system_fonts: false,
         });
         let mut families = Vec::new();
-        for (id, _) in collection.register_fonts(Blob::new(Arc::new(bytes)), None) {
+        for (id, _) in collection.register_fonts(Blob::new(raw.clone()), None) {
             let name = collection
                 .family_name(id)
                 .unwrap_or_default()
@@ -346,6 +348,7 @@ impl Loaded {
         Some(Self {
             index,
             size,
+            raw,
             collection,
             cache: SourceCache::default(),
             families,
@@ -486,6 +489,11 @@ impl Bank {
     }
 }
 
+fn bank() -> &'static Mutex<Bank> {
+    static BANK: OnceLock<Mutex<Bank>> = OnceLock::new();
+    BANK.get_or_init(|| Mutex::new(Bank::new()))
+}
+
 pub(super) fn lookup(
     ch: char,
     locale: Locale,
@@ -504,9 +512,69 @@ pub(super) fn lookup(
     ) {
         return None;
     }
-    static BANK: OnceLock<Mutex<Bank>> = OnceLock::new();
-    BANK.get_or_init(|| Mutex::new(Bank::new()))
-        .lock()
-        .ok()?
-        .lookup(ch, locale, attrs, accept)
+    bank().lock().ok()?.lookup(ch, locale, attrs, accept)
+}
+
+/// Resolve installed font file bytes covering `chars` via the shared lazy
+/// catalogue. Used by non-Parley renderers (such as SVG) when bundled fonts
+/// lack glyphs. Bounded to at most four distinct font files per call.
+pub fn fallback_blobs(chars: impl IntoIterator<Item = char>) -> Vec<Arc<Vec<u8>>> {
+    let Ok(mut b) = bank().lock() else {
+        return Vec::new();
+    };
+    let mut picked: Vec<usize> = Vec::new();
+    let mut blobs: Vec<Arc<Vec<u8>>> = Vec::new();
+    let mut seen: HashSet<char> = HashSet::new();
+    let script_map = CodePointMapData::<icu_properties::props::Script>::new();
+    for ch in chars {
+        if picked.len() >= 4 || seen.len() >= 64 || !seen.insert(ch) {
+            continue;
+        }
+        if matches!(
+            CodePointMapData::<GeneralCategory>::new().get(ch),
+            GeneralCategory::Control
+                | GeneralCategory::Format
+                | GeneralCategory::Unassigned
+                | GeneralCategory::PrivateUse
+                | GeneralCategory::SpaceSeparator
+                | GeneralCategory::LineSeparator
+                | GeneralCategory::ParagraphSeparator
+        ) {
+            continue;
+        }
+        if picked.iter().any(|&idx| b.supports(idx, ch)) || b.absent.contains(&ch) {
+            continue;
+        }
+        let locale = match script_map.get(ch) {
+            icu_properties::props::Script::Han => Locale::Mainland,
+            icu_properties::props::Script::Hiragana | icu_properties::props::Script::Katakana => {
+                Locale::Japanese
+            }
+            icu_properties::props::Script::Hangul => Locale::Korean,
+            _ => Locale::Default,
+        };
+        let order = locale as usize;
+        if b.order[order].is_empty() {
+            let mut indices = (0..b.files.len()).collect::<Vec<_>>();
+            indices.sort_by_cached_key(|&i| priority(&b.files[i].name, locale));
+            b.order[order] = indices;
+        }
+        let mut found = false;
+        for i in 0..b.order[order].len() {
+            let file = b.order[order][i];
+            if !b.supports(file, ch) {
+                continue;
+            }
+            if let Some(loaded) = b.font(file) {
+                picked.push(file);
+                blobs.push(loaded.raw.clone());
+                found = true;
+                break;
+            }
+        }
+        if !found && b.absent.len() < 4096 {
+            b.absent.insert(ch);
+        }
+    }
+    blobs
 }

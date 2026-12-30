@@ -27,6 +27,8 @@ use fontique::{self, Query, QueryFamily, QueryFont};
 mod cache;
 #[cfg(feature = "std")]
 mod installed;
+#[cfg(feature = "std")]
+pub use installed::fallback_blobs as installed_fallback_blobs;
 mod spacing;
 
 // Empty means the font's own cmap is authoritative. Custom ranges
