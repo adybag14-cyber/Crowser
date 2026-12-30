@@ -23623,3 +23623,71 @@ fn css_font_switches_and_explicit_feature_precedence_change_actual_ink_advances(
     ]);
     assert_eq!(value, json!([80, 100, 80, 70, 100, 70, 40, 60, 80, 65, 50]));
 }
+
+#[test]
+fn numeric_loops_keep_coercions_order_and_negative_zero() {
+    let value = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(()=>{
+    function mix(left,right){
+       return [left + right, left - right, left * right, left / right, left % right,
+         left & right, left | right, left ^ right, left << right, left >> right, left >>> right,
+         left === right, left !== right, left == right, left != right,
+         left < right, left > right, left <= right, left >= right, !left];
+    }
+    const values=[mix(-15,2),mix(2.25,.5),mix(false,"1")];
+    const order=[],x={valueOf(){order.push('x');return 7}},
+       y={valueOf(){order.push('y');return 2}};
+    const a=mix(x,y);
+    values.push([a[0],a[4],a[12],a[16],order.join('')]);
+    function post(n){return [n++,n,--n]}
+    values.push(post(x),post(2147483647),post("3"));
+    const chk=(x,y)=>[Object.is(x/y,-0),Object.is(x%y,-0),Number.isNaN(x%y)];
+    values.push(chk(0,-5),chk(-2147483648,-1),chk(17,0));
+    values.push(mix(-2147483648,-1).slice(0,4));
+    let b=3n;values.push([String(b++), String(b*2n), b===4n]);
+    return values;
+})()"#,
+    ]);
+    let expected:serde_json::Value=serde_json::from_str(r#"[[-13,-17,-30,-7.5,-1,0,-13,-13,-60,-4,1073741820,false,true,false,true,true,false,true,false,false],[2.75,1.75,1.125,4.5,0.25,0,2,2,2,2,2,false,true,false,true,false,true,false,true,false],["false1",-1,0,0,0,0,1,1,0,0,0,false,true,false,true,true,false,true,false,true],[9,1,true,true,"xyxyxyxyxyxyxyxyxyxyxyxyxyxyxy"],[7,8,7],[2147483647,2147483648,2147483647],[3,4,3],[true,false,false],[false,true,false],[false,false,true],[-2147483649,-2147483647,2147483648,2147483648],["3","8",true]]"#).unwrap();
+    assert_eq!(value, expected);
+}
+
+#[test]
+fn indexed_access_distinguishes_dense_slots_from_holes_and_calls_key_conversion_once() {
+    let value = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(()=>{
+   function test(list,k){
+     let total=0;for(let i=0;i<list.length;i++){total+=list[i]}
+     const head=list[k];
+     list[k]+=4;
+     return [total,head,list[k]];
+   }
+   const output=[test([2,4,8],1),test(new Int16Array([2,4,8]),1)];
+   const events=[], sparse=[7,,9], proto=Object.create(Array.prototype);
+   Object.defineProperty(proto,1,{get(){events.push("get");return 3},set(v){events.push(v)}});
+   Object.setPrototypeOf(sparse,proto);
+   output.push(test(sparse,1),events);
+   const hits=[],keys=[];
+   output.push(test(new Proxy([2,4,8],{get(t,k){hits.push(k);return t[k]}}),
+      {toString(){keys.push(1);return "1"}}),hits,keys);
+   const src=new Uint8Array([1,2,3]);
+   const view=(o,k)=>o[k];output.push(view(src,0));
+   src.buffer.transfer();output.push(view(src,0)===undefined);
+   const obj={20:'own'};
+   Object.defineProperty(obj,1,{get(){throw new Error("ordinary")}});
+   try{view(obj,1)}catch(err){output.push(err.message)}
+   output.push(view(obj,20));
+   return output;
+})()"#,
+    ]);
+    let expected:serde_json::Value=serde_json::from_str(r#"[[14,4,8],[14,4,8],[19,3,3],["get","get","get",7,"get"],[14,4,8],["length","0","length","1","length","2","length","1","1","1"],[1,1,1],1,true,"ordinary","own"]"#).unwrap();
+    assert_eq!(value, expected);
+}

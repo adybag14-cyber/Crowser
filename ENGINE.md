@@ -1349,3 +1349,7 @@ Within a single resolved style, printable ASCII without normalization or emoji h
 ### CSS-controlled shaping
 
 The layout layer maps kerning, ligatures, capitals, numerals, subscripts, superscripts and East Asian variants to OpenType features. Explicit feature settings override the earlier choices. Duplicate tags take the final value. The shaper’s per-font cache records supported optical size and slant axes. Explicit variation settings take priority. The effective coordinates and language participate in shaping cache lookups. A single font family uses the single-family representation. Static fonts do not acquire extra variation lists by default.
+
+### Indexed elements and arithmetic
+
+Both synchronous and general dispatch use the same indexed element checks. Direct writes require the receiver to be the base. Dense slots, typed array bounds, immutable buffers and object-key conversion keep their existing checks. Array holes and inherited accessors take the normal path. Primitive comparisons and arithmetic use the existing conversion-free operations. Integer division preserves negative zero and the minimum signed integer modulo negative one produces negative zero. Postfix operators retain the old value, including on overflow or conversion.

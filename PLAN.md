@@ -1145,3 +1145,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Check simpler font selection against full image bytes and measured glyph rectangles on mixed content while retaining the original shaping engine.
 
 - [x] Render CSS font properties with OpenType shaping and compare measured advances and the full CSS Fonts reference selection against the controls.
+
+- [x] Check arithmetic, numeric boundaries and indexed reads and writes with inherited accessors, typed arrays, conversion hooks and proxies.

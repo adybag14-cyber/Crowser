@@ -175,6 +175,24 @@ impl Operation for InvokeNamedArg {
     const COST: u8 = 13;
 }
 
+/// A nonnegative integer is already a property key. No accessors,
+/// conversions or prototype queries are permitted in this routine.
+#[inline]
+pub(crate) fn read_indexed(base: &JsValue, key: &JsValue) -> Option<JsValue> {
+    let index = u32::try_from(key.as_i32()?).ok()?;
+    base.with_object(|array| {
+        if array.is_array() {
+            array
+                .try_borrow()
+                .ok()?
+                .properties()
+                .get_dense_property(index)
+        } else {
+            crate::builtins::typed_array::TypedArray::register_read(array, index)
+        }
+    })?
+}
+
 fn get_by_value<const PUSH_KEY: bool>(
     (dst, key, receiver, object): (
         RegisterOperand,
@@ -191,16 +209,10 @@ fn get_by_value<const PUSH_KEY: bool>(
     // private temporary until SetPropertyByValue or CopyDataProperties.
     // Both consume a property key. An already integral index can stay there
     // as a number. Keys requiring user conversion take the ordinary path.
-    if let Some(index) = context.vm.get_register(key.into()).as_i32()
-        && index >= 0
-        && let Some(Some(value)) = context.vm.get_register(object.into()).with_object(|array| {
-            if array.is_array() {
-                array.borrow().properties().get_dense_property(index as u32)
-            } else {
-                crate::builtins::typed_array::TypedArray::register_read(array, index as u32)
-            }
-        })
-    {
+    if let Some(value) = read_indexed(
+        context.vm.get_register(object.into()),
+        context.vm.get_register(key.into()),
+    ) {
         context.vm.set_register(dst.into(), value);
         return Ok(());
     }

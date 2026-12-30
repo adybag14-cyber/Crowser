@@ -46,6 +46,32 @@ fn store(receiver: &JsValue, value: &JsValue, cache: &InlineCache) -> bool {
     }) == Some(true)
 }
 
+// Share numeric behavior with the ordinary opcode handlers. Coercions
+// and all BigInt operations stay on the reentrant path. Keep the less
+// frequent arithmetic dispatch separate from field reads and branches.
+#[inline(never)]
+fn binary(op: Opcode, a: &JsValue, b: &JsValue) -> Option<JsValue> {
+    use Opcode as O;
+    match op {
+        O::Add => a.add_fast(b),
+        O::Sub => a.sub_fast(b),
+        O::Mul => a.mul_fast(b),
+        O::Div => a.div_fast(b),
+        O::Mod => a.rem_fast(b),
+        O::BitAnd => a.bitand_fast(b),
+        O::BitOr => a.bitor_fast(b),
+        O::BitXor => a.bitxor_fast(b),
+        O::ShiftLeft => a.shl_fast(b),
+        O::ShiftRight => a.shr_fast(b),
+        O::UnsignedShiftRight => a.ushr_fast(b),
+        O::LessThan => a.lt_fast(b).map(JsValue::from),
+        O::LessThanOrEq => a.le_fast(b).map(JsValue::from),
+        O::GreaterThan => a.gt_fast(b).map(JsValue::from),
+        O::GreaterThanOrEq => a.ge_fast(b).map(JsValue::from),
+        _ => None,
+    }
+}
+
 impl Vm {
     /// Return the next PC, the opcode to dispatch normally, and the
     /// number of original instructions already executed. Every branch is
@@ -269,6 +295,76 @@ impl Vm {
                     };
                     stack.extend(pair);
                     pc += 3;
+                }
+                O::GetPropertyByValue | O::GetPropertyByValuePush => {
+                    let (dst, key, _receiver, obj) = (reg!(1), reg!(2), reg!(3), reg!(4));
+                    // Only canonical integral keys and genuine dense
+                    // elements get here. A hole can have an inherited getter.
+                    let Some(v) = opcode::read_indexed(&stack[obj], &stack[key]) else {
+                        break Some(op);
+                    };
+                    stack[dst] = v;
+                    pc += 5;
+                }
+                O::SetPropertyByValue => {
+                    let (input, key, receiver, obj) = (reg!(1), reg!(2), reg!(3), reg!(4));
+                    if receiver != obj
+                        || !opcode::write_indexed(&stack[obj], &stack[key], &stack[input])
+                    {
+                        break Some(op);
+                    }
+                    pc += 5;
+                }
+                O::LogicalNot => {
+                    let reg = reg!(1);
+                    stack[reg] = (!stack[reg].to_boolean()).into();
+                    pc += 2;
+                }
+                O::Inc | O::Dec => {
+                    let (dst, src) = (reg!(1), reg!(2));
+                    let step = if op == O::Inc { 1 } else { -1 };
+                    // No prior ToNumeric operation is needed on an int.
+                    // Keep the input intact for postfix expressions.
+                    let Some(v) = stack[src].as_i32().and_then(|x| x.checked_add(step)) else {
+                        break Some(op);
+                    };
+                    stack[dst] = v.into();
+                    pc += 3;
+                }
+                O::StrictEq | O::StrictNotEq | O::Eq | O::NotEq => {
+                    let (dst, a, b) = (reg!(1), &stack[reg!(2)], &stack[reg!(3)]);
+                    let eq = if matches!(op, O::StrictEq | O::StrictNotEq) {
+                        a.strict_equals(b)
+                    } else {
+                        let Some(eq) = a.equal_without_conversion(b) else {
+                            break Some(op);
+                        };
+                        eq
+                    };
+                    stack[dst] = (eq == matches!(op, O::StrictEq | O::Eq)).into();
+                    pc += 4;
+                }
+                O::Add
+                | O::Sub
+                | O::Mul
+                | O::Div
+                | O::Mod
+                | O::BitAnd
+                | O::BitOr
+                | O::BitXor
+                | O::ShiftLeft
+                | O::ShiftRight
+                | O::UnsignedShiftRight
+                | O::LessThan
+                | O::LessThanOrEq
+                | O::GreaterThan
+                | O::GreaterThanOrEq => {
+                    let (dst, a, b) = (reg!(1), &stack[reg!(2)], &stack[reg!(3)]);
+                    let Some(value) = binary(op, a, b) else {
+                        break Some(op);
+                    };
+                    stack[dst] = value;
+                    pc += 4;
                 }
                 O::IncrementLoopIteration => {
                     if frame.loop_iteration_count > self.runtime_limits.loop_iteration_limit() {

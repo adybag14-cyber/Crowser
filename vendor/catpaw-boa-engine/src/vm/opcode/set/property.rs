@@ -223,6 +223,30 @@ impl Operation for SetPropertyByName {
     const COST: u8 = 4;
 }
 
+/// Call only when the receiver is the base object. A hole, a read-only
+/// element or a value requiring conversion must use ordinary assignment.
+#[inline]
+pub(crate) fn write_indexed(
+    base: &crate::JsValue,
+    key: &crate::JsValue,
+    input: &crate::JsValue,
+) -> bool {
+    let Some(index) = key.as_i32().and_then(|n| u32::try_from(n).ok()) else {
+        return false;
+    };
+    base.with_object(|array| {
+        if array.is_array() {
+            let Ok(mut data) = array.try_borrow_mut() else {
+                return false;
+            };
+            return data.extensible && data.properties_mut().set_dense_property(index, input);
+        }
+        input.as_i32().is_some_and(|number| {
+            crate::builtins::typed_array::TypedArray::register_write(array, index, number)
+        })
+    }) == Some(true)
+}
+
 /// `SetPropertyByValue` implements the Opcode Operation for `Opcode::SetPropertyByValue`
 ///
 /// Operation:
@@ -246,26 +270,11 @@ impl SetPropertyByValue {
         // still needs the complete ordinary assignment algorithm.
         let direct = u32::from(object) == u32::from(receiver);
         if direct
-            && let Some(index) = context.vm.get_register(key.into()).as_i32()
-            && index >= 0
-            && context.vm.get_register(object.into()).with_object(|array| {
-                let input = context.vm.get_register(value.into());
-                if array.is_array() {
-                    let mut data = array.borrow_mut();
-                    return data.extensible
-                        && data
-                            .properties_mut()
-                            .set_dense_property(index as u32, input);
-                }
-                if let Some(number) = input.as_i32() {
-                    return crate::builtins::typed_array::TypedArray::register_write(
-                        array,
-                        index as u32,
-                        number,
-                    );
-                }
-                false
-            }) == Some(true)
+            && write_indexed(
+                context.vm.get_register(object.into()),
+                context.vm.get_register(key.into()),
+                context.vm.get_register(value.into()),
+            )
         {
             return Ok(());
         }
