@@ -1033,7 +1033,7 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 
 ### Additional 16-hour local performance and compatibility work
 
-- [ ] Use the 02:10 UTC request as the start of the additional performance window. Keep the earlier full-suite and timing checkpoint and continue work through 18:10 UTC on December 30.
+- [x] Use the December 30 performance window from 02:10 to 18:10 UTC. Keep the earlier full-suite and timing checkpoint separate from the follow-up results.
 - [x] Keep framework bundles, seeds, order balancing, validated output, viewport and all five release settings fixed. Use the same current Blood and Chrome controls. Include all 20 operations and all six process-tree memory workloads.
 - [x] Profile whole-frame execution and count dynamic operations in the independent VM with local diagnostic builds. Target the highest measured costs, including allocation, dispatch, calls, property access and layout.
 - [x] Test each new path for side effects, reentrancy, fallbacks, collection and exceptions. Keep the original VM available on a failed optimization guard.
