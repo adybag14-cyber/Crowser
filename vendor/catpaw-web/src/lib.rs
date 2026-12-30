@@ -135,6 +135,7 @@ pub use page::{
     ConsoleLevel, ConsoleMessage, Cx, DialogAnswer, DialogPolicy, DialogRecord, NativeMicrotask,
     NavigationRequest, PageConfig, PageState, PlatformObject,
 };
+pub use referrer::NavigationReferrer;
 pub use selection::text_selection_changed;
 pub use stylesheets::highlights::text_highlights;
 pub use stylesheets::{

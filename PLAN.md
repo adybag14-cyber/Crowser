@@ -1035,7 +1035,7 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 
 - [ ] Use the 02:10 UTC request as the start of the additional performance window. Keep the earlier full-suite and timing checkpoint and continue work through 18:10 UTC on December 30.
 - [x] Keep framework bundles, seeds, order balancing, validated output, viewport and all five release settings fixed. Use the same current Blood and Chrome controls. Include all 20 operations and all six process-tree memory workloads.
-- [ ] Profile whole-frame execution and count dynamic operations in the independent VM with local diagnostic builds. Target the highest measured costs, including allocation, dispatch, calls, property access and layout.
+- [x] Profile whole-frame execution and count dynamic operations in the independent VM with local diagnostic builds. Target the highest measured costs, including allocation, dispatch, calls, property access and layout.
 - [ ] Test each new path for side effects, reentrancy, fallbacks, collection and exceptions. Keep the original VM available on a failed optimization guard.
 - [ ] Improve rendering and functionality in areas with the largest verified Chrome gaps. Use the full pinned inventory for release-level comparisons and leave failed or unreported results in the denominator.
 - [ ] Keep registration and any release material private drafts and avoid publication or upload.
@@ -1173,3 +1173,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Measure adjacent CJK punctuation across language, fallback face and style changes with original glyphs and the complete punctuation reference group.
 
 - [x] Measure repeated static list memory and verify weak references, method receivers, private state, identity and geometry after rebuilding unobserved connected wrappers.
+
+- [x] Compare real SVG, HTML and MathML activation, the receiving document and the network request across link changes, named windows and redirects.

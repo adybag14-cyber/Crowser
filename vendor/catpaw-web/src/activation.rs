@@ -34,7 +34,17 @@ enum Behavior {
 }
 
 fn behavior_of(dom: &Dom, el: NodeId) -> Option<Behavior> {
-    let data = dom.element(el).filter(|e| e.is_html())?;
+    let data = dom.element(el)?;
+    if !data.is_html() {
+        if &*data.name.local != "a" {
+            return None;
+        }
+        let svg = data.name.ns == catpaw_dom::ns!(svg);
+        let math = data.name.ns == catpaw_dom::ns!(mathml);
+        let linked = (svg || math) && data.has_attr("href")
+            || svg && data.attr_ns(&catpaw_dom::ns!(xlink), "href").is_some();
+        return linked.then_some(Behavior::Link);
+    }
     let type_ = data.attr("type").map(|t| t.trim().to_ascii_lowercase());
     match &*data.name.local {
         "a" | "area" => data.has_attr("href").then_some(Behavior::Link),
@@ -333,12 +343,29 @@ fn follow_link(cx: &mut Cx<'_>, link: NodeId) {
             return;
         }
     }
-    let href = cx.dom().attr(link, "href").map(str::to_string);
+    // Activation uses the current value after event listeners have run.
+    // A present href, including the empty string, wins over xlink:href.
+    let href = {
+        let dom = cx.dom();
+        dom.element(link)
+            .and_then(|element| {
+                element.attr("href").or_else(|| {
+                    if element.name.ns == catpaw_dom::ns!(svg) {
+                        element.attr_ns(&catpaw_dom::ns!(xlink), "href")
+                    } else {
+                        None
+                    }
+                })
+            })
+            .map(str::to_owned)
+    };
     let Some(href) = href else {
         return;
     };
     let base = crate::node::base_url(cx, link).unwrap_or_else(|| cx.page.base_url());
-    let Ok(url) = base.join(href.trim()) else {
+    let Some(url) =
+        crate::hyperlink::resolve(&base, &href, crate::hyperlink::document_encoding(cx))
+    else {
         return;
     };
     // `download` saves the response instead (same-origin links only, as
@@ -361,6 +388,10 @@ fn follow_link(cx: &mut Cx<'_>, link: NodeId) {
         }
         *cx.page.navigation.borrow_mut() = Some(crate::NavigationRequest {
             download: Some(name),
+            initiator: Some(Box::new(crate::NavigationReferrer::from_document(
+                cx.page,
+                Some(link),
+            ))),
             ..crate::NavigationRequest::get(url, false)
         });
         return;
@@ -379,7 +410,7 @@ fn follow_link(cx: &mut Cx<'_>, link: NodeId) {
         } else {
             ""
         };
-        let _ = crate::frames::open_popup(cx, Some(url), &target, features);
+        let _ = crate::frames::open_link(cx, Some(url), &target, features, Some(link));
         return;
     }
     crate::window::navigate_from(cx, url, false, Some(link));

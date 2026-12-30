@@ -7,6 +7,77 @@ use url::Url;
 use crate::generated::ReferrerPolicy;
 use crate::page::PageState;
 
+/// The initiating document's referrer and policy travel with a
+/// navigation. The target may be a different frame, which has its own
+/// (unrelated) URL and policy. Never derive these from that target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NavigationReferrer {
+    source: Option<Url>,
+    policy: ReferrerPolicy,
+}
+
+impl NavigationReferrer {
+    /// A host navigation with no document policy override.
+    pub fn new(source: Option<Url>) -> Self {
+        Self {
+            source,
+            policy: ReferrerPolicy::Empty,
+        }
+    }
+
+    pub(crate) fn policy(&self) -> ReferrerPolicy {
+        self.policy
+    }
+
+    pub(crate) fn with_policy(source: Option<Url>, policy: ReferrerPolicy) -> Self {
+        Self { source, policy }
+    }
+
+    pub(crate) fn from_document(page: &PageState, link: Option<catpaw_dom::NodeId>) -> Self {
+        let policy = link
+            .and_then(|id| {
+                let dom = page.dom.borrow();
+                if dom.attr(id, "rel").is_some_and(|tokens| {
+                    tokens
+                        .split_ascii_whitespace()
+                        .any(|v| v.eq_ignore_ascii_case("noreferrer"))
+                }) {
+                    return Some(ReferrerPolicy::NoReferrer);
+                }
+                from_token(&dom.attr(id, "referrerpolicy")?.to_ascii_lowercase())
+            })
+            .or(page.scripts.document_policy.get())
+            .unwrap_or(ReferrerPolicy::Empty);
+        let source = page.url.borrow().clone();
+        Self::with_policy(Some(source), policy)
+    }
+
+    /// The value to use for this hop, for both HTTP and document.referrer.
+    pub fn for_target(&self, target: &Url) -> Option<Url> {
+        let source = self.source.as_ref()?;
+        determine(
+            self.policy,
+            source,
+            if target.scheme() == "about" {
+                source
+            } else {
+                target
+            },
+        )
+    }
+
+    /// A redirect starts with only the information still in the request.
+    /// A subsequent change of policy cannot restore an omitted path.
+    pub fn redirect<'a>(&mut self, previous: &Url, headers: impl Iterator<Item = &'a str>) {
+        self.source = self.for_target(previous);
+        for header in headers {
+            if let Some(policy) = from_header(header) {
+                self.policy = policy;
+            }
+        }
+    }
+}
+
 /// The referrer for a request to `target` from `source` under `policy`;
 /// `None` means no `Referer` header at all.
 pub(crate) fn determine(policy: ReferrerPolicy, source: &Url, target: &Url) -> Option<Url> {
@@ -117,6 +188,18 @@ mod tests {
 
     fn url(s: &str) -> Url {
         Url::parse(s).unwrap()
+    }
+
+    #[test]
+    fn redirects_keep_removed_information_out_of_later_hops() {
+        let home = url("https://a.test/dir/page?q=1#frag");
+        let other = url("https://b.test/page");
+        let mut r = NavigationReferrer::new(Some(home.clone()));
+        r.redirect(&other, ["same-origin", "unsafe-url"].into_iter());
+        assert_eq!(r.for_target(&home), Some(url("https://a.test/")));
+        r.redirect(&home, ["no-referrer"].into_iter());
+        r.redirect(&other, ["unsafe-url"].into_iter());
+        assert!(r.for_target(&home).is_none());
     }
 
     #[test]

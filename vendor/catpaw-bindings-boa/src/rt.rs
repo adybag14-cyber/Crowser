@@ -716,7 +716,11 @@ impl Runtime {
         let mut proto = self.wrapper_proto(iface, ctx);
         if iface == I::Element
             && is_math_element(self, id)
-            && let Ok(class) = math_element_class(ctx)
+            && let Ok(class) = (if is_math_link(self, id) {
+                math_link_class(ctx)
+            } else {
+                math_element_class(ctx)
+            })
             && let Some(class) = class.as_object()
             && let Ok(value) = class.get(js_string!("prototype"), ctx)
         {
@@ -7335,6 +7339,73 @@ fn is_math_element(rt: &Runtime, id: NodeId) -> bool {
         .is_some_and(|el| &*el.name.ns == "http://www.w3.org/1998/Math/MathML")
 }
 
+fn is_math_link(rt: &Runtime, id: NodeId) -> bool {
+    rt.page
+        .dom
+        .borrow()
+        .element(id)
+        .is_some_and(|e| e.name.ns == catpaw_dom::ns!(mathml) && &*e.name.local == "a")
+}
+
+fn math_link_class(ctx: &mut Context) -> JsResult<JsValue> {
+    let rt = runtime(ctx);
+    const KEY: &str = "intrinsic:MathMLAnchorElement";
+    if let Some(class) = rt.builtins.borrow().get(KEY).cloned() {
+        return Ok(class);
+    }
+    let base = math_element_class(ctx)?;
+    let call = NativeFunction::from_copy_closure(|_, args, ctx| {
+        use catpaw_web::{Web, generated::HyperlinkElementUtilsImpl as Parts, reflect};
+        let id = this_node(arg(args, 0), I::Element, ctx)?;
+        if !is_math_link(&runtime(ctx), id) {
+            return Err(illegal_invocation());
+        }
+        let name = string_from_js(arg(args, 1), ctx)?;
+        if let Some(input) = args.get(2) {
+            let value = string_from_js(input, ctx)?;
+            let result = with_cx(ctx, |cx| match name.as_str() {
+                "href" | "target" => reflect::set_string(cx, id, &name, value),
+                "protocol" => <Web as Parts>::set_protocol(cx, id, value),
+                "username" => <Web as Parts>::set_username(cx, id, value),
+                "password" => <Web as Parts>::set_password(cx, id, value),
+                "host" => <Web as Parts>::set_host(cx, id, value),
+                "hostname" => <Web as Parts>::set_hostname(cx, id, value),
+                "port" => <Web as Parts>::set_port(cx, id, value),
+                "pathname" => <Web as Parts>::set_pathname(cx, id, value),
+                "search" => <Web as Parts>::set_search(cx, id, value),
+                "hash" => <Web as Parts>::set_hash(cx, id, value),
+                _ => Err(catpaw_js::Exception::type_error("Invalid link member")),
+            });
+            ret(result, ctx)
+        } else {
+            let result = with_cx(ctx, |cx| match name.as_str() {
+                "href" => reflect::get_url(cx, id, "href"),
+                "target" => reflect::get_string(cx, id, "target"),
+                "origin" => <Web as Parts>::origin(cx, id),
+                "protocol" => <Web as Parts>::protocol(cx, id),
+                "username" => <Web as Parts>::username(cx, id),
+                "password" => <Web as Parts>::password(cx, id),
+                "host" => <Web as Parts>::host(cx, id),
+                "hostname" => <Web as Parts>::hostname(cx, id),
+                "port" => <Web as Parts>::port(cx, id),
+                "pathname" => <Web as Parts>::pathname(cx, id),
+                "search" => <Web as Parts>::search(cx, id),
+                "hash" => <Web as Parts>::hash(cx, id),
+                _ => Err(catpaw_js::Exception::type_error("Invalid link member")),
+            });
+            ret(result, ctx)
+        }
+    });
+    let call = function(ctx, call, "mathLink", 2, false);
+    let class = extension_call(
+        ctx,
+        include_str!("extensions/math-link.js"),
+        &[base, call.into()],
+    )?;
+    rt.builtins.borrow_mut().insert(KEY, class.clone());
+    Ok(class)
+}
+
 /// The shared Web IDL mixins also apply to foreign-content MathML. Keep
 /// the intrinsic class separate from a script assignment to window.MathMLElement.
 fn math_element_class(ctx: &mut Context) -> JsResult<JsValue> {
@@ -7526,6 +7597,7 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
                 svg_values::api(ctx)?.get(JsString::from(key), ctx)?
             }
             "MathMLElement" => math_element_class(ctx)?,
+            "MathMLAnchorElement" => math_link_class(ctx)?,
             key if BAR_PROPERTIES.contains(&key) => {
                 let read = NativeFunction::from_copy_closure(|_, _, ctx| {
                     Ok(runtime(ctx).page.frames.bars_visible().into())
@@ -8040,6 +8112,7 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
         lazy_builtin(ctx, "external");
         lazy_builtin(ctx, "DOMStringList");
         lazy_builtin(ctx, "MathMLElement");
+        lazy_builtin(ctx, "MathMLAnchorElement");
         for &name in svg_values::NAMES {
             lazy_builtin(ctx, name);
         }

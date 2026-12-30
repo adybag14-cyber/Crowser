@@ -245,6 +245,8 @@ pub struct ConsoleMessage {
 /// decides whether to follow it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NavigationRequest {
+    /// A document-initiated navigation carries a snapshot across frame queues.
+    pub initiator: Option<Box<crate::NavigationReferrer>>,
     pub url: Url,
     /// Markup produced by a page-local script URL. The destination must
     /// remain that same active document URL, without a network fetch.
@@ -269,6 +271,7 @@ impl NavigationRequest {
     pub fn get(url: Url, replace: bool) -> Self {
         Self {
             url,
+            initiator: None,
             local_html: None,
             replace,
             reload: false,

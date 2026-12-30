@@ -24709,3 +24709,100 @@ fn connected_wrapper_eviction_keeps_observable_identity_and_native_state() {
         ])
     );
 }
+
+#[test]
+fn svg_and_math_links_follow_bubbling_activation_after_listeners() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><body>",
+        "--script",
+        r###"(()=>{
+  const svg='http://www.w3.org/2000/svg', math='http://www.w3.org/1998/Math/MathML';
+  const xlink='http://www.w3.org/1999/xlink';
+  const put=(ns,name,parent)=>parent.appendChild(document.createElementNS(ns,name));
+  const s=put(svg,'svg',document.body), m=put(math,'math',document.body);
+  const sa=put(svg,'a',s), st=put(svg,'text',sa);
+  const ma=put(math,'a',m), mi=put(math,'mi',ma);
+  const out=[];
+  function click(el,bubbles=true){
+     const ev=new MouseEvent("click",{bubbles,cancelable:true});
+     const ok=el.dispatchEvent(ev);
+     out.push(ok,location.hash);
+  }
+  sa.setAttributeNS(xlink,'xlink:href','#legacy');
+  click(st,false);
+  click(st);
+  sa.setAttribute('href','#fresh');
+  click(sa);
+  sa.addEventListener('click',e=>e.preventDefault(),{once:true});
+  sa.setAttribute('href','#cancel');
+  click(st);
+  sa.addEventListener('click',()=>sa.setAttribute('href','#latest'),{once:true});
+  click(st);
+  ma.setAttribute('href','#math');
+  click(mi);
+  const other=put('urn:custom','a',m);other.setAttribute('href','#other');click(other);
+  const noLink=put(math,'mi',m);noLink.setAttribute('href','#also-not-a-link');click(noLink);
+  ma.remove();ma.setAttribute('href','#removed');click(ma);
+  return out;
+})()"###,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true, "", true, "#legacy", true, "#fresh", false, "#fresh", true, "#latest", true,
+            "#math", true, "#math", true, "#math", true, "#math"
+        ])
+    );
+}
+
+#[test]
+fn math_anchor_reflects_href_target_and_url_components() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><body>",
+        "--script",
+        r###"(()=>{
+  const math='http://www.w3.org/1998/Math/MathML';
+  const a=document.createElementNS(math,"a");
+  const out=[a instanceof MathMLAnchorElement,a instanceof MathMLElement,a instanceof Element,
+    Object.prototype.toString.call(a),a.href,a.target];
+  a.href="https://example.org/docs/page?x=1#first";
+  a.target="target";
+  a.pathname="/new path";a.search="q=2";a.hash="last";a.port="8181";
+  out.push(a.href,String(a),a.getAttribute('target'),a.origin,a.protocol,a.hostname,a.port,a.search,a.hash);
+  const b=document.createElementNS(math,"mi");
+  try{Object.getOwnPropertyDescriptor(MathMLAnchorElement.prototype,"href").get.call(b);}
+  catch(e){out.push(e.name)}
+  try{new MathMLAnchorElement()}catch(e){out.push(e.name)}
+  a.removeAttribute("href");
+  a.hash="ignored";out.push(a.hasAttribute("href"));
+  return out;
+})()"###,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true,
+            true,
+            true,
+            "[object MathMLAnchorElement]",
+            "",
+            "",
+            "https://example.org:8181/new%20path?q=2#last",
+            "https://example.org:8181/new%20path?q=2#last",
+            "target",
+            "https://example.org:8181",
+            "https:",
+            "example.org",
+            "8181",
+            "?q=2",
+            "#last",
+            "TypeError",
+            "TypeError",
+            false
+        ])
+    );
+}

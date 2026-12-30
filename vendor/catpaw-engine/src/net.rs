@@ -605,13 +605,26 @@ impl EngineNet {
         check: &mut HopCheck<'_>,
         options: &FetchOptions,
     ) -> Result<DocumentFetch, NetError> {
+        let mut initiator = catpaw_web::NavigationReferrer::new(referrer.cloned());
+        self.fetch_navigation_within(method, url, body, &mut initiator, check, options)
+    }
+
+    pub(crate) fn fetch_navigation_within(
+        &self,
+        method: &str,
+        url: &Url,
+        body: Option<(String, Vec<u8>)>,
+        initiator: &mut catpaw_web::NavigationReferrer,
+        check: &mut HopCheck<'_>,
+        options: &FetchOptions,
+    ) -> Result<DocumentFetch, NetError> {
         let (limit, download) = (options.hop_timeout, &options.download);
         let mut method = method.to_string();
         let mut url = url.clone();
         let mut body = body;
         let mut chain = Vec::new();
         for _ in 0..=MAX_REDIRECTS {
-            let hop_referrer = referrer.and_then(|from| navigation_referrer(from, &url));
+            let hop_referrer = initiator.for_target(&url);
             // Blocked on here, the hop takes its place in a recording on
             // the page's thread, in the order of the page's requests.
             // A navigation saves a file it brings; other documents stay in
@@ -659,6 +672,15 @@ impl EngineNet {
                 body: next_body,
             }) = next_hop(&fetched, &method, &url, &body)
             {
+                initiator.redirect(
+                    &url,
+                    fetched
+                        .response
+                        .headers
+                        .get_all("referrer-policy")
+                        .iter()
+                        .filter_map(|v| v.to_str().ok()),
+                );
                 match check(&next_method, &next, next_body.as_ref()) {
                     Gate::Allow => {}
                     gate => {
@@ -700,6 +722,18 @@ impl EngineNet {
         referrer: Option<&Url>,
         limit: Option<Duration>,
     ) -> u64 {
+        let initiator = catpaw_web::NavigationReferrer::new(referrer.cloned());
+        self.start_frame_document_hop(method, url, body, &initiator, limit)
+    }
+
+    pub(crate) fn start_frame_document_hop(
+        &self,
+        method: &str,
+        url: &Url,
+        body: Option<(String, Vec<u8>)>,
+        initiator: &catpaw_web::NavigationReferrer,
+        limit: Option<Duration>,
+    ) -> u64 {
         let token = self.next_token.get();
         self.next_token.set(token + 1);
         let mut request = NetRequest::get(url.clone(), RequestKind::Document);
@@ -710,7 +744,7 @@ impl EngineNet {
             .map(|(_, bytes)| bytes[..bytes.len().min(BODY_PREVIEW_BYTES)].to_vec());
         let index = self.record(&request);
         let client = self.client.clone();
-        let hop_referrer = referrer.and_then(|from| navigation_referrer(from, url));
+        let hop_referrer = initiator.for_target(url);
         if self.client.is_replaying() {
             let recorded = self.runtime.block_on(fetch_document_hop_with(
                 &client,

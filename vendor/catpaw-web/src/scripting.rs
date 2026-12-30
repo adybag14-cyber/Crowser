@@ -112,7 +112,11 @@ pub(crate) fn language_meta(page: &PageState, node: NodeId) {
 }
 
 /// Apply HTTP policy before parsing the first token of the document.
-pub fn response_metadata(page: &PageState, headers: &[(String, String)], source: Option<&Url>) {
+pub fn response_metadata(
+    page: &PageState,
+    headers: &[(String, String)],
+    initiator: Option<&crate::NavigationReferrer>,
+) {
     if let Some((_, value)) = headers
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case("content-language"))
@@ -120,20 +124,11 @@ pub fn response_metadata(page: &PageState, headers: &[(String, String)], source:
     {
         page.dom.borrow_mut().set_default_language(tag.to_owned());
     }
-    if let Some(source) = source {
-        let target = page.url.borrow();
-        let destination = if target.scheme() == "about" {
-            source
-        } else {
-            &target
-        };
-        page.document_state.borrow_mut().referrer = crate::referrer::determine(
-            crate::generated::ReferrerPolicy::Empty,
-            source,
-            destination,
-        )
-        .map(|u| u.to_string())
-        .unwrap_or_default();
+    if let Some(initiator) = initiator {
+        page.document_state.borrow_mut().referrer = initiator
+            .for_target(&page.url.borrow())
+            .map(|value| value.to_string())
+            .unwrap_or_default();
     }
     for (name, value) in headers {
         if name.eq_ignore_ascii_case("content-security-policy") {

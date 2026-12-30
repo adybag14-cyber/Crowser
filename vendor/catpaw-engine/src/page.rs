@@ -539,7 +539,7 @@ struct DocumentLoad {
     /// The URL of the hop under way.
     url: Url,
     body: Option<(String, Vec<u8>)>,
-    referrer: Url,
+    referrer: catpaw_web::NavigationReferrer,
     /// The URLs of the hops before it.
     chain: Vec<Url>,
     hop_timeout: Option<std::time::Duration>,
@@ -645,7 +645,7 @@ fn load(
     net: &Rc<EngineNet>,
     info: &DocumentInfo,
     html: &str,
-    referrer: Option<&Url>,
+    referrer: Option<&catpaw_web::NavigationReferrer>,
     options: &PageOptions,
     storage: &HashMap<String, Vec<(String, String)>>,
     placement: Placement,
@@ -684,9 +684,7 @@ fn load(
                 }
                 let tree = parent.frames.tree();
                 let url = Url::parse("about:blank").ok()?;
-                let source = tree
-                    .borrow()
-                    .frame_referrer(frame, &parent.url.borrow(), &url);
+                let source = tree.borrow().frame_source(frame, &parent.url.borrow());
                 let placement = Placement {
                     incoming: None,
                     frame,
@@ -715,7 +713,7 @@ fn load(
                     &child_net,
                     &info,
                     "",
-                    source.as_ref(),
+                    Some(&source),
                     &base,
                     &HashMap::new(),
                     placement,
@@ -1258,6 +1256,11 @@ impl Page {
                 request.body.clone(),
             ),
         };
+        let mut initiator = request
+            .initiator
+            .as_deref()
+            .cloned()
+            .unwrap_or_else(|| catpaw_web::NavigationReferrer::new(referrer));
         // The initial empty document and explicit blank navigations never
         // go through the HTTP transport. Still replace the realm, close
         // outstanding requests and commit the requested history entry.
@@ -1273,7 +1276,7 @@ impl Page {
                 method,
                 target,
                 request.replace || request.reload,
-                referrer,
+                initiator,
             );
         }
         // Resolve blob URLs in the source document's own object URL
@@ -1314,18 +1317,18 @@ impl Page {
             }
             let mut info = DocumentInfo::local(&url, html);
             info.headers = self.document.headers.clone();
-            return self.install_top_document(info, html, method, target, true, referrer);
+            return self.install_top_document(info, html, method, target, true, initiator);
         }
         let net = self.net.clone();
         // A file it brings is saved to disk as it arrives.
         let download = catpaw_net::DownloadRequest {
             asked: request.download.clone(),
         };
-        let fetched = net.fetch_document_within(
+        let fetched = net.fetch_navigation_within(
             &method,
             &url,
             body,
-            referrer.as_ref(),
+            &mut initiator,
             &mut |method, url, body| self.judge_hop(FrameId(0), approved, method, url, body),
             &crate::net::FetchOptions {
                 hop_timeout: None,
@@ -1342,6 +1345,7 @@ impl Page {
             }) => {
                 if gate == Gate::Hold {
                     let hop = NavigationRequest {
+                        initiator: Some(Box::new(initiator)),
                         url,
                         method,
                         body,
@@ -1349,7 +1353,7 @@ impl Page {
                         reload: false,
                         ..request
                     };
-                    self.hold(FrameId(0), hop, referrer);
+                    self.hold(FrameId(0), hop, None);
                 }
                 return Ok(false);
             }
@@ -1373,7 +1377,7 @@ impl Page {
             method,
             target,
             request.replace || request.reload,
-            referrer,
+            initiator,
         )
     }
 
@@ -1384,7 +1388,7 @@ impl Page {
         method: String,
         target: Option<usize>,
         replace: bool,
-        referrer: Option<Url>,
+        referrer: catpaw_web::NavigationReferrer,
     ) -> Result<bool, EngineError> {
         let mode = if target.is_some() {
             "traverse"
@@ -1442,7 +1446,7 @@ impl Page {
             &self.net,
             &info,
             html,
-            referrer.as_ref(),
+            Some(&referrer),
             &self.options,
             &self.storage,
             Placement {
@@ -1750,6 +1754,7 @@ impl Page {
         element: Option<NodeId>,
         url: Option<Url>,
         srcdoc: Option<String>,
+        initiator: Option<Box<catpaw_web::NavigationReferrer>>,
     ) {
         let Some(parent_page) = self.page_of(parent).cloned() else {
             return;
@@ -1796,7 +1801,7 @@ impl Page {
             if self.frame(id).is_none() {
                 // The initial document inherits its creator, subject to the
                 // ordinary frame sandbox, nesting and origin checks.
-                self.open_frame(parent, id, element, None, None);
+                self.open_frame(parent, id, element, None, None, None);
             }
             if !catpaw_web::script_url::queue_for_frame(&parent_page, id, script)
                 && let Some(element) = element
@@ -1809,7 +1814,11 @@ impl Page {
             }
             return;
         }
-        let referrer = parent_page.url.borrow().clone();
+        let referrer = initiator.map(|v| *v).unwrap_or_else(|| {
+            self.tree
+                .borrow()
+                .frame_source(id, &parent_page.url.borrow())
+        });
         let parent_origin = self.origin_of(parent);
         // `about:blank` (asked for by name) is the empty document a frame
         // starts with, from no network.
@@ -1989,18 +1998,11 @@ impl Page {
         ) else {
             return;
         };
-        let source = if matches!(&load.purpose, LoadPurpose::Open(_)) {
-            self.tree
-                .borrow()
-                .frame_referrer(load.frame, &load.referrer, &load.url)
-        } else {
-            Some(load.referrer.clone())
-        };
-        load.token = host.start_document_hop(
+        load.token = host.start_frame_document_hop(
             &load.method,
             &load.url,
             load.body.clone(),
-            source.as_ref(),
+            &load.referrer,
             load.hop_timeout,
         );
         let mut request = NetRequest::get(load.url.clone(), RequestKind::Document);
@@ -2106,6 +2108,15 @@ impl Page {
             self.load_failed(load, NetError::TooManyRedirects(crate::net::MAX_REDIRECTS));
             return;
         }
+        load.referrer.redirect(
+            &load.url,
+            fetched
+                .response
+                .headers
+                .get_all("referrer-policy")
+                .iter()
+                .filter_map(|v| v.to_str().ok()),
+        );
         match self.judge_hop(load.frame, load.approved, &method, &to, body.as_ref()) {
             Gate::Allow => {
                 let from = std::mem::replace(&mut load.url, to);
@@ -2262,6 +2273,7 @@ impl Page {
             LoadPurpose::Navigate(request) => {
                 if gate == Gate::Hold {
                     let hop = NavigationRequest {
+                        initiator: Some(Box::new(load.referrer)),
                         url,
                         method,
                         body,
@@ -2269,7 +2281,7 @@ impl Page {
                         reload: false,
                         ..request
                     };
-                    self.hold(load.frame, hop, Some(load.referrer));
+                    self.hold(load.frame, hop, None);
                 }
             }
         }
@@ -2279,7 +2291,7 @@ impl Page {
     fn finish_open_frame(
         &mut self,
         frame: PendingFrame,
-        referrer: &Url,
+        referrer: &catpaw_web::NavigationReferrer,
         info: DocumentInfo,
         html: String,
         origin: String,
@@ -2364,12 +2376,11 @@ impl Page {
             initial
         } else {
             let net = Rc::new(self.net.child());
-            let source = self.tree.borrow().frame_referrer(id, referrer, &info.url);
             let boa = match load(
                 &net,
                 &info,
                 &html,
-                source.as_ref(),
+                Some(referrer),
                 &self.options,
                 &self.storage,
                 placement,
@@ -2900,14 +2911,20 @@ impl Page {
                 return;
             }
         }
+        let current = referrer;
+        let referrer = request
+            .initiator
+            .as_deref()
+            .cloned()
+            .unwrap_or_else(|| catpaw_web::NavigationReferrer::new(Some(current.clone())));
         // A navigation under way gives way to this one.
         self.drop_loads(|load| load.frame == id);
         if let Some(html) = request.local_html {
-            if request.url == referrer
+            if request.url == current
                 && request.replace
                 && !self.frames[index].boa.page().config.sandbox_scripts
             {
-                let info = DocumentInfo::local(&referrer, &html);
+                let info = DocumentInfo::local(&current, &html);
                 self.finish_navigate_frame(
                     id,
                     request.method,
@@ -2980,7 +2997,7 @@ impl Page {
         method: String,
         info: DocumentInfo,
         html: String,
-        referrer: Url,
+        referrer: catpaw_web::NavigationReferrer,
         disposition: Option<(bool, bool, bool)>,
     ) {
         let Some(index) = self.frames.iter().position(|f| f.id == id) else {
@@ -3146,9 +3163,10 @@ impl Page {
                         element,
                         url,
                         srcdoc,
-                    } => self.open_frame(id, frame, Some(element), url, srcdoc),
+                        initiator,
+                    } => self.open_frame(id, frame, Some(element), url, srcdoc, initiator),
                     FrameCommand::OpenPopup { frame, url } => {
-                        self.open_frame(id, frame, None, Some(url), None)
+                        self.open_frame(id, frame, None, Some(url), None, None)
                     }
                     FrameCommand::Navigate { frame, request } => {
                         if request.url.scheme() == "javascript" {
@@ -3168,7 +3186,14 @@ impl Page {
                         } else if let Some(element) = page.frames.element_of(frame)
                             && request.method == "GET"
                         {
-                            self.open_frame(id, frame, Some(element), Some(request.url), None);
+                            self.open_frame(
+                                id,
+                                frame,
+                                Some(element),
+                                Some(request.url),
+                                None,
+                                request.initiator,
+                            );
                         }
                     }
                     FrameCommand::Stop => {

@@ -630,6 +630,7 @@ pub(crate) fn navigate_from(cx: &mut Cx<'_>, url: Url, replace: bool, source: Op
         return;
     }
     if !same_document {
+        let initiator = crate::NavigationReferrer::from_document(cx.page, source);
         // An active document may already have beforeunload listeners
         // while its parser or its child frames are still loading. Notify
         // them before Location returns, as with a same-origin peer write.
@@ -637,7 +638,10 @@ pub(crate) fn navigate_from(cx: &mut Cx<'_>, url: Url, replace: bool, source: Op
         if matches!(url.scheme(), "http" | "https" | "data" | "about" | "blob") {
             crate::frames::before_unload(cx);
         }
-        *cx.page.navigation.borrow_mut() = Some(NavigationRequest::get(url, replace));
+        *cx.page.navigation.borrow_mut() = Some(NavigationRequest {
+            initiator: Some(Box::new(initiator)),
+            ..NavigationRequest::get(url, replace)
+        });
         return;
     }
     cx.page.scripts.fragment_handled.set(true);

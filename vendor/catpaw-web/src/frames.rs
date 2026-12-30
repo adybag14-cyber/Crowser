@@ -128,20 +128,19 @@ impl FrameTree {
     }
 
     pub fn frame_referrer(&self, frame: FrameId, source: &Url, target: &Url) -> Option<Url> {
+        self.frame_source(frame, source).for_target(target)
+    }
+
+    pub fn frame_source(&self, frame: FrameId, source: &Url) -> crate::NavigationReferrer {
         if self.no_referrer.contains(&frame) {
-            return None;
+            return crate::NavigationReferrer::new(None);
         }
         let policy = self
             .frame_policy
             .get(&frame)
             .copied()
             .unwrap_or(web::ReferrerPolicy::Empty);
-        let destination = if target.scheme() == "about" {
-            source
-        } else {
-            target
-        };
-        crate::referrer::determine(policy, source, destination)
+        crate::NavigationReferrer::with_policy(Some(source.clone()), policy)
     }
 
     pub fn may_target(&self, from: FrameId, to: FrameId) -> bool {
@@ -316,6 +315,7 @@ pub enum FrameCommand {
         element: NodeId,
         url: Option<Url>,
         srcdoc: Option<String>,
+        initiator: Option<Box<crate::NavigationReferrer>>,
     },
     /// The frame's element left the document, or was pointed elsewhere,
     /// or a popup closed itself: the frame and the frames inside it go.
@@ -480,6 +480,7 @@ impl FrameState {
                 element,
                 url,
                 srcdoc: None,
+                ..
             } => {
                 *id == frame
                     && Some(*element) == el
@@ -975,6 +976,7 @@ impl FrameState {
                         element,
                         url: Some(request.url),
                         srcdoc: None,
+                        initiator: request.initiator,
                     });
                     return;
                 }
@@ -1129,23 +1131,42 @@ pub(crate) fn open_popup(
     target: &str,
     features: &str,
 ) -> Option<WindowRef> {
+    open_link(cx, url, target, features, None)
+}
+
+pub(crate) fn open_link(
+    cx: &mut Cx<'_>,
+    url: Option<Url>,
+    target: &str,
+    features: &str,
+    link: Option<NodeId>,
+) -> Option<WindowRef> {
     let me = cx.page.frames.id()?;
     let tree = cx.page.frames.tree();
     let mut settings = Features::parse(features, cx.page.viewport_size());
     let noreferrer = settings.noreferrer;
+    let initiator = if noreferrer {
+        crate::NavigationReferrer::new(None)
+    } else {
+        crate::NavigationReferrer::from_document(cx.page, link)
+    };
     let noopener = settings.noopener || tree.borrow().force_noopener(me, cx.page);
     let selected = resolve_target(cx, target, noopener);
     if let Some(id) = selected {
         if let Some(url) = url {
             if id == me {
-                crate::window::navigate(cx, url, false);
+                crate::window::navigate_from(cx, url, false, link);
             } else if tree.borrow().may_target(me, id) {
                 if url.scheme() != "javascript" {
                     crate::forms::supersede(cx.page, id, &url);
                 }
-                cx.page
-                    .frames
-                    .navigate(id, crate::NavigationRequest::get(url, false));
+                cx.page.frames.navigate(
+                    id,
+                    crate::NavigationRequest {
+                        initiator: Some(Box::new(initiator)),
+                        ..crate::NavigationRequest::get(url, false)
+                    },
+                );
             } else {
                 return None;
             }
@@ -1175,6 +1196,7 @@ pub(crate) fn open_popup(
         if noopener {
             tree.switch_group(frame);
         }
+        tree.frame_policy.insert(frame, initiator.policy());
         if noreferrer {
             tree.no_referrer.insert(frame);
         }
@@ -1537,8 +1559,12 @@ fn open_child(page: &PageState, me: FrameId, el: NodeId, url: Option<Url>, srcdo
         } else {
             None
         };
-        tree.frame_policy
-            .insert(frame, policy.unwrap_or(web::ReferrerPolicy::Empty));
+        tree.frame_policy.insert(
+            frame,
+            policy
+                .or(page.scripts.document_policy.get())
+                .unwrap_or(web::ReferrerPolicy::Empty),
+        );
         if tree.active_document(frame).is_none()
             && (tree.restricted.contains(&me) || dom.attr(el, "sandbox").is_some())
         {
@@ -1572,6 +1598,7 @@ fn open_child(page: &PageState, me: FrameId, el: NodeId, url: Option<Url>, srcdo
         element: el,
         url,
         srcdoc,
+        initiator: None,
     });
 }
 
@@ -1617,6 +1644,7 @@ pub(crate) fn resume_lazy(page: &PageState) {
             element: el,
             url,
             srcdoc,
+            initiator: None,
         });
     }
 }
