@@ -1195,3 +1195,9 @@ The image cache owns the first bitmap and its time-indexed display sequence. Cap
 ### JPEG XL image support
 
 The browser recognizes both JPEG XL signatures. Its independent Rust decoder starts with a 64 MiB allocation tracker and produces display colors in sRGB. The normal image and animation budgets remain in force. Frame stream output is checked against the expected dimensions and channel count. The decoder does not create a separate worker pool per image. Responsive images accept the JPEG XL and APNG media types. Unsupported, incomplete or excessively large JPEG XL inputs remain decode failures.
+
+### Partial PNG display and animated frames
+
+A cut inside an interlaced image stream can produce partial rows for painting. A preview cannot satisfy a canvas read or a successful decode promise. The renderer uses the PNG decoder to expand each Adam7 pass, then fills missing samples from available pixels. Bitmap decoding recognizes full-range RGB cICP declarations for sRGB, linear sRGB, Display P3 and linear P3. An explicit gamma and sRGB chromaticities pair can provide a fallback when a higher-priority profile is absent. Other ICC and HDR handling is incomplete.
+
+APNG frames use the same memory ceiling and page clock as other animated images. The decoder expands packed palette, grayscale, alpha and 16-bit rows into an 8-bit display surface. The compositor rounds source-over once for each channel. It can resume a prior frame without copying another backup bitmap. A separate poster remains available to canvas. JPEG XL streams carrying associated alpha skip a second multiplication.

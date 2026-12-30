@@ -5,8 +5,17 @@ use catpaw_paint::tiny_skia::{ColorU8, IntSize, Pixmap};
 use image::{AnimationDecoder, ImageDecoder, ImageFormat, Limits, metadata::LoopCount};
 use std::{io::Cursor, sync::Arc};
 
+#[path = "apng.rs"]
+mod apng;
 #[path = "jpegxl.rs"]
 mod jpegxl;
+#[path = "png_color.rs"]
+mod png_color;
+#[path = "progressive_png.rs"]
+mod progressive_png;
+pub(crate) fn preview(bytes: &[u8], edge: u32, budget: usize) -> Option<Pixmap> {
+    progressive_png::decode(bytes, edge, budget)
+}
 
 pub fn extra_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     if jpegxl::matches(bytes) {
@@ -36,10 +45,21 @@ fn bytes_for(width: u32, height: u32) -> Option<usize> {
 /// The decoder already owns an RGBA byte array. Premultiply alpha there
 /// and hand it to the painter without allocating another full bitmap.
 fn pixmap(rgba: image::RgbaImage) -> Option<Pixmap> {
+    pixmap_with_alpha(rgba, false)
+}
+
+fn pixmap_with_alpha(rgba: image::RgbaImage, associated: bool) -> Option<Pixmap> {
     let size = IntSize::from_wh(rgba.width(), rgba.height())?;
     let mut data = rgba.into_raw();
     for p in data.chunks_exact_mut(4) {
-        if p[3] != 255 {
+        if associated {
+            // The source components already include alpha. Clamp values
+            // outside the premultiplied range after color conversion.
+            let a = p[3];
+            for channel in &mut p[..3] {
+                *channel = (*channel).min(a)
+            }
+        } else if p[3] != 255 {
             let color = ColorU8::from_rgba(p[0], p[1], p[2], p[3]).premultiply();
             p[0] = color.red();
             p[1] = color.green();
@@ -70,7 +90,11 @@ pub fn still(bytes: &[u8], max_dimension: u32) -> Option<Pixmap> {
         .unwrap_or(image::metadata::Orientation::NoTransforms);
     let mut bitmap = image::DynamicImage::from_decoder(decoder).ok()?;
     bitmap.apply_orientation(orientation);
-    pixmap(bitmap.into_rgba8())
+    let mut rgba = bitmap.into_rgba8();
+    if let Some(profile) = png_color::transform(bytes) {
+        profile.apply(&mut rgba)
+    }
+    pixmap(rgba)
 }
 
 pub(crate) struct Sequence {
@@ -149,7 +173,7 @@ impl Sequence {
 }
 
 /// Check the chunk headers only. The PNG decoder checks their CRC,
-/// ordering and contents, and handles subframe disposal and blending.
+/// ordering and contents. The compositor processes disposal and blending.
 fn animated_png(bytes: &[u8]) -> Option<bool> {
     let mut animated = false;
     let mut uses_default = false;
@@ -184,20 +208,7 @@ pub(crate) fn animation(bytes: &[u8], now: f64, budget: usize, edge: u32) -> Opt
     match image::guess_format(bytes).ok()? {
         ImageFormat::Png => {
             let poster = animated_png(bytes)?;
-            let decoder = image::codecs::png::PngDecoder::with_limits(cursor, limits(edge)).ok()?;
-            if !valid(decoder.dimensions()) || !decoder.is_apng().ok()? {
-                return None;
-            }
-            let mut clip = Sequence::collect(decoder.apng().ok()?, now, budget)?;
-            if poster {
-                let image = still(bytes, edge)?;
-                clip.bytes = clip.bytes.checked_add(image.data().len())?;
-                if clip.bytes > budget {
-                    return None;
-                }
-                clip.poster = Some(Arc::new(image));
-            }
-            Some(clip)
+            apng::read(bytes, edge, budget, now, poster)
         }
         ImageFormat::Gif => {
             let mut decoder = image::codecs::gif::GifDecoder::new(cursor).ok()?;
@@ -225,7 +236,9 @@ pub fn displayed(bytes: &[u8], elapsed: f64, edge: u32) -> Option<Arc<Pixmap>> {
     if let Some(frames) = animation(bytes, 0.0, ANIMATION_BYTES, edge) {
         return Some(frames.at(elapsed));
     }
-    still(bytes, edge).map(Arc::new)
+    still(bytes, edge)
+        .or_else(|| preview(bytes, edge, IMAGE_BYTES))
+        .map(Arc::new)
 }
 
 #[cfg(test)]
@@ -252,6 +265,21 @@ mod tests {
         }
         seq.plays = None;
         assert!(Arc::ptr_eq(&seq.at(480.), &one));
+    }
+
+    #[test]
+    fn associated_alpha_is_applied_once_even_for_gray_and_transparent_pixels() {
+        let rgba = image::RgbaImage::from_raw(
+            3,
+            1,
+            vec![100, 50, 0, 127, 64, 64, 64, 128, 255, 255, 255, 0],
+        )
+        .unwrap();
+        let output = pixmap_with_alpha(rgba, true).unwrap();
+        assert_eq!(
+            output.data(),
+            &[100, 50, 0, 127, 64, 64, 64, 128, 0, 0, 0, 0]
+        );
     }
 
     #[test]

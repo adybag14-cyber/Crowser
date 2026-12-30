@@ -20649,3 +20649,21 @@ fn truncated_jpeg_xl_does_not_report_a_successfully_decoded_picture() {
     ]);
     assert_eq!(result, json!(0));
 }
+
+#[test]
+fn partial_interlaced_png_displays_received_rows() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let bytes = [
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 8, 0, 0, 0, 8, 8, 2,
+        0, 0, 1, 60, 106, 25, 74, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 98, 144, 238, 125, 15, 0,
+        0, 0, 255, 255, 240, 229, 194, 119, 0, 0, 0, 100, 73, 68, 65, 84,
+    ];
+    let html = format!(
+        "<!doctype html><body style='margin:0'><img style='display:block' width='8' height='8' alt='' src='data:image/png;base64,{}'>",
+        STANDARD.encode(bytes)
+    );
+    let shot = run(&["screenshot", "--html", &html, "--viewport", "16x16"]);
+    let frame = image::load_from_memory(&shot).unwrap().to_rgb8();
+    assert_eq!(frame.get_pixel(0, 0).0, [27, 141, 239]);
+    assert_eq!(frame.get_pixel(4, 4).0, [27, 141, 239]);
+}

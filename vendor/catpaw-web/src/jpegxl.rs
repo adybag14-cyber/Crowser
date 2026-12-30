@@ -1,6 +1,6 @@
 //! JPEG XL codestreams and containers. Limit decoder storage before
 //! reading the stream. Only completed keyframes reach the painter.
-use super::{IMAGE_BYTES, MAX_FRAMES, Sequence, bytes_for, pixmap};
+use super::{IMAGE_BYTES, MAX_FRAMES, Sequence, bytes_for, pixmap_with_alpha};
 use catpaw_paint::tiny_skia::Pixmap;
 use jxl_oxide::{AllocTracker, EnumColourEncoding, JxlImage, Moxcms, RenderingIntent};
 use std::sync::Arc;
@@ -71,7 +71,14 @@ fn frame(image: &JxlImage, n: usize) -> Option<(Pixmap, u32)> {
         }
     }
     let rgba = image::RgbaImage::from_raw(w, h, out)?;
-    Some((pixmap(rgba)?, render.duration()))
+    let associated = image
+        .image_header()
+        .metadata
+        .ec_info
+        .iter()
+        .find_map(|channel| channel.alpha_associated())
+        .unwrap_or(false);
+    Some((pixmap_with_alpha(rgba, associated)?, render.duration()))
 }
 
 pub(super) fn still(bytes: &[u8], edge: u32) -> Option<Pixmap> {

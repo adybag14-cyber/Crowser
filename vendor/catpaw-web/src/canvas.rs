@@ -37,6 +37,7 @@ struct ImageRequest {
     /// separate request for that URL may have different CORS permission.
     network: bool,
     pixels: Option<std::sync::Arc<Pixmap>>,
+    preview: Option<std::sync::Arc<Pixmap>>,
     origin_clean: bool,
 }
 
@@ -130,6 +131,7 @@ pub fn external_image(cx: &mut Cx<'_>, url: &str, width: u32, height: u32) {
                 cross_origin: None,
                 network: false,
                 pixels: None,
+                preview: None,
                 origin_clean: url.starts_with("data:"),
             },
         );
@@ -309,6 +311,7 @@ fn select_image(page: &PageState, node: NodeId, resuming: bool) {
             network,
             origin_clean: available.as_ref().is_some_and(|v| v.clean) || !network,
             pixels: available.map(|v| v.pixels),
+            preview: None,
         },
     );
     crate::layout::invalidate_resources(page);
@@ -384,7 +387,17 @@ fn select_image(page: &PageState, node: NodeId, resuming: bool) {
                 {
                     let Some((pixels, total)) = cache.decode_bitmap(&bytes, cx.page.clock.peek())
                     else {
-                        cache.record_empty_vector(node, serial, &bytes, clean);
+                        let used = cache.image_bytes.get();
+                        let budget = crate::raster_images::IMAGE_BYTES.saturating_sub(used);
+                        if let Some(partial) = crate::raster_images::preview(&bytes, 16384, budget)
+                            && let Some(entry) = cache.requests.borrow_mut().get_mut(&node)
+                            && entry.serial == serial
+                        {
+                            cache.image_bytes.set(used + partial.data().len());
+                            entry.preview = Some(std::sync::Arc::new(partial));
+                        } else {
+                            cache.record_empty_vector(node, serial, &bytes, clean);
+                        }
                         finish(cx, &selected);
                         return;
                     };
@@ -488,6 +501,14 @@ impl Canvases {
     /// Only display uses the animation clock. Canvas reads of an image
     /// source keep the default image and the original origin-clean flag.
     pub fn display_image(&self, node: NodeId, now: f64) -> Option<std::sync::Arc<Pixmap>> {
+        if let Some(preview) = self
+            .requests
+            .borrow()
+            .get(&node)
+            .and_then(|r| r.preview.clone())
+        {
+            return Some(preview);
+        }
         let original = self.image_for(node)?;
         let key = std::sync::Arc::as_ptr(&original) as usize;
         if let Some(sequence) = self.animations.borrow().get(&key) {
