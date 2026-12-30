@@ -90,8 +90,20 @@ pub(super) fn platform_role(d: &Dom, n: NodeId) -> (u32, &str) {
         "summary" => (role::TOGGLE_BUTTON, "button"),
         "details" | "fieldset" | "hgroup" => (role::PANEL, "group"),
         "address" => (role::PANEL, "group"),
-        "abbr" | "b" | "bdi" | "bdo" | "cite" | "i" | "kbd" | "q" | "samp" | "small" | "u"
-        | "var" | "mi" | "mn" | "mo" | "ms" | "mtext" => (role::STATIC, ""),
+        "b" | "bdi" | "bdo" | "i" | "q" | "samp" | "small" | "u" => (role::SECTION, "generic"),
+        "abbr" | "cite" | "kbd" | "ruby" | "annotation" | "var" | "mi" | "mn" | "mo" | "ms"
+        | "mtext" => (role::STATIC, ""),
+        "form"
+            if !["aria-label", "aria-labelledby", "title"]
+                .iter()
+                .any(|name| attr(name).is_some_and(|v| !v.trim().is_empty())) =>
+        {
+            (role::FORM, "")
+        }
+        "form" => (role::LANDMARK, "form"),
+        "mtable" => (role::TABLE, ""),
+        "mtr" | "mlabeledtr" => (role::TABLE_ROW, ""),
+        "mtd" => (role::TABLE_CELL, ""),
         "aside"
             if !has("aria-label")
                 && !has("aria-labelledby")

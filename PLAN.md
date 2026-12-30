@@ -1099,3 +1099,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Support compact WebAssembly function tables under explicit code, type and expanded-local limits. Exercise both invalid binaries and working modules through script.
 
 - [x] Exercise loop, module, block, asynchronous and abrupt resource disposal and check all 431 upstream resource and stack files against the earlier builds.
+
+- [x] Verify accessible image bounds against a live AT-SPI client and expose form, disclosure, status and MathML semantics.

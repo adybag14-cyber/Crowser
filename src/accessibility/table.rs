@@ -55,7 +55,13 @@ pub(super) fn populate(t: &mut Tree, d: &Dom, start: usize) {
                 let span = |attr: &str| {
                     t.nodes[child]
                         .source
-                        .and_then(|id| d.attr(id, attr))
+                        .and_then(|id| {
+                            d.attr(id, attr).or_else(|| {
+                                (attr == "colspan")
+                                    .then(|| d.attr(id, "columnspan"))
+                                    .flatten()
+                            })
+                        })
                         .and_then(|s| s.parse::<usize>().ok())
                         .unwrap_or(1)
                 };

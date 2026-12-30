@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Node {
     pub(super) source: Option<catpaw_dom::NodeId>,
+    pub(super) image: Option<Box<Image>>,
     pub(super) link: Option<String>,
     pub(super) text: Option<String>,
     pub(super) table: Option<Box<Table>>,
@@ -22,10 +23,33 @@ pub(super) struct Node {
     pub(super) document: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Image {
+    pub(super) rect: [i32; 4],
+    pub(super) parent: [i32; 2],
+    pub(super) locale: String,
+}
+impl Image {
+    pub(super) fn bounds(&self, coords: u32) -> (i32, i32, i32, i32) {
+        let [x, y, w, h] = self.rect;
+        if coords == 2 {
+            (
+                x.saturating_sub(self.parent[0]),
+                y.saturating_sub(self.parent[1]),
+                w,
+                h,
+            )
+        } else {
+            (x, y, w, h)
+        }
+    }
+}
+
 impl Node {
     pub(super) fn new(role: u32, name: String) -> Self {
         Self {
             source: None,
+            image: None,
             link: None,
             text: None,
             table: None,
@@ -56,6 +80,9 @@ impl Node {
         if self.role == role::LINK {
             result.push("org.a11y.atspi.Hyperlink")
         }
+        if self.image.is_some() {
+            result.push("org.a11y.atspi.Image")
+        }
         if self.supports_range() {
             result.push("org.a11y.atspi.Value")
         }
@@ -75,7 +102,7 @@ impl Node {
                 | role::PROGRESS_BAR
                 | role::SCROLL_BAR
                 | role::LEVEL_BAR
-        )
+        ) || self.role == role::SEPARATOR && self.state & state::FOCUSABLE != 0
     }
     pub(super) fn states(&self) -> Vec<u32> {
         vec![self.state as u32, (self.state >> 32) as u32]
@@ -154,6 +181,7 @@ pub(super) mod role {
     pub(crate) const HEADING: u32 = 83;
     pub(crate) const SECTION: u32 = 85;
     pub(crate) const INTERNAL_FRAME: u32 = 28;
+    pub(crate) const FORM: u32 = 87;
     pub(crate) const LINK: u32 = 88;
     pub(crate) const TABLE_ROW: u32 = 90;
     pub(crate) const TREE_ITEM: u32 = 91;

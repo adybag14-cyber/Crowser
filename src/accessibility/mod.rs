@@ -62,7 +62,32 @@ impl Desktop {
             let start = tree.nodes.len();
             page.with_dom(|d| mapping::document(&mut tree, d, key.url.clone(), title, key.focused));
             if let Content::Live(p) = &page.content {
-                for node in &mut tree.nodes[start..] {
+                for i in start..tree.nodes.len() {
+                    if tree.nodes[i].image.is_some()
+                        && let Some(source) = tree.nodes[i].source
+                    {
+                        let parent = tree.nodes[i].parent.and_then(|p| tree.nodes[p].source);
+                        let rect = |id| {
+                            catpaw_web::agent::element_rect(p.state(), id)
+                                .map(|(x, y, w, h)| {
+                                    [
+                                        x.round() as i32,
+                                        y.round() as i32,
+                                        w.round() as i32,
+                                        h.round() as i32,
+                                    ]
+                                })
+                                .unwrap_or_default()
+                        };
+                        if let Some(image) = &mut tree.nodes[i].image {
+                            image.rect = rect(source);
+                            if let Some(parent) = parent {
+                                let [x, y, ..] = rect(parent);
+                                image.parent = [x, y];
+                            }
+                        }
+                    }
+                    let node = &mut tree.nodes[i];
                     if node.text.is_some()
                         && let Some(id) = node.source
                         && let Some(value) = catpaw_web::agent::control_value(p.state(), id)
@@ -94,6 +119,60 @@ mod tests {
             .position(|n| n.attrs.get("id").is_some_and(|key| key == id))
             .unwrap()
     }
+    #[test]
+    fn image_geometry_relations_and_implicit_roles_are_exposed() {
+        let tree = sample(
+            r#"<form id=plain></form><form id=named aria-label=Example></form>
+          <details id=body><summary id=heading>Info</summary>description</details>
+          <div lang="fr"><img alt="Wind" id=weather></div><output id=status>done</output>
+          <div id=sep role=separator tabindex=0 aria-valuenow=33></div>
+          <div id=other role=separator></div>"#,
+        );
+        let get = |name| &tree.nodes[id(&tree, name)];
+        assert_eq!(get("plain").role, role::FORM);
+        assert_eq!(get("named").role, role::LANDMARK);
+        assert!(
+            get("heading")
+                .relations
+                .contains(&(relation::DETAILS, vec![id(&tree, "body")]))
+        );
+        assert!(
+            get("body")
+                .relations
+                .contains(&(relation::DETAILS_FOR, vec![id(&tree, "heading")]))
+        );
+        assert_eq!(
+            get("status").attrs.get("container-live-role").unwrap(),
+            "status"
+        );
+        assert_eq!(get("sep").attrs.get("valuenow").unwrap(), "33");
+        assert!(get("sep").supports_range());
+        assert!(!get("other").supports_range());
+        let mut image = get("weather").image.clone().unwrap();
+        assert_eq!(image.locale, "fr");
+        image.rect = [31, 44, 80, 60];
+        image.parent = [10, 20];
+        assert_eq!(image.bounds(2), (21, 24, 80, 60));
+        assert_eq!(image.bounds(1), (31, 44, 80, 60));
+    }
+
+    #[test]
+    fn mathematical_table_reports_physical_cell_positions() {
+        let tree = sample(
+            "<math><mtable id=matrix><mtr><mtd id=left columnspan='2'><mn>1</mn></mtd><mtd id=right><mn>3</mn></mtd></mtr></mtable></math>",
+        );
+        let table = tree.nodes[id(&tree, "matrix")].table.as_ref().unwrap();
+        assert_eq!((table.rows, table.columns), (1, 3));
+        assert_eq!(
+            tree.nodes[id(&tree, "left")].cell.as_ref().unwrap().columns,
+            2
+        );
+        assert_eq!(
+            tree.nodes[id(&tree, "right")].cell.as_ref().unwrap().column,
+            2
+        );
+    }
+
     #[test]
     fn form_names_states_and_two_way_descriptions() {
         let tree = sample(

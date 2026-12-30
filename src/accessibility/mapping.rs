@@ -200,7 +200,8 @@ pub(super) fn document(t: &mut Tree, d: &Dom, url: String, title: String, focuse
         if !d.is_element(n) || hidden(d, n) {
             continue;
         }
-        if d.attr(n, "aria-live").is_some()
+        if tag(d, n) == "output"
+            || d.attr(n, "aria-live").is_some()
             || matches!(d.attr(n, "role"), Some("status" | "alert" | "log"))
         {
             inherited.insert(n, n);
@@ -229,6 +230,18 @@ pub(super) fn document(t: &mut Tree, d: &Dom, url: String, title: String, focuse
                 .unwrap_or_default();
         }
         a.source = Some(n);
+        if r == role::IMAGE {
+            let locale = std::iter::once(n)
+                .chain(d.ancestors(n))
+                .filter_map(|i| d.attr(i, "lang"))
+                .find(|s| !s.is_empty())
+                .unwrap_or("en-US")
+                .to_owned();
+            a.image = Some(Box::new(super::tree::Image {
+                locale,
+                ..Default::default()
+            }));
+        }
         if r == role::ENTRY {
             a.text = Some(if tag(d, n) == "input" {
                 String::new()
@@ -251,7 +264,13 @@ pub(super) fn document(t: &mut Tree, d: &Dom, url: String, title: String, focuse
                     a.attrs.insert(format!("container-{key}"), value.to_owned());
                 }
             }
-            if let Some(role) = d.attr(live, "role") {
+            if tag(d, live) == "output" && d.attr(live, "aria-live").is_none() {
+                a.attrs.insert("container-live".into(), "polite".into());
+            }
+            if let Some(role) = d
+                .attr(live, "role")
+                .or_else(|| (tag(d, live) == "output").then_some("status"))
+            {
                 a.attrs
                     .insert("container-live-role".into(), role.to_owned());
             }
@@ -262,6 +281,14 @@ pub(super) fn document(t: &mut Tree, d: &Dom, url: String, title: String, focuse
     }
     super::table::populate(t, d, doc);
     for &(n, idx) in &exposed {
+        if tag(d, n) == "summary"
+            && let Some(details) = d.parent(n).filter(|&p| tag(d, p) == "details")
+            && d.child_elements(details).find(|&c| tag(d, c) == "summary") == Some(n)
+            && let Some(&container) = parents.get(&details)
+        {
+            relate(t, idx, relation::DETAILS, container);
+            relate(t, container, relation::DETAILS_FOR, idx);
+        }
         let expected = match tag(d, n) {
             "caption" => Some("table"),
             "legend" => Some("fieldset"),

@@ -93,7 +93,7 @@ pub(super) fn annotate(
         }
     }
 
-    if node.supports_range() {
+    if node.supports_range() || r == role::SEPARATOR && has("tabindex") {
         for key in ["min", "max", "now"] {
             let native = if key == "now" { "value" } else { key };
             if let Some(value) = attr(&format!("aria-value{key}")).or_else(|| attr(native)) {

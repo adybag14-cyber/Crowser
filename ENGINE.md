@@ -1273,3 +1273,7 @@ A compact module that hits the interpreter’s minimum average function length c
 ### Lexical resource management
 
 The interpreter allocates an internal disposal stack only in scopes with a resource declaration. The compiler records the disposal method before binding the value and routes normal and abrupt exits through cleanup. Resources run in reverse order. Async cleanup resumes through the existing await machinery, and additional errors are combined with earlier failures through SuppressedError. A for-of declaration creates a new resource scope each iteration. An initializer in a classic for loop stays live until loop exit. Modules can suspend during cleanup. The vendored parser tracks line breaks, contextual identifiers and forbidden script and switch declaration sites.
+
+### Accessible image geometry
+
+The Linux WebDriver desktop snapshot includes the bounds of visible images in viewport and accessible-parent coordinates, plus inherited language and description. Addressable images answer native AT-SPI image queries. MathML table cells expose grid positions and spans. The first summary of a details element and the disclosure container advertise reciprocal relations. An unnamed form keeps its form role while a named one becomes a landmark.

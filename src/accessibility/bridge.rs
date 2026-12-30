@@ -21,6 +21,7 @@ const REGISTRY: &str = "org.a11y.atspi.Registry";
 const A11Y: &str = "org.a11y.atspi.Accessible";
 const APP: &str = "org.a11y.atspi.Application";
 const DOC: &str = "org.a11y.atspi.Document";
+const IMAGE: &str = "org.a11y.atspi.Image";
 const TEXT: &str = "org.a11y.atspi.Text";
 const VALUE: &str = "org.a11y.atspi.Value";
 const LINK: &str = "org.a11y.atspi.Hyperlink";
@@ -433,6 +434,15 @@ impl Service {
                 p.insert("StartIndex", Value::from(0i32));
                 p.insert("EndIndex", Value::from(n.name.chars().count() as i32));
             }
+            IMAGE if let Some(image) = &n.image => {
+                let description = if n.description.is_empty() {
+                    &n.name
+                } else {
+                    &n.description
+                };
+                p.insert("ImageDescription", Value::from(description.as_str()));
+                p.insert("ImageLocale", Value::from(image.locale.as_str()));
+            }
             TEXT if let Some(text) = &n.text => {
                 p.insert("CharacterCount", Value::from(text.chars().count() as i32));
             }
@@ -559,6 +569,17 @@ impl Service {
                     .unwrap_or("unknown")
                     .replace('-', " ");
                 bus.reply(&h, &role).await
+            }
+            (IMAGE, "GetImageExtents" | "GetImagePosition") if let Some(image) = &n.image => {
+                let rect = image.bounds(body.deserialize()?);
+                if method == "GetImageExtents" {
+                    bus.reply(&h, &(rect,)).await
+                } else {
+                    bus.reply(&h, &(rect.0, rect.1)).await
+                }
+            }
+            (IMAGE, "GetImageSize") if let Some(image) = &n.image => {
+                bus.reply(&h, &(image.rect[2], image.rect[3])).await
             }
             (TEXT, "GetText") if let Some(text) = &n.text => {
                 let (start, end): (i32, i32) = body.deserialize()?;
