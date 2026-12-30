@@ -20889,3 +20889,124 @@ fn literal_argument_defaults_do_not_share_fresh_objects_or_mutate_closures() {
         json!([1,2,null,10,3,true,true,{"v":9},[false,15,1,15,true,null],[true,0,1,11,true,null]])
     );
 }
+
+#[test]
+fn read_only_native_accessors_have_an_undefined_setter() {
+    let actual = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><title>Descriptor</title>",
+        "--script",
+        r#"
+(function(){
+ const outcomes=[];
+ for(const [target,key] of [[location,"ancestorOrigins"],[new Event("example"),"isTrusted"]]){
+  const own=Object.getOwnPropertyDescriptor(target,key);
+  if(!own){outcomes.push("missing");continue}
+  const get=Object.prototype.__lookupGetter__.call(target,key);
+  const set=Object.prototype.__lookupSetter__.call(target,key);
+  outcomes.push([typeof get,get===own.get,set===undefined,Object.hasOwn(own,"set"),own.configurable,
+    Reflect.defineProperty(target,key,{set:undefined}),Reflect.defineProperty(target,key,{set:function(){}})]);
+ }
+ return outcomes;
+})()
+"#,
+    ]);
+    assert_eq!(
+        actual,
+        json!([
+            ["function", true, true, true, false, true, false],
+            ["function", true, true, true, false, true, false]
+        ])
+    );
+}
+
+#[test]
+fn accessor_reflection_and_redefinition_never_invoke_the_other_half() {
+    let actual = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><title>Descriptor</title>",
+        "--script",
+        r#"
+ (()=>{
+    let calls=0;
+    const get=function(){calls++;return this.data};
+    const set=function(v){calls++;this.data=v};
+    const proto=Object.defineProperties({},{
+      a:{get},b:{set},c:{get,configurable:true}
+    });
+    const child=Object.create(proto);
+    const results=[
+        child.__lookupSetter__("a")===undefined,child.__lookupGetter__("b")===undefined,
+        child.__lookupGetter__("a")===get,child.__lookupSetter__("b")===set,
+        Reflect.defineProperty(proto,"a",{set:undefined}),
+        Reflect.defineProperty(proto,"b",{get:undefined}),
+        Reflect.defineProperty(proto,"a",{set}),Reflect.defineProperty(proto,"b",{get}),
+        calls
+    ];
+    Object.defineProperty(proto,"c",{get:undefined,set});
+    child.c=7;
+    results.push(child.c===undefined,child.a,calls);
+    return results
+ })()
+"#,
+    ]);
+    assert_eq!(
+        actual,
+        json!([
+            true, true, true, true, true, true, false, false, 0, true, 7, 2
+        ])
+    );
+}
+
+#[test]
+fn direct_eval_can_declare_a_var_behind_a_simple_catch_but_not_a_pattern() {
+    let actual = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><title>Catch parameters</title>",
+        "--script",
+        r#"
+(function(){
+ const output=[];
+ function run(){
+   try{throw "before"}catch(problem){
+     eval("var problem='updated'");
+     output.push(problem);
+   }
+   output.push(typeof problem);
+   try{throw 19}catch(task){
+     eval("function task(){return 71}");
+     output.push(task);
+   }
+   output.push(typeof task,task());
+   try{throw {x:5}}catch({x}){
+      try{eval("var x")}catch(err){output.push(err.name)}
+   }
+   try{throw 3}catch(outer){
+     let nested="local";
+     try{eval("var nested")}catch(err){output.push(err.name)}
+     output.push(outer,nested);
+   }
+ }
+ run();
+ return output;
+})()
+"#,
+    ]);
+    assert_eq!(
+        actual,
+        json!([
+            "updated",
+            "undefined",
+            19,
+            "function",
+            71,
+            "SyntaxError",
+            "SyntaxError",
+            3,
+            "local"
+        ])
+    );
+}

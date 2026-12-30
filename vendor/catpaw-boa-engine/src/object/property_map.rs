@@ -573,12 +573,21 @@ impl PropertyMap {
             .configurable(attributes.contains(SlotAttributes::CONFIGURABLE))
             .enumerable(attributes.contains(SlotAttributes::ENUMERABLE));
         if attributes.is_accessor_descriptor() {
-            if attributes.has_get() {
-                builder = builder.get(self.storage[index].clone());
-            }
-            if attributes.has_set() {
-                builder = builder.set(self.storage[index + 1].clone());
-            }
+            // Native properties can omit one accessor. The shape still
+            // tracks the installed functions for the inline caches, but
+            // [[GetOwnProperty]] must return a complete descriptor. Avoid
+            // reading the spare storage slot for an absent callback.
+            let get = if attributes.has_get() {
+                self.storage[index].clone()
+            } else {
+                JsValue::undefined()
+            };
+            let set = if attributes.has_set() {
+                self.storage[index + 1].clone()
+            } else {
+                JsValue::undefined()
+            };
+            builder = builder.get(get).set(set);
         } else {
             builder = builder.writable(attributes.contains(SlotAttributes::WRITABLE));
             builder = builder.value(self.storage[index].clone());

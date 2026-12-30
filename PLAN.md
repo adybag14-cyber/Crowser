@@ -1059,3 +1059,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Verify callback release on real navigation with a second live tab and check modal reentry, dialog replies, worker disposal and CDP handle lifetimes.
 
 - [x] Reduce function-environment allocations, isolate repeated direct eval declarations and test literal defaults across calls, closures, constructors and recursion.
+
+- [x] Resolve the remaining catch-scope test and replay the WebDriver files affected by the earlier property reflection failure.

@@ -954,6 +954,8 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
                 Binding::Identifier(ident) => {
                     let ident = ident.to_js_string(self.interner);
                     drop(scope.create_mutable_binding(ident.clone(), false));
+                    #[cfg(feature = "annex-b")]
+                    scope.mark_simple_catch(&ident);
                 }
                 Binding::Pattern(pattern) => {
                     for ident in bound_names(pattern) {
@@ -2362,7 +2364,7 @@ pub(crate) fn eval_declaration_instantiation_scope(
                 let name = interner.resolve_expect(*name).utf16().into();
 
                 // a. If ! thisEnv.HasBinding(name) is true, then
-                if this_env.has_binding(&name) {
+                if this_env.blocks_eval_declaration(&name) {
                     // i. Throw a SyntaxError exception.
                     // ii. NOTE: Annex B.3.4 defines alternate semantics for the above step.
                     return Err(format!(

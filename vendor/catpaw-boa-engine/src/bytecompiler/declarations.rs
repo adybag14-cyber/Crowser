@@ -295,7 +295,7 @@ pub(crate) fn prepare_eval_declaration_instantiation(
 
                     // a. If thisEnv is not an Object Environment Record, then
                     // i. If ! thisEnv.HasBinding(F) is true, then
-                    if this_env.has_binding(&f) {
+                    if this_env.blocks_eval_declaration(&f) {
                         // i. Let bindingExists be true.
                         binding_exists = true;
                         break;

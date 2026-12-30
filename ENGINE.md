@@ -1209,3 +1209,7 @@ A command that can navigate a page keeps a weak reference to the dialog owner. I
 ### Default arguments and eval scope
 
 A bytecode instruction can load up to ten consecutive positional parameters with simple literal defaults. An omitted parameter and explicit `undefined` use the default. Constructors preserve the original arguments. Captured, destructured and computed defaults keep their original evaluation order. The normal function record no longer allocates two deletion maps and a separate box for its slots. Direct non-strict eval creates a private copy of the function scope on first use and only stores deletion flags for the additional names. Lexical blocks above the function preserve their binding positions when resolving the private scope.
+
+### Native accessor reflection and catch declarations
+
+Reading a property from compact object storage returns a complete accessor descriptor even when the browser installed only a getter or only a setter. A missing callback produces `undefined`. Changing an unconfigurable accessor still fails. In non-strict direct eval, an identifier catch parameter can shadow a variable declaration in the outer variable scope. A pattern binding or an intervening lexical declaration still prevents hoisting.

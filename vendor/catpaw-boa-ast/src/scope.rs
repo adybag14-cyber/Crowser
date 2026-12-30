@@ -18,6 +18,7 @@ bitflags! {
         const STRICT   = 1 << 2;
         const ESCAPES  = 1 << 3;
         const ACCESSED = 1 << 4;
+        const SIMPLE_CATCH = 1 << 5;
     }
 }
 
@@ -370,6 +371,32 @@ impl Scope {
             .borrow()
             .find(name)
             .is_some_and(Binding::is_lex)
+    }
+
+    /// A catch with a single identifier can shadow a declaration in
+    /// direct eval without blocking its instantiation in the var scope.
+    /// Patterns and intervening lexical declarations still conflict.
+    #[cfg(feature = "annex-b")]
+    pub(crate) fn mark_simple_catch(&self, name: &JsString) {
+        let text = name.as_str();
+        if let Some(binding) = self
+            .inner
+            .bindings
+            .borrow_mut()
+            .find_mut(text, name_hash(text))
+        {
+            binding.flags.insert(BindingFlags::SIMPLE_CATCH);
+        }
+    }
+
+    /// Whether this scope prevents hoisting a var declaration from eval.
+    #[must_use]
+    pub fn blocks_eval_declaration(&self, name: &JsString) -> bool {
+        self.inner
+            .bindings
+            .borrow()
+            .find(name)
+            .is_some_and(|b| !b.flags.contains(BindingFlags::SIMPLE_CATCH))
     }
 
     /// Check if the scope has a binding with the given name.
