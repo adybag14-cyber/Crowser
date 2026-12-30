@@ -65,6 +65,7 @@ fn size(s: &str) -> usize {
 
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Area {
+    pub(crate) locks: Rc<RefCell<crate::web_locks::Registry>>,
     pub(crate) values: RefCell<IndexMap<String, String>>,
     bytes: Cell<usize>,
 }

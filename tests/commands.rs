@@ -19142,3 +19142,187 @@ fn peer_history_results_and_promises_use_the_frame_prototypes() {
     ]);
     assert_eq!(result, json!([true, true, true, true, true, true, true]));
 }
+
+#[test]
+fn scheduler_priorities_delay_and_yield_keep_ready_tasks_in_order() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (async()=>{
+         const log=[];
+         const c=new TaskController({priority:"background"});
+         const t=scheduler.postTask(async()=>{
+           log.push(1);
+           await scheduler.yield();log.push(2);
+           await scheduler.yield();log.push(3);
+         },{signal:c.signal});
+         const normal=scheduler.postTask(()=>{log.push(5);return 8});
+         const high=scheduler.postTask(()=>log.push(4),{priority:"user-blocking"});
+         const low=scheduler.postTask(()=>log.push(6),{priority:"background"});
+         c.setPriority("user-blocking");
+         await Promise.all([t,normal,high,low]);
+         const start=performance.now();
+         await scheduler.postTask(()=>log.push(7),{delay:8});
+         return [log,await normal,performance.now()-start>=8, c.signal instanceof TaskSignal,
+           c.signal instanceof AbortSignal,c instanceof AbortController];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([[1, 2, 3, 4, 5, 6, 7], 8, true, true, true, true])
+    );
+}
+
+#[test]
+fn scheduler_priority_propagation_and_abort_preserve_identity_and_reentrant_errors() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (async()=>{
+         const c=new TaskController(),other=new AbortController(),log=[];
+         const derived=TaskSignal.any([other.signal],{priority:c.signal});
+         c.signal.onprioritychange=e=>{
+           log.push([e.previousPriority,c.signal.priority,e.isTrusted]);
+           try{c.setPriority("user-visible")}catch(e){log.push(e.name)}
+         };
+         derived.addEventListener("prioritychange",e=>log.push([e.previousPriority,e.target===derived]));
+         c.setPriority("background");c.setPriority("background");
+         const sentinel={id:4};
+         const task=scheduler.postTask(()=>log.push("canceled"),{signal:derived});
+         other.abort(sentinel);
+         try{await task}catch(e){log.push(e===sentinel)}
+         try{await scheduler.postTask(()=>{throw sentinel})}catch(e){log.push(e===sentinel)}
+         const d=new TaskController();
+         try{await scheduler.postTask(()=>d.abort(sentinel),{signal:d.signal})}catch(e){log.push(e===sentinel)}
+         return [log,derived.priority,c.signal.aborted,derived.aborted];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            [
+                ["user-visible", "background", true],
+                "NotAllowedError",
+                ["user-visible", true],
+                true,
+                true,
+                true
+            ],
+            "background",
+            false,
+            true
+        ])
+    );
+}
+
+#[test]
+fn web_locks_share_readers_and_queue_writers_before_later_readers() {
+    let result = json(&[
+        "eval",
+        "https://demo.test/",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (async()=>{
+         const manager=navigator.locks,start=Promise.withResolvers(),release=Promise.withResolvers(),order=[];
+         const first=manager.request("resource",{mode:"shared"},lock=>{
+           order.push([lock.name,lock.mode,lock instanceof Lock]);start.resolve();return release.promise
+         });
+         const other=manager.request("resource",{mode:"shared"},()=>{order.push("read")});
+         const writer=manager.request("resource",()=>{order.push("write");return 41});
+         const after=manager.request("resource",{mode:"shared"},()=>order.push("last"));
+         await Promise.all([start.promise,other]);
+         const before=await manager.query();
+         const none=await manager.request("resource",{ifAvailable:true},lock=>lock===null);
+         release.resolve();
+         const answer=await writer;
+         await Promise.all([first,after]);
+         return [manager===navigator.locks,manager instanceof LockManager,
+            before.held.length,before.pending.map(t=>t.mode),before.held[0].clientId===before.pending[0].clientId,
+            none,answer,order,(await manager.query()).held.length];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            true,
+            true,
+            1,
+            ["exclusive", "shared"],
+            true,
+            true,
+            41,
+            [["resource", "shared", true], "read", "write", "last"],
+            0
+        ])
+    );
+}
+
+#[test]
+fn web_locks_release_on_rejection_steal_and_abort_remove_only_their_ticket() {
+    let result = json(&[
+        "eval",
+        "https://demo.test/",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (async()=>{
+         const locks=navigator.locks,start=Promise.withResolvers(),held=Promise.withResolvers(),log=[];
+         const owner=locks.request("db",()=>{start.resolve();return held.promise});
+         await start.promise;
+         const c=new AbortController(),stop={};
+         const blocked=locks.request("db",{signal:c.signal},()=>log.push("unexpected"));
+         c.abort(stop);
+         try{await blocked}catch(e){log.push(e===stop)}
+         const replacement=locks.request("db",{steal:true},()=>log.push("replacement"));
+         try{await owner}catch(e){log.push(e.name)}
+         await replacement;
+         held.resolve("late");
+         try{await locks.request("db",()=>{throw stop})}catch(e){log.push(e===stop)}
+         log.push(await locks.request("db",()=>"again"));
+         for(const args of [["-reserved",{}],["db",{mode:"shared",steal:true}],["db",{signal:c.signal,ifAvailable:true}]]){
+           try{await locks.request(...args,()=>1)}catch(e){log.push(e.name)}
+         }
+         const status=await locks.query();
+         return [log.includes("replacement"),log.includes("AbortError"),log.filter(x=>x===true).length,
+           log.includes("unexpected"),log.includes("again"),log.filter(x=>x==="NotSupportedError").length,
+           status.held.length,status.pending.length];
+        })()
+    "###,
+    ]);
+    assert_eq!(result, json!([true, true, 2, false, true, 3, 0, 0]));
+}
+
+#[test]
+fn web_locks_are_shared_with_same_origin_workers() {
+    let result = json(&[
+        "eval",
+        "https://demo.test/",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (async()=>{
+         const url=URL.createObjectURL(new Blob(['onmessage=()=>navigator.locks.request("same",{ifAvailable:true},item=>postMessage(item===null))']));
+         const worker=new Worker(url);
+         const blocked=await navigator.locks.request("same",()=>new Promise(resolve=>{
+           worker.onmessage=e=>resolve(e.data);worker.postMessage("query")
+         }));
+         worker.terminate();URL.revokeObjectURL(url);
+         return [blocked,(await navigator.locks.query()).held.length];
+        })()
+    "###,
+    ]);
+    assert_eq!(result, json!([true, 0]));
+}

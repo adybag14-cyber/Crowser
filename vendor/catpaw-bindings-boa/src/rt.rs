@@ -48,6 +48,8 @@ mod navigation;
 mod overlay_api;
 #[path = "wasm.rs"]
 pub(crate) mod wasm;
+#[path = "web_locks.rs"]
+mod web_locks;
 
 // ---------------------------------------------------------------- tables
 
@@ -4931,7 +4933,7 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
     // Attach additional DOM members to the canonical prototype, including
     // when the first access comes from a native wrapper instead of a global.
     if matches!(def.id, I::Navigator | I::WorkerNavigator) && rt.page.storage_api_available() {
-        let mut names = vec!["storage", "permissions"];
+        let mut names = vec!["storage", "permissions", "locks"];
         if def.id == I::Navigator && rt.page.config.permissions.is_some() {
             names.extend(["geolocation", "clipboard"]);
         }
@@ -4939,6 +4941,9 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
             let interface = def.id;
             let getter = NativeFunction::from_copy_closure(move |this, _, ctx| {
                 this_object(this, interface, ctx)?;
+                if name == "locks" {
+                    return web_locks::api(ctx)?.get(js_string!("manager"), ctx);
+                }
                 storage_manager_api(ctx)?.get(JsString::from(name), ctx)
             });
             proto.insert_property(
@@ -7230,6 +7235,41 @@ fn math_element_class(ctx: &mut Context) -> JsResult<JsValue> {
     Ok(class)
 }
 
+const TASK_TYPES: &[&str] = &[
+    "Scheduler",
+    "TaskController",
+    "TaskSignal",
+    "TaskPriorityChangeEvent",
+];
+
+fn scheduling_api(ctx: &mut Context, key: &'static str) -> JsResult<JsValue> {
+    let priority = NativeFunction::from_copy_closure(|_, args, ctx| {
+        let target = event_target_from_js(arg(args, 0), ctx)?;
+        let event = object_from_js(arg(args, 1), I::Event, ctx)?;
+        runtime(ctx)
+            .page
+            .with::<catpaw_web::events::Event, _>(event, |e| e.trusted = true)
+            .map_err(|e| exception_to_js(e, ctx))?;
+        Ok(with_cx(ctx, |cx| catpaw_web::events::dispatch(cx, target, event)).into())
+    });
+    let emit = function(ctx, priority, "changePriority", 2, false);
+    let api = extension_call(ctx, include_str!("extensions/scheduler.js"), &[emit.into()])?
+        .as_object()
+        .ok_or_else(illegal_invocation)?;
+    let rt = runtime(ctx);
+    for &name in TASK_TYPES.iter().chain(["scheduler"].iter()) {
+        let value = api.get(JsString::from(name), ctx)?;
+        rt.builtins.borrow_mut().entry(name).or_insert(value);
+    }
+    let value = rt
+        .builtins
+        .borrow()
+        .get(key)
+        .cloned()
+        .ok_or_else(illegal_invocation)?;
+    Ok(value)
+}
+
 fn lazy_builtin(ctx: &mut Context, key: &'static str) {
     let getter = NativeFunction::from_copy_closure(move |_, _, ctx| {
         let rt = runtime(ctx);
@@ -7239,6 +7279,9 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
             return Ok(value);
         }
         let value = match key {
+            key if key == "scheduler" || TASK_TYPES.contains(&key) => {
+                return scheduling_api(ctx, key);
+            }
             "External" | "external" => {
                 let api = extension_call(ctx, include_str!("extensions/external.js"), &[])?
                     .as_object()
@@ -7254,6 +7297,7 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
                     .cloned()
                     .ok_or_else(illegal_invocation);
             }
+            "Lock" | "LockManager" => web_locks::api(ctx)?.get(JsString::from(key), ctx)?,
             key if indexed_db::NAMES.contains(&key) => indexed_db::get(ctx, key)?,
             "MathMLElement" => math_element_class(ctx)?,
             key if BAR_PROPERTIES.contains(&key) => {
@@ -7521,7 +7565,7 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
         )?;
         Ok(JsValue::undefined())
     });
-    if key == "external" || BAR_PROPERTIES[1..].contains(&key) {
+    if matches!(key, "external" | "scheduler") || BAR_PROPERTIES[1..].contains(&key) {
         let setter = NativeFunction::from_copy_closure(move |this, args, ctx| {
             replace_property(this, key, arg(args, 0), ctx)?;
             Ok(JsValue::undefined())
@@ -7537,7 +7581,9 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
         );
         return;
     }
-    let initializer = if navigation::NAMES.contains(&key)
+    let initializer = if matches!(key, "Lock" | "LockManager")
+        || TASK_TYPES.contains(&key)
+        || navigation::NAMES.contains(&key)
         || key != "indexedDB" && indexed_db::NAMES.contains(&key)
         || matches!(
             key,
@@ -7688,7 +7734,13 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
         }
     }
     if rt.page.storage_api_available() {
-        for name in ["StorageManager", "Permissions", "PermissionStatus"] {
+        for name in [
+            "StorageManager",
+            "Permissions",
+            "PermissionStatus",
+            "Lock",
+            "LockManager",
+        ] {
             lazy_builtin(ctx, name);
         }
     }
@@ -7706,6 +7758,10 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
     }
     lazy_builtin(ctx, "Origin");
     lazy_builtin(ctx, "EventSource");
+    for &name in TASK_TYPES {
+        lazy_builtin(ctx, name);
+    }
+    lazy_builtin(ctx, "scheduler");
     lazy_builtin(ctx, "CompressionStream");
     lazy_builtin(ctx, "DecompressionStream");
     lazy_builtin(ctx, "TextEncoderStream");

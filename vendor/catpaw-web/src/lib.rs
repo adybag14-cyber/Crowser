@@ -91,6 +91,7 @@ mod shadow;
 mod storage;
 mod streams;
 mod style;
+pub mod web_locks;
 pub use style::{declaration_parent, rule_style};
 mod stylesheets;
 mod svg;
