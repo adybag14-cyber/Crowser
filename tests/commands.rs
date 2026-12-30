@@ -22221,7 +22221,7 @@ fn webnn_context_isolation_labels_and_failed_dispatch_are_observable() {
             "TypeError",
             "TypeError",
             [3, -9],
-            "TypeError"
+            "InvalidStateError"
         ])
     );
 }
@@ -23057,5 +23057,87 @@ fn automatic_root_width_obeys_content_limits_before_resolving_margins() {
     assert_eq!(
         out,
         json!([[100, 100, 0, 75, 75], 0, 306, 400, 0.5, 0.25, 0, 30, 60, 27])
+    );
+}
+
+#[test]
+fn webnn_reads_snapshot_writes_and_check_destroyed_or_detached_buffers_at_completion() {
+    let out = json(&[
+        "eval",
+        "https://example.org/ml",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(async()=>{
+        const c=await navigator.ml.createContext();
+        const desc={dataType:"uint8",shape:[3],writable:true,readable:true};
+        const t=await c.createTensor(desc);
+        c.writeTensor(t,new Uint8Array([1,2,3]));
+        const saved=c.readTensor(t);
+        c.writeTensor(t,new Uint8Array([4,5,6]));
+        const log=[Array.from(new Uint8Array(await saved))];
+        const dst=new ArrayBuffer(3),pending=c.readTensor(t,dst);
+        dst.transfer();
+        try{await pending}catch(e){log.push(e.name)}
+        const p=c.readTensor(t);
+        t.destroy();
+        try{await p}catch(e){log.push(e.name)}
+        const other=await c.createTensor(desc);
+        const q=c.readTensor(other);
+        c.destroy();
+        try{await q}catch(e){log.push(e.name)}
+        return log;
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            [1, 2, 3],
+            "TypeError",
+            "InvalidStateError",
+            "InvalidStateError"
+        ])
+    );
+}
+
+#[test]
+fn webnn_preserves_integer_order_scalar_transforms_and_special_float_options() {
+    let out = json(&[
+        "eval",
+        "https://example.org/ml",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(async()=>{
+        const c=await navigator.ml.createContext(), b=new MLGraphBuilder(c);
+        const words=new BigUint64Array([9007199254740992n,9007199254740993n,9007199254740993n]);
+        const arg=b.argMax(b.constant({dataType:"uint64",shape:[3]},words),0);
+        const x=b.constant("float32",-2);
+        const y=b.pad(b.tile(b.slice(x,[],[]),[]),[],[]);
+        const bytes=b.constant({dataType:"float32",shape:[2]},new Uint8Array(new Float32Array([1,2]).buffer));
+        const z=b.pad(bytes,[1],[1],{value:NaN});
+        const infinite=b.clamp(bytes,{minValue:Infinity});
+        const positive=b.prelu(x,bytes);
+        const entries={arg,y,z,infinite,positive},graph=await b.build(entries),out={};
+        for(const [k,v]of Object.entries(entries))out[k]=await c.createTensor({shape:v.shape,dataType:v.dataType,readable:true});
+        c.dispatch(graph,{},out);
+        const values=async key=>Array.from(new Float32Array(await c.readTensor(out[key])),String);
+        const result=[graph.devices,Array.from(new Int32Array(await c.readTensor(out.arg))),await values("y"),await values("z"),await values("infinite"),await values("positive")];
+        graph.destroy();
+        try{c.dispatch(graph,{},out)}catch(e){result.push(e.name)}
+        return result;
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            ["cpu"],
+            [1],
+            ["-2"],
+            ["NaN", "1", "2", "NaN"],
+            ["Infinity", "Infinity"],
+            ["-2", "-4"],
+            "InvalidStateError"
+        ])
     );
 }

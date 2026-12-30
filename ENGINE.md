@@ -1317,3 +1317,7 @@ The animation binding separates the effect timing data from the current owner. A
 ### Root formatting constraints
 
 The auto width of a block root is subject to the same resolved minimum and maximum as a declared width, including the box-sizing adjustment. Resolve automatic margins with the clamped size. Document scrolling includes the trailing margin edge of the root as well as border and descendant overflow. A negative outer margin cannot reduce an existing overflow extent.
+
+### Tensor read ordering and integer precision
+
+A read snapshots the bytes when requested, then checks both the resource and destination again on completion. A later write cannot change the earlier read. Destroying a context, graph or tensor makes further operations on that resource invalid. A tensor belonging to another context still produces a type error. Indexed integer reductions compare values before conversion to floating point, preserving the order of adjacent 64-bit values. Non-finite floating-point parameters use explicit representations in the internal graph description.

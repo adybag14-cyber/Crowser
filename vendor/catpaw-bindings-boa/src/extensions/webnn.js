@@ -88,7 +88,8 @@
   }
   function tensor(c,obj) {
     const t = slot(tensors,obj);
-    if (t.context !== c || !t.data) fail("Tensor is unavailable in this context");
+    if (t.context !== c) fail("Tensor belongs to another context");
+    if (!t.data) invalid("The tensor has been destroyed");
     return t;
   }
   function newTensor(c,d,source,readable,writable,constant) {
@@ -123,16 +124,20 @@
     if (!all.includes(type)) fail("Unknown scalar type",options);
     const big = type === "int64" || type === "uint64";
     if (typeof value !== "bigint" && typeof value !== "number") fail("Expected a numeric value",options);
-    if (floats.includes(type)) {
-      const v = Number(value);
-      if (Number.isFinite(v) && !Number.isFinite(new typed[type]([v])[0])) fail("Scalar out of range",options);
-      return v;
-    }
+    if(typeof value==="bigint"&&!big)fail("BigInt requires a 64-bit integer type",options);
+    if(floats.includes(type))return new typed[type]([value])[0];
     const limits = {int8:[-128,127],uint8:[0,255],int32:[-2147483648,2147483647],
       uint32:[0,4294967295],int64:[-(1n<<63n),(1n<<63n)-1n],uint64:[0n,(1n<<64n)-1n]}[type];
-    if (value<limits[0] || value>limits[1] || (typeof value==="number" && !Number.isInteger(value)))
-      fail("Invalid integer scalar",options);
-    return big ? BigInt(value) : Number(value);
+    if(Number.isNaN(value))value=0;
+    if(value<=limits[0])return limits[0];
+    if(value>=limits[1])return limits[1];
+    const integer=typeof value==="number"?Math.trunc(value):value;
+    return big?BigInt(integer):integer;
+  }
+  // JSON has no representation for non-finite floats or negative zero.
+  function encodedNumber(n){
+    if(Object.is(n,-0))return "-0";
+    return n===undefined||Number.isFinite(n)?n:String(n);
   }
   function asRecord(obj) {
     if (!obj || typeof obj !== "object") fail("Expected a record");
@@ -193,7 +198,8 @@
     return {context:b.context,outputs,inputs,sequence,uses,dead:false};
   }
   function dispatchGraph(c,g,inputs,outputs) {
-    if (g.context!==c || g.dead) fail("Graph is unavailable in this context");
+    if(g.context!==c)fail("Graph belongs to another context");
+    if(g.dead)invalid("The graph has been destroyed");
     const supplied=describeBindings(c,g.inputs,inputs,false);
     const results=describeBindings(c,g.outputs,outputs,true);
     const taken=new Set(supplied.values());
@@ -228,6 +234,10 @@
     constructor() { illegal(); }
     async createContext(options={}) {
       if (this!==ml) fail("Illegal invocation");
+      // The older deviceType dictionary member is a selection hint.
+      // Regardless of the requested device, report the CPU actually used.
+      const device=options?.deviceType;
+      if(device!==undefined&&!["cpu","gpu","npu"].includes(String(device)))fail("Unknown device type");
       const pref=String(options?.powerPreference ?? "default");
       if (!["default","high-performance","low-power"].includes(pref)) fail("Invalid power preference");
       if (typeof GPUDevice!=="undefined" && options instanceof GPUDevice)
@@ -283,10 +293,16 @@
     async readTensor(value,...args) {
       const t=tensor(contextOf(this),value);
       if(!t.readable) fail("Tensor is not readable");
-      if(!args.length) return t.data.slice().buffer;
-      const out=view(args[0]);
-      if(out.byteLength<t.length)fail("Output buffer is too small");
-      out.set(t.data);
+      const output=args.length?view(args[0]):null;
+      if(output&&output.byteLength<t.length)fail("Output buffer is too small");
+      // Snapshot before the next write. Promise completion still checks
+      // the resource lifetime and a caller-provided destination's bounds.
+      const snapshot=t.data.slice();
+      await Promise.resolve();
+      if(!t.data||t.context.dead)invalid("Tensor was destroyed before the read completed");
+      if(!output)return snapshot.buffer;
+      if(output.byteLength<t.length)fail("Output buffer detached or resized during read");
+      output.set(snapshot);
     }
     dispatch(graph,inputs,outputs) {
       dispatchGraph(contextOf(this),slot(graphs,graph),inputs,outputs);
@@ -325,8 +341,10 @@
     g.dead=true;
     g.sequence=[];g.uses.clear();g.inputs.clear();g.outputs.clear();
   }
+  const cpuDevices=Object.freeze(["cpu"]);
   class MLGraph {
     constructor(){illegal();}
+    get devices(){slot(graphs,this);return cpuDevices;}
     destroy(){
       const g=slot(graphs,this);
       releaseGraph(g);
@@ -354,7 +372,7 @@
         return operand(b,descriptor(first,[]),{constant:bytes(raw.buffer)});
       }
       const d=describe(first), source=rest[0];
-      if(ArrayBuffer.isView(source) && !(source instanceof DataView) &&
+      if(ArrayBuffer.isView(source) && !(source instanceof DataView) && !(source instanceof Uint8Array) &&
          !(source instanceof typed[d.dataType]) && !(d.dataType==="float16" && source instanceof Uint16Array))
         fail("Constant array type does not match the descriptor");
       return operand(b,d,{constant:takeData(d,source)});
@@ -436,19 +454,16 @@
   for(const name of ["abs","neg","sign","relu"]) unary(name,numeric);
   for(const name of ["ceil","cos","erf","exp","floor","log","reciprocal","roundEven","sin","sqrt",
                      "tan","gelu","hardSwish","sigmoid","softplus","softsign","tanh"]) unary(name,floats);
-  unary("elu",floats,o=>{
-    const alpha=finite(o.alpha??1,o);
-    if(alpha<=0)fail("Expected positive alpha",o);
-    return {alpha};
-  });
+  unary("elu",floats,o=>({alpha:finite(o.alpha??1,o)}));
   unary("leakyRelu",floats,o=>({alpha:finite(o.alpha??0.01,o)}));
   unary("hardSigmoid",floats,o=>({alpha:finite(o.alpha??0.2,o),beta:finite(o.beta??0.5,o)}));
   unary("linear",floats,o=>({alpha:finite(o.alpha??1,o),beta:finite(o.beta??0,o)}));
   unary("clamp",[...numeric,"uint32","int8","uint8"],(o,x)=>{
     const value=k=>o[k]===undefined?undefined:numericValue(x.dataType,o[k],o);
     const minValue=value("minValue"),maxValue=value("maxValue");
-    if(Number.isNaN(minValue)||Number.isNaN(maxValue)||minValue>maxValue)fail("Invalid clamp bounds",o);
-    return {minValue,maxValue};
+    if(minValue>maxValue)fail("Invalid clamp bounds",o);
+    return {minValue:Number.isNaN(minValue)?undefined:encodedNumber(minValue),
+            maxValue:Number.isNaN(maxValue)?undefined:encodedNumber(maxValue)};
   });
   for(const name of ["isNaN","isInfinite","logicalNot"]){
     const types=name==="logicalNot"?logical:floats;
@@ -473,7 +488,6 @@
       const a=check(b,x,types,o), other=check(b,y,types,o);
       if(a.dataType!==other.dataType)fail("Operands must have the same data type",o);
       const dims=broadcast(a.shape,other.shape,o);
-      if(name==="prelu" && !sameShape(a.shape,dims))fail("Slope cannot expand the input",o);
       return result(b,name,[a,other],comparison||boolean?"uint8":a.dataType,dims,{},o);
     });
   }
@@ -485,7 +499,7 @@
   for(const name of ["reduceL1","reduceL2","reduceLogSum","reduceLogSumExp","reduceMax","reduceMean",
                       "reduceMin","reduceProduct","reduceSum","reduceSumSquare","argMin","argMax"]){
     const arg=name==="argMin"||name==="argMax";
-    const types=["reduceL2","reduceLogSum","reduceLogSumExp","reduceMean"].includes(name)?floats:numeric;
+    const types=arg?all:["reduceL2","reduceLogSum","reduceLogSumExp","reduceMean"].includes(name)?floats:numeric;
     const out=arg?["int32","int64"]:types;
     register(name,arg?2:1,{input:[types,arg?1:0],output:[out]},(b,x,v,options)=>{
       const o=(arg?options:v)||{};
@@ -522,19 +536,19 @@
     return result(b,"transpose",[a],a.dataType,axes.map(i=>a.shape[i]),{axes},o);
   });
   unary("reverse",all,(o,a)=>({axes:axesOf(a,o.axes,o)}));
-  register("slice",3,{input:[all,1],output:[all,1]},(b,x,starts,sizes,opts)=>{
-    const o=opts||{}, a=check(b,x,all,o,1);
+  register("slice",3,{input:[all],output:[all]},(b,x,starts,sizes,opts)=>{
+    const o=opts||{}, a=check(b,x,all,o);
     starts=sequence(starts,o);sizes=sequence(sizes,o);
     const strides=o.strides===undefined?a.shape.map(()=>1):sequence(o.strides,o);
     if([strides,starts,sizes].some(s=>s.length!==a.shape.length))fail("Slice vector length must match input rank",o);
     const dims=a.shape.map((d,i)=>{
-      if(!strides[i] || !sizes[i] || starts[i]+sizes[i]>d) fail("Invalid slice bounds",o);
+      if(!strides[i] || !sizes[i] || strides[i]>sizes[i] || starts[i]+sizes[i]>d) fail("Invalid slice bounds",o);
       return Math.ceil(sizes[i]/strides[i]);
     });
     return result(b,"slice",[a],a.dataType,dims,{starts,strides},o);
   });
-  register("tile",2,{input:[all,1],output:[all,1]},(b,x,repetitions,o)=>{
-    const a=check(b,x,all,o,1), reps=sequence(repetitions,o);
+  register("tile",2,{input:[all],output:[all]},(b,x,repetitions,o)=>{
+    const a=check(b,x,all,o), reps=sequence(repetitions,o);
     if(reps.length!==a.shape.length)fail("Repetitions must match input rank",o);
     return result(b,"tile",[a],a.dataType,a.shape.map((d,i)=>d*reps[i]),{},o);
   });
@@ -544,8 +558,8 @@
     if(diagonal< -2147483648 || diagonal>2147483647)fail("Diagonal out of range",o);
     return result(b,"triangular",[a],a.dataType,a.shape,{diagonal,upper:!!(o?.upper??true)},o);
   });
-  register("pad",3,{input:[numeric,1],output:[numeric,1]},(b,x,begin,end,o)=>{
-    const a=check(b,x,numeric,o,1), starts=sequence(begin,o), ends=sequence(end,o);
+  register("pad",3,{input:[numeric],output:[numeric]},(b,x,begin,end,o)=>{
+    const a=check(b,x,numeric,o), starts=sequence(begin,o), ends=sequence(end,o);
     const mode=String(o?.mode??"constant");
     if(!["constant","edge","reflection"].includes(mode))fail("Unknown padding mode",o);
     if(starts.length!==a.shape.length || ends.length!==a.shape.length)fail("Padding must match input rank",o);
@@ -554,7 +568,7 @@
       return d+starts[i]+ends[i];
     });
     const value=numericValue(a.dataType,o?.value??0,o);
-    return result(b,"pad",[a],a.dataType,dims,{starts,mode,value},o);
+    return result(b,"pad",[a],a.dataType,dims,{starts,mode,value:encodedNumber(value)},o);
   });
   register("concat",2,{inputs:[all,1],output:[all,1]},(b,inputs,v,o)=>{
     const args=Array.from(inputs,x=>check(b,x,all,o,1));
@@ -573,11 +587,11 @@
     let parts;
     if(typeof splits==="number"){
       const n=count(splits,o);
-      if(n===0 || n>65536 || length%n)fail("Invalid split count",o);
+      if(n===0 || n>8192 || length%n)fail("Invalid split count",o);
       parts=Array(n).fill(length/n);
     }else{
       parts=Array.from(splits,n=>count(n,o));
-      if(parts.length>65536||parts.some(n=>!n)||parts.reduce((i,j)=>i+j,0)!==length)fail("Invalid split sizes",o);
+      if(parts.length>8192||parts.some(n=>!n)||parts.reduce((i,j)=>i+j,0)!==length)fail("Invalid split sizes",o);
     }
     let offset=0;
     return parts.map(n=>{

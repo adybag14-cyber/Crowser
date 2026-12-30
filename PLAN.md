@@ -1127,3 +1127,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Implement standalone effects, retargeting and normalized keyframes. Check computed styles and upstream animation files, retaining the remaining failures.
 
 - [x] Check default, minimum, maximum and margin constraints on the document root against local Chrome and Blood and remeasure root scrolling progress.
+
+- [x] Check pending tensor reads, exact 64-bit extrema, byte storage, scalar operations and validation using unmodified upstream files.

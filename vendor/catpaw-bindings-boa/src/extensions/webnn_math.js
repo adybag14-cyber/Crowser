@@ -177,7 +177,8 @@
     });
   }
   for (const op of ["quantizeLinear","dequantizeLinear"]) {
-    const quant=op==="quantizeLinear", storage=["int8","uint8"];
+    const quant=op==="quantizeLinear";
+    const storage=quant?["int8","uint8"]:["int8","uint8","int32"];
     const fields={input:[quant?floats:storage],scale:[floats],zeroPoint:[storage],output:[quant?storage:floats]};
     register(op,3,fields,(b,x,s,z,o)=>{
       const a=check(b,x,quant?floats:storage,o), scale=check(b,s,quant?[a.dataType]:floats,o);

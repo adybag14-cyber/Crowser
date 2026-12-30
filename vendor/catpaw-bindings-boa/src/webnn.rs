@@ -321,7 +321,7 @@ fn run(job: &Json, args: &[View<'_>], dst: &Descriptor, data: &mut [u8]) -> Chec
         .iter()
         .map(|src| Index::new(&src.desc.shape, &dst.shape))
         .collect::<Checked<Vec<_>>>()?;
-    let number = |key: &str, fallback| options[key].as_f64().unwrap_or(fallback);
+    let number = |key: &str, fallback| option_number(&options[key], fallback);
     let alpha = number("alpha", 1.);
     let beta = number("beta", 0.);
     let low = number("minValue", f64::NEG_INFINITY);
@@ -475,6 +475,16 @@ fn integers(value: &Json) -> Checked<Vec<usize>> {
         })
         .collect()
 }
+fn option_number(value: &Json, default: f64) -> f64 {
+    match value.as_str() {
+        Some("NaN") => f64::NAN,
+        Some("-0") => -0.0,
+        Some("Infinity") => f64::INFINITY,
+        Some("-Infinity") => f64::NEG_INFINITY,
+        _ => value.as_f64().unwrap_or(default),
+    }
+}
+
 fn stride(shape: &[usize]) -> [usize; RANK] {
     let mut out = [0; RANK];
     let mut s = 1;
@@ -565,6 +575,21 @@ fn reduce(
             }
             position
         };
+        // The order of adjacent 64-bit integers is lost after an f64
+        // conversion. Compare the original values and keep the first tie.
+        if src.desc.kind.integer() && matches!(op, "argMin" | "argMax") {
+            let mut best = src.int(first);
+            let mut position = 0;
+            for k in 1..count {
+                let n = src.int(index(k));
+                if (op == "argMin" && n < best) || (op == "argMax" && n > best) {
+                    best = n;
+                    position = k;
+                }
+            }
+            dst.kind.write_int(out, i, position as i128);
+            continue;
+        }
         let mut value = match op {
             "reduceProduct" => 1.,
             "reduceMax" | "argMax" => f64::NEG_INFINITY,
@@ -746,7 +771,7 @@ fn transform(
     }
     let strides = stride(dims);
     let mode = opts["mode"].as_str().unwrap_or("constant");
-    let fill = opts["value"].as_f64().unwrap_or(0.);
+    let fill = option_number(&opts["value"], 0.);
     for i in 0..dst.len {
         let mut j = i;
         let mut source = 0;
