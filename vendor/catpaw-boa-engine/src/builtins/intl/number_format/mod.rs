@@ -1,7 +1,7 @@
 use std::cell::Cell;
 
 use boa_gc::{Finalize, Trace, custom_trace};
-use fixed_decimal::{Decimal, FloatPrecision, SignDisplay};
+use fixed_decimal::{Decimal, SignDisplay};
 use icu_decimal::{
     CompactDecimalFormatter, DecimalFormatter, DecimalFormatterPreferences, FormattedDecimal,
     options::{DecimalFormatterOptions, GroupingStrategy},
@@ -20,6 +20,7 @@ use super::{
     locale::{canonicalize_locale_list, filter_locales, resolve_locale},
     options::{IntlOptions, coerce_options_to_object},
 };
+use crate::js_error;
 use crate::{
     Context, JsArgs, JsData, JsNativeError, JsObject, JsResult, JsString, JsSymbol, JsValue,
     NativeFunction,
@@ -36,13 +37,12 @@ use crate::{
     property::{Attribute, PropertyDescriptor},
     realm::Realm,
     string::StaticJsStrings,
-    value::PreferredType,
 };
-use crate::{js_error, value::JsVariant};
 
 mod measure;
 mod money;
 mod options;
+mod render;
 pub(crate) use options::*;
 
 #[cfg(test)]
@@ -106,7 +106,7 @@ impl<T: Writeable> Writeable for FormattedNumber<'_, T> {
 enum Formatter {
     Standard(DecimalFormatter),
     Unit(Box<measure::Measure>),
-    Currency(Box<money::Money>),
+    Currency(Box<money::Money>, Box<Formatter>),
     Scientific(DecimalFormatter),
     Engineering(DecimalFormatter),
     Compact {
@@ -122,7 +122,7 @@ impl Formatter {
                 FormattedNumber::Decimal(fmt.format(decimal))
             }
             Formatter::Unit(fmt) => FormattedNumber::Unit(fmt.format(decimal)),
-            Formatter::Currency(fmt) => FormattedNumber::Currency(money::Rendered(fmt, decimal)),
+            Formatter::Currency(fmt, _) => FormattedNumber::Currency(money::Rendered(fmt, decimal)),
             Formatter::Compact { inner, .. } => FormattedNumber::Compact(inner.format(decimal)),
         }
     }
@@ -164,7 +164,6 @@ impl NumberFormat {
         value: &'l mut Decimal,
     ) -> FormattedNumber<'l, impl Writeable> {
         // Additional styles require their own patterns and rounding rules.
-        // TODO: Missing support from ICU4X for Scientific/Engineering notation.
 
         self.digit_options.format_fixed_decimal(value);
         value.apply_sign_display(self.sign_display);
@@ -203,6 +202,8 @@ impl IntrinsicObject for NumberFormat {
                 Attribute::CONFIGURABLE,
             )
             .method(Self::format_to_parts, js_string!("formatToParts"), 1)
+            .method(Self::range::<false>, js_string!("formatRange"), 2)
+            .method(Self::range::<true>, js_string!("formatRangeToParts"), 2)
             .method(Self::resolved_options, js_string!("resolvedOptions"), 0)
             .build();
     }
@@ -218,7 +219,7 @@ impl BuiltInObject for NumberFormat {
 
 impl BuiltInConstructor for NumberFormat {
     const CONSTRUCTOR_ARGUMENTS: usize = 0;
-    const PROTOTYPE_STORAGE_SLOTS: usize = 5;
+    const PROTOTYPE_STORAGE_SLOTS: usize = 7;
     const CONSTRUCTOR_STORAGE_SLOTS: usize = 1;
 
     const STANDARD_CONSTRUCTOR: fn(&StandardConstructors) -> &StandardConstructor =
@@ -274,7 +275,11 @@ impl BuiltInConstructor for NumberFormat {
         // ChainNumberFormat ( numberFormat, newTarget, this )
         // <https://tc39.es/ecma402/#sec-chainnumberformat>
 
-        let this = context.vm.stack.get_this(context.vm.frame());
+        let this = if new_target.is_undefined() {
+            context.vm.native_constructor_receiver.clone()
+        } else {
+            JsValue::undefined()
+        };
         let Some(this_obj) = this.as_object() else {
             return Ok(number_format.into());
         };
@@ -376,30 +381,15 @@ impl NumberFormat {
 
         // 15. Let style be numberFormat.[[Style]].
         // 16. If style is "currency", then
-        let (min_fractional, max_fractional) =
-            if let UnitFormatOptions::Currency { currency, .. } = &unit_options {
+        let notation = get_option(&options, js_string!("notation"), context)?.unwrap_or_default();
+        let (min_fractional, max_fractional) = match &unit_options {
+            UnitFormatOptions::Currency { currency, .. } if notation == NotationKind::Standard => {
                 let digits = super::catalogue::currency_digits(currency.as_str());
                 (digits, digits)
-            } else {
-                // 17. Else,
-                (
-                    // a. Let mnfdDefault be 0.
-                    0,
-                    // b. If style is "percent", then
-                    if unit_options.style() == Style::Percent {
-                        // i. Let mxfdDefault be 0.
-                        0
-                    } else {
-                        // c. Else,
-                        //    i. Let mxfdDefault be 3.
-                        3
-                    },
-                )
-            };
-
-        // 18. Let notation be ? GetOption(options, "notation", string, « "standard", "scientific", "engineering", "compact" », "standard").
-        // 19. Set numberFormat.[[Notation]] to notation.
-        let notation = get_option(&options, js_string!("notation"), context)?.unwrap_or_default();
+            }
+            UnitFormatOptions::Percent => (0, 0),
+            _ => (0, 3),
+        };
 
         // 20. Perform ? SetNumberFormatDigitOptions(numberFormat, options, mnfdDefault, mxfdDefault, notation).
         let digit_options = DigitFormatOptions::from_options(
@@ -508,7 +498,6 @@ impl NumberFormat {
             let mut decimal_prefs = DecimalFormatterPreferences::from(&locale);
             decimal_prefs.numbering_system = intl_options.preferences.numbering_system;
             let formatter = match (notation, compact_display) {
-                // TODO: change when scientific/engineering have their own formatters.
                 (NotationKind::Standard, _) => Formatter::Standard(
                     DecimalFormatter::try_new_with_buffer_provider(
                         &inspector,
@@ -580,13 +569,16 @@ impl NumberFormat {
             display,
         } = &unit_options
         {
-            Formatter::Currency(Box::new(money::new(
-                &locale,
-                numbering_system,
-                currency.as_str(),
-                *sign,
-                *display,
-            )?))
+            Formatter::Currency(
+                Box::new(money::new(
+                    &locale,
+                    numbering_system,
+                    currency.as_str(),
+                    *sign,
+                    *display,
+                )?),
+                Box::new(formatter),
+            )
         } else {
             formatter
         };
@@ -639,24 +631,8 @@ impl NumberFormat {
             .ok_or_else(|| {
                 JsNativeError::typ().with_message("Expected an Intl.NumberFormat instance")
             })?;
-        let mut number = to_intl_mathematical_value(args.get_or_undefined(0), context)?;
-        let mut parts = super::time_format::Parts::default();
-        {
-            let data = object.borrow();
-            let nf = data.data();
-            let unit = matches!(nf.formatter, Formatter::Unit(_) | Formatter::Currency(_));
-            parts.write(&nf.format(&mut number), unit.then_some(""))?;
-            if matches!(nf.formatter, Formatter::Currency(_)) {
-                for (kind, _, _) in &mut parts.items {
-                    if *kind == "unit" {
-                        *kind = "currency";
-                    }
-                }
-            }
-        }
-        for (_, _, label) in &mut parts.items {
-            *label = None;
-        }
+        let input = render::Input::parse(args.get_or_undefined(0), context)?;
+        let parts = object.borrow().data().render(input)?;
         parts.array(context)
     }
 
@@ -692,15 +668,14 @@ impl NumberFormat {
                         let value = args.get_or_undefined(0);
 
                         // 4. Let x be ? ToIntlMathematicalValue(value).
-                        let mut x = to_intl_mathematical_value(value, context)?;
-
-                        // 5. Return FormatNumeric(nf, x).
-                        Ok(js_string!(nf.borrow().data().format(&mut x).write_to_string()).into())
+                        let input = render::Input::parse(value, context)?;
+                        nf.borrow().data().text(input)
                     },
                     nf_clone,
                 ),
             )
-            .length(2)
+            .length(1)
+            .constructor(false)
             .build();
 
             nf.data_mut().bound_format = Some(bound_format.clone());
@@ -843,8 +818,8 @@ impl NumberFormat {
 
         options.property(js_string!("useGrouping"), use_grouping, Attribute::all());
 
-        let (notation, compact_display) = match &nf.formatter {
-            Formatter::Standard(_) | Formatter::Unit(_) | Formatter::Currency(_) => {
+        let (notation, compact_display) = match nf.base_formatter() {
+            Formatter::Standard(_) | Formatter::Unit(_) | Formatter::Currency(..) => {
                 (NotationKind::Standard, None)
             }
             Formatter::Scientific(_) => (NotationKind::Scientific, None),
@@ -950,60 +925,10 @@ fn unwrap_number_format(nf: &JsValue, context: &mut Context) -> JsResult<JsObjec
         .into())
 }
 
-/// Abstract operation [`ToIntlMathematicalValue ( value )`][spec].
-///
-/// [spec]: https://tc39.es/ecma402/#sec-tointlmathematicalvalue
-pub(crate) fn to_intl_mathematical_value(
-    value: &JsValue,
-    context: &mut Context,
-) -> JsResult<Decimal> {
-    // 1. Let primValue be ? ToPrimitive(value, number).
-    let prim_value = value.to_primitive(context, PreferredType::Number)?;
-
-    // TODO: Add support in `Decimal` for infinity and NaN, which
-    // should remove the returned errors.
-    match prim_value.variant() {
-        // 2. If Type(primValue) is BigInt, return ℝ(primValue).
-        JsVariant::BigInt(bi) => Decimal::try_from_str(&bi.to_string())
-            .map_err(|err| JsNativeError::range().with_message(err.to_string()).into()),
-        // 3. If Type(primValue) is String, then
-        //     a. Let str be primValue.
-        JsVariant::String(s) => {
-            // 5. Let text be StringToCodePoints(str).
-            // 6. Let literal be ParseText(text, StringNumericLiteral).
-            // 7. If literal is a List of errors, return not-a-number.
-            // 8. Let intlMV be the StringIntlMV of literal.
-            // 9. If intlMV is a mathematical value, then
-            //     a. Let rounded be RoundMVResult(abs(intlMV)).
-            //     b. If rounded is +∞𝔽 and intlMV < 0, return negative-infinity.
-            //     c. If rounded is +∞𝔽, return positive-infinity.
-            //     d. If rounded is +0𝔽 and intlMV < 0, return negative-zero.
-            //     e. If rounded is +0𝔽, return 0.
-            js_string_to_fixed_decimal(&s).ok_or_else(|| {
-                JsNativeError::syntax()
-                    .with_message("could not parse the provided string")
-                    .into()
-            })
-        }
-        // 4. Else,
-        _ => {
-            // a. Let x be ? ToNumber(primValue).
-            // b. If x is -0𝔽, return negative-zero.
-            // c. Let str be Number::toString(x, 10).
-            let x = prim_value.to_number(context)?;
-
-            Decimal::try_from_f64(x, FloatPrecision::RoundTrip)
-                .map_err(|err| JsNativeError::range().with_message(err.to_string()).into())
-        }
-    }
-}
-
 /// Abstract operation [`StringToNumber ( str )`][spec], but specialized for the conversion
 /// to a `FixedDecimal`.
 ///
 /// [spec]: https://tc39.es/ecma262/#sec-stringtonumber
-// TODO: Introduce `Infinity` and `NaN` to `Decimal` to make this operation
-// infallible.
 pub(crate) fn js_string_to_fixed_decimal(string: &JsString) -> Option<Decimal> {
     // 1. Let text be ! StringToCodePoints(str).
     // 2. Let literal be ParseText(text, StringNumericLiteral).

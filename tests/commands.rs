@@ -18658,3 +18658,230 @@ fn transferred_decoder_chunks_do_not_emit_spurious_text() {
     ]);
     assert_eq!(result, json!(["Z", true, ""]));
 }
+
+#[test]
+fn number_format_nonfinite_inputs_use_locale_parts_and_observe_conversion_once() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (() => {
+         const nf=new Intl.NumberFormat("en-US",{signDisplay:"always"});
+         const calls=[];
+         const n={[Symbol.toPrimitive](hint){calls.push(hint);return "not a number"}};
+         return [nf.format(n),calls,nf.format(-Infinity),nf.format(Infinity),nf.format(-0),nf.format(0),
+           nf.formatToParts(-Infinity),new Intl.NumberFormat("en").format("987654321987654321"),
+           new Intl.NumberFormat("en",{style:"percent"}).format(.252),
+           new Intl.NumberFormat("de").format(NaN),Infinity.toLocaleString("de")];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!(["+NaN",["number"],"-∞","+∞","-0","+0",[{"type":"minusSign","value":"-"},{"type":"infinity","value":"∞"}],"987,654,321,987,654,321","25%","NaN","∞"])
+    );
+}
+
+#[test]
+fn scientific_engineering_and_percent_parts_reassemble_the_formatted_value() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (() => {
+         const sci=new Intl.NumberFormat("en",{notation:"scientific"});
+         const eng=new Intl.NumberFormat("en",{notation:"engineering"});
+         const huge=new Intl.NumberFormat("de",{notation:"scientific",maximumFractionDigits:2});
+         const pct=new Intl.NumberFormat("tr",{style:"percent"});
+         const a=eng.formatToParts(.000345);
+         return [sci.format(.000345),eng.format(.000345),sci.format(0),eng.format(45678),
+          huge.format(9.99999),a.map(x=>x.type),a.map(x=>x.value).join(""),pct.format(.5),
+          pct.formatToParts(.5).map(p=>p.type),123n.toLocaleString('en',{style:'percent'})];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            "3.45E-4",
+            "345E-6",
+            "0E0",
+            "45.678E3",
+            "1E1",
+            [
+                "integer",
+                "exponentSeparator",
+                "exponentMinusSign",
+                "exponentInteger"
+            ],
+            "345E-6",
+            "%50",
+            ["percentSign", "integer"],
+            "12,300%"
+        ])
+    );
+}
+
+#[test]
+fn localized_number_ranges_preserve_precision_and_mark_sources() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (() => {
+         const nf=new Intl.NumberFormat("en-US",{style:"currency",currency:"USD",maximumFractionDigits:0});
+         const dec=new Intl.NumberFormat("en");
+         const errors=[];
+         for(const args of [[undefined,2],[2,NaN],[2,"a"]]){
+            try{dec.formatRange(...args)}catch(e){errors.push(e.name)}
+         }
+         return [nf.format(3.1),nf.formatRange(3,5),nf.formatRange(2.9,3.1),
+           nf.formatRangeToParts(3,5).map(x=>x.source),
+           nf.formatRangeToParts(1,1).map(x=>x.type),
+           dec.formatRange("987654321987654321","987654321987654322"),errors];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            "$3",
+            "$3 – $5",
+            "~$3",
+            ["startRange", "startRange", "shared", "endRange", "endRange"],
+            ["approximatelySign", "currency", "integer"],
+            "987,654,321,987,654,321–987,654,321,987,654,322",
+            ["TypeError", "RangeError", "RangeError"]
+        ])
+    );
+}
+
+#[test]
+fn legacy_format_receivers_survive_reentrant_native_calls_without_affecting_construction() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (() => {
+         const out=[];
+         for(const C of [Intl.NumberFormat,Intl.DateTimeFormat]){
+           const x=Object.create(C.prototype), y=Object.create(C.prototype);
+           const opts={get localeMatcher(){C.call(y,"en");try{C.call(y,"en")}catch(e){} return "lookup"}};
+           const own=C.call(x,"en",opts);
+           const symbol=Object.getOwnPropertySymbols(x)[0];
+           const desc=Object.getOwnPropertyDescriptor(x,symbol);
+           out.push([x===own,x.resolvedOptions().locale,typeof x.format,symbol.description,
+                     desc.enumerable,desc.configurable,desc.writable,desc.value instanceof C,
+                     new C("en")!==x, Object.getOwnPropertySymbols(y).length]);
+         }
+         return out;
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            [
+                true,
+                "en",
+                "function",
+                "IntlLegacyConstructedSymbol",
+                false,
+                false,
+                false,
+                true,
+                true,
+                1
+            ],
+            [
+                true,
+                "en",
+                "function",
+                "IntlLegacyConstructedSymbol",
+                false,
+                false,
+                false,
+                true,
+                true,
+                1
+            ]
+        ])
+    );
+}
+
+#[test]
+fn decimal_rounding_increment_keeps_its_power_of_ten() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (()=>[1,2,5,10,20,25,50,100,200,250,500,1000,2000,2500,5000].map(roundingIncrement =>
+            new Intl.NumberFormat("en",{maximumFractionDigits:0,roundingIncrement}).resolvedOptions().roundingIncrement))()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 2500, 5000
+        ])
+    );
+}
+
+#[test]
+fn significant_rounding_recomputes_the_decimal_exponent_after_carry() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (() => {
+         const nf=new Intl.NumberFormat("en",{useGrouping:false,minimumSignificantDigits:3,maximumSignificantDigits:3});
+         return [.0009999,.09999,.9999,9.999,99.99,999.9,999999.9,9.994].map(nf.format);
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            "0.00100", "0.100", "1.00", "10.0", "100", "1000", "1000000", "9.99"
+        ])
+    );
+}
+
+#[test]
+fn accounting_delimiters_and_compact_abbreviations_are_distinct_parts() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (() => {
+         const nf=new Intl.NumberFormat("en-US",{style:"currency",currency:"USD",currencySign:"accounting"});
+         const compact=new Intl.NumberFormat("de-DE",{notation:"compact"});
+         return [nf.formatToParts(-3).map(x=>x.type),nf.format(-3),compact.formatToParts(987654321).map(x=>x.type)];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            [
+                "literal", "currency", "integer", "decimal", "fraction", "literal"
+            ],
+            "($3.00)",
+            ["integer", "literal", "compact"]
+        ])
+    );
+}

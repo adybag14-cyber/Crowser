@@ -90,6 +90,11 @@ pub struct Vm {
     /// because we don't push a frame for them.
     pub(crate) native_active_function: Option<JsObject>,
 
+    /// Receiver passed to a built-in constructor invoked without new.
+    /// The native constructor's first argument is reserved for newTarget.
+    #[cfg(feature = "intl")]
+    pub(crate) native_constructor_receiver: JsValue,
+
     /// Number of nested host calls that re-enter the VM via `Context::run()`.
     ///
     /// This is incremented by high-level host entry points such as
@@ -427,6 +432,8 @@ impl Vm {
             pending_exception: None,
             runtime_limits: RuntimeLimits::default(),
             native_active_function: None,
+            #[cfg(feature = "intl")]
+            native_constructor_receiver: JsValue::undefined(),
             host_call_depth: 0,
             shadow_stack: ShadowStack::default(),
             #[cfg(feature = "trace")]

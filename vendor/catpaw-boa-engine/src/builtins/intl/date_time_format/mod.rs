@@ -201,7 +201,11 @@ impl BuiltInConstructor for DateTimeFormat {
         // ChainDateTimeFormat ( dateTimeFormat, newTarget, this )
         // <https://tc39.es/ecma402/#sec-chaindatetimeformat>
 
-        let this = context.vm.stack.get_this(context.vm.frame());
+        let this = if new_target.is_undefined() {
+            context.vm.native_constructor_receiver.clone()
+        } else {
+            JsValue::undefined()
+        };
         let Some(this_obj) = this.as_object() else {
             return Ok(date_time_format.into());
         };
@@ -777,9 +781,16 @@ pub(crate) fn create_date_time_format(
 
     // An explicit hour12 wins over hourCycle. Keep the chosen value for
     // both the formatter and resolvedOptions, including a locale hc key.
-    let requested_hours = hour_12.map(|ampm| {
-        if ampm { IcuHourCycle::H12 } else { IcuHourCycle::H23 }
-    }).or(preferences.hour_cycle).or(intl_options.preferences.hour_cycle);
+    let requested_hours = hour_12
+        .map(|ampm| {
+            if ampm {
+                IcuHourCycle::H12
+            } else {
+                IcuHourCycle::H23
+            }
+        })
+        .or(preferences.hour_cycle)
+        .or(intl_options.preferences.hour_cycle);
     intl_options.preferences.hour_cycle = requested_hours;
     if intl_options.preferences.hour_cycle.is_none() {
         intl_options.preferences.hour_cycle = IcuHourCycle::try_from(

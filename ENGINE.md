@@ -1127,3 +1127,7 @@ Intl.DisplayNames uses ICU to label scripts, languages and territories. A separa
 ### Compression streams
 
 The stream classes use a separate native codec per TransformStream. Crowser snapshots input before invoking page callbacks. The decoder can deliver valid bytes before signaling an error, and both sides surface out-of-range output as a stream error. A single transform can produce up to 64 MiB of output. Brotli accepts RFC 7932 window sizes. The large-window extension is excluded. Inputs may be ordinary ArrayBuffers or views. Text decoding handles detached buffers as empty chunks.
+
+### Number formatting and legacy receivers
+
+Locale patterns supply nonfinite labels, exponent separators, percent positions and range punctuation. The native renderer handles engineering and scientific exponents, numeric range parts, custom currency precision and decimal carry. A constructor called as an ordinary function can observe its actual receiver without relying on the outer frame. The receiver is restored after reentrant calls. Unit coverage, alternate numbering systems, and some compact and range formatting combinations still need work.

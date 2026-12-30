@@ -382,7 +382,14 @@ pub(crate) fn native_function_call(
         .replace(this_function_object);
 
     let result = if constructor.is_some() {
-        function.call(&JsValue::undefined(), &args, context)
+        #[cfg(feature = "intl")]
+        let outer_receiver = std::mem::replace(&mut context.vm.native_constructor_receiver, this);
+        let result = function.call(&JsValue::undefined(), &args, context);
+        #[cfg(feature = "intl")]
+        {
+            context.vm.native_constructor_receiver = outer_receiver;
+        }
+        result
     } else {
         function.call(&this, &args, context)
     }
