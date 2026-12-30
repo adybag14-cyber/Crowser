@@ -606,8 +606,10 @@ fn encode_png(img: RgbaImage, transparent: bool) -> Result<Vec<u8>> {
             // filtered row y into raw[dst_off..dst_off + out_stride] never
             // overlaps unread source rows y..h.
             for (dst, px) in cur
-                .chunks_exact_mut(3)
-                .zip(raw[src_off..src_off + src_stride].chunks_exact(4))
+                .as_chunks_mut::<3>()
+                .0
+                .iter_mut()
+                .zip(raw[src_off..src_off + src_stride].as_chunks::<4>().0.iter())
             {
                 dst[0] = px[0];
                 dst[1] = px[1];
