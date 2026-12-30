@@ -330,7 +330,7 @@ fn set_property_by_name_set_inline_cache_on_property_load() -> JsResult<()> {
     let (function, code) = get_codeblock(&function).unwrap();
 
     assert_eq!(code.ic.len(), 1);
-    assert_eq!(code.ic[0].entries.borrow().len(), 0);
+    assert_eq!(code.ic[0].weak_count(), 0);
 
     let o = ObjectInitializer::new(context)
         .property(js_string!("test"), 0, Attribute::all())
@@ -339,9 +339,14 @@ fn set_property_by_name_set_inline_cache_on_property_load() -> JsResult<()> {
 
     function.call(&JsValue::undefined(), &[o.clone().into()], context)?;
 
-    assert_eq!(code.ic[0].entries.borrow().len(), 1);
+    assert_eq!(code.ic[0].weak_count(), 1);
     assert_eq!(
-        code.ic[0].entries.borrow()[0]
+        code.ic[0]
+            .extra
+            .borrow()
+            .as_ref()
+            .expect("weak shape cache")
+            .entries[0]
             .shape
             .upgrade()
             .unwrap()
@@ -359,7 +364,7 @@ fn get_property_by_name_set_inline_cache_on_property_load() -> JsResult<()> {
     let (function, code) = get_codeblock(&function).unwrap();
 
     assert_eq!(code.ic.len(), 1);
-    assert_eq!(code.ic[0].entries.borrow().len(), 0);
+    assert_eq!(code.ic[0].weak_count(), 0);
 
     let o = ObjectInitializer::new(context)
         .property(js_string!("test"), 0, Attribute::all())
@@ -368,9 +373,14 @@ fn get_property_by_name_set_inline_cache_on_property_load() -> JsResult<()> {
 
     function.call(&JsValue::undefined(), &[o.clone().into()], context)?;
 
-    assert_eq!(code.ic[0].entries.borrow().len(), 1);
+    assert_eq!(code.ic[0].weak_count(), 1);
     assert_eq!(
-        code.ic[0].entries.borrow()[0]
+        code.ic[0]
+            .extra
+            .borrow()
+            .as_ref()
+            .expect("weak shape cache")
+            .entries[0]
             .shape
             .upgrade()
             .unwrap()
@@ -388,7 +398,7 @@ fn test_polymorphic_inline_cache() -> JsResult<()> {
     let (function, code) = get_codeblock(&function).unwrap();
 
     assert_eq!(code.ic.len(), 1);
-    assert_eq!(code.ic[0].entries.borrow().len(), 0);
+    assert_eq!(code.ic[0].weak_count(), 0);
     assert!(!code.ic[0].megamorphic.get());
 
     let shapes = vec![
@@ -413,7 +423,7 @@ fn test_polymorphic_inline_cache() -> JsResult<()> {
         function.call(&JsValue::undefined(), &[o.clone().into()], context)?;
     }
 
-    assert_eq!(code.ic[0].entries.borrow().len(), 4);
+    assert_eq!(code.ic[0].weak_count(), 4);
     assert!(!code.ic[0].megamorphic.get());
 
     Ok(())
@@ -451,7 +461,7 @@ fn test_megamorphic_inline_cache() -> JsResult<()> {
         function.call(&JsValue::undefined(), &[o.clone().into()], context)?;
     }
 
-    assert_eq!(code.ic[0].entries.borrow().len(), 0);
+    assert_eq!(code.ic[0].weak_count(), 0);
     assert!(code.ic[0].megamorphic.get());
 
     // Regression check: repeated miss should remain empty
@@ -460,8 +470,77 @@ fn test_megamorphic_inline_cache() -> JsResult<()> {
         .property(js_string!("test"), 1, Attribute::all())
         .build();
     function.call(&JsValue::undefined(), &[o6.clone().into()], context)?;
-    assert_eq!(code.ic[0].entries.borrow().len(), 0);
+    assert_eq!(code.ic[0].weak_count(), 0);
     assert!(code.ic[0].megamorphic.get());
 
+    Ok(())
+}
+
+#[test]
+fn packed_data_slot_is_lossless_and_declines_unsupported_entries() {
+    use super::{DataSlot, Slot};
+    let mut slot = Slot {
+        index: DataSlot::LIMIT - 1,
+        attributes: SlotAttributes::WRITABLE | SlotAttributes::ENUMERABLE | SlotAttributes::FOUND,
+    };
+    let packed = DataSlot::new(u32::MAX, slot).unwrap();
+    assert_eq!(packed.layout, u32::MAX);
+    assert_eq!(packed.unpack(), slot);
+    assert!(DataSlot::new(0, slot).is_none());
+    slot.index += 1;
+    assert!(DataSlot::new(1, slot).is_none());
+    slot.index = 3;
+    for flag in [
+        SlotAttributes::GET,
+        SlotAttributes::SET,
+        SlotAttributes::PROTOTYPE,
+    ] {
+        let special = super::Slot {
+            attributes: flag,
+            ..slot
+        };
+        assert!(DataSlot::new(1, special).is_none());
+    }
+    assert_eq!(std::mem::size_of::<DataSlot>(), 8);
+    assert!(std::mem::size_of::<super::InlineCache>() <= 64);
+}
+
+#[test]
+fn immutable_receivers_do_not_allocate_weak_records() -> JsResult<()> {
+    let context = &mut Context::default();
+    let read = context.eval(Source::from_bytes("(o => o.test)"))?;
+    let (read, code) = get_codeblock(&read).unwrap();
+    let ic = &code.ic[0];
+    for (index, src) in [
+        "({test:1})",
+        "({a:0,test:2})",
+        "({b:0,test:3})",
+        "({d:0,e:0,test:4})",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let o = context.eval(Source::from_bytes(src))?;
+        let v = read.call(&JsValue::undefined(), std::slice::from_ref(&o), context)?;
+        assert_eq!(v.as_number(), Some((index + 1) as f64));
+        let obj = o.as_object().unwrap();
+        let object = obj.borrow();
+        let shape = object.shape();
+        assert_ne!(shape.shared_layout_id(), 0);
+        let cached = ic.own_data(shape).expect("immutable data slot");
+        let actual = shape.lookup(&js_string!("test").into()).unwrap();
+        assert_eq!(cached.index, actual.index);
+        assert_eq!(
+            cached
+                .attributes
+                .difference(SlotAttributes::INLINE_CACHE_BITS),
+            actual
+                .attributes
+                .difference(SlotAttributes::INLINE_CACHE_BITS)
+        );
+        assert_eq!(ic.direct_count(), index + 1);
+        assert!(ic.extra.borrow().is_none());
+        assert!(!ic.megamorphic.get());
+    }
     Ok(())
 }

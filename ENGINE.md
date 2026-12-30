@@ -1249,3 +1249,7 @@ The Rust bindings install getters by SVG interface and defer loading the value c
 The page clock feeds independently pausable SVG timelines. One sample combines supported numeric, color and geometry values in begin-time order and retains fractional colors through additive layers. The private presentation copy contains only elements with active changes. Geometry queries, computed properties, animated DOM values and inline SVG rasterization use these samples. Changes never enter the author attribute journal. XML serialization and selectors continue to see authored values. A document that has never created a supported animation skips sampling. Tests exercise repeat boundaries, frozen values, time travel and static image equivalence.
 
 This is partial SMIL support. Event-based timing, complex pacing, path interpolation, animated CSS cascade interactions and nested viewport conversion remain incomplete.
+
+### Compact property lookup storage
+
+Each immutable data slot pairs a non-recycled layout ID with a 24-bit property offset and the original eight attribute bits. A zero ID, oversized offset, prototype hit or accessor cannot enter this representation. Up to four layouts can be remembered. More dynamic sites preserve two data slots and use checked lookup for the remaining cases. Optional storage for weak entries and prototype paths is created on demand. The lookup cache never retains a receiver or property value.

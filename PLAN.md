@@ -1087,3 +1087,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Implement native SVG time control and sampled animation for live values, geometry and screenshots. Compare upstream types and animation pilots and five static scene renders.
 
 - [x] Recheck the optimized VM and nested layout together with two alternating Crowser comparisons, current external controls, full browser-tree PSS and unaltered application tests.
+
+- [x] Reduce storage at JavaScript property sites and exercise changing layouts, missing names, inherited setters, proxy receivers and field offsets.

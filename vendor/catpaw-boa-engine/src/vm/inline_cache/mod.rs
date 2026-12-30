@@ -103,29 +103,56 @@ impl Addition {
     }
 }
 
+/// Own data layouts are immutable and have non-recycled, nonzero IDs.
+/// A direct hit needs no address hint, object, or weak reference. If the
+/// slot cannot be represented exactly, the ordinary weak cache handles it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct DataSlot {
+    layout: u32,
+    packed: u32,
+}
+impl DataSlot {
+    const LIMIT: u32 = 1 << 24;
+    fn new(layout: u32, slot: Slot) -> Option<Self> {
+        (layout != 0
+            && slot.index < Self::LIMIT
+            && !slot.attributes.contains(SlotAttributes::PROTOTYPE)
+            && !slot.attributes.is_accessor_descriptor())
+        .then_some(Self {
+            layout,
+            packed: slot.index | (u32::from(slot.attributes.bits()) << 24),
+        })
+    }
+    #[inline(always)]
+    fn unpack(self) -> Slot {
+        Slot {
+            index: self.packed & (Self::LIMIT - 1),
+            attributes: SlotAttributes::from_bits_retain((self.packed >> 24) as u8),
+        }
+    }
+}
+
+/// Nothing in a direct data slot needs tracing. A site with only those
+/// hits never has to allocate a weak shape record or a prototype path.
+#[derive(Clone, Debug, Trace, Finalize, Default)]
+struct Extra {
+    entries: ThinVec<CacheEntry>,
+    path: Option<Box<PrototypePath>>,
+    addition: Option<Box<Addition>>,
+}
+
 /// An inline cache entry for a property access.
 #[derive(Clone, Debug, Trace, Finalize)]
 pub(crate) struct InlineCache {
     /// The property that is accessed.
     pub(crate) name: JsString,
 
-    /// Last ordinary own data slot. The stamp contains no pointer or value.
+    /// Most sites read or write a single unchanging data-property layout.
     #[unsafe_ignore_trace]
-    direct: Cell<Option<(std::num::NonZeroU32, Slot)>>,
-
-    /// Keep a second immutable layout local for alternating receivers.
+    data: [Cell<DataSlot>; PIC_CAPACITY],
+    extra: GcRefCell<Option<Box<Extra>>>,
     #[unsafe_ignore_trace]
-    alternate: Cell<Option<(std::num::NonZeroU32, Slot)>>,
-
-    /// Cold sites have no entries. Grow the weak guards on demand rather
-    /// than embedding space for four guards in every compiled access site.
-    pub(crate) entries: GcRefCell<ThinVec<CacheEntry>>,
-
-    /// Stop adding weak entries after this access site becomes megamorphic.
-    #[unsafe_ignore_trace]
-    pub(crate) megamorphic: Cell<bool>,
-    path: GcRefCell<Option<Box<PrototypePath>>>,
-    addition: GcRefCell<Option<Box<Addition>>>,
+    megamorphic: Cell<bool>,
     #[unsafe_ignore_trace]
     path_changes: Cell<u8>,
 }
@@ -133,29 +160,52 @@ pub(crate) struct InlineCache {
 impl fmt::Display for InlineCache {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "(name:{} entries:", self.name.display_escaped())?;
-
         if self.megamorphic.get() {
             return write!(f, "(megamorphic))");
         }
-
-        let entries = self.entries.borrow();
-        let entries = entries.iter().map(|e| e.shape.to_addr_usize()).format(", ");
-
-        write!(f, "({entries:#x}))")
+        let extra = self.extra.borrow();
+        let weak = extra
+            .iter()
+            .flat_map(|e| e.entries.iter().map(|e| e.shape.to_addr_usize()));
+        let ids = self
+            .data
+            .iter()
+            .map(|v| v.get().layout)
+            .filter(|&id| id != 0);
+        write!(
+            f,
+            "(layouts [{}] weak [{:#x}]))",
+            ids.format(", "),
+            weak.format(", ")
+        )
     }
 }
-
 impl InlineCache {
     pub(crate) fn new(name: JsString) -> Self {
         Self {
             name,
-            direct: Cell::new(None),
-            alternate: Cell::new(None),
-            entries: GcRefCell::new(ThinVec::new()),
+            data: Default::default(),
+            extra: GcRefCell::new(None),
             megamorphic: Cell::new(false),
-            path: GcRefCell::new(None),
-            addition: GcRefCell::new(None),
             path_changes: Cell::new(0),
+        }
+    }
+    #[inline]
+    fn weak_count(&self) -> usize {
+        self.extra.borrow().as_ref().map_or(0, |e| e.entries.len())
+    }
+    #[inline]
+    fn direct_count(&self) -> usize {
+        self.data.iter().take_while(|s| s.get().layout != 0).count()
+    }
+    fn become_megamorphic(&self) {
+        self.megamorphic.set(true);
+        if let Some(extra) = self.extra.borrow_mut().as_mut() {
+            extra.entries = ThinVec::new();
+        }
+        // Keep two direct slots for a subsequent stable phase.
+        for item in &self.data[2..] {
+            item.set(DataSlot::default());
         }
     }
 
@@ -167,7 +217,11 @@ impl InlineCache {
         if !shape.is_shared() {
             return None;
         }
-        if let Some(guard) = self.addition.borrow().as_ref()
+        if let Some(guard) = self
+            .extra
+            .borrow()
+            .as_ref()
+            .and_then(|e| e.addition.as_deref())
             && guard.source.matches(shape)
             && guard.parents_match(shape)
             && let Some(result) = guard.destination.upgrade()
@@ -204,7 +258,10 @@ impl InlineCache {
                     | SlotAttributes::ENUMERABLE,
             });
         if target.is_shared() {
-            *self.addition.borrow_mut() = Some(Box::new(Addition {
+            self.extra
+                .borrow_mut()
+                .get_or_insert_with(Default::default)
+                .addition = Some(Box::new(Addition {
                 source: LayoutGuard::capture(shape),
                 parents,
                 destination: (&target).into(),
@@ -249,7 +306,10 @@ impl InlineCache {
             }
             current = shape.prototype();
         };
-        *self.path.borrow_mut() = Some(Box::new(PrototypePath {
+        self.extra
+            .borrow_mut()
+            .get_or_insert_with(Default::default)
+            .path = Some(Box::new(PrototypePath {
             base: LayoutGuard::capture(base),
             parents,
             slot,
@@ -261,8 +321,8 @@ impl InlineCache {
     /// accessor, missing setter or exotic parent needs the full operation.
     /// No object borrow is held while invoking the returned function.
     pub(crate) fn inherited_setter(&self, object: &JsObject, shape: &Shape) -> Option<JsObject> {
-        let cache = self.path.borrow();
-        let path = cache.as_ref()?;
+        let cache = self.extra.borrow();
+        let path = cache.as_ref()?.path.as_deref()?;
         let slot = path.slot?;
         if !slot.attributes.has_set() || !path.base.matches(shape) || !object.ordinary_set_path() {
             return None;
@@ -294,8 +354,8 @@ impl InlineCache {
     /// Return a fresh data value or getter, never invoke JS with a live
     /// borrow. The receiver can share its shape with an exotic object.
     pub(crate) fn read_path(&self, object: &JsObject, shape: &Shape) -> Option<(JsValue, bool)> {
-        let cached = self.path.borrow();
-        let path = cached.as_ref()?;
+        let cached = self.extra.borrow();
+        let path = cached.as_ref()?.path.as_deref()?;
         if !path.base.matches(shape) || !object.ordinary_name_lookup() {
             return None;
         }
@@ -339,23 +399,40 @@ impl InlineCache {
         None
     }
 
-    #[inline]
-    fn remember_data(&self, shape: &Shape, slot: Slot) {
-        if !slot.attributes.contains(SlotAttributes::PROTOTYPE)
-            && !slot.attributes.is_accessor_descriptor()
-            && let Some(id) = std::num::NonZeroU32::new(shape.shared_layout_id())
+    fn remember_data(&self, shape: &Shape, slot: Slot) -> bool {
+        let Some(data) = DataSlot::new(shape.shared_layout_id(), slot) else {
+            return false;
+        };
+        // Do not charge repeated calls for the same layout against capacity.
+        let mut index = self
+            .data
+            .iter()
+            .position(|x| {
+                let old = x.get();
+                old.layout == data.layout || old.layout == 0
+            })
+            .unwrap_or(PIC_CAPACITY);
+        if !self.megamorphic.get()
+            && (index == PIC_CAPACITY
+                || (self.data[index].get().layout == 0
+                    && index + self.weak_count() >= PIC_CAPACITY))
         {
-            if self.direct.get().is_some_and(|(saved, _)| saved != id) {
-                self.alternate.set(self.direct.get());
-            }
-            self.direct.set(Some((id, slot)));
+            self.become_megamorphic();
         }
+        if self.megamorphic.get() {
+            index = index.min(1);
+        }
+        for i in (1..=index).rev() {
+            self.data[i].set(self.data[i - 1].get());
+        }
+        self.data[0].set(data);
+        true
     }
 
     pub(crate) fn set(&self, shape: &Shape, slot: Slot) {
         if self.megamorphic.get() {
-            // Shared own-data layouts are immutable. The two stamps hold
-            // no heap references and can still cover a later stable phase.
+            // Immutable stamps hold no heap references. Two can
+            // still cover a later stable phase.
             // Prototype, unique and accessor cases keep using full lookup.
             self.remember_data(shape, slot);
             return;
@@ -371,15 +448,18 @@ impl InlineCache {
         if slot.attributes.is_accessor_descriptor() && !self.valid_slot(shape, slot) {
             return;
         }
-        self.remember_data(shape, slot);
-        let mut entries = self.entries.borrow_mut();
+        if self.remember_data(shape, slot) {
+            return;
+        }
+        let mut extra = self.extra.borrow_mut();
+        let entries = &mut extra.get_or_insert_with(Default::default).entries;
         let address = shape.to_addr_usize();
         entries.retain(|entry| entry.address != address && entry.shape.is_live());
 
         // Add a new entry if there's space.
-        if entries.len() == PIC_CAPACITY {
-            self.megamorphic.set(true);
-            *entries = ThinVec::new();
+        if entries.len() + self.direct_count() >= PIC_CAPACITY {
+            drop(extra);
+            self.become_megamorphic();
         } else {
             entries.reserve_exact(1);
             entries.push(CacheEntry {
@@ -412,20 +492,21 @@ impl InlineCache {
         })
     }
 
-    /// Only the two immutable own-data stamps can be used without a
-    /// prototype walk or getter call. Zero never matches a saved layout.
+    /// The zero ID denotes unversioned layouts, never a hit.
     #[inline(always)]
     pub(crate) fn own_data(&self, shape: &Shape) -> Option<Slot> {
-        let layout = shape.shared_layout_id();
-        if let Some((id, slot)) = self.direct.get()
-            && id.get() == layout
-        {
-            return Some(slot);
+        let id = shape.shared_layout_id();
+        if id == 0 {
+            return None;
         }
-        if let Some((id, slot)) = self.alternate.get()
-            && id.get() == layout
-        {
-            return Some(slot);
+        for item in &self.data {
+            let entry = item.get();
+            if entry.layout == id {
+                return Some(entry.unpack());
+            }
+            if entry.layout == 0 {
+                return None;
+            }
         }
         None
     }
@@ -447,8 +528,10 @@ impl InlineCache {
             return None;
         }
         let address = shape.to_addr_usize();
-        let entries = self.entries.borrow();
-        let entry = entries
+        let extra = self.extra.borrow();
+        let entry = extra
+            .as_ref()?
+            .entries
             .iter()
             .find(|e| e.address == address && e.shape.is_live())?;
         let slot = entry.slot;
@@ -457,7 +540,8 @@ impl InlineCache {
         {
             return None;
         }
-        self.remember_data(shape, slot);
+        // These are accessors, inherited or unversioned slots, or data
+        // slots whose indices exceed the compact representation.
         Some((shape, slot))
     }
 }

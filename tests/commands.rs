@@ -21568,3 +21568,64 @@ fn svg_animations_resolve_length_axes_colors_and_add_before_rounding() {
         ])
     );
 }
+
+#[test]
+fn property_cache_distinguishes_layouts_descriptors_and_late_accessors() {
+    let actual = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><title>shape reuse</title>",
+        "--script",
+        r#"(()=>{
+      "use strict";
+      const read=o=>o.amount;
+      const write=(o,x)=>{o.amount=x;return o.amount};
+      const shapes=[{amount:1},{a:0,amount:2},{b:0,c:0,amount:3},{d:0,amount:4}];
+      let sum=0;
+      for(let n=0;n<160;n++)sum+=read(shapes[n%4]);
+      for(let n=0;n<160;n++)write(shapes[n%4],n);
+      const out=[sum,shapes.map(read)];
+      const base={amount:500};
+      const inherited=Object.create(base);
+      out.push(read(inherited));
+      const calls=[];
+      Object.defineProperty(base,"amount",{configurable:true,
+        get(){calls.push("get");return this.s||501},
+        set(v){calls.push("set");this.s=v;}
+      });
+      out.push(write(inherited,99));
+      const saved=shapes[2];
+      Object.defineProperty(saved,"amount",{value:-5,writable:false});
+      try {write(saved,4)}catch(e){out.push(e.name)}
+      out.push(read(saved));
+      delete saved.amount;
+      Object.setPrototypeOf(saved,base);
+      out.push(read(saved),calls);
+      Object.defineProperty(saved,"amount",{value:12,configurable:true});
+      out.push(read(saved),read(shapes[1]));
+      for(let i=0;i<100;i++){
+        const rec={["p"+i]:i,amount:i+1};
+        if(read(rec)!==i+1||write(rec,i+4)!==i+4)throw Error("late layout");
+      }
+      const proxy=new Proxy({amount:8},{get(t,k,r){return Reflect.get(t,k,r)*3;}});
+      out.push(read(proxy));
+      return out;
+    })()"#,
+    ]);
+    assert_eq!(
+        actual,
+        json!([
+            400,
+            [156, 157, 158, 159],
+            500,
+            99,
+            "TypeError",
+            -5,
+            501,
+            ["set", "get", "get"],
+            12,
+            157,
+            24
+        ])
+    );
+}
