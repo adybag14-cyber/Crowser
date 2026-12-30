@@ -18541,3 +18541,120 @@ fn supported_values_match_currency_names_and_canonical_unicode_extensions() {
         ])
     );
 }
+
+#[test]
+fn stream_compression_decodes_across_views_split_inputs_and_empty_chunks() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (async()=>{
+         async function pipe(stream, chunks) {
+           const reader=stream.readable.getReader(),writer=stream.writable.getWriter();
+           const reading=(async()=>{
+             const parts=[];let size=0;
+             for (;;) {
+               const {value,done}=await reader.read();if(done)break;
+               if(!(value instanceof Uint8Array))throw Error("not a byte view");
+               parts.push(value);size+=value.length;
+             }
+             const out=new Uint8Array(size);let offset=0;
+             for(const value of parts){out.set(value,offset);offset+=value.length}
+             return out;
+           })();
+           for (const chunk of chunks) await writer.write(chunk);
+           await writer.close();
+           return reading;
+         }
+         const results=[];
+         const text="split € and 🐈 ".repeat(40);
+         const bytes=new TextEncoder().encode(text);
+         for(const f of ["deflate","deflate-raw","gzip","brotli"]){
+           const encoded=await pipe(new CompressionStream(f),[new Uint8Array(0),bytes.subarray(0,9),new DataView(bytes.buffer,9)]);
+           const decoded=await pipe(new DecompressionStream(f),[encoded.slice(0,1).buffer,encoded.subarray(1,4),encoded.subarray(4)]);
+           results.push([encoded.length>0&&encoded.length<bytes.length,new TextDecoder().decode(decoded)===text]);
+         }
+         return results;
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([[true, true], [true, true], [true, true], [true, true]])
+    );
+}
+
+#[test]
+fn compression_rejects_corruption_and_extra_members_after_delivering_valid_prefix() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (async()=>{
+         const compressed=Uint8Array.fromHex("789ccb48cdc9c90700062c0215");
+         async function unpack(bytes){
+           const stream=new DecompressionStream("deflate");
+           const writer=stream.writable.getWriter(), reader=stream.readable.getReader();
+           let value="";
+           const output=(async()=>{
+             try{for(;;){
+               const {done,value:part}=await reader.read();if(done)return [value,"ok"];
+               value+=new TextDecoder().decode(part);
+             }}catch(e){return [value,e.name]}
+           })();
+           try{await writer.write(bytes);await writer.close()}catch(e){}
+           return await output;
+         }
+         const ok=await unpack(compressed);
+         const extra=await unpack(Uint8Array.of(...compressed,1));
+         const short=await unpack(compressed.subarray(0,9));
+         const bad=compressed.slice();bad[bad.length-1]^=1;
+         const corrupt=await unpack(bad);
+         const type=[];
+         for(const f of [()=>new DecompressionStream("GZIP"),()=>new CompressionStream(),()=>CompressionStream("gzip"),
+                         ()=>Object.getOwnPropertyDescriptor(CompressionStream.prototype,"readable").get.call(new DecompressionStream("gzip"))]){
+           try{f();type.push(false)}catch(e){type.push(e.name)}
+         }
+         return [ok,extra,short[1],corrupt[1],type];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            ["hello", "ok"],
+            ["hello", "TypeError"],
+            "TypeError",
+            "TypeError",
+            ["TypeError", "TypeError", "TypeError", "TypeError"]
+        ])
+    );
+}
+
+#[test]
+fn transferred_decoder_chunks_do_not_emit_spurious_text() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (async()=>{
+         const b=new ArrayBuffer(3),view=new Uint8Array(b,1,1);
+         b.transfer();
+         const d=new TextDecoderStream();
+         const writer=d.writable.getWriter(), reader=d.readable.getReader();
+         const pending=reader.read();
+         await writer.write(view);await writer.write(b);
+         await writer.write(Uint8Array.of(90));await writer.close();
+         const result=await pending;
+         return [result.value,(await reader.read()).done,new TextDecoder().decode(view)];
+        })()
+    "###,
+    ]);
+    assert_eq!(result, json!(["Z", true, ""]));
+}

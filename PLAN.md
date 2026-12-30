@@ -997,3 +997,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Reproduce the region and script preferences from pinned Unicode archives and test canonicalization, subdivision overrides, text direction and week information.
 
 - [x] Add local labels, validate generated data twice, compare the complete DisplayNames selection and recheck immutable buffers with an optimized binary.
+
+- [x] Run all four compression formats across split views and empty chunks. Verify trailing data and damaged streams fail, and transferred text inputs produce no output.

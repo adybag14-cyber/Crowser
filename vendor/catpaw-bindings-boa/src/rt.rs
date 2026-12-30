@@ -36,6 +36,8 @@ use catpaw_web::{Cx, PageState};
 use crate::host::BoaHost;
 #[path = "attribute_node.rs"]
 mod attribute_node;
+#[path = "compression.rs"]
+mod compression;
 #[path = "indexed_db.rs"]
 mod indexed_db;
 #[path = "internals.rs"]
@@ -1596,7 +1598,7 @@ fn array_buffer_bytes(buffer: &JsValue) -> Option<Vec<u8>> {
     buffer.data().map(|d| d.to_vec())
 }
 
-fn view_bytes<const ALLOW_SHARED: bool>(
+fn view_bytes<const DECODER: bool>(
     buffer: &JsValue,
     offset: usize,
     length: usize,
@@ -1606,7 +1608,7 @@ fn view_bytes<const ALLOW_SHARED: bool>(
         .as_object()
         .ok_or_else(|| type_error("Expected a buffer"))?;
     let bounds = || type_error("The view is out of bounds");
-    if ALLOW_SHARED
+    if DECODER
         && let Ok(shared) =
             boa_engine::object::builtins::JsSharedArrayBuffer::from_object(obj.clone())
     {
@@ -1614,7 +1616,13 @@ fn view_bytes<const ALLOW_SHARED: bool>(
     }
     // Avoid copying an entire backing store to extract a small subarray.
     let buffer = JsArrayBuffer::from_object(obj)?;
-    let bytes = buffer.data().ok_or_else(|| type_error("Detached buffer"))?;
+    let Some(bytes) = buffer.data() else {
+        return if DECODER {
+            Ok(Vec::new())
+        } else {
+            Err(type_error("Detached buffer"))
+        };
+    };
     bytes.get(range).map(<[u8]>::to_vec).ok_or_else(bounds)
 }
 
@@ -1637,29 +1645,33 @@ pub fn decoder_input(v: &JsValue, ctx: &mut Context) -> JsResult<Vec<u8>> {
     read_buffer::<true>(v, ctx)
 }
 
-fn read_buffer<const ALLOW_SHARED: bool>(v: &JsValue, ctx: &mut Context) -> JsResult<Vec<u8>> {
+fn read_buffer<const DECODER: bool>(v: &JsValue, ctx: &mut Context) -> JsResult<Vec<u8>> {
     let not_a_buffer = || type_error("The value is not an ArrayBuffer or an ArrayBufferView");
     let obj = v.as_object().ok_or_else(not_a_buffer)?;
-    if ALLOW_SHARED
+    if DECODER
         && let Ok(shared) =
             boa_engine::object::builtins::JsSharedArrayBuffer::from_object(obj.clone())
     {
         return Ok(shared.to_vec());
     }
     if JsArrayBuffer::from_object(obj.clone()).is_ok() {
-        return array_buffer_bytes(v).ok_or_else(|| type_error("The ArrayBuffer is detached"));
+        let bytes = array_buffer_bytes(v);
+        if DECODER {
+            return Ok(bytes.unwrap_or_default());
+        }
+        return bytes.ok_or_else(|| type_error("The ArrayBuffer is detached"));
     }
     if let Ok(view) = JsTypedArray::from_object(obj.clone()) {
         let buffer = view.buffer(ctx)?;
         let offset = view.byte_offset(ctx)?;
         let length = view.byte_length(ctx)?;
-        return view_bytes::<ALLOW_SHARED>(&buffer, offset, length);
+        return view_bytes::<DECODER>(&buffer, offset, length);
     }
     if let Ok(view) = JsDataView::from_object(obj) {
         let buffer = view.buffer(ctx)?;
         let offset = view.byte_offset(ctx)? as usize;
         let length = view.byte_length(ctx)? as usize;
-        return view_bytes::<ALLOW_SHARED>(&buffer, offset, length);
+        return view_bytes::<DECODER>(&buffer, offset, length);
     }
     Err(not_a_buffer())
 }
@@ -7377,6 +7389,9 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
                     &[read.into()],
                 )?
             }
+            "CompressionStream" | "DecompressionStream" => {
+                return compression::constructor(ctx, key);
+            }
             "TextEncoderStream" | "TextDecoderStream" => {
                 let exports = ctx
                     .eval(boa_engine::Source::from_bytes(include_str!(
@@ -7514,7 +7529,11 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
     let initializer = if key != "indexedDB" && indexed_db::NAMES.contains(&key)
         || matches!(
             key,
-            "WebAssembly" | "TextEncoderStream" | "TextDecoderStream"
+            "WebAssembly"
+                | "TextEncoderStream"
+                | "TextDecoderStream"
+                | "CompressionStream"
+                | "DecompressionStream"
         ) {
         getter.deferred_global()
     } else {
@@ -7672,6 +7691,8 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
     }
     lazy_builtin(ctx, "Origin");
     lazy_builtin(ctx, "EventSource");
+    lazy_builtin(ctx, "CompressionStream");
+    lazy_builtin(ctx, "DecompressionStream");
     lazy_builtin(ctx, "TextEncoderStream");
     lazy_builtin(ctx, "TextDecoderStream");
     lazy_builtin(ctx, "WebAssembly");

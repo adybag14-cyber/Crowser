@@ -1123,3 +1123,7 @@ The native Intl.Locale methods expose calendars, collations, hour cycles, number
 ### Localized label data
 
 Intl.DisplayNames uses ICU to label scripts, languages and territories. A separate compiled CLDR table supplies localized currency, calendar and date-field labels for 766 locale identifiers. Each formatter decodes only its own category and locale, with identical data blocks shared on disk and a bounded weak cache for live maps. The 670,312-byte payload embeds in the executable. Regeneration validates the three archive digests and CLDR licenses. The currency list includes historical names exposed by the same source.
+
+### Compression streams
+
+The stream classes use a separate native codec per TransformStream. Crowser snapshots input before invoking page callbacks. The decoder can deliver valid bytes before signaling an error, and both sides surface out-of-range output as a stream error. A single transform can produce up to 64 MiB of output. Brotli accepts RFC 7932 window sizes. The large-window extension is excluded. Inputs may be ordinary ArrayBuffers or views. Text decoding handles detached buffers as empty chunks.

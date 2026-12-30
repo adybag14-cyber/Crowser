@@ -72,3 +72,13 @@ features = ["std", "validate", "stable", "portable-dispatch", "extra-checks", "m
 version = "=0.228.0"
 default-features = false
 features = ["validate", "features", "simd"]
+
+[dependencies.flate2]
+version = "1"
+features = ["zlib-rs"]
+
+[dependencies.brotli]
+version = "9"
+
+[dependencies.brotli-decompressor]
+version = "6"
