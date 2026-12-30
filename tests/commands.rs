@@ -24362,3 +24362,50 @@ fn temporal_locale_methods_format_own_slots_and_observe_option_order() {
         ])
     );
 }
+
+#[test]
+fn repeated_formatter_construction_keeps_timezones_and_getters_independent() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(()=>{
+ const trace=[];
+ const options={
+  get timeZone(){trace.push("tz");return this.zone},
+  get hour(){trace.push("h");return "2-digit"},
+  get minute(){trace.push("m");return "2-digit"},
+  hourCycle:"h23",zone:"UTC"
+ };
+ const a=new Intl.DateTimeFormat("en-GB",options);
+ options.zone="+04:00";
+ const b=new Intl.DateTimeFormat("en-GB",options), c=new Intl.DateTimeFormat("en-GB",options);
+ const at=Date.UTC(2026,1,20,8,12,9);
+ const saved=a.format;
+ const values=[saved(at),b.format(at),c.format(at),a.format!==b.format,b.format!==c.format,a.format===saved,trace.join(",")];
+ for(const tag of ["ja","fr","ko","zh","ar","it","es","de","ru","nl","sv","pl"]){
+  new Intl.DateTimeFormat(tag,{dateStyle:"full",timeZone:"UTC"}).format(at);
+ }
+ values.push(saved(at),b.format(at),new Intl.DateTimeFormat("en-GB",{timeZone:"UTC",hour:"2-digit",minute:"2-digit",hourCycle:"h12"}).format(at)!==saved(at));
+ try{new Intl.DateTimeFormat("en-GB",{...options,get minute(){throw 88}})}catch(e){values.push(e)}
+ return values;
+})()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            "08:12",
+            "12:12",
+            "12:12",
+            true,
+            true,
+            true,
+            "tz,h,m,tz,h,m,tz,h,m",
+            "08:12",
+            "12:12",
+            true,
+            88
+        ])
+    );
+}

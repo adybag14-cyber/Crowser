@@ -142,3 +142,35 @@ fn bound_formatter_is_traced_and_collected_with_its_owner() {
         TestAction::assert("watchFmt.deref()===undefined"),
     ]);
 }
+
+#[test]
+fn only_compiled_patterns_are_shared_and_retention_is_bounded() {
+    use super::*;
+    let ctx = &mut Context::default();
+    let make = |ctx: &mut Context, tag: &str| {
+        create_date_time_format(
+            &JsString::from(tag).into(),
+            &JsValue::undefined(),
+            FormatType::Any,
+            FormatDefaults::Date,
+            ctx,
+        )
+        .unwrap()
+    };
+    let first = make(ctx, "en-US");
+    let copy = make(ctx, "en-US");
+    assert!(std::rc::Rc::ptr_eq(&first.formatter, &copy.formatter));
+    let mut other = Context::default();
+    let isolated = make(&mut other, "en-US");
+    assert!(!std::rc::Rc::ptr_eq(&first.formatter, &isolated.formatter));
+    for tag in [
+        "fr", "de", "es", "ja", "it", "pt", "en-GB", "ru", "ko", "tr", "zh",
+    ] {
+        drop(make(ctx, tag));
+        assert!(ctx.get_data::<PatternCache>().unwrap().0.borrow().len() <= PatternCache::LIMIT);
+    }
+    assert_eq!(
+        format_timestamp_with_dtf(&first, 0., ctx).unwrap(),
+        JsValue::from(JsString::from("1/1/1970"))
+    );
+}

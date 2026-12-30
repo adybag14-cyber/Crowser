@@ -76,6 +76,64 @@ impl FormatTimeZone {
     }
 }
 
+// One immutable ICU pattern may serve many independent JavaScript
+// formatters. None of the entries below can contain a JsObject or an
+// author-supplied value. Options are read and validated before lookup.
+#[derive(Debug)]
+struct Pattern {
+    prefs: DateTimeFormatterPreferences,
+    fields: CompositeFieldSet,
+    icu: DateTimeFormatter<CompositeFieldSet>,
+}
+
+#[derive(Default)]
+struct PatternCache(std::cell::RefCell<Vec<std::rc::Rc<Pattern>>>);
+
+impl PatternCache {
+    const LIMIT: usize = 8;
+
+    fn resolve(
+        ctx: &mut Context,
+        prefs: DateTimeFormatterPreferences,
+        fields: CompositeFieldSet,
+    ) -> JsResult<std::rc::Rc<Pattern>> {
+        if let Some(cache) = ctx.get_data::<Self>() {
+            let mut entries = cache.0.borrow_mut();
+            if let Some(i) = entries
+                .iter()
+                .rposition(|p| p.prefs == prefs && p.fields == fields)
+            {
+                let copy = entries[i].clone();
+                // Only move entries on a non-tail hit. Calls with the same
+                // preferences and skeleton take the single comparison path.
+                if i + 1 != entries.len() {
+                    entries[i..].rotate_left(1);
+                }
+                return Ok(copy);
+            }
+        }
+        let icu = DateTimeFormatter::try_new_with_buffer_provider(
+            ctx.intl_provider().erased_provider(),
+            prefs.clone(),
+            fields,
+        )
+        .map_err(|e| {
+            JsNativeError::range().with_message(format!("failed to load formatter: {e}"))
+        })?;
+        let pattern = std::rc::Rc::new(Pattern { prefs, fields, icu });
+        if !ctx.has_data::<Self>() {
+            drop(ctx.insert_data(Self::default()));
+        }
+        let cache = ctx.get_data::<Self>().expect("installed formatter cache");
+        let mut entries = cache.0.borrow_mut();
+        if entries.len() == Self::LIMIT {
+            entries.remove(0);
+        }
+        entries.push(pattern.clone());
+        Ok(pattern)
+    }
+}
+
 /// JavaScript `Intl.DateTimeFormat` object.
 #[derive(Debug, Clone, Finalize, JsData)]
 #[allow(dead_code)]
@@ -89,13 +147,12 @@ pub(crate) struct DateTimeFormat {
     fractional_second_digits: Option<SubsecondDigits>,
     time_zone: FormatTimeZone,
     fieldset: CompositeFieldSet,
-    formatter: DateTimeFormatter<CompositeFieldSet>,
+    formatter: std::rc::Rc<Pattern>,
     bound_format: Option<JsFunction>,
     components: FormatOptions,
     // Retain the authored fields before Date defaults are added.
     // Temporal values accept different subsets of the same options.
     temporal_components: FormatOptions,
-    requested_hour_cycle: Option<IcuHourCycle>,
 }
 
 // SAFETY: bound_format is the only garbage-collected field. The
@@ -1088,12 +1145,7 @@ fn create_format_in_zone(
     if let Some(cycle) = requested_hours {
         formatting.hour_cycle = Some(cycle);
     }
-    let formatter = DateTimeFormatter::try_new_with_buffer_provider(
-        context.intl_provider().erased_provider(),
-        formatting,
-        fieldset,
-    )
-    .map_err(|e| JsNativeError::range().with_message(format!("failed to load formatter: {e}")))?;
+    let formatter = PatternCache::resolve(context, formatting, fieldset)?;
 
     Ok(DateTimeFormat {
         locale: resolved_locale,
@@ -1109,7 +1161,6 @@ fn create_format_in_zone(
         bound_format: None,
         components: format_options,
         temporal_components,
-        requested_hour_cycle: requested_hours,
     })
 }
 
@@ -1199,7 +1250,7 @@ fn with_formatted_timestamp<R>(
         time: dt.time,
         zone: tz_info_at_time,
     };
-    Ok(f(&dtf.formatter.format(&zdt)))
+    Ok(f(&dtf.formatter.icu.format(&zdt)))
 }
 
 fn date_time_style_format(

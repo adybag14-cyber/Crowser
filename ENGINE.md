@@ -1387,3 +1387,9 @@ The painter reads COLR base and layer records and CPAL entries from the selected
 The seven Temporal types use the native locale formatter. The internal call checks the brand before accessing user options, derives fields from the corresponding type and checks calendar compatibility before emitting text. A zoned value supplies its own time zone and rejects an explicit override without converting it to a string. The range formatter shares the same selection of fields.
 
 The collector now traces the bound function held by an Intl.DateTimeFormat instance. Keeping the function alone keeps its formatter callable. Once both are otherwise unreachable, their cycle can be collected. The formatter lifetime driver tracks these relationships across three batches with explicit collections.
+
+### Reuse of locale patterns
+
+The date formatter retains eight immutable ICU patterns per JavaScript context, keyed by the resolved preferences and fields. A lookup follows the ordinary validation and option getter calls. A hit can reduce the native state stored per wrapper. Each JavaScript object keeps its own time zone, properties and bound function. Evicting an entry cannot invalidate a function the caller still holds.
+
+The private memory experiment uses 512 and 4,096 live owners, drops all but one method, calls it and then drops the last method. Reading weak references only after collection distinguishes wrapper retention from pages that the memory allocator keeps.

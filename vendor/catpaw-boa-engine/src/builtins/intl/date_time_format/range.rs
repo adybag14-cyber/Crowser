@@ -111,16 +111,7 @@ impl Input {
         let local = if fields == dtf.fieldset {
             dtf
         } else {
-            let mut prefs: DateTimeFormatterPreferences = dtf.locale.clone().into();
-            prefs.hour_cycle = dtf.requested_hour_cycle;
-            prefs.numbering_system = dtf.numbering_system;
-            prefs.calendar_algorithm = dtf.calendar_algorithm;
-            let formatter = DateTimeFormatter::try_new_with_buffer_provider(
-                ctx.intl_provider().erased_provider(),
-                prefs,
-                fields,
-            )
-            .map_err(|e| JsNativeError::range().with_message(e.to_string()))?;
+            let formatter = PatternCache::resolve(ctx, dtf.formatter.prefs.clone(), fields)?;
             adjusted = dtf.clone();
             adjusted.formatter = formatter;
             &adjusted
@@ -135,7 +126,7 @@ impl Input {
             time: dt.time,
             zone,
         };
-        Ok(consume(&local.formatter.format(&zdt)))
+        Ok(consume(&local.formatter.icu.format(&zdt)))
     }
 
     fn fields(&self, dtf: &DateTimeFormat) -> JsResult<CompositeFieldSet> {
