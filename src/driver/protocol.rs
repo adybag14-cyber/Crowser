@@ -305,7 +305,10 @@ impl Connection {
                     ));
                 }
                 if p.get("proxy").is_some()
-                    && !matches!(p["proxy"]["proxyType"].as_str(), Some("direct" | "system"))
+                    && !matches!(
+                        p["proxy"]["proxyType"].as_str(),
+                        Some("direct" | "system" | "manual")
+                    )
                 {
                     return Err(fault(
                         "unsupported operation",

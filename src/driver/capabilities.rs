@@ -27,6 +27,25 @@ pub(super) fn timeouts(current: &V, input: &V) -> Result<V> {
     Ok(next)
 }
 
+fn valid_proxy_host(s: &str) -> bool {
+    if s.is_empty()
+        || s.ends_with(':')
+        || s.contains("://")
+        || s.bytes()
+            .any(|b| b.is_ascii_whitespace() || matches!(b, b'/' | b'?' | b'#' | b'@'))
+    {
+        return false;
+    }
+    url::Url::parse(&format!("http://{s}")).is_ok_and(|u| {
+        u.host().is_some()
+            && u.username().is_empty()
+            && u.password().is_none()
+            && u.path() == "/"
+            && u.query().is_none()
+            && u.fragment().is_none()
+    })
+}
+
 pub(super) fn validate(input: &V) -> Result<Fields> {
     let mut fields = Fields::new();
     for (name, value) in input
@@ -99,7 +118,8 @@ pub(super) fn validate(input: &V) -> Result<Fields> {
                 for (key, setting) in proxy {
                     let valid = match key.as_str() {
                         "httpProxy" | "sslProxy" | "socksProxy" => {
-                            value["proxyType"] == "manual" && setting.is_string()
+                            value["proxyType"] == "manual"
+                                && setting.as_str().is_some_and(valid_proxy_host)
                         }
                         "socksVersion" => {
                             value["proxyType"] == "manual"
@@ -107,7 +127,9 @@ pub(super) fn validate(input: &V) -> Result<Fields> {
                         }
                         "proxyAutoconfigUrl" => {
                             value["proxyType"] == "pac"
-                                && setting.as_str().is_some_and(|s| url::Url::parse(s).is_ok())
+                                && setting
+                                    .as_str()
+                                    .is_some_and(|s| !s.is_empty() && url::Url::parse(s).is_ok())
                         }
                         "noProxy" => {
                             value["proxyType"] == "manual"
@@ -123,6 +145,14 @@ pub(super) fn validate(input: &V) -> Result<Fields> {
                 ensure!(
                     !proxy.contains_key("socksProxy") || proxy.contains_key("socksVersion"),
                     "SOCKS version is required"
+                );
+                ensure!(
+                    !proxy.contains_key("socksVersion") || proxy.contains_key("socksProxy"),
+                    "SOCKS proxy is required"
+                );
+                ensure!(
+                    value["proxyType"] != "pac" || proxy.contains_key("proxyAutoconfigUrl"),
+                    "Proxy autoconfig URL is required"
                 );
             }
             _ if name.contains(':') => {}
@@ -245,5 +275,24 @@ mod tests {
             .unwrap(),
             json!({"pageLoad":null,"script":MAX_SAFE_INTEGER,"implicit":3})
         );
+    }
+
+    #[test]
+    fn proxy_validation_checks_host_port_socks_and_pac_rules() {
+        assert!(validate(&json!({"proxy":{"proxyType":"manual","httpProxy":"127.0.0.1:80","sslProxy":"[::1]:443","socksProxy":"proxy.local:1080","socksVersion":5,"noProxy":["localhost"]}})).is_ok());
+        assert!(validate(&json!({"proxy":{"proxyType":"pac","proxyAutoconfigUrl":"http://proxy.local/pac.js"}})).is_ok());
+        for bad in [
+            json!({"proxy":{"proxyType":"manual","httpProxy":"http://foo"}}),
+            json!({"proxy":{"proxyType":"manual","httpProxy":"foo:-1"}}),
+            json!({"proxy":{"proxyType":"manual","httpProxy":"foo:65536"}}),
+            json!({"proxy":{"proxyType":"manual","httpProxy":"foo/test"}}),
+            json!({"proxy":{"proxyType":"manual","sslProxy":"foo#42"}}),
+            json!({"proxy":{"proxyType":"manual","sslProxy":"foo?bar=1"}}),
+            json!({"proxy":{"proxyType":"manual","socksVersion":5}}),
+            json!({"proxy":{"proxyType":"manual","socksProxy":"foo:1080"}}),
+            json!({"proxy":{"proxyType":"pac"}}),
+        ] {
+            assert!(validate(&bad).is_err(), "expected invalid proxy: {bad}");
+        }
     }
 }

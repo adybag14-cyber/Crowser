@@ -140,6 +140,9 @@ impl Connection {
             _ => return Err(invalid("origin")),
         };
         if let Some(format) = p.get("format") {
+            if !format.is_object() {
+                return Err(invalid("format"));
+            }
             let kind = string(format, "type")?;
             if format.get("quality").is_some() {
                 let quality = number(format, "quality")?;
@@ -148,10 +151,10 @@ impl Connection {
                 }
                 j.quality = (quality * 100.).round().max(1.0) as u8;
             }
+            // Per WebDriver BiDi, unknown or unsupported media types fall back to PNG.
             j.format = match kind {
-                "image/png" => "png",
                 "image/jpeg" => "jpeg",
-                _ => return Err(fault("unsupported operation", "Unsupported image format")),
+                _ => "png",
             }
             .into();
         }

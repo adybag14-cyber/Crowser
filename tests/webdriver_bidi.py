@@ -48,6 +48,15 @@ def check(binary):
             assert contexts[0]["parent"] is None
             assert any(e["params"].get("context")==first for e in events)
             group=call("browser.createUserContext")["userContext"]
+            manual_group=call("browser.createUserContext",{"proxy":{"proxyType":"manual","httpProxy":"127.0.0.1:80","noProxy":["localhost"]}})["userContext"]
+            call("browser.removeUserContext",{"userContext":manual_group})
+            for bad_proxy in (
+                {"proxyType":"manual","httpProxy":"http://foo"},
+                {"proxyType":"manual","httpProxy":"foo:65536"},
+                {"proxyType":"manual","socksVersion":5},
+                {"proxyType":"pac"},
+            ):
+                call("browser.createUserContext",{"proxy":bad_proxy},error="invalid argument")
             second=call("browsingContext.create",{"type":"window","userContext":group})["context"]
             assert len(call("browser.getClientWindows")["clientWindows"])==2
             tree=call("browsingContext.getTree",{"root":second,"maxDepth":0})["contexts"][0]
@@ -91,6 +100,8 @@ def check(binary):
                 "type":"box","x":0,"y":0,"width":73,"height":39})))==(73,39)
             small=call("browsingContext.captureScreenshot",dict(target,imageSize={"maxWidth":64,"maxHeight":48}))
             assert all(0<n<=limit for n,limit in zip(dimensions(small),(64,48)))
+            fallback=call("browsingContext.captureScreenshot",dict(target,format={"type":"image/webp"}))
+            assert base64.b64decode(fallback["data"],validate=True).startswith(b"\x89PNG")
             pdf=call("browsingContext.print",dict(target,page={"width":12.7,"height":7.62},
                 margin={"top":1.27,"left":1.27,"right":1.27,"bottom":1.27},
                 background=True,scale=0.8,shrinkToFit=False))

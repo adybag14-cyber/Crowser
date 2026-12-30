@@ -363,6 +363,7 @@ fn parse_key(spec: &str) -> Key {
             "Control" => "ControlLeft",
             "Alt" => "AltLeft",
             "Meta" => "MetaLeft",
+            "Cancel" | "Clear" | "ZenkakuHankaku" | "Unidentified" => "",
             other => other,
         }
         .to_string();
@@ -1441,7 +1442,7 @@ pub fn dispatch_key_sample(
     key.modifiers.ctrl = modifiers & 2 != 0;
     key.modifiers.meta = modifiers & 4 != 0;
     key.modifiers.alt = modifiers & 1 != 0;
-    if !code.is_empty() {
+    if !code.is_empty() || name == ";" {
         key.code = code.into();
     }
     if !text.is_empty() && name != "Enter" {
