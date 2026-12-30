@@ -24905,3 +24905,232 @@ fn closure_chains_retain_dynamic_scopes_arguments_and_suspended_bindings() {
         ])
     );
 }
+
+#[test]
+fn offline_gain_tracks_automation_scheduling_and_completion() {
+    let output = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><body>",
+        "--script",
+        r#"(async()=>{
+ const ctx=new OfflineAudioContext(2,8,8000);
+ const osc=ctx.createConstantSource(), gain=ctx.createGain();
+ osc.offset.value=2;
+ gain.gain.setValueAtTime(0,0).linearRampToValueAtTime(1,4/8000);
+ const ok=(osc.connect(gain)===gain && gain.connect(ctx.destination)===ctx.destination);
+ let ended=0,complete=0;
+ osc.onended=()=>ended++;
+ ctx.oncomplete=e=>{if(e.renderedBuffer.length===8)complete++};
+ osc.start(1/8000);osc.stop(6/8000);
+ const result=await ctx.startRendering();
+ const data=Array.from(result.getChannelData(0),v=>Math.round(v*1000));
+ const again=await ctx.startRendering().then(()=>"ok",e=>e.name);
+ return [ok,ctx.state,result.numberOfChannels,result.sampleRate,data,
+    Array.from(result.getChannelData(1),v=>Math.round(v*1000)).join(",")===data.join(","),again,ended,complete];
+})()"#,
+    ]);
+    assert_eq!(
+        output,
+        json!([
+            true,
+            "closed",
+            2,
+            8000,
+            [0, 500, 1000, 1500, 2000, 2000, 0, 0],
+            true,
+            "InvalidStateError",
+            1,
+            1
+        ])
+    );
+}
+
+#[test]
+fn acquired_channels_are_immutable_and_loop_between_frame_limits() {
+    let output = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><body>",
+        "--script",
+        r#"(async()=>{
+ const ctx=new OfflineAudioContext({numberOfChannels:1,sampleRate:16000,length:8});
+ const b=ctx.createBuffer(1,4,16000), v=b.getChannelData(0);
+ b.copyToChannel(new Float32Array([1,2,3,4]),0);
+ const a=new Float32Array([0,0,9,9]);b.copyFromChannel(a,0,2);
+ const src=new AudioBufferSourceNode(ctx,{buffer:b,loop:true,loopStart:1/16000,loopEnd:3/16000});
+ src.connect(ctx.destination);src.start(0);
+ const detached=v.byteLength===0;
+ b.getChannelData(0)[1]=100;
+ const result=await ctx.startRendering();
+ const errors=[];
+ for(const f of [()=>b.getChannelData(1),()=>src.start(),()=>src.playbackRate.automationRate="a-rate",
+    ()=>ctx.createBuffer(0,50,8000),()=>ctx.createGain().gain.linearRampToValueAtTime(1,-1)]){
+   try{f();errors.push("ok")}catch(e){errors.push(e.name)}
+ }
+ return [Array.from(a),detached,Array.from(result.getChannelData(0)),errors];
+})()"#,
+    ]);
+    assert_eq!(
+        output,
+        json!([
+            [3, 4, 9, 9],
+            true,
+            [1, 2, 3, 2, 3, 2, 3, 2],
+            [
+                "IndexSizeError",
+                "InvalidStateError",
+                "InvalidStateError",
+                "NotSupportedError",
+                "RangeError"
+            ]
+        ])
+    );
+}
+
+#[test]
+fn audio_channel_edges_split_merge_and_reject_curve_overlap() {
+    let output = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><body>",
+        "--script",
+        r#"(async()=>{
+ const ctx=new OfflineAudioContext(2,8,8000);
+ const gain=ctx.createGain();
+ const src=ctx.createConstantSource();
+ const merger=ctx.createChannelMerger(2), split=ctx.createChannelSplitter(2);
+ const param=gain.gain;
+ src.offset.value=1;src.start();
+ param.setValueCurveAtTime([1,0,1],0,4/8000);
+ const error=(()=>{try{param.setValueAtTime(3,2/8000)}catch(e){return e.name}})();
+ src.connect(gain);gain.connect(merger,0,0);
+ src.connect(merger,0,1);
+ merger.connect(split);
+ const out=ctx.createChannelMerger(2);
+ split.connect(out,0,1);
+ split.connect(out,1,0);
+ out.connect(ctx.destination);
+ const result=await ctx.startRendering();
+ const values=i=>Array.from(result.getChannelData(i),v=>Math.round(v*100));
+ return [values(0),values(1),error];
+})()"#,
+    ]);
+    assert_eq!(
+        output,
+        json!([
+            [100, 100, 100, 100, 100, 100, 100, 100],
+            [100, 50, 0, 50, 100, 100, 100, 100],
+            "NotSupportedError"
+        ])
+    );
+}
+
+#[test]
+fn offline_suspension_applies_edits_on_resumption() {
+    let output = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><body>",
+        "--script",
+        r#"(async()=>{
+ const ctx=new OfflineAudioContext(1,384,8000),source=ctx.createConstantSource();
+ source.connect(ctx.destination);
+ source.start();
+ let state="";const p=ctx.suspend(128/8000).then(async()=>{
+   state=ctx.state;
+   source.offset.setValueAtTime(-1,ctx.currentTime);
+   await ctx.resume();
+ });
+ const result=await ctx.startRendering();await p;
+ const v=result.getChannelData(0);
+ return [state,ctx.state,v[0],v[127],v[128],v[383],ctx.length,Math.round(ctx.currentTime*8000)];
+})()"#,
+    ]);
+    assert_eq!(
+        output,
+        json!(["suspended", "closed", 1, 1, -1, -1, 384, 384])
+    );
+}
+
+#[test]
+fn cjk_line_heads_follow_soft_breaks_and_reset_after_resizing() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let data = STANDARD.encode(include_bytes!("punctuation.ttf"));
+    let expression=r#"(async()=>{
+ const style=document.createElement('style');
+ style.textContent='@font-face{font-family:CrowserSpacing;src:url("data:font/ttf;base64,B64")}' ;
+ document.head.appendChild(style);
+ const row=document.createElement("span");
+ document.body.appendChild(row);
+ const width=(html,trim="normal",features="normal",lang="ja")=>{
+   row.lang=lang;
+   row.style.cssText='display:inline-block;font:40px/1 CrowserSpacing;white-space:nowrap;text-spacing-trim:'+trim+';font-feature-settings:'+features;
+   row.innerHTML=html;
+   return Math.round(row.getBoundingClientRect().width);
+ };
+ width('国（（国');
+ await document.fonts.load("40px CrowserSpacing","国（（国");
+ await document.fonts.ready;
+ const result=[];
+ let current=null;
+ const sample=(trim,size,body="国国国）")=>{
+   row.style.cssText='display:block;font:40px/1 CrowserSpacing;width:'+size+'px;text-spacing-trim:'+trim;
+   if(body!==current){row.innerHTML=body+"<span>（</span>国";current=body;}
+   const r=row.querySelector('span').getBoundingClientRect(), base=row.getBoundingClientRect();
+   return [Math.round(r.width),Math.round(r.left-base.left),Math.round(r.top-base.top)];
+ };
+ for(const trim of ["normal","trim-start","space-first","space-all"]){
+   result.push(sample(trim,160),sample(trim,260),sample(trim,160),sample(trim,160,"国国国国"),sample(trim,160,"国国国国<br>"));
+ }
+ return result;
+})()"#.replace("B64",&data);
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><body>",
+        "--script",
+        &expression,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            [40, 0, 40],
+            [20, 160, 0],
+            [40, 0, 40],
+            [40, 0, 40],
+            [40, 0, 40],
+            [20, 0, 40],
+            [20, 160, 0],
+            [20, 0, 40],
+            [20, 0, 40],
+            [20, 0, 40],
+            [20, 0, 40],
+            [20, 160, 0],
+            [20, 0, 40],
+            [20, 0, 40],
+            [40, 0, 40],
+            [40, 0, 40],
+            [40, 160, 0],
+            [40, 0, 40],
+            [40, 0, 40],
+            [40, 0, 40]
+        ])
+    );
+}
+
+#[test]
+fn offline_audio_clock_advances_in_quanta_without_padding_the_buffer() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(async()=>{
+        const ctx=new OfflineAudioContext(1,129,16384);
+        const samples=await ctx.startRendering();
+        return [ctx.currentTime*ctx.sampleRate,samples.length,samples.getChannelData(0).length];
+    })()"#,
+    ]);
+    assert_eq!(out, json!([256, 129, 129]));
+}

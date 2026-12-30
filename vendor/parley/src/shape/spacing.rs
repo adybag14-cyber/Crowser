@@ -60,8 +60,8 @@ fn classify(c: char, place: Placement) -> Kind {
 }
 
 /// Take immediate neighbors across changes of style or fallback face.
-/// Inline boxes interrupt a pair. A soft line break has not been selected
-/// at this stage, so only hard edges are known here.
+/// Inline boxes interrupt a pair. A second shaping pass can also
+/// provide the start positions of the wrapped lines.
 #[inline]
 pub(super) fn half_width<B: Brush>(
     text: &str,
@@ -71,6 +71,7 @@ pub(super) fn half_width<B: Brush>(
     infos: &[(super::CharInfo, u16)],
     styles: &[ResolvedStyle<B>],
     boxes: &[crate::inline_box::InlineBox],
+    breaks: &[usize],
 ) -> bool {
     use Kind::*;
     // Avoid reading language or Unicode properties for Latin text.
@@ -96,6 +97,9 @@ pub(super) fn half_width<B: Brush>(
             if before.is_none() || matches!(before, Some('\n' | '\r' | '\u{2028}' | '\u{2029}')) {
                 return matches!(trim, Trim::TrimStart | Trim::TrimBoth);
             }
+            if breaks.binary_search(&byte).is_ok() {
+                return matches!(trim, Trim::SpaceFirst | Trim::TrimStart | Trim::TrimBoth);
+            }
             if boundary(byte) {
                 return false;
             }
@@ -110,6 +114,9 @@ pub(super) fn half_width<B: Brush>(
             let end = byte + ch.len_utf8();
             let after = text[end..].chars().next();
             if after.is_none() || matches!(after, Some('\n' | '\r' | '\u{2028}' | '\u{2029}')) {
+                return trim == Trim::TrimBoth;
+            }
+            if breaks.binary_search(&end).is_ok() {
                 return trim == Trim::TrimBoth;
             }
             if index + 1 >= infos.len() || boundary(end) {

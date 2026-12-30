@@ -1429,3 +1429,11 @@ Thanks to [zibo2025’s macOS report and reproduction](https://github.com/adybag
 ### Captured scope storage
 
 Declarative records carry a traced outer link and each environment handle records its depth. Pushing a scope allocates a single traced record. Capturing the current scope clones the tip handle, and returning to an outer scope follows its existing parent link. An object environment retains the original object as the receiver for method calls and continues to consult its live unscopables. The global environment still lives in its realm.
+
+### Wrapped punctuation and offline audio
+
+After the first line break pass, the engine can reconsider punctuation at soft boundaries in an ordinary unfragmented paragraph. It repeats only when the relevant boundaries change and limits feedback to three passes. A later layout clears width-dependent adjustments before measuring intrinsic sizes again. This currently excludes inline boxes, float bands, ruby and certain fragmented flows.
+
+The offline [Web Audio](https://www.w3.org/TR/webaudio-1.1/) implementation uses a document-local graph and bounded native CPU operations for planar samples. It supports AudioBuffer, AudioParam scheduling, buffer sources, constant sources, basic oscillators, gain, delay, waveshaping, stereo panning and channel splitting and merging. Source acquisition detaches the previous channel views and retains the sample planes. A subsequent writable view copies that plane on demand. Rendering may suspend on a 128-frame boundary and resume after graph edits. The final buffer retains the requested length while currentTime reaches the end of the last quantum.
+
+This implementation is partial. It has no real-time AudioContext, device output, audio decoding, worklet execution, convolution or full multichannel speaker mixing. Oscillator and oversampling quality are basic. Unsupported feedback cycles are silent. Suspension rerenders a prefix to recover state. Buffers are limited to 16,777,216 samples across channels and the renderer bounds intermediate storage and work.

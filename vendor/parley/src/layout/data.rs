@@ -336,6 +336,8 @@ pub(crate) struct LayoutData<B: Brush> {
     pub(crate) line_items: Vec<LineItemData>,
     /// The width constraint that was used to line break the layout
     pub(crate) layout_max_advance: f32,
+    /// Some glyph advances depend on where these lines wrapped.
+    pub(crate) spacing_from_breaks: bool,
     /// The computed width of the layout excluding trailing whitespace
     pub(crate) width: f32,
     /// The computed width of the layout including trailing whitespace
@@ -383,6 +385,7 @@ impl<B: Brush> Default for LayoutData<B> {
             alignment: None,
             justification: None,
             layout_max_advance: 0.0,
+            spacing_from_breaks: false,
             indent_amount: 0.0,
             indent_options: IndentOptions::default(),
         }
@@ -392,6 +395,7 @@ impl<B: Brush> Default for LayoutData<B> {
 impl<B: Brush> LayoutData<B> {
     pub(crate) fn clear(&mut self) {
         self.scale = 1.;
+        self.spacing_from_breaks = false;
         self.quantize = true;
         self.base_level = 0;
         self.paragraph_levels.clear();

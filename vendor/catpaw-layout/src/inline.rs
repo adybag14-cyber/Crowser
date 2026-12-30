@@ -212,6 +212,35 @@ pub(crate) struct PlacedAtomic {
 }
 
 impl InlineContext {
+    /// Rebuild the unaligned runs using only boundaries from this
+    /// paragraph. A later layout at another width starts from the
+    /// original unwrapped content, including its intrinsic advances.
+    pub(crate) fn shape_for_breaks(&mut self, tree: &LayoutTree, edges: &mut Vec<usize>) {
+        let mut fonts = tree.fonts.lock().unwrap_or_else(|e| e.into_inner());
+        fonts.layout_cx.swap_spacing_boundaries(edges);
+        let (layout, text) = self.ops.shape(&mut fonts, &self.boxes);
+        fonts.layout_cx.swap_spacing_boundaries(edges);
+        debug_assert_eq!(self.text, text);
+        self.layout = layout;
+        self.kept_lines = false;
+        self.line_inputs = None;
+    }
+
+    /// Gather only boundaries which can affect CJK punctuation.
+    pub(crate) fn punctuation_breaks(&self) -> Vec<usize> {
+        if self.layout.len() < 2 || self.text.is_ascii() {
+            return Vec::new();
+        }
+        self.layout.lines().skip(1).filter_map(|line|{
+            let i=line.text_range().start;
+            let prev=self.text.get(..i)?.chars().next_back()?;
+            let next=self.text.get(i..)?.chars().next()?;
+            if matches!(prev,'\r'|'\n'|'\u{2028}'|'\u{2029}'){return None;}
+            let mark=|c:char|matches!(c,'\u{2018}'..='\u{201d}'|'\u{3000}'..='\u{303f}'|'\u{ff01}'..='\u{ff60}');
+            (mark(prev)||mark(next)).then_some(i)
+        }).collect()
+    }
+
     /// Resolve a nested inline's top or bottom alignment per line.
     /// Atomic descendants keep their baseline offsets relative to one
     /// another within the spanning fragment.
@@ -1779,7 +1808,8 @@ pub(crate) fn text_style(
                 T::TrimAll => P::TrimAll,
                 T::TrimStart => P::TrimStart,
                 T::TrimBoth => P::TrimBoth,
-                T::Normal | T::SpaceFirst | T::Auto => P::Normal,
+                T::SpaceFirst => P::SpaceFirst,
+                T::Normal | T::Auto => P::Normal,
             }
         },
         language_override: font.font_language_override.0,

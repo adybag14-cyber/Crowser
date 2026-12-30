@@ -66,6 +66,7 @@ fn permitted(ranges: &[(u32, u32)], ch: char) -> bool {
 
 pub(crate) struct ShapeContext {
     pub(crate) coverage: Coverage,
+    pub(crate) spacing_boundaries: Vec<usize>,
     face_settings: Vec<FaceSettings>,
     shape_data_cache: LruCache<cache::ShapeDataKey, FaceData>,
     shape_instance_cache: LruCache<cache::ShapeInstanceId, harfrust::ShaperInstance>,
@@ -87,6 +88,7 @@ impl Default for ShapeContext {
             char_cluster: CharCluster::default(),
             face_settings: Vec::new(),
             coverage: Coverage::default(),
+            spacing_boundaries: Vec::new(),
         }
     }
 }
@@ -252,6 +254,7 @@ pub(crate) fn shape_text<'a, B: Brush>(
         return;
     }
 
+    layout.data.spacing_from_breaks = !scx.spacing_boundaries.is_empty();
     // Setup mutable state for iteration
     let initial_style_index = infos.first().map_or(0, |(_, style_index)| *style_index);
     let mut style = &styles[initial_style_index as usize];
@@ -315,6 +318,7 @@ pub(crate) fn shape_text<'a, B: Brush>(
                 infos,
                 styles,
                 inline_boxes,
+                &scx.spacing_boundaries,
             );
         if level != item.level || script != item.script || half_width != item.half_width {
             break_run = true;

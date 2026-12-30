@@ -712,6 +712,9 @@ impl LayoutTree {
             .inline
             .take()
             .expect("inline root has a context");
+        if context.layout.spacing_from_breaks() {
+            context.shape_for_breaks(self, &mut Vec::new());
+        }
         let atomic = context.boxes.clone();
 
         // The width the lines may take.
@@ -879,7 +882,7 @@ impl LayoutTree {
             }
             context.line_inputs = inputs;
             context.kept_lines = false;
-            let (height, clearance) = break_lines_around_floats(
+            let (mut height, mut clearance) = break_lines_around_floats(
                 &mut context.layout,
                 &ctx,
                 width,
@@ -887,6 +890,33 @@ impl LayoutTree {
                 &context.ops.clear_breaks,
                 context.ops.atomic_line_height(),
             );
+            // Only ordinary unfragmented lines have a stable band. Force
+            // a new pass if the context of an opening or closing mark
+            // changed. Limit feedback on extremely narrow lines.
+            if let Some(input) = inputs
+                && context.layout.inline_boxes().is_empty()
+                && context.layout.len() > 1
+            {
+                let mut used = Vec::new();
+                for _ in 0..3 {
+                    let mut edges = context.punctuation_breaks();
+                    if edges == used {
+                        break;
+                    }
+                    context.shape_for_breaks(tree, &mut edges);
+                    used = edges;
+                    context.layout.set_text_indent(input.indent, input.options);
+                    (height, clearance) = break_lines_around_floats(
+                        &mut context.layout,
+                        &ctx,
+                        width,
+                        None,
+                        &[],
+                        context.ops.atomic_line_height(),
+                    );
+                    context.line_inputs = inputs;
+                }
+            }
             (height, clearance, false)
         }
         let (height, clearance, reused) = match block_ctx {

@@ -57,6 +57,12 @@ impl<B: Brush> LayoutContext<B> {
         }
     }
 
+    /// Exchange sorted byte positions for a line-aware shaping pass.
+    /// Swap them back before using this context for another paragraph.
+    pub fn swap_spacing_boundaries(&mut self, positions: &mut Vec<usize>) {
+        core::mem::swap(&mut self.scx.spacing_boundaries, positions);
+    }
+
     /// Apply settings only when this font resource is selected. A
     /// fallback face, even in the same family, keeps its own defaults.
     pub fn set_face_settings(

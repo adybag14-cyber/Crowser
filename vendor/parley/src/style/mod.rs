@@ -129,6 +129,8 @@ pub enum TextSpacingTrim {
     Normal,
     /// Also trim opening punctuation at the start of a line.
     TrimStart,
+    /// Space paragraph and hard line starts, but trim soft line starts.
+    SpaceFirst,
     /// Also trim closing punctuation at the end of a line.
     TrimBoth,
     /// Request a half-width alternate wherever possible.

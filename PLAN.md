@@ -1181,3 +1181,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Address PR #1 across both screenshot pipelines. Compare decoded glyphs, blocked web fonts, target compilation and language-specific samples against available font coverage.
 
 - [x] Reduce per-scope allocation and check mutable bindings, dynamic lookups and retained memory at five closure widths.
+
+- [x] Recheck punctuation after line breaks and resizing. Verify numeric output, source lifetime, automation and timing in an independent offline audio graph.

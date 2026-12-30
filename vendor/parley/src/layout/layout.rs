@@ -49,6 +49,11 @@ impl<B: Brush> Layout<B> {
         Self::default()
     }
 
+    /// Whether this shape incorporates soft breaks from a particular width.
+    pub fn spacing_from_breaks(&self) -> bool {
+        self.data.spacing_from_breaks
+    }
+
     /// Returns the scale factor provided when creating the layout.
     pub fn scale(&self) -> f32 {
         self.data.scale

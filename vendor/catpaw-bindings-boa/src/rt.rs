@@ -49,6 +49,8 @@ mod internals_api;
 pub(crate) mod media_data;
 #[path = "navigation.rs"]
 mod navigation;
+#[path = "offline_audio.rs"]
+mod offline_audio;
 #[path = "overlays.rs"]
 mod overlay_api;
 #[path = "svg_values.rs"]
@@ -7590,6 +7592,9 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
             key if media_data::NAMES.contains(&key) => {
                 media_data::api(ctx)?.get(JsString::from(key), ctx)?
             }
+            key if offline_audio::NAMES.contains(&key) => {
+                offline_audio::api(ctx)?.get(JsString::from(key), ctx)?
+            }
             key if webnn::NAMES.contains(&key) => webnn::api(ctx)?.get(JsString::from(key), ctx)?,
             "Lock" | "LockManager" => web_locks::api(ctx)?.get(JsString::from(key), ctx)?,
             key if indexed_db::NAMES.contains(&key) => indexed_db::get(ctx, key)?,
@@ -8111,6 +8116,9 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
         lazy_builtin(ctx, "External");
         lazy_builtin(ctx, "external");
         lazy_builtin(ctx, "DOMStringList");
+        for &name in offline_audio::NAMES {
+            lazy_builtin(ctx, name);
+        }
         lazy_builtin(ctx, "MathMLElement");
         lazy_builtin(ctx, "MathMLAnchorElement");
         for &name in svg_values::NAMES {
