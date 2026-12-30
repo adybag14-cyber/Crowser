@@ -464,7 +464,14 @@ impl Context {
     /// accesses go back through normal resolution and error construction.
     #[inline]
     pub(crate) fn direct_binding(&self, locator: &BindingLocator) -> Option<JsValue> {
-        let frame = self.vm.frame();
+        Self::frame_binding(self.vm.frame(), locator)
+    }
+
+    #[inline]
+    pub(crate) fn frame_binding(
+        frame: &crate::vm::CallFrame,
+        locator: &BindingLocator,
+    ) -> Option<JsValue> {
         let global = frame.realm.environment();
         let current = frame.environments.current_declarative_ref(global)?;
         if current.with() || current.poisoned() {

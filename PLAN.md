@@ -1075,3 +1075,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Expose browser accessibility snapshots through a real isolated Linux desktop service and test role, table, relationship, text and live state behavior with upstream executors.
 
 - [x] Test held modifiers, key repeat, cancellation, pointer origins and synchronized action sources through both driver protocols.
+
+- [x] Test local register execution for changing property shapes, throwing callbacks, scope resolution, large operands and interrupted scripts. Measure the native build separately.

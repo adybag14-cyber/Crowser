@@ -412,20 +412,28 @@ impl InlineCache {
         })
     }
 
-    /// Borrow the receiver's already-rooted shape. Boa's collector does
-    /// not relocate live objects, so equality plus liveness identifies it
-    /// without cloning an upgraded GC handle on every property access.
-    #[inline]
-    pub(crate) fn get<'a>(&self, shape: &'a Shape) -> Option<(&'a Shape, Slot)> {
+    /// Only the two immutable own-data stamps can be used without a
+    /// prototype walk or getter call. Zero never matches a saved layout.
+    #[inline(always)]
+    pub(crate) fn own_data(&self, shape: &Shape) -> Option<Slot> {
         let layout = shape.shared_layout_id();
         if let Some((id, slot)) = self.direct.get()
             && id.get() == layout
         {
-            return Some((shape, slot));
+            return Some(slot);
         }
         if let Some((id, slot)) = self.alternate.get()
             && id.get() == layout
         {
+            return Some(slot);
+        }
+        None
+    }
+
+    /// Reuse the receiver's rooted shape while its object is borrowed.
+    #[inline]
+    pub(crate) fn get<'a>(&self, shape: &'a Shape) -> Option<(&'a Shape, Slot)> {
+        if let Some(slot) = self.own_data(shape) {
             return Some((shape, slot));
         }
         self.lookup_other_layout(shape)

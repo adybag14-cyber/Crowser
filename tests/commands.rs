@@ -21058,3 +21058,145 @@ fn aria_string_reflection_runs_native_mutations_and_custom_reactions() {
         ])
     );
 }
+
+#[test]
+fn compact_register_runs_leave_dynamic_receivers_and_failed_stores_to_the_vm() {
+    let actual = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><title>Registers</title>",
+        "--script",
+        r#"
+(function(){
+ const events=[];
+ function copy(dst,src){
+   "use strict";
+   const v=src.a, w=src.b;
+   dst.b=v; dst.a=w;
+   return [dst.a,dst.b]
+ }
+ const left={a:1,b:2},right={a:3,b:4};
+ let result;
+ for(let i=0;i<260;i++){result=copy(right,left);copy(left,right)}
+ const proto={get a(){events.push("a");return this.value},set a(v){events.push("set:"+v);this.value=v}};
+ const target=Object.assign(Object.create(proto),{value:8,b:1});
+ const same=copy(target,target);
+ const proxies=copy(right,new Proxy({a:6,b:9},{get(o,k){events.push(String(k));return o[k]}}));
+ Object.defineProperty(right,"a",{writable:false});
+ let message;
+ try{copy(right,{a:17,b:10})}catch(e){message=e.name}
+ return [result,same,proxies,message,right.a,right.b,events];
+})()
+"#,
+    ]);
+    assert_eq!(
+        actual,
+        json!([
+            [2, 1],
+            [1, 8],
+            [9, 6],
+            "TypeError",
+            9,
+            17,
+            ["a", "set:1", "a", "a", "b"]
+        ])
+    );
+}
+
+#[test]
+fn compact_register_runs_restore_the_exact_call_and_exception_site() {
+    let actual = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><title>Registers</title>",
+        "--script",
+        r#"
+(function(){
+ const events=[];
+ let name="start";
+ function dispatch(x,callee){
+   let v=x.a;
+   if(v==null)return "missing";
+   let key=x.b;
+   try{
+    if(v==0) return callee(v,0,key,name);
+    if(typeof key==="string")return callee(v,1,key,name);
+    return null
+   }catch(e){return e.message}
+ }
+ const f=(...args)=>args.join("/");
+ for(let i=0;i<130;i++)dispatch({a:3,b:"b"},f);
+ const src={get a(){events.push(1);return {valueOf(){name="end";events.push(3);return 0}}},get b(){events.push(2);return "key"}};
+ const result=dispatch(src,(v,i,k,n)=>[i,k,n]);
+ const exceptional=dispatch({a:2,b:"ok"},()=>{throw new Error("resumed")});
+ return [dispatch({a:null},f),result,events,exceptional,dispatch({a:1,b:"x"},f)];
+})()
+"#,
+    ]);
+    assert_eq!(
+        actual,
+        json!([
+            "missing",
+            [0, "key", "end"],
+            [1, 2, 3],
+            "resumed",
+            "1/1/x/end"
+        ])
+    );
+}
+
+#[test]
+fn compact_register_runs_preserve_fallthrough_and_unusual_primitive_values() {
+    let actual = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><title>Registers</title>",
+        "--script",
+        r#"
+(function(){
+ const values=[true,false,0,1,-0,undefined,null,"yes","",1n,NaN];
+ function pick(x){
+   switch(x){case null:return 3;case undefined:return 4;case 1n:return 5;case true:return 6}
+   if(x===0)return Object.is(-0,x)?7:8;
+   if(typeof x==="string")return x||10;
+   return x?11:12
+ }
+ const result=[];
+ for(let i=0;i<120;i++)for(const v of values)result.push(pick(v));
+ function test(a,b){return [a?.x??b,typeof a==="object",null==a,a===b]}
+ return [result.slice(-values.length),test(null,42),test({x:0},9),test(undefined,undefined)];
+})()
+"#,
+    ]);
+    assert_eq!(
+        actual,
+        json!([
+            [6, 12, 8, 11, 7, 4, 3, "yes", 10, 5, 12],
+            [42, true, true, false],
+            [0, true, false, false],
+            [null, false, true, true]
+        ])
+    );
+}
+
+#[test]
+fn large_parameter_and_literal_indices_resume_on_the_full_operand_decoder() {
+    let actual = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><title>Registers</title>",
+        "--script",
+        r#"
+(function(){
+ const names=Array.from({length:302},(_,i)=>"a"+i);
+ const parts=names.map((k,i)=>"if ("+k+"===-1) return 'literal-"+i+"';");
+ const fn=Function(...names,parts.join("")+"return [a301,a255,a254,a253,a17,a1]");
+ const input=names.map((_,i)=>i);
+ const result=fn(...input);
+ input[287]=-1;
+ return [result,fn(...input)]
+})()
+"#,
+    ]);
+    assert_eq!(actual, json!([[301, 255, 254, 253, 17, 1], "literal-287"]));
+}

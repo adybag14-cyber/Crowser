@@ -1227,3 +1227,7 @@ The DOM binding exposes nullable role and ARIA string attributes on Element. Set
 ### Controller input state
 
 Keyboard, pointer, wheel and pause sources share tick boundaries. The driver validates a request before dispatch and keeps held keys and buttons across commands. A release follows the cancellation list in reverse order. Pointer positions are relative to the viewport, the previous position or an element’s clipped center. Wheel movement honors cancellation and splits deltas across a timed tick. Ordinary page input still uses the native activation and editing paths. Touch and pen samples carry device properties but simultaneous contacts and platform gestures remain incomplete.
+
+### Small-operand instruction runs
+
+The synchronous interpreter can keep a frame and its program counter local for up to 128 simple instructions, stopping at the next host poll. The loop uses the normal bytecode layout. A wide operand, observable conversion, missed field cache, dynamic binding or reentrant operation returns to the general handler before any side effect at that instruction. Cached writes require a writable own data slot on an ordinary object with a matching immutable layout. Tracing, asynchronous execution and fuzz configurations retain their individual dispatch paths.

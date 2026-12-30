@@ -49,6 +49,8 @@ mod completion_record;
 pub mod coverage;
 mod inline_cache;
 mod leaf;
+#[cfg(not(any(feature = "trace", feature = "fuzz")))]
+mod local;
 mod runtime_limits;
 
 pub(crate) mod opcode;
@@ -1042,6 +1044,32 @@ impl Context {
         CompletionRecord::Throw(JsError::from_native(JsNativeError::error()))
     }
 
+    #[cfg(not(any(feature = "trace", feature = "fuzz")))]
+    pub(crate) fn run(&mut self) -> CompletionRecord {
+        loop {
+            // Execute at most the steps that precede the next host poll.
+            // local_steps cannot throw, call into user code, or suspend.
+            let limit = if self.deadline.is_some() {
+                self.deadline_countdown.min(128)
+            } else {
+                128
+            };
+            let (pc, next, charged) = self.vm.local_steps(limit);
+            if self.deadline.is_some() {
+                self.deadline_countdown -= charged;
+            }
+            let Some(op) = next else { break };
+            if !self.consume_steps(1) {
+                return CompletionRecord::Throw(crate::error::EngineError::DeadlinePassed.into());
+            }
+            if let ControlFlow::Break(value) = dispatch_sync(self, pc, op) {
+                return value;
+            }
+        }
+        CompletionRecord::Throw(JsError::from_native(JsNativeError::error()))
+    }
+
+    #[cfg(any(feature = "trace", feature = "fuzz"))]
     pub(crate) fn run(&mut self) -> CompletionRecord {
         while let Some(byte) = self
             .vm
@@ -1051,35 +1079,17 @@ impl Context {
             .bytes
             .get(self.vm.frame().pc as usize)
         {
-            let opcode = Opcode::decode(*byte);
-
-            // The normal loop knows both the current PC and the opcode.
-            // Dispatch here so the handler and loop can share their state.
-            // Keep the traced and fuzz-budgeted paths with execute_one.
-            #[cfg(not(any(feature = "trace", feature = "fuzz")))]
-            let result = {
-                if !self.consume_steps(1) {
-                    return CompletionRecord::Throw(
-                        crate::error::EngineError::DeadlinePassed.into(),
-                    );
-                }
-                let pc = self.vm.frame().pc as usize;
-                dispatch_sync(self, pc, opcode)
-            };
-            #[cfg(any(feature = "trace", feature = "fuzz"))]
             let result = self.execute_one(
                 |context, op| {
                     let pc = context.vm.frame().pc as usize;
                     dispatch_sync(context, pc, op)
                 },
-                opcode,
+                Opcode::decode(*byte),
             );
-            match result {
-                ControlFlow::Continue(()) => {}
-                ControlFlow::Break(value) => return value,
+            if let ControlFlow::Break(value) = result {
+                return value;
             }
         }
-
         CompletionRecord::Throw(JsError::from_native(JsNativeError::error()))
     }
 

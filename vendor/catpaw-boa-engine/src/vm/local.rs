@@ -1,0 +1,247 @@
+//! Execute runs of small operands that cannot invoke JS, change the
+//! active frame, suspend, or throw. There is no second bytecode format.
+//! The full handler sees the first instruction that did not run, including
+//! a failed property guard or a wide operand. The limit ends at the next
+//! interrupt poll. Traced and asynchronous execution stay single-step.
+use super::{Constant, InlineCache, Opcode, Vm, opcode};
+use crate::{Context, JsValue, object::shape::slot::SlotAttributes};
+
+#[inline(always)]
+fn load(receiver: &JsValue, cache: &InlineCache, length: bool) -> Option<JsValue> {
+    receiver.with_object(|obj| {
+        let data = obj.try_borrow().ok()?;
+        if length && obj.is_array() {
+            return data.properties().storage.first().cloned();
+        }
+        if !obj.is_ordinary() {
+            return None;
+        }
+        let slot = cache.own_data(data.shape())?;
+        data.properties().storage.get(slot.index as usize).cloned()
+    })?
+}
+
+/// The cache stamp is available only for an immutable layout with
+/// a direct data property. A rejected store leaves the object alone.
+#[inline(always)]
+fn store(receiver: &JsValue, value: &JsValue, cache: &InlineCache) -> bool {
+    receiver.with_object(|obj| {
+        if !obj.is_ordinary() {
+            return false;
+        }
+        let Ok(mut data) = obj.try_borrow_mut() else {
+            return false;
+        };
+        let Some(slot) = cache.own_data(data.shape()) else {
+            return false;
+        };
+        if !slot.attributes.contains(SlotAttributes::WRITABLE) {
+            return false;
+        }
+        let Some(place) = data.properties_mut().storage.get_mut(slot.index as usize) else {
+            return false;
+        };
+        *place = value.clone();
+        true
+    }) == Some(true)
+}
+
+impl Vm {
+    /// Return the next PC, the opcode to dispatch normally, and the
+    /// number of original instructions already executed. Every branch is
+    /// charged. No borrowed value escapes a register or stack mutation.
+    #[inline(never)]
+    pub(super) fn local_steps(&mut self, limit: u32) -> (usize, Option<Opcode>, u32) {
+        let frame = self.frames.last_mut().expect("running frame");
+        let code = &frame.code_block;
+        let bytes = &code.bytecode.bytes;
+        let stack = &mut self.stack.stack;
+        let rp = frame.rp as usize;
+        let mut pc = frame.pc as usize;
+        let mut left = limit;
+        let next = loop {
+            let Some(&byte) = bytes.get(pc) else {
+                break None;
+            };
+            let op = Opcode::decode(byte);
+            if left == 0 {
+                break Some(op);
+            }
+            // Wide encodings start with 254 or 255. Check this before
+            // consuming a value or making any observable change.
+            macro_rules! narrow {
+                ($i:expr) => {{
+                    let Some(&v) = bytes.get(pc + $i) else {
+                        break Some(op);
+                    };
+                    if v >= 254 {
+                        break Some(op);
+                    }
+                    usize::from(v)
+                }};
+            }
+            macro_rules! reg {
+                ($i:expr) => {
+                    rp + narrow!($i)
+                };
+            }
+            macro_rules! target {
+                () => {{
+                    let Some(addr) = bytes.get(pc + 1..pc + 5) else {
+                        break Some(op);
+                    };
+                    u32::from_le_bytes([addr[0], addr[1], addr[2], addr[3]]) as usize
+                }};
+            }
+            use Opcode as O;
+            match op {
+                O::Move => {
+                    let (dst, src) = (reg!(1), reg!(2));
+                    stack[dst] = stack[src].clone();
+                    pc += 3;
+                }
+                O::StoreNull
+                | O::StoreUndefined
+                | O::StoreTrue
+                | O::StoreFalse
+                | O::StoreZero
+                | O::StoreOne => {
+                    let dst = reg!(1);
+                    stack[dst] = match op {
+                        O::StoreNull => JsValue::null(),
+                        O::StoreTrue => true.into(),
+                        O::StoreFalse => false.into(),
+                        O::StoreZero => 0.into(),
+                        O::StoreOne => 1.into(),
+                        _ => JsValue::undefined(),
+                    };
+                    pc += 2;
+                }
+                O::StoreInt8 => {
+                    let dst = reg!(1);
+                    stack[dst] = i32::from(bytes[pc + 2] as i8).into();
+                    pc += 3;
+                }
+                O::StoreLiteral => {
+                    let (dst, index) = (reg!(1), narrow!(2));
+                    stack[dst] = match &code.constants[index] {
+                        Constant::String(s) => s.clone().into(),
+                        Constant::BigInt(b) => b.clone().into(),
+                        _ => break Some(op),
+                    };
+                    pc += 3;
+                }
+                O::GetPropertyByName | O::GetLengthProperty => {
+                    let (dst, obj, ic) = (reg!(1), reg!(2), narrow!(3));
+                    let Some(v) = load(&stack[obj], &code.ic[ic], op == O::GetLengthProperty)
+                    else {
+                        break Some(op);
+                    };
+                    stack[dst] = v;
+                    pc += 4;
+                }
+                O::SetPropertyByName => {
+                    let (value, obj, ic) = (reg!(1), reg!(2), narrow!(3));
+                    if !store(&stack[obj], &stack[value], &code.ic[ic]) {
+                        break Some(op);
+                    }
+                    pc += 4;
+                }
+                O::GetName => {
+                    let (dst, index) = (reg!(1), narrow!(2));
+                    let Some(value) = Context::frame_binding(frame, &code.bindings[index]) else {
+                        break Some(op);
+                    };
+                    stack[dst] = value;
+                    pc += 3;
+                }
+                O::PushBinding => {
+                    let index = narrow!(1);
+                    let Some(value) = Context::frame_binding(frame, &code.bindings[index]) else {
+                        break Some(op);
+                    };
+                    if bytes[pc + 2] != 0 {
+                        stack.push(JsValue::undefined())
+                    }
+                    stack.push(value);
+                    pc += 3;
+                }
+                O::PushFromRegister | O::TakeToStack => {
+                    let src = reg!(1);
+                    let v = if op == O::TakeToStack {
+                        std::mem::take(&mut stack[src])
+                    } else {
+                        stack[src].clone()
+                    };
+                    stack.push(v);
+                    pc += 2;
+                }
+                O::PushRegisterPair | O::TakeCallTarget => {
+                    let (a, b) = (reg!(1), reg!(2));
+                    let pair = if op == O::TakeCallTarget {
+                        [std::mem::take(&mut stack[a]), std::mem::take(&mut stack[b])]
+                    } else {
+                        [stack[a].clone(), stack[b].clone()]
+                    };
+                    stack.extend(pair);
+                    pc += 3;
+                }
+                O::Jump => pc = target!(),
+                O::JumpIfTrue
+                | O::JumpIfFalse
+                | O::JumpIfNotUndefined
+                | O::JumpIfNullOrUndefined
+                | O::JumpIfNull
+                | O::JumpIfNotNull
+                | O::JumpIfLooseNull
+                | O::JumpIfNotLooseNull => {
+                    let value = &stack[reg!(5)];
+                    let take = match op {
+                        O::JumpIfTrue => value.to_boolean(),
+                        O::JumpIfFalse => !value.to_boolean(),
+                        O::JumpIfNotUndefined => !value.is_undefined(),
+                        O::JumpIfNullOrUndefined => value.is_null_or_undefined(),
+                        O::JumpIfNull => value.is_null(),
+                        O::JumpIfNotNull => !value.is_null(),
+                        _ => {
+                            (value.equal_without_conversion(&JsValue::null()) == Some(true))
+                                == (op == O::JumpIfLooseNull)
+                        }
+                    };
+                    pc = if take { target!() } else { pc + 6 };
+                }
+                O::Case
+                | O::JumpIfStrictDifferent
+                | O::JumpIfLooseEqual
+                | O::JumpIfLooseDifferent => {
+                    let (a, b) = (&stack[reg!(5)], &stack[reg!(6)]);
+                    let eq = if matches!(op, O::Case | O::JumpIfStrictDifferent) {
+                        a.strict_equals(b)
+                    } else {
+                        let Some(result) = a.equal_without_conversion(b) else {
+                            break Some(op);
+                        };
+                        result
+                    };
+                    pc = if eq == matches!(op, O::Case | O::JumpIfLooseEqual) {
+                        target!()
+                    } else {
+                        pc + 7
+                    };
+                }
+                O::JumpIfType => {
+                    let src = reg!(5);
+                    pc = if opcode::type_test(&stack[src], bytes[pc + 6]) {
+                        target!()
+                    } else {
+                        pc + 7
+                    };
+                }
+                _ => break Some(op),
+            }
+            left -= 1;
+        };
+        frame.pc = pc as u32;
+        (pc, next, limit - left)
+    }
+}
