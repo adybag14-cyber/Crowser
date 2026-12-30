@@ -24291,3 +24291,74 @@ fn explicitly_empty_font_name_is_distinct_from_a_missing_descriptor() {
     assert_eq!(image.get_pixel(20, 40).0, [255, 0, 255]);
     assert_eq!(image.get_pixel(80, 40).0, [0, 255, 0]);
 }
+
+#[test]
+fn temporal_locale_methods_format_own_slots_and_observe_option_order() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(()=>{
+ const res=[],locale="en-US";
+ const i=Temporal.Instant.from("2025-04-30T23:38:26.501Z"),
+ d=new Temporal.PlainDate(2025,4,30),t=new Temporal.PlainTime(23,38,26,501),
+ dt=d.toPlainDateTime(t),ym=new Temporal.PlainYearMonth(2025,4),
+ md=new Temporal.PlainMonthDay(4,30);
+ const zone="+03:00",options={timeZone:zone,hourCycle:"h23"};
+ for(const v of [i,d,t,dt,ym,md]){
+    const config=(v===ym||v===md)?{calendar:"iso8601"}:options;
+    const f=new Intl.DateTimeFormat(locale,config);
+    res.push(v.toLocaleString(locale,config)===f.format(v));
+ }
+ const zoned=i.toZonedDateTimeISO(zone);
+ const explicit={year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hourCycle:"h23"};
+ const wall=dt.toLocaleString(locale,explicit);
+ const display=zoned.toLocaleString(locale,explicit);
+ res.push(wall.includes("2025")&&wall.includes("23:38"),
+     t.toLocaleString(locale,options)===t.toLocaleString(locale,{hourCycle:"h23",timeZone:"UTC"}),
+     display===new Intl.DateTimeFormat(locale,{...explicit,timeZone:zone}).format(i),
+     display!==wall);
+ let log=[];
+ const record={get timeZone(){log.push("read");return {toString(){log.push("convert");return "UTC"}}}};
+ for(const f of [()=>zoned.toLocaleString(locale,record),
+                  ()=>Temporal.PlainDate.prototype.toLocaleString.call(t,locale,record),
+                  ()=>dt.toLocaleString("en",{dateStyle:"full",month:"numeric"}),
+                  ()=>t.toLocaleString("en",{year:"numeric"}),
+                  ()=>ym.toLocaleString("en",{calendar:"gregory"}),
+                  ()=>d.toLocaleString("bad_locale")]){
+   try{f()}catch(e){res.push(e.name)}
+ }
+ res.push(log.join(","));
+ const saved=Intl.DateTimeFormat;
+ try{
+  Intl.DateTimeFormat=()=>{throw new Error("author replacement")};
+  res.push(dt.toLocaleString(locale,explicit)===wall);
+ } finally {Intl.DateTimeFormat=saved}
+ return res;
+})()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            "TypeError",
+            "TypeError",
+            "TypeError",
+            "TypeError",
+            "RangeError",
+            "RangeError",
+            "read",
+            true
+        ])
+    );
+}

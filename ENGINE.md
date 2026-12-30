@@ -1381,3 +1381,9 @@ The CSS font loader accepts individual Unicode code points, ranges and wildcards
 ### Color glyphs and absent fonts
 
 The painter reads COLR base and layer records and CPAL entries from the selected font. Palette type flags choose light and dark variants. Named palettes apply only when that family supplied the actual font resource. Layer order, foreground color entries and alpha survive clipping. The painter limits each glyph to 1,024 layers. COLR version 1 paint graphs and gradients remain incomplete. Canvas fill and bounds use the same layer records. The outline cache separates coordinate tuples for variable fonts and retains a direct path for static text. Quoted empty names remain distinct from an omitted descriptor. A font list with no usable family falls back to the default serif.
+
+### Locale formatting and collection of bound date methods
+
+The seven Temporal types use the native locale formatter. The internal call checks the brand before accessing user options, derives fields from the corresponding type and checks calendar compatibility before emitting text. A zoned value supplies its own time zone and rejects an explicit override without converting it to a string. The range formatter shares the same selection of fields.
+
+The collector now traces the bound function held by an Intl.DateTimeFormat instance. Keeping the function alone keeps its formatter callable. Once both are otherwise unreachable, their cycle can be collected. The formatter lifetime driver tracks these relationships across three batches with explicit collections.

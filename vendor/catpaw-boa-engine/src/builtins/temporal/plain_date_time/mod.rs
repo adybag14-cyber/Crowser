@@ -1455,8 +1455,20 @@ impl PlainDateTime {
     ///
     /// [spec]: https://tc39.es/proposal-temporal/#sec-temporal.plaindatetime.prototype.with
     /// [mdn]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Temporal/PlainDateTime/with
+    #[cfg(feature = "intl")]
+    fn to_locale_string(
+        this: &JsValue,
+        args: &[JsValue],
+        context: &mut Context,
+    ) -> JsResult<JsValue> {
+        use crate::builtins::intl::date_time_format::{
+            FormatDefaults, FormatType, format_temporal_locale,
+        };
+        format_temporal_locale::<Self>(this, args, FormatType::Any, FormatDefaults::All, context)
+    }
+
+    #[cfg(not(feature = "intl"))]
     fn to_locale_string(this: &JsValue, _args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-        // TODO: Update for ECMA-402 compliance
         let object = this.as_object();
         let dt = object
             .as_ref()

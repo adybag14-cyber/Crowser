@@ -34,7 +34,7 @@ use crate::{
     string::StaticJsStrings,
 };
 
-use boa_gc::{Finalize, Trace};
+use boa_gc::{Finalize, Trace, custom_trace};
 use icu_calendar::{Iso, preferences::CalendarAlgorithm};
 use icu_datetime::{
     DateTimeFormatter, DateTimeFormatterPreferences,
@@ -77,8 +77,7 @@ impl FormatTimeZone {
 }
 
 /// JavaScript `Intl.DateTimeFormat` object.
-#[derive(Debug, Clone, Trace, Finalize, JsData)]
-#[boa_gc(unsafe_empty_trace)] // Safety: No traceable types
+#[derive(Debug, Clone, Finalize, JsData)]
 #[allow(dead_code)]
 pub(crate) struct DateTimeFormat {
     locale: Locale,
@@ -93,7 +92,16 @@ pub(crate) struct DateTimeFormat {
     formatter: DateTimeFormatter<CompositeFieldSet>,
     bound_format: Option<JsFunction>,
     components: FormatOptions,
-    default_fields: bool,
+    // Retain the authored fields before Date defaults are added.
+    // Temporal values accept different subsets of the same options.
+    temporal_components: FormatOptions,
+    requested_hour_cycle: Option<IcuHourCycle>,
+}
+
+// SAFETY: bound_format is the only garbage-collected field. The
+// function captures this formatter, so both edges of the cycle matter.
+unsafe impl Trace for DateTimeFormat {
+    custom_trace!(this, mark, mark(&this.bound_format));
 }
 
 impl Service for DateTimeFormat {
@@ -687,6 +695,50 @@ impl ToLocalTime {
 
 // ==== Abstract Operations ====
 
+/// Format an actual Temporal receiver without consulting mutable globals
+/// or stringifying the value. Release all internal slot borrows before
+/// reading locales and options, which may call back into JavaScript.
+#[cfg(feature = "temporal")]
+pub(crate) fn format_temporal_locale<T: crate::object::NativeObject>(
+    this: &JsValue,
+    args: &[JsValue],
+    required: FormatType,
+    defaults: FormatDefaults,
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    use crate::builtins::temporal::ZonedDateTime as TemporalZoned;
+    let receiver = this
+        .as_object()
+        .filter(|o| o.is::<T>())
+        .ok_or_else(|| JsNativeError::typ().with_message("Incompatible Temporal receiver"))?;
+    let (input, zone) = if let Some(zdt) = receiver.downcast_ref::<TemporalZoned>() {
+        let id = JsString::from(
+            zdt.inner
+                .time_zone()
+                .identifier_with_provider(ctx.timezone_provider())?,
+        );
+        (
+            range::Input::in_zone(
+                zdt.inner.epoch_milliseconds() as f64,
+                zdt.inner.calendar().identifier(),
+            ),
+            Some(id),
+        )
+    } else {
+        (range::Input::new(this, ctx)?, None)
+    };
+    let dtf = create_format_in_zone(
+        args.get_or_undefined(0),
+        args.get_or_undefined(1),
+        required,
+        defaults,
+        zone,
+        Some(&input),
+        ctx,
+    )?;
+    input.format(&dtf, ctx, |out| JsString::from(out.to_string()).into())
+}
+
 /// Creates a [`DateTimeFormat`] struct (internal slots only). The constructor wraps this in a
 /// `JsObject` with the correct prototype; Date.prototype.toLocaleString (and friends) use it
 /// directly with [`format_timestamp_with_dtf`] without allocating a JS object.
@@ -697,6 +749,27 @@ pub(crate) fn create_date_time_format(
     defaults: FormatDefaults,
     context: &mut Context,
 ) -> JsResult<DateTimeFormat> {
+    create_format_in_zone(
+        locales,
+        options,
+        date_time_format_type,
+        defaults,
+        None,
+        None,
+        context,
+    )
+}
+
+fn create_format_in_zone(
+    locales: &JsValue,
+    options: &JsValue,
+    date_time_format_type: FormatType,
+    defaults: FormatDefaults,
+    own_zone: Option<JsString>,
+    temporal: Option<&range::Input>,
+    context: &mut Context,
+) -> JsResult<DateTimeFormat> {
+    let zoned = own_zone.is_some();
     // NOTE: The below step's code was moved out into constructor to prevent unnecessary JsObject allocation when we create dtf internally
     // (e.g. toLocaleString methods of Date and Temporal objects)
     // 1. Let dateTimeFormat be ? OrdinaryCreateFromConstructor(newTarget, "%Intl.DateTimeFormat.prototype%",
@@ -841,9 +914,15 @@ pub(crate) fn create_date_time_format(
         // a. Set timeZone to SystemTimeZoneIdentifier().
         // CatPaw: the zone the embedder set (`Context::set_default_time_zone`),
         // else UTC.
-        JsString::from(context.intl_provider().default_time_zone().unwrap_or("UTC"))
+        own_zone.unwrap_or_else(|| {
+            JsString::from(context.intl_provider().default_time_zone().unwrap_or("UTC"))
+        })
     // 17. Else,
     } else {
+        // An explicit zone must fail before observably converting the value.
+        if zoned {
+            return Err(js_error!(TypeError:"A ZonedDateTime supplies its own time zone"));
+        }
         // a. Set timeZone to ? ToString(timeZone).
         time_zone.to_string(context)?
     };
@@ -900,7 +979,7 @@ pub(crate) fn create_date_time_format(
     //         e. If value is not undefined, then
     //                i. Set hasExplicitFormatComponents to true.
     let mut format_options = FormatOptions::try_init(&options, preferences.hour_cycle, context)?;
-    let default_fields = format_options.check_dtf_type(date_time_format_type);
+    let mut temporal_components = format_options;
 
     // TODO: how should formatMatcher be used?
     // 25. Let formatMatcher be ? GetOption(options, "formatMatcher", string, « "basic", "best fit" », "best fit").
@@ -940,8 +1019,20 @@ pub(crate) fn create_date_time_format(
         // TODO (nekevss): Do we have access to the styles?
         // d. Let styles be resolvedLocaleData.[[styles]].[[<resolvedCalendar>]].
         // e. Let bestFormat be DateTimeStyleFormat(dateStyle, timeStyle, styles).
-        date_time_style_format(date_style, time_style)?
-    // 31. Else,
+        if let Some(input) = temporal {
+            input.selected_fields(date_style, time_style, temporal_components)?
+        } else {
+            date_time_style_format(date_style, time_style, true)?
+        }
+    } else if let Some(input) = temporal {
+        if zoned
+            && !temporal_components.has_time_defaults()
+            && !temporal_components.has_date_defaults()
+            && temporal_components.time_zone_name.is_none()
+        {
+            temporal_components.time_zone_name = Some(options::TimeZoneName::Short);
+        }
+        input.selected_fields(None, None, temporal_components)?
     } else {
         // a. Let needDefaults be true.
         // b. If required is date or any, then
@@ -1017,7 +1108,8 @@ pub(crate) fn create_date_time_format(
         formatter,
         bound_format: None,
         components: format_options,
-        default_fields,
+        temporal_components,
+        requested_hour_cycle: requested_hours,
     })
 }
 
@@ -1113,6 +1205,7 @@ fn with_formatted_timestamp<R>(
 fn date_time_style_format(
     date_style: Option<DateStyle>,
     time_style: Option<TimeStyle>,
+    include_zone: bool,
 ) -> JsResult<CompositeFieldSet> {
     let mut builder = FieldSetBuilder::default();
     builder.length = match date_style {
@@ -1136,6 +1229,14 @@ fn date_time_style_format(
         Some(TimeStyle::Short) => Some(TimePrecision::Minute),
         None => None, // NOTE: dateStyle being undefined is checked when setting length
     };
+    if include_zone {
+        use icu_datetime::fieldsets::builder::ZoneStyle;
+        builder.zone_style = match time_style {
+            Some(TimeStyle::Full) => Some(ZoneStyle::SpecificLong),
+            Some(TimeStyle::Long) => Some(ZoneStyle::SpecificShort),
+            _ => None,
+        };
+    }
     builder
         .build_composite()
         .map_err(|e| JsNativeError::range().with_message(e.to_string()).into())

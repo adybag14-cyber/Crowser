@@ -20,6 +20,14 @@ pub(super) struct Input {
     calendar: Option<&'static str>,
 }
 impl Input {
+    #[cfg(feature = "temporal")]
+    pub(super) fn in_zone(ms: f64, calendar: &'static str) -> Self {
+        Self {
+            kind: Kind::Instant,
+            ms,
+            calendar: Some(calendar),
+        }
+    }
     pub(super) fn new(value: &JsValue, ctx: &mut Context) -> JsResult<Self> {
         #[cfg(feature = "temporal")]
         if let Some(obj) = value.as_object() {
@@ -96,20 +104,29 @@ impl Input {
         {
             return Err(js_error!(RangeError:"Temporal and formatter calendars do not match"));
         }
-        let mut local = dtf.clone();
         let fields = self.fields(dtf)?;
-        let mut prefs: DateTimeFormatterPreferences = dtf.locale.clone().into();
-        prefs.hour_cycle = dtf.hour_cycle;
-        prefs.numbering_system = dtf.numbering_system;
-        prefs.calendar_algorithm = dtf.calendar_algorithm;
-        local.formatter = DateTimeFormatter::try_new_with_buffer_provider(
-            ctx.intl_provider().erased_provider(),
-            prefs,
-            fields,
-        )
-        .map_err(|e| JsNativeError::range().with_message(e.to_string()))?;
+        // Preserve the original ICU formatter whenever all of its
+        // selected fields are applicable to this Temporal value.
+        let mut adjusted;
+        let local = if fields == dtf.fieldset {
+            dtf
+        } else {
+            let mut prefs: DateTimeFormatterPreferences = dtf.locale.clone().into();
+            prefs.hour_cycle = dtf.requested_hour_cycle;
+            prefs.numbering_system = dtf.numbering_system;
+            prefs.calendar_algorithm = dtf.calendar_algorithm;
+            let formatter = DateTimeFormatter::try_new_with_buffer_provider(
+                ctx.intl_provider().erased_provider(),
+                prefs,
+                fields,
+            )
+            .map_err(|e| JsNativeError::range().with_message(e.to_string()))?;
+            adjusted = dtf.clone();
+            adjusted.formatter = formatter;
+            &adjusted
+        };
         if self.kind == Kind::Instant {
-            return with_formatted_timestamp(&local, self.ms, ctx, consume);
+            return with_formatted_timestamp(local, self.ms, ctx, consume);
         }
         let dt = ToLocalTime::from_local_epoch_milliseconds(self.ms)?.to_formattable_datetime()?;
         let zone = local.time_zone.to_time_zone_info(0).at_date_time(dt);
@@ -122,11 +139,22 @@ impl Input {
     }
 
     fn fields(&self, dtf: &DateTimeFormat) -> JsResult<CompositeFieldSet> {
+        self.selected_fields(dtf.date_style, dtf.time_style, dtf.temporal_components)
+    }
+
+    /// Select relevant fields before creating an ICU pattern. A request
+    /// containing only unrelated components is a JavaScript TypeError.
+    pub(super) fn selected_fields(
+        &self,
+        date_style: Option<DateStyle>,
+        time_style: Option<TimeStyle>,
+        mut opts: FormatOptions,
+    ) -> JsResult<CompositeFieldSet> {
         let date = self.kind != Kind::Time;
         let time = matches!(self.kind, Kind::Time | Kind::Instant | Kind::DateTime);
-        if dtf.date_style.is_some() || dtf.time_style.is_some() {
-            let ds = if date { dtf.date_style } else { None };
-            let ts = if time { dtf.time_style } else { None };
+        if date_style.is_some() || time_style.is_some() {
+            let ds = if date { date_style } else { None };
+            let ts = if time { time_style } else { None };
             if matches!(self.kind, Kind::MonthDay | Kind::YearMonth)
                 && let Some(style) = ds
             {
@@ -145,12 +173,9 @@ impl Input {
                     .build_composite()
                     .map_err(|e| JsNativeError::range().with_message(e.to_string()).into());
             }
-            return date_time_style_format(ds, ts);
+            return date_time_style_format(ds, ts, self.kind == Kind::Instant);
         }
-        let mut opts = dtf.components;
-        if dtf.default_fields && time {
-            opts.set_time_defaults()
-        }
+        let any_fields = opts.has_date_defaults() || opts.has_time_defaults();
         if !date {
             opts.era = None;
             opts.year = None;
@@ -168,17 +193,33 @@ impl Input {
         if self.kind == Kind::MonthDay {
             opts.week_day = None;
             opts.year = None;
-            opts.era = None
+            opts.era = None;
         }
         if self.kind == Kind::YearMonth {
             opts.week_day = None;
-            opts.day = None
+            opts.day = None;
         }
         if self.kind != Kind::Instant {
-            opts.time_zone_name = None
+            opts.time_zone_name = None;
         }
-        if !opts.has_explicit_format_components() {
-            return Err(js_error!(TypeError:"No format components apply to this Temporal value"));
+        if !opts.has_date_defaults() && !opts.has_time_defaults() {
+            if any_fields {
+                return Err(
+                    js_error!(TypeError:"No format components apply to this Temporal value"),
+                );
+            }
+            if date {
+                opts.set_date_defaults();
+                if self.kind == Kind::MonthDay {
+                    opts.year = None;
+                }
+                if self.kind == Kind::YearMonth {
+                    opts.day = None;
+                }
+            }
+            if time {
+                opts.set_time_defaults();
+            }
         }
         best_fit_date_time_format(&opts)
     }

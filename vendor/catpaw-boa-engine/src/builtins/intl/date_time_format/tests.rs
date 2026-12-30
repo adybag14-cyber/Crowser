@@ -116,3 +116,29 @@ fn dtf_ctor_observable_behavior() {
         TestAction::assert_eq("expected[1] === 'error-thrown'", true),
     ]);
 }
+
+#[test]
+fn bound_formatter_is_traced_and_collected_with_its_owner() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+       var watchFmt,savedFmt;
+       (function(){
+          const formatter=new Intl.DateTimeFormat('en-US',{timeZone:'UTC',year:'numeric'});
+          savedFmt=formatter.format;
+          watchFmt=new WeakRef(formatter);
+       })();
+    "#}),
+        TestAction::inspect_context(|ctx| {
+            ctx.clear_kept_objects();
+            boa_gc::force_collect();
+        }),
+        TestAction::assert("watchFmt.deref().format===savedFmt && savedFmt(0)==='1970'"),
+        TestAction::run("savedFmt=null;"),
+        TestAction::inspect_context(|ctx| {
+            ctx.clear_kept_objects();
+            boa_gc::force_collect();
+            boa_gc::force_collect();
+        }),
+        TestAction::assert("watchFmt.deref()===undefined"),
+    ]);
+}

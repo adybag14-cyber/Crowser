@@ -755,12 +755,24 @@ impl PlainYearMonth {
     ///
     /// [spec]: https://tc39.es/proposal-temporal/#sec-temporal.plainyearmonth.tolocalestring
     /// [mdn]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Temporal/PlainYearMonth/toLocaleString
+    #[cfg(feature = "intl")]
+    pub(crate) fn to_locale_string(
+        this: &JsValue,
+        args: &[JsValue],
+        context: &mut Context,
+    ) -> JsResult<JsValue> {
+        use crate::builtins::intl::date_time_format::{
+            FormatDefaults, FormatType, format_temporal_locale,
+        };
+        format_temporal_locale::<Self>(this, args, FormatType::Date, FormatDefaults::Date, context)
+    }
+
+    #[cfg(not(feature = "intl"))]
     pub(crate) fn to_locale_string(
         this: &JsValue,
         _: &[JsValue],
         _: &mut Context,
     ) -> JsResult<JsValue> {
-        // TODO: Update for ECMA-402 compliance
         let object = this.as_object();
         let year_month = object
             .as_ref()

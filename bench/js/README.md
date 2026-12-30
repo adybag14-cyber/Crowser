@@ -249,3 +249,7 @@ A framework or interaction win requires a faster paired interval against both co
 ### Closure memory
 
 In the same unprivileged Linux loopback namespace, run `node bench/js/closure_memory.mjs crowser ./crowser measurements.json 32000 1,2,8,32,33`. The driver starts one browser per width and verifies a checksum of every captured value halfway through and at the end. Each record includes process-tree samples in KiB, binary and source digests, and a final observation after navigation and disposal. For paired comparisons use fresh paths and alternate builds in A, B, B, A order. The workload measures retained closures. A comparison of application memory also needs the framework and list workloads above.
+
+### Bound date formatter lifetime
+
+Run `node bench/js/formatter_lifetime.mjs ./crowser observations.json 512 3` from the same Linux namespace. The last two arguments select the number of owners per batch and the number of batches in a single browser. Each observation follows two explicit collections. The driver checks method identity, callable behavior, owners reachable through weak references, JavaScript heap bytes and process memory in KiB. Compare live counts while all methods are held, after retaining just the last method and after releasing it. A rise in the heap counter across batches can reveal retention even when the process allocator reuses resident pages. Use separate quiet trials for timing.
