@@ -1151,3 +1151,9 @@ BOM, transport charset and the metadata prescan retain priority. The loader keep
 ### Trusted Types and code compilation
 
 The host keeps typed HTML, script and script URL contents and registered callbacks in native realm objects. Policy names, duplicates and default-policy fallback use the document’s directives. The DOM bindings consult those checks before supported HTML and script mutations, string-based timers and worker creation. Worker entry responses supply their own policy headers. Local worker scripts inherit policy text. The evaluator recognizes script values and checks unapproved dynamic source before the usual CSP gate. Page-script and inspector evaluation have distinct entry points. Cross-realm adoption, full policy reporting and several string sinks still need coverage. The current implementation is incomplete.
+
+### Date range formatting
+
+`Intl.DateTimeFormat` uses the browser's ICU formatter for each endpoint. For ranges it matches the fields and largest difference to CLDR Gregorian interval patterns. Shared fields and endpoint-specific fields stay distinct in `formatRangeToParts`. An unrecognized pattern falls back to both complete dates with the locale separator. The per-thread cache keeps one locale block. Run `python3 -B packaging/date_ranges.py CLDR_DIRECTORY --check` with the same pinned dates archive as the display names table.
+
+The VM reads the native slots of Temporal objects. Plain values are formatted as wall time, while dates and instants use the selected time zone. Temporal calendar compatibility and overlapping component checks run before formatting. Absolute day numbers preserve values beyond the convenience constructor's year limits. Unsupported ICU field combinations, some calendar preferences and fractional-second patterns remain gaps.

@@ -19623,3 +19623,139 @@ fn ordinary_eval_keeps_nonstring_identity_and_compiles_branded_scripts() {
     ]);
     assert_eq!(result, json!([true, 21, true]));
 }
+
+#[test]
+fn date_time_ranges_share_locale_fields_and_format_parts_in_source_order() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (()=>{
+         const fmt=new Intl.DateTimeFormat("en-US",{month:"short",year:"numeric",day:"numeric",timeZone:"UTC"});
+         const a=Date.UTC(2022,0,3),b=Date.UTC(2022,0,8);
+         const parts=fmt.formatRangeToParts(a,b);
+         const first=fmt.resolvedOptions();
+         first.year="wrong";
+         return [fmt.formatRange(a,a)===fmt.format(a),
+            fmt.formatRange(a,b)===parts.map(x=>x.value).join(""),
+            parts.filter(x=>x.type!=="literal").map(x=>[x.value,x.source]),
+            fmt.formatRangeToParts(b,b).every(x=>x.source==="shared"),
+            fmt.resolvedOptions().year,fmt.resolvedOptions().hourCycle===undefined];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            true,
+            true,
+            [
+                ["Jan", "shared"],
+                ["3", "startRange"],
+                ["8", "endRange"],
+                ["2022", "shared"]
+            ],
+            true,
+            "numeric",
+            true
+        ])
+    );
+}
+
+#[test]
+fn date_time_ranges_preserve_wall_time_and_reject_conflicting_types() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (()=>{
+         const format=new Intl.DateTimeFormat("en-US",{timeZone:"America/New_York"});
+         const date=new Temporal.PlainDate(2020,1,3),datetime=date.toPlainDateTime();
+         const time=new Temporal.PlainTime(15,3,2);
+         const h=new Intl.DateTimeFormat("en-US",{hour:"2-digit",hourCycle:"h23",timeZone:"America/New_York"});
+         const errors=[];
+         for(const op of [()=>format.formatRange(0),()=>format.formatRange(0,NaN),
+            ()=>format.formatRange(date,datetime),()=>h.format(date),()=>format.format(new Temporal.ZonedDateTime(0n,"UTC"))]){
+           try{op();errors.push("none")}catch(e){errors.push(e.name)}
+         }
+         return [format.format(date),h.format(datetime),h.format(time),h.format(new Temporal.Instant(0n)),errors];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            "1/3/2020",
+            "00",
+            "15",
+            "19",
+            [
+                "TypeError",
+                "RangeError",
+                "TypeError",
+                "TypeError",
+                "TypeError"
+            ]
+        ])
+    );
+}
+
+#[test]
+fn date_range_uses_primitive_conversion_once_and_only_offers_calendar_brand_to_real_instances() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (()=>{
+         let count=0;
+         const fmt=new Intl.DateTimeFormat("fr-FR",{timeZone:"UTC"});
+         const x={valueOf(){count++;return 0}};
+         const y={valueOf(){count++;return 86400000}};
+         const parts=fmt.formatRangeToParts(x,y);
+         const raw=parts.map(p=>p.value).join("");
+         const f=Object.create(Intl.DateTimeFormat.prototype);
+         let type;
+         try{fmt.formatRange.call(f,0,2)}catch(e){type=e.name}
+         return [count,raw===fmt.formatRange(0,86400000),parts.some(p=>p.source==="startRange"),
+           parts.some(p=>p.source==="endRange"),type,fmt.resolvedOptions().timeZone];
+        })()
+    "###,
+    ]);
+    assert_eq!(result, json!([2, true, true, true, "TypeError", "UTC"]));
+}
+
+#[test]
+fn intl_date_boundaries_keep_calendar_days_and_explicit_zone_aliases() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (()=>{
+         const f=new Intl.DateTimeFormat("en-US",{timeZone:"UTC"});
+         const edges=[-8640000000000000,8640000000000000];
+         const years=edges.map(n=>f.formatToParts(n).find(p=>p.type==="year").value);
+         const aliases=["Etc/UTC","Etc/GMT","GMT"].map(timeZone=>new Intl.DateTimeFormat("en-US",{timeZone}).resolvedOptions().timeZone);
+         let invalid;
+         try{f.format(edges[1]+1)}catch(e){invalid=e.name}
+         return [years,aliases,invalid,f.format(new Temporal.PlainDate(275760,9,13)).includes("275760")];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            ["271822", "275760"],
+            ["Etc/UTC", "Etc/GMT", "GMT"],
+            "RangeError",
+            true
+        ])
+    );
+}

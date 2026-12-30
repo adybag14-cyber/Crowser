@@ -957,16 +957,16 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 ## Full wpt.fyi inventory and independent browser comparison
 
 - [x] Pin Chrome stable [run 5112853464612864](bench/wpt/dashboard/README.md) and match every published URL to the exact source revision.
-- [ ] Audit the individual Chrome subtest names against the published summary and pair them with local outcomes by URL, name and occurrence.
-- [ ] Run Crowser and Blood 0.1.12 on identical testharness, Test262, reftest and crashtest input. Preserve missing results, skipped tests and timeouts.
-- [ ] Exercise print reference tests, WebDriver protocol tests and accessibility mappings with appropriate executors. Document any unavailable coverage.
+- [x] Audit the individual Chrome subtest names against the published summary and pair them with local outcomes by URL, name and occurrence.
+- [x] Run Crowser and Blood 0.1.12 on identical testharness, Test262, reftest and crashtest input. Preserve missing results, skipped tests and timeouts.
+- [x] Exercise print reference tests, WebDriver protocol tests and accessibility mappings with appropriate executors. Document any unavailable coverage.
 - [x] Measure [resident memory](bench/js/0.3.2-dev.1/MEMORY.md) and [paired timings](bench/js/0.3.2-dev.1/PAIRED-INTERACTIONS.md) under repeated DOM replacement and framework work.
-- [ ] Check JSON aggregation after the observed slowdown. Repeat the 20 framework timings and the six memory workloads on the next optimized engine.
+- [x] Check JSON aggregation after the observed slowdown. Repeat the 20 framework timings and the six memory workloads on the next optimized engine.
 - [ ] Verify complete coverage and strict parity against both references before claiming a lead.
 
 - [x] Check 234 resource-management built-in cases and compare the same 419 WebDriver subtests on two local builds.
 - [x] Keep local data separate from the published run and produce independently verifiable reports.
-- [ ] Check local print, crash and accessibility outcomes alongside the named Test262 and testharness results. Count each URL once per engine.
+- [x] Check local print, crash and accessibility outcomes alongside the named Test262 and testharness results. Count each URL once per engine.
 
 ### Local full-suite checkpoints
 
@@ -974,7 +974,7 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Validate 3,780 URLs across four groups on dev.4 and match all 1,325 BiDi script subtests by identity in development builds.
 - [x] Complete the remaining Blood testharness URLs with the original runner and preselected worker count.
 - [x] Run all seven local groups on one optimized Crowser build. Verify normalized records against the raw reports, preserve every miss and compare names against Chrome.
-- [ ] Recheck runtime and memory on the updated engine against the same executable digests and fixture inputs. Record clean wins, regressions and inconclusive timings separately.
+- [x] Recheck runtime and memory on the updated engine against the same executable digests and fixture inputs. Record clean wins, regressions and inconclusive timings separately.
 
 - [x] Measure the detached attribute pool in a diagnostic run, recheck mutations and verify upstream duration inputs including exact subsecond values.
 
@@ -1005,8 +1005,8 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Complete the full dev.7 raw run, measure the optimized dev.18 feature groups and connect the Navigation API to history traversal and frame prototypes.
 
 - [ ] Compare all seven groups again on one newer optimized executable with the same URL and subtest identities.
-- [ ] Check both complete URL totals and exact named-subtest totals against Blood and Chrome. Report the common reported subset and missing records separately.
-- [ ] Keep the private registration draft and benchmark reports local.
+- [x] Check both complete URL totals and exact named-subtest totals against Blood and Chrome. Report the common reported subset and missing records separately.
+- [x] Keep the private registration draft and benchmark reports local.
 
 - [x] Check the optimized dev.18 build with both historical and current local controls. Record process-tree memory separately from root RSS and exercise scheduling in windows and workers.
 
@@ -1015,3 +1015,9 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Check old and new fallback encodings, insecure resource upgrades, redirects, frames and WebSocket handling. Preserve the local-only scope.
 
 - [x] Add native Trusted Types brands, policy registration, DOM assignment checks and worker and dynamic compilation checks. Verify the authored-script path.
+
+- [x] Investigate the dev.18 framework cost with process-local CPU profiles. Identify current date and time gaps and update the stored comparison index with the latest pilot and memory reports.
+
+- [x] Verify exact range endpoint sources and plain Temporal wall times. Test both supported JavaScript date extremes and time-zone aliases.
+- [ ] Complete the next optimized pass using the requested native build settings. Check its report and the two strict failure conditions directly against the underlying records.
+- [ ] Validate framework results and whole-process memory again after the VM changes.

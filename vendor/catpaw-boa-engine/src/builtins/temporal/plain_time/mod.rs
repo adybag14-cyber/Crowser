@@ -48,7 +48,7 @@ mod tests;
 #[derive(Debug, Clone, Copy, Trace, Finalize, JsData)]
 #[boa_gc(unsafe_empty_trace)] // Safety: PlainTimeInner does not contain any traceable types.
 pub struct PlainTime {
-    inner: PlainTimeInner,
+    pub(crate) inner: PlainTimeInner,
 }
 
 impl BuiltInObject for PlainTime {

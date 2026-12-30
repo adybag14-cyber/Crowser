@@ -154,19 +154,20 @@ impl OptionType for IcuHourCycle {
 // This section includes formatting options that act as an intermediary between
 // user space and ICU4X's datetimeformat composite fields.
 
+#[derive(Debug, Clone, Copy)]
 pub(super) struct FormatOptions {
-    _hour_cycle: Option<IcuHourCycle>,                 // -> ???
-    week_day: Option<WeekDay>,                         // e -> Maps to DateField
-    era: Option<Era>,                                  // G -> Maps to YearStyle
-    year: Option<Year>,                                // Y -> Maps to DateField
-    month: Option<Month>,                              // M -> Maps to DateField
-    day: Option<Day>,                                  // D -> Maps to DateField
-    day_period: Option<DayPeriod>,                     // a -> ???
-    hour: Option<Hour>,                                // Maps to TimePrecision
-    minute: Option<Minute>,                            // Maps to TimePrecision
-    second: Option<Second>,                            // Maps to TimePrecision
-    fractional_second_digits: Option<SubsecondDigits>, // Maps to TimePrecision
-    time_zone_name: Option<TimeZoneName>,              // Maps to ZoneStyle
+    pub(super) _hour_cycle: Option<IcuHourCycle>, // -> ???
+    pub(super) week_day: Option<WeekDay>,         // e -> Maps to DateField
+    pub(super) era: Option<Era>,                  // G -> Maps to YearStyle
+    pub(super) year: Option<Year>,                // Y -> Maps to DateField
+    pub(super) month: Option<Month>,              // M -> Maps to DateField
+    pub(super) day: Option<Day>,                  // D -> Maps to DateField
+    pub(super) day_period: Option<DayPeriod>,     // a -> ???
+    pub(super) hour: Option<Hour>,                // Maps to TimePrecision
+    pub(super) minute: Option<Minute>,            // Maps to TimePrecision
+    pub(super) second: Option<Second>,            // Maps to TimePrecision
+    pub(super) fractional_second_digits: Option<SubsecondDigits>, // Maps to TimePrecision
+    pub(super) time_zone_name: Option<TimeZoneName>, // Maps to ZoneStyle
 }
 
 impl FormatOptions {
@@ -640,7 +641,9 @@ impl ServicePreferences for DateTimeFormatterPreferences {
                 has_calendar_data_for_locale::<KoreanTraditional>(id, provider)
             }
             CalendarAlgorithm::Ethiopic => has_calendar_data_for_locale::<Ethiopian>(id, provider),
-            CalendarAlgorithm::Gregory => has_calendar_data_for_locale::<Gregorian>(id, provider),
+            CalendarAlgorithm::Gregory | CalendarAlgorithm::Iso8601 => {
+                has_calendar_data_for_locale::<Gregorian>(id, provider)
+            }
             CalendarAlgorithm::Hebrew => has_calendar_data_for_locale::<Hebrew>(id, provider),
             CalendarAlgorithm::Indian => has_calendar_data_for_locale::<Indian>(id, provider),
             CalendarAlgorithm::Japanese => has_calendar_data_for_locale::<Japanese>(id, provider),
@@ -652,7 +655,7 @@ impl ServicePreferences for DateTimeFormatterPreferences {
             CalendarAlgorithm::Hijri(Some(HijriCalendarAlgorithm::Umalqura)) => {
                 has_calendar_data_for_locale::<Hijri<hijri::UmmAlQura>>(id, provider)
             }
-            CalendarAlgorithm::Hijri(Some(HijriCalendarAlgorithm::Rgsa) | None) => true,
+            CalendarAlgorithm::Hijri(Some(HijriCalendarAlgorithm::Rgsa) | None) => false,
             _ => false,
         });
 
