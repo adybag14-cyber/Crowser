@@ -570,6 +570,18 @@ pub(crate) fn dispatch_sync(
             }
             ControlFlow::Continue(())
         }
+        // Object-heavy code frequently reads a chain of fields. Do
+        // not retain a borrowed frame or object across any of the reads.
+        Opcode::GetPropertyByName => {
+            handle_get_property_by_name(context, pc)?;
+            while let Some(pc) = follow(context, Opcode::GetPropertyByName) {
+                handle_get_property_by_name(context, pc)?;
+            }
+            ControlFlow::Continue(())
+        }
+        Opcode::SetPropertyByName => handle_set_property_by_name(context, pc),
+        Opcode::StoreLiteral => handle_store_literal(context, pc),
+        Opcode::GetName => handle_get_name(context, pc),
         Opcode::GetArgument => handle_get_argument(context, pc),
         Opcode::GetArgumentPair => handle_get_argument_pair(context, pc),
         Opcode::PushRegisterPair => handle_push_register_pair(context, pc),

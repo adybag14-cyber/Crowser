@@ -1021,3 +1021,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Verify exact range endpoint sources and plain Temporal wall times. Test both supported JavaScript date extremes and time-zone aliases.
 - [ ] Complete the next optimized pass using the requested native build settings. Check its report and the two strict failure conditions directly against the underlying records.
 - [ ] Validate framework results and whole-process memory again after the VM changes.
+
+- [x] Test interpreter dispatch, shape transitions and reentrant property reads on dev.26. Include thrown accessors, receivers, frame changes, prototypal reads and frozen assignments.

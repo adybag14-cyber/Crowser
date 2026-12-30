@@ -1053,15 +1053,28 @@ impl Context {
         {
             let opcode = Opcode::decode(*byte);
 
-            match self.execute_one(
-                |context, opcode| {
-                    let frame = context.vm.frame();
-                    let pc = frame.pc as usize;
-
-                    dispatch_sync(context, pc, opcode)
+            // The normal loop knows both the current PC and the opcode.
+            // Dispatch here so the handler and loop can share their state.
+            // Keep the traced and fuzz-budgeted paths with execute_one.
+            #[cfg(not(any(feature = "trace", feature = "fuzz")))]
+            let result = {
+                if !self.consume_steps(1) {
+                    return CompletionRecord::Throw(
+                        crate::error::EngineError::DeadlinePassed.into(),
+                    );
+                }
+                let pc = self.vm.frame().pc as usize;
+                dispatch_sync(self, pc, opcode)
+            };
+            #[cfg(any(feature = "trace", feature = "fuzz"))]
+            let result = self.execute_one(
+                |context, op| {
+                    let pc = context.vm.frame().pc as usize;
+                    dispatch_sync(context, pc, op)
                 },
                 opcode,
-            ) {
+            );
+            match result {
                 ControlFlow::Continue(()) => {}
                 ControlFlow::Break(value) => return value,
             }

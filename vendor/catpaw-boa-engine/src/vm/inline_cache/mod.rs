@@ -121,7 +121,7 @@ pub(crate) struct InlineCache {
     /// than embedding space for four guards in every compiled access site.
     pub(crate) entries: GcRefCell<ThinVec<CacheEntry>>,
 
-    /// Whether this access site has seen too many shapes and should no longer be cached.
+    /// Stop adding weak entries after this access site becomes megamorphic.
     #[unsafe_ignore_trace]
     pub(crate) megamorphic: Cell<bool>,
     path: GcRefCell<Option<Box<PrototypePath>>>,
@@ -354,6 +354,10 @@ impl InlineCache {
 
     pub(crate) fn set(&self, shape: &Shape, slot: Slot) {
         if self.megamorphic.get() {
+            // Shared own-data layouts are immutable. The two stamps hold
+            // no heap references and can still cover a later stable phase.
+            // Prototype, unique and accessor cases keep using full lookup.
+            self.remember_data(shape, slot);
             return;
         }
 
@@ -375,8 +379,6 @@ impl InlineCache {
         // Add a new entry if there's space.
         if entries.len() == PIC_CAPACITY {
             self.megamorphic.set(true);
-            self.direct.set(None);
-            self.alternate.set(None);
             *entries = ThinVec::new();
         } else {
             entries.reserve_exact(1);

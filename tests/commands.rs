@@ -19759,3 +19759,68 @@ fn intl_date_boundaries_keep_calendar_days_and_explicit_zone_aliases() {
         ])
     );
 }
+
+#[test]
+fn shared_slots_keep_writes_getters_and_inherited_values_distinct_after_many_shapes() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (()=>{
+         "use strict";
+         const read=x=>x.data.answer;
+         function write(x,n){x.data.answer=n;return read(x)}
+         const rows=Array.from({length:20},(_,i)=>({data:{["tag"+i]:i,answer:i}}));
+         for(let i=0;i<rows.length;i++)if(write(rows[i],i*7)!==i*7)throw Error("slot");
+         const a=rows[0],b=rows[1];
+         for(let i=0;i<100;i++)write(i%2?a:b,i);
+         const results=[read(a),read(b)];
+         let held=20;
+         Object.defineProperty(a.data,"answer",{get(){return held},set(v){held=v+2},configurable:true});
+         results.push(write(a,5),read(a),read(b));
+         delete b.data.answer;
+         Object.setPrototypeOf(b.data,{answer:40});
+         results.push(read(b),write(b,60));
+         Object.freeze(b.data);
+         try{write(b,80)}catch(e){results.push(e.name)}
+         results.push(read(b),held);
+         return results;
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([99, 98, 7, 7, 98, 40, 60, "TypeError", 60, 7])
+    );
+}
+
+#[test]
+fn chained_reads_restart_at_the_current_frame_after_reentry_and_exceptions() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (()=>{
+         const log=[];
+         function read(o){return o.left.middle.right}
+         const obj={left:{middle:{right:1}}};
+         const input={get left(){
+           log.push(read(obj));
+           return {get middle(){log.push(2);throw 3}};
+         }};
+         for(let i=0;i<50;i++)read(obj);
+         try{read(input)}catch(e){log.push(e)}
+         obj.left.middle.right=4;
+         log.push(read(obj));
+         const proxy=new Proxy(obj.left,{get(target,k){log.push(k);return target[k]}});
+         log.push(read({left:proxy}));
+         return log;
+        })()
+    "###,
+    ]);
+    assert_eq!(result, json!([1, 2, 3, 4, "middle", 4]));
+}
