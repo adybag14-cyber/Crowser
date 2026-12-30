@@ -20061,3 +20061,115 @@ fn sticky_scanning_handles_ordinary_tokens_gaps_and_backreferences() {
         json!([["café", " ", "203", " ", "café"], 0, 13, "Éé"])
     );
 }
+
+#[test]
+fn discarded_sequences_preserve_coercions_short_circuiting_and_completion() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (()=>{
+         const events=[];
+         const fn=v=>{events.push(v);return v};
+         function work(a,b,c){
+           a&&(fn("left"),fn("right")),b||(fn("or"),fn("again")),c??fn("nullish");
+           a?fn("yes"):fn("no");
+           return (fn(4),fn(5),6);
+         }
+         const n=work(true,false,0);
+         const m=work(false,true,null);
+         let error;
+         try{(fn("before"),undeclaredForTest,fn("unreachable"))}catch(e){error=e.name}
+         return [events,n,m,error];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            [
+                "left", "right", "or", "again", "yes", 4, 5, "nullish", "no", 4, 5, "before"
+            ],
+            6,
+            6,
+            "ReferenceError"
+        ])
+    );
+}
+
+#[test]
+fn discarded_field_assignments_keep_receiver_snapshots_and_accessor_order() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (()=>{
+         const log=[];
+         const target={set data(x){log.push(["set",x])}};
+         const other={};
+         let holder=target;
+         const source={get data(){holder=other;log.push("get");return 7}};
+         function setLocal(dest,src){
+           dest.data=src.data,dest.sum=src.value+1,dest.done=true;
+           return dest;
+         }
+         function setOuter(){holder.data=source.data,holder.next=3}
+         setOuter();
+         const local=setLocal(target,{get data(){log.push("local");return 9},value:11});
+         let original=5;
+         function fails(){throw 1}
+         function assign(x){try{x=fails(),x=10}catch{}return x}
+         function assignNew(x){try{x=new fails(),x=2}catch{}return x}
+         return [log,other,local.sum,local.done,assign(original),assignNew(original)];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([["get",["set",7],"local",["set",9]],{"next":3},12,true,5,5])
+    );
+}
+
+#[test]
+fn discarded_logical_branch_keeps_a_value_when_the_result_escapes() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r###"<body>"###,
+        "--script",
+        r###"
+        (()=>{
+         const cases=[];
+         for(const value of [false,true,0,1,null,void 0]){
+           let calls=0;
+           const count=()=>++calls;
+           (value&&count())||count();
+           const final=(count(),value??"absent");
+           cases.push([calls,final]);
+         }
+         let named;
+         function g(x){let y=x;const a={};a.y=y,y={n:a.y};return y}
+         named=g("kept");
+         return [cases,named.n];
+        })()
+    "###,
+    ]);
+    assert_eq!(
+        result,
+        json!([
+            [
+                [2, false],
+                [2, true],
+                [2, 0],
+                [2, 1],
+                [2, "absent"],
+                [2, "absent"]
+            ],
+            "kept"
+        ])
+    );
+}

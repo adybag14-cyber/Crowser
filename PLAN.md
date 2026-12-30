@@ -1030,3 +1030,14 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 
 - [x] Exercise duplicate labels, changes in reporting, timeouts and blank image diagnostics with dedicated tests. Verify the difference report against an unchanged full inventory.
 - [ ] Quantify URL and subtest gains and losses on both complete Crowser executions, including the fixed four-way intersection.
+
+### Additional 16-hour local performance and compatibility work
+
+- [ ] Use the 02:10 UTC request as the start of the additional performance window. Keep the earlier full-suite and timing checkpoint and continue work through 18:10 UTC on December 30.
+- [ ] Keep framework bundles, seeds, order balancing, validated output, viewport and all five release settings fixed. Use the same current Blood and Chrome controls. Include all 20 operations and all six process-tree memory workloads.
+- [ ] Profile whole-frame execution and count dynamic operations in the independent VM with local diagnostic builds. Target the highest measured costs, including allocation, dispatch, calls, property access and layout.
+- [ ] Test each new path for side effects, reentrancy, fallbacks, collection and exceptions. Keep the original VM available on a failed optimization guard.
+- [ ] Improve rendering and functionality in areas with the largest verified Chrome gaps. Use the full pinned inventory for release-level comparisons and leave failed or unreported results in the denominator.
+- [ ] Keep registration and any release material private drafts and avoid publication or upload.
+
+- [x] Profile the four production bundles with independent VM counters. Test discarded expression lowering against getter reentry, primitive coercion, short circuits and exceptions.

@@ -1169,3 +1169,7 @@ The editor looks up the selection’s actual editing host, reads computed styles
 ### Sticky matching and JavaScript string storage
 
 The native regular-expression matcher receives the full Latin-1 or UTF-16 buffer with its original code-unit offsets. A sticky request only considers the requested position. This preserves context for lookbehind and assertions at line or word boundaries. Fixed-width matches on Latin-1 data use the same properties as unpaired UTF-16 input. Unicode iteration aligns a start inside a surrogate pair to its leading code unit. See [the dependency note](vendor/regress/CROWSER.md) for the archive and patch scope.
+
+### Compiling discarded expressions
+
+Comma-separated assignments and side-effect-only branches can omit temporary return registers without omitting either operand’s required evaluation. A direct field assignment from another local field is eligible when both bases are non-escaping registers and both names are fixed. Reentrant getters can still change properties. A captured variable, a computed expression that can assign a different base, or a dynamic binding still takes its original snapshot. Calls and construction commit an assigned local only after returning successfully.

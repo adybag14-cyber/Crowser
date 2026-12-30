@@ -1950,8 +1950,55 @@ impl<'ctx> ByteCompiler<'ctx> {
     /// This avoids allocating a register and emitting a store for the result
     /// when it's not needed (e.g., expression statements, for-loop updates).
     pub(crate) fn compile_expr_for_side_effects(&mut self, expr: &Expression) {
+        use boa_ast::expression::operator::binary::LogicalOp;
         match expr {
             Expression::Assign(assign) if self.try_discarded_store(assign) => {}
+            // Minifiers use comma chains for statement sequences. Discard
+            // every intermediate result but preserve evaluation order.
+            Expression::Binary(binary) if binary.op() == BinaryOp::Comma => {
+                let mut tail = vec![binary.rhs()];
+                let mut first = binary.lhs().flatten();
+                while let Expression::Binary(left) = first
+                    && left.op() == BinaryOp::Comma
+                {
+                    tail.push(left.rhs());
+                    first = left.lhs().flatten();
+                }
+                self.compile_expr_for_side_effects(first);
+                for part in tail.into_iter().rev() {
+                    self.compile_expr_for_side_effects(part);
+                }
+            }
+            Expression::Binary(binary) if matches!(binary.op(), BinaryOp::Logical(_)) => {
+                match binary.op() {
+                    BinaryOp::Logical(LogicalOp::And | LogicalOp::Or) => {
+                        let stop_on_truth = matches!(binary.op(), BinaryOp::Logical(LogicalOp::Or));
+                        let mut earlier = Vec::new();
+                        let last = self.branch_on(binary.lhs(), stop_on_truth, None, &mut earlier);
+                        self.compile_expr_for_side_effects(binary.rhs());
+                        self.patch_condition(ConditionExits { last, earlier });
+                    }
+                    BinaryOp::Logical(LogicalOp::Coalesce) => {
+                        let mut exit = Self::DUMMY_ADDRESS;
+                        self.compile_expr_operand(binary.lhs(), |compiler, operand| {
+                            exit = compiler.next_opcode_location();
+                            compiler
+                                .bytecode
+                                .emit_coalesce(Self::DUMMY_ADDRESS, operand);
+                        });
+                        self.compile_expr_for_side_effects(binary.rhs());
+                        self.patch_jump(Label { index: exit });
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            Expression::Conditional(op) => self.compile_if_else(
+                op.condition(),
+                |c| c.compile_expr_for_side_effects(op.if_true()),
+                |c| c.compile_expr_for_side_effects(op.if_false()),
+            ),
+            Expression::Identifier(_) => self.compile_expr_operand(expr, |_, _| {}),
+            Expression::Literal(_) => {}
             Expression::Call(call) => {
                 self.call(Callable::Call(call), CallResultDest::Discard);
             }

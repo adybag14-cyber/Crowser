@@ -23,6 +23,9 @@ impl ByteCompiler<'_> {
         let direct = match value {
             Expression::Literal(_)
             | Expression::Identifier(_)
+            | Expression::Call(_)
+            | Expression::New(_)
+            | Expression::This(_)
             | Expression::PropertyAccess(PropertyAccess::Simple(_)) => true,
             Expression::Binary(binary) => {
                 matches!(binary.op(), BinaryOp::Arithmetic(_) | BinaryOp::Bitwise(_))
@@ -85,8 +88,8 @@ impl ByteCompiler<'_> {
     }
 
     /// In a discarded simple store neither the result nor the base needs
-    /// a copy when the RHS is an immediate literal or an initialized local
-    /// register. Arbitrary expressions must preserve the base before they
+    /// a copy when the RHS only reads non-escaping locals or literals.
+    /// Arbitrary expressions must preserve the base before they
     /// run, including assignments, computed keys and calls into JS.
     pub(crate) fn try_discarded_store(&mut self, assign: &Assign) -> bool {
         if self.in_with {
@@ -132,17 +135,18 @@ impl ByteCompiler<'_> {
             return false;
         };
         let rhs = assign.rhs().flatten();
-        match rhs {
-            Expression::Literal(_) => {}
-            Expression::Identifier(ident) => {
-                let binding = self
-                    .lexical_scope
-                    .get_identifier_reference(self.resolve_identifier_expect(*ident));
-                if !binding.local() || !self.local_binding_registers.contains_key(&binding) {
-                    return false;
-                }
-            }
-            _ => return false,
+        // A fixed field read can call a getter, but a non-escaping
+        // register cannot be rebound by that getter. Captured variables,
+        // computed assignments and eval retain the original snapshot.
+        let fixed_read = matches!(rhs, Expression::PropertyAccess(PropertyAccess::Simple(read))
+            if matches!(read.field(),PropertyAccessField::Const(_))
+            && self.local_operand(read.target()).is_some());
+        let plain = matches!(rhs, Expression::Literal(_)) || self.local_operand(rhs).is_some();
+        if !plain
+            && !(self.local_operand(access.target()).is_some()
+                && (fixed_read || self.register_expression(rhs)))
+        {
+            return false;
         }
         let mut compiler = self.position_guard(assign);
         compiler.compile_expr_operand(access.target().flatten(), |compiler, object| {

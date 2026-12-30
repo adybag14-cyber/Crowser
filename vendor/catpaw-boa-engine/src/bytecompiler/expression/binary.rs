@@ -47,7 +47,7 @@ impl ByteCompiler<'_> {
             }
             BinaryOp::Comma => {
                 // Evaluate LHS for side effects, then RHS is the result.
-                self.compile_expr_operand(binary.lhs(), |_, _| {});
+                self.compile_expr_for_side_effects(binary.lhs());
                 self.compile_expr(binary.rhs(), dst);
             }
         }
