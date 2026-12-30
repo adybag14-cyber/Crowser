@@ -68,6 +68,21 @@ impl<B: Brush> LayoutContext<B> {
         self.scx.set_face_settings(blob, features, variations);
     }
 
+    /// Restrict one registered font resource to sorted, disjoint inclusive ranges.
+    pub fn set_coverage(&mut self, blob: u64, ranges: &[(u32, u32)]) {
+        self.scx.coverage.register(blob, ranges);
+    }
+
+    /// Whether any face has declared a character restriction.
+    pub fn has_coverage_limits(&self) -> bool {
+        self.scx.coverage.has_limits()
+    }
+
+    /// Test CSS coverage before consulting the font's glyph map.
+    pub fn covers(&self, blob: u64, ch: char) -> bool {
+        self.scx.coverage.allows(blob, ch)
+    }
+
     fn resolve_style_set(
         &mut self,
         font_ctx: &mut FontContext,

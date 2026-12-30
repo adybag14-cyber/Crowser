@@ -1373,3 +1373,7 @@ Font feature and variation settings in a face descriptor are retained with the f
 ### VideoFrame storage and painting
 
 Raw frames can use RGB or BGR packing with alpha or an opaque fourth channel, planar 4:2:0, 4:2:2 or 4:4:4, or interleaved NV12 chroma. Plane layout checks include offsets, stride, overlap and partial chroma samples. Copying a crop does not reinterpret source-plane offsets. CPU conversion and paint apply rotation and mirroring for display while copyTo reads unrotated samples. Local clones retain shared media bytes with independent lifetimes. Message transfers preserve the agent cluster restriction. Source payloads and converted surfaces are each limited to 64 MiB. Color conversion is partial, including limited handling of wide gamuts and no complete HDR pipeline. Encoders, decoders and WebGL remain separate work.
+
+### Font coverage and metrics
+
+The CSS font loader accepts individual Unicode code points, ranges and wildcards. It merges sorted, overlapping and adjoining ranges per downloaded font and keeps the current declaration intact when a later list fails to parse. A descriptor can contain up to 2,048 entries. Selection considers both coverage and the font’s character map, including on the single-font ASCII path. Font-relative metrics and inline baseline calculations skip faces whose declared ranges exclude the space character. Unrestricted pages use the earlier metrics path.

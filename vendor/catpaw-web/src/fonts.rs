@@ -120,6 +120,7 @@ fn register(page: &PageState, face: &Face, bytes: Arc<Vec<u8>>) -> bool {
     if added {
         f.layout_cx
             .set_face_settings(id, &face.features, &face.variations);
+        f.layout_cx.set_coverage(id, &face.ranges);
         page.fonts
             .generation
             .set(page.fonts.generation.get().wrapping_add(1));
@@ -152,6 +153,7 @@ fn activate(cx: &Cx<'_>, id: ObjectId) {
         spec.apply_descriptors(
             &f.descriptors.feature_settings,
             &f.descriptors.variation_settings,
+            &f.descriptors.unicode_range,
         );
         (spec, f.data.clone())
     }) {

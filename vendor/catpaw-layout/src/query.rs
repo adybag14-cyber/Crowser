@@ -1693,11 +1693,7 @@ impl LayoutTree {
         let size = font.font_size.used_size.0.px();
         let metrics = {
             let mut fonts = self.fonts.lock().unwrap_or_else(|e| e.into_inner());
-            fonts.metrics(
-                catpaw_style::fonts::query_families(font).into_iter(),
-                catpaw_style::fonts::query_attributes(font),
-                size,
-            )
+            catpaw_style::fonts::first_metrics(&mut fonts, font, size)
         };
         match metrics {
             Some(m) => (m.ascent, m.descent),

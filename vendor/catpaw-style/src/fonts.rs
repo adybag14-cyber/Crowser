@@ -88,6 +88,43 @@ pub fn query_attributes(font: &Font) -> Attributes {
     }
 }
 
+/// CSS Fonts selects the first available face for a strut and font
+/// metrics by considering the declared coverage of U+0020. That face
+/// can differ from the one that supplies a particular rendered glyph.
+pub fn first_metrics(
+    fonts: &mut Fonts,
+    font: &Font,
+    size: f32,
+) -> Option<catpaw_text::FontMetrics> {
+    let families = query_families(font);
+    let attributes = query_attributes(font);
+    if !fonts.layout_cx.has_coverage_limits() {
+        return fonts.metrics(families.into_iter(), attributes, size);
+    }
+    let first = {
+        use catpaw_text::fontique::QueryStatus;
+        let mut query = fonts
+            .font_cx
+            .collection
+            .query(&mut fonts.font_cx.source_cache);
+        query.set_families(families);
+        query.set_attributes(attributes);
+        let mut result = None;
+        query.matches_with(|item| {
+            if !fonts.layout_cx.covers(item.blob.id(), ' ') {
+                return QueryStatus::Continue;
+            }
+            result = Some(item.family.0);
+            QueryStatus::Stop
+        });
+        result
+    };
+    let key = first
+        .map(QueryFamily::Id)
+        .unwrap_or(QueryFamily::Generic(GenericFamily::SansSerif));
+    fonts.metrics(std::iter::once(key), attributes, size)
+}
+
 impl FontMetricsProvider for CatFontMetricsProvider {
     fn query_font_metrics(
         &self,
@@ -100,11 +137,7 @@ impl FontMetricsProvider for CatFontMetricsProvider {
         let metrics = {
             let collection = self.fonts.lock().unwrap_or_else(|e| e.into_inner()).clone();
             let mut fonts = collection.lock().unwrap_or_else(|e| e.into_inner());
-            fonts.metrics(
-                query_families(font).into_iter(),
-                query_attributes(font),
-                size,
-            )
+            first_metrics(&mut fonts, font, size)
         };
         let Some(metrics) = metrics else {
             return FontMetrics::default();

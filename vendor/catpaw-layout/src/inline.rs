@@ -1080,17 +1080,13 @@ impl Pusher<'_> {
         let metrics = |fonts: &mut Fonts, computed: &ComputedValues| {
             let font = computed.get_font();
             let size = font.font_size.used_size.0.px();
-            fonts
-                .metrics(
-                    catpaw_style::fonts::query_families(font).into_iter(),
-                    catpaw_style::fonts::query_attributes(font),
-                    size,
-                )
-                .unwrap_or(catpaw_text::FontMetrics {
+            catpaw_style::fonts::first_metrics(fonts, font, size).unwrap_or(
+                catpaw_text::FontMetrics {
                     ascent: size * 0.8,
                     descent: size * 0.2,
                     ..Default::default()
-                })
+                },
+            )
         };
         let mut fonts = self.fonts.lock().unwrap_or_else(|e| e.into_inner());
         let outer = metrics(&mut fonts, parent);

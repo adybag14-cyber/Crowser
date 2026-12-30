@@ -24130,3 +24130,31 @@ fn frame_copy_reads_full_coded_planes_then_keeps_visible_data_and_opaque_padding
         ])
     );
 }
+
+#[test]
+fn css_range_limits_participate_in_single_font_and_mixed_run_selection() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let data = STANDARD.encode(include_bytes!("feature-metrics.ttf"));
+    let script=r#"(async()=>{
+ const style=document.createElement("style");
+ style.textContent='@font-face{font-family:Digits;src:url(data:font/ttf;base64,DATA);unicode-range:U+003?,U+0030,U+00A0-00AF; font-feature-settings:"tnum"}@font-face{font-family:Other;src:url(data:font/ttf;base64,DATA);font-feature-settings:"liga" off}';
+ document.head.appendChild(style);
+ const line=document.createElement("span");document.body.appendChild(line);
+ const width=(str,family)=>{
+    line.style.cssText="display:inline-block;font:100px/1 "+family;
+    line.textContent=str;
+    return Math.round(line.getBoundingClientRect().width);
+ };
+ width("0fi","Digits,Other");
+ await document.fonts.ready;
+ return [width("0","Digits,Other"),width("fi","Digits,Other"),width("0fi","Digits,Other"),width("0","Other")];
+})()"#.replace("DATA",&data);
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><body>",
+        "--script",
+        &script,
+    ]);
+    assert_eq!(out, json!([60, 100, 160, 40]));
+}

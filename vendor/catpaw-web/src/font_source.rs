@@ -14,7 +14,38 @@ pub struct Face {
     pub weight: Option<FontWeight>,
     pub style: Option<FontStyle>,
     pub features: Vec<([u8; 4], u16)>,
+    pub ranges: Vec<(u32, u32)>,
     pub variations: Vec<([u8; 4], f32)>,
+}
+
+fn unicode_ranges(p: &mut Parser<'_>) -> Result<Vec<(u32, u32)>, ParseError<()>> {
+    let mut values = Vec::new();
+    loop {
+        if values.len() == 2048 {
+            return Err(ParseError::unexpected_token());
+        }
+        let range = cssparser::UnicodeRange::parse(p)?;
+        values.push((range.start, range.end));
+        if p.is_exhausted() {
+            break;
+        }
+        p.expect_comma()?;
+    }
+    values.sort_unstable();
+    let mut result = Vec::<(u32, u32)>::new();
+    for (start, end) in values {
+        if let Some(last) = result.last_mut()
+            && last.1 + 1 >= start
+        {
+            last.1 = last.1.max(end);
+        } else {
+            result.push((start, end));
+        }
+    }
+    if result == [(0, 0x10ffff)] {
+        result.clear();
+    }
+    Ok(result)
 }
 
 type Tag = [u8; 4];
@@ -75,7 +106,10 @@ fn variation(p: &mut Parser<'_>) -> Result<f32, ParseError<()>> {
 }
 
 impl Face {
-    pub(super) fn apply_descriptors(&mut self, features: &str, variations: &str) {
+    pub(super) fn apply_descriptors(&mut self, features: &str, variations: &str, ranges: &str) {
+        if let Ok(ranges) = unicode_ranges(&mut Parser::new(ranges)) {
+            self.ranges = ranges;
+        }
         if let Ok(f) = settings(&mut Parser::new(features), feature) {
             self.features = f;
         }
@@ -123,6 +157,7 @@ fn descriptor(p: &mut Parser<'_>, face: &mut Face, base: &Url) -> Result<(), Par
                 face.sources = sources;
             }
         }
+        "unicode-range" => face.ranges = unicode_ranges(p)?,
         "font-feature-settings" => face.features = settings(p, feature)?,
         "font-variation-settings" => face.variations = settings(p, variation)?,
         "font-weight" => {

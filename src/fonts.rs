@@ -64,6 +64,7 @@ impl WebFonts {
                     fonts
                         .layout_cx
                         .set_face_settings(id, &face.features, &face.variations);
+                    fonts.layout_cx.set_coverage(id, &face.ranges);
                     continue 'family;
                 }
             }
@@ -155,4 +156,30 @@ fn face_descriptors_keep_last_tag_and_reject_invalid_lists() {
     let face = &fonts.0.faces[0];
     assert_eq!(face.features, vec![(*b"kern", 2), (*b"liga", 1)]);
     assert_eq!(face.variations, vec![(*b"slnt", -11.5), (*b"wght", 550.)]);
+}
+
+#[test]
+fn unicode_ranges_merge_overlaps_and_ignore_malformed_replacements() {
+    let url = Url::parse("https://example.org/site.css").unwrap();
+    let options = StyleOptions {
+        base_url: url.clone(),
+        viewport_width: 800.,
+        viewport_height: 600.,
+        device_pixel_ratio: 1.,
+        dark_mode: false,
+    };
+    let mut fonts = WebFonts::default();
+    fonts.stylesheet(
+        r#"@font-face{font-family:A;src:url(a.ttf);
+   unicode-range:U+1F600-1F60F, U+010?, U+0031, U+003?, U+0040;
+   unicode-range: U+0020, U+110000;
+ }@font-face{font-family:B;src:url(b.ttf);unicode-range:U+0-10FFFF;}"#,
+        &url,
+        &options,
+    );
+    assert_eq!(
+        fonts.0.faces[0].ranges,
+        vec![(0x30, 0x40), (0x100, 0x10f), (0x1f600, 0x1f60f)]
+    );
+    assert!(fonts.0.faces[1].ranges.is_empty());
 }

@@ -26,7 +26,43 @@ use fontique::{self, Query, QueryFamily, QueryFont};
 
 mod cache;
 
+// Empty means the font's own cmap is authoritative. Custom ranges
+// arrive in sorted, disjoint order and never affect another blob.
+#[derive(Default)]
+pub(crate) struct Coverage {
+    ranges: Vec<(u64, Vec<(u32, u32)>)>,
+}
+impl Coverage {
+    pub(crate) fn has_limits(&self) -> bool {
+        !self.ranges.is_empty()
+    }
+    pub(crate) fn register(&mut self, blob: u64, ranges: &[(u32, u32)]) {
+        if ranges.is_empty() && self.ranges.is_empty() {
+            return;
+        }
+        self.ranges.retain(|entry| entry.0 != blob);
+        if !ranges.is_empty() {
+            self.ranges.push((blob, ranges.to_vec()));
+        }
+    }
+    fn lookup(&self, blob: u64) -> Option<&[(u32, u32)]> {
+        self.ranges
+            .iter()
+            .find(|entry| entry.0 == blob)
+            .map(|entry| entry.1.as_slice())
+    }
+    pub(crate) fn allows(&self, blob: u64, ch: char) -> bool {
+        self.lookup(blob).is_none_or(|ranges| permitted(ranges, ch))
+    }
+}
+fn permitted(ranges: &[(u32, u32)], ch: char) -> bool {
+    let n = u32::from(ch);
+    let i = ranges.partition_point(|r| r.1 < n);
+    ranges.get(i).is_some_and(|r| r.0 <= n)
+}
+
 pub(crate) struct ShapeContext {
+    pub(crate) coverage: Coverage,
     face_settings: Vec<FaceSettings>,
     shape_data_cache: LruCache<cache::ShapeDataKey, FaceData>,
     shape_instance_cache: LruCache<cache::ShapeInstanceId, harfrust::ShaperInstance>,
@@ -47,6 +83,7 @@ impl Default for ShapeContext {
             features: Vec::new(),
             char_cluster: CharCluster::default(),
             face_settings: Vec::new(),
+            coverage: Coverage::default(),
         }
     }
 }
@@ -433,8 +470,15 @@ fn shape_item<'a, B: Brush>(
     let item_infos = &infos[char_range.start..char_range.end]; // Only process current item
     let first_style_index = item_infos[0].1;
     let fb_script = convert::script_to_fontique(item.script, analysis_data_sources);
-    let mut font_selector =
-        FontSelector::new(fq, rcx, styles, first_style_index, fb_script, item.locale);
+    let mut font_selector = FontSelector::new(
+        fq,
+        rcx,
+        styles,
+        first_style_index,
+        fb_script,
+        item.locale,
+        &scx.coverage,
+    );
 
     let primary = font_selector.primary_for_ascii(item_text, item_infos);
     let mut boundaries_iter = primary
@@ -713,6 +757,7 @@ fn variations_iter<'a>(
 
 struct FontSelector<'a, 'b, B: Brush> {
     query: &'b mut Query<'a>,
+    coverage: &'b Coverage,
     fonts_id: Option<usize>,
     rcx: &'a ResolveContext,
     styles: &'a [ResolvedStyle<B>],
@@ -730,6 +775,7 @@ impl<'a, 'b, B: Brush> FontSelector<'a, 'b, B> {
         style_index: u16,
         fb_script: fontique::Script,
         locale: Option<Language>,
+        coverage: &'b Coverage,
     ) -> Self {
         let style = &styles[style_index as usize];
         let fonts_id = style.font_family.id();
@@ -749,6 +795,7 @@ impl<'a, 'b, B: Brush> FontSelector<'a, 'b, B> {
         Self {
             query,
             fonts_id: Some(fonts_id),
+            coverage,
             rcx,
             styles,
             style_index,
@@ -782,11 +829,14 @@ impl<'a, 'b, B: Brush> FontSelector<'a, 'b, B> {
             let Some(map) = font.charmap() else {
                 return fontique::QueryStatus::Continue;
             };
+            let declared = self.coverage.lookup(font.blob.id());
             let mut known = 0_u128;
             for b in text.bytes() {
                 let mask = 1_u128 << b;
                 if known & mask == 0 {
-                    if map.map(char::from(b)).unwrap_or_default() == 0 {
+                    if declared.is_some_and(|r| !permitted(r, char::from(b)))
+                        || map.map(char::from(b)).unwrap_or_default() == 0
+                    {
                         return fontique::QueryStatus::Stop;
                     }
                     known |= mask;
@@ -843,8 +893,16 @@ impl<'a, 'b, B: Brush> FontSelector<'a, 'b, B> {
                 return fontique::QueryStatus::Continue;
             };
 
+            let declared = self.coverage.lookup(font.blob.id());
+            if declared.is_some_and(|r| cluster.chars.first().is_some_and(|c| !permitted(r, c.ch)))
+            {
+                return fontique::QueryStatus::Continue;
+            }
             let map_status = cluster.map(
                 |ch| {
+                    if declared.is_some_and(|r| !permitted(r, ch)) {
+                        return 0;
+                    }
                     charmap
                         .map(ch)
                         .map(|g| {
