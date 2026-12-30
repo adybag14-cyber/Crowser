@@ -1095,3 +1095,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Store detached subtrees in reusable pages while preserving all handles, then recheck mutation behavior, lists, identity and restoration after a later wrapper sweep.
 
 - [x] Preserve same-origin DOM exceptions and use independent document identities for equality, containment and range mutations.
+
+- [x] Support compact WebAssembly function tables under explicit code, type and expanded-local limits. Exercise both invalid binaries and working modules through script.

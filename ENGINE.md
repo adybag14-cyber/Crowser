@@ -1265,3 +1265,7 @@ A stable generation table maps each native handle to a live node or a page of sm
 ### Node comparisons and errors between frames
 
 The same-origin bridge uses a private native predicate for DOMException instances. It rechecks the document generation before transferring an exception through the ordinary handle table. This preserves identity and the child prototype without inspecting the exception’s user-defined properties. Cross-document node comparisons resolve the owning document for each handle. Structural equality traverses corresponding children and attributes, while identity and containment require the same arena. Range insertion performs its hierarchy checks before changing the text or parent links.
+
+### Compilation of small WebAssembly functions
+
+A compact module that hits the interpreter’s minimum average function length can be admitted under a separate, smaller structural budget. This applies only to core modules up to 32 KiB and 512 functions, with independent caps on locals, signature slots, tables, globals and code bytes. Parser checks include imports and expanded local counts. All other failures follow the ordinary error path. The interpreter still validates the binary and enforces fuel and store limits. This supports code generators that export many short arithmetic operations.

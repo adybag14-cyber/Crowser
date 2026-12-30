@@ -63,6 +63,116 @@ fn engine() -> Engine {
     Engine::new(&config)
 }
 
+/// A dense collection of short exports can have a small fixed compilation
+/// cost even when the average function body is only a handful of bytes.
+/// Bound both the encoded input and the expanded counts (notably locals)
+/// before allowing this separate resource class. Validation is still done
+/// by Wasmi on the original binary, with fuel and store limits unchanged.
+fn small_module(bytes: &[u8]) -> Option<()> {
+    use wasmparser::{Encoding, Parser, Payload, TypeRef};
+    if bytes.len() > 32 * 1024 {
+        return None;
+    }
+    let mut funcs = 0u32;
+    let mut globals = 0u32;
+    let mut memories = 0u32;
+    let mut tables = 0u32;
+    let mut types = 0u32;
+    let mut code = 0u32;
+    let mut local_slots = 0u32;
+    let mut sig_slots = 0usize;
+    for item in Parser::new(0).parse_all(bytes) {
+        match item.ok()? {
+            Payload::Version {
+                encoding: Encoding::Module,
+                ..
+            }
+            | Payload::End(_)
+            | Payload::CustomSection(_)
+            | Payload::StartSection { .. } => {}
+            Payload::TypeSection(s) => {
+                types = types.checked_add(s.count())?;
+                if types > 512 {
+                    return None;
+                }
+                for ty in s.into_iter_err_on_gc_types() {
+                    let ty = ty.ok()?;
+                    let (a, b) = (ty.params().len(), ty.results().len());
+                    if a > 32 || b > 32 {
+                        return None;
+                    }
+                    sig_slots += a + b;
+                    if sig_slots > 4096 {
+                        return None;
+                    }
+                }
+            }
+            Payload::ImportSection(s) if s.count() <= 128 => {
+                for entry in s {
+                    match entry.ok()?.ty {
+                        TypeRef::Func(_) => funcs += 1,
+                        TypeRef::Table(_) => tables += 1,
+                        TypeRef::Memory(_) => memories += 1,
+                        TypeRef::Global(_) => globals += 1,
+                        _ => return None,
+                    }
+                }
+            }
+            Payload::FunctionSection(s) => funcs = funcs.checked_add(s.count())?,
+            Payload::TableSection(s) => tables = tables.checked_add(s.count())?,
+            Payload::GlobalSection(s) => globals = globals.checked_add(s.count())?,
+            Payload::MemorySection(s) => memories = memories.checked_add(s.count())?,
+            Payload::ExportSection(s) if s.count() <= 1024 => {}
+            Payload::ElementSection(s) if s.count() <= 128 => {}
+            Payload::DataSection(s) if s.count() <= 256 => {}
+            Payload::DataCountSection { count, .. } if count <= 256 => {}
+            Payload::CodeSectionStart { count, size, .. } if count <= 512 && size <= 24 * 1024 => {
+                code = count
+            }
+            Payload::CodeSectionEntry(body) => {
+                code = code.checked_sub(1)?;
+                let mut locals = 0u32;
+                for group in body.get_locals_reader().ok()? {
+                    locals = locals.checked_add(group.ok()?.0)?;
+                    if locals > 1024 {
+                        return None;
+                    }
+                }
+                local_slots = local_slots.checked_add(locals)?;
+                if local_slots > 8192 {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+        if funcs > 512 || globals > 256 || memories > 1 || tables > 8 {
+            return None;
+        }
+    }
+    (code == 0 && funcs > 0).then_some(())
+}
+
+fn checked_module<T>(
+    engine: &Engine,
+    bytes: &[u8],
+    process: impl Fn(&Engine, &[u8]) -> Result<T, wasmi::Error>,
+) -> Result<T, wasmi::Error> {
+    use wasmi::errors::{EnforcedLimitsError, ErrorKind};
+    match process(engine, bytes) {
+        Err(error)
+            if matches!(
+                error.kind(),
+                ErrorKind::UserLimits(EnforcedLimitsError::MinAvgBytesPerFunction { .. })
+            ) && small_module(bytes).is_some() =>
+        {
+            let mut config = Config::default();
+            config.consume_fuel(true);
+            process(&Engine::new(&config), bytes)
+        }
+        outcome => outcome,
+    }
+}
+
 fn signature(ty: &ExternType) -> (&'static str, usize) {
     match ty {
         ExternType::Func(f) => ("function", f.params().len()),
@@ -575,16 +685,15 @@ fn dispatch(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
         }
         let engine = engine();
         if op == "validate" {
-            let valid = Module::validate(&engine, &bytes).is_ok()
-                || references::adapt(&bytes)
-                    .is_some_and(|data| Module::validate(&engine, &data).is_ok());
+            let valid = |data: &[u8]| checked_module(&engine, data, Module::validate).is_ok();
+            let valid = valid(&bytes) || references::adapt(&bytes).is_some_and(|data| valid(&data));
             return Ok(valid.into());
         }
-        let module = match Module::new(&engine, &bytes) {
+        let compile = |data: &[u8]| checked_module(&engine, data, |e, b| Module::new(e, b));
+        let module = match compile(&bytes) {
             Ok(module) => module,
             Err(error) => {
-                let Some(module) =
-                    references::adapt(&bytes).and_then(|data| Module::new(&engine, &data).ok())
+                let Some(module) = references::adapt(&bytes).and_then(|data| compile(&data).ok())
                 else {
                     return Ok(JsString::from(error.to_string()).into());
                 };

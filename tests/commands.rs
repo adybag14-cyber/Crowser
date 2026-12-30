@@ -21927,3 +21927,38 @@ fn sibling_realm_nodes_compare_structure_without_confusing_equal_local_handles()
         ])
     );
 }
+
+#[test]
+fn compact_wasm_exports_preserve_validation_and_expanded_limits() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(async()=>{
+      const W=WebAssembly;
+      function u(n){
+        const out=[];
+        do{const low=n&127;n>>>=7;out.push(low|(n?128:0))}while(n);
+        return out;
+      }
+      const section=(id,v)=>[id,...u(v.length),...v];
+      const module=(n,invalid=false)=>new Uint8Array([
+        0,97,115,109,1,0,0,0,
+        ...section(1,[1,96,0,1,127]),
+        ...section(3,[...u(n),...Array(n).fill(0)]),
+        ...section(7,[1,1,102,0,...u(n-1)]),
+        ...section(10,[...u(n),...Array.from({length:n},(_,i)=>[4,0,invalid&&i===n-1?66:65,7,11]).flat()])
+      ]);
+      const valid=module(256), invalid=module(256,true);
+      const m=new W.Module(valid), i=new W.Instance(m);
+      const other=await W.instantiate(valid);
+      const out=[W.validate(valid),i.exports.f(),other.instance.exports.f(),W.validate(invalid)];
+      for(const b of [invalid,module(520)]){
+        try{new W.Module(b);out.push("unexpected")}catch(e){out.push(e instanceof W.CompileError)}
+      }
+      return out;
+    })()"#,
+    ]);
+    assert_eq!(out, json!([true, 7, 7, false, true, true]));
+}
