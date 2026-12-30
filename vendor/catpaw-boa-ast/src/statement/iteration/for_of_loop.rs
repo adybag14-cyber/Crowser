@@ -28,6 +28,8 @@ pub struct ForOfLoop {
     pub(crate) iterable: Expression,
     pub(crate) body: Box<Statement>,
     r#await: bool,
+    #[cfg_attr(feature = "serde", serde(default))]
+    disposal: Option<bool>,
     pub(crate) iterable_contains_direct_eval: bool,
     pub(crate) contains_direct_eval: bool,
 
@@ -58,9 +60,22 @@ impl ForOfLoop {
             iterable_contains_direct_eval,
             contains_direct_eval,
             r#await,
+            disposal: None,
             iterable_scope: None,
             scope: None,
         }
+    }
+
+    /// Attach per-iteration disposal independently of asynchronous iteration.
+    #[must_use]
+    pub fn with_disposal(mut self, asynchronous: Option<bool>) -> Self {
+        self.disposal = asynchronous;
+        self
+    }
+    /// Returns the disposal kind for a resource initializer.
+    #[must_use]
+    pub const fn disposal(&self) -> Option<bool> {
+        self.disposal
     }
 
     /// Gets the initializer of the for...of loop.
@@ -108,9 +123,22 @@ impl ForOfLoop {
 
 impl ToIndentedString for ForOfLoop {
     fn to_indented_string(&self, interner: &Interner, indentation: usize) -> String {
+        let mut init = self.init.to_interned_string(interner);
+        if let Some(asynchronous) = self.disposal {
+            init = init.replacen(
+                "const ",
+                if asynchronous {
+                    "await using "
+                } else {
+                    "using "
+                },
+                1,
+            );
+        }
         format!(
-            "for ({} of {}) {}",
-            self.init.to_interned_string(interner),
+            "for {}({} of {}) {}",
+            if self.r#await { "await " } else { "" },
+            init,
             self.iterable.to_interned_string(interner),
             self.body().to_indented_string(interner, indentation)
         )

@@ -305,36 +305,9 @@ impl<const ASYNC: bool> Stack<ASYNC> {
     fn use_value(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
         let list = Self::pending(this, false)?;
         let value = args.get_or_undefined(0);
-        let mut sync_fallback = false;
-        let method = if value.is_null_or_undefined() {
-            if !ASYNC {
-                return Ok(value.clone());
-            }
-            None
-        } else {
-            let object = value
-                .as_object()
-                .ok_or_else(|| js_error!(TypeError: "Expected a disposable object"))?;
-            let mut method = if ASYNC {
-                object.get_method(JsSymbol::async_dispose(), context)?
-            } else {
-                None
-            };
-            if method.is_none() {
-                method = object.get_method(JsSymbol::dispose(), context)?;
-                sync_fallback = ASYNC;
-            }
-            if method.is_none() {
-                return Err(js_error!(TypeError: "Missing disposal method"));
-            }
-            method
-        };
-        list.borrow_mut().push(Resource {
-            method,
-            receiver: value.clone(),
-            argument: None,
-            sync_fallback,
-        });
+        if let Some(resource) = lookup_resource(value, ASYNC, context)? {
+            list.borrow_mut().push(resource);
+        }
         Ok(value.clone())
     }
 
@@ -549,4 +522,146 @@ pub(super) fn async_iterator_dispose(
         }
     }
     Ok(result.into())
+}
+
+/// Internal records for a lexical scope. The register containing this
+/// object is owned by the compiler, so user code cannot replace the
+/// cleanup methods or mutate the pending list.
+#[derive(Debug, Default, Trace, Finalize, JsData)]
+struct ScopeResources {
+    entries: Vec<(bool, Resource)>,
+    failure: Option<JsValue>,
+    pending_turn: bool,
+    awaited: bool,
+}
+
+pub(crate) fn open_scope(context: &Context) -> JsValue {
+    JsObject::from_proto_and_data_with_shared_shape(
+        context.root_shape(),
+        None,
+        ScopeResources::default(),
+    )
+    .upcast()
+    .into()
+}
+
+fn lookup_resource(
+    value: &JsValue,
+    asynchronous: bool,
+    context: &mut Context,
+) -> JsResult<Option<Resource>> {
+    let mut sync_fallback = false;
+    let method = if value.is_null_or_undefined() {
+        if !asynchronous {
+            return Ok(None);
+        }
+        None
+    } else {
+        let object = value
+            .as_object()
+            .ok_or_else(|| js_error!(TypeError:"Expected a disposable object"))?;
+        let mut method = if asynchronous {
+            object.get_method(JsSymbol::async_dispose(), context)?
+        } else {
+            None
+        };
+        if method.is_none() {
+            method = object.get_method(JsSymbol::dispose(), context)?;
+            sync_fallback = asynchronous;
+        }
+        if method.is_none() {
+            return Err(js_error!(TypeError:"Missing disposal method"));
+        }
+        method
+    };
+    Ok(Some(Resource {
+        method,
+        receiver: value.clone(),
+        argument: None,
+        sync_fallback,
+    }))
+}
+
+fn scope_object(value: &JsValue) -> JsResult<JsObject> {
+    value
+        .as_object()
+        .filter(|obj| obj.is::<ScopeResources>())
+        .ok_or_else(|| js_error!(TypeError:"Missing internal resource scope"))
+}
+
+pub(crate) fn add_to_scope(
+    stack: &JsValue,
+    value: &JsValue,
+    asynchronous: bool,
+    context: &mut Context,
+) -> JsResult<()> {
+    let stack = scope_object(stack)?;
+    if let Some(entry) = lookup_resource(value, asynchronous, context)? {
+        stack
+            .downcast_mut::<ScopeResources>()
+            .expect("internal stack")
+            .entries
+            .push((asynchronous, entry));
+    }
+    Ok(())
+}
+pub(crate) fn scope_error(stack: &JsValue, error: JsValue, context: &mut Context) -> JsResult<()> {
+    let stack = scope_object(stack)?;
+    let mut scope = stack
+        .downcast_mut::<ScopeResources>()
+        .expect("internal stack");
+    record_failure(&mut scope.failure, error, context);
+    Ok(())
+}
+
+/// Run until the next required await. No borrow is held over a callback.
+/// The compiler uses the normal async function resume path for that await.
+pub(crate) fn drain_scope(value: &JsValue, context: &mut Context) -> JsResult<Option<JsValue>> {
+    let stack = scope_object(value)?;
+    loop {
+        let (asynchronous, resource) = {
+            let mut scope = stack
+                .downcast_mut::<ScopeResources>()
+                .expect("internal stack");
+            if scope.pending_turn
+                && !scope.awaited
+                && scope
+                    .entries
+                    .last()
+                    .is_none_or(|(asynchronous, _)| !*asynchronous)
+            {
+                scope.pending_turn = false;
+                return Ok(Some(JsValue::undefined()));
+            }
+            let Some((asynchronous, resource)) = scope.entries.pop() else {
+                return match scope.failure.take() {
+                    Some(err) => Err(JsError::from_opaque(err)),
+                    None => Ok(None),
+                };
+            };
+            if resource.method.is_none() {
+                scope.pending_turn = true;
+                continue;
+            }
+            (asynchronous, resource)
+        };
+        match resource.invoke(context) {
+            Ok(result) if asynchronous => {
+                stack
+                    .downcast_mut::<ScopeResources>()
+                    .expect("internal stack")
+                    .awaited = true;
+                return Ok(Some(result));
+            }
+            Ok(_) => {}
+            Err(err) if err.is_catchable() => {
+                let error = err.into_opaque(context)?;
+                let mut scope = stack
+                    .downcast_mut::<ScopeResources>()
+                    .expect("internal stack");
+                record_failure(&mut scope.failure, error, context);
+            }
+            Err(err) => return Err(err),
+        }
+    }
 }

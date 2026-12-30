@@ -10,7 +10,7 @@ pub mod bigint;
 pub mod boolean;
 pub mod dataview;
 pub mod date;
-mod disposable;
+pub(crate) mod disposable;
 pub mod error;
 pub mod eval;
 pub mod finalization_registry;

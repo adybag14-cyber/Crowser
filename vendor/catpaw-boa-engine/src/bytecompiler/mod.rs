@@ -558,6 +558,7 @@ pub struct ByteCompiler<'ctx> {
     const_binding_cache: FxHashMap<BindingLocator, u32>,
 
     jump_info: Vec<JumpControlInfo>,
+    resource_scope: Option<RegisterOperand>,
 
     /// Used to handle exception throws that escape the async function types.
     ///
@@ -685,6 +686,7 @@ impl<'ctx> ByteCompiler<'ctx> {
             bindings_map: FxHashMap::default(),
             const_binding_cache: FxHashMap::default(),
             jump_info: Vec::new(),
+            resource_scope: None,
             async_handler: None,
             json_parse,
             variable_scope,
@@ -1991,6 +1993,31 @@ impl<'ctx> ByteCompiler<'ctx> {
 
     /// Compile a [`StatementList`].
     pub fn compile_statement_list(&mut self, list: &StatementList, use_expr: bool, block: bool) {
+        let mut resources = None;
+        for item in list.statements() {
+            if let StatementListItem::Declaration(decl) = item
+                && let Declaration::Lexical(lex) = decl.as_ref()
+            {
+                match lex {
+                    LexicalDeclaration::Using(_) => resources = Some(false),
+                    LexicalDeclaration::AwaitUsing(_) => {
+                        resources = Some(true);
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if let Some(asynchronous) = resources {
+            self.compile_resource_scope(use_expr, asynchronous, |compiler| {
+                compiler.compile_statement_items(list, use_expr, block)
+            });
+        } else {
+            self.compile_statement_items(list, use_expr, block);
+        }
+    }
+
+    fn compile_statement_items(&mut self, list: &StatementList, use_expr: bool, block: bool) {
         if use_expr || self.jump_control_info_has_use_expr() {
             let mut use_expr_index = 0;
             for (i, statement) in list.statements().iter().enumerate() {
@@ -2693,89 +2720,34 @@ impl<'ctx> ByteCompiler<'ctx> {
                     }
                 }
             }
-            LexicalDeclaration::Using(decls) => {
-                // For each using declaration, we need to:
-                // 1. Evaluate the initializer
-                // 2. Add the resource to the disposal stack
-                // 3. Bind the variable
+            LexicalDeclaration::Using(decls) | LexicalDeclaration::AwaitUsing(decls) => {
+                let asynchronous = matches!(decl, LexicalDeclaration::AwaitUsing(_));
                 for variable in decls.as_ref() {
+                    let value = self.register_allocator.alloc();
+                    if let Some(init) = variable.init() {
+                        self.compile_expr(init, &value);
+                    } else {
+                        self.bytecode.emit_store_undefined(value.variable());
+                    }
+                    if let Some(stack) = self.resource_scope {
+                        self.bytecode.emit_add_resource(
+                            stack,
+                            value.variable(),
+                            u8::from(asynchronous),
+                        );
+                    }
                     match variable.binding() {
                         Binding::Identifier(ident) => {
                             let ident = ident.to_js_string(self.interner());
-                            let value = self.register_allocator.alloc();
-
-                            if let Some(init) = variable.init() {
-                                self.compile_expr(init, &value);
-                            } else {
-                                self.bytecode.emit_store_undefined(value.variable());
-                            }
-
-                            // TODO(@abhinavs1920): Add resource to disposal stack
-                            // For now, we just bind the variable like a let declaration
-                            // Full implementation will add: AddDisposableResource opcode
-
                             self.emit_binding(BindingOpcode::InitLexical, ident, &value);
-                            self.register_allocator.dealloc(value);
                         }
-                        Binding::Pattern(pattern) => {
-                            let value = self.register_allocator.alloc();
-
-                            if let Some(init) = variable.init() {
-                                self.compile_expr(init, &value);
-                            } else {
-                                self.bytecode.emit_store_undefined(value.variable());
-                            }
-
-                            // TODO: Same as above
-
-                            self.compile_declaration_pattern(
-                                pattern,
-                                BindingOpcode::InitLexical,
-                                &value,
-                            );
-                            self.register_allocator.dealloc(value);
-                        }
+                        Binding::Pattern(pattern) => self.compile_declaration_pattern(
+                            pattern,
+                            BindingOpcode::InitLexical,
+                            &value,
+                        ),
                     }
-                }
-            }
-            LexicalDeclaration::AwaitUsing(decls) => {
-                for variable in decls.as_ref() {
-                    match variable.binding() {
-                        Binding::Identifier(ident) => {
-                            let ident = ident.to_js_string(self.interner());
-                            let value = self.register_allocator.alloc();
-
-                            if let Some(init) = variable.init() {
-                                self.compile_expr(init, &value);
-                            } else {
-                                self.bytecode.emit_store_undefined(value.variable());
-                            }
-
-                            // TODO: Add resource to async disposal stack
-                            // For now, we just bind the variable like a let declaration
-                            // Full implementation will add: AddAsyncDisposableResource opcode
-
-                            self.emit_binding(BindingOpcode::InitLexical, ident, &value);
-                            self.register_allocator.dealloc(value);
-                        }
-                        Binding::Pattern(pattern) => {
-                            let value = self.register_allocator.alloc();
-
-                            if let Some(init) = variable.init() {
-                                self.compile_expr(init, &value);
-                            } else {
-                                self.bytecode.emit_store_undefined(value.variable());
-                            }
-
-                            // TODO: SAME
-                            self.compile_declaration_pattern(
-                                pattern,
-                                BindingOpcode::InitLexical,
-                                &value,
-                            );
-                            self.register_allocator.dealloc(value);
-                        }
-                    }
+                    self.register_allocator.dealloc(value);
                 }
             }
         }

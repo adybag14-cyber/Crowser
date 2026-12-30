@@ -1,6 +1,6 @@
 [package]
 name = "crowser"
-version = "0.3.2-dev.51"
+version = "0.3.2-dev.52"
 edition = "2024"
 license = "MIT"
 description = "A Rust port of Blood Browser's headless page and automation tools"
@@ -70,6 +70,7 @@ taffy = { path = "vendor/taffy" }
 resvg = { path = "vendor/resvg" }
 catpaw-boa-engine = {path="vendor/catpaw-boa-engine"}
 catpaw-boa-ast = {path="vendor/catpaw-boa-ast"}
+catpaw-boa-parser = {path="vendor/catpaw-boa-parser"}
 catpaw-dom = {path="vendor/catpaw-dom"}
 catpaw-fetch = { path = "vendor/catpaw-fetch" }
 parley = { path = "vendor/parley" }

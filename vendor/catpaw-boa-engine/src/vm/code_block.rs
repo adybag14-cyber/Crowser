@@ -570,6 +570,18 @@ impl CodeBlock {
             | Instruction::SetName { src, binding_index } => {
                 format!("src:{src}, binding_index:{binding_index}")
             }
+            Instruction::OpenResources { dst } => format!("dst:{dst}"),
+            Instruction::AddResource {
+                stack,
+                value,
+                asynchronous,
+            } => format!("stack:{stack}, value:{value}, async:{asynchronous}"),
+            Instruction::ResourceError { stack, error } => format!("stack:{stack}, error:{error}"),
+            Instruction::DrainResources {
+                stack,
+                value,
+                pending,
+            } => format!("stack:{stack}, value:{value}, pending:{pending}"),
             Instruction::PushBinding {
                 binding_index,
                 callee,
@@ -971,11 +983,7 @@ impl CodeBlock {
             | Instruction::PopPrivateEnvironment
             | Instruction::Generator
             | Instruction::AsyncGenerator => String::new(),
-            Instruction::Reserved1
-            | Instruction::Reserved2
-            | Instruction::Reserved3
-            | Instruction::Reserved4
-            | Instruction::Reserved5
+            Instruction::Reserved5
             | Instruction::Reserved6
             | Instruction::Reserved7
             | Instruction::Reserved8

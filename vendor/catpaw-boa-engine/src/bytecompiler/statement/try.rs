@@ -24,6 +24,82 @@ impl TryVariant<'_> {
 }
 
 impl ByteCompiler<'_> {
+    /// A lexical scope has the same abrupt-completion exits as a try/finally.
+    /// Enter only for a direct resource declaration, so ordinary functions
+    /// have neither a stack object nor a disposal handler.
+    pub(crate) fn compile_resource_scope(
+        &mut self,
+        use_expr: bool,
+        asynchronous: bool,
+        body_fn: impl FnOnce(&mut Self),
+    ) {
+        let stack = self.register_allocator.alloc();
+        self.bytecode.emit_open_resources(stack.variable());
+        let enclosing = self.resource_scope.replace(stack.variable());
+        let rethrow = self.register_allocator.alloc();
+        let jump = self.register_allocator.alloc();
+        self.bytecode.emit_store_true(rethrow.variable());
+        self.bytecode.emit_store_zero(jump.variable());
+        self.push_try_with_finally_control_info(&rethrow, &jump, use_expr);
+        let body = self.push_handler();
+        body_fn(self);
+        self.resource_scope = enclosing;
+        self.bytecode.emit_store_false(rethrow.variable());
+        let normal = self.jump();
+        self.patch_handler(body);
+
+        // An ordinary throw is the first error in the suppression chain.
+        // An empty generator-return exception has no JS value to suppress.
+        let failure = self.register_allocator.alloc();
+        let empty = self.push_handler();
+        self.bytecode.emit_exception(failure.variable());
+        self.bytecode
+            .emit_resource_error(stack.variable(), failure.variable());
+        self.bytecode.emit_store_false(rethrow.variable());
+        let recorded = self.jump();
+        self.patch_handler(empty);
+        self.bytecode.emit_store_true(rethrow.variable());
+        self.patch_jump(recorded);
+        self.patch_jump(normal);
+
+        let cleanup = self.next_opcode_location();
+        self.jump_info.last_mut().expect("resource scope").flags |=
+            JumpControlInfoFlags::IN_FINALLY;
+        let saved = self.register_allocator.alloc();
+        self.bytecode
+            .emit_set_register_from_accumulator(saved.variable());
+        let value = self.register_allocator.alloc();
+        let pending = self.register_allocator.alloc();
+        let step = self.next_opcode_location();
+        self.bytecode
+            .emit_drain_resources(stack.variable(), value.variable(), pending.variable());
+        if asynchronous {
+            let done = self.jump_if_false(&pending);
+            let rejected = self.push_handler();
+            self.bytecode.emit_await(value.variable());
+            let kind = self.register_allocator.alloc();
+            self.pop_into_register(&kind);
+            self.pop_into_register(&value);
+            self.generator_next(&value, &kind);
+            self.register_allocator.dealloc(kind);
+            self.bytecode.emit_jump(step);
+            self.patch_handler(rejected);
+            self.bytecode.emit_exception(failure.variable());
+            self.bytecode
+                .emit_resource_error(stack.variable(), failure.variable());
+            self.bytecode.emit_jump(step);
+            self.patch_jump(done);
+        }
+        self.bytecode.emit_set_accumulator(saved.variable());
+        let not_generator = self.jump_if_false(&rethrow);
+        self.bytecode.emit_re_throw();
+        self.patch_jump(not_generator);
+        self.pop_try_with_finally_control_info(cleanup);
+        for r in [pending, value, saved, failure, jump, rethrow, stack] {
+            self.register_allocator.dealloc(r);
+        }
+    }
+
     /// Compile try statement.
     pub(crate) fn compile_try(&mut self, t: &Try, use_expr: bool) {
         let variant = match (t.catch(), t.finally()) {

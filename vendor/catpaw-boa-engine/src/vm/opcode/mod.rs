@@ -540,6 +540,74 @@ pub(super) fn type_test(value: &crate::JsValue, tag: u8) -> bool {
     result ^ (tag & 1 != 0)
 }
 
+/// Private lexical resource records, unreachable through ordinary JS.
+#[derive(Debug, Clone, Copy)]
+struct OpenResources;
+impl OpenResources {
+    fn operation(dst: RegisterOperand, c: &mut Context) {
+        let value = crate::builtins::disposable::open_scope(c);
+        c.vm.set_register(dst.into(), value);
+    }
+}
+impl Operation for OpenResources {
+    const NAME: &'static str = "OpenResources";
+    const INSTRUCTION: &'static str = "INST - OpenResources";
+    const COST: u8 = 4;
+}
+#[derive(Debug, Clone, Copy)]
+struct AddResource;
+impl AddResource {
+    fn operation(
+        (stack, value, asynchronous): (RegisterOperand, RegisterOperand, u8),
+        c: &mut Context,
+    ) -> crate::JsResult<()> {
+        let stack = c.vm.get_register(stack.into()).clone();
+        let value = c.vm.get_register(value.into()).clone();
+        crate::builtins::disposable::add_to_scope(&stack, &value, asynchronous != 0, c)
+    }
+}
+impl Operation for AddResource {
+    const NAME: &'static str = "AddResource";
+    const INSTRUCTION: &'static str = "INST - AddResource";
+    const COST: u8 = 6;
+}
+#[derive(Debug, Clone, Copy)]
+struct ResourceError;
+impl ResourceError {
+    fn operation(
+        (stack, error): (RegisterOperand, RegisterOperand),
+        c: &mut Context,
+    ) -> crate::JsResult<()> {
+        let stack = c.vm.get_register(stack.into()).clone();
+        let error = c.vm.get_register(error.into()).clone();
+        crate::builtins::disposable::scope_error(&stack, error, c)
+    }
+}
+impl Operation for ResourceError {
+    const NAME: &'static str = "ResourceError";
+    const INSTRUCTION: &'static str = "INST - ResourceError";
+    const COST: u8 = 4;
+}
+#[derive(Debug, Clone, Copy)]
+struct DrainResources;
+impl DrainResources {
+    fn operation(
+        (stack, value, pending): (RegisterOperand, RegisterOperand, RegisterOperand),
+        c: &mut Context,
+    ) -> crate::JsResult<()> {
+        let stack = c.vm.get_register(stack.into()).clone();
+        let result = crate::builtins::disposable::drain_scope(&stack, c)?;
+        c.vm.set_register(pending.into(), result.is_some().into());
+        c.vm.set_register(value.into(), result.unwrap_or_default());
+        Ok(())
+    }
+}
+impl Operation for DrainResources {
+    const NAME: &'static str = "DrainResources";
+    const INSTRUCTION: &'static str = "INST - DrainResources";
+    const COST: u8 = 8;
+}
+
 struct TestType;
 impl TestType {
     #[inline(always)]
@@ -2486,14 +2554,14 @@ generate_opcodes! {
     ///   - Output: dst
     CreateUnmappedArgumentsObject { dst: RegisterOperand },
 
-    /// Reserved [`Opcode`].
-    Reserved1 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved2 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved3 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved4 => Reserved,
+    /// Begin a new lexical disposal scope.
+    OpenResources { dst:RegisterOperand },
+    /// Read and remember a resource method at declaration time.
+    AddResource { stack:RegisterOperand, value:RegisterOperand, asynchronous:u8 },
+    /// Combine a thrown value with an earlier failure during disposal.
+    ResourceError { stack:RegisterOperand, error:RegisterOperand },
+    /// Invoke disposers until completion or an await is required.
+    DrainResources { stack:RegisterOperand, value:RegisterOperand, pending:RegisterOperand },
     /// Reserved [`Opcode`].
     Reserved5 => Reserved,
     /// Reserved [`Opcode`].

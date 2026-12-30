@@ -21962,3 +21962,175 @@ fn compact_wasm_exports_preserve_validation_and_expanded_limits() {
     ]);
     assert_eq!(out, json!([true, 7, 7, false, true, true]));
 }
+
+#[test]
+fn lexical_disposal_precedes_return_and_preserves_lifo_and_error_order() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(()=>{
+      const log=[];
+      const make=label=>({label,get [Symbol.dispose](){
+        log.push("acquire "+this.label);
+        return function(){log.push("release "+this.label)};
+      }});
+      function f() {
+        using outer=make("a"), another=make("b");
+        Object.defineProperty(another,Symbol.dispose,{value(){log.push("late")}});
+        {
+          using c=make("c");
+          try{c=1}catch(e){log.push(e.name)}
+          log.push("body");
+          return 41;
+        }
+      }
+      log.push(f());
+      const fail=message=>({[Symbol.dispose](){throw message}});
+      try {
+        using a=fail("first"),b=fail("second");
+        throw "body";
+      } catch(e) {
+        log.push(e instanceof SuppressedError,e.error,e.suppressed.error,e.suppressed.suppressed);
+      }
+      try { using missing=3; } catch(e) {log.push(e.name)}
+      let using=42;log.push(using);
+      return log;
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            "acquire a",
+            "acquire b",
+            "acquire c",
+            "TypeError",
+            "body",
+            "release c",
+            "release b",
+            "release a",
+            41,
+            true,
+            "first",
+            "second",
+            "body",
+            "TypeError",
+            42
+        ])
+    );
+}
+
+#[test]
+fn asynchronous_using_keeps_lexical_slots_and_awaits_before_leaving() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(async()=>{
+      const log=[];
+      async function f() {
+        await using x=null;
+        using y={ [Symbol.dispose](){log.push("sync");} };
+        await using z={ [Symbol.asyncDispose](){log.push("async");return Promise.resolve().then(()=>log.push("done"))} };
+        log.push(x===null);
+        return 7;
+      }
+      log.push(await f());
+      try{
+        await using x={ [Symbol.asyncDispose](){return Promise.reject("dispose")} };
+        throw "app";
+      }catch(e){log.push(e instanceof SuppressedError,e.error,e.suppressed)}
+      for(let i=0;i<3;i++){
+        using x={ [Symbol.dispose](){log.push(i)} };
+        if(i===0)continue;
+        break;
+      }
+      log.push(await (async()=>{await using e=null;return e===null})());
+      return log;
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true, "async", "done", "sync", 7, true, "dispose", "app", 0, 1, true
+        ])
+    );
+}
+
+#[test]
+fn resource_declarations_preserve_identifier_and_line_terminator_rules() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(()=>{
+       let value=3, using=2;
+       using = value + using;
+       let seen=[];
+       for(let i=0;i<2;i++){
+          using unit = {[Symbol.dispose](){seen.push(i)}};
+          if(i===0)continue;
+          seen.push(8);
+       }
+       {
+           using
+           value=13;
+       }
+       const f=Function("p","\n  using x = p;\nreturn x");
+       return [using,value,seen,f(null)];
+    })()"#,
+    ]);
+    assert_eq!(out, json!([5, 13, [0, 8, 1], null]));
+}
+
+#[test]
+fn resources_dispose_at_the_right_loop_boundary_and_reject_invalid_scopes() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(async()=>{
+        const order=[], make=k=>({k,[Symbol.dispose](){order.push("d"+k)}});
+        for (using of = null;;) break;
+        for (await using of = null;;) break;
+        for (await using of of [null]) {if(of!==null)throw Error("binding");}
+        let using; for (using of [7]) {if(using!==7)throw Error("assignment");}
+        for(using outer=make(0);outer.k<2;outer.k++)order.push(outer.k);
+        for (using item of [make(3),make(4)]) {
+            order.push(item.k);
+            if(item.k===3)continue;
+            try{item=null}catch(e){order.push(e.name)}
+            break;
+        }
+        for await (await using e of [make(5),make(6)])order.push(e.k);
+        for(const invalid of ["using x=null;","switch(1){case 1: using t=null;}","for(using x in {}){}"]){
+            try {eval(invalid)} catch(e){order.push(e.name)}
+        }
+        return order;
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            0,
+            1,
+            "d0",
+            3,
+            "d3",
+            4,
+            "TypeError",
+            "d4",
+            5,
+            "d5",
+            6,
+            "d6",
+            "SyntaxError",
+            "SyntaxError",
+            "SyntaxError"
+        ])
+    );
+}

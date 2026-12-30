@@ -211,6 +211,10 @@ impl CodeBlock {
                 | Instruction::SuperCall { .. }
                 | Instruction::ConcatToString { .. }
                 | Instruction::GetArgumentDefaults { .. }
+                | Instruction::OpenResources { .. }
+                | Instruction::AddResource { .. }
+                | Instruction::ResourceError { .. }
+                | Instruction::DrainResources { .. }
                 | Instruction::GetArgumentRange { .. }
                 | Instruction::GetArgumentPair { .. }
                 | Instruction::GetArgument { .. } => {
@@ -434,11 +438,7 @@ impl CodeBlock {
                 Instruction::Return => {
                     graph.add_node(previous_pc, NodeShape::Diamond, label.into(), Color::Red);
                 }
-                Instruction::Reserved1
-                | Instruction::Reserved2
-                | Instruction::Reserved3
-                | Instruction::Reserved4
-                | Instruction::Reserved5
+                Instruction::Reserved5
                 | Instruction::Reserved6
                 | Instruction::Reserved7
                 | Instruction::Reserved8

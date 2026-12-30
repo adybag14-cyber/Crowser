@@ -357,6 +357,28 @@ where
             node.visit_with(self)
         }
 
+        fn visit_lexical_declaration(
+            &mut self,
+            node: &'ast LexicalDeclaration,
+        ) -> ControlFlow<Self::BreakTy> {
+            if self.0 == ContainsSymbol::AwaitExpression
+                && matches!(node, LexicalDeclaration::AwaitUsing(_))
+            {
+                return ControlFlow::Break(());
+            }
+            node.visit_with(self)
+        }
+        fn visit_for_of_loop(
+            &mut self,
+            node: &'ast crate::statement::ForOfLoop,
+        ) -> ControlFlow<Self::BreakTy> {
+            if self.0 == ContainsSymbol::AwaitExpression
+                && (node.r#await() || node.disposal() == Some(true))
+            {
+                return ControlFlow::Break(());
+            }
+            node.visit_with(self)
+        }
         fn visit_await(&mut self, node: &'ast Await) -> ControlFlow<Self::BreakTy> {
             if self.0 == ContainsSymbol::AwaitExpression {
                 return ControlFlow::Break(());

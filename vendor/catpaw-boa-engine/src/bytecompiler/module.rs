@@ -7,8 +7,31 @@ impl ByteCompiler<'_> {
     /// Compiles a [`ModuleItemList`].
     #[inline]
     pub fn compile_module_item_list(&mut self, list: &ModuleItemList) {
-        for node in list.items() {
-            self.compile_module_item(node);
+        use boa_ast::{Declaration, StatementListItem, declaration::LexicalDeclaration};
+        let mode = list
+            .items()
+            .iter()
+            .filter_map(|item| {
+                let ModuleItem::StatementListItem(StatementListItem::Declaration(decl)) = item
+                else {
+                    return None;
+                };
+                match decl.as_ref() {
+                    Declaration::Lexical(LexicalDeclaration::Using(_)) => Some(false),
+                    Declaration::Lexical(LexicalDeclaration::AwaitUsing(_)) => Some(true),
+                    _ => None,
+                }
+            })
+            .max();
+        let emit = |compiler: &mut Self| {
+            for node in list.items() {
+                compiler.compile_module_item(node);
+            }
+        };
+        if let Some(asynchronous) = mode {
+            self.compile_resource_scope(false, asynchronous, emit);
+        } else {
+            emit(self);
         }
     }
 

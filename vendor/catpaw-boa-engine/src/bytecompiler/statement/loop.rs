@@ -21,6 +21,22 @@ impl ByteCompiler<'_> {
         label: Option<Sym>,
         use_expr: bool,
     ) {
+        use boa_ast::declaration::LexicalDeclaration;
+        if let Some(ForLoopInitializer::Lexical(decl)) = for_loop.init()
+            && matches!(
+                decl.declaration(),
+                LexicalDeclaration::Using(_) | LexicalDeclaration::AwaitUsing(_)
+            )
+        {
+            let asynchronous = matches!(decl.declaration(), LexicalDeclaration::AwaitUsing(_));
+            self.compile_resource_scope(use_expr, asynchronous, |compiler| {
+                compiler.compile_for_body(for_loop, label, use_expr)
+            });
+        } else {
+            self.compile_for_body(for_loop, label, use_expr);
+        }
+    }
+    fn compile_for_body(&mut self, for_loop: &ForLoop, label: Option<Sym>, use_expr: bool) {
         let mut let_binding_indices = None;
         let mut outer_scope_local = None;
         let mut outer_scope = None;
@@ -312,7 +328,28 @@ impl ByteCompiler<'_> {
 
         // For let/const with a local identifier binding, emit iterator_value
         // directly into the binding's persistent register to avoid a Move.
-        let handler_index = if let IterableLoopInitializer::Let(Binding::Identifier(ident))
+        let handler_index = if let Some(asynchronous) = for_of_loop.disposal() {
+            let value = self.register_allocator.alloc();
+            self.bytecode.emit_iterator_value(value.variable());
+            let handler = self.push_handler();
+            self.compile_resource_scope(use_expr, asynchronous, |compiler| {
+                let stack = compiler.resource_scope.expect("lexical resource scope");
+                compiler.bytecode.emit_add_resource(
+                    stack,
+                    value.variable(),
+                    u8::from(asynchronous),
+                );
+                if let IterableLoopInitializer::Const(Binding::Identifier(ident)) =
+                    for_of_loop.initializer()
+                {
+                    let name = ident.to_js_string(compiler.interner());
+                    compiler.emit_binding(BindingOpcode::InitLexical, name, &value);
+                }
+                compiler.compile_stmt(for_of_loop.body(), use_expr, true);
+            });
+            self.register_allocator.dealloc(value);
+            handler
+        } else if let IterableLoopInitializer::Let(Binding::Identifier(ident))
         | IterableLoopInitializer::Const(Binding::Identifier(ident)) =
             for_of_loop.initializer()
             && let ident = ident.to_js_string(self.interner())
@@ -390,7 +427,9 @@ impl ByteCompiler<'_> {
             handler_index
         };
 
-        self.compile_stmt(for_of_loop.body(), use_expr, true);
+        if for_of_loop.disposal().is_none() {
+            self.compile_stmt(for_of_loop.body(), use_expr, true);
+        }
 
         {
             let exit = self.jump();

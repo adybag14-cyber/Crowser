@@ -587,8 +587,6 @@ dependencies = [
 [[package]]
 name = "catpaw-boa-parser"
 version = "0.22.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d90427726fb4471639c15910bba6cf9ab48c8533b78df08a80785373ff93bfb5"
 dependencies = [
  "bitflags 2.13.2",
  "boa_interner",
@@ -1088,7 +1086,7 @@ checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
 name = "crowser"
-version = "0.3.2-dev.51"
+version = "0.3.2-dev.52"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

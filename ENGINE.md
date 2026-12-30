@@ -1269,3 +1269,7 @@ The same-origin bridge uses a private native predicate for DOMException instance
 ### Compilation of small WebAssembly functions
 
 A compact module that hits the interpreter’s minimum average function length can be admitted under a separate, smaller structural budget. This applies only to core modules up to 32 KiB and 512 functions, with independent caps on locals, signature slots, tables, globals and code bytes. Parser checks include imports and expanded local counts. All other failures follow the ordinary error path. The interpreter still validates the binary and enforces fuel and store limits. This supports code generators that export many short arithmetic operations.
+
+### Lexical resource management
+
+The interpreter allocates an internal disposal stack only in scopes with a resource declaration. The compiler records the disposal method before binding the value and routes normal and abrupt exits through cleanup. Resources run in reverse order. Async cleanup resumes through the existing await machinery, and additional errors are combined with earlier failures through SuppressedError. A for-of declaration creates a new resource scope each iteration. An initializer in a classic for loop stays live until loop exit. Modules can suspend during cleanup. The vendored parser tracks line breaks, contextual identifiers and forbidden script and switch declaration sites.
