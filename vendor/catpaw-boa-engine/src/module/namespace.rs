@@ -24,6 +24,7 @@ use super::{BindingName, ResolvedBinding};
 #[derive(Debug, Trace, Finalize)]
 pub struct ModuleNamespace {
     module: Module,
+    deferred: bool,
     #[unsafe_ignore_trace]
     exports: IndexSet<JsString, BuildHasherDefault<FxHasher>>,
     /// Cached binding resolutions for each export name.
@@ -63,10 +64,32 @@ impl JsData for ModuleNamespace {
 }
 
 impl ModuleNamespace {
+    /// A deferred namespace stays inert for symbols, writes and promise
+    /// assimilation. A string-key lookup (even a miss) and enumeration
+    /// must first evaluate its module. Release the object borrow before
+    /// evaluation, which can execute arbitrary code including reentry.
+    fn prepare(obj: &JsObject, key: Option<&JsString>, context: &mut Context) -> JsResult<()> {
+        let module = {
+            let ns = obj
+                .downcast_ref::<Self>()
+                .js_expect("expected module namespace")?;
+            if !ns.deferred || key.is_some_and(|k| k == &js_string!("then")) {
+                return Ok(());
+            }
+            ns.module.clone()
+        };
+        module.evaluate_sync(context)
+    }
+
     /// Abstract operation [`ModuleNamespaceCreate ( module, exports )`][spec].
     ///
     /// [spec]: https://tc39.es/ecma262/#sec-modulenamespacecreate
-    pub(crate) fn create(module: Module, names: Vec<JsString>, context: &mut Context) -> JsObject {
+    pub(crate) fn create(
+        module: Module,
+        names: Vec<JsString>,
+        deferred: bool,
+        context: &mut Context,
+    ) -> JsObject {
         // 1. Assert: module.[[Namespace]] is empty.
         // ignored since this is ensured by `Module::namespace`.
 
@@ -102,10 +125,18 @@ impl ModuleNamespace {
         context.intrinsics().templates().namespace().create(
             Self {
                 module,
+                deferred,
                 exports,
                 resolved_bindings,
             },
-            vec![js_string!("Module").into()],
+            vec![
+                if deferred {
+                    js_string!("Deferred Module")
+                } else {
+                    js_string!("Module")
+                }
+                .into(),
+            ],
         )
     }
 
@@ -185,6 +216,7 @@ fn module_namespace_exotic_get_own_property(
         PropertyKey::String(s) => s.clone(),
     };
 
+    ModuleNamespace::prepare(obj, Some(&key), context)?;
     {
         let obj = obj
             .downcast_ref::<ModuleNamespace>()
@@ -264,6 +296,7 @@ fn module_namespace_exotic_has_property(
         PropertyKey::String(s) => s.clone(),
     };
 
+    ModuleNamespace::prepare(obj, Some(&key), context)?;
     let obj = obj
         .downcast_ref::<ModuleNamespace>()
         .js_expect("internal method can only be called on module namespace objects")?;
@@ -300,6 +333,7 @@ fn module_namespace_exotic_try_get(
         PropertyKey::String(s) => s.clone(),
     };
 
+    ModuleNamespace::prepare(obj, Some(&key), context)?;
     let obj = obj
         .downcast_ref::<ModuleNamespace>()
         .js_expect("internal method can only be called on module namespace objects")?;
@@ -389,6 +423,7 @@ fn module_namespace_exotic_get(
         PropertyKey::String(s) => s.clone(),
     };
 
+    ModuleNamespace::prepare(obj, Some(&key), context)?;
     let obj = obj
         .downcast_ref::<ModuleNamespace>()
         .js_expect("internal method can only be called on module namespace objects")?;
@@ -491,6 +526,7 @@ fn module_namespace_exotic_delete(
         PropertyKey::String(s) => s.clone(),
     };
 
+    ModuleNamespace::prepare(obj, Some(&key), context)?;
     let obj = obj
         .downcast_ref::<ModuleNamespace>()
         .js_expect("internal method can only be called on module namespace objects")?;
@@ -511,6 +547,7 @@ fn module_namespace_exotic_own_property_keys(
     context: &mut Context,
 ) -> JsResult<Vec<PropertyKey>> {
     // 2. Let symbolKeys be OrdinaryOwnPropertyKeys(O).
+    ModuleNamespace::prepare(obj, None, context)?;
     let symbol_keys = ordinary_own_property_keys(obj, context)?;
 
     let obj = obj

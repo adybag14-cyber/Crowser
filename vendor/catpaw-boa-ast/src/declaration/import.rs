@@ -85,6 +85,8 @@ pub struct ImportDeclaration {
     default: Option<Identifier>,
     /// See [`ImportKind`].
     kind: ImportKind,
+    #[cfg_attr(feature = "serde", serde(default))]
+    deferred: bool,
     /// Module specifier.
     specifier: ModuleSpecifier,
     /// Import attributes.
@@ -92,6 +94,19 @@ pub struct ImportDeclaration {
 }
 
 impl ImportDeclaration {
+    /// Specify deferred evaluation of a namespace import.
+    #[must_use]
+    pub fn with_deferred(mut self, deferred: bool) -> Self {
+        self.deferred = deferred;
+        self
+    }
+
+    /// Whether the importing statement requests a deferred namespace.
+    #[must_use]
+    pub const fn deferred(&self) -> bool {
+        self.deferred
+    }
+
     /// Creates a new import declaration.
     #[inline]
     #[must_use]
@@ -104,6 +119,7 @@ impl ImportDeclaration {
         Self {
             default,
             kind,
+            deferred: false,
             specifier,
             attributes,
         }

@@ -187,6 +187,7 @@ impl std::fmt::Debug for Module {
 struct ModuleRepr {
     realm: Realm,
     namespace: GcRefCell<Option<JsObject>>,
+    deferred_namespace: GcRefCell<Option<JsObject>>,
     kind: ModuleKind,
     host_defined: HostDefined,
     path: Option<PathBuf>,
@@ -289,6 +290,7 @@ impl Module {
             inner: Gc::new(ModuleRepr {
                 realm,
                 namespace: GcRefCell::default(),
+                deferred_namespace: GcRefCell::default(),
                 kind: ModuleKind::SourceText(Box::new(src)),
                 host_defined: HostDefined::default(),
                 path,
@@ -318,6 +320,7 @@ impl Module {
             inner: Gc::new(ModuleRepr {
                 realm,
                 namespace: GcRefCell::default(),
+                deferred_namespace: GcRefCell::default(),
                 kind: ModuleKind::Synthetic(Box::new(synth)),
                 host_defined: HostDefined::default(),
                 path,
@@ -685,13 +688,42 @@ impl Module {
     /// [spec]: https://tc39.es/ecma262/#sec-getmodulenamespace
     /// [ns]: https://tc39.es/ecma262/#sec-module-namespace-exotic-objects
     pub fn namespace(&self, context: &mut Context) -> JsObject {
-        // 1. Assert: If module is a Cyclic Module Record, then module.[[Status]] is not new or unlinked.
-        // 2. Let namespace be module.[[Namespace]].
-        // 3. If namespace is empty, then
-        // 4. Return namespace.
-        self.inner
-            .namespace
-            .borrow_mut()
+        self.namespace_for_phase(false, context)
+    }
+    pub(crate) fn deferred_namespace(&self, context: &mut Context) -> JsObject {
+        self.namespace_for_phase(true, context)
+    }
+
+    pub(crate) fn async_dependencies(&self) -> Vec<Module> {
+        SourceTextModule::async_roots(self)
+    }
+
+    fn evaluate_sync(&self, context: &mut Context) -> JsResult<()> {
+        if !SourceTextModule::ready_for_sync(self) {
+            return Err(JsNativeError::typ()
+                .with_message("Module is not ready for synchronous evaluation")
+                .into());
+        }
+        let promise = self.evaluate(context)?;
+        match promise.state() {
+            PromiseState::Fulfilled(_) => Ok(()),
+            PromiseState::Rejected(reason) => {
+                builtins::Promise::handle_sync_rejection(&promise, context);
+                Err(JsError::from_opaque(reason))
+            }
+            PromiseState::Pending => Err(JsNativeError::typ()
+                .with_message("The module still has asynchronous dependencies")
+                .into()),
+        }
+    }
+
+    fn namespace_for_phase(&self, deferred: bool, context: &mut Context) -> JsObject {
+        let slot = if deferred {
+            &self.inner.deferred_namespace
+        } else {
+            &self.inner.namespace
+        };
+        slot.borrow_mut()
             .get_or_insert_with(|| {
                 // a. Let exportedNames be module.GetExportedNames().
                 let exported_names =
@@ -701,6 +733,7 @@ impl Module {
                 let unambiguous_names = exported_names
                     .into_iter()
                     // c. For each element name of exportedNames, do
+                    .filter(|name| !deferred || name != &js_string!("then"))
                     .filter_map(|name| {
                         // i. Let resolution be module.ResolveExport(name).
                         // ii. If resolution is a ResolvedBinding Record, append name to unambiguousNames.
@@ -711,7 +744,7 @@ impl Module {
                     .collect();
 
                 //     d. Set namespace to ModuleNamespaceCreate(module, unambiguousNames).
-                ModuleNamespace::create(self.clone(), unambiguous_names, context)
+                ModuleNamespace::create(self.clone(), unambiguous_names, deferred, context)
             })
             .clone()
     }

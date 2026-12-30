@@ -413,25 +413,6 @@ async fn load_dyn_import(
         }
     }
 
-    // When the `experimental` feature is disabled, reject any non-evaluation phase.
-    #[cfg(not(feature = "experimental"))]
-    if phase != 0 {
-        let err = JsNativeError::syntax()
-            .with_message("import.defer() and import.source() require the 'experimental' feature")
-            .into();
-        let err = JsError::into_opaque(err, &mut context.borrow_mut())?;
-        cap.reject()
-            .call(&JsValue::undefined(), &[err], &mut context.borrow_mut())
-            .expect("default `reject` function cannot throw");
-        return Ok(());
-    }
-
-    // TODO: For source phase (phase == 2), implement GetModuleSource()
-    // 16.2.1.7.2 GetModuleSource ( )
-    // Source Text Module Record provides a GetModuleSource implementation
-    // that always returns an abrupt completion indicating that a source phase import is not available.
-    // 1. Throw a SyntaxError exception.
-    #[cfg(feature = "experimental")]
     if phase == 2 {
         let err = JsNativeError::syntax()
             .with_message("source phase import is not available for this module")
@@ -471,7 +452,7 @@ async fn load_dyn_import(
     let link_evaluate = FunctionObjectBuilder::new(
         context.borrow().realm(),
         NativeFunction::from_copy_closure_with_captures(
-            |_, _, (module, cap, on_rejected), context| {
+            move |_, _, (module, cap, on_rejected), context| {
                 // a. Let link be Completion(module.Link()).
                 // b. If link is an abrupt completion, then
                 if let Err(e) = module.link(context) {
@@ -485,6 +466,60 @@ async fn load_dyn_import(
                 }
 
                 // c. Let evaluatePromise be module.Evaluate().
+                if phase == 1 {
+                    let dependencies = module.async_dependencies();
+                    if dependencies.is_empty() {
+                        let ns = module.deferred_namespace(context);
+                        cap.resolve()
+                            .call(&JsValue::undefined(), &[ns.into()], context)?;
+                        return Ok(JsValue::undefined());
+                    }
+                    // Observe internal module promises without resolving
+                    // through the page's Promise.all or Promise.prototype.then.
+                    let left = boa_gc::Gc::new(boa_gc::GcRefCell::new(dependencies.len()));
+                    let fulfilled = FunctionObjectBuilder::new(
+                        context.realm(),
+                        NativeFunction::from_copy_closure_with_captures(
+                            |_, _, (module, cap, left), context| {
+                                let complete = {
+                                    let mut count = left.borrow_mut();
+                                    *count -= 1;
+                                    *count == 0
+                                };
+                                if complete {
+                                    let ns = module.deferred_namespace(context);
+                                    cap.resolve().call(
+                                        &JsValue::undefined(),
+                                        &[ns.into()],
+                                        context,
+                                    )?;
+                                }
+                                Ok(JsValue::undefined())
+                            },
+                            (module.clone(), cap.clone(), left),
+                        ),
+                    )
+                    .build();
+                    for dep in dependencies {
+                        let promise = match dep.evaluate(context) {
+                            Ok(promise) => promise,
+                            Err(error) => {
+                                let reason = error.into_opaque(context)?;
+                                cap.reject()
+                                    .call(&JsValue::undefined(), &[reason], context)?;
+                                return Ok(JsValue::undefined());
+                            }
+                        };
+                        Promise::perform_promise_then(
+                            &promise,
+                            Some(fulfilled.clone()),
+                            Some(on_rejected.clone()),
+                            None,
+                            context,
+                        );
+                    }
+                    return Ok(JsValue::undefined());
+                }
                 let evaluate = module.evaluate(context)?;
 
                 // d. Let fulfilledClosure be a new Abstract Closure with no parameters that captures module and promiseCapability and performs the following steps when called:

@@ -1321,3 +1321,7 @@ The auto width of a block root is subject to the same resolved minimum and maxim
 ### Tensor read ordering and integer precision
 
 A read snapshots the bytes when requested, then checks both the resource and destination again on completion. A later write cannot change the earlier read. Destroying a context, graph or tensor makes further operations on that resource invalid. A tensor belonging to another context still produces a type error. Indexed integer reductions compare values before conversion to floating point, preserving the order of adjacent 64-bit values. Non-finite floating-point parameters use explicit representations in the internal graph description.
+
+### Deferred JavaScript imports
+
+Eager and deferred imports use the same module cache entry but distinct, stable namespace objects. A deferred import loads and links its graph and evaluates asynchronous roots in source order. Synchronous bodies wait until an export is observed. Symbol access, assignment and the promise assimilation key do not trigger evaluation. String property reads, inspection and enumeration first check the dependency graph for active evaluations or pending asynchronous work. A blocked access fails before running another dependency. The interpreter preserves error identity and tracks an internally handled rejection when a synchronous read throws. Dynamic imports observe dependencies through internal promise reactions.

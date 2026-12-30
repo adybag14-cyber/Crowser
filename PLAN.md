@@ -1129,3 +1129,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Check default, minimum, maximum and margin constraints on the document root against local Chrome and Blood and remeasure root scrolling progress.
 
 - [x] Check pending tensor reads, exact 64-bit extrema, byte storage, scalar operations and validation using unmodified upstream files.
+
+- [x] Implement deferred module imports, preserve graph and namespace identity, and run both focused language selections including asynchronous cycles and failures.

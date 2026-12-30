@@ -270,10 +270,18 @@ impl std::fmt::Debug for SourceTextModule {
     }
 }
 
+/// Phase is part of an import request, not the module cache key. A later
+/// eager import of the same file has its own position in evaluation order.
+#[derive(Debug, Default)]
+struct PhaseInfo {
+    names: FxHashSet<boa_interner::Sym>,
+    order: Vec<(usize, bool)>,
+}
 #[derive(Debug)]
 struct ModuleCode {
     has_tla: bool,
     requested_modules: IndexSet<super::ModuleRequest, BuildHasherDefault<FxHasher>>,
+    phases: Option<Box<PhaseInfo>>,
     path: Option<PathBuf>,
     import_entries: Vec<ImportEntry>,
     local_export_entries: Vec<LocalExportEntry>,
@@ -284,6 +292,7 @@ struct ModuleCode {
 struct ModuleRequestsVisitor<'a> {
     interner: &'a Interner,
     requests: IndexSet<super::ModuleRequest, BuildHasherDefault<FxHasher>>,
+    phases: PhaseInfo,
 }
 
 impl<'ast> boa_ast::visitor::Visitor<'ast> for ModuleRequestsVisitor<'_> {
@@ -294,11 +303,17 @@ impl<'ast> boa_ast::visitor::Visitor<'ast> for ModuleRequestsVisitor<'_> {
         node: &'ast boa_ast::declaration::ImportDeclaration,
     ) -> std::ops::ControlFlow<Self::BreakTy> {
         let specifier = node.specifier().sym().to_js_string(self.interner);
-        self.requests.insert(super::ModuleRequest::from_ast(
+        let (index, _) = self.requests.insert_full(super::ModuleRequest::from_ast(
             specifier,
             node.attributes(),
             self.interner,
         ));
+        self.phases.order.push((index, node.deferred()));
+        if node.deferred()
+            && let boa_ast::declaration::ImportKind::Namespaced { binding } = node.kind()
+        {
+            self.phases.names.insert(binding.sym());
+        }
         std::ops::ControlFlow::Continue(())
     }
 
@@ -313,11 +328,12 @@ impl<'ast> boa_ast::visitor::Visitor<'ast> for ModuleRequestsVisitor<'_> {
         } = node
         {
             let spec = specifier.sym().to_js_string(self.interner);
-            self.requests.insert(super::ModuleRequest::from_ast(
+            let (index, _) = self.requests.insert_full(super::ModuleRequest::from_ast(
                 spec,
                 attributes,
                 self.interner,
             ));
+            self.phases.order.push((index, false));
         }
         std::ops::ControlFlow::Continue(())
     }
@@ -331,6 +347,94 @@ impl<'ast> boa_ast::visitor::Visitor<'ast> for ModuleRequestsVisitor<'_> {
 }
 
 impl SourceTextModule {
+    fn component_evaluated(&self) -> bool {
+        let status = self.status.borrow();
+        if let Some(root) = status.cycle_root() {
+            return root.kind().as_source_text().is_some_and(|src| {
+                matches!(&*src.status.borrow(), ModuleStatus::Evaluated { .. })
+            });
+        }
+        matches!(&*status, ModuleStatus::Evaluated { .. })
+    }
+
+    /// Check the entire dependency closure before executing any module.
+    /// Iterative traversal bounds native stack use, including cycles.
+    pub(super) fn ready_for_sync(root: &Module) -> bool {
+        let mut seen = FxHashSet::default();
+        let mut work = vec![root.clone()];
+        while let Some(module) = work.pop() {
+            let Some(src) = module.kind().as_source_text() else {
+                continue;
+            };
+            if !seen.insert(module.clone()) || src.component_evaluated() {
+                continue;
+            }
+            if !matches!(&*src.status.borrow(), ModuleStatus::Linked { .. }) || src.code.has_tla {
+                return false;
+            }
+            let loaded = src.loaded_modules.borrow();
+            for request in &src.code.requested_modules {
+                let Some(child) = loaded.get(request) else {
+                    return false;
+                };
+                work.push(child.clone());
+            }
+        }
+        true
+    }
+
+    /// Collect async roots in source order, preserving a dependency's
+    /// position relative to eager imports. Never run a synchronous body
+    /// merely to discover which of its descendants awaits something.
+    pub(crate) fn async_roots(root: &Module) -> Vec<Module> {
+        let mut seen = FxHashSet::default();
+        let mut work = vec![root.clone()];
+        let mut result = Vec::new();
+        while let Some(module) = work.pop() {
+            let Some(src) = module.kind().as_source_text() else {
+                continue;
+            };
+            if !seen.insert(module.clone()) {
+                continue;
+            }
+            if src.component_evaluated()
+                && (!src.code.has_tla || src.status.borrow().evaluation_error().is_none())
+            {
+                continue;
+            }
+            if src.code.has_tla || !matches!(&*src.status.borrow(), ModuleStatus::Linked { .. }) {
+                result.push(module);
+                continue;
+            }
+            let loaded = src.loaded_modules.borrow();
+            for request in src.code.requested_modules.iter().rev() {
+                if let Some(child) = loaded.get(request) {
+                    work.push(child.clone());
+                }
+            }
+        }
+        result
+    }
+
+    fn phase_dependencies(&self) -> Option<Vec<Module>> {
+        let phases = self.code.phases.as_deref()?;
+        let mut seen = FxHashSet::default();
+        let mut list = Vec::new();
+        let loaded = self.loaded_modules.borrow();
+        for &(index, defer) in &phases.order {
+            let required = &loaded[&self.code.requested_modules[index]];
+            if defer {
+                for asynchronous in Self::async_roots(required) {
+                    if seen.insert(asynchronous.clone()) {
+                        list.push(asynchronous);
+                    }
+                }
+            } else if seen.insert(required.clone()) {
+                list.push(required.clone());
+            }
+        }
+        Some(list)
+    }
     /// Creates a new `SourceTextModule` from a parsed `ModuleSource`.
     ///
     /// Contains part of the abstract operation [`ParseModule`][parse].
@@ -343,15 +447,17 @@ impl SourceTextModule {
         path: Option<PathBuf>,
     ) -> Self {
         // 3. Let requestedModules be the ModuleRequests of body.
-        let requested_modules = {
+        let (requested_modules, phases) = {
             use boa_ast::visitor::Visitor;
 
             let mut visitor = ModuleRequestsVisitor {
                 interner,
                 requests: IndexSet::default(),
+                phases: PhaseInfo::default(),
             };
             let _ = visitor.visit_module(&source);
-            visitor.requests
+            let info = (!visitor.phases.names.is_empty()).then(|| Box::new(visitor.phases));
+            (visitor.requests, info)
         };
         // 4. Let importEntries be ImportEntries of body.
         let import_entries = source.items().import_entries();
@@ -391,6 +497,15 @@ impl SourceTextModule {
                         // 2. Let ie be the element of importEntries whose
                         //    [[LocalName]] is ee.[[LocalName]].
                         //
+                        if phases
+                            .as_ref()
+                            .is_some_and(|p| p.names.contains(&ie.local_name().sym()))
+                        {
+                            // Re-export the local deferred namespace object,
+                            // not the target's eager namespace.
+                            local_export_entries.push(entry);
+                            continue;
+                        }
                         match ie.import_name() {
                             // 3. If ie.[[ImportName]] is namespace-object, then
                             ImportName::Namespace => {
@@ -478,6 +593,7 @@ impl SourceTextModule {
             code: ModuleCode {
                 has_tla,
                 requested_modules,
+                phases,
                 path,
                 import_entries,
                 local_export_entries,
@@ -1256,10 +1372,16 @@ impl SourceTextModule {
         stack.push(module_self.clone());
 
         // 11. 11. For each ModuleRequest Record request of module.[[RequestedModules]], do
-        for required in &self.code.requested_modules {
-            // a. Let requiredModule be GetImportedModule(module, required).
-            let required_module = self.loaded_modules.borrow()[required].clone();
-            // b. Set index to ? InnerModuleEvaluation(requiredModule, stack, index).
+        let expanded = self.phase_dependencies();
+        let count = expanded
+            .as_ref()
+            .map_or_else(|| self.code.requested_modules.len(), Vec::len);
+        for i in 0..count {
+            let required_module = if let Some(list) = expanded.as_ref() {
+                list[i].clone()
+            } else {
+                self.loaded_modules.borrow()[&self.code.requested_modules[i]].clone()
+            };
             index = required_module.inner_evaluate(stack, index, context)?;
 
             // c. If requiredModule is a Cyclic Module Record, then
@@ -1592,6 +1714,7 @@ impl SourceTextModule {
         #[derive(Debug)]
         enum ImportBinding {
             Namespace {
+                deferred: bool,
                 locator: BindingLocator,
                 module: Module,
             },
@@ -1714,6 +1837,7 @@ impl SourceTextModule {
                         imports.push(ImportBinding::Namespace {
                             locator,
                             module: resolution.into_module(),
+                            deferred: false,
                         });
                     }
                 } else {
@@ -1728,6 +1852,11 @@ impl SourceTextModule {
                     imports.push(ImportBinding::Namespace {
                         locator,
                         module: imported_module.clone(),
+                        deferred: self
+                            .code
+                            .phases
+                            .as_ref()
+                            .is_some_and(|p| p.names.contains(&entry.local_name().sym())),
                     });
                 }
             }
@@ -1853,9 +1982,17 @@ impl SourceTextModule {
         // deferred initialization of import bindings
         for import in imports {
             match import {
-                ImportBinding::Namespace { locator, module } => {
+                ImportBinding::Namespace {
+                    locator,
+                    module,
+                    deferred,
+                } => {
                     // i. Let namespace be GetModuleNamespace(importedModule).
-                    let namespace = module.namespace(context);
+                    let namespace = if deferred {
+                        module.deferred_namespace(context)
+                    } else {
+                        module.namespace(context)
+                    };
                     {
                         let frame = context.vm.frame_mut();
                         let global = frame.realm.environment();

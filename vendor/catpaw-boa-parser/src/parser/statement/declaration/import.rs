@@ -80,6 +80,16 @@ where
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
         cursor.expect((Keyword::Import, false), "import declaration", interner)?;
 
+        // "defer" is still a valid default binding. Treat it as a
+        // phase only in an unescaped namespace import.
+        let deferred = cursor.peek(0, interner).or_abrupt()?.kind()
+            == &TokenKind::identifier(Sym::DEFER)
+            && cursor
+                .peek(1, interner)?
+                .is_some_and(|v| matches!(v.kind(), TokenKind::Punctuator(Punctuator::Mul)));
+        if deferred {
+            cursor.advance(interner);
+        }
         let tok = cursor.peek(0, interner).or_abrupt()?;
 
         let import_clause = match tok.kind() {
@@ -163,7 +173,9 @@ where
 
         cursor.expect_semicolon("import declaration", interner)?;
 
-        Ok(import_clause.with_specifier_and_attributes(module_identifier, attributes))
+        Ok(import_clause
+            .with_specifier_and_attributes(module_identifier, attributes)
+            .with_deferred(deferred))
     }
 }
 

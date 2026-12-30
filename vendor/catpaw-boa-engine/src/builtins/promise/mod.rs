@@ -2137,6 +2137,16 @@ impl Promise {
         Ok(result_promise)
     }
 
+    /// Synchronous module evaluation rethrows a rejected result directly.
+    /// Mark it handled without queuing a second rejection or invoking then.
+    pub(crate) fn handle_sync_rejection(promise: &JsObject<Promise>, ctx: &mut Context) {
+        if !promise.borrow().data().handled {
+            ctx.host_hooks()
+                .promise_rejection_tracker(promise, OperationType::Handle, ctx);
+            promise.borrow_mut().data_mut().handled = true;
+        }
+    }
+
     /// `PerformPromiseThen ( promise, onFulfilled, onRejected [ , resultCapability ] )`
     ///
     /// More information:

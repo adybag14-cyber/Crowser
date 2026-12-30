@@ -23141,3 +23141,110 @@ fn webnn_preserves_integer_order_scalar_transforms_and_special_float_options() {
         ])
     );
 }
+
+#[test]
+fn deferred_static_imports_keep_the_namespace_inert_until_the_first_export_lookup() {
+    let out = json(&[
+        "eval",
+        "https://example.org/modules",
+        "--html",
+        r#"<!doctype html>
+      <script>window.events=[];</script>
+      <script type="module">
+        import defer * as a from "data:text/javascript,globalThis.events.push(%27dep%27)%3Bexport%20let%20count%3D7%3Bexport%20function%20inc()%7Bcount%2B%2B%3B%7Dexport%20function%20then()%7Bthrow%20Error(%27then%20called%27)%3B%7D";
+        import defer * as b from "data:text/javascript,globalThis.events.push(%27dep%27)%3Bexport%20let%20count%3D7%3Bexport%20function%20inc()%7Bcount%2B%2B%3B%7Dexport%20function%20then()%7Bthrow%20Error(%27then%20called%27)%3B%7D";
+        window.handles=[a,b];
+        events.push(a===b,a[Symbol.toStringTag],typeof a.then,"then" in a,Reflect.set(a,"count",9));
+      </script>"#,
+        "--script",
+        r#"(async()=>{
+        const [a,b]=handles;
+        const dynamic=await import.defer("data:text/javascript,globalThis.events.push(%27dep%27)%3Bexport%20let%20count%3D7%3Bexport%20function%20inc()%7Bcount%2B%2B%3B%7Dexport%20function%20then()%7Bthrow%20Error(%27then%20called%27)%3B%7D");
+        events.push(a===dynamic);
+        events.push(a.count);
+        b.inc();
+        events.push(a.count,Object.keys(a),Object.getPrototypeOf(a)===null);
+        return events;
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true,
+            "Deferred Module",
+            "undefined",
+            false,
+            false,
+            true,
+            "dep",
+            7,
+            8,
+            ["count", "inc"],
+            true
+        ])
+    );
+}
+
+#[test]
+fn deferred_imports_preserve_eager_order_and_stabilize_thrown_values() {
+    let out = json(&[
+        "eval",
+        "https://example.org/modules",
+        "--html",
+        r#"<!doctype html>
+      <script>window.events=[];</script>
+      <script type="module">
+        import defer * as delayed from "data:text/javascript,globalThis.events.push(%27sync%27)%3B%20export%20const%20k%3D5%3B";
+        import "data:text/javascript,globalThis.events.push(%27early%27)%3B";
+        import * as live from "data:text/javascript,globalThis.events.push(%27sync%27)%3B%20export%20const%20k%3D5%3B";
+        events.push(live.k,delayed!==live,delayed.k);
+      </script>"#,
+        "--script",
+        r#"(async()=>{
+        const throwing=await import.defer('data:text/javascript,globalThis.events.push(11)%3Bthrow%20new%20RangeError()%3B');
+        events.push(typeof throwing.then);
+        let first;
+        try{Object.keys(throwing)}catch(e){first=e;events.push(e.name)}
+        try{"missing" in throwing}catch(e){events.push(e===first)}
+        return events;
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            "early",
+            "sync",
+            5,
+            true,
+            5,
+            "undefined",
+            11,
+            "RangeError",
+            true
+        ])
+    );
+}
+
+#[test]
+fn dynamic_deferred_import_waits_for_async_dependencies_without_running_the_importer() {
+    let out = json(&[
+        "eval",
+        "https://example.org/modules",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(async()=>{
+        window.events=[];
+        const ns=await import.defer("data:text/javascript,import%20%7Bn%7D%20from%20%22data%3Atext%2Fjavascript%2Cawait%2520Promise.resolve()%253BglobalThis.events.push(%2527async%2527)%253Bexport%2520const%2520n%253D4%253B%22%3B%20globalThis.events.push(%27body%27)%3Bexport%20const%20value%3Dn%2B3%3B");
+        events.push("loaded",ns[Symbol.toStringTag]);
+        events.push(ns.value);
+        const live=await import("data:text/javascript,import%20%7Bn%7D%20from%20%22data%3Atext%2Fjavascript%2Cawait%2520Promise.resolve()%253BglobalThis.events.push(%2527async%2527)%253Bexport%2520const%2520n%253D4%253B%22%3B%20globalThis.events.push(%27body%27)%3Bexport%20const%20value%3Dn%2B3%3B");
+        events.push(live.value,live!==ns);
+        return events;
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!(["async", "loaded", "Deferred Module", "body", 7, 7, true])
+    );
+}
