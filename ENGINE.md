@@ -1253,3 +1253,7 @@ This is partial SMIL support. Event-based timing, complex pacing, path interpola
 ### Compact property lookup storage
 
 Each immutable data slot pairs a non-recycled layout ID with a 24-bit property offset and the original eight attribute bits. A zero ID, oversized offset, prototype hit or accessor cannot enter this representation. Up to four layouts can be remembered. More dynamic sites preserve two data slots and use checked lookup for the remaining cases. Optional storage for weak entries and prototype paths is created on demand. The lookup cache never retains a receiver or property value.
+
+### Synchronous calls between register-backed functions
+
+The interpreter can enter a function with no runtime environment to allocate by constructing the same frame directly. It uses this path only after classifying the code and checking the receiver and stack limits. Constructor calls, lexical environments needing allocation, primitive boxing and instrumentation retain normal dispatch. A terminal return can move its value to a caller register or discard an unused value after checking the exact continuation and polling budget. Calls that leave the VM still return through the ordinary host path.

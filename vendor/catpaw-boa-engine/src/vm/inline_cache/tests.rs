@@ -495,14 +495,14 @@ fn packed_data_slot_is_lossless_and_declines_unsupported_entries() {
         SlotAttributes::SET,
         SlotAttributes::PROTOTYPE,
     ] {
-        let special = super::Slot {
+        let special = Slot {
             attributes: flag,
             ..slot
         };
         assert!(DataSlot::new(1, special).is_none());
     }
-    assert_eq!(std::mem::size_of::<DataSlot>(), 8);
-    assert!(std::mem::size_of::<super::InlineCache>() <= 64);
+    assert_eq!(size_of::<DataSlot>(), 8);
+    assert!(size_of::<super::InlineCache>() <= 64);
 }
 
 #[test]

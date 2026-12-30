@@ -612,6 +612,154 @@ fn checked_return(context: &mut Context, pc: usize) -> ControlFlow<CompletionRec
     ControlFlow::Continue(())
 }
 
+/// Common JS-to-JS entry for a compiled function whose bindings all
+/// fit in its own registers. Prepare the identical frame while borrowing
+/// the existing operands, then end every borrow before growing the stack.
+/// A miss must leave the PC, receiver, arguments and return value intact.
+#[cfg(not(any(feature = "trace", feature = "fuzz", feature = "native-backtrace")))]
+#[inline]
+fn enter_register_call(context: &mut Context, pc: usize) -> bool {
+    use crate::{
+        builtins::function::{OrdinaryFunction, ThisMode},
+        vm::{CallFrame, CallFrameFlags},
+    };
+    let caller = context.vm.frame();
+    let Some(&count) = caller.code_block.bytecode.bytes.get(pc + 1) else {
+        return false;
+    };
+    if count >= 254 || context.vm.journal.is_some() {
+        return false;
+    }
+    let argc = usize::from(count);
+    let stack = &context.vm.stack;
+    let target = stack.calling_convention_get_function(argc);
+    let Some((frame, substitute_global)) = target
+        .with_object(|object| {
+            let function = object.downcast_ref::<OrdinaryFunction>()?;
+            let code = &function.code;
+            if !matches!(code.leaf.get(), Some(None))
+                || code.is_class_constructor()
+                || code.has_binding_identifier()
+                || code.has_function_scope()
+            {
+                return None;
+            }
+            let mut flags = CallFrameFlags::empty();
+            let mut global = false;
+            if code.this_mode != ThisMode::Lexical {
+                flags |= CallFrameFlags::THIS_VALUE_CACHED;
+                if !code.strict() {
+                    let this = &stack.stack[stack.stack.len() - argc - 2];
+                    if this.is_null_or_undefined() {
+                        global = true;
+                    } else if !this.is_object() {
+                        return None;
+                    }
+                }
+            }
+            let frame = CallFrame::new(
+                code.clone(),
+                function.script_or_module.clone(),
+                function.environments.clone(),
+                function.realm.clone(),
+            )
+            .with_argument_count(argc as u32)
+            .with_env_fp(function.environments.len() as u32)
+            .with_flags(flags);
+            Some((frame, global))
+        })
+        .flatten()
+    else {
+        return false;
+    };
+    if context.check_runtime_limits().is_err() {
+        return false;
+    }
+    if substitute_global {
+        context
+            .vm
+            .stack
+            .calling_convention_set_this(argc, frame.realm.global_this().clone().into());
+    }
+    context.vm.frame_mut().pc = (pc + 2) as u32;
+    context.vm.push_frame(frame);
+    true
+}
+
+/// Transfer a normal return directly to the calling register, or
+/// discard the value when the caller is a statement. When the caller
+/// expects a stack result, uses wide operands or needs a deadline poll,
+/// defer to the ordinary return path.
+#[cfg(not(any(feature = "trace", feature = "fuzz", feature = "native-backtrace")))]
+#[inline]
+fn transfer_return(context: &mut Context, pc: usize, accumulator: bool) -> bool {
+    let frames = &context.vm.frames;
+    let depth = frames.len();
+    if depth < 2 || context.vm.journal.is_some() {
+        return false;
+    }
+    let callee = &frames[depth - 1];
+    if callee.exit_early() || callee.construct() {
+        return false;
+    }
+    let code = &callee.code_block.bytecode.bytes;
+    let src = if accumulator {
+        let Some(&v) = code.get(pc + 1) else {
+            return false;
+        };
+        if v >= 254 {
+            return false;
+        }
+        Some(callee.rp as usize + usize::from(v))
+    } else {
+        None
+    };
+    let check = pc + if accumulator { 2 } else { 0 };
+    if code.get(check..check + 2) != Some(&[Opcode::CheckReturn as u8, Opcode::Return as u8][..]) {
+        return false;
+    }
+    let caller = &frames[depth - 2];
+    let next = caller.pc as usize;
+    let bytes = &caller.code_block.bytecode.bytes;
+    let (dst, width) = match bytes.get(next).copied().map(Opcode::decode) {
+        Some(Opcode::Pop) => (None, 1),
+        Some(Opcode::PopIntoRegister) => {
+            let Some(&r) = bytes.get(next + 1) else {
+                return false;
+            };
+            if r >= 254 {
+                return false;
+            }
+            (Some(caller.rp as usize + usize::from(r)), 2)
+        }
+        _ => return false,
+    };
+    // The first opcode has already been charged. Consume the remaining
+    // instructions only if no poll would normally fall inside this run.
+    let charge = if accumulator { 3 } else { 2 };
+    if context.deadline.is_some() {
+        if context.deadline_countdown < charge {
+            return false;
+        }
+        context.deadline_countdown -= charge;
+    }
+    let fp = callee.frame_pointer();
+    let old = context.vm.take_return_value();
+    let stack = &mut context.vm.stack.stack;
+    if let Some(dst) = dst {
+        stack[dst] = if let Some(src) = src {
+            std::mem::take(&mut stack[src])
+        } else {
+            old
+        };
+    }
+    stack.truncate(fp);
+    context.vm.shadow_stack.pop();
+    context.vm.frames.truncate(depth - 1);
+    context.vm.frame_mut().pc += width;
+    true
+}
+
 /// Keep the common, short transfer operations in the interpreter loop.
 /// The same handlers decode every operand and advance the PC on both
 /// paths. The enclosing execute_one retains trace, step and interrupt checks.
@@ -622,6 +770,14 @@ pub(crate) fn dispatch_sync(
     op: Opcode,
 ) -> ControlFlow<CompletionRecord> {
     match op {
+        #[cfg(not(any(feature = "trace", feature = "fuzz", feature = "native-backtrace")))]
+        Opcode::Call if enter_register_call(context, pc) => ControlFlow::Continue(()),
+        #[cfg(not(any(feature = "trace", feature = "fuzz", feature = "native-backtrace")))]
+        Opcode::SetAccumulator | Opcode::CheckReturn
+            if transfer_return(context, pc, op == Opcode::SetAccumulator) =>
+        {
+            ControlFlow::Continue(())
+        }
         Opcode::Move => {
             handle_move(context, pc)?;
             while let Some(pc) = follow(context, Opcode::Move) {

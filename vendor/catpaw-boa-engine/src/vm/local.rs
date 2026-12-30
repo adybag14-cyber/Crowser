@@ -95,6 +95,49 @@ impl Vm {
             }
             use Opcode as O;
             match op {
+                O::This if frame.has_this_value_cached() => {
+                    let dst = reg!(1);
+                    stack[dst] = stack[frame.this_index()].clone();
+                    pc += 2;
+                }
+                // The compiler reads each positional argument once. All
+                // operands must be narrow *before* moving the first value.
+                // Constructor forwarding retains the original arguments.
+                O::GetArgument | O::GetArgumentPair if !frame.construct() => {
+                    let index = narrow!(1);
+                    let dst = reg!(2);
+                    let pair = op == O::GetArgumentPair;
+                    let second = if pair { reg!(3) } else { dst };
+                    let args = frame.arguments_range();
+                    let mut load = |offset: usize| {
+                        let slot = args.start + offset;
+                        if slot < args.end {
+                            std::mem::take(&mut stack[slot])
+                        } else {
+                            JsValue::undefined()
+                        }
+                    };
+                    let first = load(index);
+                    if pair {
+                        let rest = load(index + 1);
+                        stack[dst] = first;
+                        stack[second] = rest;
+                        pc += 4;
+                    } else {
+                        stack[dst] = first;
+                        pc += 3;
+                    }
+                }
+                O::Pop => {
+                    stack.pop().expect("value on the operand stack");
+                    pc += 1;
+                }
+                O::PopIntoRegister => {
+                    let dst = reg!(1);
+                    let v = stack.pop().expect("value on the operand stack");
+                    stack[dst] = v;
+                    pc += 2;
+                }
                 O::Move => {
                     let (dst, src) = (reg!(1), reg!(2));
                     stack[dst] = stack[src].clone();
@@ -190,6 +233,9 @@ impl Vm {
                 O::JumpIfTrue
                 | O::JumpIfFalse
                 | O::JumpIfNotUndefined
+                | O::LogicalOr
+                | O::LogicalAnd
+                | O::Coalesce
                 | O::JumpIfNullOrUndefined
                 | O::JumpIfNull
                 | O::JumpIfNotNull
@@ -197,8 +243,9 @@ impl Vm {
                 | O::JumpIfNotLooseNull => {
                     let value = &stack[reg!(5)];
                     let take = match op {
-                        O::JumpIfTrue => value.to_boolean(),
-                        O::JumpIfFalse => !value.to_boolean(),
+                        O::LogicalOr | O::JumpIfTrue => value.to_boolean(),
+                        O::LogicalAnd | O::JumpIfFalse => !value.to_boolean(),
+                        O::Coalesce => !value.is_null_or_undefined(),
                         O::JumpIfNotUndefined => !value.is_undefined(),
                         O::JumpIfNullOrUndefined => value.is_null_or_undefined(),
                         O::JumpIfNull => value.is_null(),
@@ -227,6 +274,41 @@ impl Vm {
                         target!()
                     } else {
                         pc + 7
+                    };
+                }
+                O::JumpIfMask => {
+                    let Some(n) = stack[reg!(5)].as_i32() else {
+                        break Some(op);
+                    };
+                    let mask = i32::from_le_bytes([
+                        bytes[pc + 6],
+                        bytes[pc + 7],
+                        bytes[pc + 8],
+                        bytes[pc + 9],
+                    ]);
+                    pc = if (n & mask != 0) == (bytes[pc + 10] != 0) {
+                        target!()
+                    } else {
+                        pc + 11
+                    };
+                }
+                O::JumpIfInteger => {
+                    let Some(n) = stack[reg!(5)].as_i32() else {
+                        break Some(op);
+                    };
+                    let k = i32::from(bytes[pc + 7] as i8);
+                    let yes = match O::decode(bytes[pc + 6]) {
+                        O::StrictEq | O::Eq => n == k,
+                        O::LessThan => n < k,
+                        O::LessThanOrEq => n <= k,
+                        O::GreaterThan => n > k,
+                        O::GreaterThanOrEq => n >= k,
+                        _ => break Some(op),
+                    };
+                    pc = if yes == (bytes[pc + 8] != 0) {
+                        target!()
+                    } else {
+                        pc + 9
                     };
                 }
                 O::JumpIfType => {

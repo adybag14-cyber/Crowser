@@ -21629,3 +21629,125 @@ fn property_cache_distinguishes_layouts_descriptors_and_late_accessors() {
         ])
     );
 }
+
+#[test]
+fn register_calls_preserve_receivers_construction_and_handler_unwind() {
+    let actual = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(()=>{
+       const receiver={n:5,method(x){return this.n+x}};
+       function strict(x){"use strict";return [this,x]}
+       function loose(x){return [this===globalThis,typeof this,x]}
+       const method=receiver.method, bound=method.bind(receiver), proxy=new Proxy(method,{apply(t,r,args){return Reflect.apply(t,{n:30},args)}});
+       function invoke(f,x){return f(x)}
+       class B{constructor(x){this.x=x}}
+       class D extends B{constructor(...args){super(...args)}}
+       class Replaced{constructor(){return {x:-3}}}
+       function stop(x){if(x===21)throw new Error("stop");return x+1}
+       const log=[];
+       function forward(v){try{return stop(v)}catch(e){log.push(e.message);return -1}finally{if(v===21) log.push("end")}}
+       let value;
+       for(let i=0;i<160;i++){
+         const a=invoke(strict,i);
+         const b=invoke(loose,i);
+         const x=receiver.method(i);
+         const y=invoke(bound,i);
+         const z=invoke(proxy,i);
+         const q=new D(i);
+         const obj=new Replaced();
+         const r=forward(i);
+         value=[a[0]===undefined,a[1],b,x,y,z,q.x,obj.x,r];
+       }
+       let fail;
+       try{invoke(B,1)}catch(e){fail=e.name}
+       return [value,log,fail,loose.call(2,1)[1],strict.call(2,1)[0]];
+    })()"#,
+    ]);
+    assert_eq!(
+        actual,
+        json!([
+            [
+                true,
+                159,
+                [true, "object", 159],
+                164,
+                164,
+                189,
+                159,
+                -3,
+                160
+            ],
+            ["stop", "end"],
+            "TypeError",
+            "object",
+            2
+        ])
+    );
+}
+
+#[test]
+fn register_call_results_respect_short_circuits_lexical_this_and_coercion() {
+    let actual = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(()=>{
+      let steps=0;
+      function tick(x){steps++;return x}
+      function dropped(x){tick(x);tick(x+1);if(x>64)return;return x}
+      function bit(n){return (n&8)?(n<12?2:3):1}
+      function count(a,b,c){return [(a||b)??5,a&&c,b??c,arguments.length]}
+      const obj={tag:"ok",run(){return (x,y)=>[this.tag,x,y]}};
+      const closure=obj.run();
+      let values;
+      for(let i=0;i<90;i++){
+        dropped(i);
+        values=[dropped(i),bit(i),count(false,null,i),closure(i)];
+      }
+      const calls=[];
+      const v={valueOf(){calls.push(1);return 11}};
+      let bad;
+      try{bit(4n)}catch(e){bad=e.name}
+      return [steps,values,bit(v),calls,bad,bit(-1)];
+    })()"#,
+    ]);
+    assert_eq!(
+        actual,
+        json!([
+            360,
+            [null, 3, [5, false, 89, 3], ["ok", 89, null]],
+            2,
+            [1, 1],
+            "TypeError",
+            2
+        ])
+    );
+}
+
+#[test]
+fn wide_call_operands_and_async_frames_share_return_semantics() {
+    let actual = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(async()=>{
+       const names=Array.from({length:267},(_,i)=>'p'+i);
+       const many=Function(...names,"return p0+p253+p254+p266");
+       const wrapper=Function("f","return f("+names.map((_,i)=>i).join(",")+")");
+       async function go(x){return (await Promise.resolve(x))+1}
+       function* seq(x){yield x;return x+1}
+       let out;
+       for(let i=0;i<40;i++){
+         const it=seq(i);
+         out=[wrapper(many),await go(i),it.next().value,it.next().value];
+       }
+       return out;
+    })()"#,
+    ]);
+    assert_eq!(actual, json!([773, 40, 39, 40]));
+}
