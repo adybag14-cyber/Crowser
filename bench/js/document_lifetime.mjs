@@ -13,7 +13,7 @@ isolated();
 const runs=Number(count), size=Number(amount);
 assert(Number.isInteger(runs) && runs>0 && runs<=30);
 assert(Number.isInteger(size) && size>=2000 && size<=250000);
-assert(mode==='auto'||mode==='explicit');
+assert(['auto','explicit','callbacks'].includes(mode));
 const server=createServer((req,res)=>{
   res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});
   res.end('<!doctype html><title>Document lifetime</title><main></main>');
@@ -44,6 +44,15 @@ try{
       globalThis.head=nodes[0];
       const m=document.querySelector('main');
       for(let i=0;i<1100;i++)m.appendChild(document.createElement('span'));
+      ${mode==='callbacks'?`
+        // Each listener retains the graph until its native handle is dropped.
+        globalThis.bus = new MessageChannel();
+        bus.port1.onmessage = () => nodes[24];
+        window.addEventListener('resize', () => nodes[25]);
+        m.addEventListener('click', () => nodes[26]);
+        globalThis.observer = new MutationObserver(() => nodes[27]);
+        observer.observe(m,{childList:true});
+      `:''}
       return [head.next.n,nodes[nodes.length-1].next===head,m.childElementCount];
     })()`,false,90000),[1,true,1100]);
     row.heldHeap=await heap(page);
@@ -64,6 +73,17 @@ try{
     assert.equal(await page.evaluate('typeof head'), 'undefined');
     row.navigatedHeap=await heap(page);
     row.navigated=read();
+    if(mode==='callbacks'){
+      await page.call('HeapProfiler.collectGarbage',{});
+      row.idleHeap=await heap(page);
+      row.idle=read();
+      // A manual GC should not discover the entire previous graph still
+      // waiting to be reclaimed. Allow space for the new page's own objects.
+      const graph=row.heldHeap.usedSize-row.initialHeap.usedSize;
+      assert(graph>0);
+      assert(row.navigatedHeap.usedSize-row.idleHeap.usedSize < graph/2,
+        'callbacks kept the discarded document alive through navigation');
+    }
     assert.deepEqual(page.errors,[]);
     await page.dispose();
     await delay(150);

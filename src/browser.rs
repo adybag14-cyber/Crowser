@@ -93,6 +93,12 @@ fn discard_tab(tab: Tab, closed: bool) {
             && tab.url.scheme() != "about"
             && boa_engine::gc::managed_heap_bytes().0 >= 4 * 1024 * 1024);
     drop(tab);
+    if live {
+        // BoaPage::drop runs before the document fields release pending
+        // observers, listeners and port callbacks. Drain those last handles
+        // before tracing so they cannot retain a whole discarded realm.
+        catpaw_engine::release_discarded_roots();
+    }
     if occupied || closed {
         if live {
             boa_engine::gc::collect_after_discard();

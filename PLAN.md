@@ -1055,3 +1055,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Add bounded JPEG XL display and verify picture selection, raw and container decoding, canvas colors and truncation. Run an independent scan of incomplete Adam7 image inputs.
 
 - [x] Exercise partial interlaced streams, gamma, P3 color conversion and alpha across animated and static images. Verify frame disposal and correct the 16-bit animation path.
+
+- [x] Verify callback release on real navigation with a second live tab and check modal reentry, dialog replies, worker disposal and CDP handle lifetimes.

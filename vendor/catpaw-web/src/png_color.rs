@@ -49,7 +49,10 @@ pub(super) fn transform(bytes: &[u8]) -> Option<Transform> {
                         && data
                             .chunks_exact(4)
                             .zip(SRGB_PRIMARIES)
-                            .all(|(v, g)| number(v) == Some(g))
+                            // The entries are decimal chromaticities in units
+                            // of 1/100000. Allow a last-place rounding difference
+                            // when they have made a round trip through fixed point.
+                            .all(|(v, g)| number(v).is_some_and(|x| x.abs_diff(g) <= 1))
                 }
                 _ => {}
             }
@@ -165,6 +168,19 @@ mod tests {
         assert_eq!(transform(&bytes), Some(Transform::DisplayP3));
         *bytes.last_mut().unwrap() ^= 1;
         assert_eq!(transform(&bytes), None);
+    }
+
+    #[test]
+    fn fixed_point_rounding_does_not_lose_the_transfer_function() {
+        for (delta, recognized) in [(0, true), (1, true), (2, false), (1000, false)] {
+            let mut bytes = SIGNATURE.to_vec();
+            chunk(&mut bytes, b"gAMA", &50000u32.to_be_bytes());
+            let mut xy = SRGB_PRIMARIES;
+            xy[0] -= delta;
+            xy[7] += delta;
+            chunk(&mut bytes, b"cHRM", &xy.map(u32::to_be_bytes).concat());
+            assert_eq!(transform(&bytes).is_some(), recognized)
+        }
     }
 
     #[test]

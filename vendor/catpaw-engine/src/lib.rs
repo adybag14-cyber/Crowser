@@ -10,6 +10,9 @@ pub mod group;
 pub mod net;
 pub mod page;
 
+/// Release only callbacks whose last native handle has gone away.
+/// Call after dropping an entire document and before tracing surviving pages.
+pub use catpaw_bindings_boa::rt::release_roots as release_discarded_roots;
 pub use catpaw_js::Value;
 pub use catpaw_web::event_loop::{LoopLimits, LoopReport, StopReason};
 pub use catpaw_web::frames::FrameId;

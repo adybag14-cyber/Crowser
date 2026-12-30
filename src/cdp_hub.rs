@@ -274,11 +274,14 @@ fn run(mut options: Options, queue: mpsc::Receiver<Work>, busy: Busy) {
                     session: sid.into(),
                     stop,
                 });
+                // The command can replace or close its document. Keep the
+                // dialog handler scoped to that original page without keeping
+                // its listeners, ports and observers alive across navigation.
                 let dialog_page = if c.enabled.contains(&format!("{sid}:page")) {
                     c.b.tabs
                         .get_mut(&scope)
                         .and_then(|tab| tab.live().ok())
-                        .map(|page| page.state().clone())
+                        .map(|page| std::rc::Rc::downgrade(page.state()))
                 } else {
                     None
                 };
@@ -293,7 +296,7 @@ fn run(mut options: Options, queue: mpsc::Receiver<Work>, busy: Busy) {
                         )
                     })
                     .map(|side| std::rc::Rc::new(std::cell::RefCell::new(side)));
-                if let Some(page) = &dialog_page {
+                if let Some(page) = dialog_page.as_ref().and_then(std::rc::Weak::upgrade) {
                     let siblings = siblings.clone();
                     let backlog = backlog.clone();
                     let queue = queue.clone();
@@ -384,7 +387,7 @@ fn run(mut options: Options, queue: mpsc::Receiver<Work>, busy: Busy) {
                 let outstanding = c.evaluations.len();
                 let messages = c.handle(message);
                 let complete = c.evaluations.len() == outstanding;
-                if let Some(page) = dialog_page {
+                if let Some(page) = dialog_page.as_ref().and_then(std::rc::Weak::upgrade) {
                     page.dialog_callback.borrow_mut().take();
                 }
                 if let Some(side) = siblings {
