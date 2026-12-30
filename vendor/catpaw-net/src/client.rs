@@ -37,6 +37,8 @@ pub const DEFAULT_ACCEPT_ENCODING: &str = "gzip, deflate, br, zstd";
 
 #[derive(Debug, thiserror::Error)]
 pub enum NetError {
+    #[error("blocked mixed content")]
+    MixedContent,
     #[error("the page is offline")]
     Offline,
     #[error("unsupported URL scheme `{0}`")]
@@ -181,6 +183,8 @@ pub struct RequestOptions {
     pub headers: HeaderMap,
     pub body: Option<Bytes>,
     pub follow_redirects: bool,
+    /// An optional subresource policy to check before any redirected request.
+    pub reject_redirect: Option<fn(&Url) -> bool>,
     /// Whether to send cookies with the request and store the ones the
     /// response sets.
     pub credentials: bool,
@@ -207,6 +211,7 @@ impl Default for RequestOptions {
             headers: HeaderMap::new(),
             body: None,
             follow_redirects: true,
+            reject_redirect: None,
             credentials: true,
             place: None,
             replay_only: false,
@@ -1121,6 +1126,12 @@ impl NetClient {
                     .and_then(|v| v.to_str().ok())
                     .and_then(|loc| url.join(loc).ok())
             {
+                if options
+                    .reject_redirect
+                    .is_some_and(|blocked| blocked(&location))
+                {
+                    return Err(NetError::MixedContent);
+                }
                 let switch_to_get = hop.status == StatusCode::SEE_OTHER
                     && method != Method::GET
                     && method != Method::HEAD

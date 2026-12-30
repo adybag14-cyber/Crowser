@@ -43,6 +43,8 @@ pub struct NetRequest {
     /// Whether the host follows redirects itself. Script-initiated
     /// requests follow them in the page, which checks each hop.
     pub follow_redirects: bool,
+    /// Optional policy checked in the network host before following any redirect.
+    pub reject_redirect: Option<fn(&Url) -> bool>,
     /// Where script started the request (`fetch`, `XMLHttpRequest.send`).
     pub site: Option<catpaw_js::SourceSite>,
     /// The fetch the request belongs to: its CORS preflight, the request
@@ -65,6 +67,7 @@ impl NetRequest {
             referrer: None,
             credentials: true,
             follow_redirects: true,
+            reject_redirect: None,
             site: None,
             chain: 0,
             polling: false,
@@ -361,17 +364,28 @@ pub(crate) fn blob_response(
     })
 }
 
-/// Fetches `request` on the calling thread.
-fn blocked_connect(page: &PageState, request: &NetRequest) -> bool {
-    matches!(
+fn policy_error(page: &PageState, request: &mut NetRequest) -> Option<&'static str> {
+    if matches!(request.url.scheme(), "http" | "https") && crate::mixed_content::restricted(page) {
+        if crate::mixed_content::insecure(&request.url) {
+            return Some("Blocked mixed content");
+        }
+        if request.follow_redirects {
+            request.reject_redirect = Some(crate::mixed_content::insecure)
+        }
+    }
+    if matches!(
         request.kind,
         RequestKind::Xhr | RequestKind::Fetch | RequestKind::Beacon
     ) && !crate::csp::external(page, "connect-src", &request.url, None)
+    {
+        return Some("Blocked by Content Security Policy");
+    }
+    None
 }
 
-pub fn fetch_blocking(page: &PageState, request: NetRequest) -> NetResult {
-    if blocked_connect(page, &request) {
-        return Err("Blocked by Content Security Policy".into());
+pub fn fetch_blocking(page: &PageState, mut request: NetRequest) -> NetResult {
+    if let Some(error) = policy_error(page, &mut request) {
+        return Err(error.into());
     }
     if let Some(result) = local_response(page, &request.url) {
         return result;
@@ -384,7 +398,10 @@ pub fn fetch_blocking(page: &PageState, request: NetRequest) -> NetResult {
 
 /// Asks the network to start `request` ahead of a [`fetch_blocking`] of it
 /// (see [`NetHost::prefetch`]).
-pub fn prefetch(page: &PageState, request: NetRequest) {
+pub fn prefetch(page: &PageState, mut request: NetRequest) {
+    if policy_error(page, &mut request).is_some() {
+        return;
+    }
     if local_response(page, &request.url).is_some() {
         return;
     }
@@ -398,12 +415,12 @@ pub fn prefetch(page: &PageState, request: NetRequest) {
 /// token is returned.
 pub fn start_request(
     page: &PageState,
-    request: NetRequest,
+    mut request: NetRequest,
     callback: impl FnOnce(&mut Cx<'_>, NetResult) + 'static,
 ) -> Option<u64> {
-    if blocked_connect(page, &request) {
+    if let Some(error) = policy_error(page, &mut request) {
         crate::event_loop::queue_task(page, "connection blocked", move |cx| {
-            callback(cx, Err("Blocked by Content Security Policy".into()))
+            callback(cx, Err(error.into()))
         });
         return None;
     }

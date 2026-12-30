@@ -68,6 +68,7 @@ mod media;
 mod media_decode;
 pub mod media_elements;
 pub mod mime;
+pub mod mixed_content;
 mod mutation_observer;
 pub mod navigation_timing;
 pub mod net;

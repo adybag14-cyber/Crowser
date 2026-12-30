@@ -1938,6 +1938,21 @@ impl Page {
     /// Starts the hop a load is at on its tracker's network; the
     /// tracker's page waits for the answer as for a request of its own.
     fn start_load(&mut self, mut load: DocumentLoad) {
+        // Top-level navigations, including newly opened windows, are not
+        // nested resources. Recheck an embedded load on every redirect.
+        let embedded = match &load.purpose {
+            LoadPurpose::Open(frame) => frame.element.is_some(),
+            LoadPurpose::Navigate(_) => self
+                .frame(load.frame)
+                .is_some_and(|frame| frame.element.is_some()),
+        };
+        if embedded
+            && let Some(parent) = self.load_parent(&load)
+            && catpaw_web::mixed_content::blocked(&parent, &load.url)
+        {
+            self.load_failed(load, NetError::MixedContent);
+            return;
+        }
         if load.chain.is_empty()
             && load.method == "GET"
             && matches!(load.url.scheme(), "http" | "https")

@@ -416,6 +416,7 @@ fn client_request(request: NetRequest) -> Result<(Method, Url, RequestOptions), 
     options.body = request.body.map(Bytes::from);
     options.credentials = request.credentials;
     options.follow_redirects = request.follow_redirects;
+    options.reject_redirect = request.reject_redirect;
     Ok((method, request.url, options))
 }
 

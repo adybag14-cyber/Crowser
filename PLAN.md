@@ -1011,3 +1011,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Check the optimized dev.18 build with both historical and current local controls. Record process-tree memory separately from root RSS and exercise scheduling in windows and workers.
 
 - [x] Record scheduling, lock and Cookie Store pilot results independently of the full comparison. Verify cookie protections with synthetic local values.
+
+- [x] Check old and new fallback encodings, insecure resource upgrades, redirects, frames and WebSocket handling. Preserve the local-only scope.

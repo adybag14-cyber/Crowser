@@ -1143,3 +1143,7 @@ The native history and Location paths consult the active document’s Navigation
 ### Window idle work and document cookie events
 
 A per-document idle queue runs callbacks behind ordinary tasks and rendering, or with no budget when a timeout expires. Remaining time is bounded by animation frames, scheduled timers and a 50 ms maximum. The secure window exposes a lazy Cookie Store API. Cookie reads and writes use the document’s ordinary script-visible cookie path. The network store ignores script attempts to overwrite or expire a protected HttpOnly value. Change notifications compare script-visible snapshots in this document, so separate network responses, changes of cookie attributes alone and cross-document events still need work. Partitioned mutations currently reject with `NotSupportedError`.
+
+### Document encodings and insecure subresource policy
+
+BOM, transport charset and the metadata prescan retain priority. The loader keeps its UTF-8 behavior for unlabeled valid UTF-8 and uses a bounded sample and chardetng for legacy content with enough non-ASCII bytes. ISO-2022-JP autodetection stays disabled. A request from a protected document checks embedding ancestors and its destination. Eligible image, audio and video URLs upgrade before origin and cache checks. Script, Fetch, WebSocket, frame and redirection paths reject mixed network requests. Local loopback URLs keep their trusted status. Top-level navigations are separate from embedded document checks.

@@ -263,7 +263,8 @@ impl web::WebSocketImpl for Web {
             }
         }
         let origin = frames::origin_of(&cx.page.url.borrow());
-        let token = if crate::cors::is_bad_port(&parsed)
+        let token = if crate::mixed_content::blocked(cx.page, &parsed)
+            || crate::cors::is_bad_port(&parsed)
             || !crate::csp::external(cx.page, "connect-src", &parsed, None)
         {
             None

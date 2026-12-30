@@ -4,7 +4,8 @@
 //! encoding" algorithm: byte order mark, transport-layer charset, the
 //! `<meta>` prescan of the first 1024 bytes, then a default. The default
 //! deviates from the spec's locale table on purpose: undeclared documents
-//! that are valid UTF-8 decode as UTF-8, everything else as windows-1252.
+//! that are valid UTF-8 decode as UTF-8. For legacy content use the
+//! browser-oriented detector with ISO-2022-JP autodetection disabled.
 
 use encoding_rs::{Encoding, UTF_8, WINDOWS_1252};
 
@@ -70,7 +71,19 @@ pub fn decode_document(bytes: &[u8], transport_charset: Option<&str>) -> Decoded
     let encoding = if std::str::from_utf8(bytes).is_ok() {
         UTF_8
     } else {
-        WINDOWS_1252
+        use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
+        // The transport and meta prescan win even if their text has errors.
+        // Only sniff a bounded sample of an otherwise undecodable document.
+        let mut detector = EncodingDetector::new(Iso2022JpDetection::Deny);
+        let limit = bytes.len().min(1024 * 1024);
+        let sample = &bytes[..limit];
+        // A lone accented letter provides no reliable language evidence.
+        if sample.iter().filter(|b| !b.is_ascii()).take(2).count() < 2 {
+            WINDOWS_1252
+        } else {
+            detector.feed(sample, limit == bytes.len());
+            detector.guess(None, Utf8Detection::Deny)
+        }
     };
     let (text, had_errors) = encoding.decode_without_bom_handling(bytes);
     DecodedDocument {
@@ -230,6 +243,30 @@ mod tests {
         let html = b"<meta name=viewport content=width=device-width><meta charset=utf-16le>";
         assert_eq!(prescan_meta_charset(html).unwrap().name(), "UTF-8");
         assert!(prescan_meta_charset(b"<meta name=x>").is_none());
+    }
+
+    #[test]
+    fn guess_legacy_html_without_overriding_metadata() {
+        for (source, encoding) in [
+            (
+                "<article>日本語で書かれた文章を正しく表示します。明日の天気は晴れのち曇りです。</article>",
+                encoding_rs::SHIFT_JIS,
+            ),
+            (
+                "<article>Кириллический текст открывается в браузере без указания кодировки.</article>",
+                encoding_rs::WINDOWS_1251,
+            ),
+        ] {
+            let (bytes, _, errors) = encoding.encode(source);
+            assert!(!errors);
+            let d = decode_document(&bytes, None);
+            assert_eq!(d.text, source);
+            assert_eq!(d.encoding, encoding.name());
+            assert_eq!(d.source, EncodingSource::Default);
+            let override_d = decode_document(&bytes, Some("UTF-8"));
+            assert_eq!(override_d.encoding, "UTF-8");
+            assert_eq!(override_d.source, EncodingSource::Transport);
+        }
     }
 
     #[test]

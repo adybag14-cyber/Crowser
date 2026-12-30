@@ -381,11 +381,19 @@ fn select_image(page: &PageState, node: NodeId, resuming: bool) {
             .attr(node, "referrerpolicy")
             .and_then(crate::referrer::from_header)
             .unwrap_or(web::ReferrerPolicy::Empty);
+        let candidate_list = {
+            let dom = page.dom.borrow();
+            dom.attr(node, "srcset")
+                .is_some_and(|s| !s.trim().is_empty())
+                || dom
+                    .parent_element(node)
+                    .is_some_and(|p| dom.is_html_element(p, "picture"))
+        };
         crate::cors::fetch_resource(
             page,
             url,
             cross_origin,
-            "image",
+            if candidate_list { "imageset" } else { "image" },
             policy,
             move |cx, result| {
                 let cache = &cx.page.canvases;

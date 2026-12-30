@@ -443,6 +443,7 @@ pub(crate) fn resource_allowed(origin: &Origin, response: &NetResponse) -> bool 
 }
 
 struct Transfer {
+    mixed: crate::mixed_content::Policy,
     // Only the internal resource decoder may consume opaque bytes.
     decoder: bool,
     destination: &'static str,
@@ -498,7 +499,12 @@ impl Transfer {
             stream_body: false,
             chain: NEXT_CHAIN.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             decoder: false,
-            destination: out.destination,
+            mixed: crate::mixed_content::Policy::for_destination(page, out.destination),
+            destination: if out.destination == "imageset" {
+                "image"
+            } else {
+                out.destination
+            },
             force_preflight: out.force_preflight,
             page_origin: request_origin(page),
             page_url,
@@ -533,6 +539,8 @@ impl Transfer {
     /// Main fetch for the current URL: whether it may be requested at all,
     /// and how its response will be tainted.
     fn enter_url(&mut self) -> Result<(), String> {
+        self.mixed
+            .apply(self.urls.last_mut().expect("transfer has a URL"))?;
         let url = self.current_url().clone();
         if !matches!(url.scheme(), "http" | "https") {
             return Err(format!("URL scheme \"{}\" is not supported", url.scheme()));
@@ -744,6 +752,7 @@ impl Transfer {
             referrer: referrer.clone(),
             credentials: self.with_credentials(),
             follow_redirects: false,
+            reject_redirect: None,
             site: self.site.clone(),
             chain: self.chain,
             polling: false,
@@ -774,6 +783,7 @@ impl Transfer {
                 referrer,
                 credentials: false,
                 follow_redirects: false,
+                reject_redirect: None,
                 site: self.site.clone(),
                 chain: self.chain,
                 polling: false,
