@@ -22134,3 +22134,127 @@ fn resources_dispose_at_the_right_loop_boundary_and_reject_invalid_scopes() {
         ])
     );
 }
+
+#[test]
+fn webnn_cpu_graph_runs_broadcast_arithmetic_reductions_and_views() {
+    let out = json(&[
+        "eval",
+        "https://example.org/apps",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(async()=>{
+        const c=await navigator.ml.createContext({accelerated:false}), b=new MLGraphBuilder(c);
+        const desc={dataType:"float32",shape:[2,3]};
+        const a=b.input("features",desc), bias=new Float32Array([1,-1,4]);
+        const offset=b.constant({dataType:"float32",shape:[3]},bias);
+        bias.fill(0);
+        const z=b.relu(b.add(a,offset));
+        const r=b.reduceMean(z,{axes:[1]});
+        const parts=b.split(b.transpose(z),[1,2]);
+        const swapped=b.concat([parts[1],parts[0]],0);
+        const graph=await b.build({r,swapped});
+        const source=await c.createTensor({...desc,writable:true});
+        const means=await c.createTensor({...r,shape:r.shape,dataType:r.dataType,readable:true});
+        const values=await c.createTensor({shape:swapped.shape,dataType:"float32",readable:true});
+        c.writeTensor(source,new Float32Array([-1,4,2,2,-8,-1]));
+        c.dispatch(graph,{features:source},{r:means,swapped:values});
+        const target=new Float32Array(8).fill(-7);
+        await c.readTensor(values,target.subarray(1,7));
+        const out=[c.accelerated,r.shape,Array.from(new Float32Array(await c.readTensor(means))),Array.from(target)];
+        try{b.relu(a)}catch(e){out.push(e.name)}
+        c.destroy();
+        await c.lost;
+        try{await c.readTensor(means)}catch(e){out.push(e.name)}
+        return out;
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            false,
+            [2],
+            [3, 2],
+            [-7, 3, 0, 6, 3, 0, 3, -7],
+            "InvalidStateError",
+            "InvalidStateError"
+        ])
+    );
+}
+
+#[test]
+fn webnn_context_isolation_labels_and_failed_dispatch_are_observable() {
+    let out = json(&[
+        "eval",
+        "https://example.org/apps",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(async()=>{
+        const c=await navigator.ml.createContext(), other=await navigator.ml.createContext();
+        const b=new MLGraphBuilder(c), otherBuilder=new MLGraphBuilder(other);
+        const d={dataType:"float16",shape:[2]},a=b.input("a",d);
+        const log=[navigator.ml===navigator.ml,a instanceof MLOperand,Object.isFrozen(a.shape)];
+        try{b.add(a,otherBuilder.input("b",d))}catch(e){log.push(e.name)}
+        try{b.reduceMean(a,{axes:[0,0],label:"duplicate"})}catch(e){log.push(e.message.includes("[duplicate]"))}
+        try{b.input("bad",{...d,shape:[4294967295,4294967295]})}catch(e){log.push(e.name)}
+        const graph=await b.build({out:b.mul(a,b.constant("float16",2))});
+        const t=await c.createTensor({...d,readable:true,writable:true});
+        const result=await c.createTensor({...d,readable:true});
+        c.writeTensor(t,new Float16Array([1.5,-4.5]));
+        try{c.dispatch(graph,{a:t},{out:t})}catch(e){log.push(e.name)}
+        c.dispatch(graph,{a:t},{out:result});
+        log.push(Array.from(new Float16Array(await c.readTensor(result))));
+        t.destroy();
+        try{c.writeTensor(t,new Uint8Array(4))}catch(e){log.push(e.name)}
+        return log;
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            true,
+            true,
+            true,
+            "TypeError",
+            true,
+            "TypeError",
+            "TypeError",
+            [3, -9],
+            "TypeError"
+        ])
+    );
+}
+
+#[test]
+fn webnn_is_not_exposed_on_plain_http_origins() {
+    let out = json(&[
+        "eval",
+        "http://example.org/plain",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        "[typeof navigator.ml,typeof MLGraphBuilder]",
+    ]);
+    assert_eq!(out, json!(["undefined", "undefined"]));
+}
+
+#[test]
+fn webnn_capability_dictionaries_are_independent() {
+    let result = json(&[
+        "eval",
+        "https://example.org/ml",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(async()=>{
+        const ctx=await navigator.ml.createContext({accelerated:false}),a=ctx.opSupportLimits();
+        const expected=a.add.a.dataTypes.slice(),rank=a.add.a.rankRange.max;
+        a.add.a.rankRange.max=1;
+        a.add.a.dataTypes.length=0;
+        const b=ctx.opSupportLimits();
+        return [b!==a,b.add.a!==a.add.a,b.add.a.rankRange.max===rank,JSON.stringify(expected)===JSON.stringify(b.add.a.dataTypes)];
+    })()"#,
+    ]);
+    assert_eq!(result, json!([true, true, true, true]));
+}

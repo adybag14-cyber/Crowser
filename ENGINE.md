@@ -1281,3 +1281,7 @@ The Linux WebDriver desktop snapshot includes the bounds of visible images in vi
 ### Linux accessibility editing
 
 The AT-SPI service forwards editing and selection requests to the browser thread using a weak reference to the session queue. The browser checks the document epoch and node identity and verifies the current text before replacing a range. Native select controls use the page input path. Custom widgets use activation and must reflect the requested state. Text offsets are measured in Unicode characters and insertion lengths in UTF-8 bytes. A copy buffer belongs only to its document. Password and read-only controls are excluded from editable text. Change signals use the changed span and the original accessible object path. The integration test reads the resulting values through WebDriver.
+
+### CPU tensor graphs
+
+The browser exposes WebNN in secure contexts and runs its own native CPU kernels. The returned context reports hardware acceleration as false. Public operand shapes are immutable. The builder checks data types, ranks, broadcasting and labels, compiles reachable nodes and releases intermediate buffers at the last consumer. Typed inputs and outputs are checked again at the native boundary. Individual tensors are capped at 64 MiB, with 256 MiB context and dispatch workspace budgets. GPU buffer sharing is unsupported. Operator coverage remains partial. The implementation builds fresh capability dictionaries from cached internal object layouts, so mutations made by a caller do not survive the next query.

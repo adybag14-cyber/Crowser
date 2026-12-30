@@ -204,6 +204,84 @@ impl JsValue {
     }
 }
 
+/// Build a reusable factory for small immutable host descriptions. Each
+/// invocation creates fresh ordinary records, arrays and writable data
+/// properties using the creating realm's shared layouts. Primitive values
+/// alone may be shared. It never evaluates JavaScript source.
+#[derive(Debug, boa_gc::Trace, boa_gc::Finalize)]
+enum DataTemplate {
+    Primitive(JsValue),
+    List(Vec<Self>),
+    Record(
+        crate::object::shape::shared_shape::template::ObjectTemplate,
+        Vec<Self>,
+    ),
+}
+impl DataTemplate {
+    fn prepare(data: &Value, depth: usize, ctx: &mut Context) -> JsResult<Self> {
+        if depth > 32 {
+            return Err(JsNativeError::range()
+                .with_message("Host data nesting is too deep")
+                .into());
+        }
+        Ok(match data {
+            Value::Array(list) => Self::List(
+                list.iter()
+                    .map(|item| Self::prepare(item, depth + 1, ctx))
+                    .collect::<JsResult<Vec<_>>>()?,
+            ),
+            Value::Object(map) => {
+                let mut record = ctx.intrinsics().templates().ordinary_object().clone();
+                let mut members = Vec::with_capacity(map.len());
+                for (key, value) in map {
+                    let key: PropertyKey = crate::JsString::from(key.as_str()).into();
+                    if matches!(key, PropertyKey::Index(_)) || members.len() >= 256 {
+                        return Err(JsNativeError::typ()
+                            .with_message("Invalid host dictionary field")
+                            .into());
+                    }
+                    record.property(key, crate::property::Attribute::all());
+                    members.push(Self::prepare(value, depth + 1, ctx)?);
+                }
+                Self::Record(record, members)
+            }
+            _ => Self::Primitive(JsValue::from_json(data, ctx)?),
+        })
+    }
+    fn build(&self, ctx: &mut Context) -> JsValue {
+        let build_values = |items: &[Self], ctx: &mut Context| {
+            items.iter().map(|v| v.build(ctx)).collect::<Vec<_>>()
+        };
+        match self {
+            Self::Primitive(v) => v.clone(),
+            Self::List(items) => {
+                crate::object::builtins::JsArray::from_iter(build_values(items, ctx), ctx).into()
+            }
+            Self::Record(record, fields) => record
+                .create(crate::builtins::OrdinaryObject, build_values(fields, ctx))
+                .into(),
+        }
+    }
+}
+
+impl JsValue {
+    /// Create a zero-argument factory for a bounded host dictionary.
+    /// The factory returns an independent mutable copy on each call.
+    /// Indexed object fields should be represented as arrays instead.
+    pub fn host_dictionary_factory(data: &Value, context: &mut Context) -> JsResult<JsObject> {
+        let template = DataTemplate::prepare(data, 0, context)?;
+        let factory = crate::NativeFunction::from_copy_closure_with_captures(
+            |_, _, template, ctx| Ok(template.build(ctx)),
+            template,
+        );
+        Ok(
+            crate::object::FunctionObjectBuilder::new(context.realm(), factory)
+                .build()
+                .into(),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use boa_macros::js_str;

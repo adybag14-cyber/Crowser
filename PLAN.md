@@ -1105,3 +1105,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Exercise native AT-SPI editing, multi-selection, Unicode, state events, invalid positions and excluded fields on a private desktop.
 
 - [x] Compare the property-cache, JS call and DOM storage changes on optimized builds, measure individual regions of process memory, and retain all regressions and inconclusive intervals in the evidence.
+
+- [x] Implement CPU tensor graphs with shape validation, independent storage, half precision, reductions and broadcast arithmetic. Keep diagnostic timeouts separate from verified computation results.

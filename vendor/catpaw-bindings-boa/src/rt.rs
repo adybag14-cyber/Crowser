@@ -57,6 +57,8 @@ pub(crate) mod trusted_types;
 pub(crate) mod wasm;
 #[path = "web_locks.rs"]
 mod web_locks;
+#[path = "webnn.rs"]
+mod webnn;
 
 // ---------------------------------------------------------------- tables
 
@@ -5056,7 +5058,7 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
     // Attach additional DOM members to the canonical prototype, including
     // when the first access comes from a native wrapper instead of a global.
     if matches!(def.id, I::Navigator | I::WorkerNavigator) && rt.page.storage_api_available() {
-        let mut names = vec!["storage", "permissions", "locks"];
+        let mut names = vec!["storage", "permissions", "locks", "ml"];
         if def.id == I::Navigator && rt.page.config.permissions.is_some() {
             names.extend(["geolocation", "clipboard"]);
         }
@@ -5064,6 +5066,9 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
             let interface = def.id;
             let getter = NativeFunction::from_copy_closure(move |this, _, ctx| {
                 this_object(this, interface, ctx)?;
+                if name == "ml" {
+                    return webnn::api(ctx)?.get(js_string!("ml"), ctx);
+                }
                 if name == "locks" {
                     return web_locks::api(ctx)?.get(js_string!("manager"), ctx);
                 }
@@ -7481,6 +7486,7 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
                     .cloned()
                     .ok_or_else(illegal_invocation);
             }
+            key if webnn::NAMES.contains(&key) => webnn::api(ctx)?.get(JsString::from(key), ctx)?,
             "Lock" | "LockManager" => web_locks::api(ctx)?.get(JsString::from(key), ctx)?,
             key if indexed_db::NAMES.contains(&key) => indexed_db::get(ctx, key)?,
             key if svg_values::NAMES.contains(&key) => {
@@ -7963,6 +7969,9 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
                     .configurable(true)
                     .build(),
             );
+        }
+        for &name in webnn::NAMES {
+            lazy_builtin(ctx, name);
         }
         for name in [
             "StorageManager",
