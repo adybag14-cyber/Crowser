@@ -1329,3 +1329,7 @@ Eager and deferred imports use the same module cache entry but distinct, stable 
 ### Promise rejection delivery
 
 A checkpoint queues a snapshot of outstanding rejections for later delivery. The browser checks each promise again before dispatch. The promise itself records whether a notice was delivered without a handler. This permits one late-handled event without keeping an extra reference to an unreachable promise. Canceling the first event suppresses default logging. Classic scripts loaded across origins without CORS carry their muted error status into callbacks. Tasks share their existing FIFO source during parsing.
+
+### Detached DOM storage
+
+The arena still uses generational node IDs. A four-byte location describes a live index or a packed page position, with exceptional locations stored in a side table. Short text and comment records refer to consecutive UTF-8 end offsets within their page. Large strings and shared elements keep separate storage. Expanding a page for a read never mutates the packed representation. At a mutable task boundary the arena can release materialized read copies after 16 page fills. Any write restores the entire affected page before changing links or content.

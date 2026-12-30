@@ -20,23 +20,52 @@ const PENDING: usize = 512;
 const MAX_PENDING: usize = 32_768;
 const POOL: usize = 8192;
 
-#[derive(Debug)]
+// A compact address stores a live index or a page position. Retain a
+// full-width fallback for exceptionally large arenas instead of truncating
+// the generation or imposing a smaller limit on the author-visible IDs.
+const COLD: u32 = 1 << 31;
+const WIDE: u32 = u32::MAX;
+const SMALL_TEXT: usize = 4096;
+const _: () = assert!(PAGE * SMALL_TEXT < u32::MAX as usize);
+
+#[inline]
+fn small_address(slot: usize) -> u32 {
+    let index = slot & !PACKED;
+    if index >= (COLD - 1) as usize {
+        return WIDE;
+    }
+    if slot >= PACKED {
+        COLD | index as u32
+    } else {
+        index as u32
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
 enum Content {
-    Element(Arc<ElementData>),
-    Text(Box<str>),
-    Comment(Box<str>),
+    Element,
+    Text,
+    Comment,
+    LongText,
+    LongComment,
 }
 #[derive(Debug)]
 struct Record {
     id: NodeId,
+    // Element or large string index, or the exclusive UTF-8 end
+    // offset in the page's shared text allocation.
+    payload: u32,
+    content: Content,
     parent: u8,
     cdata: bool,
-    content: Content,
 }
 #[derive(Debug)]
 struct Page {
     owner: NodeId,
     records: Box<[Record]>,
+    elements: Box<[Arc<ElementData>]>,
+    strings: Box<str>,
+    long: Box<[Box<str>]>,
     // Shared reads must yield ordinary &Node references until the next
     // mutable borrow. Initialization cannot execute script or touch the DOM.
     decoded: OnceLock<Vec<Node>>,
@@ -45,11 +74,22 @@ impl Page {
     fn expand(&self) -> Vec<Node> {
         let mut out: Vec<Node> = Vec::with_capacity(self.records.len());
         let mut previous = [ROOT; PAGE];
+        let mut begin = 0;
         for (i, r) in self.records.iter().enumerate() {
-            let mut node = Node::new(match &r.content {
-                Content::Text(text) => NodeKind::Text(text.to_string()),
-                Content::Comment(text) => NodeKind::Comment(text.to_string()),
-                Content::Element(element) => NodeKind::Element((**element).clone()),
+            let pos = r.payload as usize;
+            let mut node = Node::new(match r.content {
+                Content::Element => NodeKind::Element((*self.elements[pos]).clone()),
+                Content::LongText => NodeKind::Text(self.long[pos].to_string()),
+                Content::LongComment => NodeKind::Comment(self.long[pos].to_string()),
+                Content::Text | Content::Comment => {
+                    let text = self.strings[begin..pos].to_owned();
+                    begin = pos;
+                    if matches!(r.content, Content::Text) {
+                        NodeKind::Text(text)
+                    } else {
+                        NodeKind::Comment(text)
+                    }
+                }
             });
             node.owner = self.owner;
             node.cdata = r.cdata;
@@ -71,8 +111,11 @@ impl Page {
         }
         out
     }
-    fn get(&self, i: usize) -> &Node {
-        &self.decoded.get_or_init(|| self.expand())[i]
+    fn get(&self, i: usize, count: &std::sync::atomic::AtomicUsize) -> &Node {
+        &self.decoded.get_or_init(|| {
+            count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.expand()
+        })[i]
     }
 }
 
@@ -81,7 +124,9 @@ impl Page {
 /// the identity table. A mutation of a packed entry restores its page.
 #[derive(Debug)]
 pub(super) struct NodeStore {
-    index: SlotMap<NodeId, usize>,
+    index: SlotMap<NodeId, u32>,
+    wide: Option<Box<HashMap<NodeId, usize>>>,
+    decoded_pages: std::sync::atomic::AtomicUsize,
     live: Vec<Node>,
     available: Vec<usize>,
     pages: Vec<Option<Page>>,
@@ -93,6 +138,8 @@ impl NodeStore {
     pub(super) fn new() -> Self {
         Self {
             index: SlotMap::with_key(),
+            wide: None,
+            decoded_pages: Default::default(),
             live: Vec::new(),
             available: Vec::new(),
             pages: Vec::new(),
@@ -124,13 +171,42 @@ impl NodeStore {
             self.live.len() - 1
         }
     }
+    #[inline]
+    fn address(&self, id: NodeId) -> Option<usize> {
+        let raw = *self.index.get(id)?;
+        if raw < COLD {
+            return Some(raw as usize);
+        }
+        if raw == WIDE {
+            return self.wide.as_ref()?.get(&id).copied();
+        }
+        Some(PACKED | ((raw & !COLD) as usize))
+    }
+    fn assign(&mut self, id: NodeId, slot: usize) {
+        let raw = small_address(slot);
+        let old = std::mem::replace(&mut self.index[id], raw);
+        if raw == WIDE {
+            self.wide
+                .get_or_insert_with(Default::default)
+                .insert(id, slot);
+        } else if old == WIDE {
+            self.wide.as_mut().expect("full-width entry").remove(&id);
+        }
+    }
     pub(super) fn insert(&mut self, node: Node) -> NodeId {
         let slot = self.allocate(node);
-        self.index.insert(slot)
+        let raw = small_address(slot);
+        let id = self.index.insert(raw);
+        if raw == WIDE {
+            self.wide
+                .get_or_insert_with(Default::default)
+                .insert(id, slot);
+        }
+        id
     }
     #[inline]
     pub(super) fn get(&self, id: NodeId) -> Option<&Node> {
-        let slot = *self.index.get(id)?;
+        let slot = self.address(id)?;
         Some(if slot < PACKED {
             &self.live[slot]
         } else {
@@ -139,18 +215,19 @@ impl NodeStore {
     }
     #[inline]
     pub(super) fn is_packed(&self, id: NodeId) -> bool {
-        self.index.get(id).is_some_and(|&slot| slot >= PACKED)
+        self.address(id).is_some_and(|slot| slot >= PACKED)
     }
     #[inline]
     pub(super) fn element(&self, id: NodeId) -> Option<&ElementData> {
-        let slot = *self.index.get(id)?;
+        let slot = self.address(id)?;
         if slot < PACKED {
             return self.live[slot].as_element();
         }
         let pos = slot - PACKED;
-        let record = &self.pages[pos / PAGE].as_ref()?.records[pos % PAGE];
-        match &record.content {
-            Content::Element(el) => Some(el),
+        let page = self.pages[pos / PAGE].as_ref()?;
+        let record = &page.records[pos % PAGE];
+        match record.content {
+            Content::Element => Some(&page.elements[record.payload as usize]),
             _ => None,
         }
     }
@@ -176,14 +253,14 @@ impl NodeStore {
         self.pages[pos / PAGE]
             .as_ref()
             .expect("live page")
-            .get(pos % PAGE)
+            .get(pos % PAGE, &self.decoded_pages)
     }
     #[inline]
     pub(super) fn get_mut(&mut self, id: NodeId) -> Option<&mut Node> {
-        let mut slot = *self.index.get(id)?;
+        let mut slot = self.address(id)?;
         if slot >= PACKED {
             self.restore((slot - PACKED) / PAGE);
-            slot = self.index[id];
+            slot = self.address(id)?;
         }
         Some(&mut self.live[slot])
     }
@@ -194,7 +271,7 @@ impl NodeStore {
         let nodes = p.decoded.take().unwrap_or_else(|| p.expand());
         for (r, node) in p.records.iter().zip(nodes) {
             let slot = self.allocate(node);
-            self.index[r.id] = slot;
+            self.assign(r.id, slot);
         }
     }
     fn take(&mut self, slot: usize) -> Node {
@@ -205,11 +282,14 @@ impl NodeStore {
         )
     }
     pub(super) fn remove(&mut self, id: NodeId) -> Option<Node> {
-        let slot = *self.index.get(id)?;
+        let slot = self.address(id)?;
         if slot >= PACKED {
             self.restore((slot - PACKED) / PAGE);
         }
-        let i = self.index.remove(id)?;
+        let i = self.address(id)?;
+        if self.index.remove(id)? == WIDE {
+            self.wide.as_mut().expect("full address").remove(&id);
+        }
         Some(self.take(i))
     }
     pub(super) fn detached(&mut self, id: NodeId) {
@@ -244,7 +324,7 @@ impl NodeStore {
         pending.push((root, ROOT));
         items.clear();
         while let Some((id, parent)) = pending.pop() {
-            let Some(&slot) = self.index.get(id) else {
+            let Some(slot) = self.address(id) else {
                 return false;
             };
             if slot >= PACKED {
@@ -285,7 +365,7 @@ impl NodeStore {
                     return false;
                 }
                 pending.push((c, next_parent as u8));
-                let Some(&child_slot) = self.index.get(c) else {
+                let Some(child_slot) = self.address(c) else {
                     return false;
                 };
                 if child_slot >= PACKED {
@@ -306,18 +386,50 @@ impl NodeStore {
             self.pages.len() - 1
         });
         let mut records = Vec::with_capacity(items.len());
+        let mut elements = Vec::new();
+        let mut strings = String::new();
+        let mut long = Vec::new();
         for (i, (id, parent)) in items.drain(..).enumerate() {
-            let slot = std::mem::replace(&mut self.index[id], PACKED + page * PAGE + i);
+            let slot = self.address(id).expect("validated live record");
+            self.assign(id, PACKED + page * PAGE + i);
             let node = self.take(slot);
-            let content = match node.kind {
-                NodeKind::Text(text) => Content::Text(text.into_boxed_str()),
-                NodeKind::Comment(text) => Content::Comment(text.into_boxed_str()),
-                NodeKind::Element(el) => Content::Element(self.share(el)),
+            let comment = matches!(&node.kind, NodeKind::Comment(_));
+            let (content, payload) = match node.kind {
+                NodeKind::Text(text) | NodeKind::Comment(text) => {
+                    if text.len() > SMALL_TEXT {
+                        let index = long.len();
+                        long.push(text.into_boxed_str());
+                        (
+                            if comment {
+                                Content::LongComment
+                            } else {
+                                Content::LongText
+                            },
+                            index,
+                        )
+                    } else {
+                        strings.push_str(&text);
+                        (
+                            if comment {
+                                Content::Comment
+                            } else {
+                                Content::Text
+                            },
+                            strings.len(),
+                        )
+                    }
+                }
+                NodeKind::Element(el) => {
+                    let index = elements.len();
+                    elements.push(self.share(el));
+                    (Content::Element, index)
+                }
                 _ => unreachable!("only simple light trees were selected"),
             };
             records.push(Record {
                 id,
                 content,
+                payload: payload as u32,
                 parent,
                 cdata: node.cdata,
             });
@@ -325,11 +437,24 @@ impl NodeStore {
         self.pages[page] = Some(Page {
             owner,
             records: records.into_boxed_slice(),
+            elements: elements.into_boxed_slice(),
+            strings: strings.into_boxed_str(),
+            long: long.into_boxed_slice(),
             decoded: OnceLock::new(),
         });
     }
 
     pub(super) fn compact(&mut self, owner: NodeId) -> usize {
+        // A read can materialize a whole page. Only a mutable borrow can
+        // discard its decoded copy. A write always restores the full page
+        // before exposing a mutable node, so these copies are immutable.
+        // Count page fills to avoid rescanning every page after every task.
+        if *self.decoded_pages.get_mut() >= 16 {
+            for page in self.pages.iter_mut().flatten() {
+                page.decoded.take();
+            }
+            *self.decoded_pages.get_mut() = 0;
+        }
         if self.pending.len() < PENDING {
             return 0;
         }
@@ -373,5 +498,75 @@ impl IndexMut<NodeId> for NodeStore {
     #[inline]
     fn index_mut(&mut self, id: NodeId) -> &mut Node {
         self.get_mut(id).expect("stale node")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packed_offsets_and_full_width_addresses_survive_slot_reuse() {
+        assert!(std::mem::size_of::<Record>() <= 16);
+        let mut store = NodeStore::new();
+        let id = store.insert(Node::new(NodeKind::Text("a".into())));
+        let normal = store.address(id).unwrap();
+        for address in [
+            17,
+            PACKED + 12,
+            (COLD - 1) as usize,
+            usize::MAX,
+            PACKED,
+            normal,
+        ] {
+            store.assign(id, address);
+            assert_eq!(store.address(id), Some(address));
+        }
+        assert!(store.wide.as_ref().is_none_or(|items| items.is_empty()));
+        store.remove(id).unwrap();
+        let fresh = store.insert(Node::new(NodeKind::Text("b".into())));
+        assert_ne!(id, fresh);
+        assert!(store.get(id).is_none());
+        assert_eq!(store[fresh].as_text(), Some("b"));
+    }
+
+    #[test]
+    fn packed_pages_roundtrip_unicode_comments_empty_data_and_read_cache_eviction() {
+        let mut store = NodeStore::new();
+        let owner = NodeId::default();
+        let mut kept = Vec::new();
+        let long = "🚲".repeat(1280);
+        for _ in 0..20 {
+            let mut items = Vec::new();
+            for kind in [
+                NodeKind::Text("é🐈".into()),
+                NodeKind::Text(String::new()),
+                NodeKind::Comment(long.clone()),
+                NodeKind::Text(long.clone()),
+                NodeKind::Comment("頑張れ".into()),
+                NodeKind::Text("end".into()),
+            ] {
+                let key = store.insert(Node::new(kind));
+                items.push((key, ROOT));
+            }
+            kept.push(items.iter().map(|&(id, _)| id).collect::<Vec<_>>());
+            store.store(&mut items, owner);
+        }
+        for row in &kept {
+            assert_eq!(store[row[0]].as_text(), Some("é🐈"));
+            assert_eq!(store[row[1]].as_text(), Some(""));
+            assert!(matches!(&store[row[2]].kind,NodeKind::Comment(s)if s==&long));
+            assert_eq!(store[row[3]].as_text(), Some(long.as_str()));
+            assert!(matches!(&store[row[4]].kind,NodeKind::Comment(s)if s=="頑張れ"));
+            assert_eq!(store[row[5]].as_text(), Some("end"));
+        }
+        assert_eq!(store.counts().2, 120);
+        store.compact(owner);
+        assert_eq!(store.counts().2, 0);
+        let row = &kept[8];
+        store[row[0]].kind = NodeKind::Text("edited".into());
+        assert_eq!(store[row[0]].as_text(), Some("edited"));
+        assert_eq!(store[row[3]].as_text(), Some(long.as_str()));
+        assert_eq!(store[kept[7][0]].as_text(), Some("é🐈"));
     }
 }

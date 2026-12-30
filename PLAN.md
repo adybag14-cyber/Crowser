@@ -1135,3 +1135,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Verify dev.60 timing distributions and process-tree memory against current controls. Record the paired React gain, larger anonymous memory readings and all open goals.
 
 - [x] Check late rejection handlers, canceled events, document readiness and muted errors, and preserve all failures in the browser comparison.
+
+- [x] Reduce per-node storage and exercise slot reuse, Unicode, large strings, read cache eviction and reattachment with live script handles.

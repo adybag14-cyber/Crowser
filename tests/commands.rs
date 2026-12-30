@@ -23309,3 +23309,38 @@ fn listeners_can_suppress_or_handle_pending_rejections_in_the_same_notification(
     ]);
     assert_eq!(out, json!(["a"]));
 }
+
+#[test]
+fn detached_dom_records_keep_edited_text_handles_and_siblings_across_checkpoints() {
+    let out = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><main></main>",
+        "--script",
+        r#"(async()=>{
+        const rows=[],host=document.querySelector("main"),long="xy".repeat(3000);
+        for(let i=0;i<900;++i){
+          const row=document.createElement("p");
+          const text=document.createTextNode(i===8?long:"π"+i);
+          const comment=document.createComment(i===7?long:"n"+i);
+          row.append(text,comment,document.createTextNode(""),document.createTextNode("tail"));
+          host.append(row);row.remove();
+          rows.push([row,text,comment]);
+        }
+        await new Promise(resolve=>setTimeout(resolve,0));
+        const check=rows.every(([row,text,note],i)=>row.firstChild===text&&
+          text.data===(i===8?long:"π"+i)&&note.data===(i===7?long:"n"+i)&&
+          text.nextSibling===note&&note.parentNode===row&&row.lastChild.previousSibling.data==="");
+        await new Promise(resolve=>setTimeout(resolve,0));
+        const [row,text,note]=rows[8];
+        text.data="changed";
+        host.append(row);
+        return [check,row.parentNode===host,row.textContent,note.previousSibling===text,
+          rows[7][2].data===long,rows[9][1].data,rows[900-1][0].isConnected];
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([true, true, "changedtail", true, true, "π9", false])
+    );
+}
