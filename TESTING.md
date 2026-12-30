@@ -1,5 +1,7 @@
 # Building and testing
 
+The [0.3.2 full WPT comparison](bench/wpt/0.3.2/README.md) uses every URL in the [pinned Chrome run](bench/wpt/dashboard/README.md). See [individual named subtests](bench/wpt/0.3.2/SUBTESTS.md) for per-browser outcomes and the [instructions](tests/wpt/README.md#all-named-results-for-a-release) to verify the archive. The earlier directory-based WPT selection remains available for historical comparisons.
+
 Run commands from the root of the checkout unless a subshell changes directories. The comparison targets Linux x86-64 because both programs are available on that platform. The CLI and browser servers do not need the comparison dependencies.
 
 ## Build and offline tests

@@ -6,9 +6,15 @@ Baseline source [7930f96](https://github.com/context-dot-dev/blood-browser/tree/
 
 The [engine guide](ENGINE.md) maps implemented features to source files and identifies which features shipped in each preview. The [WPT progress report](bench/wpt/PROGRESS.md) compares the complete selected files against Blood and Chromium. Its missing-pass counts exclude extra passes on different tests.
 
+### 0.3.2
+
+The [stable release](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.2) adds installed-font fallback, script-created font handling in captures, variable glyph and color layers, animation support, navigation, JavaScript and offline audio improvements. See [engine details and limits](ENGINE.md). The [latest WPT comparison](bench/wpt/0.3.2/README.md) covers seven complete groups from a single published Chrome inventory. The [named results](bench/wpt/0.3.2/SUBTESTS.md) use all 2,286,038 Chrome names as the reference set.
+
+The original port baseline remains Blood 0.1.1. Current [speed and process memory trials](bench/js/0.3.2/current/README.md) use Blood 0.1.12 and local Chrome 151. The WPT comparison also uses Blood 0.1.12, with the published Chrome 159 results. Crowser remains an independent engine.
+
 ### 0.3.1
 
-The [stable release](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.1) includes the JavaScript and rendering changes through dev.17. The [Windows and Linux x64 rendering checks](bench/js/0.3.1/PORTABLE.md) verified full list responses, layout and pixel output. The optimized Linux musl package passed 19 of 32 targeted CSS cases including both image interpolation tests that exceeded their deadlines on the dev.17 debug build.
+The [0.3.1 release](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.1) includes the JavaScript and rendering changes through dev.17. The [Windows and Linux x64 rendering checks](bench/js/0.3.1/PORTABLE.md) verified full list responses, layout and pixel output. The optimized Linux musl package passed 19 of 32 targeted CSS cases including both image interpolation tests that exceeded their deadlines on the dev.17 debug build.
 
 IndexedDB remains ephemeral. Large framework updates are a performance gap. The [previous three-engine comparison](bench/js/0.3.1-dev.16/FRAMEWORKS.md) still favored both reference browsers across all 20 operations. See the [versioned benchmark history](bench/js/SPRINT.md) for the tested workloads and scope.
 

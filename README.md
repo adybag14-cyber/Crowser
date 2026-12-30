@@ -2,11 +2,113 @@
 
 Crowser is an independent Rust port of [Blood Browser](https://github.com/context-dot-dev/blood-browser) for extracting, automating and capturing web pages. The CLI, HTTP service and automation endpoints run in one native program. Chromium and Blood are separate test controls. Neither is required at runtime.
 
-[Download 0.3.1](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.1) · [Build](#build) · [Read a page](#read-a-page) · [Capture](#capture) · [Automate](#automate) · [Test results](https://github.com/adybag14-cyber/Crowser/tree/main/bench)
+[Download 0.3.2](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.2) · [Full WPT comparison](#full-wpt-comparison) · [Build](#build) · [Read a page](#read-a-page) · [Capture](#capture) · [Automate](#automate)
+
+## Crowser 0.3.2
+
+### Downloads
+
+The [stable release](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.2) includes ten command-line archives. Each platform has an x64 and an ARM64 build.
+
+| Platform | x64 | ARM64 |
+| --- | --- | --- |
+| Windows | [x64 zip](https://github.com/adybag14-cyber/Crowser/releases/download/v0.3.2/crowser-0.3.2-windows-x64.zip) | [arm64 zip](https://github.com/adybag14-cyber/Crowser/releases/download/v0.3.2/crowser-0.3.2-windows-arm64.zip) |
+| macOS | [x64 tar.gz](https://github.com/adybag14-cyber/Crowser/releases/download/v0.3.2/crowser-0.3.2-macos-x64.tar.gz) | [arm64 tar.gz](https://github.com/adybag14-cyber/Crowser/releases/download/v0.3.2/crowser-0.3.2-macos-arm64.tar.gz) |
+| Linux glibc | [x64 tar.gz](https://github.com/adybag14-cyber/Crowser/releases/download/v0.3.2/crowser-0.3.2-linux-x64.tar.gz) | [arm64 tar.gz](https://github.com/adybag14-cyber/Crowser/releases/download/v0.3.2/crowser-0.3.2-linux-arm64.tar.gz) |
+| Linux musl | [x64 tar.gz](https://github.com/adybag14-cyber/Crowser/releases/download/v0.3.2/crowser-0.3.2-linux-musl-x64.tar.gz) | [arm64 tar.gz](https://github.com/adybag14-cyber/Crowser/releases/download/v0.3.2/crowser-0.3.2-linux-musl-arm64.tar.gz) |
+| Android CLI | [x64 tar.gz](https://github.com/adybag14-cyber/Crowser/releases/download/v0.3.2/crowser-0.3.2-android-x64.tar.gz) | [arm64 tar.gz](https://github.com/adybag14-cyber/Crowser/releases/download/v0.3.2/crowser-0.3.2-android-arm64.tar.gz) |
+
+Verify the archive against [SHA256SUMS](https://github.com/adybag14-cyber/Crowser/releases/download/v0.3.2/SHA256SUMS). Extract it and run `./crowser version` or `.\crowser.exe version`. The [packaging guide](packaging/README.md) covers system requirements and verification. Android builds are command-line programs for API 26 and later. Use trusted inputs in isolation and read the [boundaries](#boundaries) before enabling remote control.
+
+### What changed
+
+- **Text and screenshots** use installed fonts when a glyph is missing. This fixes the [Chinese screenshot issue](https://github.com/adybag14-cyber/Crowser/pull/1) reported by zibo2025. Loaded JavaScript fonts survive full-page and clipped captures. Removing a face updates layout. [Font checks](TESTING.md#installed-typefaces-and-language-coverage) describe how coverage depends on available fonts.
+- **JavaScript** supports resource cleanup on normal and abrupt exits, additional internationalization features, deferred module imports and more WebAssembly operations. The interpreter reduces work on common calls and shares immutable query data.
+- **Rendering** adds variable and layered color font support, contextual East Asian punctuation spacing, animated image playback and basic offline Web Audio processing.
+- **Automation** expands WebDriver input, navigation and script support. Linux accessibility clients can read document roles and names. Idle DevTools sessions can release unreachable JavaScript objects while tabs remain open.
+
+[Engine guide](ENGINE.md) · [Capabilities and limits](COVERAGE.md) · [Testing](TESTING.md) · [Plan](PLAN.md) · [Work log](WORKLOG.md)
+
+## Full WPT comparison
+
+This comparison covers all **130,328 URLs** and **2,286,038 named subtests** in [Chrome stable run 5112853464612864](https://wpt.fyi/api/runs?run_id=5112853464612864) at [WPT revision 9aa0ce3053](https://github.com/web-platform-tests/wpt/tree/9aa0ce30538b3ceae3d8a9e85ed319fcfc159f7b). Earlier releases used a selection of 50,743 files. This comparison includes all seven groups in the published run.
+
+### Named subtests passed
+
+| Group | Checks | Crowser 0.3.2 | Blood 0.1.12 | Chrome 159 |
+| --- | ---: | ---: | ---: | ---: |
+| Browser functionality | 2,220,602 | 2,004,745 | 1,641,529 | 2,157,780 |
+| JavaScript (Test262) | 54,173 | 53,477 | 53,255 | 52,698 |
+| WebDriver | 10,878 | 5,967 | 10,104 | 10,216 |
+| Accessibility | 385 | 385 | 0 | 333 |
+| **Total** | 2,286,038 | 2,064,574 | 1,704,888 | 2,221,027 |
+| Pass rate | | 90.31% | 74.58% | 97.16% |
+
+Crowser passed **359,686 more named checks than Blood** and **156,453 fewer than Chrome**. Checks match by URL, exact name and occurrence. Missing results receive zero credit. A passing subtest counts even if a different subtest on the page failed. Screen references, print references and crash checks record results at the URL level.
+
+| Browser | Matching names | Missing names | Extra local names | Passed among shared checks |
+| --- | ---: | ---: | ---: | ---: |
+| Crowser 0.3.2 | 2,253,994 | 32,044 | 2,615 | 1,735,355 |
+| Blood 0.1.12 | 1,907,875 | 378,163 | 3,198 | 1,693,745 |
+| Chrome 159 | 2,286,038 | 0 | 0 | 1,837,552 |
+
+All three browsers reported 1,893,914 of the same checks. The headline pass rates use the full Chrome list. [Named results and search instructions](bench/wpt/0.3.2/SUBTESTS.md) · [All individual outcomes, compressed JSON Lines](bench/wpt/0.3.2/subtests.jsonl.gz)
+
+### Complete URLs passed
+
+| Group | URLs | Crowser 0.3.2 | Blood 0.1.12 | Chrome 159 |
+| --- | ---: | ---: | ---: | ---: |
+| Browser functionality | 41,914 | 22,710 | 21,123 | 34,931 |
+| JavaScript (Test262) | 54,174 | 53,478 | 53,256 | 52,698 |
+| Screen references | 30,460 | 20,446 | 19,320 | 26,060 |
+| Crash checks | 2,285 | 2,281 | 2,283 | 2,241 |
+| Print references | 467 | 266 | 227 | 419 |
+| WebDriver | 727 | 222 | 522 | 548 |
+| Accessibility | 301 | 299 | 0 | 251 |
+| **Total** | 130,328 | 99,702 | 96,731 | 117,148 |
+| Pass rate | | 76.50% | 74.22% | 89.89% |
+
+A testharness, Test262, WebDriver or accessibility page needs an OK harness result and at least one named check, all passing. The remaining groups use their page verdict. Errors, skipped pages and timeouts stay in the denominator. Crowser passed 2,971 more URLs than Blood and 17,446 fewer than Chrome. It missed 6,794 URLs that Blood passed and 20,802 that Chrome passed.
+
+<details>
+<summary>How the results were measured</summary>
+
+Crowser ran locally on Linux x64 using the [0.3.2 runtime source](https://github.com/adybag14-cyber/Crowser/commit/09ef6d6f1e39f30c178c50b3cb0f410c7c6e76ba) and native CPU settings. The downloads use portable CPU settings. Blood ran locally on the same inventory. Chrome 159.0.8154.112 supplied the published Ubuntu 22.04 reference. The local results have not been submitted to wpt.fyi.
+
+- The direct runner lacks a testdriver action bridge and HTTP/3 support. Those URLs remain in the totals.
+- Both local browsers used ten workers for browser functionality, eight for screen references, Test262 and crash checks, and four for print. Crowser used three WebDriver workers and one accessibility worker. The pinned Blood reference used five and four, respectively.
+- Blood’s accessibility checks ended in setup errors. Its zero passes do not measure the individual accessibility features. The [matched-worker repeats](bench/wpt/0.3.2/control-checks/README.md) reproduced those errors and changed Blood’s WebDriver total by one page.
+- Two Chrome pages reported OK with zero subtests. The [nonempty result rule](bench/wpt/dashboard/README.md) treats those as misses for every browser. A visual match may be all white. The [detailed report](bench/wpt/0.3.2/README.md#limitations) flags these cases separately.
+
+</details>
+
+[Full report and limitations](bench/wpt/0.3.2/README.md) · [Per-URL CSV](bench/wpt/0.3.2/urls.csv.gz) · [Run metadata](bench/wpt/0.3.2/comparison.json) · [Changes from dev.79](bench/wpt/0.3.2/changes/README.md)
+
+[Download the HTML viewer](https://github.com/adybag14-cyber/Crowser/raw/refs/tags/v0.3.2/bench/wpt/0.3.2/explorer.html) and [the matching gzip archive](https://github.com/adybag14-cyber/Crowser/raw/refs/tags/v0.3.2/bench/wpt/0.3.2/subtests.jsonl.gz). Open the HTML file locally, select **Load subtest names** and choose the matching archive. You can then expand a URL to compare individual checks across browsers.
+
+## JavaScript rendering and memory
+
+The [paired release comparison](bench/js/0.3.2/PAIRED.md) used the same 1,000-row applications on 0.3.1 and 0.3.2. Of 20 operations, 16 were faster and four were inconclusive. The table shows the update of 100 rows in each application. Times are medians in milliseconds from 12 pairs.
+
+| Framework | 0.3.1 | 0.3.2 | Time reduction |
+| --- | ---: | ---: | ---: |
+| React | 245.53 | 143.78 | 41.4% |
+| Preact | 194.86 | 132.72 | 31.9% |
+| Vue | 117.85 | 97.01 | 17.7% |
+| Svelte | 32.15 | 20.28 | 36.9% |
+
+In [nine other paired actions](bench/js/0.3.2/PAIRED-INTERACTIONS.md), JSON aggregation improved. Creating a list, replacing a template and updating live rows took longer. Five results were inconclusive.
+
+The [three-browser study](bench/js/0.3.2/current/README.md) used Blood 0.1.12 and local Chrome 151. Both controls were faster on all 20 framework operations. Crowser passed all 92 application checks. Each control passed 91. The [historical timing series](bench/js/0.3.2/README.md) uses Blood 0.1.1.
+
+[Process-tree memory](bench/js/0.3.2/current/PROCESS-MEMORY.md) was lower than Chrome on all six workloads and lower than Blood on the two list workloads. Compared with 0.3.1, [resident memory](bench/js/0.3.2/MEMORY.md) fell 39.4% on list creation and 48.1% on template replacement. It rose 1.2–3.1% on the four frameworks. These measurements are specific to the Linux x64 test machine.
+
+<details>
+<summary>Previous releases and the 50,743-file benchmark</summary>
 
 ## Crowser 0.3.1
 
-[Download the stable release](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.1) for x64 or ARM64 on Windows, macOS, Linux glibc, Linux musl and Android. The [packaging guide](packaging/README.md) explains the checksums, architectures and CLI requirements.
+[Download 0.3.1](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.1) for x64 or ARM64 on Windows, macOS, Linux glibc, Linux musl and Android. The [packaging guide](packaging/README.md) explains the checksums, architectures and CLI requirements.
 
 - **JavaScript and rendering** reuse unchanged DOM values and shaped text, reduce work in numeric loops and support asynchronous array construction. The CLI returns large JavaScript results intact, including thousands of rows in one call.
 - **Browser APIs** include ephemeral IndexedDB, live stylesheet imports, form event constructors, workers, text modules and contextual scripts. This release fixes relative URL edits, pending import visibility, non-HTML slot styling and baseline alignment in table cells.
@@ -32,18 +134,9 @@ The [CPU-specific 0.3.1 build](bench/wpt/0.3.1/RECHECK.md) passed 16,610 functio
 
 The same build completed [92 application checks](bench/js/0.3.1/README.md). The [memory measurements](bench/js/0.3.1/MEMORY.md) show how repeated list replacements affect resident memory. [Repeated interactions](bench/js/0.3.1/REPEAT.md) and [DevTools timings](bench/dev/0.3.1-cdp-latency.md) use separate workloads.
 
-## Development checks for 0.3.2
-
-These local measurements cover development builds. The stable downloads above remain on 0.3.1.
-
-- **Application speed.** The [dev.89 comparison against 0.3.1](bench/js/0.3.2-dev.89/PAIRED-FRAMEWORKS-0.3.1.md) found faster results for 16 of 20 framework operations and four inconclusive comparisons. In [nine other actions](bench/js/0.3.2-dev.89/PAIRED-0.3.1.md), JSON aggregation improved but list creation and template replacement took longer. Blood 0.1.12 and Chrome 151 still led dev.89 on every production framework timing.
-- **Memory.** Across six workloads the dev.89 process tree used less proportional memory than Chrome on six and less than Blood on two. [Single-process resident memory](bench/js/0.3.2-dev.89/MEMORY.md) decreased from stable on repeated list replacements and increased on the four framework runs. Dev.90 adds [idle collection](bench/js/README.md#quiet-tabs) for large JavaScript heaps in DevTools sessions. Compared with dev.89, the median anonymous memory after a pause fell by 0.89–2.17 MiB across four production applications in a separate four-run study.
-- **Compatibility.** Dev.79 completed 99,193 of the [130,328 pinned WPT URLs](bench/wpt/dashboard/README.md), compared with 96,731 for Blood 0.1.12 and 117,148 for Chrome 159. Crowser still missed 7,017 URLs Blood passed and 21,232 Chrome passed. Subsequent runs covering particular groups remain separate.
-- **Text and capture.** [Installed font fallback](TESTING.md#installed-typefaces-and-language-coverage) addresses missing characters across CLI, MCP and live screenshots. Individual characters still require a suitable font on the machine. The [script survey](TESTING.md#unicode-script-inventory) covers all 171 Unicode 17 script values with letters. Dev.91 also [checks font lifetime](bench/js/README.md#font-lifetime-in-devtools) across tabs and captures and applies the declared slant range of a variable font.
-
 ## Measurements leading up to 0.3.1
 
-The [comparison with Blood and Chrome](bench/README.md) covers dev.16. The [CSS follow-up](bench/wpt/0.3.1-dev.17-focused/README.md) covers the subsequent changes included in 0.3.1. Its six recovered files stay separate from the earlier full run.
+The [comparison with Blood and Chrome](bench/0.3.1-dev.16.md) covers dev.16. The [CSS follow-up](bench/wpt/0.3.1-dev.17-focused/README.md) covers the subsequent changes included in 0.3.1. Its six recovered files stay separate from the earlier full run.
 
 [All nine heavy interactions improved over 0.3.0](bench/js/0.3.1-dev.16/PAIRED-0.3.0.md) in 48 direct pairs. Restyling 1,000 rows fell from 18.09 to 3.78 ms and updating 100 rows from 11.97 to 2.68 ms. In [two three-browser trials](bench/js/0.3.1-dev.16/REPEAT.md), Crowser led Blood on JSON aggregation and record processing and led Chrome on five of nine interactions. Both controls led all [20 framework operations](bench/js/0.3.1-dev.16/FRAMEWORKS.md). See [all sprint measurements](bench/js/SPRINT.md).
 
@@ -87,11 +180,7 @@ Fetching HTML from loopback in a new process took 5.155 ms for Crowser and 6.578
 
 In the [three-way DevTools study](bench/dev/0.3.0-cdp-latency.md), Crowser was faster than Chrome on all eight operations and faster than Blood on one. Blood led on the other seven. The [second trial](bench/dev/0.3.0-recheck.md) confirmed all eight advantages over Chrome and seven losses to Blood. Expression evaluation was inconclusive against Blood. Each set of 300 rounds measured local navigation, JS, DOM, layout and screenshot operations with persistent connections. These results describe those workloads on one machine.
 
-## Downloads
-
-[Choose an archive](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.1) for Windows, macOS, Linux glibc, Linux musl or Android on either x64 or ARM64. Android packages provide a command-line program. Verify the archive against `SHA256SUMS` before extracting it. The [packaging notes](packaging/README.md) give the commands, build flags and platform limits. Use trusted inputs in an isolated environment. Read the [boundaries](#boundaries) before enabling remote control.
-
-Run `crowser version` or `.\crowser.exe version` from the unpacked directory.
+</details>
 
 <details>
 <summary>Earlier stable releases and 0.2.2 validation</summary>
@@ -182,7 +271,7 @@ Use `--json` to wrap the output with its URL, status, title and notes. `--timing
 
 ## Capture
 
-Development builds from 0.3.2-dev.87 use installed fonts when the page and the bundled typefaces lack a glyph. This covers live viewport and MCP screenshots, including pages opened with web fonts blocked. On a minimal host, install a font for the script or point `CROWSER_FONT_DIR` to trusted font directories before starting the browser. See [font checks and configuration](TESTING.md#installed-typefaces-and-language-coverage).
+Crowser 0.3.2 uses installed fonts when the page and the bundled typefaces lack a glyph. This covers live viewport and MCP screenshots, including pages opened with web fonts blocked. On a minimal host, install a font for the script or point `CROWSER_FONT_DIR` to trusted font directories before starting the browser. See [font checks and configuration](TESTING.md#installed-typefaces-and-language-coverage).
 
 ```sh
 crowser screenshot --html '<h1>Menu</h1>' --viewport 800x480 --scale 2 -o menu.png

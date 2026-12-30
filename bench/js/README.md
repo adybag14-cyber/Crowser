@@ -1,5 +1,7 @@
 # JavaScript rendering lab
 
+For 0.3.2, start with the [comparison with Blood 0.1.12 and Chrome 151](0.3.2/current/README.md), [whole-process memory](0.3.2/current/PROCESS-MEMORY.md) or [paired framework timings against 0.3.1](0.3.2/PAIRED.md). The original series below retains its Blood 0.1.1 control.
+
 Use this lab with the [pinned Blood Browser sources](https://github.com/context-dot-dev/blood-browser/tree/7930f96fe879378198cea02b83ea434246986418), the Blood 0.1.1 Linux x64 binary and Chrome for Testing 151.0.7922.108. The Rust implementation runs independently. The upstream test fixture builders, server and PNG reader are test dependencies only.
 
 ## Application checks

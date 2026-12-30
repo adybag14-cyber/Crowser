@@ -1,42 +1,66 @@
-# Crowser 0.3.1-dev.16 compared with Blood and Chrome
+# Crowser 0.3.2 compared with Blood and Chrome
 
-Linux x64, independent Rust engine, Blood Browser 0.1.1 and Chrome for Testing 151.0.7922.108. The benchmarks use local inputs and a CPU-specific build. Portable packages use generic CPU flags.
+The [full comparison](wpt/0.3.2/README.md) uses every URL in [Chrome run 5112853464612864](https://wpt.fyi/api/runs?run_id=5112853464612864). Crowser and Blood ran locally on Linux x64. The same two executable hashes appear in the application and WPT results. Portable downloads use generic CPU settings.
 
-## Correctness on the same inputs
+## Web Platform Tests
 
-A miss is a file or case the named reference passed and Crowser missed. The last two columns count those misses even when Crowser leads by total passes. A larger total alone cannot establish parity.
+[Every subtest](wpt/0.3.2/subtests.jsonl.gz) · [URL data](wpt/0.3.2/urls.csv.gz) · [Explorer](wpt/0.3.2/explorer.html)
 
-| Group | Cases | Crowser | Blood | Chrome | Missed vs Blood | Missed vs Chrome |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| [Functional](wpt/0.3.1-dev.16/RECHECK.md) | 21,686 | 16,628 | 14,866 | 18,723 | 1,526 | 3,125 |
-| [Visual](wpt/0.3.1-dev.16/RECHECK.md) | 27,375 | 19,384 | 17,768 | 23,530 | 2,454 | 5,069 |
-| [Crash](wpt/0.3.1-dev.16/RECHECK.md) | 1,682 | 1,682 | 1,682 | 1,639 | 0 | 0 |
-| [IndexedDB](wpt/0.3.1-dev.16/indexed-db/README.md) | 829 | 803 | 630 | 821 | 5 | 19 |
-| [Controller defaults](dev/0.3.1-dev.16-protocol.json) | 360 | 356 | 345 | 359 | 4 | 4 |
-| [Controller with local files](dev/0.3.1-dev.16-protocol.json) | 360 | 359 | 345 | 359 | 1 | 1 |
-| [Applications](js/0.3.1-dev.16/README.md#application-checks) | 92 | 92 | 91 | 91 | 0 | 0 |
+### Named checks
 
-The [50,743 selected WPT IDs](wpt/0.3.1-dev.16/SPRINT.md) comprise only the first three rows. Visual matches include white pairs. Crash checks measure completion within budget. The remaining groups are separate, and the two controller rows reuse the same cases. One application expects a WebGL-unavailable fallback. That case does not establish better graphics support.
+| Group | Total | Crowser | Blood 0.1.12 | Chrome 159 |
+| --- | ---: | ---: | ---: | ---: |
+| testharness | 2,220,602 | 2,004,745 | 1,641,529 | 2,157,780 |
+| Test262 | 54,173 | 53,477 | 53,255 | 52,698 |
+| WebDriver | 10,878 | 5,967 | 10,104 | 10,216 |
+| Accessibility | 385 | 385 | 0 | 333 |
+| Total | 2,286,038 | 2,064,574 | 1,704,888 | 2,221,027 |
 
-## Speed on checked outputs
+### Complete URLs
 
-Counts are from Crowser’s perspective. A win or loss requires the entire paired 95% interval to favor one engine. Inconclusive results cannot establish a lead. Each repeat is a separate trial of the same operations.
+| Group | Total | Crowser | Blood 0.1.12 | Chrome 159 |
+| --- | ---: | ---: | ---: | ---: |
+| testharness | 41,914 | 22,710 | 21,123 | 34,931 |
+| Test262 | 54,174 | 53,478 | 53,256 | 52,698 |
+| Visual | 30,460 | 20,446 | 19,320 | 26,060 |
+| Crash | 2,285 | 2,281 | 2,283 | 2,241 |
+| Print | 467 | 266 | 227 | 419 |
+| WebDriver | 727 | 222 | 522 | 548 |
+| Accessibility | 301 | 299 | 0 | 251 |
+| Total | 130,328 | 99,702 | 96,731 | 117,148 |
 
-| Workload | Reference | Rounds | Faster | Slower | Inconclusive | Unranked |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| [Interactions](js/0.3.1-dev.16/README.md) | Blood | 24 | 2 | 2 | 5 | 0 |
-| [Repeat](js/0.3.1-dev.16/REPEAT.md) | Blood | 48 | 3 | 2 | 4 | 0 |
-| [Frameworks](js/0.3.1-dev.16/FRAMEWORKS.md) | Blood | 12 | 0 | 20 | 0 | 0 |
-| [DevTools](dev/0.3.1-dev.16-cdp-latency.md) | Blood | 300 | 2 | 3 | 3 | 0 |
-| [Interactions](js/0.3.1-dev.16/README.md) | Chrome | 24 | 5 | 3 | 1 | 0 |
-| [Repeat](js/0.3.1-dev.16/REPEAT.md) | Chrome | 48 | 5 | 3 | 1 | 0 |
-| [Frameworks](js/0.3.1-dev.16/FRAMEWORKS.md) | Chrome | 12 | 0 | 20 | 0 | 0 |
-| [DevTools](dev/0.3.1-dev.16-cdp-latency.md) | Chrome | 300 | 8 | 0 | 0 | 0 |
-| [CLI and HTTP](dev/0.3.1-dev.16.md) | Blood | 100 | 23 | 0 | 1 | 2 |
-| [CLI and HTTP](dev/0.3.1-dev.16-repeat.md) | Blood | 1,000 | 24 | 0 | 0 | 2 |
+[Named results](wpt/0.3.2/SUBTESTS.md) match exact URL, name and duplicate occurrence. Missing checks earn zero. Of 1,893,914 names all three reported, Crowser passed 1,735,355, Blood 1,693,745 and Chrome 1,837,552. Visual, print and crash checks contribute only page scores.
 
-The CLI and HTTP trials compare Crowser with Blood. The two PDF jobs produce different documents, so they stay unranked. No cross-suite average combines these measurements. The [sprint history](js/SPRINT.md) shows the earlier builds and the [direct comparison with 0.3.0](js/0.3.1-dev.16/PAIRED-0.3.0.md) measures the change in Crowser itself.
+Crowser missed 6,794 URLs that Blood passed and 20,802 that Chrome passed. The [inventory guide](wpt/dashboard/README.md) describes testdriver, transport and environment differences.
 
-## Checks
+## Application checks and speed
 
-Run `python3 -B bench/standings.py 0.3.1-dev.16 --check` after verifying the underlying [JavaScript](js/README.md), [WPT](../tests/wpt/README.md) and command-line reports. The [work log](../WORKLOG.md) records the superseded candidate, timeouts, retries and environment.
+The [three-browser trials](js/0.3.2/current/README.md) used local Chrome 151. The WebGL fallback expected by one application can fail when a browser provides WebGL. Times include protocol handling. A faster verdict requires the paired 95% interval to favor Crowser.
+
+| Measurement | Crowser | Blood 0.1.12 | Chrome 151 |
+| --- | ---: | ---: | ---: |
+| Application checks passed | 92 / 92 | 91 / 92 | 91 / 92 |
+
+| Measurement | Compared with | Faster | Slower | Inconclusive |
+| --- | --- | ---: | ---: | ---: |
+| Framework operations | Blood | 0 | 20 | 0 |
+| Framework operations | Chrome | 0 | 20 | 0 |
+| Other interactions | Blood | 2 | 4 | 3 |
+| Other interactions | Chrome | 5 | 4 | 0 |
+
+## Final process-tree memory
+
+Median [proportional set size](js/0.3.2/current/PROCESS-MEMORY.md) in MiB across three fresh processes per workload and browser. Lower values use less memory.
+
+| Task | Crowser | Blood 0.1.12 | Chrome 151 |
+| --- | ---: | ---: | ---: |
+| mount | 90.47 | 116.67 | 286.53 |
+| template | 72.66 | 108.99 | 284.55 |
+| react | 105.91 | 86.74 | 291.67 |
+| preact | 98.85 | 79.29 | 292.77 |
+| vue | 93.37 | 83.72 | 271.04 |
+| svelte | 100.47 | 66.38 | 277.67 |
+
+[Paired releases](js/0.3.2/PAIRED.md) · [Other paired actions](js/0.3.2/PAIRED-INTERACTIONS.md) · [Earlier benchmark history](0.3.1-dev.16.md)
+
+Run `python3 -B bench/standings.py 0.3.2 --check` to verify this summary. The [WPT guide](../tests/wpt/README.md#all-named-results-for-a-release) explains verification against the original browser archives.

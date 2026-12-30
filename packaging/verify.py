@@ -55,7 +55,7 @@ def since_preview(version, number):
     return suffix != "dev"
 
 
-def validate(file, platform, version, commit):
+def validate(file, platform, version, commit, records=None):
     win=platform.startswith("windows")
     stem="crowser-"+version+"-"+platform
     exe=stem+("/crowser.exe" if win else "/crowser")
@@ -90,6 +90,12 @@ def validate(file, platform, version, commit):
         if tuple(map(int, version.partition('-')[0].split('.'))) >= (0, 3, 0) and '-' not in version:
             for dep in (b"hyper-1.13.1", b"filtra-0.1.1", b"stylo-0.22.0"):
                 assert dep in notices, dep
+        if tuple(map(int, version.partition("-")[0].split("."))) >= (0,3,2):
+            assert b"web-platform-tests contributors" in read(stem+"/licenses/Web-Platform-Tests.md")
+            assert b"Test262" in read(stem+"/licenses/Test262.txt")
+            readme = read(stem+"/README.md")
+            assert ("Crowser "+version.partition("-")[0]).encode("ascii") in readme
+            assert b"subtests.jsonl.gz" in readme
         info=json.loads(read(stem+"/BUILD.json"))
         assert (info["platform"],info["version"],info["target"])==(platform,version,PLATFORMS[platform])
         assert info["source"]==commit, (info["source"],commit)
@@ -104,6 +110,8 @@ def validate(file, platform, version, commit):
         machine(data,platform)
     checksum=digest(file.read_bytes())
     assert file.with_name(file.name+".sha256").read_text().strip().split()==[checksum,file.name]
+    if records is not None:
+        records[platform] = {**info, "archive_sha256":checksum, "bytes":len(data)}
     print(file.name,info["validation"],len(data),"bytes")
     return checksum+"  "+file.name
 
@@ -114,9 +122,15 @@ def main():
     parser.add_argument("revision",help="full 40-character Git commit used for the build")
     parser.add_argument("--version",default="0.3.2")
     parser.add_argument("--targets",nargs="+",choices=PLATFORMS,default=sorted(PLATFORMS))
+    parser.add_argument("--record",type=Path,help="Save or recheck the ten verified build records")
     args=parser.parse_args()
     if not __debug__ or len(args.revision)!=40:
         parser.error("enable assertions and supply the full revision")
+    if len(set(args.targets)) != len(args.targets):
+        parser.error("duplicate target")
+    if args.record and set(args.targets) != set(PLATFORMS):
+        parser.error("--record requires the full release")
+    records={}
     checks=[]
     for target in args.targets:
         suffix=".zip" if target.startswith("windows") else ".tar.gz"
@@ -124,7 +138,15 @@ def main():
         matches=list(args.directory.rglob(name))
         if len(matches)!=1:
             raise RuntimeError(f"expected one {name}, got {len(matches)}")
-        checks.append(validate(matches[0],target,args.version,args.revision))
+        checks.append(validate(matches[0],target,args.version,args.revision,records))
+    if args.record:
+        payload=(json.dumps(records,indent=2,sort_keys=True)+"\n").encode("utf8")
+        if args.record.exists():
+            if json.loads(args.record.read_bytes()) != records:
+                raise ValueError("Previously recorded archive identities differ")
+        else:
+            with args.record.open("xb") as f:
+                f.write(payload)
     text="\n".join(sorted(checks))+"\n"
     (args.directory/"SHA256SUMS").write_bytes(text.encode("ascii"))
 

@@ -1,0 +1,114 @@
+{
+  "changes": [
+    {
+      "changes": [
+        [
+          "test_close_iframe",
+          1,
+          "FAIL",
+          "PASS"
+        ]
+      ],
+      "url": "webdriver/tests/bidi/browsing_context/navigation_failed/navigation_failed.py",
+      "url_status": [
+        "OK",
+        "OK"
+      ]
+    },
+    {
+      "changes": [
+        [
+          "test_web_frame_reference_created_in_classic",
+          1,
+          "PASS",
+          "FAIL"
+        ],
+        [
+          "test_web_window_reference_created_in_classic",
+          1,
+          "PASS",
+          "FAIL"
+        ]
+      ],
+      "url": "webdriver/tests/interop/shared_id_window.py",
+      "url_status": [
+        "OK",
+        "OK"
+      ]
+    }
+  ],
+  "original": {
+    "archive_sha256": "5eaa953442b40da7b8a99836398edf312bbc343b39a8dafd60623bd9cc84a7ff",
+    "counts": {
+      "blank": 0,
+      "complete": 522,
+      "ids": 727,
+      "passed": 10110,
+      "repeated_names": 0,
+      "reported": 10902
+    },
+    "metadata": {
+      "binary": "d524402e482037fadcc42c19e8c83285f8bb3b5443ee7105deafb7d771e08c08",
+      "concurrency": 5,
+      "engine": "blood-browser",
+      "entry": "024d315d7caa0a3c5c127834f888dff719d2f8a79b5de1869bdc715817dc1bd7",
+      "group": "wdspec",
+      "manifest": "3dbb3fb7a2adaa5bedb0d1cc6a98e489e83a9c84e3d744388b5d2d3b19e102a5",
+      "paths": [],
+      "product": "e71b80a82202b50029cbff6717763c86b4972a7819336b536533da60ae3c104b",
+      "run": 5112853464612864,
+      "runner": "47d7bb81a99794fb63d102c972dc88a3e0e90f644a46a593b0940b5bfd9e8436",
+      "selection": "e6931b9e9591de9b1d532db2f1baa1276831508f2964be88893190c0b999efc0",
+      "version": "0.1.12"
+    },
+    "product": "blood",
+    "raw_sha256": "915835ef23a7d068ad0a1d5f31f76c774a05b47aec7e2004908ff77ed28ffd8c",
+    "statuses": {
+      "OK": 720,
+      "TIMEOUT": 7
+    },
+    "subtests": {
+      "ERROR": 150,
+      "FAIL": 642,
+      "PASS": 10110
+    },
+    "version": "0.1.12"
+  },
+  "repeat": {
+    "archive_sha256": "b46876641f84a3159c290ecc7ea0ef484c569db44164d8500aa5cdcaf3dc9bbd",
+    "counts": {
+      "blank": 0,
+      "complete": 521,
+      "ids": 727,
+      "passed": 10109,
+      "repeated_names": 0,
+      "reported": 10902
+    },
+    "metadata": {
+      "binary": "d524402e482037fadcc42c19e8c83285f8bb3b5443ee7105deafb7d771e08c08",
+      "concurrency": 3,
+      "engine": "blood-browser",
+      "entry": "024d315d7caa0a3c5c127834f888dff719d2f8a79b5de1869bdc715817dc1bd7",
+      "group": "wdspec",
+      "manifest": "3dbb3fb7a2adaa5bedb0d1cc6a98e489e83a9c84e3d744388b5d2d3b19e102a5",
+      "paths": [],
+      "product": "e71b80a82202b50029cbff6717763c86b4972a7819336b536533da60ae3c104b",
+      "run": 5112853464612864,
+      "runner": "47d7bb81a99794fb63d102c972dc88a3e0e90f644a46a593b0940b5bfd9e8436",
+      "selection": "e6931b9e9591de9b1d532db2f1baa1276831508f2964be88893190c0b999efc0",
+      "version": "0.1.12"
+    },
+    "product": "blood",
+    "raw_sha256": "5ccb52671e8c7b524ba42ccbf76ce8fe274dbd01a995162f4e68b2dde8fb2b49",
+    "statuses": {
+      "OK": 720,
+      "TIMEOUT": 7
+    },
+    "subtests": {
+      "ERROR": 150,
+      "FAIL": 643,
+      "PASS": 10109
+    },
+    "version": "0.1.12"
+  }
+}

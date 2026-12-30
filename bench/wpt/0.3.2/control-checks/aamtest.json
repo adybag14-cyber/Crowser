@@ -1,0 +1,73 @@
+{
+  "changes": [],
+  "original": {
+    "archive_sha256": "e3cd59ee4042fc3e5616fb85caf4b67516bf55c270992fd8b44e068fb8d89e28",
+    "counts": {
+      "blank": 0,
+      "complete": 0,
+      "ids": 301,
+      "passed": 0,
+      "repeated_names": 0,
+      "reported": 385
+    },
+    "metadata": {
+      "binary": "d524402e482037fadcc42c19e8c83285f8bb3b5443ee7105deafb7d771e08c08",
+      "concurrency": 4,
+      "engine": "blood-browser",
+      "entry": "024d315d7caa0a3c5c127834f888dff719d2f8a79b5de1869bdc715817dc1bd7",
+      "group": "aamtest",
+      "manifest": "3dbb3fb7a2adaa5bedb0d1cc6a98e489e83a9c84e3d744388b5d2d3b19e102a5",
+      "paths": [],
+      "product": "e71b80a82202b50029cbff6717763c86b4972a7819336b536533da60ae3c104b",
+      "run": 5112853464612864,
+      "runner": "47d7bb81a99794fb63d102c972dc88a3e0e90f644a46a593b0940b5bfd9e8436",
+      "selection": "e6931b9e9591de9b1d532db2f1baa1276831508f2964be88893190c0b999efc0",
+      "version": "0.1.12"
+    },
+    "product": "blood",
+    "raw_sha256": "47f6df55a0e288c5dd68b66832346c9c242fb685e9aa93cbb6b38f1d7b0927f2",
+    "statuses": {
+      "ERROR": 1,
+      "OK": 300
+    },
+    "subtests": {
+      "ERROR": 385
+    },
+    "version": "0.1.12"
+  },
+  "repeat": {
+    "archive_sha256": "e3cd59ee4042fc3e5616fb85caf4b67516bf55c270992fd8b44e068fb8d89e28",
+    "counts": {
+      "blank": 0,
+      "complete": 0,
+      "ids": 301,
+      "passed": 0,
+      "repeated_names": 0,
+      "reported": 385
+    },
+    "metadata": {
+      "binary": "d524402e482037fadcc42c19e8c83285f8bb3b5443ee7105deafb7d771e08c08",
+      "concurrency": 1,
+      "engine": "blood-browser",
+      "entry": "024d315d7caa0a3c5c127834f888dff719d2f8a79b5de1869bdc715817dc1bd7",
+      "group": "aamtest",
+      "manifest": "3dbb3fb7a2adaa5bedb0d1cc6a98e489e83a9c84e3d744388b5d2d3b19e102a5",
+      "paths": [],
+      "product": "e71b80a82202b50029cbff6717763c86b4972a7819336b536533da60ae3c104b",
+      "run": 5112853464612864,
+      "runner": "47d7bb81a99794fb63d102c972dc88a3e0e90f644a46a593b0940b5bfd9e8436",
+      "selection": "e6931b9e9591de9b1d532db2f1baa1276831508f2964be88893190c0b999efc0",
+      "version": "0.1.12"
+    },
+    "product": "blood",
+    "raw_sha256": "2c5d220f66099a3407ea611131058d6c8f21bc322b5c1dfd90165fb89f33113f",
+    "statuses": {
+      "ERROR": 1,
+      "OK": 300
+    },
+    "subtests": {
+      "ERROR": 385
+    },
+    "version": "0.1.12"
+  }
+}

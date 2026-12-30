@@ -1,5 +1,7 @@
 # Full WPT comparison inventory
 
+[Crowser 0.3.2](../0.3.2/README.md) · [All named outcomes](../0.3.2/SUBTESTS.md) · [Reproducing the archive and viewer](../../../tests/wpt/README.md#all-named-results-for-a-release)
+
 We use the [published Linux Chrome stable run 5112853464612864](https://wpt.fyi/api/runs?run_id=5112853464612864) as the reference. Chrome 159.0.8154.112 ran [revision 9aa0ce3053](https://github.com/web-platform-tests/wpt/tree/9aa0ce30538b3ceae3d8a9e85ed319fcfc159f7b) on Ubuntu 22.04. The [machine-readable reference](5112853464612864/reference.json) records the run, URLs, hashes and test category counts. Every URL from the published summary maps to one entry in the manifest at that revision. The [compressed inventory](5112853464612864/chrome.csv.gz) lists all 130,328 IDs including skipped tests.
 
 | Test type | URLs | Reported subtests | Passing subtests |
@@ -56,7 +58,7 @@ sudo ./run_product.sh candidate wdspec rust-wdspec 5
 sudo ./run_product.sh candidate aamtest rust-aamtest 4
 ```
 
-For the complete inventory, run all seven groups with both binaries and a consistent prefix per binary, for example `rust-test262`, `rust-testharness` and `rust-reftest`. Use the same process counts per group. The runner stores the raw files under `results/`. Keep the result files local.
+For the complete inventory, run all seven groups with both binaries and a consistent prefix per binary, for example `rust-test262`, `rust-testharness` and `rust-reftest`. The 0.3.2 run used ten workers for testharness, eight for Test262, screen references and crash tests, and four for print. For Crowser the WebDriver and accessibility runs used three and one respectively. A single accessibility worker avoids ambiguous application names in the desktop registry. The original Blood reference used five and four. The runner stores its raw files under `results/`. The release reports expose test identities, counts and status codes. They omit raw failure messages and server logs.
 
 ## Verification
 

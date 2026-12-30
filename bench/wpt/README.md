@@ -1,4 +1,10 @@
-# Crowser, Blood and Chromium on Web Platform Tests
+# Crowser, Blood and Chrome on Web Platform Tests
+
+[0.3.2 results](0.3.2/README.md) · [Named subtests](0.3.2/SUBTESTS.md) · [Individual outcomes](0.3.2/subtests.jsonl.gz) · [Offline explorer](0.3.2/explorer.html)
+
+The current comparison includes 130,328 URLs and 2,286,038 named subtests from [one pinned wpt.fyi run](dashboard/README.md). Download the explorer and the gzip archive together. Choose **Load subtest names** in the explorer to see individual checks within each URL.
+
+## Earlier 50,743-file selection
 
 [Dev.85 results](0.3.0-dev.85/README.md) show Crowser ahead of Blood by 152 functional files. [Progress across versions](PROGRESS.md) lists each complete run. The tables below preserve the older release results.
 
