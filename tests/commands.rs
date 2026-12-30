@@ -24806,3 +24806,30 @@ fn math_anchor_reflects_href_target_and_url_components() {
         ])
     );
 }
+
+#[test]
+fn installed_glyphs_are_used_by_live_layout_even_when_page_fonts_are_blocked() {
+    // The fixture maps U+56FD to a 1em glyph. No dependency on the
+    // languages or typefaces installed by the builder.
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    for block in [false, true] {
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_crowser"));
+        cmd.env("CROWSER_FONT_DIR",&dir).args(["eval","--html",
+        "<!doctype html><span lang=zh style='display:inline-block;font:40px/1 serif'>国国国</span>",
+        "--script",r#"(()=>{const c=document.createElement('canvas').getContext('2d');
+           c.font='40px serif';
+           return [document.querySelector('span').offsetWidth,c.measureText('国国国').width];
+        })()"#]);
+        if block {
+            cmd.args(["--block", "font"]);
+        }
+        let result = cmd.output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let data: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(data, json!([120, 120]), "block={block}");
+    }
+}

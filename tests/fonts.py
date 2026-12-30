@@ -3,6 +3,7 @@ import argparse
 from pathlib import Path
 import io
 import shutil
+import sys
 import subprocess
 import tempfile
 
@@ -13,6 +14,8 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("binary", type=Path)
     p.add_argument("wpt", type=Path)
+    p.add_argument("--require-han", action="store_true",
+                   help="Require a usable installed or configured Chinese face")
     args = p.parse_args()
     source = args.wpt
     with tempfile.TemporaryDirectory() as directory:
@@ -21,13 +24,27 @@ def main():
             shutil.copyfile(source / filename, folder / Path(filename).name)
         page = folder / "index.html"
         def render(resource, text, *options):
-            page.write_text(f"""<!doctype html><style>
+            page.write_text(f"""<!doctype html><meta charset=utf-8><style>
                 @font-face {{font-family: 'Custom Face'; src: url('{resource}')}}
                 body {{margin:0; color:black; background:white; font: 40px/40px 'Custom Face',serif}}
-                </style>{text}""")
+                </style>{text}""", encoding="utf8")
             png = subprocess.check_output([args.binary, "screenshot", page.as_uri(),
                     "--viewport", "320x96", *options], timeout=12)
             return Image.open(io.BytesIO(png)).convert("RGB")
+        # Ahem has no Han coverage. Verify a page-local collection, a
+        # blocked web font and the shared renderer with real pixel data.
+        system = Path("/System/Library/Fonts")
+        if args.require_han or (sys.platform == "darwin" and any(
+            (system / name).is_file() for name in
+            ("Hiragino Sans GB.ttc", "STHeiti Light.ttc", "PingFang.ttc")
+        )):
+            for flags in ((), ("--block", "font")):
+                for source_name in ("Ahem.ttf", "missing.ttf"):
+                    glyphs = [render(source_name, ch, *flags) for ch in "中文"]
+                    assert all(ImageChops.invert(im).getbbox() for im in glyphs)
+                    assert ImageChops.difference(*glyphs).getbbox(), (source_name, flags)
+            print("Distinct Han glyphs with page fonts loaded, missing and blocked")
+
         block = render("Ahem.ttf", "XX")
         ink = ImageChops.invert(block).getbbox()
         print("Ahem ink bounds", ink)

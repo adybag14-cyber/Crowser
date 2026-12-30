@@ -25,6 +25,8 @@ use icu_properties::props::Script;
 use fontique::{self, Query, QueryFamily, QueryFont};
 
 mod cache;
+#[cfg(feature = "std")]
+mod installed;
 mod spacing;
 
 // Empty means the font's own cmap is authoritative. Custom ranges
@@ -791,6 +793,10 @@ struct FontSelector<'a, 'b, B: Brush> {
     query: &'b mut Query<'a>,
     coverage: &'b Coverage,
     fonts_id: Option<usize>,
+    #[cfg(feature = "std")]
+    region: installed::Locale,
+    #[cfg(feature = "std")]
+    system: Option<alloc::boxed::Box<SelectedFont>>,
     rcx: &'a ResolveContext,
     styles: &'a [ResolvedStyle<B>],
     style_index: u16,
@@ -827,6 +833,10 @@ impl<'a, 'b, B: Brush> FontSelector<'a, 'b, B> {
         Self {
             query,
             fonts_id: Some(fonts_id),
+            #[cfg(feature = "std")]
+            region: installed::region(fb_script, locale),
+            #[cfg(feature = "std")]
+            system: None,
             coverage,
             rcx,
             styles,
@@ -919,6 +929,8 @@ impl<'a, 'b, B: Brush> FontSelector<'a, 'b, B> {
             self.variations = self.rcx.variations(style.font_variations).unwrap_or(&[]);
             self.features = self.rcx.features(style.font_features).unwrap_or(&[]);
         }
+        #[cfg(feature = "std")]
+        let mut complete = false;
         let mut selected_font = None;
         self.query.matches_with(|font| {
             let Some(charmap) = font.charmap() else {
@@ -952,6 +964,10 @@ impl<'a, 'b, B: Brush> FontSelector<'a, 'b, B> {
 
             match map_status {
                 Status::Complete => {
+                    #[cfg(feature = "std")]
+                    {
+                        complete = true;
+                    }
                     selected_font = Some(SelectedFont {
                         font: font.clone(),
                         attrs: self.attrs,
@@ -976,6 +992,57 @@ impl<'a, 'b, B: Brush> FontSelector<'a, 'b, B> {
                 }
             }
         });
+        // The author stack, including coverage restrictions, has first
+        // choice. Ask the host only if no face covers this cluster.
+        #[cfg(feature = "std")]
+        if !complete {
+            let Some(seed) = cluster.chars.first().map(|c| c.ch) else {
+                return selected_font;
+            };
+            let mut partial = None;
+            let mut accept = |font: &QueryFont| {
+                let Some(cmap) = font.charmap() else {
+                    return false;
+                };
+                match cluster.map(
+                    |ch| cmap.map(ch).map_or(0, |g| u16::from(g != 0)),
+                    analysis_data_sources,
+                ) {
+                    Status::Complete => true,
+                    Status::Keep => {
+                        partial = Some(font.clone());
+                        false
+                    }
+                    Status::Discard => false,
+                }
+            };
+            if let Some(previous) = self
+                .system
+                .as_ref()
+                .filter(|p| p.attrs == self.attrs && accept(&p.font))
+            {
+                return Some(SelectedFont {
+                    font: previous.font.clone(),
+                    attrs: self.attrs,
+                });
+            }
+            if let Some(font) = installed::lookup(seed, self.region, self.attrs, accept) {
+                self.system = Some(alloc::boxed::Box::new(SelectedFont {
+                    font: font.clone(),
+                    attrs: self.attrs,
+                }));
+                return Some(SelectedFont {
+                    font,
+                    attrs: self.attrs,
+                });
+            }
+            if let Some(font) = partial {
+                return Some(SelectedFont {
+                    font,
+                    attrs: self.attrs,
+                });
+            }
+        }
         selected_font
     }
 }
@@ -987,6 +1054,9 @@ struct SelectedFont {
 
 impl PartialEq for SelectedFont {
     fn eq(&self, other: &Self) -> bool {
-        self.font.family == other.font.family && self.font.synthesis == other.font.synthesis
+        self.font.family == other.font.family
+            && self.font.index == other.font.index
+            && self.font.blob.id() == other.font.blob.id()
+            && self.font.synthesis == other.font.synthesis
     }
 }

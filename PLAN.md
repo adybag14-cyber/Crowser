@@ -1177,3 +1177,5 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Compare real SVG, HTML and MathML activation, the receiving document and the network request across link changes, named windows and redirects.
 
 - [x] Repeat the entire pinned inventory on a single native build, verify exact matching and report errors, timeouts and misses. Validate the offline report, framework timing and process-tree memory separately.
+
+- [x] Address PR #1 across both screenshot pipelines. Compare decoded glyphs, blocked web fonts, target compilation and language-specific samples against available font coverage.

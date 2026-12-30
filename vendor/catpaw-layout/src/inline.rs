@@ -543,6 +543,7 @@ impl Ops {
     fn shape(&self, fonts: &mut Fonts, boxes: &[BoxId]) -> (parley::Layout<Brush>, String) {
         let Fonts { font_cx, layout_cx } = fonts;
         let mut root = text_style(&self.root.0, self.root.1);
+        root.locale = self.break_language.and_then(|s| s.parse().ok());
         root.punctuation_placement = match self.break_language {
             Some("zh-Hant") => parley::PunctuationPlacement::Centered,
             Some("zh") => parley::PunctuationPlacement::Edge,
@@ -596,6 +597,7 @@ impl Ops {
                     let mut span = text_style(style, *brush);
                     span.brush = *brush;
                     span.punctuation_placement = root.punctuation_placement;
+                    span.locale = root.locale;
                     builder.push_tagged_span(span, *source as u8);
                 }
                 Op::BrushSpan(brush) => {
@@ -896,22 +898,18 @@ impl InlineContext {
                 *node = atomic.next().flatten();
             }
         }
-        // Include the language in the shaping cache when punctuation can
-        // have different placement. Do not walk the ancestors of ASCII rows.
-        if !ops.text.is_ascii()
-            && (matches!(
-                root_style.clone_line_break(),
-                LineBreak::Loose | LineBreak::Normal
-            ) || ops.text.contains([
-                '\u{3001}', '\u{3002}', '\u{ff0c}', '\u{ff0e}', '\u{ff1a}', '\u{ff1b}',
-            ]))
-        {
+        // CJK characters can share a code point but require different
+        // regional glyphs. Preserve paragraph language on non-ASCII runs
+        // without walking ancestors on the common ASCII path.
+        if !ops.text.is_ascii() {
             let mut subtags = catpaw_dom::language::language(dom, root_node, false)
                 .unwrap_or_default()
                 .split('-');
             let primary = subtags.next().unwrap_or_default();
             if primary.eq_ignore_ascii_case("ja") {
                 ops.break_language = Some("ja");
+            } else if primary.eq_ignore_ascii_case("ko") {
+                ops.break_language = Some("ko");
             } else if primary.eq_ignore_ascii_case("zh") {
                 let mut traditional = false;
                 for part in subtags {

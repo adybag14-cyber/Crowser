@@ -180,6 +180,28 @@ Use the pinned WPT checkout to verify glyph bounds, font blocking, relative impo
 python tests/fonts.py "$CROWSER" "$TESTROOT/suite"
 ```
 
+### Installed typefaces and language coverage
+
+[PR #1](https://github.com/adybag14-cyber/Crowser/pull/1) reported missing Chinese text in screenshots on Apple Silicon. The two different characters 中 and 文 used to produce identical images. On a machine with a Chinese font, run the following checks with Pillow, the pinned WPT checkout and Node 22 or newer.
+
+```sh
+python3 tests/fonts.py "$CROWSER" "$TESTROOT/suite" --require-han
+node tests/font_capture.mjs "$CROWSER" "$TESTROOT/captures"
+```
+
+Use a fresh output directory. The first check covers CSS fonts loaded, unavailable and blocked. The second uses a local fixture server, the default live DevTools viewport, an expanded capture, a clip and MCP over standard input. It checks extracted text as well as image differences. The live page has no web fonts or media.
+
+The optional `CROWSER_FONT_DIR` process setting replaces the platform font roots with an OS path list of trusted absolute directories. An empty value disables installed fallback. Keep document font files outside those directories. On a minimal host, include the appropriate local script fonts. No fonts are fetched by the fallback code. Restart the process to pick up changes.
+
+For broader checks, extract [CLDR 49.1 characters](https://www.npmjs.com/package/cldr-misc-full/v/49.1.0) and obtain the [CLDR 49 delta](https://unicode.org/Public/cldr/49/cldr-exemplars-delta-49.zip) and [Unicode 17 data](https://www.unicode.org/Public/17.0.0/ucd/). The UCD directory needs UnicodeData.txt and Scripts.txt. Pass the main directory, the UCD directory, a fresh output directory and optionally the release ZIP.
+
+```sh
+python3 tests/font_locales.py "$CROWSER" "$CLDR/main" "$UCD" results-on --delta "$DELTA"
+python3 tests/font_locales.py "$CROWSER" "$CLDR/main" "$UCD" results-off --delta "$DELTA" --block
+```
+
+The language check renders each unique primary exemplar letter at least once and a sample of up to six per locale with its language tag. It flags blank ink and exact matches to missing and replacement glyph controls. `--catalog DIRECTORY` may be repeated to inventory available faces with fontTools, including the bundled DejaVu directory. Use the exact fonts supplied to the browser. The main and supplemental sets contain two neutral records with no letters. Combining marks in isolation, contextual substitution, writing direction and linguistic correctness need separate tests. Do not treat a count of painted letters as proof of complete support for a language.
+
 ## Development benchmark repeat
 
 Build aa66453 in a separate checkout with its native release configuration to repeat the 0.3.0-dev.3 timings. Use the locked Linux executable from that source for both trials. Keep both program paths absolute. Use the same versions of Pillow and pypdf as above.

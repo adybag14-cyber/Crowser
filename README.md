@@ -173,6 +173,8 @@ Use `--json` to wrap the output with its URL, status, title and notes. `--timing
 
 ## Capture
 
+Development builds from 0.3.2-dev.87 use installed fonts when the page and the bundled typefaces lack a glyph. This covers live viewport and MCP screenshots, including pages opened with web fonts blocked. On a minimal host, install a font for the script or point `CROWSER_FONT_DIR` to trusted font directories before starting the browser. See [font checks and configuration](TESTING.md#installed-typefaces-and-language-coverage).
+
 ```sh
 crowser screenshot --html '<h1>Menu</h1>' --viewport 800x480 --scale 2 -o menu.png
 crowser screenshot --html '<article>Mint</article>' --selector article --format jpeg -o mint.jpg
