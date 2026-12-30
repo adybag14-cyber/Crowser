@@ -112,7 +112,7 @@ def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("directory",type=Path)
     parser.add_argument("revision",help="full 40-character Git commit used for the build")
-    parser.add_argument("--version",default="0.3.1")
+    parser.add_argument("--version",default="0.3.2")
     parser.add_argument("--targets",nargs="+",choices=PLATFORMS,default=sorted(PLATFORMS))
     args=parser.parse_args()
     if not __debug__ or len(args.revision)!=40:

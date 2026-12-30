@@ -1197,3 +1197,9 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [ ] Close the remaining individual URL gaps against Blood and Chrome on a single build. The dev.89 five-group results do not replace the full inventory on dev.79.
 - [ ] Beat both controls on all 20 framework operations and reduce active process-tree memory across all applications. Keep idle reclamation separate.
 - [ ] Run the dev.91 font paths on macOS hardware and repeat the full inventory and optimized benchmarks after the latest changes.
+
+### 0.3.2 stable release
+
+- [ ] Freeze the release source, run project checks and repeat all seven groups from the pinned Chrome inventory.
+- [ ] Publish the full counts of URLs and named subtests, missed names, per-group breakdown and downloadable evidence. Keep previous snapshots separate.
+- [ ] Build, inspect and publish the ten platform archives and combined SHA256SUMS. Verify the published tag, main revision, asset digests and latest release.

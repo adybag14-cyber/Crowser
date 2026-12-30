@@ -44,7 +44,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("directory", type=Path)
     parser.add_argument("revision")
-    parser.add_argument("--version", default="0.3.1")
+    parser.add_argument("--version", default="0.3.2")
     parser.add_argument("--draft", action="store_true")
     args = parser.parse_args()
     check(args.directory, args.version, args.revision, args.draft)
