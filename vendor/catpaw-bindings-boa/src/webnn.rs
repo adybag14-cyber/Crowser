@@ -1,6 +1,8 @@
 //! Bounded CPU tensor kernels for WebNN. The JS binding owns graph
 //! validation and object lifetimes. This layer checks the actual byte
 //! lengths and dimensions before reading any caller-supplied storage.
+#[path = "webnn_math.rs"]
+mod math;
 use super::*;
 use float16::f16 as Half;
 use serde_json::Value as Json;
@@ -40,10 +42,13 @@ pub(super) fn api(ctx: &mut Context) -> JsResult<JsObject> {
         Ok(JsValue::host_dictionary_factory(&description, ctx)?.into())
     });
     let copy = function(ctx, copy, "dictionary", 1, false);
+    let extra = ctx.eval(boa_engine::Source::from_bytes(include_str!(
+        "extensions/webnn_math.js"
+    )))?;
     let api = extension_call(
         ctx,
         include_str!("extensions/webnn.js"),
-        &[kernel.into(), copy.into()],
+        &[kernel.into(), copy.into(), extra],
     )?
     .as_object()
     .ok_or_else(illegal_invocation)?;
@@ -267,6 +272,16 @@ fn run(job: &Json, args: &[View<'_>], dst: &Descriptor, data: &mut [u8]) -> Chec
     let op = job["op"].as_str().ok_or("Missing operation")?;
     let first = args.first().ok_or("Missing argument")?;
     let options = &job["options"];
+    match op {
+        "matmul" | "gemm" => return math::matrix(args, dst, data, options),
+        "instanceNormalization" | "layerNormalization" | "batchNormalization" => {
+            return math::normalize(op, args, dst, data, options);
+        }
+        "conv2d" | "convTranspose2d" | "maxPool2d" | "averagePool2d" | "l2Pool2d" => {
+            return math::spatial(op, args, dst, data, options);
+        }
+        _ => {}
+    }
     if matches!(op, "identity" | "reshape") {
         if first.desc.kind != dst.kind || first.bytes.len() != data.len() {
             return Err("Invalid view");

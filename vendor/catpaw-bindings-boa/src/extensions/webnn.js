@@ -1,4 +1,4 @@
-((execute,compileDictionary) => {
+((execute,compileDictionary,extend) => {
   "use strict";
   // A context has no GPU dependency. Descriptors are validated before
   // allocating data. A compiled graph retains only its reachable inputs.
@@ -176,6 +176,14 @@
           if (item.name !== undefined) {
             if (inputs.has(item.name) && inputs.get(item.name)!==item) fail("Duplicate graph input name");
             inputs.set(item.name,item);
+          }
+          // Descriptor inference for a transposed convolution uses the
+          // filter output channels per group. This CPU kernel additionally
+          // requires a whole number of input channels in every partition.
+          if(item.op==="convTranspose2d"){
+            const {groups,layout}=JSON.parse(item.program).options;
+            if(item.inputs[0].shape[layout.indexOf("c")]%groups)
+              unsupported("Uneven input channel groups on this CPU backend");
           }
           seen.add(item);
           sequence.push(item);
@@ -581,5 +589,6 @@
     });
   });
 
+  extend({register,check,result,sequence,count,finite,fail,axisOf,axesOf,broadcast,sameShape,floats,numeric,all,descriptor});
   return {...api,ml};
 })

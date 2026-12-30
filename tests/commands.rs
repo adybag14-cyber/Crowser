@@ -22258,3 +22258,151 @@ fn webnn_capability_dictionaries_are_independent() {
     ]);
     assert_eq!(result, json!([true, true, true, true]));
 }
+
+#[test]
+fn webnn_batched_products_and_affine_terms_use_real_tensor_data() {
+    let out = json(&[
+        "eval",
+        "https://example.org/ml",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(async()=>{
+        const ctx=await navigator.ml.createContext({accelerated:false}), b=new MLGraphBuilder(ctx);
+        const constant=(shape,data)=>b.constant({shape,dataType:"float32"},new Float32Array(data));
+        const a=constant([2,2,3],[1,2,3,4,5,6,-1,-2,-3,1,2,0]);
+        const weights=constant([3,2],[1,0,0,1,1,1]);
+        const batch=b.matmul(a,weights);
+        const gemm=b.gemm(weights,weights,{aTranspose:true,alpha:2,beta:0.5,c:constant([2],[2,-2])});
+        const graph=await b.build({batch,gemm});
+        const output=op=>ctx.createTensor({dataType:"float32",readable:true,shape:op.shape});
+        const r={batch:await output(batch),gemm:await output(gemm)};
+        ctx.dispatch(graph,{},r);
+        const read=async t=>Array.from(new Float32Array(await ctx.readTensor(t)));
+        return [batch.shape,await read(r.batch),gemm.shape,await read(r.gemm)];
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            [2, 2, 2],
+            [4, 5, 10, 11, -4, -5, 1, 2],
+            [2, 2],
+            [5, 1, 3, 3]
+        ])
+    );
+}
+#[test]
+fn webnn_spatial_and_normalization_operators_combine_in_a_graph() {
+    let out = json(&[
+        "eval",
+        "https://example.org/ml",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(async()=>{
+        const ctx=await navigator.ml.createContext(), b=new MLGraphBuilder(ctx);
+        const constant=(shape,data)=>b.constant({shape,dataType:"float32"},new Float32Array(data));
+        const x=constant([1,3,3,1],[1,2,3,4,5,6,7,8,9]);
+        const f=constant([2,2,1,1],[1,0,0,1]);
+        const y=b.conv2d(x,f,{inputLayout:"nhwc",filterLayout:"hwio",bias:constant([1],[1])});
+        const pool=b.averagePool2d(y,{layout:"nhwc"});
+        const norm=b.batchNormalization(y,constant([1],[9]),constant([1],[4]),{axis:3,epsilon:0});
+        const up=b.convTranspose2d(y,f,{inputLayout:"nhwc",filterLayout:"hwoi"});
+        const graph=await b.build({y,pool,norm,up});
+        const outputs={};
+        for(const [key,op]of Object.entries({y,pool,norm,up})){
+          outputs[key]=await ctx.createTensor({dataType:"float32",shape:op.shape,readable:true});
+        }
+        ctx.dispatch(graph,{},outputs);
+        return Promise.all(Object.values(outputs).map(async t=>Array.from(new Float32Array(await ctx.readTensor(t)))));
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            [7, 9, 13, 15],
+            [11],
+            [-1, 0, 2, 3],
+            [7, 9, 0, 13, 22, 9, 0, 13, 15]
+        ])
+    );
+}
+
+#[test]
+fn webnn_grouped_filters_and_padded_extent_checks() {
+    let out = json(&[
+        "eval",
+        "https://example.org/ml",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(async()=>{
+        const c=await navigator.ml.createContext(),b=new MLGraphBuilder(c);
+        const v=(shape,data)=>b.constant({shape,dataType:"float32"},new Float32Array(data));
+        const input=v([1,2,1,1],[3,4]), kernel=v([2,1,1,1],[2,3]);
+        const result=b.convTranspose2d(input,kernel,{groups:2});
+        const out=[];
+        for(const options of [{strides:[1,2]},{dilations:[2,1]},{padding:[16384,16384,16384,16384]}]){
+            try{b.conv2d(input,kernel,{groups:2,...options})}catch(e){out.push(e.name)}
+        }
+        const g=await b.build({result});
+        const output=await c.createTensor({readable:true,dataType:"float32",shape:result.shape});
+        c.dispatch(g,{},{result:output});
+        out.push(Array.from(new Float32Array(await c.readTensor(output))));
+        const other=new MLGraphBuilder(c);
+        const a=other.input("x",{dataType:"float32",shape:[1,3,2,2]});
+        const w=other.input("w",{dataType:"float32",shape:[3,1,1,1]});
+        const uneven=other.convTranspose2d(a,w,{groups:2});
+        out.push(uneven.shape);
+        try{await other.build({uneven})}catch(e){out.push(e.name)}
+        return out;
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            "TypeError",
+            "TypeError",
+            "TypeError",
+            [6, 12],
+            [1, 2, 2, 2],
+            "NotSupportedError"
+        ])
+    );
+}
+
+#[test]
+fn webnn_pooling_preserves_integer_extrema_and_rejects_empty_windows() {
+    let out = json(&[
+        "eval",
+        "https://example.org/ml",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(async()=>{
+        const c=await navigator.ml.createContext(),b=new MLGraphBuilder(c);
+        const x=b.constant({dataType:"uint32",shape:[1,1,1,5]},new Uint32Array([1,4294967294,0,3,4]));
+        const y=b.maxPool2d(x,{windowDimensions:[1,2]}),out=[];
+        for(const options of [
+          {padding:[0,1,0,0]},
+          {windowDimensions:[2,2],dilations:[2,1],padding:[1,1,0,0]},
+          {windowDimensions:[1,3],padding:[0,0,1,1],strides:[1,3],outputShapeRounding:"ceil"},
+        ]){
+            try{b.maxPool2d(x,options)}catch(e){out.push(e.name)}
+        }
+        const g=await b.build({y}),readable=await c.createTensor({readable:true,shape:y.shape,dataType:y.dataType});
+        c.dispatch(g,{},{y:readable});
+        return [...out,Array.from(new Uint32Array(await c.readTensor(readable)))];
+    })()"#,
+    ]);
+    assert_eq!(
+        out,
+        json!([
+            "TypeError",
+            "TypeError",
+            "TypeError",
+            [4294967294u32, 4294967294u32, 3, 4]
+        ])
+    );
+}

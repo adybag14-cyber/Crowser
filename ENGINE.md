@@ -1285,3 +1285,7 @@ The AT-SPI service forwards editing and selection requests to the browser thread
 ### CPU tensor graphs
 
 The browser exposes WebNN in secure contexts and runs its own native CPU kernels. The returned context reports hardware acceleration as false. Public operand shapes are immutable. The builder checks data types, ranks, broadcasting and labels, compiles reachable nodes and releases intermediate buffers at the last consumer. Typed inputs and outputs are checked again at the native boundary. Individual tensors are capped at 64 MiB, with 256 MiB context and dispatch workspace budgets. GPU buffer sharing is unsupported. Operator coverage remains partial. The implementation builds fresh capability dictionaries from cached internal object layouts, so mutations made by a caller do not survive the next query.
+
+### Spatial and matrix operations
+
+The CPU backend handles batched matrix multiplication with broadcast batches, affine products, batch, instance and layer normalization, and grouped image filters. Kernels use the operand strides and declared layouts directly. Padded extents count against the tensor budget. Pooling rejects an output position with no samples in the original image and preserves 32-bit integer maxima. Transposed convolution shape inference uses the filter output channels per group. Building a CPU graph with uneven input channel partitions raises `NotSupportedError`. Query strings selecting a device in the upstream suite do not change the CPU backend.
