@@ -1,6 +1,7 @@
 //! WebDriver Classic and BiDi project a shared browser session onto two transports.
 mod capabilities;
 mod protocol;
+mod remote;
 use crate::{
     browser::{Browser, name_of, role_of},
     job::Job,
@@ -12,7 +13,7 @@ use crate::{
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use catpaw_dom::{NodeId, xpath};
-use catpaw_web::agent;
+use catpaw_web::{agent, input};
 pub(crate) use protocol::Preload;
 use serde_json::{Value as V, json};
 use std::{
@@ -179,6 +180,12 @@ pub fn request(state: &State, r: &Request) -> Result<Response> {
                 (status, code)
             } else if msg.starts_with("no such window:") {
                 (404, "no such window")
+            } else if msg.starts_with("no such shadow root:") {
+                (404, "no such shadow root")
+            } else if msg.starts_with("detached shadow root:") {
+                (404, "detached shadow root")
+            } else if msg.starts_with("script timeout:") {
+                (500, "script timeout")
             } else if msg.starts_with("no such alert:") {
                 (404, "no such alert")
             } else if msg.starts_with("no such frame:") {
@@ -236,8 +243,18 @@ impl<T> DriverSession<T> for Result<T> {
         self
     }
 }
-fn locate(browser: &mut Browser, root: Option<&str>, by: &str, value: &str) -> Result<Vec<NodeId>> {
-    let node = root.map(|r| browser.node(r)).transpose()?;
+fn locate(
+    browser: &mut Browser,
+    node: Option<NodeId>,
+    by: &str,
+    value: &str,
+) -> Result<Vec<NodeId>> {
+    if matches!(by, "link text" | "partial link text") {
+        let links = browser
+            .tab()?
+            .with_frame_dom(|d| read::all(d, node.unwrap_or_else(|| d.document()), "a[href]"));
+        return remote::matching_links(browser, links, value, by == "link text");
+    }
     browser.tab()?.with_frame_dom(|dom| {
         let root = node.unwrap_or_else(|| dom.document());
         match by {
@@ -250,17 +267,6 @@ fn locate(browser: &mut Browser, root: Option<&str>, by: &str, value: &str) -> R
             }
             "id" | "name" => Ok(read::all(dom, root, &format!("[{by}={}]", quote(value)))),
             "class name" => Ok(read::all(dom, root, &format!("[class~={}]", quote(value)))),
-            "link text" | "partial link text" => Ok(read::all(dom, root, "a[href]")
-                .into_iter()
-                .filter(|&n| {
-                    let text = read::collapse(&dom.text_content(n));
-                    if by == "link text" {
-                        text == value
-                    } else {
-                        text.contains(value)
-                    }
-                })
-                .collect()),
             "xpath" => {
                 let expr = xpath::compile(value).map_err(|e| anyhow!("{e}"))?;
                 let xpath::Value::Nodes(nodes) =
@@ -283,24 +289,6 @@ fn locate(browser: &mut Browser, root: Option<&str>, by: &str, value: &str) -> R
 }
 fn element(id: &str) -> V {
     json!({(ELEMENT):id})
-}
-fn js_arg(b: &Browser, arg: &V) -> Result<String> {
-    if let Some(id) = arg[ELEMENT].as_str() {
-        return Ok(format!(
-            "document.querySelector({})",
-            quote(&b.selector(id)?)
-        ));
-    }
-    if let Some(list) = arg.as_array() {
-        return Ok(format!(
-            "[{}]",
-            list.iter()
-                .map(|x| js_arg(b, x))
-                .collect::<Result<Vec<_>>>()?
-                .join(",")
-        ));
-    }
-    Ok(arg.to_string())
 }
 fn key(s: &str) -> &str {
     match s {
@@ -458,15 +446,21 @@ fn classic(tools: &mut Tools, method: &str, path: &str, p: &V) -> Result<V> {
             };
             return Ok(element(&b.bind(node)));
         }
-        (_, ["element" | "elements"]) | (_, ["element", _, "element" | "elements"]) => {
-            let base = if parts.len() == 3 {
-                Some(parts[1])
-            } else {
-                None
-            };
+        ("GET", ["element", id, "shadow"]) => return remote::root(b, id),
+        ("POST", ["element" | "elements"])
+        | ("POST", ["element" | "shadow", _, "element" | "elements"]) => {
+            ensure!(
+                p["using"].is_string() && p["value"].is_string(),
+                "invalid argument: expected selector strings"
+            );
             let end = Instant::now()
                 + Duration::from_millis(tools.webdriver.timeouts["implicit"].as_u64().unwrap_or(0));
             let list = loop {
+                let base = match parts.as_slice() {
+                    ["element", id, _] => Some(b.node(id)?),
+                    ["shadow", id, _] => Some(b.shadow(id)?),
+                    _ => None,
+                };
                 let found = locate(b, base, s("using"), s("value"))?;
                 if !found.is_empty() || Instant::now() >= end {
                     break found;
@@ -492,26 +486,12 @@ fn classic(tools: &mut Tools, method: &str, path: &str, p: &V) -> Result<V> {
                 p["args"].is_array() && p["script"].is_string(),
                 "invalid argument: expected script and args"
             );
-            let args = js_arg(b, &p["args"])?;
-            let script = s("script");
-            let call = if *mode == "async" {
-                format!(
-                    "new Promise(resolve=>{{(function(){{{script}\n}}).apply(null,[...{args},resolve])}})"
-                )
-            } else {
-                format!("(function(){{{script}\n}}).apply(null,{args})")
-            };
-            let v=b.tab_mut()?.eval(&format!("Promise.resolve({call}).then(v=>v instanceof Element?{{__crowserElement:Array.from(document.querySelectorAll('*')).indexOf(v)}}:v)"))?;
-            if let Some(i) = v["__crowserElement"].as_u64()
-                && let Some(n) = b.tab()?.with_frame_dom(|d| {
-                    d.descendants(d.document())
-                        .filter(|&n| d.is_element(n))
-                        .nth(i as usize)
-                })
-            {
-                return Ok(element(&b.bind(n)));
-            }
-            return Ok(v);
+            return remote::execute_timed(
+                b,
+                p,
+                *mode == "async",
+                tools.webdriver.timeouts["script"].as_u64(),
+            );
         }
         (_, ["screenshot"]) => {
             return Ok(STANDARD.encode(b.tab()?.snapshot(&b.config)?.bytes).into());
@@ -572,39 +552,97 @@ fn classic(tools: &mut Tools, method: &str, path: &str, p: &V) -> Result<V> {
         (_, ["element", id, command, tail @ ..]) => {
             let node = b.node(id)?;
             let sel = b.selector(id)?;
-            let expr = format!("document.querySelector({})", quote(&sel));
+            let expr = "el";
             let k = tail.first().copied().unwrap_or("");
             let j = Job {
                 selector: sel.clone(),
                 ..b.config.clone()
             };
-            match *command{
-                "text"=>return b.tab()?.read("text",&j),
-                "name"=>return Ok(b.tab()?.with_frame_dom(|d|tag(d,node).into())),
-                "computedrole"=>return Ok(b.tab()?.with_frame_dom(|d|role_of(d,node).into())),
-                "computedlabel"=>return Ok(b.tab()?.with_frame_dom(|d|name_of(d,node).into())),
-                "attribute"=>return Ok(b.tab()?.with_frame_dom(|d|json!(d.attr(node,k)))),
-                "property"=>return b.tab_mut()?.eval(&format!("{expr}[{}]",quote(k))),
-                "css"=>return b.tab_mut()?.eval(&format!("getComputedStyle({expr}).getPropertyValue({})",quote(k))),
-                "displayed"=>return b.tab_mut()?.eval(&format!("({expr}.getClientRects().length>0&&getComputedStyle({expr}).visibility!=='hidden')")),
-                "enabled"=>return b.tab_mut()?.eval(&format!("!{expr}.disabled")),
-                "selected"=>return b.tab_mut()?.eval(&format!("!!({expr}.checked||{expr}.selected)")),
-                "rect"=>return b.tab_mut()?.eval(&format!("(r=>({{x:r.x,y:r.y,width:r.width,height:r.height}}))({expr}.getBoundingClientRect())")),
-                "click"=>b.tab_mut()?.live()?.click(&sel)?,
-                "clear"=>b.tab_mut()?.live()?.fill(&sel,"")?,
-                "value"=>{
+            match *command {
+                "text"
+                    if b.tab()?
+                        .with_frame_dom(|d| d.containing_shadow_root(node).is_some()) =>
+                {
+                    return remote::read_element(b, node, "el.innerText ?? el.textContent");
+                }
+                "text" => return b.tab()?.read("text", &j),
+                "name" => return Ok(b.tab()?.with_frame_dom(|d| tag(d, node).into())),
+                "computedrole" => return Ok(b.tab()?.with_frame_dom(|d| role_of(d, node).into())),
+                "computedlabel" => return Ok(b.tab()?.with_frame_dom(|d| name_of(d, node).into())),
+                "attribute" => return Ok(b.tab()?.with_frame_dom(|d| json!(d.attr(node, k)))),
+                "property" => {
+                    return remote::read_element(b, node, &format!("{expr}[{}]", quote(k)));
+                }
+                "css" => {
+                    return remote::read_element(
+                        b,
+                        node,
+                        &format!("getComputedStyle({expr}).getPropertyValue({})", quote(k)),
+                    );
+                }
+                "displayed" => {
+                    return remote::read_element(
+                        b,
+                        node,
+                        &format!(
+                            "({expr}.getClientRects().length>0&&getComputedStyle({expr}).visibility!=='hidden')"
+                        ),
+                    );
+                }
+                "enabled" => return remote::read_element(b, node, &format!("!{expr}.disabled")),
+                "selected" => {
+                    return remote::read_element(
+                        b,
+                        node,
+                        &format!("!!({expr}.checked||{expr}.selected)"),
+                    );
+                }
+                "rect" => {
+                    return remote::read_element(
+                        b,
+                        node,
+                        &format!(
+                            "(r=>({{x:r.x,y:r.y,width:r.width,height:r.height}}))({expr}.getBoundingClientRect())"
+                        ),
+                    );
+                }
+                "click" => {
+                    let page = b.tab_mut()?.live()?;
+                    page.input_in(page.current_frame(), |cx| input::click_element(cx, node))?;
+                }
+                "clear" => {
+                    let page = b.tab_mut()?.live()?;
+                    page.input_in(page.current_frame(), |cx| input::fill(cx, node, ""))?;
+                }
+                "value" => {
                     ensure!(p["text"].is_string(), "invalid argument: expected text");
-                    if tools.webdriver.strict_files && b.tab()?.with_frame_dom(|d|
-                            tag(d,node) == "input" && d.attr(node,"type").is_some_and(|t|t.eq_ignore_ascii_case("file"))) {
-                        let visible = b.tab_mut()?.eval(&format!("(el=>!el.disabled&&el.getClientRects().length>0&&getComputedStyle(el).visibility==='visible')({expr})"))?;
+                    if tools.webdriver.strict_files
+                        && b.tab()?.with_frame_dom(|d| {
+                            tag(d, node) == "input"
+                                && d.attr(node, "type")
+                                    .is_some_and(|t| t.eq_ignore_ascii_case("file"))
+                        })
+                    {
+                        let visible = remote::read_element(
+                            b,
+                            node,
+                            "!el.disabled&&el.getClientRects().length>0&&getComputedStyle(el).visibility==='visible'",
+                        )?;
                         ensure!(visible == true, "element not interactable: file input");
                     }
-                    let page=b.tab_mut()?.live()?;
-                    page.focus(&sel)?;
-                    for c in s("text").chars(){let ch=c.to_string();if key(&ch)!=ch{page.press(key(&ch))?}else{page.type_text(&ch)?}}
+                    let page = b.tab_mut()?.live()?;
+                    page.input_in(page.current_frame(), |cx| input::focus(cx, node))?;
+                    for c in s("text").chars() {
+                        let ch = c.to_string();
+                        if key(&ch) != ch {
+                            page.press(key(&ch))?
+                        } else {
+                            page.type_text(&ch)?
+                        }
+                    }
                 }
-                "screenshot"=>return Ok(STANDARD.encode(b.tab()?.snapshot(&j)?.bytes).into()),
-                _=>bail!("unsupported: element command")
+                "screenshot" => return Ok(STANDARD.encode(b.tab()?.snapshot(&j)?.bytes).into()),
+                _ => bail!("unsupported: element command"),
             }
         }
         ("POST", ["actions"]) => tools.webdriver.inputs.classic(b, p)?,

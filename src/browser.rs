@@ -540,17 +540,48 @@ impl Browser {
             _ => catpaw_engine::FrameId(0),
         }
     }
+    pub(crate) fn bind_shadow(&mut self, n: NodeId) -> String {
+        self.bind_reference(n, "s")
+    }
     pub fn bind(&mut self, n: NodeId) -> String {
+        self.bind_reference(n, "e")
+    }
+    fn bind_reference(&mut self, n: NodeId, prefix: &str) -> String {
         let key = (self.current.clone(), self.reference_frame(), n);
         if let Some(id) = self.reverse.get(&key) {
             return id.clone();
         }
-        let id = self.id("e");
+        let id = self.id(prefix);
         self.refs.insert(id.clone(), key.clone());
         self.reverse.insert(key, id.clone());
         id
     }
+    pub(crate) fn shadow(&self, id: &str) -> Result<NodeId> {
+        let (tab, frame, n) = self
+            .refs
+            .get(id)
+            .filter(|_| id.starts_with('s'))
+            .context("no such shadow root: unknown reference")?;
+        ensure!(
+            tab == &self.current && *frame == self.reference_frame(),
+            "no such shadow root: different browsing context"
+        );
+        ensure!(
+            self.tab()?.with_frame_dom(|d| d.contains(*n)
+                && d.is_connected(*n)
+                && d.shadow_host(*n)
+                    .and_then(|host| d.element(host))
+                    .and_then(|e| e.shadow_root)
+                    == Some(*n)),
+            "detached shadow root: detached host"
+        );
+        Ok(*n)
+    }
     pub fn node(&self, id: &str) -> Result<NodeId> {
+        ensure!(
+            !id.starts_with('s'),
+            "no_such_element: shadow root reference"
+        );
         let (tab, frame, n) = self
             .refs
             .get(id)

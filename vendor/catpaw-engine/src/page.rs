@@ -3637,6 +3637,48 @@ impl Page {
         }
     }
 
+    /// Evaluate one WebDriver Classic function in its active realm. The
+    /// temporary return packet holds node wrappers until all references
+    /// have been resolved. No script-visible properties are added to them.
+    pub fn webdriver_script(
+        &mut self,
+        source: &str,
+        args: Vec<Value>,
+        asynchronous: bool,
+        limits: &LoopLimits,
+        virtual_ms: f64,
+    ) -> Result<(String, Vec<NodeId>), String> {
+        let operation = self
+            .current_boa()
+            .run_driver_script(source, args, asynchronous)?;
+        let result = self.await_value(operation, limits, virtual_ms)?;
+        self.current_boa().with_cx(|cx| {
+            let mut field = |object: &Value, key: &str| {
+                cx.script
+                    .get_property(object, key)
+                    .map_err(|e| cx.script.describe_exception(&e))
+            };
+            let Value::String(data) = field(&result, "data")? else {
+                return Err("Missing driver result".into());
+            };
+            let Value::Number(size) = field(&result, "size")? else {
+                return Err("Missing driver references".into());
+            };
+            if !(0.0..=200000.0).contains(&size) || size.fract() != 0. {
+                return Err("Invalid driver reference count".into());
+            }
+            let array = field(&result, "nodes")?;
+            let mut refs = Vec::with_capacity(size as usize);
+            for n in 0..size as usize {
+                let Value::Node(node) = field(&array, &n.to_string())? else {
+                    return Err("Invalid document node".into());
+                };
+                refs.push(node);
+            }
+            Ok((data, refs))
+        })
+    }
+
     pub fn select_inspector_world(&mut self, name: Option<&str>) -> Result<(), String> {
         self.selected_world = None;
         let Some(name) = name else { return Ok(()) };

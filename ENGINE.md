@@ -1235,3 +1235,7 @@ The synchronous interpreter can keep a frame and its program counter local for u
 ### Incremental inline layout
 
 A text-only replacement can be nested under ordinary inline descendants. When the identities of the formatting roots, computed layout, participating children and viewport remain compatible, the renderer rebuilds the affected inline items and updates ownership for moved text. Reuse across changed styles requires the existing box compatibility check and unchanged dimensions. Reflow stops at an edited leaf only if its complete layout output still matches. Changes in line height, margins or overflow propagate to ancestors. Replaced content, shadow trees, generated text, atomic children, fragmentation and unverified changes use ordinary construction. Inline edges can retain line positions until a resolved width changes. The line breaker no longer creates a soft break after an inline box in nowrap text.
+
+### WebDriver references through the native DOM
+
+Classic script arguments now cross the engine boundary as typed node handles. A private conversion routine uses a separate list for returned nodes, including nested or closed shadow roots. The session maps the references to their owning document and rejects obsolete handles after detachment or navigation. Frame lookup, root-scoped queries, focus, input and clicking operate on those nodes directly. Dialogs interrupt waiting script commands without consuming the next alert command. Multiple prompts, window lifecycle and some input sequences remain incomplete.

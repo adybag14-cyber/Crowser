@@ -74,6 +74,10 @@
   // must remain visible to evaluated code without replacing the host bridge.
   const indirect = eval, encode = JSON.stringify, resolve = Promise.resolve.bind(Promise);
   const apply = Reflect.apply, then = Promise.prototype.then;
+  const promise=Promise, array=Array.isArray, create=Object.create, setProto=Object.setPrototypeOf;
+  const proto=Object.prototype.isPrototypeOf, own=Object.hasOwn, keys=Object.keys;
+  const set=Set, has=Set.prototype.has, add=Set.prototype.add, remove=Set.prototype.delete;
+  let driver;
   const encodeResult = value => encode(value, (_,v) => typeof v === "bigint" ? intrinsicString(v) : v) ?? "null";
   const objectToString = Object.prototype.toString;
   const amounts = new WeakMap();
@@ -113,7 +117,14 @@
     DOMException,
     QuotaExceededError,
     makeEditor: factory => factory(editingSet, intrinsicString, editingMap),
-    evaluateJson: source => apply(then, resolve(indirect(source)), [encodeResult]),
+    evaluateJson: (source,args,asynchronous,codec)=>{
+      if(args===undefined)return apply(then,resolve(indirect(source)),[encodeResult]);
+      // This codec lives in the host closure. It is never a property of Window.
+      if(!driver)driver=indirect(codec)({global,indirect,resolve,apply,then,encode,promise,
+        array,create,proto,setProto,own,keys,tag:objectToString,text:intrinsicString,
+        set,has,add,remove});
+      return driver(source,args,asynchronous);
+    },
     makeCloner: (factory, port, pipes, wasm, canvas, files, geometry, transferable) => factory(DOMException, objectToString, errorConstructors, port, pipes, wasm, canvas, files, geometry, transferable),
     descriptors: {defineProperty: Object.defineProperty, getOwnPropertyDescriptor: Object.getOwnPropertyDescriptor},
     jsonParse: JSON.parse,

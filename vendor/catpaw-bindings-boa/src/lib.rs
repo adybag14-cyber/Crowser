@@ -529,6 +529,25 @@ impl BoaPage {
     /// Pass source as an argument to the realm's indirect-eval bridge.
     /// Using the normal callback path retains interruption and script budgets.
     pub fn eval_json(&mut self, source: &str) -> Result<Value, String> {
+        self.eval_bridge(&[Value::String(source.to_owned())])
+    }
+
+    /// Supply native node handles directly as Classic command arguments.
+    pub fn run_driver_script(
+        &mut self,
+        source: &str,
+        args: Vec<Value>,
+        asynchronous: bool,
+    ) -> Result<Value, String> {
+        self.eval_bridge(&[
+            Value::String(source.to_owned()),
+            Value::Array(args),
+            Value::Bool(asynchronous),
+            Value::String(include_str!("extensions/driver_values.js").to_owned()),
+        ])
+    }
+
+    fn eval_bridge(&mut self, args: &[Value]) -> Result<Value, String> {
         let evaluate = self
             .runtime
             .prelude
@@ -546,11 +565,7 @@ impl BoaPage {
         let previous = self.runtime.inspector_turn.replace(true);
         let result = self.with_cx(|cx| {
             cx.script
-                .call(
-                    &callback,
-                    &Value::Undefined,
-                    &[Value::String(source.to_owned())],
-                )
+                .call(&callback, &Value::Undefined, args)
                 .map_err(|e| cx.script.describe_exception(&e))
         });
         self.runtime.inspector_turn.set(previous);
