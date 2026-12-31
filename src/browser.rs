@@ -86,12 +86,12 @@ pub struct Browser {
 /// replacement can share its GC thread with other open tabs, so retain
 /// their roots and collect only after the old page has been dropped.
 fn discard_tab(tab: Tab, closed: bool) {
-    let large = tab.with_dom(|d| d.len() >= 1024);
+    let large = tab.with_dom(|d| d.len() >= 4096);
     let live = matches!(&tab.content, crate::page::Content::Live(_));
     let occupied = large
         || (live
             && tab.url.scheme() != "about"
-            && boa_engine::gc::managed_heap_bytes().0 >= 4 * 1024 * 1024);
+            && boa_engine::gc::managed_heap_bytes().0 >= 24 * 1024 * 1024);
     drop(tab);
     if live {
         // BoaPage::drop runs before the document fields release pending

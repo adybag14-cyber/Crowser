@@ -64,9 +64,10 @@ struct GcConfig {
 impl Default for GcConfig {
     fn default() -> Self {
         Self {
-            // Start at 1MB, the nursary size for V8 is ~1-8MB and SM can be up to 16MB
-            threshold: 1_048_576,
-            used_space_percentage: 70,
+            // Start at 8MB (matching V8's nursery size) to avoid full stop-the-world
+            // sweeps during realm initialization and medium DOM/component commits.
+            threshold: 8 * 1024 * 1024,
+            used_space_percentage: 60,
         }
     }
 }
@@ -272,9 +273,10 @@ impl Collector {
             }
         });
 
-        gc.strongs.shrink_to(gc.strongs.len() >> 2);
-        gc.weaks.shrink_to(gc.weaks.len() >> 2);
-        gc.weak_maps.shrink_to(gc.weak_maps.len() >> 2);
+        gc.strongs
+            .shrink_to(gc.strongs.len().saturating_mul(2).max(16_384));
+        gc.weaks.shrink_to(gc.weaks.len().saturating_mul(2));
+        gc.weak_maps.shrink_to(gc.weak_maps.len().saturating_mul(2));
     }
 
     fn trace_non_roots(gc: &BoaGc) {

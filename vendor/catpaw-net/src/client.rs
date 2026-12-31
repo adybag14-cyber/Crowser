@@ -201,6 +201,8 @@ pub struct RequestOptions {
     /// arrives (when the client has a download directory and does not
     /// record), the response then carrying [`Response::saved`].
     pub download: Option<crate::download::DownloadRequest>,
+    /// Per-request network observation log overriding `NetConfig::inspection`.
+    pub inspection: Option<NetworkLog>,
 }
 
 impl Default for RequestOptions {
@@ -216,6 +218,7 @@ impl Default for RequestOptions {
             place: None,
             replay_only: false,
             download: None,
+            inspection: None,
         }
     }
 }
@@ -1070,10 +1073,10 @@ impl NetClient {
                 return Err(NetError::UnsupportedScheme(url.scheme().to_string()));
             }
             let entry = place.map(|place| (place, number));
-            let observation = self
-                .config
+            let observation = options
                 .inspection
                 .as_ref()
+                .or(self.config.inspection.as_ref())
                 .map(|log| (log, Instant::now(), std::time::SystemTime::now()));
             let result = self
                 .send_once(&method, &url, &options, body.clone(), entry, observer)
@@ -1178,10 +1181,10 @@ impl NetClient {
         entry: Option<(crate::har::Place, usize)>,
         observer: Option<&StreamObserver<'_>>,
     ) -> Result<Hop, NetError> {
-        if self
-            .config
+        if options
             .inspection
             .as_ref()
+            .or(self.config.inspection.as_ref())
             .is_some_and(NetworkLog::offline)
         {
             return Err(NetError::Offline);
@@ -1394,7 +1397,7 @@ impl NetClient {
         // HTTP/1 framing includes the status line and final empty line.
         // Hyper exposes normalized field values, so this is an estimate.
         // Compressed HTTP/2 field block lengths are not exposed.
-        let header_len = if self.config.inspection.is_some()
+        let header_len = if (options.inspection.is_some() || self.config.inspection.is_some())
             && matches!(
                 parts.version,
                 http::Version::HTTP_10 | http::Version::HTTP_11

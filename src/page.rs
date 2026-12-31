@@ -290,12 +290,17 @@ impl Session {
                 }
             }
 
-            if !j.blocked("style") {
-                let preloads = read::all(&p.dom(), p.dom().document(), "link");
-                for (index, n) in preloads.into_iter().enumerate().take(64) {
-                    if p.dom().attr(n, "rel") != Some("preload") {
-                        continue;
-                    }
+            if !j.blocked("style") && p.dom().has_sheets() {
+                let preloads: Vec<(usize, catpaw_dom::NodeId)> = {
+                    let dom = p.dom();
+                    dom.descendants(dom.document())
+                        .filter(|&n| dom.is_html_element(n, "link"))
+                        .enumerate()
+                        .take(64)
+                        .filter(|&(_, n)| dom.attr(n, "rel") == Some("preload"))
+                        .collect()
+                };
+                for (index, n) in preloads {
                     if p.dom().attr(n, "as") != Some("style")
                         && p.eval(&format!("document.querySelectorAll('link')[{index}].as"))
                             .as_deref()

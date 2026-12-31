@@ -201,6 +201,23 @@ pub trait HostHooks {
         None
     }
 
+    /// Materializes a host-provided lazy global property onto `globalThis` when
+    /// absent from its own properties. Returns `Ok(true)` if inserted.
+    fn resolve_lazy_global(&self, _name: &JsString, _context: &mut Context) -> JsResult<bool> {
+        Ok(false)
+    }
+
+    /// Marks a host-provided lazy global property as deleted. Returns `true` if
+    /// `name` was a known lazy global.
+    fn delete_lazy_global(&self, _name: &JsString, _context: &mut Context) -> bool {
+        false
+    }
+
+    /// Lists all non-deleted host-provided lazy global property names.
+    fn lazy_global_keys(&self, _context: &mut Context) -> Vec<JsString> {
+        Vec::new()
+    }
+
     /// Gets the current UTC time of the host, in milliseconds since epoch.
     ///
     /// Defaults to using [`OffsetDateTime::now_utc`] on all targets,

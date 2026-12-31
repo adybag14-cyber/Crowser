@@ -3984,11 +3984,18 @@ impl Page {
         } else {
             None
         };
+        let plain_json = direct_values
+            && controller.is_some_and(|(_, opts)| {
+                opts.contains("\"byValue\":true") && !opts.contains("\"wait\":true")
+            });
+        let defer_mapper = cached.is_none()
+            && (direct_values || plain_json)
+            && !source.contains("JSON")
+            && !source.contains("Promise");
         let mut compiled = None;
         let result = boa.with_cx(|cx| {
-            let cb = if let Some(callback) = cached {
-                callback
-            } else {
+            let mut cb = cached;
+            if cb.is_none() && !defer_mapper {
                 let transform = cx
                     .script
                     .eval_script(mapper, "crowser:inspector", 1)
@@ -4000,8 +4007,8 @@ impl Page {
                 if controller.is_some() {
                     compiled = Some(callback.clone());
                 }
-                callback
-            };
+                cb = Some(callback);
+            }
             let saved = runtime.inspection_timeout.replace(timeout);
             let raw = cx.script.eval_script(source, url, 1);
             runtime.inspection_timeout.set(saved);
@@ -4026,6 +4033,26 @@ impl Page {
                 Err(catpaw_js::Exception::Value(v)) => (v, true),
                 Err(error) => return Err(cx.script.describe_exception(&error)),
             };
+            if plain_json && !thrown && matches!(&value, Value::Opaque(_)) {
+                return Ok(Ok(value));
+            }
+            let cb = match cb {
+                Some(callback) => callback,
+                None => {
+                    let transform = cx
+                        .script
+                        .eval_script(mapper, "crowser:inspector", 1)
+                        .map_err(|e| cx.script.describe_exception(&e))?;
+                    let callback = cx
+                        .script
+                        .as_callback(&transform)
+                        .ok_or("Missing result mapper")?;
+                    if controller.is_some() {
+                        compiled = Some(callback.clone());
+                    }
+                    callback
+                }
+            };
             if let Some((id, options)) = controller {
                 cx.script.call(
                     &cb,
@@ -4045,6 +4072,52 @@ impl Page {
             .map(Ok)
             .map_err(|e| cx.script.describe_exception(&e))
         });
+        let result = match result {
+            Ok(Ok(value)) if plain_json && matches!(&value, Value::Opaque(_)) => {
+                if let Some(encoded) = boa.try_serialize_plain_json(&value) {
+                    Ok(Ok(Value::String(encoded)))
+                } else {
+                    let existing_cb = compiled.clone().or_else(|| {
+                        boa.inspector_mapper
+                            .as_ref()
+                            .filter(|(p, _)| p == mapper)
+                            .map(|(_, f)| f.clone())
+                    });
+                    boa.with_cx(|cx| {
+                        let cb = if let Some(callback) = existing_cb {
+                            callback
+                        } else {
+                            let transform = cx
+                                .script
+                                .eval_script(mapper, "crowser:inspector", 1)
+                                .map_err(|e| cx.script.describe_exception(&e))?;
+                            let callback = cx
+                                .script
+                                .as_callback(&transform)
+                                .ok_or("Missing result mapper")?;
+                            compiled = Some(callback.clone());
+                            callback
+                        };
+                        let (id, options) = controller.expect("plain_json requires controller");
+                        cx.script
+                            .call(
+                                &cb,
+                                &Value::Undefined,
+                                &[
+                                    value,
+                                    Value::Bool(false),
+                                    Value::String(url.to_owned()),
+                                    Value::String(id.to_owned()),
+                                    Value::String(options.to_owned()),
+                                ],
+                            )
+                            .map(Ok)
+                            .map_err(|e| cx.script.describe_exception(&e))
+                    })
+                }
+            }
+            other => other,
+        };
         runtime.inspector_turn.set(previous);
         if let Some(callback) = compiled {
             boa.inspector_mapper = Some((mapper.to_owned(), callback));

@@ -10,6 +10,22 @@ use serde_json::{Value as V, json};
 use std::{collections::HashMap, time::Duration};
 use url::Url;
 
+#[derive(Clone, PartialEq, Eq)]
+struct DocClientKey {
+    thread: std::thread::ThreadId,
+    allow_private: bool,
+    user_agent: String,
+    accept_language: String,
+    timeout: Duration,
+}
+
+#[derive(Clone)]
+pub(crate) struct CachedDocClient {
+    key: DocClientKey,
+    client: std::sync::Arc<catpaw_net::NetClient>,
+    synced_jar: Option<String>,
+}
+
 #[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Session {
     pub private: bool,
@@ -19,6 +35,8 @@ pub struct Session {
     pub init: Vec<String>,
     #[serde(skip)]
     pub permissions: catpaw_web::permissions::Permissions,
+    #[serde(skip)]
+    pub(crate) doc_client: Option<CachedDocClient>,
 }
 #[derive(Clone)]
 pub struct Input {
@@ -250,11 +268,12 @@ fn local_stylesheet(root: &std::path::Path, url: &Url) -> catpaw_web::net::NetRe
 }
 
 fn document_request(
+    cache: &mut Option<CachedDocClient>,
     opt: &PageOptions,
     url: &Url,
-    request: RequestOptions,
+    mut request: RequestOptions,
     stop: Option<&std::sync::atomic::AtomicBool>,
-) -> Result<(catpaw_net::Response, String)> {
+) -> Result<(catpaw_net::Response, Option<String>)> {
     thread_local! {
         static IO:std::io::Result<tokio::runtime::Runtime>=tokio::runtime::Builder::new_current_thread().enable_all().build();
     }
@@ -263,7 +282,51 @@ fn document_request(
             .as_ref()
             .map_err(|e| anyhow!("internal: starting document transport: {e}"))?;
         io.block_on(async {
-            let client = catpaw_net::NetClient::new(opt.net.clone()).map_err(net_err)?;
+            let cacheable = opt.net.proxy.http.is_none()
+                && opt.net.proxy.https.is_none()
+                && opt.net.bot_auth.is_none()
+                && opt.net.recording.is_none();
+            let client = if cacheable {
+                let key = DocClientKey {
+                    thread: std::thread::current().id(),
+                    allow_private: opt.net.allow_private_network,
+                    user_agent: opt.net.user_agent.clone(),
+                    accept_language: opt.net.accept_language.clone(),
+                    timeout: opt.net.timeout,
+                };
+                let entry = match &mut *cache {
+                    Some(existing) if existing.key == key => existing,
+                    slot => {
+                        let mut cfg = opt.net.clone();
+                        cfg.cookies_json = None;
+                        cfg.inspection = None;
+                        let created = std::sync::Arc::new(
+                            catpaw_net::NetClient::new(cfg).map_err(net_err)?,
+                        );
+                        slot.insert(CachedDocClient {
+                            key,
+                            client: created,
+                            synced_jar: None,
+                        })
+                    }
+                };
+                if entry.synced_jar != opt.net.cookies_json {
+                    entry.client.cookies().clear();
+                    if let Some(json) = &opt.net.cookies_json {
+                        entry
+                            .client
+                            .cookies()
+                            .load_json(json)
+                            .map_err(|e| anyhow!("bad_url: cookie file: {e}"))?;
+                    }
+                    entry.synced_jar = opt.net.cookies_json.clone();
+                }
+                request.inspection = opt.net.inspection.clone();
+                entry.client.clone()
+            } else {
+                std::sync::Arc::new(catpaw_net::NetClient::new(opt.net.clone()).map_err(net_err)?)
+            };
+            let had_cookies = opt.net.cookies_json.is_some();
             let pending = client.request(Method::GET, url, request);
             // Keep one transport future across timeout checks. Dropping it
             // cancels the outstanding read when the owning session closes.
@@ -293,7 +356,19 @@ fn document_request(
                     net_err(e)
                 }
             })?;
-            Ok((response, client.cookies().to_json()))
+            let has_set_cookie = response.headers.contains_key(http::header::SET_COOKIE);
+            let jar = if had_cookies || has_set_cookie {
+                let s = client.cookies().to_json();
+                if let Some(entry) = cache.as_mut()
+                    && std::sync::Arc::ptr_eq(&entry.client, &client)
+                {
+                    entry.synced_jar = Some(s.clone());
+                }
+                Some(s)
+            } else {
+                None
+            };
+            Ok((response, jar))
         })
     })
 }
@@ -502,9 +577,16 @@ impl Session {
                             .headers
                             .insert(http::header::AUTHORIZATION, header.clone());
                     }
-                    let (resp, jar) =
-                        document_request(opt, &url, request, j.navigation_cancel.as_deref())?;
-                    self.jar = Some(jar);
+                    let (resp, jar) = document_request(
+                        &mut self.doc_client,
+                        opt,
+                        &url,
+                        request,
+                        j.navigation_cancel.as_deref(),
+                    )?;
+                    if jar.is_some() {
+                        self.jar = jar;
+                    }
                     opt.net.cookies_json = self.jar.clone();
                     status = resp.status.as_u16();
                     url = resp.url.clone();

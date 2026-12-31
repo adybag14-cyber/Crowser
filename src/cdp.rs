@@ -399,17 +399,24 @@ impl Connection {
         }
         Ok(())
     }
+    fn network_enabled(&self) -> bool {
+        self.tracing.is_some() || self.enabled.contains(&format!("{}:network", self.sid))
+    }
     fn lifecycle(&mut self, loader: &str, name: &str) {
-        self.event("Page.lifecycleEvent",json!({"frameId":self.b.current,"loaderId":loader,"name":name,"timestamp":self.timestamp()}));
+        if self.enabled.contains(&format!("{}:lifecycle", self.sid)) {
+            self.event("Page.lifecycleEvent",json!({"frameId":self.b.current,"loaderId":loader,"name":name,"timestamp":self.timestamp()}));
+        }
     }
     fn started(&mut self, url: &str) -> Result<(String, String)> {
         let frame = self.b.current.clone();
         let loader = self.b.id("load-");
         self.loaders.insert(frame.clone(), loader.clone());
         self.event("Page.frameStartedLoading", json!({"frameId":frame}));
-        let ts = self.timestamp();
-        let req = json!({"url":url,"method":"GET","headers":self.b.config.headers,"initialPriority":"VeryHigh","referrerPolicy":"strict-origin-when-cross-origin"});
-        self.event("Network.requestWillBeSent",json!({"requestId":loader,"loaderId":loader,"frameId":frame,"documentURL":url,"request":req,"timestamp":ts,"wallTime":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs_f64(),"initiator":{"type":"other"},"type":"Document","redirectHasExtraInfo":false}));
+        if self.network_enabled() {
+            let ts = self.timestamp();
+            let req = json!({"url":url,"method":"GET","headers":self.b.config.headers,"initialPriority":"VeryHigh","referrerPolicy":"strict-origin-when-cross-origin"});
+            self.event("Network.requestWillBeSent",json!({"requestId":loader,"loaderId":loader,"frameId":frame,"documentURL":url,"request":req,"timestamp":ts,"wallTime":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs_f64(),"initiator":{"type":"other"},"type":"Document","redirectHasExtraInfo":false}));
+        }
         Ok((frame, loader))
     }
     fn navigate(&mut self, url: &str, html: Option<String>) -> Result<V> {
@@ -443,8 +450,11 @@ impl Connection {
         self.finished(frame, loader, result)
     }
     fn finished(&mut self, frame: String, loader: String, result: Result<()>) -> Result<V> {
+        let net_on = self.network_enabled();
         if let Err(e) = result {
-            self.event("Network.loadingFailed",json!({"requestId":loader,"timestamp":self.timestamp(),"type":"Document","errorText":e.to_string()}));
+            if net_on {
+                self.event("Network.loadingFailed",json!({"requestId":loader,"timestamp":self.timestamp(),"type":"Document","errorText":e.to_string()}));
+            }
             self.event("Page.frameStoppedLoading", json!({"frameId":frame}));
             return Ok(json!({"frameId":frame,"loaderId":loader,"errorText":e.to_string()}));
         }
@@ -452,26 +462,32 @@ impl Connection {
             self.apply_device()?;
         }
         let mut traffic = self.take_network();
-        let document = self.navigation_network(&loader, &mut traffic);
-        let t = self.b.tab()?;
-        let source = if let Some(raw) = &t.source {
-            raw.clone()
-        } else {
-            t.read("html", &self.b.config)?
-                .as_str()
-                .unwrap_or_default()
-                .into()
-        };
-        let len = source.len();
-        if self.responses.len() >= 16 {
-            self.responses.clear()
+        let mut doc_len = 0usize;
+        if net_on {
+            let document = self.navigation_network(&loader, &mut traffic);
+            let t = self.b.tab()?;
+            let source = if let Some(raw) = &t.source {
+                raw.clone()
+            } else {
+                t.read("html", &self.b.config)?
+                    .as_str()
+                    .unwrap_or_default()
+                    .into()
+            };
+            let len = source.len();
+            if self.responses.len() >= 16 {
+                self.responses.clear()
+            }
+            self.responses.insert(loader.clone(), source);
+            let resp = json!({"url":t.url.as_str(),"status":t.status,"statusText":http::StatusCode::from_u16(t.status).ok().and_then(|s|s.canonical_reason()).unwrap_or("OK"),"headers":t.headers,"mimeType":"text/html","charset":"utf-8","connectionReused":false,"connectionId":1,"encodedDataLength":len,"securityState":"neutral","protocol":"http/1.1"});
+            let (resp, len) = document.unwrap_or((resp, len));
+            doc_len = len;
+            self.event("Network.responseReceived",json!({"requestId":loader,"loaderId":loader,"frameId":frame,"timestamp":self.timestamp(),"type":"Document","response":resp,"hasExtraInfo":false}));
         }
-        self.responses.insert(loader.clone(), source);
-        let resp = json!({"url":t.url.as_str(),"status":t.status,"statusText":http::StatusCode::from_u16(t.status).ok().and_then(|s|s.canonical_reason()).unwrap_or("OK"),"headers":t.headers,"mimeType":"text/html","charset":"utf-8","connectionReused":false,"connectionId":1,"encodedDataLength":len,"securityState":"neutral","protocol":"http/1.1"});
-        let (resp, len) = document.unwrap_or((resp, len));
-        self.event("Network.responseReceived",json!({"requestId":loader,"loaderId":loader,"frameId":frame,"timestamp":self.timestamp(),"type":"Document","response":resp,"hasExtraInfo":false}));
         self.reset_scopes();
-        self.event("Runtime.executionContextsCleared", json!({}));
+        if self.runtimes.contains(&self.sid) {
+            self.event("Runtime.executionContextsCleared", json!({}));
+        }
         self.lifecycle(&loader, "init");
         self.event(
             "Page.frameNavigated",
@@ -479,6 +495,7 @@ impl Connection {
         );
         let children = self.children()?;
         self.remember_children(children.clone());
+        let lifecycle_on = self.enabled.contains(&format!("{}:lifecycle", self.sid));
         for child in children {
             self.event(
                 "Page.frameAttached",
@@ -488,19 +505,23 @@ impl Connection {
                 "Page.frameNavigated",
                 json!({"frame":child,"type":"Navigation"}),
             );
-            for name in ["init", "DOMContentLoaded", "load", "networkIdle"] {
-                self.event("Page.lifecycleEvent",json!({"frameId":child["id"],"loaderId":child["loaderId"],"name":name,"timestamp":self.timestamp()}));
+            if lifecycle_on {
+                for name in ["init", "DOMContentLoaded", "load", "networkIdle"] {
+                    self.event("Page.lifecycleEvent",json!({"frameId":child["id"],"loaderId":child["loaderId"],"name":name,"timestamp":self.timestamp()}));
+                }
             }
             self.event("Page.frameStoppedLoading", json!({"frameId":child["id"]}));
         }
         if self.runtimes.contains(&self.sid) {
             self.contexts()?
         }
-        self.resource_events(traffic);
-        self.event(
-            "Network.loadingFinished",
-            json!({"requestId":loader,"timestamp":self.timestamp(),"encodedDataLength":len}),
-        );
+        if net_on {
+            self.resource_events(traffic);
+            self.event(
+                "Network.loadingFinished",
+                json!({"requestId":loader,"timestamp":self.timestamp(),"encodedDataLength":doc_len}),
+            );
+        }
         self.event(
             "Page.domContentEventFired",
             json!({"timestamp":self.timestamp()}),
@@ -509,10 +530,12 @@ impl Connection {
         if !self.pause_load(&frame, &loader) {
             self.finish_load(&frame, &loader);
         }
-        self.root(
-            "Target.targetInfoChanged",
-            json!({"targetInfo":self.info(&frame)}),
-        );
+        if self.discover {
+            self.root(
+                "Target.targetInfoChanged",
+                json!({"targetInfo":self.info(&frame)}),
+            );
+        }
         Ok(json!({"frameId":frame,"loaderId":loader,"isDownload":false}))
     }
     fn finish_load(&mut self, frame: &str, loader: &str) {
@@ -1245,14 +1268,20 @@ impl Connection {
                 let url = self.b.tab()?.url.to_string();
                 return self.navigate(&url, Some(s("html").into()));
             }
-            "Page.setLifecycleEventsEnabled" if p["enabled"] == true => {
-                let id = self
-                    .loaders
-                    .get(&self.b.current)
-                    .cloned()
-                    .unwrap_or_else(|| self.b.current.clone());
-                for name in ["init", "DOMContentLoaded", "load", "networkIdle"] {
-                    self.lifecycle(&id, name)
+            "Page.setLifecycleEventsEnabled" => {
+                let key = format!("{}:lifecycle", self.sid);
+                if p["enabled"] == true {
+                    self.enabled.insert(key);
+                    let id = self
+                        .loaders
+                        .get(&self.b.current)
+                        .cloned()
+                        .unwrap_or_else(|| self.b.current.clone());
+                    for name in ["init", "DOMContentLoaded", "load", "networkIdle"] {
+                        self.lifecycle(&id, name)
+                    }
+                } else {
+                    self.enabled.remove(&key);
                 }
             }
             "Page.createIsolatedWorld" => {
@@ -1607,6 +1636,8 @@ impl Connection {
 }
 /// Called only on the owning controller thread between script invocations.
 fn collect_quiescent_heap() {
+    catpaw_paint::clear_caches();
+    crate::capture::clear_caches();
     boa_engine::gc::collect_after_discard();
     #[cfg(target_os = "linux")]
     mimalloc::collect(true);
@@ -2330,7 +2361,6 @@ impl Connection {
             | "WebMCP.enable"
             | "WebMCP.disable"
             | "Page.bringToFront"
-            | "Page.setLifecycleEventsEnabled"
             | "Network.setCacheDisabled"
             | "Network.setBypassServiceWorker"
             | "Network.clearBrowserCache"

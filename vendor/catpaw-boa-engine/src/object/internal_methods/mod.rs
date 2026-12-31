@@ -635,7 +635,18 @@ pub(crate) fn ordinary_get_own_property(
     // 7. Set D.[[Enumerable]] to the value of X's [[Enumerable]] attribute.
     // 8. Set D.[[Configurable]] to the value of X's [[Configurable]] attribute.
     // 9. Return D.
-    Ok(obj.borrow().properties.get_with_slot(key, context.slot()))
+    if let Some(desc) = obj.borrow().properties.get_with_slot(key, context.slot()) {
+        return Ok(Some(desc));
+    }
+    if JsObject::equals(obj, &context.global_object())
+        && let PropertyKey::String(name) = key
+    {
+        let hooks = context.host_hooks();
+        if hooks.resolve_lazy_global(name, context)? {
+            return Ok(obj.borrow().properties.get_with_slot(key, context.slot()));
+        }
+    }
+    Ok(None)
 }
 
 /// Abstract operation `OrdinaryDefineOwnProperty`.
@@ -1032,6 +1043,16 @@ pub(crate) fn ordinary_delete(
     context: &mut InternalMethodPropertyContext<'_>,
 ) -> JsResult<bool> {
     // 1. Assert: IsPropertyKey(P) is true.
+    let is_global = JsObject::equals(obj, &context.global_object());
+    if is_global
+        && let PropertyKey::String(name) = key
+        && !obj.borrow().properties.contains_key(key)
+    {
+        let hooks = context.host_hooks();
+        if hooks.delete_lazy_global(name, context) {
+            return Ok(true);
+        }
+    }
     Ok(
         // 2. Let desc be ? O.[[GetOwnProperty]](P).
         match obj.__get_own_property__(key, context)? {
@@ -1039,6 +1060,10 @@ pub(crate) fn ordinary_delete(
             Some(desc) if desc.expect_configurable() => {
                 // a. Remove the own property with name P from O.
                 obj.borrow_mut().remove(key);
+                if is_global && let PropertyKey::String(name) = key {
+                    let hooks = context.host_hooks();
+                    hooks.delete_lazy_global(name, context);
+                }
                 // b. Return true.
                 true
             }
@@ -1059,7 +1084,7 @@ pub(crate) fn ordinary_delete(
 #[allow(clippy::unnecessary_wraps)]
 pub(crate) fn ordinary_own_property_keys(
     obj: &JsObject,
-    _context: &mut Context,
+    context: &mut Context,
 ) -> JsResult<Vec<PropertyKey>> {
     // 1. Let keys be a new empty List.
     let mut keys = Vec::new();
@@ -1080,6 +1105,20 @@ pub(crate) fn ordinary_own_property_keys(
     // 4. For each own property key P of O such that Type(P) is Symbol, in ascending chronological order of property creation, do
     //     a. Add P as the last element of keys.
     keys.extend(obj.borrow().properties.shape.keys());
+
+    if JsObject::equals(obj, &context.global_object()) {
+        let hooks = context.host_hooks();
+        let lazy = hooks.lazy_global_keys(context);
+        if !lazy.is_empty() {
+            let props = obj.borrow();
+            for name in lazy {
+                let key = PropertyKey::String(name);
+                if !props.properties.contains_key(&key) {
+                    keys.push(key);
+                }
+            }
+        }
+    }
 
     // 5. Return keys.
     Ok(keys)

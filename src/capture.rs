@@ -566,17 +566,48 @@ fn write_png_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
     out.extend_from_slice(&crc.sum().to_be_bytes());
 }
 
+thread_local! {
+    static PNG_COMPRESS: std::cell::RefCell<Option<flate2::Compress>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) fn clear_caches() {
+    PNG_COMPRESS.with(|c| *c.borrow_mut() = None);
+}
+
+fn zlib_compress(input: &[u8]) -> Result<Vec<u8>> {
+    PNG_COMPRESS.with(|slot| {
+        let mut guard = slot.borrow_mut();
+        let comp = guard.get_or_insert_with(|| flate2::Compress::new(flate2::Compression::new(2), true));
+        comp.reset();
+        let mut out = Vec::with_capacity((input.len() / 16).clamp(4096, 262_144));
+        loop {
+            let before_in = comp.total_in() as usize;
+            let status = comp
+                .compress_vec(&input[before_in..], &mut out, flate2::FlushCompress::Finish)
+                .map_err(|e| anyhow::anyhow!("png compress: {e}"))?;
+            match status {
+                flate2::Status::StreamEnd => break,
+                flate2::Status::Ok | flate2::Status::BufError => {
+                    let grow = out.capacity().clamp(8192, 262_144);
+                    out.reserve(grow);
+                }
+            }
+        }
+        Ok(out)
+    })
+}
+
 fn encode_png(img: RgbaImage, transparent: bool) -> Result<Vec<u8>> {
-    use std::io::Write;
     let (width, height) = img.dimensions();
     let w = width as usize;
     let h = height as usize;
     let mut raw = img.into_raw();
-    let mut z = flate2::write::ZlibEncoder::new(
-        Vec::with_capacity((w * h / 16).clamp(4096, 262_144)),
-        flate2::Compression::new(2),
-    );
-    if transparent {
+    let idat = if transparent {
+        use std::io::Write;
+        let mut z = flate2::write::ZlibEncoder::new(
+            Vec::with_capacity((w * h / 16).clamp(4096, 262_144)),
+            flate2::Compression::new(2),
+        );
         let stride = w * 4;
         let mut filtered = vec![0u8; stride + 1];
         for y in 0..h {
@@ -593,15 +624,23 @@ fn encode_png(img: RgbaImage, transparent: bool) -> Result<Vec<u8>> {
                 z.write_all(&filtered)?;
             }
         }
+        z.finish()?
     } else if w > 0 && h > 0 {
         let src_stride = w * 4;
         let rgb_stride = w * 3;
         let out_stride = rgb_stride + 1;
+        let mut prev_rgba = vec![0u8; src_stride];
         let mut prev = vec![0u8; rgb_stride];
         let mut cur = vec![0u8; rgb_stride];
         for y in 0..h {
             let src_off = y * src_stride;
             let dst_off = y * out_stride;
+            if y > 0 && raw[src_off..src_off + src_stride] == prev_rgba[..] {
+                raw[dst_off] = 2;
+                raw[dst_off + 1..dst_off + out_stride].fill(0);
+                continue;
+            }
+            prev_rgba.copy_from_slice(&raw[src_off..src_off + src_stride]);
             // out_stride (3w + 1) <= src_stride (4w) for all w >= 1, so writing
             // filtered row y into raw[dst_off..dst_off + out_stride] never
             // overlaps unread source rows y..h.
@@ -609,7 +648,7 @@ fn encode_png(img: RgbaImage, transparent: bool) -> Result<Vec<u8>> {
                 .as_chunks_mut::<3>()
                 .0
                 .iter_mut()
-                .zip(raw[src_off..src_off + src_stride].as_chunks::<4>().0.iter())
+                .zip(prev_rgba.as_chunks::<4>().0.iter())
             {
                 dst[0] = px[0];
                 dst[1] = px[1];
@@ -618,6 +657,9 @@ fn encode_png(img: RgbaImage, transparent: bool) -> Result<Vec<u8>> {
             if y == 0 {
                 raw[dst_off] = 0;
                 raw[dst_off + 1..dst_off + out_stride].copy_from_slice(&cur);
+            } else if cur == prev {
+                raw[dst_off] = 2;
+                raw[dst_off + 1..dst_off + out_stride].fill(0);
             } else {
                 raw[dst_off] = 2;
                 for ((dst, &c), &p) in raw[dst_off + 1..dst_off + out_stride]
@@ -630,9 +672,11 @@ fn encode_png(img: RgbaImage, transparent: bool) -> Result<Vec<u8>> {
             }
             std::mem::swap(&mut prev, &mut cur);
         }
-        z.write_all(&raw[..h * out_stride])?;
-    }
-    let idat = z.finish()?;
+        zlib_compress(&raw[..h * out_stride])?
+    } else {
+        zlib_compress(&[])?
+    };
+    catpaw_paint::recycle_pixel_buffer(raw);
     let mut bytes = Vec::with_capacity(idat.len() + 64);
     bytes.extend_from_slice(b"\x89PNG\r\n\x1a\n");
     let mut ihdr = [0u8; 13];

@@ -15,8 +15,166 @@
 //! the size of the output serves them all: opaque, with a clip cut into it
 //! only around a draw that crosses the clip's edge.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+
+/// Fast non-cryptographic hasher for internal glyph/outline caches.
+#[derive(Default)]
+struct FastHasher(u64);
+
+impl std::hash::Hasher for FastHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        let mut h = self.0;
+        for &b in bytes {
+            h = (h.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517cc1b727220a95);
+        }
+        self.0 = h;
+    }
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(0x517cc1b727220a95);
+    }
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(0x517cc1b727220a95);
+    }
+    #[inline]
+    fn write_u8(&mut self, i: u8) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(0x517cc1b727220a95);
+    }
+}
+
+type FastMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<FastHasher>>;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct GlyphMaskKey {
+    font_id: u64,
+    font_index: u32,
+    glyph: u32,
+    size_bits: u32,
+    scale_bits: u32,
+    sub_xy: u8,
+}
+
+struct CachedGlyphMask {
+    left: i32,
+    top: i32,
+    width: u32,
+    height: u32,
+    alpha: Box<[u8]>,
+}
+
+const MAX_CACHED_GLYPH_MASKS: usize = 4096;
+
+thread_local! {
+    static GLYPH_MASKS: RefCell<FastMap<GlyphMaskKey, Option<Rc<CachedGlyphMask>>>> =
+        RefCell::new(FastMap::default());
+}
+
+fn blit_glyph_mask(
+    pixmap: &mut Pixmap,
+    mask: &CachedGlyphMask,
+    dx: i32,
+    dy: i32,
+    color: Rgba,
+) {
+    let pw = pixmap.width() as i32;
+    let ph = pixmap.height() as i32;
+    let mw = mask.width as i32;
+    let mh = mask.height as i32;
+    let x0 = dx.max(0);
+    let y0 = dy.max(0);
+    let x1 = (dx + mw).min(pw);
+    let y1 = (dy + mh).min(ph);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let [rf, gf, bf, af] = color.0;
+    let r = (rf.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+    let g = (gf.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+    let b = (bf.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+    let a = (af.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+    if a == 0 {
+        return;
+    }
+    let stride = pixmap.width() as usize * 4;
+    let m_stride = mask.width as usize;
+    let dst = pixmap.data_mut();
+    let src = &mask.alpha;
+    let sx0 = (x0 - dx) as usize;
+    let cols = (x1 - x0) as usize;
+    if a == 255 && r == 0 && g == 0 && b == 0 {
+        // Ultra-fast path for opaque black text (the dominant case).
+        for y in y0..y1 {
+            let sy = (y - dy) as usize;
+            let srow = &src[sy * m_stride + sx0..sy * m_stride + sx0 + cols];
+            let drow = &mut dst[y as usize * stride + x0 as usize * 4
+                ..y as usize * stride + x1 as usize * 4];
+            for (cov, px) in srow.iter().copied().zip(drow.chunks_exact_mut(4)) {
+                if cov == 0 {
+                    continue;
+                }
+                if cov == 255 {
+                    px[0] = 0;
+                    px[1] = 0;
+                    px[2] = 0;
+                    px[3] = 255;
+                } else {
+                    let inv = 255 - u32::from(cov);
+                    px[0] = ((u32::from(px[0]) * inv + 127) / 255) as u8;
+                    px[1] = ((u32::from(px[1]) * inv + 127) / 255) as u8;
+                    px[2] = ((u32::from(px[2]) * inv + 127) / 255) as u8;
+                    if px[3] != 255 {
+                        px[3] = (u32::from(cov) + (u32::from(px[3]) * inv + 127) / 255).min(255)
+                            as u8;
+                    }
+                }
+            }
+        }
+        return;
+    }
+    let (ru, gu, bu, au) = (u32::from(r), u32::from(g), u32::from(b), u32::from(a));
+    for y in y0..y1 {
+        let sy = (y - dy) as usize;
+        let srow = &src[sy * m_stride + sx0..sy * m_stride + sx0 + cols];
+        let drow = &mut dst
+            [y as usize * stride + x0 as usize * 4..y as usize * stride + x1 as usize * 4];
+        for (cov, px) in srow.iter().copied().zip(drow.chunks_exact_mut(4)) {
+            if cov == 0 {
+                continue;
+            }
+            let ea = if a == 255 {
+                u32::from(cov)
+            } else {
+                (au * u32::from(cov) + 127) / 255
+            };
+            if ea == 0 {
+                continue;
+            }
+            if ea == 255 {
+                px[0] = r;
+                px[1] = g;
+                px[2] = b;
+                px[3] = 255;
+            } else {
+                let inv = 255 - ea;
+                let sr = (ru * ea + 127) / 255;
+                let sg = (gu * ea + 127) / 255;
+                let sb = (bu * ea + 127) / 255;
+                px[0] = (sr + (u32::from(px[0]) * inv + 127) / 255).min(255) as u8;
+                px[1] = (sg + (u32::from(px[1]) * inv + 127) / 255).min(255) as u8;
+                px[2] = (sb + (u32::from(px[2]) * inv + 127) / 255).min(255) as u8;
+                px[3] = (ea + (u32::from(px[3]) * inv + 127) / 255).min(255) as u8;
+            }
+        }
+    }
+}
 
 use catpaw_dom::{Dom, NodeId};
 use catpaw_layout::{BoxId, BoxKind, LayoutTree, Rect};
@@ -254,6 +412,30 @@ pub fn transition_layer(
     paint_surface(tree, dom, options, content, true, Some(layer)).0
 }
 
+thread_local! {
+    static PIXEL_BUF: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Returns a pixel buffer to the current thread's reuse slot so repeated
+/// captures avoid repeated large-page faults.
+pub fn recycle_pixel_buffer(mut buf: Vec<u8>) {
+    if buf.capacity() <= 8 * 1024 * 1024 {
+        buf.clear();
+        PIXEL_BUF.with(|slot| {
+            let mut current = slot.borrow_mut();
+            if buf.capacity() > current.capacity() || current.is_empty() {
+                *current = buf;
+            }
+        });
+    }
+}
+
+/// Releases thread-local rasterizer caches when a browser goes idle.
+pub fn clear_caches() {
+    GLYPH_MASKS.with(|c| c.borrow_mut().clear());
+    PIXEL_BUF.with(|c| *c.borrow_mut() = Vec::new());
+}
+
 fn paint_surface(
     tree: &LayoutTree,
     dom: &Dom,
@@ -264,11 +446,26 @@ fn paint_surface(
 ) -> (Pixmap, Stats) {
     let width = ((options.width as f32) * options.scale).round().max(1.0) as u32;
     let height = ((options.height as f32) * options.scale).round().max(1.0) as u32;
-    let mut pixmap = Pixmap::new(width, height).expect("a non-empty pixmap");
     let transparent = embedded || tree.needs_transparent_backdrop();
-    if !transparent {
-        pixmap.fill(tiny_skia::Color::WHITE);
-    }
+    let size = tiny_skia::IntSize::from_wh(width, height).expect("a non-empty pixmap");
+    let len = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(4))
+        .expect("pixmap byte size");
+    let fill_byte = if !transparent { 255u8 } else { 0u8 };
+    let mut buf = PIXEL_BUF.with(|slot| {
+        let mut current = slot.borrow_mut();
+        if current.capacity() >= len
+            && current.capacity() <= len.saturating_mul(2).max(2 * 1024 * 1024)
+        {
+            std::mem::take(&mut *current)
+        } else {
+            Vec::new()
+        }
+    });
+    buf.clear();
+    buf.resize(len, fill_byte);
+    let mut pixmap = Pixmap::from_vec(buf, size).expect("a non-empty pixmap");
     let subtree = layer.as_ref().and_then(|l| l.owner);
     let mut painter = Painter {
         layer,
@@ -313,7 +510,7 @@ fn paint_surface(
             && tree.local_projection(root).is_none()
             && u64::from(width) * u64::from(height) <= 32 * 1024 * 1024;
         if !in_group {
-            painter.paint_canvas();
+            painter.paint_canvas(!transparent);
         }
         painter.paint_box(root);
     }
@@ -668,13 +865,50 @@ impl Painter<'_> {
         let Some(rect) = tiny_skia::Rect::from_xywh(rect.x, rect.y, rect.width, rect.height) else {
             return;
         };
+        if color.0[3] >= 1.0
+            && rect.left().fract() == 0.0
+            && rect.top().fract() == 0.0
+            && rect.right().fract() == 0.0
+            && rect.bottom().fract() == 0.0
+        {
+            let w = self.pixmap.width() as i32;
+            let h = self.pixmap.height() as i32;
+            let x0 = (rect.left() as i32).clamp(0, w) as usize;
+            let y0 = (rect.top() as i32).clamp(0, h) as usize;
+            let x1 = (rect.right() as i32).clamp(0, w) as usize;
+            let y1 = (rect.bottom() as i32).clamp(0, h) as usize;
+            if x0 < x1 && y0 < y1 {
+                let c = tiny_skia::Color::from_rgba(
+                    color.0[0].clamp(0.0, 1.0),
+                    color.0[1].clamp(0.0, 1.0),
+                    color.0[2].clamp(0.0, 1.0),
+                    1.0,
+                )
+                .expect("components in range")
+                .to_color_u8();
+                let px = tiny_skia::PremultipliedColorU8::from_rgba(
+                    c.red(),
+                    c.green(),
+                    c.blue(),
+                    255,
+                )
+                .expect("opaque pixel");
+                let stride = self.pixmap.width() as usize;
+                let pixels = self.pixmap.pixels_mut();
+                for y in y0..y1 {
+                    let row = y * stride;
+                    pixels[row + x0..row + x1].fill(px);
+                }
+            }
+            return;
+        }
         self.pixmap
             .fill_rect(rect, &color.paint(), Transform::identity(), None);
     }
 
     /// Propagate the complete background to the canvas. The painting
     /// area covers the canvas, but sizing and offsets use the root box.
-    fn paint_canvas(&mut self) {
+    fn paint_canvas(&mut self, already_white: bool) {
         use style::values::computed::image::Image;
         let Some(root) = self.tree.root() else {
             return;
@@ -710,7 +944,13 @@ impl Painter<'_> {
             self.pixmap.height() as f32,
         );
         let color = background_color(style);
-        if !color.is_transparent() {
+        if !color.is_transparent()
+            && !(already_white
+                && color.0[0] >= 1.0
+                && color.0[1] >= 1.0
+                && color.0[2] >= 1.0
+                && color.0[3] >= 1.0)
+        {
             self.fill_rect(area, color);
         }
         if style
@@ -1082,7 +1322,7 @@ impl Painter<'_> {
                 .as_ref()
                 .is_none_or(|layer| layer.owner.is_none())
         {
-            self.paint_canvas();
+            self.paint_canvas(false);
         }
         self.paint_subtree(id);
         std::mem::swap(&mut layer, self.pixmap);
@@ -1722,7 +1962,129 @@ impl Painter<'_> {
                     };
                     let coords = run.run().normalized_coords();
                     let paint = color.paint();
+                    let use_mask_cache = !vertical
+                        && !face.layered
+                        && coords.is_empty()
+                        && size * scale > 0.0
+                        && size * scale <= 96.0;
                     for glyph in run.positioned_glyphs() {
+                        if use_mask_cache {
+                            let tx = origin_x + glyph.x * scale;
+                            let ty = (origin_y + (glyph.y - metrics.ascent) * scale).round()
+                                + metrics.ascent * scale;
+                            let mut ix = tx.floor() as i32;
+                            let mut sub_x = ((tx - ix as f32) * 4.0).round() as u8;
+                            if sub_x >= 4 {
+                                sub_x = 0;
+                                ix += 1;
+                            }
+                            let mut iy = ty.floor() as i32;
+                            let mut sub_y = ((ty - iy as f32) * 4.0).round() as u8;
+                            if sub_y >= 4 {
+                                sub_y = 0;
+                                iy += 1;
+                            }
+                            let mask_key = GlyphMaskKey {
+                                font_id: font.data.id(),
+                                font_index: font.index,
+                                glyph: glyph.id,
+                                size_bits: size.to_bits(),
+                                scale_bits: scale.to_bits(),
+                                sub_xy: (sub_x << 2) | sub_y,
+                            };
+                            let cached = GLYPH_MASKS.with(|c| c.borrow().get(&mask_key).cloned());
+                            let entry = match cached {
+                                Some(hit) => hit,
+                                None => {
+                                    let built = self.glyph_path(font, glyph.id, size, coords).and_then(
+                                        |path| {
+                                            let sx = f32::from(sub_x) * 0.25;
+                                            let sy = f32::from(sub_y) * 0.25;
+                                            let pb = path.bounds();
+                                            let min_x = (pb.left() * scale + sx).floor() as i32 - 1;
+                                            let min_y = (pb.top() * scale + sy).floor() as i32 - 1;
+                                            let max_x = (pb.right() * scale + sx).ceil() as i32 + 1;
+                                            let max_y =
+                                                (pb.bottom() * scale + sy).ceil() as i32 + 1;
+                                            let w = (max_x - min_x).max(0) as u32;
+                                            let h = (max_y - min_y).max(0) as u32;
+                                            if w == 0 || h == 0 || w > 192 || h > 192 {
+                                                return None;
+                                            }
+                                            let mut m = Mask::new(w, h)?;
+                                            let tr = Transform::from_translate(
+                                                sx - min_x as f32,
+                                                sy - min_y as f32,
+                                            )
+                                            .pre_scale(scale, scale);
+                                            m.fill_path(&path, FillRule::Winding, true, tr);
+                                            Some(Rc::new(CachedGlyphMask {
+                                                left: min_x,
+                                                top: min_y,
+                                                width: w,
+                                                height: h,
+                                                alpha: m.take().into_boxed_slice(),
+                                            }))
+                                        },
+                                    );
+                                    GLYPH_MASKS.with(|c| {
+                                        let mut map = c.borrow_mut();
+                                        if map.len() >= MAX_CACHED_GLYPH_MASKS {
+                                            map.clear();
+                                        }
+                                        map.insert(mask_key, built.clone());
+                                    });
+                                    built
+                                }
+                            };
+                            if let Some(mask) = entry {
+                                let dst_x = ix + mask.left;
+                                let dst_y = iy + mask.top;
+                                let bounds = [
+                                    dst_x as f32,
+                                    dst_y as f32,
+                                    (dst_x + mask.width as i32) as f32,
+                                    (dst_y + mask.height as i32) as f32,
+                                ];
+                                match self.reach(bounds) {
+                                    Reach::Nowhere => {
+                                        self.stats.culled += 1;
+                                        continue;
+                                    }
+                                    Reach::Whole => {
+                                        let glyph_color = if highlights.is_empty() {
+                                            color
+                                        } else {
+                                            let inline = glyph.x + glyph.advance * 0.5;
+                                            let block =
+                                                glyph.y + (metrics.descent - metrics.ascent) * 0.5;
+                                            highlights
+                                                .iter()
+                                                .rev()
+                                                .find(|h| {
+                                                    h.owner == id
+                                                        && h.node == node
+                                                        && h.rect.contains(
+                                                            origin.x + dx + inline,
+                                                            origin.y + dy + block,
+                                                        )
+                                                })
+                                                .map_or(color, |m| m.foreground)
+                                        };
+                                        blit_glyph_mask(
+                                            self.pixmap,
+                                            &mask,
+                                            dst_x,
+                                            dst_y,
+                                            glyph_color,
+                                        );
+                                        self.stats.drawn += 1;
+                                        continue;
+                                    }
+                                    Reach::ClipEdge(_, _) => {}
+                                }
+                            }
+                        }
                         for (outline, tint) in color_glyph::outlines(colors.as_ref(), glyph.id) {
                             let Some(path) = self.glyph_path(font, outline, size, coords) else {
                                 continue;

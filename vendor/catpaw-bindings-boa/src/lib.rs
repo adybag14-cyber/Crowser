@@ -81,6 +81,26 @@ fn offset_time_zone(minutes: i32) -> Option<String> {
 }
 
 impl HostHooks for Hooks {
+    fn resolve_lazy_global(
+        &self,
+        name: &boa_engine::JsString,
+        context: &mut Context,
+    ) -> boa_engine::JsResult<bool> {
+        rt::resolve_lazy_global(name, context)
+    }
+
+    fn delete_lazy_global(
+        &self,
+        name: &boa_engine::JsString,
+        context: &mut Context,
+    ) -> bool {
+        rt::delete_lazy_global(name, context)
+    }
+
+    fn lazy_global_keys(&self, context: &mut Context) -> Vec<boa_engine::JsString> {
+        rt::lazy_global_keys(context)
+    }
+
     fn trusted_script_source(&self, value: &boa_engine::JsValue) -> Option<boa_engine::JsString> {
         rt::trusted_types::token(value, 1)
     }
@@ -606,6 +626,231 @@ impl BoaPage {
     pub fn eval_to_string(&mut self, source: &str) -> Result<String, String> {
         let value = self.eval(source)?;
         Ok(self.with_cx(|cx| cx.script.display(std::slice::from_ref(&value))))
+    }
+
+    /// Fast-path serialization for plain ordinary arrays and objects under
+    /// CDP `returnByValue: true` without invoking the JS remote mapper.
+    pub fn try_serialize_plain_json(&mut self, value: &Value) -> Option<String> {
+        let Value::Opaque(root) = value else {
+            return None;
+        };
+        let js_val = rt::rooted(root);
+        let obj = js_val.as_object()?;
+        let ctx = self.context.borrow();
+        let arr_proto = ctx.intrinsics().constructors().array().prototype();
+        let obj_proto = ctx.intrinsics().constructors().object().prototype();
+        let to_json_key = boa_engine::property::PropertyKey::String(js_string!("toJSON"));
+        if arr_proto.borrow().properties().contains_key(&to_json_key)
+            || obj_proto.borrow().properties().contains_key(&to_json_key)
+        {
+            return None;
+        }
+        fn push_json_str(out: &mut String, s: &str) {
+            out.push('"');
+            for ch in s.chars() {
+                match ch {
+                    '"' => out.push_str("\\\""),
+                    '\\' => out.push_str("\\\\"),
+                    '\x08' => out.push_str("\\b"),
+                    '\x0c' => out.push_str("\\f"),
+                    '\n' => out.push_str("\\n"),
+                    '\r' => out.push_str("\\r"),
+                    '\t' => out.push_str("\\t"),
+                    c if (c as u32) < 0x20 => {
+                        use std::fmt::Write;
+                        let _ = write!(out, "\\u{:04x}", c as u32);
+                    }
+                    c => out.push(c),
+                }
+            }
+            out.push('"');
+        }
+        fn write_val(
+            val: &JsValue,
+            arr_proto: &JsObject,
+            obj_proto: &JsObject,
+            to_json_key: &boa_engine::property::PropertyKey,
+            out: &mut String,
+            depth: u8,
+            budget: &mut usize,
+            in_array: bool,
+        ) -> bool {
+            if *budget == 0 || depth > 8 {
+                return false;
+            }
+            *budget -= 1;
+            if val.is_undefined() {
+                if in_array {
+                    out.push_str("null");
+                    return true;
+                }
+                return false;
+            }
+            if val.is_null() {
+                out.push_str("null");
+                return true;
+            }
+            if let Some(b) = val.as_boolean() {
+                out.push_str(if b { "true" } else { "false" });
+                return true;
+            }
+            if let Some(i) = val.as_i32() {
+                use std::fmt::Write;
+                let _ = write!(out, "{i}");
+                return true;
+            }
+            if let Some(n) = val.as_number() {
+                if !n.is_finite() {
+                    out.push_str("null");
+                    return true;
+                }
+                if n == 0.0 {
+                    out.push('0');
+                    return true;
+                }
+                use std::fmt::Write;
+                if n.fract() == 0.0 && n.abs() <= 9_007_199_254_740_991.0 {
+                    let _ = write!(out, "{}", n as i64);
+                } else {
+                    let _ = write!(out, "{n}");
+                }
+                return true;
+            }
+            if let Some(s) = val.as_string() {
+                let Ok(text) = s.to_std_string() else {
+                    return false;
+                };
+                push_json_str(out, &text);
+                return true;
+            }
+            let Some(obj) = val.as_object() else {
+                return false;
+            };
+            if !obj.is_ordinary() {
+                return false;
+            }
+            let is_arr = obj.is_array();
+            let proto = obj.prototype();
+            let proto_ok = if is_arr {
+                proto.as_ref().is_some_and(|p| JsObject::equals(p, arr_proto))
+            } else {
+                proto.is_none() || proto.as_ref().is_some_and(|p| JsObject::equals(p, obj_proto))
+            };
+            if !proto_ok {
+                return false;
+            }
+            let borrowed = obj.borrow();
+            let props = borrowed.properties();
+            if props.contains_key(to_json_key) {
+                return false;
+            }
+            if is_arr {
+                let Some(len_desc) = props.get(&boa_engine::property::PropertyKey::String(
+                    js_string!("length"),
+                )) else {
+                    return false;
+                };
+                let Some(len_f) = len_desc.value().and_then(JsValue::as_number) else {
+                    return false;
+                };
+                let len = len_f as usize;
+                if len > 256 || len > *budget {
+                    return false;
+                }
+                out.push('[');
+                for i in 0..len {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    let Some(desc) = props.get(&boa_engine::property::PropertyKey::from(i as u32))
+                    else {
+                        out.push_str("null");
+                        continue;
+                    };
+                    let Some(elem) = desc.value() else {
+                        return false;
+                    };
+                    if !write_val(
+                        elem,
+                        arr_proto,
+                        obj_proto,
+                        to_json_key,
+                        out,
+                        depth + 1,
+                        budget,
+                        true,
+                    ) {
+                        return false;
+                    }
+                }
+                out.push(']');
+                true
+            } else {
+                if props.index_property_keys().next().is_some() {
+                    return false;
+                }
+                out.push('{');
+                let mut first = true;
+                for key in borrowed.shape().keys() {
+                    let boa_engine::property::PropertyKey::String(ref name) = key else {
+                        continue;
+                    };
+                    let Some(desc) = props.get(&key) else {
+                        continue;
+                    };
+                    if desc.enumerable() != Some(true) {
+                        continue;
+                    }
+                    let Some(val) = desc.value() else {
+                        return false;
+                    };
+                    if val.is_undefined() || val.is_callable() || val.is_symbol() {
+                        continue;
+                    }
+                    let Ok(kstr) = name.to_std_string() else {
+                        return false;
+                    };
+                    if !first {
+                        out.push(',');
+                    }
+                    first = false;
+                    push_json_str(out, &kstr);
+                    out.push(':');
+                    if !write_val(
+                        val,
+                        arr_proto,
+                        obj_proto,
+                        to_json_key,
+                        out,
+                        depth + 1,
+                        budget,
+                        false,
+                    ) {
+                        return false;
+                    }
+                }
+                out.push('}');
+                true
+            }
+        }
+        let mut out = String::with_capacity(128);
+        out.push_str("{\"type\":\"object\",\"value\":");
+        let mut budget = 512usize;
+        if write_val(
+            &JsValue::from(obj),
+            &arr_proto,
+            &obj_proto,
+            &to_json_key,
+            &mut out,
+            0,
+            &mut budget,
+            false,
+        ) {
+            out.push('}');
+            Some(out)
+        } else {
+            None
+        }
     }
 
     /// Renders a script value the way a console would.

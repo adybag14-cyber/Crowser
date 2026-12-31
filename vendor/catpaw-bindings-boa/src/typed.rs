@@ -2,7 +2,7 @@
 //! element.style and getComputedStyle. Caches belong to a single Boa realm.
 use super::*;
 
-const TRANSFORMS: &[&str] = &[
+pub(super) const TRANSFORMS: &[&str] = &[
     "CSSTransformValue",
     "CSSTransformComponent",
     "CSSTranslate",
@@ -15,13 +15,37 @@ const TRANSFORMS: &[&str] = &[
     "CSSMatrixComponent",
     "CSSPositionValue",
 ];
-const GEOMETRY: &[&str] = &[
+pub(super) const GEOMETRY: &[&str] = &[
     "DOMMatrix",
     "WebKitCSSMatrix",
     "DOMMatrixReadOnly",
     "DOMPoint",
     "DOMPointReadOnly",
     "DOMQuad",
+];
+pub(super) const CORE_NAMES: &[&str] = &[
+    "CSSStyleValue",
+    "CSSImageValue",
+    "CSSColorValue",
+    "CSSRGB",
+    "CSSHSL",
+    "CSSHWB",
+    "CSSKeywordValue",
+    "CSSNumericValue",
+    "CSSUnitValue",
+    "CSSMathValue",
+    "CSSMathSum",
+    "CSSMathNegate",
+    "CSSMathProduct",
+    "CSSMathInvert",
+    "CSSMathMin",
+    "CSSMathMax",
+    "CSSMathClamp",
+    "CSSNumericArray",
+    "CSSUnparsedValue",
+    "CSSVariableReferenceValue",
+    "StylePropertyMap",
+    "StylePropertyMapReadOnly",
 ];
 
 fn module(ctx: &mut Context, index: usize) -> JsResult<JsObject> {
@@ -80,59 +104,6 @@ pub(super) fn member(ctx: &mut Context, key: &str) -> JsResult<JsValue> {
         key
     };
     module(ctx, index)?.get(JsString::from(key), ctx)
-}
-
-pub(super) fn globals(ctx: &mut Context, realm: Realm) {
-    let global = ctx.global_object();
-    for name in [
-        "CSSStyleValue",
-        "CSSImageValue",
-        "CSSColorValue",
-        "CSSRGB",
-        "CSSHSL",
-        "CSSHWB",
-        "CSSKeywordValue",
-        "CSSNumericValue",
-        "CSSUnitValue",
-        "CSSMathValue",
-        "CSSMathSum",
-        "CSSMathNegate",
-        "CSSMathProduct",
-        "CSSMathInvert",
-        "CSSMathMin",
-        "CSSMathMax",
-        "CSSMathClamp",
-        "CSSNumericArray",
-        "CSSUnparsedValue",
-        "CSSVariableReferenceValue",
-        "StylePropertyMap",
-        "StylePropertyMapReadOnly",
-    ]
-    .into_iter()
-    .chain(GEOMETRY.iter().copied())
-    .chain(TRANSFORMS.iter().copied())
-    {
-        if (matches!(realm, Realm::Worker)
-            && (name.starts_with("StylePropertyMap") || name == "WebKitCSSMatrix"))
-            || global
-                .has_own_property(JsString::from(name), ctx)
-                .unwrap_or(true)
-        {
-            continue;
-        }
-        let get =
-            NativeFunction::from_copy_closure(move |_, _, ctx| member(ctx, name)).deferred_global();
-        let set = NativeFunction::from_copy_closure(move |this, args, ctx| {
-            let receiver = this.as_object().unwrap_or_else(|| ctx.global_object());
-            receiver.define_property_or_throw(
-                JsString::from(name),
-                hidden_descriptor(arg(args, 0).clone()),
-                ctx,
-            )?;
-            Ok(JsValue::undefined())
-        });
-        lazy_property(ctx, &global, JsString::from(name), get, set);
-    }
 }
 
 pub(super) fn geometry_codec(ctx: &mut Context) -> JsValue {

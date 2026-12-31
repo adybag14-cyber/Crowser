@@ -394,16 +394,20 @@ pub struct Runtime {
     print_function: RefCell<Option<JsObject>>,
     trusted_getter: RefCell<Option<JsObject>>,
     is_trusted_key: JsString,
-    exotic_flags: Vec<bool>,
+    exotic_flags: &'static [bool],
     list_lengths: RefCell<Vec<(I, JsObject)>>,
     dom_reads: RefCell<DomReads>,
     pub jobs: Rc<Jobs>,
     pub(crate) context: RefCell<std::rc::Weak<RefCell<Context>>>,
     pub(crate) main_world: RefCell<std::rc::Weak<RefCell<Context>>>,
-    defs: Vec<Option<&'static InterfaceDef>>,
+    defs: &'static [Option<&'static InterfaceDef>],
     protos: RefCell<Vec<Option<JsObject>>>,
     constructors: RefCell<Vec<Option<JsObject>>>,
     realm: Cell<Realm>,
+    allows_service: Cell<bool>,
+    storage_api: Cell<bool>,
+    deleted_globals: RefCell<rustc_hash::FxHashSet<JsString>>,
+    resolving_globals: RefCell<Vec<JsString>>,
     // Engine-assigned numeric IDs. Keep the randomized maps for
     // arbitrary names and other strings supplied by page scripts.
     nodes: RefCell<rustc_hash::FxHashMap<NodeId, NodeSlot>>,
@@ -463,6 +467,48 @@ thread_local! {
     static CALLBACK_REALMS:RefCell<rustc_hash::FxHashMap<u64,std::rc::Weak<Runtime>>>=RefCell::default();
     static RESOLVERS: RefCell<rustc_hash::FxHashMap<u64, ResolvingFunctions>> = RefCell::default();
     static UNDEFINED: &'static JsValue = Box::leak(Box::new(JsValue::undefined()));
+    static STR_CACHE: RefCell<rustc_hash::FxHashMap<&'static str, JsString>> = RefCell::default();
+    static GET_STR_CACHE: RefCell<rustc_hash::FxHashMap<&'static str, JsString>> = RefCell::default();
+    static SET_STR_CACHE: RefCell<rustc_hash::FxHashMap<&'static str, JsString>> = RefCell::default();
+}
+
+#[inline]
+fn intern_str(s: &'static str) -> JsString {
+    STR_CACHE.with(|c| {
+        let mut map = c.borrow_mut();
+        if let Some(existing) = map.get(s) {
+            return existing.clone();
+        }
+        let val = JsString::from(s);
+        map.insert(s, val.clone());
+        val
+    })
+}
+
+#[inline]
+fn intern_get(s: &'static str) -> JsString {
+    GET_STR_CACHE.with(|c| {
+        let mut map = c.borrow_mut();
+        if let Some(existing) = map.get(s) {
+            return existing.clone();
+        }
+        let val = JsString::from(format!("get {s}"));
+        map.insert(s, val.clone());
+        val
+    })
+}
+
+#[inline]
+fn intern_set(s: &'static str) -> JsString {
+    SET_STR_CACHE.with(|c| {
+        let mut map = c.borrow_mut();
+        if let Some(existing) = map.get(s) {
+            return existing.clone();
+        }
+        let val = JsString::from(format!("set {s}"));
+        map.insert(s, val.clone());
+        val
+    })
 }
 
 /// The runtime of the page `ctx` belongs to, if it has been attached yet.
@@ -563,37 +609,46 @@ enum Native {
 
 impl Runtime {
     pub(crate) fn new(page: Rc<PageState>, jobs: Rc<Jobs>) -> Rc<Self> {
-        let mut defs: Vec<Option<&'static InterfaceDef>> = vec![None; I::COUNT];
-        for def in crate::generated::INTERFACES {
-            defs[def.id as usize] = Some(def);
-        }
-        let mut exotic_flags = vec![false; I::COUNT];
-        for def in crate::generated::INTERFACES {
-            let mut cur = Some(def.id);
-            let mut is_exotic = def.id == I::HTMLSelectElement;
-            while !is_exotic && let Some(i) = cur {
-                if defs[i as usize].is_some_and(|d| d.exotic.is_some()) {
-                    is_exotic = true;
-                }
-                cur = i.parent();
+        static TABLES: std::sync::OnceLock<(Vec<Option<&'static InterfaceDef>>, Vec<bool>)> =
+            std::sync::OnceLock::new();
+        let (defs, exotic_flags) = TABLES.get_or_init(|| {
+            let mut defs: Vec<Option<&'static InterfaceDef>> = vec![None; I::COUNT];
+            for def in crate::generated::INTERFACES {
+                defs[def.id as usize] = Some(def);
             }
-            exotic_flags[def.id as usize] = is_exotic;
-        }
+            let mut exotic_flags = vec![false; I::COUNT];
+            for def in crate::generated::INTERFACES {
+                let mut cur = Some(def.id);
+                let mut is_exotic = def.id == I::HTMLSelectElement;
+                while !is_exotic && let Some(i) = cur {
+                    if defs[i as usize].is_some_and(|d| d.exotic.is_some()) {
+                        is_exotic = true;
+                    }
+                    cur = i.parent();
+                }
+                exotic_flags[def.id as usize] = is_exotic;
+            }
+            (defs, exotic_flags)
+        });
         Rc::new(Self {
             print_function: Default::default(),
             trusted_getter: RefCell::new(None),
             is_trusted_key: js_string!("isTrusted"),
-            exotic_flags,
+            exotic_flags: exotic_flags.as_slice(),
             list_lengths: RefCell::new(Vec::new()),
             dom_reads: Default::default(),
             page,
             jobs,
             context: Default::default(),
             main_world: Default::default(),
-            defs,
+            defs: defs.as_slice(),
             protos: RefCell::new(vec![None; I::COUNT]),
             constructors: RefCell::new(vec![None; I::COUNT]),
             realm: Cell::new(Realm::Window),
+            allows_service: Cell::new(false),
+            storage_api: Cell::new(false),
+            deleted_globals: RefCell::default(),
+            resolving_globals: RefCell::default(),
             nodes: RefCell::default(),
             objects: RefCell::default(),
             window_cache: RefCell::new(Vec::new()),
@@ -3133,6 +3188,21 @@ fn illegal_constructor(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<
     Err(type_error("Illegal constructor"))
 }
 
+fn function_js(
+    ctx: &Context,
+    f: NativeFunction,
+    name: JsString,
+    length: usize,
+    constructor: bool,
+) -> JsObject {
+    FunctionObjectBuilder::new(ctx.realm(), f)
+        .name(name)
+        .length(length)
+        .constructor(constructor)
+        .build()
+        .into()
+}
+
 fn function(
     ctx: &Context,
     f: NativeFunction,
@@ -3140,12 +3210,7 @@ fn function(
     length: usize,
     constructor: bool,
 ) -> JsObject {
-    FunctionObjectBuilder::new(ctx.realm(), f)
-        .name(JsString::from(name))
-        .length(length)
-        .constructor(constructor)
-        .build()
-        .into()
+    function_js(ctx, f, JsString::from(name), length, constructor)
 }
 
 /// The property and its two lazy accessor functions share one name.
@@ -3264,10 +3329,10 @@ fn reflect_aria_strings(ctx: &Context, holder: &JsObject) {
             })
         });
         holder.insert_property(
-            JsString::from(prop),
+            intern_str(prop),
             PropertyDescriptor::builder()
-                .get(function(ctx, getter, &format!("get {prop}"), 0, false))
-                .set(function(ctx, setter, &format!("set {prop}"), 1, false))
+                .get(function_js(ctx, getter, intern_get(prop), 0, false))
+                .set(function_js(ctx, setter, intern_set(prop), 1, false))
                 .enumerable(true)
                 .configurable(true)
                 .build(),
@@ -3297,16 +3362,16 @@ fn define_attr_pair(
     getter_fn: NativeFunction,
     setter_fn: Option<NativeFunction>,
 ) {
-    let getter = function(ctx, getter_fn, &format!("get {}", attr.name), 0, false);
+    let getter = function_js(ctx, getter_fn, intern_get(attr.name), 0, false);
     let mut descriptor = PropertyDescriptor::builder()
         .get(getter)
         .enumerable(true)
         .configurable(configurable);
     descriptor = match setter_fn {
-        Some(setter) => descriptor.set(function(ctx, setter, &format!("set {}", attr.name), 1, false)),
+        Some(setter) => descriptor.set(function_js(ctx, setter, intern_set(attr.name), 1, false)),
         None => descriptor.set(JsValue::undefined()),
     };
-    holder.insert_property(JsString::from(attr.name), descriptor.build());
+    holder.insert_property(intern_str(attr.name), descriptor.build());
 }
 
 fn define_attr_getter(
@@ -3372,7 +3437,7 @@ fn define_op(ctx: &Context, holder: &JsObject, op: &OpDef) {
     } else {
         NativeFunction::from_fn_ptr(op.func)
     };
-    let name = JsString::from(op.name);
+    let name = intern_str(op.name);
     let f = FunctionObjectBuilder::new(ctx.realm(), native)
         .name(name.clone())
         .length(op.length)
@@ -4623,6 +4688,17 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
                     Ok(JsValue::undefined())
                 }),
                 getter: |_, _, ctx| Ok((runtime(ctx).page.frames.child_count() as u32).into()),
+            },
+        );
+    }
+    if def.id == I::Crypto {
+        define_op(
+            ctx,
+            member_holder,
+            &OpDef {
+                name: "getRandomValues",
+                length: 1,
+                func: crate::crypto::get_random_values,
             },
         );
     }
@@ -7897,15 +7973,14 @@ fn scheduling_api(ctx: &mut Context, key: &'static str) -> JsResult<JsValue> {
     Ok(value)
 }
 
-fn lazy_builtin(ctx: &mut Context, key: &'static str) {
-    let getter = NativeFunction::from_copy_closure(move |_, _, ctx| {
-        let rt = runtime(ctx);
-        // A running Boa inline cache can remember the getter slot. Never
-        // replace that slot with a data value while executing the getter.
-        if let Some(value) = rt.builtins.borrow().get(key).cloned() {
-            return Ok(value);
-        }
-        let value = match key {
+fn eval_lazy_builtin(ctx: &mut Context, key: &'static str) -> JsResult<JsValue> {
+    let rt = runtime(ctx);
+    // A running Boa inline cache can remember the getter slot. Never
+    // replace that slot with a data value while executing the getter.
+    if let Some(value) = rt.builtins.borrow().get(key).cloned() {
+        return Ok(value);
+    }
+    let value = match key {
             key if key == "scheduler" || TASK_TYPES.contains(&key) => {
                 return scheduling_api(ctx, key);
             }
@@ -8201,7 +8276,10 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
         };
         rt.builtins.borrow_mut().insert(key, value.clone());
         Ok(value)
-    });
+}
+
+fn lazy_builtin(ctx: &mut Context, key: &'static str) {
+    let getter = NativeFunction::from_copy_closure(move |_, _, ctx| eval_lazy_builtin(ctx, key));
     let setter = NativeFunction::from_copy_closure(move |this, args, ctx| {
         let receiver = this.as_object().unwrap_or_else(|| ctx.global_object());
         if JsObject::equals(&receiver, &ctx.global_object()) {
@@ -8212,7 +8290,7 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
             return Ok(JsValue::undefined());
         }
         receiver.define_property_or_throw(
-            JsString::from(key),
+            intern_str(key),
             hidden_descriptor(arg(args, 0).clone()),
             ctx,
         )?;
@@ -8224,10 +8302,10 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
             Ok(JsValue::undefined())
         });
         ctx.global_object().insert_property(
-            JsString::from(key),
+            intern_str(key),
             PropertyDescriptor::builder()
-                .get(function(ctx, getter, &format!("get {key}"), 0, false))
-                .set(function(ctx, setter, &format!("set {key}"), 1, false))
+                .get(function_js(ctx, getter, intern_get(key), 0, false))
+                .set(function_js(ctx, setter, intern_set(key), 1, false))
                 .enumerable(true)
                 .configurable(true)
                 .build(),
@@ -8256,10 +8334,376 @@ fn lazy_builtin(ctx: &mut Context, key: &'static str) {
     lazy_property(
         ctx,
         &ctx.global_object(),
-        JsString::from(key),
+        intern_str(key),
         initializer,
         setter,
     );
+}
+
+#[derive(Clone, Copy)]
+enum LazyScope {
+    Any,
+    WindowOnly,
+    WorkerOnly,
+    WindowService,
+    StorageWindow,
+    StorageAny,
+    Interface(Exposure, bool),
+    Typed(&'static str),
+}
+
+#[derive(Clone, Copy)]
+enum LazyKind {
+    Interface(I),
+    Builtin(&'static str),
+    Typed(&'static str),
+}
+
+#[derive(Clone, Copy)]
+struct LazyEntry {
+    scope: LazyScope,
+    kind: LazyKind,
+}
+
+impl LazyEntry {
+    fn exposed(&self, realm: Realm, allows_service: bool, storage_api: bool) -> bool {
+        match self.scope {
+            LazyScope::Any => true,
+            LazyScope::WindowOnly => realm == Realm::Window,
+            LazyScope::WorkerOnly => realm == Realm::Worker,
+            LazyScope::WindowService => realm == Realm::Window && allows_service,
+            LazyScope::StorageWindow => realm == Realm::Window && storage_api,
+            LazyScope::StorageAny => storage_api,
+            LazyScope::Interface(exp, wcanvas) => exp.includes(realm) || wcanvas,
+            LazyScope::Typed(name) => {
+                !(realm == Realm::Worker
+                    && (name.starts_with("StylePropertyMap") || name == "WebKitCSSMatrix"))
+            }
+        }
+    }
+}
+
+struct LazyGlobalTable {
+    map: rustc_hash::FxHashMap<JsString, LazyEntry>,
+    order: Vec<(JsString, LazyEntry)>,
+}
+
+impl LazyGlobalTable {
+    fn build() -> Self {
+        let mut map = rustc_hash::FxHashMap::default();
+        let mut order = Vec::with_capacity(512);
+        let mut push = |name: &'static str, entry: LazyEntry| {
+            let key = intern_str(name);
+            if map.insert(key.clone(), entry).is_none() {
+                order.push((key, entry));
+            }
+        };
+        for def in crate::generated::INTERFACES {
+            if def.global {
+                continue;
+            }
+            push(
+                def.name,
+                LazyEntry {
+                    scope: LazyScope::Interface(def.exposed, worker_canvas(def.name)),
+                    kind: LazyKind::Interface(def.id),
+                },
+            );
+        }
+        for def in crate::generated::NAMESPACES {
+            if def.name == "CSS" {
+                push(
+                    "CSS",
+                    LazyEntry {
+                        scope: LazyScope::Interface(def.exposed, false),
+                        kind: LazyKind::Builtin("CSS"),
+                    },
+                );
+            }
+        }
+        for &name in CSS_GROUPS
+            .iter()
+            .chain(TRACK_TYPES)
+            .chain(std::iter::once(&BAR_PROPERTIES[0]))
+            .chain(EXTRA_EVENTS)
+        {
+            push(
+                name,
+                LazyEntry {
+                    scope: LazyScope::WindowOnly,
+                    kind: LazyKind::Builtin(name),
+                },
+            );
+        }
+        for name in ["NodeFilter", "BeforeUnloadEvent", "PageTransitionEvent"] {
+            push(
+                name,
+                LazyEntry {
+                    scope: LazyScope::Any,
+                    kind: LazyKind::Builtin(name),
+                },
+            );
+        }
+        for &name in [
+            "ContentVisibilityAutoStateChangeEvent",
+            "PageSwapEvent",
+            "PageRevealEvent",
+        ]
+        .iter()
+        .chain(navigation::NAMES)
+        .chain(IDLE_TYPES)
+        {
+            push(
+                name,
+                LazyEntry {
+                    scope: LazyScope::WindowOnly,
+                    kind: LazyKind::Builtin(name),
+                },
+            );
+        }
+        for &name in [
+            "DataTransferItem",
+            "DataTransferItemList",
+            "ToggleEvent",
+            "CommandEvent",
+            "ElementInternals",
+            "CustomStateSet",
+        ]
+        .iter()
+        .chain(STREAM_NAMES)
+        .chain(trusted_types::NAMES)
+        {
+            push(
+                name,
+                LazyEntry {
+                    scope: LazyScope::Any,
+                    kind: LazyKind::Builtin(name),
+                },
+            );
+        }
+        for &name in typed::CORE_NAMES
+            .iter()
+            .chain(typed::GEOMETRY)
+            .chain(typed::TRANSFORMS)
+        {
+            push(
+                name,
+                LazyEntry {
+                    scope: LazyScope::Typed(name),
+                    kind: LazyKind::Typed(name),
+                },
+            );
+        }
+        for name in [
+            "Animation",
+            "AnimationEffect",
+            "KeyframeEffect",
+            "AnimationTimeline",
+            "DocumentTimeline",
+            "ScrollTimeline",
+            "ViewTimeline",
+            "CSSAnimation",
+            "CSSTransition",
+            "AnimationEvent",
+            "TransitionEvent",
+            "ViewTransition",
+            "ViewTransitionTypeSet",
+            "Highlight",
+            "HighlightRegistry",
+            "CaretPosition",
+            "TouchEvent",
+            "Image",
+            "Audio",
+            "Option",
+        ] {
+            push(
+                name,
+                LazyEntry {
+                    scope: LazyScope::WindowOnly,
+                    kind: LazyKind::Builtin(name),
+                },
+            );
+        }
+        for name in [
+            "ServiceWorker",
+            "ServiceWorkerRegistration",
+            "ServiceWorkerContainer",
+        ] {
+            push(
+                name,
+                LazyEntry {
+                    scope: LazyScope::WindowService,
+                    kind: LazyKind::Builtin(name),
+                },
+            );
+        }
+        for name in ["CookieStore", "CookieChangeEvent"] {
+            push(
+                name,
+                LazyEntry {
+                    scope: LazyScope::StorageWindow,
+                    kind: LazyKind::Builtin(name),
+                },
+            );
+        }
+        for &name in webnn::NAMES.iter().chain(&[
+            "StorageManager",
+            "Permissions",
+            "PermissionStatus",
+            "Lock",
+            "LockManager",
+        ]) {
+            push(
+                name,
+                LazyEntry {
+                    scope: LazyScope::StorageAny,
+                    kind: LazyKind::Builtin(name),
+                },
+            );
+        }
+        for &name in std::iter::once(&"VideoFrame")
+            .chain(media_data::NAMES)
+            .chain(indexed_db::NAMES.iter().filter(|&&n| n != "indexedDB"))
+            .chain(std::iter::once(&"SharedWorker"))
+        {
+            push(
+                name,
+                LazyEntry {
+                    scope: LazyScope::Any,
+                    kind: LazyKind::Builtin(name),
+                },
+            );
+        }
+        for &name in [
+            "ValidityState",
+            "HTMLAllCollection",
+            "External",
+            "DOMStringList",
+            "MathMLElement",
+            "MathMLAnchorElement",
+        ]
+        .iter()
+        .chain(offline_audio::NAMES)
+        .chain(svg_values::NAMES)
+        {
+            push(
+                name,
+                LazyEntry {
+                    scope: LazyScope::WindowOnly,
+                    kind: LazyKind::Builtin(name),
+                },
+            );
+        }
+        for &name in ["Origin", "EventSource"]
+            .iter()
+            .chain(TASK_TYPES)
+            .chain(&[
+                "CompressionStream",
+                "DecompressionStream",
+                "TextEncoderStream",
+                "TextDecoderStream",
+                "WebAssembly",
+                "OffscreenCanvas",
+                "OffscreenCanvasRenderingContext2D",
+                "ImageBitmap",
+                "ImageBitmapRenderingContext",
+                "createImageBitmap",
+            ])
+        {
+            push(
+                name,
+                LazyEntry {
+                    scope: LazyScope::Any,
+                    kind: LazyKind::Builtin(name),
+                },
+            );
+        }
+        push(
+            "FileReaderSync",
+            LazyEntry {
+                scope: LazyScope::WorkerOnly,
+                kind: LazyKind::Builtin("FileReaderSync"),
+            },
+        );
+        Self { map, order }
+    }
+}
+
+thread_local! {
+    static LAZY_GLOBALS: LazyGlobalTable = LazyGlobalTable::build();
+}
+
+pub(crate) fn resolve_lazy_global(name: &JsString, ctx: &mut Context) -> JsResult<bool> {
+    let Some(rt) = try_runtime(ctx) else {
+        return Ok(false);
+    };
+    if !rt.deleted_globals.borrow().is_empty() && rt.deleted_globals.borrow().contains(name) {
+        return Ok(false);
+    }
+    let entry = LAZY_GLOBALS.with(|t| t.map.get(name).copied());
+    let Some(entry) = entry else {
+        return Ok(false);
+    };
+    if !entry.exposed(rt.realm.get(), rt.allows_service.get(), rt.storage_api.get()) {
+        return Ok(false);
+    }
+    if rt.resolving_globals.borrow().iter().any(|k| k == name) {
+        return Ok(false);
+    }
+    rt.resolving_globals.borrow_mut().push(name.clone());
+    let res = match entry.kind {
+        LazyKind::Interface(id) => rt.ensure(id, ctx).and_then(|()| {
+            rt.constructors.borrow()[id as usize]
+                .clone()
+                .map(JsValue::from)
+                .ok_or_else(|| type_error("Unavailable interface"))
+        }),
+        LazyKind::Builtin(key) => eval_lazy_builtin(ctx, key),
+        LazyKind::Typed(key) => typed::member(ctx, key),
+    };
+    rt.resolving_globals.borrow_mut().pop();
+    let value = res?;
+    let global = ctx.global_object();
+    let key = PropertyKey::String(name.clone());
+    if !global.borrow().properties().contains_key(&key) {
+        global.insert_property(name.clone(), hidden_descriptor(value));
+    }
+    Ok(true)
+}
+
+pub(crate) fn delete_lazy_global(name: &JsString, ctx: &mut Context) -> bool {
+    let Some(rt) = try_runtime(ctx) else {
+        return false;
+    };
+    let entry = LAZY_GLOBALS.with(|t| t.map.get(name).copied());
+    let Some(entry) = entry else {
+        return false;
+    };
+    if !entry.exposed(rt.realm.get(), rt.allows_service.get(), rt.storage_api.get()) {
+        return false;
+    }
+    rt.deleted_globals.borrow_mut().insert(name.clone());
+    true
+}
+
+pub(crate) fn lazy_global_keys(ctx: &mut Context) -> Vec<JsString> {
+    let Some(rt) = try_runtime(ctx) else {
+        return Vec::new();
+    };
+    let realm = rt.realm.get();
+    let allows_service = rt.allows_service.get();
+    let storage_api = rt.storage_api.get();
+    let deleted = rt.deleted_globals.borrow();
+    LAZY_GLOBALS.with(|t| {
+        t.order
+            .iter()
+            .filter(|(k, e)| {
+                e.exposed(realm, allows_service, storage_api)
+                    && (deleted.is_empty() || !deleted.contains(k))
+            })
+            .map(|(k, _)| k.clone())
+            .collect()
+    })
 }
 
 fn worker_canvas(name: &str) -> bool {
@@ -8286,142 +8730,39 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
     }
 
     rt.realm.set(realm);
+    let allows_service =
+        matches!(realm, Realm::Window) && catpaw_web::workers::allows_service(&rt.page);
+    let storage_api = rt.page.storage_api_available();
+    rt.allows_service.set(allows_service);
+    rt.storage_api.set(storage_api);
     let global = ctx.global_object();
     for def in crate::generated::INTERFACES {
-        if !def.exposed.includes(realm) && !worker_canvas(def.name) {
-            continue;
-        }
-        if def.global {
+        if def.global && (def.exposed.includes(realm) || worker_canvas(def.name)) {
             rt.ensure(def.id, ctx)?;
-            continue;
         }
-        let key = JsString::from(def.name);
-        let getter = NativeFunction::from_copy_closure(move |_, _, ctx| {
-            let rt = runtime(ctx);
-            rt.ensure(def.id, ctx)?;
-            let ctor = rt.constructors.borrow()[def.id as usize]
-                .clone()
-                .ok_or_else(|| type_error("Unavailable interface"))?;
-            Ok(ctor.into())
-        });
-        let setter = NativeFunction::from_copy_closure(move |this, args, ctx| {
-            let receiver = this.as_object().unwrap_or_else(|| ctx.global_object());
-            receiver.define_property_or_throw(
-                JsString::from(def.name),
-                hidden_descriptor(arg(args, 0).clone()),
-                ctx,
-            )?;
-            Ok(JsValue::undefined())
-        });
-        lazy_property(ctx, &global, key, getter.deferred_global(), setter);
     }
     for def in crate::generated::NAMESPACES {
-        if def.exposed.includes(realm) {
-            if def.name == "CSS" {
-                lazy_builtin(ctx, def.name);
-            } else {
-                global.insert_property(
-                    JsString::from(def.name),
-                    hidden_descriptor(namespace_object(ctx, def)),
-                );
-            }
+        if def.exposed.includes(realm) && def.name != "CSS" {
+            global.insert_property(
+                intern_str(def.name),
+                hidden_descriptor(namespace_object(ctx, def)),
+            );
         }
     }
-    if rt.realm.get() == Realm::Window {
-        for &name in CSS_GROUPS
-            .iter()
-            .chain(TRACK_TYPES)
-            .chain(BAR_PROPERTIES)
-            .chain(EXTRA_EVENTS)
-        {
-            lazy_builtin(ctx, name);
-        }
-    }
-    lazy_builtin(ctx, "NodeFilter");
-    lazy_builtin(ctx, "BeforeUnloadEvent");
-    lazy_builtin(ctx, "PageTransitionEvent");
     if realm == Realm::Window {
-        lazy_builtin(ctx, "ContentVisibilityAutoStateChangeEvent");
-        lazy_builtin(ctx, "PageSwapEvent");
-        lazy_builtin(ctx, "PageRevealEvent");
-        for &name in navigation::NAMES {
+        for &name in &BAR_PROPERTIES[1..] {
             lazy_builtin(ctx, name);
         }
         navigation::install(ctx);
-        for &name in IDLE_TYPES {
-            lazy_builtin(ctx, name);
+        if !global.borrow().properties().contains_key(&PropertyKey::String(js_string!("visualViewport"))) {
+            lazy_builtin(ctx, "visualViewport");
         }
-    }
-    lazy_builtin(ctx, "DataTransferItem");
-    lazy_builtin(ctx, "DataTransferItemList");
-    lazy_builtin(ctx, "ToggleEvent");
-    lazy_builtin(ctx, "CommandEvent");
-    lazy_builtin(ctx, "ElementInternals");
-    lazy_builtin(ctx, "CustomStateSet");
-    for &key in STREAM_NAMES {
-        lazy_builtin(ctx, key);
-    }
-    for &name in trusted_types::NAMES {
-        lazy_builtin(ctx, name);
-    }
-    let trusted_get =
-        NativeFunction::from_copy_closure(|_, _, ctx| trusted_types::get(ctx, "trustedTypes"));
-    let trusted_get = function(ctx, trusted_get, "get trustedTypes", 0, false);
-    ctx.global_object().insert_property(
-        js_string!("trustedTypes"),
-        PropertyDescriptor::builder()
-            .get(trusted_get)
-            .enumerable(true)
-            .configurable(true)
-            .build(),
-    );
-    typed::globals(ctx, realm);
-    if matches!(realm, Realm::Window) {
-        for key in [
-            "Animation",
-            "AnimationEffect",
-            "KeyframeEffect",
-            "AnimationTimeline",
-            "DocumentTimeline",
-            "ScrollTimeline",
-            "ViewTimeline",
-            "CSSAnimation",
-            "CSSTransition",
-            "AnimationEvent",
-            "TransitionEvent",
-            "ViewTransition",
-            "ViewTransitionTypeSet",
-            "Highlight",
-            "HighlightRegistry",
-            "CaretPosition",
-        ] {
-            lazy_builtin(ctx, key);
-        }
-        for key in ["TouchEvent", "Image", "Audio", "Option", "visualViewport"] {
-            if !global.has_own_property(JsString::from(key), ctx)? {
-                lazy_builtin(ctx, key);
-            }
-        }
-    }
-    if matches!(realm, Realm::Window) && catpaw_web::workers::allows_service(&rt.page) {
-        for key in [
-            "ServiceWorker",
-            "ServiceWorkerRegistration",
-            "ServiceWorkerContainer",
-        ] {
-            lazy_builtin(ctx, key);
-        }
-    }
-    if rt.page.storage_api_available() {
-        if matches!(realm, Realm::Window) {
-            for name in ["CookieStore", "CookieChangeEvent"] {
-                lazy_builtin(ctx, name);
-            }
+        if storage_api {
             let get = NativeFunction::from_copy_closure(|_, _, ctx| {
                 cookie_api::api(ctx)?.get(js_string!("cookieStore"), ctx)
             });
             let get = function(ctx, get, "get cookieStore", 0, false);
-            ctx.global_object().insert_property(
+            global.insert_property(
                 js_string!("cookieStore"),
                 PropertyDescriptor::builder()
                     .get(get)
@@ -8430,75 +8771,21 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
                     .build(),
             );
         }
-        for &name in webnn::NAMES {
-            lazy_builtin(ctx, name);
-        }
-        for name in [
-            "StorageManager",
-            "Permissions",
-            "PermissionStatus",
-            "Lock",
-            "LockManager",
-        ] {
-            lazy_builtin(ctx, name);
-        }
-    }
-    lazy_builtin(ctx, "VideoFrame");
-    for &name in media_data::NAMES {
-        lazy_builtin(ctx, name);
-    }
-    for &name in indexed_db::NAMES {
-        lazy_builtin(ctx, name);
-    }
-    lazy_builtin(ctx, "SharedWorker");
-    if rt.realm.get() == Realm::Window {
-        lazy_builtin(ctx, "ValidityState");
-        lazy_builtin(ctx, "HTMLAllCollection");
-        lazy_builtin(ctx, "External");
         lazy_builtin(ctx, "external");
-        lazy_builtin(ctx, "DOMStringList");
-        for &name in offline_audio::NAMES {
-            lazy_builtin(ctx, name);
-        }
-        lazy_builtin(ctx, "MathMLElement");
-        lazy_builtin(ctx, "MathMLAnchorElement");
-        for &name in svg_values::NAMES {
-            lazy_builtin(ctx, name);
-        }
     }
-    lazy_builtin(ctx, "Origin");
-    lazy_builtin(ctx, "EventSource");
-    for &name in TASK_TYPES {
-        lazy_builtin(ctx, name);
-    }
+    let trusted_get =
+        NativeFunction::from_copy_closure(|_, _, ctx| trusted_types::get(ctx, "trustedTypes"));
+    let trusted_get = function(ctx, trusted_get, "get trustedTypes", 0, false);
+    global.insert_property(
+        js_string!("trustedTypes"),
+        PropertyDescriptor::builder()
+            .get(trusted_get)
+            .enumerable(true)
+            .configurable(true)
+            .build(),
+    );
+    lazy_builtin(ctx, "indexedDB");
     lazy_builtin(ctx, "scheduler");
-    lazy_builtin(ctx, "CompressionStream");
-    lazy_builtin(ctx, "DecompressionStream");
-    lazy_builtin(ctx, "TextEncoderStream");
-    lazy_builtin(ctx, "TextDecoderStream");
-    lazy_builtin(ctx, "WebAssembly");
-    if matches!(realm, Realm::Worker) {
-        lazy_builtin(ctx, "FileReaderSync");
-    }
-    for key in [
-        "OffscreenCanvas",
-        "OffscreenCanvasRenderingContext2D",
-        "ImageBitmap",
-        "ImageBitmapRenderingContext",
-        "createImageBitmap",
-    ] {
-        lazy_builtin(ctx, key);
-    }
-    // Members whose glue is written by hand.
-    rt.ensure(I::Crypto, ctx)?;
-    if let Some(crypto) = rt.proto(I::Crypto) {
-        let op = OpDef {
-            name: "getRandomValues",
-            length: 1,
-            func: crate::crypto::get_random_values,
-        };
-        define_op(ctx, &crypto, &op);
-    }
     Ok(())
 }
 
