@@ -65,22 +65,36 @@ impl LayoutTree {
         for change in changes {
             let parent = match *change {
                 Change::Inserted { parent, node } | Change::Removed { parent, node } => {
+                    if !dom.contains(parent) || !dom.is_connected(parent) {
+                        continue;
+                    }
                     if !dom.contains(node) || !matches!(dom.kind(node), NodeKind::Text(_)) {
                         return false;
                     }
                     parent
                 }
-                Change::Data(node) if dom.contains(node) => match dom.kind(node) {
-                    NodeKind::Text(_) => {
-                        let Some(parent) = dom.parent(node) else {
-                            return false;
-                        };
-                        parent
+                Change::Moved { parent, .. } => {
+                    if !dom.contains(parent) || !dom.is_connected(parent) {
+                        continue;
                     }
-                    NodeKind::Element(_) => node,
-                    _ => return false,
-                },
-                _ => return false,
+                    return false;
+                }
+                Change::Data(node) => {
+                    if !dom.contains(node) || !dom.is_connected(node) {
+                        continue;
+                    }
+                    match dom.kind(node) {
+                        NodeKind::Text(_) => {
+                            let Some(parent) = dom.parent(node) else {
+                                return false;
+                            };
+                            parent
+                        }
+                        NodeKind::Element(_) => node,
+                        _ => return false,
+                    }
+                }
+                Change::Freed(_) => continue,
             };
             affected.insert(parent);
         }
@@ -275,10 +289,23 @@ impl LayoutTree {
         }
         let mut nodes = restyled.to_vec();
         for change in changes {
-            let Change::Data(node) = *change else {
-                return false;
-            };
-            nodes.push(node);
+            match *change {
+                Change::Data(node) => {
+                    if !dom.contains(node) || !dom.is_connected(node) {
+                        continue;
+                    }
+                    nodes.push(node);
+                }
+                Change::Inserted { parent, .. }
+                | Change::Removed { parent, .. }
+                | Change::Moved { parent, .. } => {
+                    if !dom.contains(parent) || !dom.is_connected(parent) {
+                        continue;
+                    }
+                    return false;
+                }
+                Change::Freed(_) => continue,
+            }
         }
         nodes.sort_unstable();
         nodes.dedup();

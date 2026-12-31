@@ -44,6 +44,13 @@ pub struct Ranges {
     live: RefCell<Vec<ObjectId>>,
 }
 
+impl Ranges {
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.live.borrow().is_empty()
+    }
+}
+
 const START_TO_START: u16 = 0;
 const START_TO_END: u16 = 1;
 const END_TO_END: u16 = 2;

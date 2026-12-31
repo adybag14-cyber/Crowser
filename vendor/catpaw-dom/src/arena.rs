@@ -513,6 +513,8 @@ pub enum Change {
     Inserted { parent: NodeId, node: NodeId },
     /// `node`, with its subtree, was removed from `parent`.
     Removed { parent: NodeId, node: NodeId },
+    /// `node` moved to a new position within the same `parent`.
+    Moved { parent: NodeId, node: NodeId },
     /// The node's own data may have changed: an element's attributes,
     /// shadow root or template contents, a character data node's data, a
     /// document's URL or quirks mode. Bookkeeping that nothing derived
@@ -526,7 +528,7 @@ pub enum Change {
 /// Bound retained changes. Reclaim the older half in batches so recent
 /// readers can still apply small edits across a rollover. Readers older
 /// than the retained window fall back to a fresh traversal.
-const JOURNAL_LIMIT: usize = 4096;
+const JOURNAL_LIMIT: usize = 32768;
 
 /// The arena. See the module documentation.
 #[derive(Debug)]
@@ -546,6 +548,13 @@ pub struct Dom {
     blocked_style_attrs: std::collections::HashSet<NodeId>,
     /// Fast negative check. Inert or removed animations are filtered when sampled.
     svg_animations: bool,
+    /// Monotonic document-wide latches for O(1) negative checks on DOM hot paths.
+    has_form_controls: bool,
+    has_frames: bool,
+    has_media: bool,
+    has_sheets: bool,
+    has_defer_registry: bool,
+    has_on_attrs: bool,
     nodes: NodeStore,
     detached_attrs: AttributePool,
     manual_slots: std::collections::HashMap<NodeId, Vec<NodeId>>,
@@ -554,6 +563,10 @@ pub struct Dom {
     /// The number of changes ever logged: always `journal_base` plus the
     /// length of `journal`.
     version: u64,
+    /// Bumped only on structural tree mutations (insert, remove, move).
+    /// Live collections that depend only on tree structure and immutable
+    /// tag names check this instead of `version`.
+    structure_version: u64,
     /// The most recent changes, oldest first.
     journal: Vec<Change>,
     /// The version before the first change in `journal`.
@@ -579,6 +592,7 @@ impl Dom {
             detached_attrs: AttributePool::default(),
             document,
             version: 0,
+            structure_version: 0,
             journal: Vec::new(),
             journal_base: 0,
             top_layer: Vec::new(),
@@ -589,6 +603,12 @@ impl Dom {
             view_transitions: Default::default(),
             blocked_style_attrs: Default::default(),
             svg_animations: false,
+            has_form_controls: false,
+            has_frames: false,
+            has_media: false,
+            has_sheets: false,
+            has_defer_registry: false,
+            has_on_attrs: false,
             manual_slots: Default::default(),
             disabled_shadow: Default::default(),
             changes: None,
@@ -636,7 +656,7 @@ impl Dom {
         let count = sample.iter().filter(|&&c| c == b'<').count();
         let expected = (count + count / 3 + 8).min(4096);
         dom.nodes.reserve(expected);
-        dom.journal.reserve(expected.min(JOURNAL_LIMIT));
+        dom.journal.reserve(expected.min(4096));
         dom
     }
 
@@ -662,6 +682,12 @@ impl Dom {
         self.version
     }
 
+    /// A counter that moves only on structural tree mutations (insert,
+    /// remove, move), leaving attribute and character-data edits untouched.
+    pub fn structure_version(&self) -> u64 {
+        self.structure_version
+    }
+
     /// The changes made since the arena was at `version`, oldest first;
     /// `None` when the journal no longer reaches back that far (the caller
     /// then starts over from the tree as it is). The nodes named may have
@@ -679,6 +705,12 @@ impl Dom {
             let reclaim = JOURNAL_LIMIT / 2;
             self.journal.drain(..reclaim);
             self.journal_base += reclaim as u64;
+        }
+        if matches!(
+            change,
+            Change::Inserted { .. } | Change::Removed { .. } | Change::Moved { .. }
+        ) {
+            self.structure_version += 1;
         }
         self.journal.push(change);
         self.version += 1;
@@ -921,14 +953,49 @@ impl Dom {
     /// Creates a detached node whose node document is the arena's own
     /// document.
     pub fn create(&mut self, kind: NodeKind) -> NodeId {
-        if let NodeKind::Element(el) = &kind
-            && el.name.ns == ns!(svg)
-            && matches!(
-                &*el.name.local,
-                "animate" | "animateColor" | "animateTransform" | "set"
-            )
+        if let NodeKind::Element(el) = &kind {
+            if el.defer_registry {
+                self.has_defer_registry = true;
+            }
+            if !self.has_on_attrs
+                && el
+                    .attrs
+                    .iter()
+                    .any(|a| a.name.ns.is_empty() && a.name.local.starts_with("on"))
+            {
+                self.has_on_attrs = true;
+            }
+            if el.is_html() {
+                match &*el.name.local {
+                    "input" | "textarea" | "select" | "option" | "optgroup" | "fieldset"
+                    | "button" | "output" | "form" | "selectedcontent" => {
+                        self.has_form_controls = true;
+                    }
+                    "iframe" | "frame" | "object" | "embed" => {
+                        self.has_frames = true;
+                    }
+                    "track" | "source" | "picture" | "audio" | "video" => {
+                        self.has_media = true;
+                    }
+                    "style" | "link" => {
+                        self.has_sheets = true;
+                    }
+                    _ => {}
+                }
+            } else if el.name.ns == ns!(svg)
+                && matches!(
+                    &*el.name.local,
+                    "animate" | "animateColor" | "animateTransform" | "set"
+                )
+            {
+                self.svg_animations = true;
+            }
+        } else if let NodeKind::DocumentFragment(FragmentKind::ShadowRoot {
+            defer_registry: true,
+            ..
+        }) = &kind
         {
-            self.svg_animations = true;
+            self.has_defer_registry = true;
         }
         let id = self.nodes.insert(Node::new(kind));
         self.nodes[id].owner = self.document;
@@ -937,6 +1004,46 @@ impl Dom {
 
     pub fn may_have_svg_animations(&self) -> bool {
         self.svg_animations
+    }
+
+    #[inline]
+    pub fn has_form_controls(&self) -> bool {
+        self.has_form_controls
+    }
+
+    #[inline]
+    pub fn has_frames(&self) -> bool {
+        self.has_frames
+    }
+
+    #[inline]
+    pub fn has_media(&self) -> bool {
+        self.has_media
+    }
+
+    #[inline]
+    pub fn has_sheets(&self) -> bool {
+        self.has_sheets
+    }
+
+    #[inline]
+    pub fn has_defer_registry(&self) -> bool {
+        self.has_defer_registry
+    }
+
+    #[inline]
+    pub fn mark_defer_registry(&mut self) {
+        self.has_defer_registry = true;
+    }
+
+    #[inline]
+    pub fn has_on_attrs(&self) -> bool {
+        self.has_on_attrs
+    }
+
+    #[inline]
+    pub fn note_on_attr(&mut self) {
+        self.has_on_attrs = true;
     }
 
     /// Creates another document in the arena, such as the one `DOMParser`
@@ -1516,12 +1623,21 @@ impl Dom {
             reference.is_none_or(|r| self.nodes[r].parent == Some(parent)),
             "reference node is not a child of parent"
         );
-        self.unlink(child);
-        self.set_tree_root(child, self.root_of(parent));
-        self.log(Change::Inserted {
-            parent,
-            node: child,
-        });
+        let same_parent = self.nodes[child].parent == Some(parent);
+        if same_parent {
+            self.unlink_inner(child, false);
+            self.log(Change::Moved {
+                parent,
+                node: child,
+            });
+        } else {
+            self.unlink_inner(child, true);
+            self.set_tree_root(child, self.root_of(parent));
+            self.log(Change::Inserted {
+                parent,
+                node: child,
+            });
+        }
         match reference {
             None => {
                 let prev = self.nodes[parent].last_child;
@@ -1612,6 +1728,10 @@ impl Dom {
     }
 
     fn unlink(&mut self, id: NodeId) {
+        self.unlink_inner(id, true);
+    }
+
+    fn unlink_inner(&mut self, id: NodeId, log_journal: bool) {
         let (parent, prev, next) = {
             let n = &self.nodes[id];
             (n.parent, n.prev_sibling, n.next_sibling)
@@ -1619,7 +1739,9 @@ impl Dom {
         let Some(parent) = parent else {
             return;
         };
-        self.log(Change::Removed { parent, node: id });
+        if log_journal {
+            self.log(Change::Removed { parent, node: id });
+        }
         if let Some(log) = &mut self.changes {
             log.push(TreeChange::Removed {
                 parent,
@@ -1734,16 +1856,34 @@ impl Dom {
         self.clone_tree(id, true)
     }
 
+    /// Link a brand-new unexposed clone into `parent` without touching the
+    /// mutation journal or observer change log.
+    fn attach_cloned_child(&mut self, parent: NodeId, child: NodeId, root: NodeId) {
+        let prev = self.nodes[parent].last_child;
+        {
+            let c = &mut self.nodes[child];
+            c.parent = Some(parent);
+            c.tree_root = (child != root).then_some(root);
+            c.prev_sibling = prev;
+            c.next_sibling = None;
+        }
+        match prev {
+            Some(p) => self.nodes[p].next_sibling = Some(child),
+            None => self.nodes[parent].first_child = Some(child),
+        }
+        self.nodes[parent].last_child = Some(child);
+    }
+
     fn clone_tree(&mut self, id: NodeId, selectedcontent: bool) -> NodeId {
         let result = self.clone_single(id);
-        let mut work = vec![(id, result)];
-        while let Some((source, copy)) = work.pop() {
+        let mut work = vec![(id, result, result)];
+        while let Some((source, copy, root)) = work.pop() {
             if let (Some(old), Some(new)) = (self.element(source), self.element(copy)) {
                 if let (Some(a), Some(b)) = (old.template_contents, new.template_contents) {
-                    work.push((a, b));
+                    work.push((a, b, b));
                 }
                 if let (Some(a), Some(b)) = (old.shadow_root, new.shadow_root) {
-                    work.push((a, b));
+                    work.push((a, b, b));
                 }
             }
             let mut next = self.first_child(source);
@@ -1753,13 +1893,13 @@ impl Dom {
                     continue;
                 }
                 let new = self.clone_single(child);
-                self.append_child(copy, new);
+                self.attach_cloned_child(copy, new, root);
                 if self.first_child(child).is_some()
                     || self
                         .element(child)
                         .is_some_and(|e| e.template_contents.is_some() || e.shadow_root.is_some())
                 {
-                    work.push((child, new));
+                    work.push((child, new, root));
                 }
             }
         }
@@ -1794,11 +1934,13 @@ impl Dom {
         let new = self.create(kind);
         self.nodes[new].owner = if is_document { new } else { owner };
         self.nodes[new].cdata = self.nodes[id].cdata;
-        self.clone_shadow_tree(id, new, false);
+        if self.element(id).is_some_and(|e| e.shadow_root.is_some()) {
+            self.clone_shadow_tree(id, new, false);
+        }
         if let Some(contents) = template_contents {
             let fragment = self.create_fragment(FragmentKind::TemplateContents { host: new });
             self.nodes[fragment].owner = self.nodes[contents].owner;
-            self.element_mut(new).unwrap().template_contents = Some(fragment);
+            self.bookkeeping_mut(new).unwrap().template_contents = Some(fragment);
         }
         new
     }

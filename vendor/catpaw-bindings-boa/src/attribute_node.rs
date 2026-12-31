@@ -26,6 +26,13 @@ pub(super) fn getter(ctx: &Context, holder: &JsObject, item: &AttrDef) -> bool {
     }
     let original = item.getter;
     let get = NativeFunction::from_copy_closure(move |this, args, ctx| {
+        if matches!(
+            name,
+            "firstChild" | "lastChild" | "nextSibling" | "previousSibling"
+        ) && let Some(Native::Node(id, _)) = this.with_object(direct_native).flatten()
+        {
+            return fast_node_link(id, name, ctx);
+        }
         let Some(id) = attr(this) else {
             return original(this, args, ctx);
         };

@@ -435,9 +435,8 @@ impl Ops {
                     3u8.hash(&mut hasher);
                     end.hash(&mut hasher);
                 }
-                Op::Edge(style, start) => {
+                Op::Edge(_, start) => {
                     5u8.hash(&mut hasher);
-                    (style.heap_ptr() as usize).hash(&mut hasher);
                     start.hash(&mut hasher);
                 }
                 Op::RubySpace(w) => {
@@ -563,6 +562,7 @@ impl Ops {
                     (Op::Span(s, x, p), Op::Span(t, y, q)) => {
                         p == q && x == y && Self::matches_style(s, t, *x)
                     }
+                    (Op::Edge(_, x), Op::Edge(_, y)) => x == y,
                     _ => a == b,
                 })
     }

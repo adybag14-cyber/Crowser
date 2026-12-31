@@ -549,7 +549,8 @@ impl BaseUrl {
         };
         let is_base = |n: NodeId| dom.is_html_element(n, "base");
         let base_came_or_changed = changes.iter().any(|change| match *change {
-            catpaw_dom::Change::Inserted { node, .. } => {
+            catpaw_dom::Change::Inserted { node, .. }
+            | catpaw_dom::Change::Moved { node, .. } => {
                 dom.contains(node) && dom.traverse(node).any(is_base)
             }
             catpaw_dom::Change::Data(node) => dom.contains(node) && is_base(node),
@@ -592,6 +593,16 @@ pub struct ConsoleState {
 pub type DialogCallback = Rc<dyn Fn(&str, &str, &str) -> DialogAnswer>;
 
 impl PageState {
+    #[inline]
+    pub fn has_live_ranges(&self) -> bool {
+        !self.ranges.is_empty()
+    }
+
+    #[inline]
+    pub fn has_mutation_observers(&self) -> bool {
+        crate::mutation_observer::active(self)
+    }
+
     /// Expose the document's own pushState entries to the browser
     /// controller. Do not collapse entries with identical URLs.
     pub fn document_history(&self) -> std::cell::Ref<'_, crate::history::HistoryState> {

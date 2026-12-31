@@ -1939,20 +1939,31 @@ pub fn set_script_async(cx: &mut Cx<'_>, el: NodeId, value: bool) -> catpaw_js::
 
 /// Called after script inserted `inserted` under `parent`.
 pub(crate) fn nodes_inserted(cx: &mut Cx<'_>, parent: NodeId, inserted: &[NodeId]) {
-    if inserted
-        .iter()
-        .any(|&node| cx.dom().is_html_element(node, "track"))
-    {
-        crate::media_elements::tracks_changed(cx, parent);
-    }
-    if inserted
-        .iter()
-        .any(|&n| cx.dom().is_html_element(n, "source"))
-    {
-        crate::media_elements::select_resource(cx, parent, false);
-    }
-    if cx.dom().is_html_element(parent, "picture") {
-        crate::canvas::update_picture(cx.page, parent);
+    let (connected, has_media, has_frames, has_forms) = {
+        let dom = cx.dom();
+        (
+            dom.is_connected(parent),
+            dom.has_media(),
+            dom.has_frames(),
+            dom.has_form_controls(),
+        )
+    };
+    if has_media {
+        if inserted
+            .iter()
+            .any(|&node| cx.dom().is_html_element(node, "track"))
+        {
+            crate::media_elements::tracks_changed(cx, parent);
+        }
+        if inserted
+            .iter()
+            .any(|&n| cx.dom().is_html_element(n, "source"))
+        {
+            crate::media_elements::select_resource(cx, parent, false);
+        }
+        if cx.dom().is_html_element(parent, "picture") {
+            crate::canvas::update_picture(cx.page, parent);
+        }
     }
     if crate::csp::active(cx.page) {
         let nodes = {
@@ -1967,20 +1978,21 @@ pub(crate) fn nodes_inserted(cx: &mut Cx<'_>, parent: NodeId, inserted: &[NodeId
             crate::csp::style_attribute(cx.page, node)
         }
     }
+    if !connected {
+        let dom = cx.dom();
+        if dom.root_of(parent) == dom.owner_document(parent) {
+            for &node in inserted {
+                for n in dom.traverse(node) {
+                    crate::refresh::meta(cx.page, n);
+                }
+            }
+        }
+        return;
+    }
     let mut images = Vec::new();
     let mut languages = Vec::new();
     let (scripts, links, named): (Vec<NodeId>, Vec<NodeId>, bool) = {
         let dom = cx.dom();
-        if !dom.is_connected(parent) {
-            if dom.root_of(parent) == dom.owner_document(parent) {
-                for &node in inserted {
-                    for n in dom.traverse(node) {
-                        crate::refresh::meta(cx.page, n);
-                    }
-                }
-            }
-            return;
-        }
         let mut scripts = Vec::new();
         let mut links = Vec::new();
         let mut named = false;
@@ -2032,29 +2044,37 @@ pub(crate) fn nodes_inserted(cx: &mut Cx<'_>, parent: NodeId, inserted: &[NodeId
     if named {
         cx.page.document_names.changed();
     }
-    crate::custom_elements::nodes_inserted(cx.page, inserted);
-    crate::frames::nodes_inserted(cx.page, inserted);
+    if crate::custom_elements::has_definitions(cx.page) {
+        crate::custom_elements::nodes_inserted(cx.page, inserted);
+    }
+    if has_frames {
+        crate::frames::nodes_inserted(cx.page, inserted);
+    }
     for node in images {
         crate::canvas::load_image(cx.page, node);
     }
-    crate::forms::options_changed(cx.page, inserted);
+    if has_forms {
+        crate::forms::options_changed(cx.page, inserted);
+    }
     for link in links {
         if cx.dom().is_html_element(link, "style") {
             stylesheets::style_inserted(cx.page, link, false);
         }
         stylesheets::link_changed(cx.page, link, false);
     }
-    let mut options = Vec::new();
-    for item in scripts {
-        if is_script(&cx.dom(), item) {
-            crate::forms::connected_options(cx, &options, false);
-            options.clear();
-            prepare(cx, item, false);
-        } else {
-            options.push(item);
+    if !scripts.is_empty() {
+        let mut options = Vec::new();
+        for item in scripts {
+            if is_script(&cx.dom(), item) {
+                crate::forms::connected_options(cx, &options, false);
+                options.clear();
+                prepare(cx, item, false);
+            } else {
+                options.push(item);
+            }
         }
+        crate::forms::connected_options(cx, &options, false);
     }
-    crate::forms::connected_options(cx, &options, false);
 }
 
 /// Called after a character data node's data changed.

@@ -431,7 +431,9 @@ fn layout_affected(tree: &LayoutTree, engine: &StyleEngine, dom: &Dom, since: u6
             .any(|a| dom.is_html_element(a, "select") && shown(tree, engine, dom, a))
     };
     changes.iter().any(|change| match *change {
-        Change::Inserted { parent, .. } | Change::Removed { parent, .. } => {
+        Change::Inserted { parent, .. }
+        | Change::Removed { parent, .. }
+        | Change::Moved { parent, .. } => {
             dom.contains(parent)
                 && dom.is_connected(parent)
                 && (renders_content(parent) || in_shown_select(parent))

@@ -69,6 +69,9 @@ impl StyleEngine {
     /// the same subtree again before the next style flush. Atomic moves
     /// deliberately bypass the DOM removal steps.
     pub fn detach_css_effects(&mut self, dom: &Dom, root: NodeId) {
+        if self.animations.sets.read().is_empty() {
+            return;
+        }
         let mut sets = self.animations.sets.write();
         sets.retain(|key, set| {
             let id = node(key);

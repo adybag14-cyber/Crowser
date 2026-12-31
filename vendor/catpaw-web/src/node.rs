@@ -397,8 +397,10 @@ pub(crate) fn insert(
     if !suppress_observers {
         mutation_observer::queue_child_list(cx.page, parent, &nodes, &[], previous, child);
     }
-    for &child in nodes.iter().rev() {
-        crate::element::control_moved(cx, child);
+    if cx.dom().has_form_controls() {
+        for &child in nodes.iter().rev() {
+            crate::element::control_moved(cx, child);
+        }
     }
     scripting::nodes_inserted(cx, parent, &nodes);
 }
@@ -523,15 +525,27 @@ pub(crate) fn append(cx: &mut Cx<'_>, node: NodeId, parent: NodeId) -> Fallible<
 /// `suppress_observers` the caller reports the removal to mutation
 /// observers itself.
 pub(crate) fn remove(cx: &mut Cx<'_>, node: NodeId, suppress_observers: bool) {
-    if !cx.dom().contains(node) || cx.dom().parent(node).is_none() {
-        return;
-    }
+    let (connected, has_forms, has_frames, has_media, has_sheets) = {
+        let dom = cx.dom();
+        if !dom.contains(node) || dom.parent(node).is_none() {
+            return;
+        }
+        (
+            dom.is_connected(node),
+            dom.has_form_controls(),
+            dom.has_frames(),
+            dom.has_media(),
+            dom.has_sheets(),
+        )
+    };
     {
         crate::frames::embedding_removed(cx.page, node);
         crate::traversal::before_removal(cx.page, node);
-        crate::forms::leaving_options(cx, node);
-        crate::forms::options_changed(cx.page, &[node]);
-        if cx.dom().is_connected(node) {
+        if has_forms {
+            crate::forms::leaving_options(cx, node);
+            crate::forms::options_changed(cx.page, &[node]);
+        }
+        if connected {
             let active = cx.page.document_state.borrow().focused.filter(|&f| {
                 let d = cx.dom();
                 d.contains(f) && (f == node || d.ancestors(f).any(|a| a == node))
@@ -541,8 +555,12 @@ pub(crate) fn remove(cx: &mut Cx<'_>, node: NodeId, suppress_observers: bool) {
                 cx.page.document_state.borrow_mut().focused = None;
             }
             crate::overlays::disconnected(cx, node);
-            crate::custom_elements::subtree_removed(cx.page, node);
-            crate::frames::subtree_removed(cx.page, node);
+            if crate::custom_elements::has_definitions(cx.page) {
+                crate::custom_elements::subtree_removed(cx.page, node);
+            }
+            if has_frames {
+                crate::frames::subtree_removed(cx.page, node);
+            }
             if crate::document::has_nameable(&cx.dom(), node) {
                 cx.page.document_names.changed();
             }
@@ -557,20 +575,30 @@ pub(crate) fn remove(cx: &mut Cx<'_>, node: NodeId, suppress_observers: bool) {
             return;
         };
         let siblings = (dom.prev_sibling(node), dom.next_sibling(node));
-        crate::range::node_removing(cx.page, &dom, node, parent);
+        if !cx.page.ranges.is_empty() {
+            crate::range::node_removing(cx.page, &dom, node, parent);
+        }
         dom.detach(node);
         (parent, siblings.0, siblings.1)
     };
-    crate::element::control_moved(cx, node);
-    crate::custom_elements::forms_detached(cx.page, node);
-    crate::stylesheets::subtree_removed(cx.page, node);
-    if cx.dom().is_html_element(node, "track") {
-        crate::media_elements::tracks_changed(cx, parent);
+    if has_forms {
+        crate::element::control_moved(cx, node);
     }
-    if cx.dom().is_html_element(node, "source") {
-        crate::canvas::update_picture(cx.page, parent);
+    if crate::custom_elements::has_definitions(cx.page) {
+        crate::custom_elements::forms_detached(cx.page, node);
     }
-    if !suppress_observers && cx.dom().is_html_element(parent, "style") {
+    if has_sheets {
+        crate::stylesheets::subtree_removed(cx.page, node);
+    }
+    if has_media {
+        if cx.dom().is_html_element(node, "track") {
+            crate::media_elements::tracks_changed(cx, parent);
+        }
+        if cx.dom().is_html_element(node, "source") {
+            crate::canvas::update_picture(cx.page, parent);
+        }
+    }
+    if has_sheets && !suppress_observers && cx.dom().is_html_element(parent, "style") {
         crate::stylesheets::style_text_changed(cx.page, parent);
     }
     if mutation_observer::active(cx.page) {
@@ -739,6 +767,9 @@ pub(crate) fn clone_node(cx: &Cx<'_>, node: NodeId, deep: bool) -> Fallible<Node
 }
 
 fn copy_control_values(cx: &Cx<'_>, source: NodeId, target: NodeId, deep: bool) {
+    if !cx.dom().has_form_controls() {
+        return;
+    }
     let pairs = {
         let d = cx.dom();
         d.traverse(source)

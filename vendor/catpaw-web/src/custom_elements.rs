@@ -61,6 +61,8 @@ enum Reaction {
 #[derive(Default)]
 pub(crate) struct Registry {
     definitions: RefCell<Vec<Definition>>,
+    has_definitions: Cell<bool>,
+    has_associations: Cell<bool>,
     /// Promises from `whenDefined()` for names not defined yet.
     when_defined: RefCell<HashMap<(Scope, String), Vec<PromiseRef>>>,
     /// A definition is being read off its constructor.
@@ -166,10 +168,24 @@ fn retain_scope(cx: &mut Cx<'_>, scope: Scope) {
 
 pub(crate) fn remember(page: &PageState, node: NodeId, scope: Scope) {
     if scope != Scope::Global {
+        page.custom_elements.has_associations.set(true);
         page.custom_elements
             .associations
             .borrow_mut()
             .insert(node, scope);
+    }
+}
+
+#[inline]
+pub fn has_definitions(page: &PageState) -> bool {
+    page.custom_elements.has_definitions.get()
+}
+
+pub fn drain_backup(cx: &mut Cx<'_>) {
+    let registry = &cx.page.custom_elements;
+    let queue = std::mem::take(&mut *registry.backup.borrow_mut());
+    if !queue.is_empty() {
+        invoke(cx, queue);
     }
 }
 
@@ -263,6 +279,14 @@ fn copy_associations_inner(
     selectedcontent: bool,
 ) {
     let dom = page.dom.borrow();
+    if !page.custom_elements.has_associations.get()
+        && override_scope.is_none()
+        && !dom.has_defer_registry()
+        && (dom.owner_document(original) == dom.document()
+            || Some(dom.owner_document(original)) == dom.template_document())
+    {
+        return;
+    }
     let mut pairs = vec![(original, copy)];
     while let Some((from, to)) = pairs.pop() {
         pairs.extend(
@@ -301,6 +325,7 @@ fn copy_associations_inner(
         // source had an explicit parser-deferred marker. An ordinary
         // clone retains that marker and its null registry.
         if selected == Scope::Global && scope == Scope::Null && override_scope.is_some() {
+            page.custom_elements.has_associations.set(true);
             page.custom_elements
                 .associations
                 .borrow_mut()
@@ -1212,6 +1237,7 @@ impl web::CustomElementRegistryImpl for Web {
         }
         retain_scope(cx, scope);
 
+        page.custom_elements.has_definitions.set(true);
         page.custom_elements
             .definitions
             .borrow_mut()

@@ -117,6 +117,7 @@ fn attribute_changed(
         crate::csp::style_attribute(cx.page, el);
     }
     if local.starts_with("on") {
+        cx.dom_mut().note_on_attr();
         events::content_handler_changed(cx.page, el, local);
     }
     if matches!(local, "id" | "name")

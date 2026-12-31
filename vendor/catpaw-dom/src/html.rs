@@ -152,6 +152,7 @@ fn note_parser_registry(dom: &mut Dom, parent: NodeId, node: NodeId) {
         );
     if deferred && let Some(data) = dom.element_mut(node) {
         data.defer_registry = true;
+        dom.mark_defer_registry();
     }
 }
 
@@ -475,13 +476,20 @@ impl TreeSink for Sink {
 
     fn add_attrs_if_missing(&self, target: &NodeId, attrs: Vec<Attribute>) {
         self.with(|dom| {
+            let mut has_on = false;
             let el = dom
                 .element_mut(*target)
                 .expect("add_attrs_if_missing called on a non-element node");
             for a in attrs {
                 if !el.attrs.iter().any(|existing| existing.name == a.name) {
+                    if a.name.ns.is_empty() && a.name.local.starts_with("on") {
+                        has_on = true;
+                    }
                     el.attrs.push(Attr::new(a.name, &*a.value));
                 }
+            }
+            if has_on {
+                dom.note_on_attr();
             }
         });
     }

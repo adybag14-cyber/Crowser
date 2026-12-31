@@ -1716,7 +1716,16 @@ impl CacheTree for LayoutTree {
     fn cache_get(&mut self, id: NodeId, input: &LayoutInput) -> Option<LayoutOutput> {
         let id = BoxId::from_taffy(id);
         let hit = self.boxes[id].cache.get(input);
-        if hit.is_none() && self.boxes[id].transplanted {
+        if hit.is_some() {
+            if let Some(ctx) = &mut self.boxes[id].inline
+                && input.run_mode == RunMode::PerformLayout
+                && input.known_dimensions.width.is_some()
+                && ctx.line_inputs.is_some()
+                && ctx.boxes.is_empty()
+            {
+                ctx.flow_input = Some(*input);
+            }
+        } else if self.boxes[id].transplanted {
             self.forget_carried_over(id);
         }
         hit

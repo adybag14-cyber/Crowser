@@ -1759,6 +1759,7 @@ impl DocumentMirror {
             match *change {
                 Change::Inserted { node, .. }
                 | Change::Removed { node, .. }
+                | Change::Moved { node, .. }
                 | Change::Freed(node) => {
                     moved.insert(node);
                 }

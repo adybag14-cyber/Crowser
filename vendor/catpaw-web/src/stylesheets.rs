@@ -984,7 +984,9 @@ fn sheets_may_have_changed(dom: &Dom, since: u64) -> bool {
         |n: &NodeId| dom.is_html_element(*n, "style") || dom.is_html_element(*n, "link");
     let in_style = |n: NodeId| dom.contains(n) && dom.is_html_element(n, "style");
     changes.iter().any(|change| match *change {
-        Change::Inserted { parent, node } | Change::Removed { parent, node } => {
+        Change::Inserted { parent, node }
+        | Change::Removed { parent, node }
+        | Change::Moved { parent, node } => {
             // What a freed subtree held is not known; a host brings the
             // sheets of its shadow tree.
             in_style(parent)

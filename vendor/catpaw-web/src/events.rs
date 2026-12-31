@@ -573,6 +573,7 @@ fn discover_attribute(
         || (kind == ContentAttribute::Window && owner != EventTargetRef::Window)
         || page.config.sandbox_scripts
         || matches!(owner, EventTargetRef::Object(_))
+        || !page.dom.borrow().has_on_attrs()
     {
         return;
     }
@@ -1000,18 +1001,23 @@ fn invoke(
                 .script
                 .call(&callback, &Value::from(current), &[Value::Object(event)]),
         };
-        let _ = cx
-            .page
-            .with::<Event, _>(event, |e| e.in_passive_listener = false);
-        match result {
-            Ok(Value::Bool(true)) if error_args.is_some() => {
-                let _ = cx.page.with::<Event, _>(event, Event::cancel);
-            }
+        let stop = match result {
+            Ok(Value::Bool(true)) if error_args.is_some() => cx
+                .page
+                .with::<Event, _>(event, |e| {
+                    e.in_passive_listener = false;
+                    e.cancel();
+                    e.stop_immediate
+                })
+                .unwrap_or(true),
             // OnBeforeUnloadEventHandler coerces non-null returns to
             // strings. Only a real BeforeUnloadEvent can be canceled here.
             Ok(value)
                 if is_handler && type_ == "beforeunload" && current == EventTargetRef::Window =>
             {
+                let _ = cx
+                    .page
+                    .with::<Event, _>(event, |e| e.in_passive_listener = false);
                 if !matches!(value, Value::Null | Value::Undefined) {
                     match cx.script.to_dom_string(&value) {
                         Ok(text) => {
@@ -1027,24 +1033,40 @@ fn invoke(
                         Err(e) => cx.report_exception(&e),
                     }
                 }
+                cx.page
+                    .with::<Event, _>(event, |e| e.stop_immediate)
+                    .unwrap_or(true)
             }
             // An event handler returning false cancels the event.
-            Ok(Value::Bool(false)) if is_handler && error_args.is_none() => {
-                let _ = cx.page.with::<Event, _>(event, Event::cancel);
-            }
-            Ok(_) => {}
+            Ok(Value::Bool(false)) if is_handler && error_args.is_none() => cx
+                .page
+                .with::<Event, _>(event, |e| {
+                    e.in_passive_listener = false;
+                    e.cancel();
+                    e.stop_immediate
+                })
+                .unwrap_or(true),
+            Ok(_) => cx
+                .page
+                .with::<Event, _>(event, |e| {
+                    e.in_passive_listener = false;
+                    e.stop_immediate
+                })
+                .unwrap_or(true),
             Err(e) => {
-                let _ = cx
+                let stop = cx
                     .page
-                    .with::<Event, _>(event, |e| e.listener_failed = true);
+                    .with::<Event, _>(event, |ev| {
+                        ev.in_passive_listener = false;
+                        ev.listener_failed = true;
+                        ev.stop_immediate
+                    })
+                    .unwrap_or(true);
                 cx.report_exception(&e);
+                stop
             }
-        }
+        };
         cx.page.current_event.set(previous);
-        let stop = cx
-            .page
-            .with::<Event, _>(event, |e| e.stop_immediate)
-            .unwrap_or(true);
         if stop {
             break;
         }
@@ -1200,6 +1222,8 @@ fn dispatch_path(
         hidden(seen)||adjusted.last().is_some_and(|&other|hidden(other))
     });
 
+    let has_prefixed = prefixed(&type_).is_some();
+    let check_attr = attribute != ContentAttribute::None && cx.dom().has_on_attrs();
     // Capture: outermost to innermost. The target itself only runs its
     // capturing listeners here. At each step the target is the one seen
     // from there.
@@ -1208,6 +1232,9 @@ fn dispatch_path(
     // each endpoint, including any additions during propagation.
     if cx.page.capture_registered.get() {
         for (i, &(current, seen)) in path.iter().enumerate().rev() {
+            if !has_prefixed && !cx.page.listeners.borrow().contains_key(&current) {
+                continue;
+            }
             let phase = if seen == current {
                 PHASE_AT_TARGET
             } else {
@@ -1222,6 +1249,9 @@ fn dispatch_path(
         // An event that does not bubble still reaches the targets it is
         // retargeted to.
         if i > 0 && !bubbles && !at_target {
+            continue;
+        }
+        if !has_prefixed && !check_attr && !cx.page.listeners.borrow().contains_key(&current) {
             continue;
         }
         let phase = if at_target {

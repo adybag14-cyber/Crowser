@@ -70,6 +70,32 @@ pub enum ListSource {
     Static,
 }
 
+impl ListSource {
+    /// Arena version counter that invalidates this live collection.
+    /// Collections depending solely on tree structure and immutable tag
+    /// names ignore attribute and text mutations.
+    fn current_version(&self, dom: &Dom) -> u64 {
+        match self {
+            Self::ChildNodes(_)
+            | Self::ChildElements(_)
+            | Self::TagName { .. }
+            | Self::TagNameNS { .. }
+            | Self::Table { .. }
+            | Self::Options(_)
+            | Self::DocumentKind {
+                kind:
+                    DocumentKind::Images
+                    | DocumentKind::Embeds
+                    | DocumentKind::Forms
+                    | DocumentKind::Scripts
+                    | DocumentKind::Applets,
+                ..
+            } => dom.structure_version(),
+            _ => dom.version(),
+        }
+    }
+}
+
 /// The element collections a document exposes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum DocumentKind {
@@ -536,11 +562,14 @@ pub fn cached_list_entry(
     index: u32,
 ) -> Option<Option<NodeId>> {
     let current = |list: &ListState| {
-        if !matches!(list.source, ListSource::Static)
-            && (matches!(list.source, ListSource::SelectedOptions(_))
-                || list.version != page.dom.try_borrow().ok()?.version())
-        {
-            return None;
+        if !matches!(list.source, ListSource::Static) {
+            if matches!(list.source, ListSource::SelectedOptions(_)) {
+                return None;
+            }
+            let dom = page.dom.try_borrow().ok()?;
+            if list.version != list.source.current_version(&dom) {
+                return None;
+            }
         }
         Some(list.items.get(index as usize).copied())
     };
@@ -574,7 +603,7 @@ fn with_items<T: HasList, R>(
         let list = o.list();
         if matches!(list.source, ListSource::Static)
             || (!matches!(list.source, ListSource::SelectedOptions(_))
-                && list.version == cx.dom().version())
+                && list.version == list.source.current_version(&cx.dom()))
         {
             Ok(f(&list.items))
         } else {
@@ -585,7 +614,7 @@ fn with_items<T: HasList, R>(
         Ok(result) => return Ok(result),
         Err(stale) => stale,
     };
-    let version = cx.dom().version();
+    let version = source.current_version(&cx.dom());
     let items = if let ListSource::SelectedOptions(select) = source {
         if cx.dom().contains(select) {
             crate::forms::displayed_options(cx.page, select)

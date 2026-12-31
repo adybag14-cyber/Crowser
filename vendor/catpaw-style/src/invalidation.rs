@@ -101,7 +101,9 @@ impl StyleEngine {
         let check_metadata = journal.is_none_or(|changes| {
             changes.iter().any(|change| match *change {
                 Change::Data(id) => dom.contains(id) && dom.is_html_element(id, "meta"),
-                Change::Inserted { node, .. } | Change::Removed { node, .. } => {
+                Change::Inserted { node, .. }
+                | Change::Removed { node, .. }
+                | Change::Moved { node, .. } => {
                     !dom.contains(node)
                         || dom.traverse(node).any(|id| dom.is_html_element(id, "meta"))
                 }
@@ -118,8 +120,41 @@ impl StyleEngine {
         }
         match journal {
             Some(changes) => {
+                // Track connected styled nodes removed during this batch so
+                // a DOM detach+reinsert under the same parent (insertBefore /
+                // appendChild move) keeps its computed style data.
+                let mut removed_from: std::collections::HashMap<NodeId, NodeId> =
+                    std::collections::HashMap::new();
                 for &change in changes {
-                    self.apply(dom, change);
+                    match change {
+                        Change::Removed { parent, node } => {
+                            if dom.contains(node)
+                                && dom.is_connected(node)
+                                && self
+                                    .table
+                                    .slot(node)
+                                    .is_some_and(|slot| slot.has_data.load(Ordering::SeqCst))
+                            {
+                                removed_from.entry(node).or_insert(parent);
+                            }
+                            self.removed(dom, parent, node);
+                        }
+                        Change::Inserted { parent, node } => {
+                            if removed_from.get(&node) == Some(&parent)
+                                && dom.contains(node)
+                                && dom.parent(node) == Some(parent)
+                                && self
+                                    .table
+                                    .slot(node)
+                                    .is_some_and(|slot| slot.has_data.load(Ordering::SeqCst))
+                            {
+                                self.moved(dom, parent, node);
+                            } else {
+                                self.inserted(dom, parent, node);
+                            }
+                        }
+                        other => self.apply(dom, other),
+                    }
                 }
             }
             None => self.refresh_all(dom),
@@ -149,6 +184,7 @@ impl StyleEngine {
         match change {
             Change::Inserted { parent, node } => self.inserted(dom, parent, node),
             Change::Removed { parent, node } => self.removed(dom, parent, node),
+            Change::Moved { parent, node } => self.moved(dom, parent, node),
             Change::Data(node) => self.data_changed(dom, node),
             Change::Freed(id) => self.table.remove(id),
         }
@@ -243,6 +279,29 @@ impl StyleEngine {
         if dom.parent(node) == Some(parent) {
             self.children_changed(dom, parent, node, true);
         }
+    }
+
+    /// `node` moved to a new position within the same `parent`: its
+    /// ancestor chain and inherited styles did not change, so keep its
+    /// existing style data when already styled and only invalidate what
+    /// sibling/edge/relative/direction rules depend on.
+    fn moved(&mut self, dom: &Dom, parent: NodeId, node: NodeId) {
+        if !dom.contains(node) || !dom.is_connected(node) {
+            return;
+        }
+        if dom.parent(node) != Some(parent) {
+            return;
+        }
+        if dom.is_element(node)
+            && !self
+                .table
+                .slot(node)
+                .is_some_and(|slot| slot.has_data.load(Ordering::SeqCst))
+        {
+            self.inserted(dom, parent, node);
+            return;
+        }
+        self.children_changed(dom, parent, node, true);
     }
 
     /// `node` left `parent`: it keeps no style (unless it came back, which
@@ -356,6 +415,7 @@ impl StyleEngine {
                 };
                 edges.push(element_sibling(dom.prev_sibling(child), false));
                 edges.push(element_sibling(dom.next_sibling(child), true));
+                edges.push(Some(child));
             }
             for el in edges.into_iter().flatten() {
                 self.restyle_subtree(dom, el);

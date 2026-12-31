@@ -324,27 +324,34 @@ fn dom_read(original: NativeFunctionPointer, attribute: bool) -> NativeFunction 
         if attribute && (!iface.is_a(I::Element) || !args.first().is_some_and(JsValue::is_string)) {
             return original(this, args, ctx);
         }
-        let rt = runtime(ctx);
-        let version = rt.page.dom.borrow().version();
-        {
+        let (version, cached_val) = {
+            let Some(handle) = ctx.get_data::<RuntimeHandle>() else {
+                return original(this, args, ctx);
+            };
+            let rt = &handle.0;
+            let version = rt.page.dom.borrow().version();
             let cache = rt.dom_reads.borrow();
-            if cache.version == version
+            let found = if cache.version == version
                 && let Some(record) = cache.records.get(&id)
             {
-                let found = if attribute {
+                if attribute {
                     record
                         .attribute
                         .as_ref()
                         .filter(|(key, _)| args[0].with_string(|name| name == key) == Some(true))
-                        .map(|(_, v)| v)
+                        .map(|(_, v)| v.clone())
                 } else {
-                    record.text.as_ref()
-                };
-                if let Some(value) = found {
-                    return Ok(value.clone());
+                    record.text.clone()
                 }
-            }
+            } else {
+                None
+            };
+            (version, found)
+        };
+        if let Some(value) = cached_val {
+            return Ok(value);
         }
+        let rt = runtime(ctx);
         // Acquire ownership only when recording a cache miss.
         let name = if attribute {
             let Some(name) = args[0]
@@ -386,6 +393,8 @@ pub struct Runtime {
     pub page: Rc<PageState>,
     print_function: RefCell<Option<JsObject>>,
     trusted_getter: RefCell<Option<JsObject>>,
+    is_trusted_key: JsString,
+    exotic_flags: Vec<bool>,
     list_lengths: RefCell<Vec<(I, JsObject)>>,
     dom_reads: RefCell<DomReads>,
     pub jobs: Rc<Jobs>,
@@ -558,9 +567,23 @@ impl Runtime {
         for def in crate::generated::INTERFACES {
             defs[def.id as usize] = Some(def);
         }
+        let mut exotic_flags = vec![false; I::COUNT];
+        for def in crate::generated::INTERFACES {
+            let mut cur = Some(def.id);
+            let mut is_exotic = def.id == I::HTMLSelectElement;
+            while !is_exotic && let Some(i) = cur {
+                if defs[i as usize].is_some_and(|d| d.exotic.is_some()) {
+                    is_exotic = true;
+                }
+                cur = i.parent();
+            }
+            exotic_flags[def.id as usize] = is_exotic;
+        }
         Rc::new(Self {
             print_function: Default::default(),
             trusted_getter: RefCell::new(None),
+            is_trusted_key: js_string!("isTrusted"),
+            exotic_flags,
             list_lengths: RefCell::new(Vec::new()),
             dom_reads: Default::default(),
             page,
@@ -732,7 +755,7 @@ impl Runtime {
             JsObject::from_proto_and_data_in_context(ctx, proto, NodeWrapper { id, iface });
         // A document is a legacy platform object: its named elements are
         // its properties (`document.forms`, `document.myForm`).
-        let wrapper = if self.exotic(iface).is_some() {
+        let wrapper = if self.exotic_flags[iface as usize] {
             self.proxy_around(target.clone(), ctx).unwrap_or(target)
         } else {
             target
@@ -875,7 +898,7 @@ impl Runtime {
             && let Some(get) = self.trusted_getter.borrow().clone()
         {
             target.insert_property(
-                js_string!("isTrusted"),
+                self.is_trusted_key.clone(),
                 PropertyDescriptor::builder()
                     .get(get)
                     .enumerable(true)
@@ -960,7 +983,7 @@ impl Runtime {
                 .build(ctx)?
                 .into());
         }
-        if self.exotic(iface).is_none() {
+        if !self.exotic_flags[iface as usize] {
             return Ok(target);
         }
         self.proxy_around(target, ctx)
@@ -2278,12 +2301,247 @@ pub fn with_ce_reactions(
     ctx: &mut Context,
     f: impl FnOnce(&mut Context) -> JsResult<JsValue>,
 ) -> JsResult<JsValue> {
+    let active = ctx
+        .get_data::<RuntimeHandle>()
+        .is_some_and(|h| catpaw_web::custom_elements::has_definitions(&h.0.page));
+    if !active {
+        let result = f(ctx);
+        let became_active = ctx
+            .get_data::<RuntimeHandle>()
+            .is_some_and(|h| catpaw_web::custom_elements::has_definitions(&h.0.page));
+        if became_active {
+            with_cx(ctx, catpaw_web::custom_elements::drain_backup);
+        }
+        return result;
+    }
     with_cx(ctx, |cx| {
         catpaw_web::custom_elements::push_reactions(cx.page)
     });
     let result = f(ctx);
     with_cx(ctx, catpaw_web::custom_elements::pop_reactions);
     result
+}
+
+/// Fast path for Node/Element tree navigation getters avoiding `with_cx`,
+/// `enter_realm`, and redundant `Rc<Runtime>` clones.
+pub(crate) fn fast_node_link(id: NodeId, name: &str, ctx: &mut Context) -> JsResult<JsValue> {
+    let next = {
+        let Some(handle) = ctx.get_data::<RuntimeHandle>() else {
+            return Err(illegal_invocation());
+        };
+        let rt = &handle.0;
+        let dom = rt.page.dom.borrow();
+        if !dom.contains(id) {
+            return Err(illegal_invocation());
+        }
+        let target = match name {
+            "firstChild" => dom.first_child(id),
+            "lastChild" => dom.last_child(id),
+            "nextSibling" => dom.next_sibling(id),
+            "previousSibling" => dom.prev_sibling(id),
+            "parentNode" => dom.parent(id),
+            "parentElement" => dom.parent_element(id),
+            "firstElementChild" => dom.child_elements(id).next(),
+            "lastElementChild" => {
+                let mut cur = dom.last_child(id);
+                while let Some(c) = cur {
+                    if dom.is_element(c) {
+                        break;
+                    }
+                    cur = dom.prev_sibling(c);
+                }
+                cur
+            }
+            "nextElementSibling" => {
+                let mut cur = dom.next_sibling(id);
+                while let Some(c) = cur {
+                    if dom.is_element(c) {
+                        break;
+                    }
+                    cur = dom.next_sibling(c);
+                }
+                cur
+            }
+            "previousElementSibling" => {
+                let mut cur = dom.prev_sibling(id);
+                while let Some(c) = cur {
+                    if dom.is_element(c) {
+                        break;
+                    }
+                    cur = dom.prev_sibling(c);
+                }
+                cur
+            }
+            _ => None,
+        };
+        let Some(target) = target else {
+            return Ok(JsValue::null());
+        };
+        if let Some(slot) = rt.nodes.borrow().get(&target) {
+            return Ok(slot.wrapper.clone().into());
+        }
+        target
+    };
+    Ok(runtime(ctx).wrap_node(next, ctx))
+}
+
+fn fast_node_link_getter(
+    iface: I,
+    name: &'static str,
+    original: NativeFunctionPointer,
+) -> NativeFunction {
+    NativeFunction::from_copy_closure(move |this, args, ctx| {
+        if let Some(Native::Node(id, actual)) = this.with_object(direct_native).flatten()
+            && actual.is_a(iface)
+        {
+            return fast_node_link(id, name, ctx);
+        }
+        original(this, args, ctx)
+    })
+}
+
+fn fast_node_type_getter(original: NativeFunctionPointer) -> NativeFunction {
+    NativeFunction::from_copy_closure(move |this, args, ctx| {
+        if let Some(Native::Node(id, _)) = this.with_object(direct_native).flatten()
+            && let Some(handle) = ctx.get_data::<RuntimeHandle>()
+        {
+            let dom = handle.0.page.dom.borrow();
+            if dom.contains(id) {
+                let code: i32 = match dom.kind(id) {
+                    catpaw_dom::NodeKind::Element(_) => 1,
+                    catpaw_dom::NodeKind::Text(_) if dom.node(id).cdata => 4,
+                    catpaw_dom::NodeKind::Text(_) => 3,
+                    catpaw_dom::NodeKind::ProcessingInstruction { .. } => 7,
+                    catpaw_dom::NodeKind::Comment(_) => 8,
+                    catpaw_dom::NodeKind::Document(_) => 9,
+                    catpaw_dom::NodeKind::Doctype(_) => 10,
+                    catpaw_dom::NodeKind::DocumentFragment(_) => 11,
+                };
+                return Ok(JsValue::new(code));
+            }
+        }
+        original(this, args, ctx)
+    })
+}
+
+fn fast_char_data_getter(
+    node_value: bool,
+    original: NativeFunctionPointer,
+) -> NativeFunction {
+    NativeFunction::from_copy_closure(move |this, args, ctx| {
+        if let Some(Native::Node(id, actual)) = this.with_object(direct_native).flatten()
+            && (node_value || actual.is_a(I::CharacterData))
+            && let Some(handle) = ctx.get_data::<RuntimeHandle>()
+        {
+            let dom = handle.0.page.dom.borrow();
+            if dom.contains(id) {
+                match dom.kind(id) {
+                    catpaw_dom::NodeKind::Text(s) | catpaw_dom::NodeKind::Comment(s) => {
+                        return Ok(JsString::from(s.as_str()).into());
+                    }
+                    catpaw_dom::NodeKind::ProcessingInstruction { data, .. } => {
+                        return Ok(JsString::from(data.as_str()).into());
+                    }
+                    _ if node_value => return Ok(JsValue::null()),
+                    _ => {}
+                }
+            }
+        }
+        original(this, args, ctx)
+    })
+}
+
+fn fast_char_data_setter(
+    node_value: bool,
+    original: NativeFunctionPointer,
+) -> NativeFunction {
+    NativeFunction::from_copy_closure(move |this, args, ctx| {
+        if let Some(Native::Node(id, actual)) = this.with_object(direct_native).flatten()
+            && (node_value || actual.is_a(I::CharacterData))
+        {
+            let val = arg(args, 0);
+            let str_opt = if let Some(s) = val.as_string() {
+                Some(s.to_std_string_lossy())
+            } else if node_value && val.is_null_or_undefined() {
+                Some(String::new())
+            } else {
+                None
+            };
+            if let Some(text) = str_opt
+                && let Some(handle) = ctx.get_data::<RuntimeHandle>()
+            {
+                let page = &handle.0.page;
+                if !catpaw_web::custom_elements::has_definitions(page)
+                    && !page.has_mutation_observers()
+                    && !page.has_live_ranges()
+                {
+                    let mut dom = page.dom.borrow_mut();
+                    if dom.contains(id) {
+                        let special_parent = dom.parent(id).is_some_and(|p| {
+                            dom.element(p).is_some_and(|e| {
+                                (e.is_html() && matches!(&*e.name.local, "style" | "script"))
+                                    || (e.name.ns == catpaw_dom::ns!(svg)
+                                        && &*e.name.local == "script")
+                            })
+                        });
+                        if !special_parent {
+                            match dom.kind(id) {
+                                catpaw_dom::NodeKind::Text(_)
+                                | catpaw_dom::NodeKind::Comment(_)
+                                | catpaw_dom::NodeKind::ProcessingInstruction { .. } => {
+                                    match dom.get_mut(id).map(|n| &mut n.kind) {
+                                        Some(
+                                            catpaw_dom::NodeKind::Text(s)
+                                            | catpaw_dom::NodeKind::Comment(s),
+                                        ) => *s = text,
+                                        Some(catpaw_dom::NodeKind::ProcessingInstruction {
+                                            data,
+                                            ..
+                                        }) => *data = text,
+                                        _ => {}
+                                    }
+                                    return Ok(JsValue::undefined());
+                                }
+                                _ if node_value => return Ok(JsValue::undefined()),
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        original(this, args, ctx)
+    })
+}
+
+fn fast_class_name_setter(original: NativeFunctionPointer) -> NativeFunction {
+    NativeFunction::from_copy_closure(move |this, args, ctx| {
+        if let Some(Native::Node(id, actual)) = this.with_object(direct_native).flatten()
+            && actual.is_a(I::Element)
+            && let Some(s) = arg(args, 0).as_string()
+            && let Some(handle) = ctx.get_data::<RuntimeHandle>()
+        {
+            let page = &handle.0.page;
+            if !catpaw_web::custom_elements::has_definitions(page)
+                && !page.has_mutation_observers()
+            {
+                let value = s.to_std_string_lossy();
+                let mut dom = page.dom.borrow_mut();
+                if let Some(data) = dom.element_mut(id) {
+                    match data
+                        .attrs
+                        .iter_mut()
+                        .find(|a| a.name.ns.is_empty() && &*a.name.local == "class")
+                    {
+                        Some(existing) => existing.value = value,
+                        None => data.push_attr(catpaw_dom::Attr::html("class", value)),
+                    }
+                    return Ok(JsValue::undefined());
+                }
+            }
+        }
+        original(this, args, ctx)
+    })
 }
 
 /// <https://html.spec.whatwg.org/multipage/dom.html#html-element-constructors>:
@@ -3031,6 +3289,26 @@ fn define_attr_flags(ctx: &Context, holder: &JsObject, attr: &AttrDef, configura
     );
 }
 
+fn define_attr_pair(
+    ctx: &Context,
+    holder: &JsObject,
+    attr: &AttrDef,
+    configurable: bool,
+    getter_fn: NativeFunction,
+    setter_fn: Option<NativeFunction>,
+) {
+    let getter = function(ctx, getter_fn, &format!("get {}", attr.name), 0, false);
+    let mut descriptor = PropertyDescriptor::builder()
+        .get(getter)
+        .enumerable(true)
+        .configurable(configurable);
+    descriptor = match setter_fn {
+        Some(setter) => descriptor.set(function(ctx, setter, &format!("set {}", attr.name), 1, false)),
+        None => descriptor.set(JsValue::undefined()),
+    };
+    holder.insert_property(JsString::from(attr.name), descriptor.build());
+}
+
 fn define_attr_getter(
     ctx: &Context,
     holder: &JsObject,
@@ -3038,22 +3316,14 @@ fn define_attr_getter(
     configurable: bool,
     native: NativeFunction,
 ) {
-    let getter = function(ctx, native, &format!("get {}", attr.name), 0, false);
-    let mut descriptor = PropertyDescriptor::builder()
-        .get(getter)
-        .enumerable(true)
-        .configurable(configurable);
-    descriptor = match attr.setter {
-        Some(setter) => descriptor.set(function(
-            ctx,
-            NativeFunction::from_fn_ptr(setter),
-            &format!("set {}", attr.name),
-            1,
-            false,
-        )),
-        None => descriptor.set(JsValue::undefined()),
-    };
-    holder.insert_property(JsString::from(attr.name), descriptor.build());
+    define_attr_pair(
+        ctx,
+        holder,
+        attr,
+        configurable,
+        native,
+        attr.setter.map(NativeFunction::from_fn_ptr),
+    );
 }
 
 fn define_op(ctx: &Context, holder: &JsObject, op: &OpDef) {
@@ -3533,6 +3803,77 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
             continue;
         }
         if def.id == I::Node && attribute_node::getter(ctx, member_holder, attr) {
+            continue;
+        }
+        if def.id == I::Node && matches!(attr.name, "parentNode" | "parentElement") {
+            define_attr_getter(
+                ctx,
+                member_holder,
+                attr,
+                true,
+                fast_node_link_getter(I::Node, attr.name, attr.getter),
+            );
+            continue;
+        }
+        if def.id == I::Node && attr.name == "nodeType" {
+            define_attr_getter(
+                ctx,
+                member_holder,
+                attr,
+                true,
+                fast_node_type_getter(attr.getter),
+            );
+            continue;
+        }
+        if def.id == I::Node && attr.name == "nodeValue" {
+            define_attr_pair(
+                ctx,
+                member_holder,
+                attr,
+                true,
+                fast_char_data_getter(true, attr.getter),
+                attr.setter.map(|s| fast_char_data_setter(true, s)),
+            );
+            continue;
+        }
+        if def.id == I::CharacterData && attr.name == "data" {
+            define_attr_pair(
+                ctx,
+                member_holder,
+                attr,
+                true,
+                fast_char_data_getter(false, attr.getter),
+                attr.setter.map(|s| fast_char_data_setter(false, s)),
+            );
+            continue;
+        }
+        if matches!(def.id, I::Element | I::Document | I::DocumentFragment)
+            && matches!(
+                attr.name,
+                "firstElementChild"
+                    | "lastElementChild"
+                    | "nextElementSibling"
+                    | "previousElementSibling"
+            )
+        {
+            define_attr_getter(
+                ctx,
+                member_holder,
+                attr,
+                true,
+                fast_node_link_getter(def.id, attr.name, attr.getter),
+            );
+            continue;
+        }
+        if def.id == I::Element && attr.name == "className" {
+            define_attr_pair(
+                ctx,
+                member_holder,
+                attr,
+                true,
+                NativeFunction::from_fn_ptr(attr.getter),
+                attr.setter.map(fast_class_name_setter),
+            );
             continue;
         }
         let unforgeable =

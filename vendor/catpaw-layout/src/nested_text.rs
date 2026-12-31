@@ -119,16 +119,24 @@ impl LayoutTree {
         };
         for change in changes {
             let parent = match *change {
-                Change::Inserted { parent, node }
-                    if dom.contains(node) && matches!(dom.kind(node), NodeKind::Text(_)) =>
-                {
+                Change::Inserted { parent, node } => {
+                    if !dom.contains(parent) || !dom.is_connected(parent) {
+                        continue;
+                    }
+                    if !dom.contains(node) || !matches!(dom.kind(node), NodeKind::Text(_)) {
+                        return false;
+                    }
                     text_change = true;
                     inserted.insert(node);
                     parent
                 }
-                Change::Removed { parent, node }
-                    if dom.contains(node) && matches!(dom.kind(node), NodeKind::Text(_)) =>
-                {
+                Change::Removed { parent, node } => {
+                    if !dom.contains(parent) || !dom.is_connected(parent) {
+                        continue;
+                    }
+                    if !dom.contains(node) || !matches!(dom.kind(node), NodeKind::Text(_)) {
+                        return false;
+                    }
                     if !inserted.contains(&node)
                         && self.inline_owner.get(node).copied() != owner(parent)
                     {
@@ -138,18 +146,29 @@ impl LayoutTree {
                     removed.push(node);
                     parent
                 }
-                Change::Data(node) if dom.contains(node) => match dom.kind(node) {
-                    NodeKind::Element(_) => node,
-                    NodeKind::Text(_) => {
-                        text_change = true;
-                        let Some(p) = dom.parent(node) else {
-                            return false;
-                        };
-                        p
+                Change::Moved { parent, .. } => {
+                    if !dom.contains(parent) || !dom.is_connected(parent) {
+                        continue;
                     }
-                    _ => return false,
-                },
-                _ => return false,
+                    return false;
+                }
+                Change::Data(node) => {
+                    if !dom.contains(node) || !dom.is_connected(node) {
+                        continue;
+                    }
+                    match dom.kind(node) {
+                        NodeKind::Element(_) => node,
+                        NodeKind::Text(_) => {
+                            text_change = true;
+                            let Some(p) = dom.parent(node) else {
+                                return false;
+                            };
+                            p
+                        }
+                        _ => return false,
+                    }
+                }
+                Change::Freed(_) => continue,
             };
             let Some(root) = owner(parent) else {
                 return false;

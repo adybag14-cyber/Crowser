@@ -14,11 +14,12 @@
 //! In-flow blocks are never carried over by themselves, as floats around
 //! them may have moved.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use style::servo_arc::Arc;
+use style::values::specified::box_::DisplayInside;
 
 use crate::inline::ShapedCache;
 use crate::{BoxId, BoxKind, LayoutTree, Positioning};
@@ -31,8 +32,9 @@ pub(crate) struct Reuse {
     old: LayoutTree,
     /// The last tree's boxes by fingerprint; `None` where several shared
     /// one.
-    by_fingerprint: HashMap<u64, Option<BoxId>>,
+    by_fingerprint: FxHashMap<u64, Option<BoxId>>,
     root_only: bool,
+    block_children_independent: bool,
 }
 
 /// The boxes laid out from the top: the root, and those positioned
@@ -173,16 +175,25 @@ impl Reuse {
     }
 
     pub(crate) fn new(mut old: LayoutTree) -> Self {
-        // Independent descendants are candidates only below a flex,
-        // grid or atomic-inline container, or when out of flow. A plain
-        // block tree needs just one direct comparison of the root subtree.
+        let mut has_floats = false;
+        let mut has_multicol = false;
         let mut root_only = old.oof_root.is_empty() && old.column_fragments.is_empty();
         let mut contexts = 0;
         for b in old.boxes.values() {
             contexts += usize::from(b.inline.is_some());
+            has_floats |= b.style.get_box().float.is_floating();
+            has_multicol |= b.style.get_column().is_multicol();
             root_only &= (b.kind == BoxKind::Block
                 || (b.kind == BoxKind::InlineRoot && b.children.is_empty()))
                 && matches!(b.positioning, Positioning::Static | Positioning::Relative);
+        }
+        // Without floats, multicol, fragmentation or text-box-trim, an in-flow
+        // non-anonymous child of a plain block container lays out solely from
+        // its Taffy LayoutInput and can be transplanted across sibling edits.
+        let block_children_independent =
+            !has_floats && !has_multicol && !old.has_text_trim && old.column_fragments.is_empty();
+        if block_children_independent {
+            root_only = false;
         }
         let mut shaped = ShapedCache::with_capacity(contexts);
         // Fragmentation shifts are post-layout. Do not carry the already
@@ -190,11 +201,11 @@ impl Reuse {
         let skip_index = root_only || !old.column_fragments.is_empty();
         // Compute while all inline contexts (and their hashes) are still
         // present. No work is needed for trees that cannot transfer layout.
-        let mut by_fingerprint: HashMap<u64, Option<BoxId>> = if skip_index {
-            HashMap::new()
+        let mut by_fingerprint: FxHashMap<u64, Option<BoxId>> = if skip_index {
+            FxHashMap::default()
         } else {
             fingerprint(&mut old);
-            HashMap::with_capacity(old.boxes.len())
+            FxHashMap::with_capacity_and_hasher(old.boxes.len(), Default::default())
         };
         for (id, b) in old.boxes.iter_mut() {
             if let Some(context) = b.inline.take() {
@@ -213,6 +224,7 @@ impl Reuse {
             old,
             by_fingerprint,
             root_only,
+            block_children_independent,
         }
     }
 
@@ -233,6 +245,12 @@ impl Reuse {
         if self.by_fingerprint.is_empty() {
             return;
         }
+        let block_children_independent = self.block_children_independent
+            && !tree.has_text_trim
+            && tree.column_fragments.is_empty()
+            && !tree.boxes.values().any(|b| {
+                b.style.get_box().float.is_floating() || b.style.get_column().is_multicol()
+            });
         fingerprint(tree);
         let mut stack: Vec<(BoxId, bool)> = tops(tree).into_iter().map(|id| (id, true)).collect();
         while let Some((id, independent)) = stack.pop() {
@@ -244,15 +262,33 @@ impl Reuse {
                 tree.boxes[id].transplanted = true;
                 continue;
             }
-            let kind = tree.boxes[id].kind;
+            let b = &tree.boxes[id];
+            let kind = b.kind;
             let lays_out_children_alone =
                 matches!(kind, BoxKind::Flex | BoxKind::Grid | BoxKind::InlineRoot);
-            for &child in &tree.boxes[id].children {
+            let plain_block = block_children_independent
+                && kind == BoxKind::Block
+                && !b.has_legend
+                && matches!(
+                    b.style.clone_display().inside(),
+                    DisplayInside::Flow | DisplayInside::FlowRoot
+                );
+            for &child in &b.children {
+                let child_box = &tree.boxes[child];
                 let positioned = matches!(
-                    tree.boxes[child].positioning,
+                    child_box.positioning,
                     Positioning::Absolute | Positioning::Fixed
                 );
-                stack.push((child, lays_out_children_alone || positioned));
+                let block_child = plain_block
+                    && child_box.node.is_some()
+                    && matches!(
+                        child_box.positioning,
+                        Positioning::Static | Positioning::Relative
+                    );
+                stack.push((
+                    child,
+                    lays_out_children_alone || positioned || block_child,
+                ));
             }
         }
     }
