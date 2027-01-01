@@ -577,7 +577,8 @@ pub(crate) fn clear_caches() {
 fn zlib_compress(input: &[u8]) -> Result<Vec<u8>> {
     PNG_COMPRESS.with(|slot| {
         let mut guard = slot.borrow_mut();
-        let comp = guard.get_or_insert_with(|| flate2::Compress::new(flate2::Compression::new(2), true));
+        let comp =
+            guard.get_or_insert_with(|| flate2::Compress::new(flate2::Compression::new(2), true));
         comp.reset();
         let mut out = Vec::with_capacity((input.len() / 16).clamp(4096, 262_144));
         loop {

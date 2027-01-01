@@ -1123,7 +1123,7 @@ fn light_dispatch(
 ) -> bool {
     let target = EventTargetRef::Node(node);
     let mut path = cx.page.event_targets.take();
-    let first = {
+    let (first, single) = {
         let dom = cx.dom();
         let listeners = cx.page.listeners.borrow();
         let mut first = None;
@@ -1147,14 +1147,30 @@ fn light_dispatch(
                 path.push(current);
             }
         }
-        first
+        // A single ordinary listener needs no snapshot of the listener
+        // list. Clone its callback before releasing the borrow. No script
+        // can remove it before invocation, and listeners added by it must
+        // still be seen on later ancestors along the saved route.
+        let single = first.and_then(|(_, current)| {
+            let [listener] = listeners.get(&current)?.as_slice() else {
+                return None;
+            };
+            if let ListenerKind::Listener(callback) = &listener.kind
+                && !listener.once
+                && !listener.passive
+                && !listener.capture
+                && !listener.removed.get()
+                && &*listener.type_ == name
+            {
+                Some(callback.clone())
+            } else {
+                None
+            }
+        });
+        (first, single)
     };
     if let Some((index, current)) = first {
         let count = path.len();
-        let _ = cx
-            .page
-            .with::<Event, _>(event, |e| std::mem::swap(&mut e.path, &mut path));
-        cx.pin(event);
         let endpoint = DispatchEndpoint {
             attribute: ContentAttribute::None,
             target,
@@ -1166,12 +1182,38 @@ fn light_dispatch(
         } else {
             PHASE_BUBBLING
         };
-        invoke(cx, current, event, name, phase, false, endpoint);
+        let direct = cx.page.try_with::<Event, _>(event, |e| {
+            std::mem::swap(&mut e.path, &mut path);
+            if single.is_some() && !e.stop_propagation && !e.in_passive_listener {
+                e.phase = phase;
+                e.current_target = Some(current);
+                true
+            } else {
+                false
+            }
+        });
+        cx.pin(event);
+        if let Some(callback) = single
+            && direct == Some(true)
+        {
+            let previous = cx.page.current_event.replace(Some(event));
+            if let Err(error) =
+                cx.script
+                    .call(&callback, &Value::from(current), &[Value::Object(event)])
+            {
+                cx.page
+                    .try_with::<Event, _>(event, |e| e.listener_failed = true);
+                cx.report_exception(&error);
+            }
+            cx.page.current_event.set(previous);
+        } else {
+            invoke(cx, current, event, name, phase, false, endpoint);
+        }
         // The first listener may have moved the target, removed itself,
         // or added a listener farther up the original path.
         let more = {
             let listeners = cx.page.listeners.borrow();
-            listeners.len() > usize::from(listeners.contains_key(&current))
+            !listeners.is_empty() && (listeners.len() > 1 || !listeners.contains_key(&current))
         };
         if bubbles && more {
             for i in index + 1..count {
