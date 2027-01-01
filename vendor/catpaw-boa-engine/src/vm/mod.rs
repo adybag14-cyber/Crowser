@@ -686,12 +686,13 @@ impl Vm {
         let catch_address = handler.handler();
         let environment_sp = frame.env_fp + handler.environment_count;
 
-        // Go to handler location.
+        // Catch/finally handlers use registers and the pending exception.
+        // Drop unwound call frames and any partially evaluated call operands
+        // above this frame's registers, including materialized JIT callees.
+        let register_end = frame.rp as usize + frame.code_block.register_count as usize;
         frame.pc = u32::from(catch_address);
-
-        self.frame_mut()
-            .environments
-            .truncate(environment_sp as usize);
+        frame.environments.truncate(environment_sp as usize);
+        self.stack.stack.truncate(register_end);
 
         true
     }

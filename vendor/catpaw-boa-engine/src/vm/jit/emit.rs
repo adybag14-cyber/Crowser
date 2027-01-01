@@ -1,4 +1,4 @@
-//! Small SysV x86-64 emitter. r12 = Vm, r13 = register base, r14d =
+//! Small SysV x86-64 emitter. r12 = Run, r13 = register base, r14d =
 //! remaining interpreter fuel, r15 = current declarative environment,
 //! ebx = stack room for a two-argument leaf. Transfers refresh all bases.
 //! Each side exit names the first uncharged instruction.
@@ -23,6 +23,7 @@ struct Asm {
     branches: Vec<(usize, usize)>,
     exits: Vec<(usize, usize)>,
     pc: usize,
+    calls: usize,
     copy_entry: usize,
     types: Option<Box<[crate::JsValue; 8]>>,
     cold: Vec<(Vec<usize>, usize, usize, Helper, u64)>,
@@ -271,9 +272,11 @@ fn helper(op: O) -> Option<Helper> {
     Some(
         select!(op; Add,Sub,Mul,Div,Mod,BitAnd,BitOr,BitXor,ShiftLeft,ShiftRight,UnsignedShiftRight,
         LessThan,LessThanOrEq,GreaterThan,GreaterThanOrEq,Eq,NotEq,StrictEq,StrictNotEq,Neg,Inc,Dec,
-        StoreLiteral,This,GetArgument,GetArgumentPair,GetArgumentRange,
-        GetArgumentDefaults,GetPropertyByName,GetLengthProperty,SetPropertyByName,CopyNamedField,
-        GetPropertyByValue,GetPropertyByValuePush,SetPropertyByValue,GetName,GetNameAndLocator,
+        CreateForInIterator,IteratorNext,IteratorDone,IteratorValue,IteratorReturn,
+        SetAccumulator,SetRegisterFromAccumulator,PushValueToArray,DefVar,
+        SwitchLiteral,StoreLiteral,This,GetArgument,GetArgumentPair,GetArgumentRange,
+        GetArgumentDefaults,DefineOwnPropertyByName,GetPropertyByName,GetLengthProperty,SetPropertyByName,CopyNamedField,
+        GetPropertyByValue,GetPropertyByValuePush,SetPropertyByValue,GetNameGlobal,GetName,GetNameAndLocator,
         GetLocator,SetNameByLocator,SetName,DefInitVar,PutLexicalValue,PushBinding,PushFromRegister,
         TakeToStack,TakeCallTarget,PushRegisterPair,PrepareNamedCall,Pop,PopIntoRegister,
         StoreRecord,StoreEmptyObject,StoreNewArray,LogicalNot,TypeOf,TestType,BitwiseLiteral,
@@ -429,6 +432,23 @@ impl Asm {
                 self.store(a, a == src);
                 self.slow(guards, helper(op)?, packed);
             }
+            O::ValueNotNullOrUndefined if valid(a) => {
+                self.tag(a);
+                self.bytes(&[0x81, 0xfa, 0xfb, 0x7f, 0, 0]);
+                self.exit(EQ);
+                self.bytes(DEC);
+            }
+            O::SwitchLiteral if valid(a) => {
+                self.bytes(&[0x4c, 0x89, 0xe7, 0x48, 0xbe]);
+                self.wide(packed);
+                self.bytes(&[0xba]);
+                self.imm(self.pc as u32);
+                self.call(helper(op)? as usize);
+                self.bytes(&[0x48, 0x85, 0xc0]);
+                self.exit(EQ);
+                self.bytes(DEC);
+                self.bytes(&[0x3e, 0xff, 0xe0]); // notrack jmp rax
+            }
             O::Jump => {
                 self.bytes(DEC);
                 self.branch(0, target);
@@ -504,17 +524,23 @@ impl Asm {
                 self.bytes(&[0x83, 0xf8, c]);
                 self.branch(cc ^ u8::from(d == 0), target);
             }
-            O::GetPropertyByName | O::SetPropertyByName | O::GetLengthProperty
+            O::GetPropertyByName
+            | O::SetPropertyByName
+            | O::GetLengthProperty
+            | O::DefineOwnPropertyByName
                 if valid(a) && valid(b) =>
             {
                 let site = code.ic.get(usize::from(c))?;
                 let guards = self.exits.len();
+                let define = op == O::DefineOwnPropertyByName;
+                let (value, receiver) = if define { (b, a) } else { (a, b) };
                 self.named(
                     site,
-                    a,
-                    b,
-                    op == O::SetPropertyByName,
+                    value,
+                    receiver,
+                    define || op == O::SetPropertyByName,
                     op == O::GetLengthProperty,
+                    define,
                 );
                 // Accessors need Context and can reenter. Go directly to
                 // the getter dispatch instead of walking the path here.
@@ -547,6 +573,18 @@ impl Asm {
                 self.branch(0, self.pc + 4);
             }
             O::PushBinding if b == 1 && self.scalar_call(code, a) => {}
+            O::PushBinding
+                if let Some(locator) = code.bindings.get(usize::from(a))
+                    && let boa_ast::scope::BindingLocatorScope::Stack(index) = locator.scope() =>
+            {
+                self.bytes(&[0x31, 0xdb]); // unverified operand stack room
+                self.binding_address(index, locator.binding_index());
+                self.bytes(&[0x4c, 0x89, 0xe7, 0x48, 0x89, 0xc6, 0xba]); // rdi=run, rsi=slot
+                self.imm(u32::from(b));
+                self.call(helpers::push_binding as *const () as usize);
+                self.bytes(&[0x49, 0x89, 0xc5]);
+                self.bytes(DEC);
+            }
             O::GetName | O::SetName if valid(a) => {
                 let binding = code.bindings.get(usize::from(b))?;
                 if let boa_ast::scope::BindingLocatorScope::Stack(index) = binding.scope() {
@@ -684,19 +722,46 @@ impl Asm {
                 self.bytes(&[0x41, 0x89, 0xc6]);
                 self.bytes(DEC);
             }
-            O::Call | O::SetAccumulator | O::CheckReturn => {
-                let call = op == O::Call;
+            O::New => {
+                self.bytes(&[0x4c, 0x89, 0xe7, 0xbe]);
+                self.imm(u32::from(a));
+                self.bytes(&[0x44, 0x89, 0xf2]);
+                self.call(helpers::construct as *const () as usize);
+                self.bytes(&[0x85, 0xc0]);
+                self.exit(EQ);
+                // Success is encoded as remaining fuel plus one.
+                self.bytes(&[0x41, 0x89, 0xc6]);
+                self.bytes(DEC);
+            }
+            O::SetAccumulator
+                if code.bytecode.bytes.get(self.pc + 2..self.pc + 4)
+                    != Some(&[O::CheckReturn as u8, O::Return as u8][..]) =>
+            {
+                self.helper(helper(op)?, packed, None);
+            }
+            O::Call | O::InvokeNamed | O::InvokeNamedArg | O::SetAccumulator | O::CheckReturn => {
+                let invoke = matches!(op, O::InvokeNamed | O::InvokeNamedArg);
+                let call = invoke || op == O::Call;
                 // Supply a scratch word for the new base, retaining SysV alignment.
                 self.bytes(&[0x48, 0x83, 0xec, 0x10, 0x49, 0x89, 0xe0]); // sub rsp,16; mov r8,rsp
                 self.bytes(&[0x4c, 0x89, 0xe7, 0xbe]);
-                self.imm(if call {
+                self.imm(if invoke {
+                    packed as u32 | (u32::from(op == O::InvokeNamedArg) << 24)
+                } else if call {
                     u32::from(a)
                 } else {
                     u32::from(op == O::SetAccumulator)
                 });
                 self.bytes(&[0x44, 0x89, 0xf2, 0xb9]);
                 self.imm(self.pc as u32);
-                self.call(if call {
+                if call {
+                    self.bytes(&[0x41, 0xb9]); // mov r9d, site index
+                    self.imm(self.calls as u32);
+                    self.calls += 1;
+                }
+                self.call(if invoke {
+                    helpers::invoke as *const () as usize
+                } else if call {
                     helpers::call as *const () as usize
                 } else {
                     helpers::leave as *const () as usize
@@ -824,6 +889,10 @@ pub(super) fn compile(code: &CodeBlock) -> Option<Program> {
     ]);
     Some(Program {
         code: Mapping::publish(&asm.buf)?,
+        generation: super::direct::generation(),
+        calls: (0..asm.calls)
+            .map(|_| super::direct::CallSite::default())
+            .collect(),
         _types: asm.types,
         entries: entries.into_boxed_slice(),
     })

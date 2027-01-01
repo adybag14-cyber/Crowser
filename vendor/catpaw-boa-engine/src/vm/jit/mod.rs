@@ -1,7 +1,8 @@
 //! Linux x86-64 inline-cache tier. The executing frame owns the code,
 //! ICs and traced transition roots. Published mappings are never writable.
-//! Only non-allocating leaf expressions use a native call. All other frame
-//! transfers keep the VM stack visible to GC and exception handling.
+//! Native calls retain all roots on the VM stack. Deferred frames are
+//! reconstructed before interpreter dispatch or interrupt handling.
+mod direct;
 mod emit;
 mod helpers;
 mod memory;
@@ -30,6 +31,8 @@ impl Clone for Tier {
 #[derive(Debug)]
 struct Program {
     code: memory::Mapping,
+    generation: u64,
+    calls: Box<[direct::CallSite]>,
     entries: Box<[u32]>,
     _types: Option<Box<[JsValue; 8]>>,
 }
@@ -41,6 +44,15 @@ struct Stats {
     hits: u64,
     steps: u64,
     transfers: u64,
+    calls: u64,
+    invokes: u64,
+    constructed: u64,
+    direct: u64,
+    call_hits: u64,
+    materialized: u64,
+    records: u64,
+    builtins: u64,
+    leaves: u64,
 }
 
 thread_local! {
@@ -67,8 +79,21 @@ pub(crate) fn report() {
             transitions,
         ] = COUNTS.with(|v| std::array::from_fn(|i| v[i].replace(0)));
         eprintln!(
-            "JIT compiled={} hits={} frames={} steps={} transfers={} names={name_hits}/{names} indexed={index_hits}/{index} bindings={binding_hits}/{bindings} scalar={scalar} transitions={transitions}",
-            s.compiled, s.hits, s.frames, s.steps, s.transfers
+            "JIT compiled={} hits={} frames={} steps={} transfers={} names={name_hits}/{names} indexed={index_hits}/{index} bindings={binding_hits}/{bindings} scalar={scalar} transitions={transitions} calls={} invokes={} constructed={} direct={} pic={} materialized={} records={} builtins={} leaves={}",
+            s.compiled,
+            s.hits,
+            s.frames,
+            s.steps,
+            s.transfers,
+            s.calls,
+            s.invokes,
+            s.constructed,
+            s.direct,
+            s.call_hits,
+            s.materialized,
+            s.records,
+            s.builtins,
+            s.leaves
         );
         STATS.set(Some(Stats::default()));
     }
@@ -123,10 +148,18 @@ pub(super) fn execute(vm: &mut Vm, limit: u32) -> Option<(usize, Option<Opcode>,
         .get_mut(rp..rp + code.register_count as usize)?
         .as_mut_ptr();
     boa_gc::native_mutation();
+    let mut run = direct::Run {
+        vm,
+        stack: arrayvec::ArrayVec::new(),
+    };
     // SAFETY: only verified bytecode boundaries have nonzero entries.
     // Every transfer validates its next code block and reloads the
     // stack base. No reference to the initial frame is used after entry.
-    let result = unsafe { entry(vm, regs, limit, target, env, can_call) };
+    let result = unsafe { entry(&mut run, regs, limit, target, env, can_call) };
+    if !run.stack.is_empty() {
+        run.materialize();
+    }
+    drop(run);
     let left = (result >> 32) as u32;
     let pc = result as u32;
     let charged = limit - left;
@@ -174,9 +207,11 @@ const EXIT: u32 = 1 << 31;
 type Env = *const crate::environments::DeclarativeEnvironment;
 
 fn environment(frame: &super::CallFrame) -> Env {
-    frame
-        .environments
-        .last()
+    outer(&frame.environments)
+}
+
+fn outer(env: &crate::environments::EnvironmentStack) -> Env {
+    env.last()
         .and_then(crate::environments::Environment::as_declarative)
         .map_or(std::ptr::null(), |env| std::ptr::from_ref(&**env))
 }
@@ -189,7 +224,8 @@ fn leaf_room(vm: &Vm) -> u32 {
     )
 }
 
-type Entry = unsafe extern "C" fn(*mut Vm, *mut JsValue, u32, *const u8, Env, u32) -> u64;
+type Entry =
+    unsafe extern "C" fn(*mut direct::Run<'_>, *mut JsValue, u32, *const u8, Env, u32) -> u64;
 
 #[cfg(test)]
 mod tests;

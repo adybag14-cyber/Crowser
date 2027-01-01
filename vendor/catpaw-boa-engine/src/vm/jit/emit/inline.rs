@@ -205,6 +205,7 @@ impl Asm {
         base: u8,
         write: bool,
         length: bool,
+        define: bool,
     ) {
         self.count(0);
         self.receiver(base, length);
@@ -225,11 +226,21 @@ impl Asm {
             ]);
             self.bytes(&[0x85, 0xc9]); // never match unissued layout 0
             self.exit(EQ);
-            if write && let Some((layout, slot, epoch, target)) = site.native_transition() {
-                self.bytes(&[0x81, 0xf9]);
-                self.imm(layout);
+            if write {
+                self.bytes(&[0x49, 0xb9]);
+                self.wide(site.native_transition().addr() as u64);
+                self.bytes(&[0x41, 0x39, 0x09]); // cmp [r9], ecx
+                if define {
+                    self.exit(NE);
+                    self.transition(true);
+                    self.reg_addr(reg, false);
+                    self.copy();
+                    self.count(1);
+                    self.bytes(DEC);
+                    return;
+                }
                 let other = self.rel(NE);
-                self.transition(slot, epoch, target);
+                self.transition(false);
                 appended = Some(self.rel(0));
                 self.bind(other);
             }
@@ -268,41 +279,81 @@ impl Asm {
         self.bytes(DEC);
     }
 
-    // rax holds the source shape. A matched layout pins its chain,
-    // and a mutable loan of any ancestor invalidates that chain's epoch.
-    // No further guard or GC point is permitted after changing the shape.
-    fn transition(&mut self, slot: u8, epoch: u64, target: *const Shape) {
+    // r8 = receiver, rax = current shape, r9 = live transition feedback.
+    // Layout zero never matches. A nonzero match owns a shared target.
+    // Check all guards before changing a count, shape or storage length.
+    fn transition(&mut self, define: bool) {
         use crate::{
             builtins::OrdinaryObject,
             object::{PROTOTYPE_EPOCH, VTableObject},
+            vm::inline_cache::NativeAddition as Add,
         };
-        let (off, vt) = GcBox::<VTableObject<OrdinaryObject>>::native_vtable();
-        self.bytes(&[0x49, 0xb9]);
-        self.wide(vt as u64);
-        self.bytes(&[0x4d, 0x39, 0x48, off as u8]);
+        let (off, _) = GcBox::<VTableObject<OrdinaryObject>>::native_vtable();
+        self.bytes(&[0x4d, 0x8b, 0x51, offset_of!(Add, vtable) as u8]); // r10=allocation vtable
+        self.bytes(&[0x4d, 0x39, 0x50, off as u8]);
         self.exit(NE);
         for (offset, expected) in [
             (EXTENSIBLE, 1),
             (OBJ + offset_of!(ErasedObject, watched), 0),
-            (SLOTS, 0),
-            (SLOTS + offset_of!(Inline, len), slot),
         ] {
             self.bytes(&[0x41, 0x80, 0x78, offset as u8, expected]);
             self.exit(NE);
         }
-        self.bytes(&[0x49, 0xb9]);
-        self.wide(PROTOTYPE_EPOCH.with(|e| e.as_ptr().addr() as u64));
-        self.bytes(&[0x49, 0xba]);
-        self.wide(epoch);
-        self.bytes(&[0x4d, 0x39, 0x11]);
-        self.exit(NE);
-        self.bytes(&[0x49, 0xb9]);
-        self.wide(target.addr() as u64);
-        self.bytes(&[0x4d, 0x8b, 0x49, PTR as u8]); // pinned shared target
+        if !define {
+            self.bytes(&[0x49, 0xba]);
+            self.wide(PROTOTYPE_EPOCH.with(|e| e.as_ptr().addr() as u64));
+            self.bytes(&[
+                0x4d,
+                0x8b,
+                0x12,
+                0x4d,
+                0x39,
+                0x51,
+                offset_of!(Add, epoch) as u8,
+            ]);
+            self.exit(NE);
+        }
+        self.bytes(&[0x41, 0x8b, 0x49, offset_of!(Add, slot) as u8]); // ecx=expected length
+        self.bytes(&[
+            0x4d,
+            0x8b,
+            0x49,
+            offset_of!(Add, target) as u8,
+            0x4d,
+            0x8b,
+            0x49,
+            PTR as u8,
+        ]);
         self.bytes(&[
             0x41, 0x8b, 0x11, 0xff, 0xc2, 0xf7, 0xc2, 0xff, 0xff, 0xff, 0x7f,
         ]);
-        self.exit(EQ);
+        self.exit(EQ); // no carry into weak-observer bit
+        self.bytes(&[0x41, 0x80, 0x78, SLOTS as u8, 0]);
+        let heap = self.rel(NE);
+        self.bytes(&[0x83, 0xf9, 4]);
+        self.exit(0x83);
+        self.bytes(&[0x41, 0x38, 0x48, (SLOTS + offset_of!(Inline, len)) as u8]);
+        self.exit(NE);
+        self.bytes(&[
+            0x49,
+            0x8d,
+            0x7c,
+            0xc8,
+            (SLOTS + offset_of!(Inline, slots)) as u8,
+        ]);
+        self.bytes(&[0x41, 0xfe, 0x40, (SLOTS + offset_of!(Inline, len)) as u8]);
+        let publish = self.rel(0);
+        self.bind(heap);
+        // A spill or growth goes to the typed path. An unused heap slot is
+        // uninitialized, so install undefined before using the copy stub.
+        self.bytes(&[0x4d, 0x8b, 0x50, (SLOTS + PTR) as u8, 0x49, 0x39, 0x0a]); // cmp [r10],rcx
+        self.exit(NE);
+        self.bytes(&[0x49, 0x3b, 0x4a, offset_of!(Header, cap) as u8]);
+        self.exit(0x83); // len >= cap
+        self.bytes(&[0x49, 0x8d, 0x7c, 0xca, DATA as u8, 0x48, 0xb9]);
+        self.wide(super::NULL | 1);
+        self.bytes(&[0x48, 0x89, 0x0f, 0x49, 0xff, 0x02]);
+        self.bind(publish);
         self.bytes(&[
             0x41,
             0x89,
@@ -313,13 +364,6 @@ impl Asm {
             0x89,
             0x48,
             (SHAPE + PTR) as u8,
-        ]);
-        self.bytes(&[0x41, 0xfe, 0x40, (SLOTS + offset_of!(Inline, len)) as u8]);
-        self.bytes(&[
-            0x49,
-            0x8d,
-            0x78,
-            (SLOTS + offset_of!(Inline, slots)) as u8 + slot * 8,
         ]);
         self.count(7);
     }

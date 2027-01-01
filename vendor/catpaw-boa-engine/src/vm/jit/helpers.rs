@@ -1,12 +1,13 @@
 //! Leaf callouts. Const specialization removes opcode dispatch. The
 //! packed operands are validated by the emitter, never read from JS.
 //! Failure (zero) always leaves the instruction restartable.
+use super::direct::Run;
 use crate::{
     Context, JsString, JsValue,
     vm::{Constant, Opcode as O, Vm, leaf, local, opcode},
 };
 
-pub(super) type Helper = extern "C" fn(&mut Vm, u64, u32) -> usize;
+pub(super) type Helper = extern "C" fn(&mut Run<'_>, u64, u32) -> usize;
 
 /// The emitter has proven these are distinct VM registers. Neither
 /// cloning a handle nor releasing its previous owner can grow the stack.
@@ -15,16 +16,105 @@ pub(super) extern "C" fn assign(dst: &mut JsValue, src: &JsValue) {
 }
 
 #[inline]
-fn run<const OP: u8>(vm: &mut Vm, operands: u64, pc: u32) -> Option<usize> {
+fn run<const OP: u8>(run: &mut Run<'_>, operands: u64, pc: u32) -> Option<usize> {
     let op = O::decode(OP);
+    if op == O::IteratorNext
+        && (!run.room() || run.vm.stack.stack.len() >= run.vm.runtime_limits.stack_size_limit())
+    {
+        return None;
+    }
+    let vm = &mut *run.vm;
     let frame = vm.frames.last_mut()?;
-    frame.pc = pc;
-    let code = &frame.code_block;
     let stack = &mut vm.stack.stack;
-    let rp = frame.rp as usize;
+    let (code, rp, fp, construct, cached_this) = if let Some(a) = run.stack.last() {
+        // These operations need the actual frame's environment or locator
+        // stack. On a miss, leave the instruction uncharged and materialize.
+        if matches!(
+            op,
+            O::GetName
+                | O::GetNameAndLocator
+                | O::GetLocator
+                | O::SetNameByLocator
+                | O::SetName
+                | O::DefInitVar
+                | O::DefVar
+                | O::PutLexicalValue
+                | O::PushBinding
+        ) {
+            return None;
+        }
+        (
+            &a.code,
+            a.rp as usize,
+            a.fp as usize,
+            false,
+            !a.code.this_mode.is_lexical(),
+        )
+    } else {
+        frame.pc = pc;
+        (
+            &frame.code_block,
+            frame.rp as usize,
+            frame.this_index(),
+            frame.construct(),
+            frame.has_this_value_cached(),
+        )
+    };
     let [a, b, c, d, e, ..] = operands.to_le_bytes().map(usize::from);
     let (x, y, z) = (rp + a, rp + b, rp + c);
     match op {
+        O::CreateForInIterator
+        | O::IteratorNext
+        | O::IteratorDone
+        | O::IteratorValue
+        | O::IteratorReturn => {
+            use crate::builtins::iterable::IteratorRecord;
+            let iterators = match run.stack.last_mut() {
+                Some(a) => &mut a.iterators,
+                None => &mut frame.iterators,
+            };
+            match op {
+                O::CreateForInIterator => {
+                    iterators.push(IteratorRecord::for_in(stack[x].as_object()?))
+                }
+                O::IteratorNext => iterators.last_mut()?.step_for_in()?,
+                O::IteratorDone => stack[x] = iterators.last()?.done().into(),
+                O::IteratorValue => stack[x] = iterators.last()?.direct_value()?.clone(),
+                _ => {
+                    if let Some(it) = iterators.last()
+                        && !it.done()
+                        && !it.is_for_in()
+                    {
+                        return None;
+                    }
+                    iterators.pop();
+                    stack[y] = false.into();
+                }
+            }
+        }
+        O::DefVar => {
+            let binding = &code.bindings[a];
+            frame.environments.put_value_if_uninitialized(
+                binding.scope(),
+                binding.binding_index(),
+                JsValue::undefined(),
+                frame.realm.environment(),
+            );
+        }
+        O::SetRegisterFromAccumulator => stack[x] = vm.return_value.clone(),
+        O::SetAccumulator => vm.return_value = stack[x].clone(),
+        O::PushValueToArray => {
+            opcode::push_indexed_dense(&stack[y], &stack[x], &frame.realm)?;
+        }
+        O::SwitchLiteral => {
+            let Constant::Cases(table) = &code.constants[b] else {
+                return None;
+            };
+            let target = table.target(&stack[x]);
+            let program = compiled(code)?;
+            let label = *program.entries.get(target as usize)? & !super::EXIT;
+            return (label != 0).then(|| program.code.address(label).addr());
+        }
         O::StoreLiteral => {
             stack[x] = match &code.constants[b] {
                 Constant::String(s) => s.clone().into(),
@@ -32,9 +122,13 @@ fn run<const OP: u8>(vm: &mut Vm, operands: u64, pc: u32) -> Option<usize> {
                 _ => return None,
             }
         }
-        O::This if frame.has_this_value_cached() => stack[x] = stack[frame.this_index()].clone(),
-        O::GetArgument | O::GetArgumentPair if !frame.construct() => {
-            let args = frame.arguments_range();
+        O::This if cached_this => stack[x] = stack[fp].clone(),
+        O::GetArgument | O::GetArgumentPair if !construct => {
+            let args = if run.stack.is_empty() {
+                frame.arguments_range()
+            } else {
+                fp + 2..rp
+            };
             let mut load = |i| {
                 if args.start + i < args.end {
                     std::mem::take(&mut stack[args.start + i])
@@ -55,8 +149,12 @@ fn run<const OP: u8>(vm: &mut Vm, operands: u64, pc: u32) -> Option<usize> {
             opcode::GetArgumentRange::transfer(
                 stack,
                 rp,
-                frame.arguments_range(),
-                frame.construct(),
+                if run.stack.is_empty() {
+                    frame.arguments_range()
+                } else {
+                    fp + 2..rp
+                },
+                construct,
                 a,
                 b,
                 c as u8,
@@ -65,8 +163,14 @@ fn run<const OP: u8>(vm: &mut Vm, operands: u64, pc: u32) -> Option<usize> {
                 opcode::GetArgumentDefaults::apply(&mut stack[y..y + c], (operands >> 24) as u32);
             }
         }
+        O::GetLengthProperty if stack[y].is_string() => {
+            stack[x] = stack[y].with_string(|s| JsValue::from(s.len() as u32))?;
+        }
         O::GetPropertyByName | O::GetLengthProperty => {
             stack[x] = local::load(&stack[y], &code.ic[c], op == O::GetLengthProperty)?;
+        }
+        O::DefineOwnPropertyByName => {
+            code.ic[c].define_data(&stack[x], &stack[y]).then_some(())?;
         }
         O::SetPropertyByName => {
             local::store(&stack[y], &stack[x], &code.ic[c]).then_some(())?;
@@ -84,7 +188,36 @@ fn run<const OP: u8>(vm: &mut Vm, operands: u64, pc: u32) -> Option<usize> {
             stack[x] = leaf::Program::read_index(&stack[rp + d], &stack[y])?;
         }
         O::SetPropertyByValue if c == d => {
-            opcode::write_indexed(&stack[z], &stack[y], &stack[x]).then_some(())?;
+            (opcode::write_indexed(&stack[z], &stack[y], &stack[x])
+                || store_key(&stack[z], &stack[y], &stack[x])
+                || opcode::append_indexed_dense(&stack[z], &stack[y], &stack[x], &frame.realm))
+            .then_some(())?;
+        }
+        O::GetNameGlobal if code.bindings[b].is_global() => {
+            let realm = &frame.realm;
+            let clean = |envs: &crate::environments::EnvironmentStack| {
+                envs.current_declarative_ref(realm.environment())
+                    .is_some_and(|env| !env.with() && !env.poisoned())
+            };
+            let valid = if run.stack.is_empty() {
+                clean(&frame.environments)
+            } else {
+                stack[fp + 1].with_object(|obj| {
+                    obj.downcast_ref::<crate::builtins::function::OrdinaryFunction>()
+                        .is_some_and(|fun| clean(&fun.environments))
+                })?
+            };
+            let global = realm.global_object();
+            if !valid || !global.ordinary_name_lookup() {
+                return None;
+            }
+            let object = global.try_borrow().ok()?;
+            let slot = code.ic[c].own_data(object.shape())?;
+            stack[x] = object
+                .properties()
+                .storage
+                .get(slot.index as usize)?
+                .clone();
         }
         O::GetName | O::GetNameAndLocator => {
             let value = Context::frame_binding(frame, &code.bindings[b])?;
@@ -161,6 +294,10 @@ fn run<const OP: u8>(vm: &mut Vm, operands: u64, pc: u32) -> Option<usize> {
             stack[x] = layout
                 .create_cached(proto, stack, rp, &code.constants)?
                 .into();
+            if let Some(mut s) = super::STATS.get() {
+                s.records += 1;
+                super::STATS.set(Some(s));
+            }
         }
         O::StoreEmptyObject => {
             stack[x] = frame
@@ -238,7 +375,42 @@ fn run<const OP: u8>(vm: &mut Vm, operands: u64, pc: u32) -> Option<usize> {
     Some(stack.as_mut_ptr().wrapping_add(rp).addr())
 }
 
-pub(super) extern "C" fn step<const OP: u8>(vm: &mut Vm, operands: u64, pc: u32) -> usize {
+// Symbols and non-index strings are already canonical. Only write a
+// writable own data property, leaving conversions and inherited setters
+// to the ordinary [[Set]] implementation.
+fn store_key(receiver: &JsValue, key: &JsValue, value: &JsValue) -> bool {
+    use crate::{object::shape::slot::SlotAttributes, property::PropertyKey};
+    let key = if let Some(s) = key.as_symbol() {
+        PropertyKey::Symbol(s)
+    } else if let Some(s) = key.as_string() {
+        let k = PropertyKey::from(s);
+        if !matches!(k, PropertyKey::String(_)) {
+            return false;
+        }
+        k
+    } else {
+        return false;
+    };
+    receiver.with_object(|obj| {
+        if !obj.is_ordinary() {
+            return None;
+        }
+        let mut data = obj.try_borrow_mut().ok()?;
+        if data.pending_intrinsic {
+            return None;
+        }
+        let slot = data.shape().lookup(&key)?;
+        if !slot.attributes.contains(SlotAttributes::WRITABLE)
+            || slot.attributes.is_accessor_descriptor()
+        {
+            return None;
+        }
+        *data.properties_mut().storage.get_mut(slot.index as usize)? = value.clone();
+        Some(())
+    }) == Some(Some(()))
+}
+
+pub(super) extern "C" fn step<const OP: u8>(vm: &mut Run<'_>, operands: u64, pc: u32) -> usize {
     run::<OP>(vm, operands, pc).unwrap_or(0)
 }
 /// SysV returns fuel in rax and the next executable address in rdx.
@@ -254,7 +426,7 @@ const MISS: Transfer = Transfer {
     next: std::ptr::null(),
 };
 
-fn compiled(code: &crate::vm::CodeBlock) -> Option<&super::Program> {
+pub(super) fn compiled(code: &crate::vm::CodeBlock) -> Option<&super::Program> {
     code.native.compiled.get()?.as_ref()
 }
 
@@ -285,15 +457,19 @@ fn resume(vm: &mut Vm, left: u32, base: &mut std::mem::MaybeUninit<Bases>) -> Tr
     }
 }
 
-/// Do not recurse on the machine stack. Transfer only through Boa's
-/// existing checked argument-reuse prologue and fused return path.
+/// Return by jumping to the caller's mapping. A fully materialized caller
+/// retains Boa's normal checked return path.
 pub(super) extern "C" fn leave(
-    vm: &mut Vm,
+    run: &mut Run<'_>,
     acc: u32,
     left: u32,
     pc: u32,
     base: &mut std::mem::MaybeUninit<Bases>,
 ) -> Transfer {
+    if !run.stack.is_empty() {
+        return direct_return(run, acc != 0, left, pc as usize, base).unwrap_or(MISS);
+    }
+    let vm = &mut *run.vm;
     let depth = vm.frames.len();
     if depth < 2 || compiled(&vm.frames[depth - 2].code_block).is_none() {
         return MISS;
@@ -308,31 +484,316 @@ pub(super) extern "C" fn leave(
     resume(vm, fuel, base)
 }
 
+/// The callee's argument slots and registers are contiguous. A result
+/// can replace the receiver without growing the operand stack.
+fn direct_return(
+    run: &mut Run<'_>,
+    acc: bool,
+    left: u32,
+    pc: usize,
+    base: &mut std::mem::MaybeUninit<Bases>,
+) -> Option<Transfer> {
+    let a = run.stack.last()?;
+    let bytes = &a.code.bytecode.bytes;
+    let check = pc + if acc { 2 } else { 0 };
+    let cost = if acc { 3 } else { 2 };
+    if left < cost || bytes.get(check..check + 2)? != [O::CheckReturn as u8, O::Return as u8] {
+        return None;
+    }
+    let vm = &mut *run.vm;
+    let result = if acc {
+        let r = bytes[pc + 1];
+        if r >= 254 {
+            return None;
+        }
+        vm.return_value = JsValue::undefined();
+        std::mem::take(&mut vm.stack.stack[a.rp as usize + r as usize])
+    } else {
+        vm.take_return_value()
+    };
+    vm.stack.stack.truncate(a.fp as usize);
+    run.stack.pop();
+    let frame = vm.frames.last().expect("native frame");
+    let (code, rp, pc, env) = if let Some(parent) = run.stack.last() {
+        (&parent.code, parent.rp as usize, parent.pc, parent.env)
+    } else {
+        (
+            &frame.code_block,
+            frame.rp as usize,
+            frame.pc,
+            super::environment(frame),
+        )
+    };
+    let mut left = left - cost;
+    let mut next = pc as usize;
+    let bytes = &code.bytecode.bytes;
+    let program = compiled(code).expect("native caller");
+    match bytes.get(next..) {
+        Some([pop, dst, ..]) if left != 0 && *pop == O::PopIntoRegister as u8 && *dst < 254 => {
+            vm.stack.stack[rp + usize::from(*dst)] = result;
+            next += 2;
+            left -= 1;
+        }
+        Some([pop, ..]) if left != 0 && *pop == O::Pop as u8 => {
+            next += 1;
+            left -= 1;
+        }
+        _ => vm.stack.stack.push(result),
+    }
+    let target = program.code.address(program.entries[next] & !super::EXIT);
+    Some(transfer(run, left, rp, env, target, base))
+}
+
+fn transfer(
+    run: &mut Run<'_>,
+    left: u32,
+    rp: usize,
+    env: super::Env,
+    target: *const u8,
+    base: &mut std::mem::MaybeUninit<Bases>,
+) -> Transfer {
+    let room = run.room()
+        && run.vm.stack.stack.len().saturating_add(4) < run.vm.runtime_limits.stack_size_limit();
+    base.write(Bases {
+        regs: run.vm.stack.stack[rp..].as_mut_ptr(),
+        env,
+    });
+    Transfer {
+        fuel: u64::from(left) | (u64::from(room) << 32),
+        next: target,
+    }
+}
+
+pub(super) extern "C" fn push_binding(
+    run: &mut Run<'_>,
+    value: &JsValue,
+    pair: u32,
+) -> *mut JsValue {
+    let rp = run.stack.last().map_or(run.vm.frame().rp, |a| a.rp);
+    let stack = &mut run.vm.stack.stack;
+    if pair == 0 {
+        stack.push(value.clone());
+    } else {
+        stack.extend([JsValue::undefined(), value.clone()]);
+    }
+    stack[rp as usize..].as_mut_ptr()
+}
+
+/// New pushes new.target before the usual limit checks. Keep that extra
+/// slot in the budget even though a hit never pushes it.
+pub(super) extern "C" fn construct(run: &mut Run<'_>, argc: u32, left: u32) -> u32 {
+    use crate::{
+        builtins::{Array, function::OrdinaryFunction},
+        object::PROTOTYPE,
+        property::PropertyKey,
+    };
+    if !run.room()
+        || run.vm.stack.stack.len().saturating_add(1) >= run.vm.runtime_limits.stack_size_limit()
+    {
+        return 0;
+    }
+    let vm = &mut *run.vm;
+    let frame = vm.frames.last().expect("running frame");
+    let stack = &mut vm.stack.stack;
+    let Some(fp) = stack.len().checked_sub(argc as usize + 2) else {
+        return 0;
+    };
+    let end = run.stack.last().map_or_else(
+        || frame.rp + frame.code_block.register_count,
+        |a| a.rp + a.code.register_count,
+    );
+    if fp < end as usize {
+        return 0;
+    }
+    let Some((result, fuel)) = stack[fp + 1]
+        .with_object(|ctor| {
+            let args = &stack[fp + 2..];
+            if let [len] = args
+                && let Some(n) = len.as_i32()
+                && n >= 0
+                && ctor
+                    == &frame
+                        .realm
+                        .intrinsics()
+                        .constructors()
+                        .array()
+                        .constructor()
+            {
+                let array = frame
+                    .realm
+                    .intrinsics()
+                    .templates()
+                    .array()
+                    .create(Array, [JsValue::new(n)]);
+                return Some((array.into(), left - 1));
+            }
+            if !ctor.is_constructor() {
+                return None;
+            }
+            let (code, prototype) = {
+                let fun = ctor.downcast_ref::<OrdinaryFunction>()?;
+                if fun.realm != frame.realm || fun.has_instance_elements() {
+                    return None;
+                }
+                let code = fun.code.clone();
+                code.initializers.get()?.as_ref()?;
+                let data = ctor.try_borrow().ok()?;
+                let slot = data.shape().lookup(&PropertyKey::String(PROTOTYPE))?;
+                if slot.attributes.is_accessor_descriptor() {
+                    return None;
+                }
+                let proto = data
+                    .properties()
+                    .storage
+                    .get(slot.index as usize)?
+                    .as_object()?;
+                (code, proto)
+            };
+            code.initializers
+                .get()?
+                .as_ref()?
+                .cached_instance(&code, &prototype, args, left - 1)
+        })
+        .flatten()
+    else {
+        return 0;
+    };
+    stack.truncate(fp);
+    stack.push(result);
+    vm.return_value = JsValue::undefined();
+    if let Some(mut s) = super::STATS.get() {
+        s.constructed += 1;
+        super::STATS.set(Some(s));
+    }
+    fuel + 1
+}
+
+/// An InvokeNamed lookup is restartable only for data properties. Re-read
+/// the method on every call, even when the receiver layout is unchanged.
+pub(super) extern "C" fn invoke(
+    run: &mut Run<'_>,
+    packed: u32,
+    left: u32,
+    pc: u32,
+    base: &mut std::mem::MaybeUninit<Bases>,
+    site: u32,
+) -> Transfer {
+    if left <= leaf::MAX_LEAF_STEPS + 2 || !run.room() {
+        return MISS;
+    }
+    if let Some(mut s) = super::STATS.get() {
+        s.invokes += 1;
+        super::STATS.set(Some(s));
+    }
+    let [receiver, index, arg, argc] = packed.to_le_bytes().map(usize::from);
+    let frame = run.vm.frames.last().expect("native frame");
+    let (code, rp, env) = match run.stack.last() {
+        Some(a) => (&a.code, a.rp as usize, a.env),
+        None => (
+            &frame.code_block,
+            frame.rp as usize,
+            super::environment(frame),
+        ),
+    };
+    let stack = &mut run.vm.stack.stack;
+    let fp = stack.len();
+    if fp.saturating_add(2 + argc) >= run.vm.runtime_limits.stack_size_limit() {
+        return MISS;
+    }
+    let this = &stack[rp + receiver];
+    let Some(method) = local::load(this, &code.ic[index], false) else {
+        return MISS;
+    };
+    let next_pc = pc + 3 + argc as u32;
+    let args = if argc == 1 {
+        std::slice::from_ref(&stack[rp + arg])
+    } else {
+        &[]
+    };
+    if let Some((result, cost)) = local::try_local_call(&method, this, args, &frame.realm) {
+        let program = compiled(code).expect("native caller");
+        let target = program
+            .code
+            .address(program.entries[next_pc as usize] & !super::EXIT);
+        record_local(&method);
+        stack.push(result);
+        return transfer(run, left - cost - 1, rp, env, target, base);
+    }
+    if !method
+        .with_object(|obj| obj.is::<crate::builtins::function::OrdinaryFunction>())
+        .unwrap_or(false)
+    {
+        return MISS;
+    }
+    stack.extend([this.clone(), method]);
+    if argc == 1 {
+        stack.push(stack[rp + arg].clone());
+    }
+    let mut fuel = left - 1;
+    if let Some(target) = run.enter(site as usize, fp, argc, next_pc, &mut fuel) {
+        let a = run.stack.last().expect("new activation");
+        return transfer(run, fuel, a.rp as usize, a.env, target, base);
+    }
+    // Even if this grew the stack, MISS exits before the next register use.
+    run.vm.stack.stack.truncate(fp);
+    MISS
+}
+
+fn record_local(method: &JsValue) {
+    if let Some(mut s) = super::STATS.get() {
+        if method.with_object(|o| o.is::<crate::builtins::function::OrdinaryFunction>())
+            == Some(true)
+        {
+            s.leaves += 1;
+        } else {
+            s.builtins += 1;
+        }
+        super::STATS.set(Some(s));
+    }
+}
+
 /// A leaf or branded call pops at least two values and pushes one, so
 /// the base is stable. An ordinary call may move both VM vectors.
 pub(super) extern "C" fn call(
-    vm: &mut Vm,
+    run: &mut Run<'_>,
     argc: u32,
     left: u32,
     pc: u32,
     base: &mut std::mem::MaybeUninit<Bases>,
+    site: u32,
 ) -> Transfer {
-    if left <= leaf::MAX_LEAF_STEPS + 2
-        || (vm.frames.len() - 1).saturating_add(vm.host_call_depth)
-            >= vm.runtime_limits.recursion_limit()
-        || vm.stack.stack.len() >= vm.runtime_limits.stack_size_limit()
+    if left <= 2
+        || !run.room()
+        || run.vm.stack.stack.len() >= run.vm.runtime_limits.stack_size_limit()
     {
         return MISS;
     }
-    let frame = vm.frames.last_mut().expect("running frame");
-    let stack = &mut vm.stack.stack;
-    let Some(start) = stack.len().checked_sub(argc as usize + 2) else {
+    let Some(start) = run.vm.stack.stack.len().checked_sub(argc as usize + 2) else {
         return MISS;
     };
-    if start < frame.rp as usize + frame.code_block.register_count as usize {
+    let frame = run.vm.frame();
+    let end = run.stack.last().map_or_else(
+        || frame.rp + frame.code_block.register_count,
+        |a| a.rp + a.code.register_count,
+    );
+    if start < end as usize {
         return MISS;
     }
-    frame.pc = pc;
+    if let Some(mut s) = super::STATS.get() {
+        s.calls += 1;
+        super::STATS.set(Some(s));
+    }
+    let mut fuel = left - 1;
+    if let Some(target) = run.enter(site as usize, start, argc as usize, pc + 2, &mut fuel) {
+        let a = run.stack.last().expect("new activation");
+        return transfer(run, fuel, a.rp as usize, a.env, target, base);
+    }
+    if left <= leaf::MAX_LEAF_STEPS + 2 {
+        return MISS;
+    }
+    let vm = &mut *run.vm;
+    let frame = vm.frames.last().expect("running frame");
+    let stack = &mut vm.stack.stack;
     if argc == 2 {
         stack[start + 1].with_object(|obj| {
             if let Some(func) = obj.downcast_ref::<crate::builtins::function::OrdinaryFunction>() {
@@ -359,6 +820,7 @@ pub(super) extern "C" fn call(
         &stack[start + 2..],
         &frame.realm,
     ) {
+        record_local(&stack[start + 1]);
         stack.truncate(start);
         stack.push(result);
         return Transfer {
@@ -370,8 +832,14 @@ pub(super) extern "C" fn call(
         obj.downcast_ref::<crate::builtins::function::OrdinaryFunction>()
             .is_some_and(|func| compiled(func.codeblock()).is_some())
     });
-    let mut fuel = left - 1;
-    if ready != Some(true) || !opcode::enter_stacked_call(vm, argc as usize, pc + 2, &mut fuel) {
+    if ready != Some(true) {
+        return MISS;
+    }
+    if !run.stack.is_empty() {
+        run.materialize();
+    }
+    let vm = &mut *run.vm;
+    if !opcode::enter_stacked_call(vm, argc as usize, pc + 2, &mut fuel) {
         return MISS;
     }
     resume(vm, fuel, base)
@@ -379,12 +847,15 @@ pub(super) extern "C" fn call(
 
 /// Count backedges that have no batched reduction. Leave an exhausted
 /// limit to the throwing handler with the entire increment intact.
-pub(super) extern "C" fn advance(vm: &mut Vm, _pc: u32, left: u32) -> u32 {
-    let limit = vm.runtime_limits.loop_iteration_limit();
-    let frame = vm.frames.last_mut().expect("running frame");
-    if frame.loop_iteration_count > limit {
+pub(super) extern "C" fn advance(run: &mut Run<'_>, _pc: u32, left: u32) -> u32 {
+    let limit = run.vm.runtime_limits.loop_iteration_limit();
+    let count = match run.stack.last_mut() {
+        Some(top) => &mut top.loops,
+        None => &mut run.vm.frame_mut().loop_iteration_count,
+    };
+    if *count > limit {
         return 0;
     }
-    frame.loop_iteration_count = frame.loop_iteration_count.wrapping_add(1);
+    *count = count.wrapping_add(1);
     left
 }
