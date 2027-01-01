@@ -66,7 +66,12 @@ impl IntrinsicObject for OrdinaryObject {
                 Some(legacy_setter_proto),
                 Attribute::NON_ENUMERABLE | Attribute::CONFIGURABLE,
             )
-            .method(Self::has_own_property, js_string!("hasOwnProperty"), 1)
+            .tagged_method(
+                Self::has_own_property,
+                js_string!("hasOwnProperty"),
+                1,
+                crate::native_function::BuiltinFastTag::HasOwnProperty,
+            )
             .method(
                 Self::property_is_enumerable,
                 js_string!("propertyIsEnumerable"),

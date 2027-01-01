@@ -62,7 +62,7 @@ impl Bindings {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     pub(super) fn get(&self, i: u32) -> Option<JsValue> {
         debug_assert!((i as usize) < self.len());
         match self {

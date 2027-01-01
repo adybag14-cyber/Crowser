@@ -96,28 +96,43 @@ impl Equivalent<MapKey> for JsValue {
     }
 }
 
-/// A structure wrapping `indexmap::IndexMap`.
+type Table<V> = IndexMap<MapKey, Option<V>, MixingBuildHasher>;
+
+/// In a run of consecutive nonnegative integer keys starting at zero,
+/// insertion order is already the lookup index. Keep the keys themselves
+/// so iterators and host code can still borrow the original entries.
+#[derive(Clone, Debug)]
+enum Entries<V> {
+    Dense(Vec<(JsValue, V)>),
+    Hashed(Table<V>),
+}
+
+#[inline]
+fn dense_index(key: &JsValue) -> Option<usize> {
+    // Map callers canonicalize -0 to +0 before lookup.
+    usize::try_from(key.as_i32()?).ok()
+}
+
+/// A map that preserves insertion order across representation changes.
 #[derive(Clone, Finalize, JsData)]
 pub struct OrderedMap<V> {
-    map: IndexMap<MapKey, Option<V>, MixingBuildHasher>,
+    entries: Entries<V>,
     lock: u32,
     empty_count: usize,
 }
 
 unsafe impl<V: Trace> Trace for OrderedMap<V> {
     custom_trace!(this, mark, {
-        for (k, v) in &this.map {
-            if let MapKey::Key(key) = k {
-                mark(key);
-            }
-            mark(v);
+        for (key, value) in this.iter() {
+            mark(key);
+            mark(value);
         }
     });
 }
 
 impl<V: Debug> Debug for OrderedMap<V> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> Result<(), std::fmt::Error> {
-        self.map.fmt(formatter)
+        self.entries.fmt(formatter)
     }
 }
 
@@ -132,7 +147,7 @@ impl<V> OrderedMap<V> {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            map: IndexMap::with_hasher(MixingBuildHasher),
+            entries: Entries::Dense(Vec::new()),
             lock: 0,
             empty_count: 0,
         }
@@ -142,7 +157,7 @@ impl<V> OrderedMap<V> {
     #[must_use]
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
-            map: IndexMap::with_capacity_and_hasher(capacity, MixingBuildHasher),
+            entries: Entries::Dense(Vec::with_capacity(capacity)),
             lock: 0,
             empty_count: 0,
         }
@@ -153,7 +168,29 @@ impl<V> OrderedMap<V> {
     /// Computes in **O(1)** time.
     #[must_use]
     pub fn full_len(&self) -> usize {
-        self.map.len()
+        match &self.entries {
+            Entries::Dense(v) => v.len(),
+            Entries::Hashed(map) => map.len(),
+        }
+    }
+
+    /// A gap, a different kind of key, or a deletion ends the dense
+    /// representation. Preserve all positions, including those already
+    /// passed by an active iterator.
+    fn table(&mut self) -> &mut Table<V> {
+        if let Entries::Dense(entries) = &mut self.entries {
+            let mut map = Table::with_capacity_and_hasher(entries.len() + 1, MixingBuildHasher);
+            map.extend(
+                entries
+                    .drain(..)
+                    .map(|(key, v)| (MapKey::Key(key), Some(v))),
+            );
+            self.entries = Entries::Hashed(map);
+        }
+        let Entries::Hashed(map) = &mut self.entries else {
+            unreachable!()
+        };
+        map
     }
 
     /// Gets the number of key-value pairs in the map, not including empty values.
@@ -161,7 +198,7 @@ impl<V> OrderedMap<V> {
     /// Computes in **O(1)** time.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.map.len() - self.empty_count
+        self.full_len() - self.empty_count
     }
 
     /// Returns true if the map contains no elements.
@@ -183,7 +220,18 @@ impl<V> OrderedMap<V> {
     ///
     /// Computes in **O(1)** time (amortized average).
     pub fn insert(&mut self, key: JsValue, value: V) -> Option<V> {
-        self.map.insert(MapKey::Key(key), Some(value)).flatten()
+        if let Entries::Dense(entries) = &mut self.entries
+            && let Some(index) = dense_index(&key)
+        {
+            if index == entries.len() {
+                entries.push((key, value));
+                return None;
+            }
+            if let Some((_, old)) = entries.get_mut(index) {
+                return Some(std::mem::replace(old, value));
+            }
+        }
+        self.table().insert(MapKey::Key(key), Some(value)).flatten()
     }
 
     /// Remove the key-value pair equivalent to `key` and return
@@ -197,23 +245,43 @@ impl<V> OrderedMap<V> {
     ///
     /// Computes in **O(n)** time (average).
     pub fn remove(&mut self, key: &JsValue) -> Option<V> {
-        if self.lock == 0 {
-            self.map.shift_remove(key).flatten()
-        } else if self.map.contains_key(key) {
-            self.map.insert(MapKey::Empty(self.empty_count), None);
-            self.empty_count += 1;
-            self.map.swap_remove(key).flatten()
-        } else {
-            None
+        if let Entries::Dense(entries) = &mut self.entries {
+            let index = dense_index(key)?;
+            if index >= entries.len() {
+                return None;
+            }
+            if self.lock == 0 && index + 1 == entries.len() {
+                return entries.pop().map(|(_, value)| value);
+            }
         }
+        if self.lock == 0 {
+            return self.table().shift_remove(key).flatten();
+        }
+        let empty = self.empty_count;
+        let map = self.table();
+        if !map.contains_key(key) {
+            return None;
+        }
+        map.insert(MapKey::Empty(empty), None);
+        let value = map.swap_remove(key).flatten();
+        self.empty_count += 1;
+        value
     }
 
     /// Removes all elements from the map and resets the counter of
     /// empty entries.
     pub fn clear(&mut self) {
-        self.map.clear();
-        self.map.shrink_to_fit();
-        self.empty_count = 0;
+        if self.lock == 0 {
+            self.entries = Entries::Dense(Vec::new());
+            self.empty_count = 0;
+        } else {
+            // Existing iterators must still visit keys inserted after clear.
+            let count = self.full_len();
+            let mut map = Table::with_capacity_and_hasher(count, MixingBuildHasher);
+            map.extend((0..count).map(|i| (MapKey::Empty(i), None)));
+            self.entries = Entries::Hashed(map);
+            self.empty_count = count;
+        }
     }
 
     /// Return a reference to the value stored for `key`, if it is present,
@@ -221,7 +289,10 @@ impl<V> OrderedMap<V> {
     ///
     /// Computes in **O(1)** time (average).
     pub fn get(&self, key: &JsValue) -> Option<&V> {
-        self.map.get(key).and_then(Option::as_ref)
+        match &self.entries {
+            Entries::Dense(v) => Some(&v.get(dense_index(key)?)?.1),
+            Entries::Hashed(map) => map.get(key).and_then(Option::as_ref),
+        }
     }
 
     /// Get a key-value pair by index.
@@ -231,22 +302,18 @@ impl<V> OrderedMap<V> {
     /// Computes in O(1) time.
     #[must_use]
     pub fn get_index(&self, index: usize) -> Option<(&JsValue, &V)> {
-        if let (MapKey::Key(key), Some(value)) = self.map.get_index(index)? {
-            Some((key, value))
-        } else {
-            None
+        match &self.entries {
+            Entries::Dense(v) => v.get(index).map(|(k, v)| (k, v)),
+            Entries::Hashed(map) => match map.get_index(index)? {
+                (MapKey::Key(key), Some(value)) => Some((key, value)),
+                _ => None,
+            },
         }
     }
 
     /// Return an iterator over the key-value pairs of the map, in their order
     pub fn iter(&self) -> impl Iterator<Item = (&JsValue, &V)> {
-        self.map.iter().filter_map(|o| {
-            if let (MapKey::Key(key), Some(value)) = o {
-                Some((key, value))
-            } else {
-                None
-            }
-        })
+        (0..self.full_len()).filter_map(|i| self.get_index(i))
     }
 
     /// Return `true` if an equivalent to `key` exists in the map.
@@ -254,7 +321,7 @@ impl<V> OrderedMap<V> {
     /// Computes in **O(1)** time (average).
     #[must_use]
     pub fn contains_key(&self, key: &JsValue) -> bool {
-        self.map.contains_key(key)
+        self.get(key).is_some()
     }
 
     /// Increases the lock counter.
@@ -267,8 +334,8 @@ impl<V> OrderedMap<V> {
     /// Decreases the lock counter and, if 0, removes all empty entries.
     pub(crate) fn unlock(&mut self) {
         self.lock -= 1;
-        if self.lock == 0 {
-            self.map.retain(|k, _| matches!(k, MapKey::Key(_)));
+        if self.lock == 0 && self.empty_count != 0 {
+            self.table().retain(|k, _| matches!(k, MapKey::Key(_)));
             self.empty_count = 0;
         }
     }

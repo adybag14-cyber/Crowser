@@ -344,18 +344,15 @@ impl fmt::Debug for NanBoxedValue {
 
 impl Finalize for NanBoxedValue {
     fn finalize(&self) {
-        if let Some(o) = self.as_object() {
-            o.finalize();
-        }
+        self.with_object(Finalize::finalize);
     }
 }
 
 #[allow(unsafe_op_in_unsafe_fn)]
 unsafe impl Trace for NanBoxedValue {
     custom_trace! {this, mark, {
-        if let Some(o) = this.as_object() {
-            mark(&o);
-        }
+        // Trace the existing edge without manufacturing another root.
+        this.with_object(|object| mark(object));
     }}
 }
 

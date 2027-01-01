@@ -284,6 +284,56 @@ pub(crate) fn push_indexed_dense(
     append_dense(base, None, input, realm)
 }
 
+/// Check all of the observable array and prototype conditions before
+/// writing any element. Indexed properties do not change layout stamps.
+#[inline]
+pub(crate) fn dense_append_target<'a>(
+    array: &'a crate::JsObject,
+    index: Option<u32>,
+    realm: &crate::realm::Realm,
+) -> Option<(crate::object::RefMut<'a, crate::object::ErasedObject>, u32)> {
+    if !array.is_array() {
+        return None;
+    }
+    let intrinsics = realm.intrinsics();
+    let array_proto = intrinsics.constructors().array().prototype_ref();
+    let object_proto = intrinsics.constructors().object().prototype_ref();
+    let mut data = array.try_borrow_mut().ok()?;
+    if !data.extensible || !data.shape().prototype_is(Some(array_proto)) {
+        return None;
+    }
+    let props = data.properties_mut();
+    let cur_len = props.storage[0]
+        .as_i32()
+        .and_then(|n| u32::try_from(n).ok())?;
+    if cur_len >= i32::MAX as u32 || index.is_some_and(|i| i != cur_len) {
+        return None;
+    }
+    // The canonical array template has writable length at slot zero.
+    // Descriptor changes transition away from that immutable layout.
+    let id = props.shape.shared_layout_id();
+    if id == 0 || id != intrinsics.templates().array().shape().layout_id() {
+        let len_slot = props
+            .shape
+            .lookup(&crate::string::StaticJsStrings::LENGTH.into())?;
+        if len_slot.index != 0 || !len_slot.attributes.contains(SlotAttributes::WRITABLE) {
+            return None;
+        }
+    }
+    // Indexed properties can change without a shape transition.
+    let ap = array_proto.try_borrow().ok()?;
+    if !indexed_is_empty(&ap.properties().indexed_properties)
+        || !ap.shape().prototype_is(Some(object_proto))
+    {
+        return None;
+    }
+    let op = object_proto.try_borrow().ok()?;
+    if !indexed_is_empty(&op.properties().indexed_properties) || !op.shape().prototype_is(None) {
+        return None;
+    }
+    Some((data, cur_len))
+}
+
 #[inline]
 fn append_dense(
     base: &crate::JsValue,
@@ -292,46 +342,8 @@ fn append_dense(
     realm: &crate::realm::Realm,
 ) -> Option<crate::JsValue> {
     base.with_object(|array| {
-        if !array.is_array() {
-            return None;
-        }
-        let intrinsics = realm.intrinsics();
-        let array_proto = intrinsics.constructors().array().prototype_ref();
-        let object_proto = intrinsics.constructors().object().prototype_ref();
-        let mut data = array.try_borrow_mut().ok()?;
-        if !data.extensible || !data.shape().prototype_is(Some(array_proto)) {
-            return None;
-        }
+        let (mut data, cur_len) = dense_append_target(array, index, realm)?;
         let props = data.properties_mut();
-        let cur_len = props.storage[0]
-            .as_i32()
-            .and_then(|n| u32::try_from(n).ok())?;
-        if cur_len >= i32::MAX as u32 || index.is_some_and(|i| i != cur_len) {
-            return None;
-        }
-        // The canonical array template has writable length at slot zero.
-        // Descriptor changes transition away from that immutable layout.
-        let id = props.shape.shared_layout_id();
-        if id == 0 || id != intrinsics.templates().array().shape().layout_id() {
-            let len_slot = props
-                .shape
-                .lookup(&crate::string::StaticJsStrings::LENGTH.into())?;
-            if len_slot.index != 0 || !len_slot.attributes.contains(SlotAttributes::WRITABLE) {
-                return None;
-            }
-        }
-        // Indexed properties can change without a shape transition.
-        let ap = array_proto.try_borrow().ok()?;
-        if !indexed_is_empty(&ap.properties().indexed_properties)
-            || !ap.shape().prototype_is(Some(object_proto))
-        {
-            return None;
-        }
-        let op = object_proto.try_borrow().ok()?;
-        if !indexed_is_empty(&op.properties().indexed_properties) || !op.shape().prototype_is(None)
-        {
-            return None;
-        }
         match &mut props.indexed_properties {
             crate::object::IndexedProperties::DenseI32(v) if v.len() as u32 == cur_len => {
                 if let Some(n) = input.as_i32() {

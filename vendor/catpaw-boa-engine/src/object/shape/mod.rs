@@ -231,6 +231,13 @@ impl Shape {
         matches!(&self.inner, Inner::Shared(s) if s.has_default_data_slots(len))
     }
 
+    pub(crate) fn shared(&self) -> Option<&SharedShape> {
+        match &self.inner {
+            Inner::Shared(shape) => Some(shape),
+            Inner::Unique(_) => None,
+        }
+    }
+
     pub(crate) fn has_enumerable_string(&self) -> bool {
         match &self.inner {
             Inner::Shared(s) => s.has_enumerable_string(),

@@ -413,6 +413,23 @@ impl SharedShape {
                 .all(|(_, slot)| slot.attributes == defaults)
     }
 
+    /// Advance through the string prefix of an immutable shape. Stop
+    /// before the first symbol so that the cursor always indexes keys()
+    /// in exactly the same order, including non-enumerable shadows.
+    pub(crate) fn next_string(&self, cursor: &mut usize) -> Result<Option<crate::JsString>, ()> {
+        let table = self.property_table().inner().borrow();
+        while *cursor < self.property_count() as usize {
+            let (PropertyKey::String(key), slot) = &table.keys[*cursor] else {
+                return Err(());
+            };
+            *cursor += 1;
+            if slot.attributes.contains(SlotAttributes::ENUMERABLE) {
+                return Ok(Some(key.clone()));
+            }
+        }
+        Ok(None)
+    }
+
     /// Gets all keys first strings then symbols in creation order.
     pub(crate) fn keys(&self) -> Vec<PropertyKey> {
         let property_table = self.property_table().inner().borrow();

@@ -3,6 +3,7 @@
 //! The full handler sees the first instruction that did not run, including
 //! a failed property guard or a wide operand. The limit ends at the next
 //! interrupt poll. Traced and asynchronous execution stay single-step.
+mod append;
 mod reduction;
 
 use super::{Constant, InlineCache, Opcode, Vm, opcode};
@@ -18,19 +19,82 @@ use crate::{
 
 #[inline(always)]
 fn load(receiver: &JsValue, cache: &InlineCache, length: bool) -> Option<JsValue> {
-    receiver.with_object(|obj| {
-        let data = obj.try_borrow().ok()?;
-        if length && obj.is_array() {
-            return data.properties().storage.first().cloned();
-        }
-        if !obj.ordinary_name_lookup() {
+    receiver.with_object(
+        #[inline(always)]
+        |obj| {
+            let data = obj.try_borrow().ok()?;
+            if length && obj.is_array() {
+                return data.properties().storage.first().cloned();
+            }
+            if !obj.ordinary_name_lookup() {
+                return None;
+            }
+            if let Some(slot) = cache.own_data(data.shape()) {
+                return data.properties().storage.get(slot.index as usize).cloned();
+            }
+            // A missing property is common in feature and options checks.
+            // Revalidate every link, including the null terminator.
+            let (value, getter) = cache
+                .read_prototype(data.shape())
+                .or_else(|| cache.read_path(obj, data.shape()))?;
+            (!getter).then_some(value)
+        },
+    )?
+}
+
+/// Specialize a proxy get only when the live trap is the validated leaf
+/// `(target, key) => target[key]`. Both reads must be own data properties.
+/// No JS can run between them, so even for a frozen target the result is
+/// necessarily SameValue to its current value. Never cache the handler,
+/// trap or target, since a write can replace any data value in place.
+#[inline(never)]
+fn forwarding_get(receiver: &JsValue, cache: &InlineCache) -> Option<(JsValue, u32)> {
+    use crate::{builtins::proxy::Proxy, property::PropertyKey};
+    receiver.with_object(|object| {
+        let proxy = object.downcast_ref::<Proxy>()?;
+        let (target, handler) = proxy.script_parts()?;
+        if !target.is_ordinary() || !handler.is_ordinary() {
             return None;
         }
-        if let Some(slot) = cache.own_data(data.shape()) {
-            return data.properties().storage.get(slot.index as usize).cloned();
+        let handler = handler.try_borrow().ok()?;
+        let slot = handler
+            .shape()
+            .lookup(&PropertyKey::String(crate::js_string!("get")))?;
+        if slot.attributes.is_accessor_descriptor() {
+            return None;
         }
-        let (value, getter) = cache.read_prototype(data.shape())?;
-        (!getter).then_some(value)
+        let trap = handler.properties().storage.get(slot.index as usize)?;
+        let steps = trap.with_object(|trap| {
+            trap.downcast_ref::<OrdinaryFunction>()?
+                .codeblock()
+                .leaf
+                .get()?
+                .as_ref()?
+                .forwarding_get()
+        })??;
+        let target = target.try_borrow().ok()?;
+        let slot = if let Some(slot) = cache.own_data(target.shape()) {
+            slot
+        } else {
+            let key = PropertyKey::from(cache.name.clone());
+            if !matches!(key, PropertyKey::String(_)) {
+                return None;
+            }
+            let slot = target.shape().lookup(&key)?;
+            if slot.attributes.is_accessor_descriptor() {
+                return None;
+            }
+            cache.set(target.shape(), slot);
+            slot
+        };
+        Some((
+            target
+                .properties()
+                .storage
+                .get(slot.index as usize)?
+                .clone(),
+            steps,
+        ))
     })?
 }
 
@@ -39,33 +103,36 @@ fn load(receiver: &JsValue, cache: &InlineCache, length: bool) -> Option<JsValue
 /// property-addition transition. A rejected store leaves the object alone.
 #[inline(always)]
 fn store(receiver: &JsValue, value: &JsValue, cache: &InlineCache) -> bool {
-    receiver.with_object(|obj| {
-        if !obj.is_ordinary() {
-            return false;
-        }
-        let Ok(mut data) = obj.try_borrow_mut() else {
-            return false;
-        };
-        if let Some(slot) = cache.own_data(data.shape()) {
-            if !slot.attributes.contains(SlotAttributes::WRITABLE) {
+    receiver.with_object(
+        #[inline(always)]
+        |obj| {
+            if !obj.is_ordinary() {
                 return false;
             }
-            let Some(place) = data.properties_mut().storage.get_mut(slot.index as usize) else {
+            let Ok(mut data) = obj.try_borrow_mut() else {
                 return false;
             };
-            *place = value.clone();
-            return true;
-        }
-        if data.extensible
-            && let Some(shape) = cache.append_shape(data.shape())
-        {
-            let props = data.properties_mut();
-            props.shape = shape;
-            props.storage.push(value.clone());
-            return true;
-        }
-        false
-    }) == Some(true)
+            if let Some(slot) = cache.own_data(data.shape()) {
+                if !slot.attributes.contains(SlotAttributes::WRITABLE) {
+                    return false;
+                }
+                let Some(place) = data.properties_mut().storage.get_mut(slot.index as usize) else {
+                    return false;
+                };
+                *place = value.clone();
+                return true;
+            }
+            if data.extensible
+                && let Some(shape) = cache.append_shape(data.shape())
+            {
+                let props = data.properties_mut();
+                props.shape = shape;
+                props.storage.push(value.clone());
+                return true;
+            }
+            false
+        },
+    ) == Some(true)
 }
 
 // Share numeric behavior with the ordinary opcode handlers. Coercions
@@ -122,6 +189,21 @@ fn invoke_builtin(
 ) -> Option<JsValue> {
     use BuiltinFastTag as Tag;
     match (tag, args) {
+        (Tag::HasOwnProperty, [key]) => {
+            let key = crate::property::PropertyKey::from(key.as_string()?);
+            return this.with_object(|obj| {
+                if !obj.is_ordinary() {
+                    return None;
+                }
+                Some(
+                    obj.try_borrow()
+                        .ok()?
+                        .properties()
+                        .contains_key(&key)
+                        .into(),
+                )
+            })?;
+        }
         (Tag::ArrayPop, []) => return Array::pop_dense(this),
         (Tag::ArrayPush, [value]) => return opcode::push_indexed_dense(this, value, realm),
         (Tag::MapSet, [_, _])
@@ -419,8 +501,20 @@ impl Vm {
                 O::GetPropertyByName | O::GetLengthProperty => {
                     let [dst, obj, ic] = operands!(3);
                     let (dst, obj) = (rp + dst, rp + obj);
-                    let Some(v) = load(&stack[obj], &code.ic[ic], op == O::GetLengthProperty)
-                    else {
+                    let cache = &code.ic[ic];
+                    let v = if let Some(value) =
+                        load(&stack[obj], cache, op == O::GetLengthProperty)
+                    {
+                        value
+                    } else if can_call
+                        && left > super::leaf::MAX_LEAF_STEPS
+                        && stack.len().saturating_add(5) < self.runtime_limits.stack_size_limit()
+                        && let Some((value, steps)) = forwarding_get(&stack[obj], cache)
+                    {
+                        left -= steps;
+                        self.return_value = JsValue::undefined();
+                        value
+                    } else {
                         break Some(op);
                     };
                     // A temporary consumed by the next stack transfer has
@@ -463,14 +557,50 @@ impl Vm {
                     }
                     pc += 4;
                 }
-                O::SetName => {
+                O::DefVar => {
+                    let binding = &code.bindings[narrow!(1)];
+                    frame.environments.put_value_if_uninitialized(
+                        binding.scope(),
+                        binding.binding_index(),
+                        JsValue::undefined(),
+                        frame.realm.environment(),
+                    );
+                    pc += 2;
+                }
+                O::GetLocator => {
+                    let binding = &code.bindings[narrow!(1)];
+                    if Context::frame_environment(frame, binding).is_none() {
+                        break Some(op);
+                    }
+                    frame.binding_stack.push(binding.clone());
+                    pc += 2;
+                }
+                O::SetNameByLocator => {
+                    let src = reg!(1);
+                    // The RHS may have run arbitrary JS after resolution.
+                    // Keep the locator intact on every failed guard.
+                    let Some(binding) = frame.binding_stack.last() else {
+                        break Some(op);
+                    };
+                    let Some(env) = Context::frame_environment(frame, binding) else {
+                        break Some(op);
+                    };
+                    let slot = binding.binding_index();
+                    if env.get(slot).is_none() {
+                        break Some(op);
+                    }
+                    env.set(slot, stack[src].clone());
+                    frame.binding_stack.pop();
+                    pc += 2;
+                }
+                O::SetName | O::DefInitVar => {
                     let [src, index] = operands!(2);
                     let locator = &code.bindings[index];
                     let Some(env) = Context::frame_environment(frame, locator) else {
                         break Some(op);
                     };
                     let slot = locator.binding_index();
-                    if env.get(slot).is_none() {
+                    if op == O::SetName && env.get(slot).is_none() {
                         break Some(op);
                     }
                     env.set(slot, stack[rp + src].clone());
@@ -486,6 +616,19 @@ impl Vm {
                         break Some(op);
                     }
                     pc += 2;
+                }
+                O::IteratorNext
+                    if can_call && stack.len() < self.runtime_limits.stack_size_limit() =>
+                {
+                    if frame
+                        .iterators
+                        .last_mut()
+                        .and_then(|it| it.step_for_in())
+                        .is_none()
+                    {
+                        break Some(op);
+                    }
+                    pc += 1;
                 }
                 O::IteratorDone | O::IteratorValue => {
                     let dst = reg!(1);
@@ -504,11 +647,14 @@ impl Vm {
                     };
                     pc += 2;
                 }
-                O::GetName => {
+                O::GetName | O::GetNameAndLocator => {
                     let (dst, index) = (reg!(1), narrow!(2));
                     let Some(value) = Context::frame_binding(frame, &code.bindings[index]) else {
                         break Some(op);
                     };
+                    if op == O::GetNameAndLocator {
+                        frame.binding_stack.push(code.bindings[index].clone());
+                    }
                     stack[dst] = value;
                     pc += 3;
                 }
@@ -598,9 +744,9 @@ impl Vm {
                 }
                 O::GetPropertyByValue | O::GetPropertyByValuePush => {
                     let [dst, key, _, obj] = operands!(4).map(|reg| rp + reg);
-                    // Only canonical integral keys and genuine dense
-                    // elements get here. A hole can have an inherited getter.
-                    let Some(v) = opcode::read_indexed(&stack[obj], &stack[key]) else {
+                    // Integral indices and own string data slots already have
+                    // canonical keys. A hole can have an inherited getter.
+                    let Some(v) = super::leaf::Program::read_index(&stack[obj], &stack[key]) else {
                         break Some(op);
                     };
                     stack[dst] = v;
@@ -877,6 +1023,13 @@ impl Vm {
                     };
                     let Some(value) = result else { break Some(op) };
                     pc = if value { pc + 7 } else { target!() };
+                }
+                O::SwitchLiteral => {
+                    let (src, index) = (reg!(1), narrow!(2));
+                    let Constant::Cases(table) = &code.constants[index] else {
+                        break Some(op);
+                    };
+                    pc = table.target(&stack[src]) as usize;
                 }
                 O::Jump => pc = target!(),
                 O::JumpIfTrue

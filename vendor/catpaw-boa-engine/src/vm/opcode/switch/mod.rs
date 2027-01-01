@@ -23,7 +23,7 @@ impl LiteralCases {
         }
     }
     #[inline]
-    fn target(&self, value: &JsValue) -> u32 {
+    pub(crate) fn target(&self, value: &JsValue) -> u32 {
         if let Some(number) = value.as_number() {
             let index = number as i32;
             // Strict equality accepts negative zero. It must still reject

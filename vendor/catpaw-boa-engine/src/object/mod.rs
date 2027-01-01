@@ -57,11 +57,10 @@ pub type JsPrototype = Option<JsObject>;
 
 /// The internal storage of an object's property values.
 ///
-/// Uses inline storage for up to 2 properties (16 bytes with NaN-boxed
-/// `JsValue`), eliminating a separate heap allocation for all arrays,
-/// closures, DOM wrappers, and small object literals.
+/// Keep small records, array length and function metadata inside the
+/// object. Four NaN-boxed values occupy 32 bytes, with no spill buffer.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct ObjectStorage(smallvec::SmallVec<[JsValue; 2]>);
+pub(crate) struct ObjectStorage(smallvec::SmallVec<[JsValue; 4]>);
 
 impl Finalize for ObjectStorage {}
 
@@ -149,6 +148,13 @@ impl From<Vec<JsValue>> for ObjectStorage {
 impl From<[JsValue; 2]> for ObjectStorage {
     #[inline]
     fn from(values: [JsValue; 2]) -> Self {
+        Self(smallvec::SmallVec::from_iter(values))
+    }
+}
+
+impl From<[JsValue; 4]> for ObjectStorage {
+    #[inline]
+    fn from(values: [JsValue; 4]) -> Self {
         Self(smallvec::SmallVec::from_buf(values))
     }
 }

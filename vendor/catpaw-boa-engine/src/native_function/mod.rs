@@ -75,6 +75,7 @@ where
 pub(crate) enum BuiltinFastTag {
     #[default]
     None,
+    HasOwnProperty,
     ArrayPush,
     ArrayPop,
     MapGet,

@@ -2812,6 +2812,18 @@ impl Array {
 
         // 4. Let A be ? ArraySpeciesCreate(O, 0).
         let (a, private) = Self::species_result(&o, 0, context)?;
+        if private
+            && length >= 32
+            && o.is_array()
+            && let Some(selected) = context.filter_by_field(&callback, &o, length)
+        {
+            let mut output = a.borrow_mut();
+            let props = output.properties_mut();
+            props.storage[0] = JsValue::new(selected.len());
+            props.override_indexed_properties(selected);
+            drop(output);
+            return Ok(a.into());
+        }
 
         // 5. Let k be 0.
         // 6. Let to be 0.

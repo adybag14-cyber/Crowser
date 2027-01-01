@@ -39,8 +39,15 @@ pub(crate) const fn vtable_of<T: Trace + 'static>() -> &'static VTable {
             // SAFETY: The caller must ensure that the passed erased pointer is `GcBox<Self>`.
             let this = this.cast::<GcBox<Self>>();
 
-            // SAFETY: The caller must ensure the erased pointer is not dropped or deallocated.
-            let _value = unsafe { Box::from_raw(this.as_ptr()) };
+            // Allocation and destruction use the same compile-time
+            // size/alignment predicate. Only boxed nodes own their storage.
+            if crate::slab::fits::<Self>() {
+                // SAFETY: the page still owns this initialized slot.
+                unsafe { this.as_ptr().drop_in_place() };
+            } else {
+                // SAFETY: the allocator transferred a Box of this type.
+                let _value = unsafe { Box::from_raw(this.as_ptr()) };
+            }
         }
     }
 

@@ -960,7 +960,7 @@ impl<T: NativeObject> JsObject<T> {
     /// let result = obj.try_borrow();
     /// assert!(result.is_ok());
     /// ```
-    #[inline]
+    #[inline(always)]
     pub fn try_borrow(&self) -> StdResult<Ref<'_, Object<T>>, BorrowError> {
         self.inner.object.try_borrow().map_err(|_| BorrowError)
     }
