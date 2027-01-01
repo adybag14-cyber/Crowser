@@ -41,6 +41,11 @@
     if (!Object.hasOwn(units, unit)) throw new TypeError("Unknown CSS unit");
     return unit;
   };
+  const conversionUnit = (name) => {
+    const unit = String(name).toLowerCase();
+    if (!Object.hasOwn(units, unit)) throw syntax("Unknown CSS unit");
+    return unit;
+  };
   const property = (value) => {
     const name = String(value);
     if (name.startsWith("--") && name.length > 2) return name;
@@ -112,19 +117,21 @@
       throw new TypeError("Illegal constructor");
     }
   }
+  const slots = new WeakMap();
   class CSSKeywordValue extends CSSStyleValue {
     constructor(value) {
       super();
       if (!arguments.length) throw new TypeError("Missing keyword");
+      slots.set(this,{});
       this.value = value;
     }
     get value() {
-      return this._value;
+      return slots.get(this).value;
     }
     set value(value) {
       const s = String(value);
       if (!s) throw new TypeError("Empty keyword");
-      this._value = s;
+      slots.get(this).value = s;
     }
     toString() {
       return ["inherit", "initial", "unset", "revert", "revert-layer"].includes(
@@ -136,18 +143,19 @@
   }
   class CSSVariableReferenceValue {
     constructor(variable, fallback = null) {
+      slots.set(this,{fallback});
       this.variable = variable;
       if (fallback !== null && !(fallback instanceof CSSUnparsedValue))
         throw new TypeError("Invalid fallback");
-      Object.defineProperty(this, "fallback", { value: fallback });
     }
+    get fallback() { return slots.get(this).fallback; }
     set variable(name) {
       name = String(name);
       if (!name.startsWith("--")) throw new TypeError("Expected custom property");
-      this._variable = name;
+      slots.get(this).variable = name;
     }
     get variable() {
-      return this._variable;
+      return slots.get(this).variable;
     }
   }
   const unparsedPart = (value) =>
@@ -203,7 +211,13 @@
                 (v.fallback === null ? "" : "," + v.fallback) +
                 ")",
           )
-          .join("");
+          .reduce((text, part) => {
+            // A comment separates adjacent tokens that would otherwise
+            // merge into an identifier, dimension or function token.
+            const separate = /[\w\u0080-\uFFFF-]$/.test(text) &&
+              /^[\w\u0080-\uFFFF(\\-]/.test(part);
+            return text + (separate ? "/**/" : "") + part;
+          }, "");
       } finally {
         stringifying.delete(this);
       }
@@ -240,22 +254,44 @@
     return new CSSUnparsedValue(parts);
   }
   const numberish = (x) => (x instanceof CSSNumericValue ? x : new CSSUnitValue(x, "number"));
-  const addTypes = (list) => {
-    const type = list[0].type();
-    for (const value of list.slice(1)) {
-      const next = value.type();
-      if (JSON.stringify(type) === JSON.stringify(next)) continue;
-      if (type.percent === 1 && Object.keys(next).length === 1 && next.percent === undefined) {
-        delete type.percent;
-        Object.assign(type, next);
-        type.percentHint = Object.keys(next)[0];
-      } else if (next.percent === 1 && Object.keys(type).length) {
-        type.percentHint = Object.keys(type)[0];
-      } else if (type.percentHint && type[type.percentHint] === next[type.percentHint]) continue;
-      else throw new TypeError("Incompatible unit types");
+  // Combine exponent maps. Both operands must resolve percentages
+  // against the same dimension, including inside products and inverses.
+  function combineTypes(a, b, product) {
+    const incompatible = () => { throw new TypeError("Incompatible unit types"); };
+    const hint = a.percentHint || b.percentHint;
+    if (a.percentHint && b.percentHint && a.percentHint !== b.percentHint) incompatible();
+    const apply = (type, key) => {
+      if (!key) return type;
+      const out = { ...type, percentHint: key };
+      out[key] = (out[key] || 0) + (out.percent || 0);
+      delete out.percent;
+      return out;
+    };
+    a = apply(a, hint);
+    b = apply(b, hint);
+    const dimensions = new Set([...Object.keys(a), ...Object.keys(b)]);
+    dimensions.delete("percentHint");
+    const result = hint ? { percentHint: hint } : {};
+    if (product) {
+      for (const key of dimensions) {
+        const power = (a[key] || 0) + (b[key] || 0);
+        if (power) result[key] = power;
+      }
+      return result;
     }
-    return type;
-  };
+    const same = (x, y) => [...dimensions].every(k => (x[k] || 0) === (y[k] || 0));
+    if (same(a, b)) return a;
+    if (!hint && (a.percent || b.percent)) {
+      for (const key of dimensions) {
+        if (key === "percent") continue;
+        const candidate = apply(a, key);
+        if (same(candidate, apply(b, key))) return candidate;
+      }
+    }
+    incompatible();
+  }
+  const typesOf = (list, product = false) =>
+    list.map(v => v.type()).reduce((a, b) => combineTypes(a, b, product));
   const unitPattern = /^([+-]?(?:\d*\.\d+|\d+)(?:e[+-]?\d+)?)([a-z]+|%)?$/i;
   function literal(text) {
     const match = unitPattern.exec(text);
@@ -268,7 +304,7 @@
     }
   }
   // Parse nested CSS math directly, without executing input as script.
-  function parseMath(source) {
+  function parseMath(source, simplify = false) {
     if (!/^(?:calc|min|max|clamp)\(/i.test(source)) throw syntax("Expected a CSS math function");
     let pos = 0,
       depth = 0;
@@ -327,7 +363,15 @@
           term = product();
         list.push(op === "-" ? new CSSMathNegate(term) : term);
       }
-      return list.length === 1 ? list[0] : new CSSMathSum(...list);
+      if (list.length === 1) return list[0];
+      const sum = new CSSMathSum(...list);
+      // Declaration maps preserve the author-provided expression tree.
+      if (simplify && list.every(v => v instanceof CSSUnitValue)) {
+        const unit = canonicalUnit(list[0].unit);
+        if (list.every(v => canonicalUnit(v.unit) === unit))
+          return new CSSMathSum(sum.to(unit));
+      }
+      return sum;
     }
     try {
       const value = token();
@@ -351,6 +395,7 @@
     return x instanceof CSSMathInvert ? x.value : new CSSMathInvert(x);
   }
   function math(Ctor, items) {
+    if (items[0] instanceof Ctor) items = [...items[0].values, ...items.slice(1)];
     const first = items[0];
     if (Ctor === CSSMathProduct && items.every((x) => x instanceof CSSUnitValue)) {
       const dimensional = items.filter((x) => x.unit !== "number");
@@ -370,8 +415,57 @@
         first.unit,
       );
     }
-    const rest = first instanceof Ctor ? [...first.values, ...items.slice(1)] : items;
-    return new Ctor(...rest);
+    return new Ctor(...items);
+  }
+  const canonical = {
+    length: "px", time: "s", frequency: "hz", angle: "deg", resolution: "dppx",
+  };
+  function canonicalUnit(unit) {
+    const info = units[unit];
+    return (info.factor && canonical[info.type]) || unit;
+  }
+  // Reduce a tree to a scalar and a map of unit powers. Relative lengths
+  // retain their unit until cancelled, since no layout context is available.
+  function magnitude(v) {
+    if (v instanceof CSSUnitValue) {
+      const unit = canonicalUnit(v.unit);
+      return { amount: v.value * (units[v.unit].factor || 1),
+        powers: unit === "number" ? {} : { [unit]: 1 } };
+    }
+    const op = v.operator;
+    if (op === "negate" || op === "invert") {
+      const item = magnitude(v.value);
+      if (op === "negate") item.amount = -item.amount;
+      else {
+        item.amount = 1 / item.amount;
+        for (const u of Object.keys(item.powers)) item.powers[u] *= -1;
+      }
+      return item;
+    }
+    const terms = (op === "clamp" ? [v.lower, v.value, v.upper] : [...v.values]).map(magnitude);
+    const { powers } = terms[0];
+    if (op === "product") {
+      for (const term of terms.slice(1)) {
+        for (const [unit, power] of Object.entries(term.powers)) {
+          powers[unit] = (powers[unit] || 0) + power;
+          if (!powers[unit]) delete powers[unit];
+        }
+      }
+      return { amount: terms.reduce((n, t) => n * t.amount, 1), powers };
+    }
+    const keys = Object.keys(powers);
+    if (terms.some(t => Object.keys(t.powers).length !== keys.length ||
+        keys.some(k => t.powers[k] !== powers[k]))) throw new TypeError("Incompatible units");
+    const numbers = terms.map(t => t.amount);
+    const amount = op === "min" ? Math.min(...numbers) :
+      op === "max" ? Math.max(...numbers) :
+      op === "clamp" ? Math.max(numbers[0], Math.min(numbers[1], numbers[2])) :
+      numbers.reduce((n, x) => n + x, 0);
+    return { amount, powers };
+  }
+  function requireNumeric(value) {
+    if (!(value instanceof CSSNumericValue) || !slots.has(value))
+      throw new TypeError("Illegal invocation");
   }
   class CSSNumericValue extends CSSStyleValue {
     constructor() {
@@ -382,33 +476,48 @@
       const s = String(text).trim();
       const n = literal(s);
       if (n) return n;
-      return parseMath(s);
+      return parseMath(s, true);
+    }
+    type() {
+      if (this instanceof CSSUnitValue) {
+        const t = units[this.unit].type;
+        return t ? { [t]: 1 } : {};
+      }
+      if (this instanceof CSSMathValue && slots.has(this)) return { ...slots.get(this).type };
+      throw new TypeError("Illegal invocation");
     }
     add(...args) {
+      requireNumeric(this);
       return math(CSSMathSum, [this, ...args.map(numberish)]);
     }
     sub(...args) {
+      requireNumeric(this);
       return math(CSSMathSum, [this, ...args.map(numberish).map(negate)]);
     }
     mul(...args) {
+      requireNumeric(this);
       return math(CSSMathProduct, [this, ...args.map(numberish)]);
     }
     div(...args) {
+      requireNumeric(this);
       return math(CSSMathProduct, [this, ...args.map(numberish).map(invert)]);
     }
     min(...args) {
+      requireNumeric(this);
       return math(CSSMathMin, [this, ...args.map(numberish)]);
     }
     max(...args) {
+      requireNumeric(this);
       return math(CSSMathMax, [this, ...args.map(numberish)]);
     }
     equals(...values) {
+      requireNumeric(this);
       return values
         .map(numberish)
         .every((v) => v.constructor === this.constructor && String(v) === String(this));
     }
     toSum(...names) {
-      const units = names.map(unitName);
+      const units = names.map(conversionUnit);
       const terms = this instanceof CSSMathSum ? [...this.values] : [this];
       if (!units.length) {
         const grouped = new Map();
@@ -434,54 +543,33 @@
       return new CSSMathSum(...result);
     }
     to(unit) {
-      unit = unitName(unit);
-      if (this instanceof CSSMathSum || this instanceof CSSMathMin || this instanceof CSSMathMax)
-        return math(
-          this.constructor,
-          [...this.values].map((x) => x.to(unit)),
-        );
-      if (this instanceof CSSMathNegate) return negate(this.value.to(unit));
-      if (this instanceof CSSMathClamp)
-        return new CSSUnitValue(
-          Math.max(
-            this.lower.to(unit).value,
-            Math.min(this.value.to(unit).value, this.upper.to(unit).value),
-          ),
-          unit,
-        );
-      if (this instanceof CSSMathProduct) {
-        // Retain the original product syntax for serialization. During
-        // conversion a dimensionless reciprocal contributes a scalar.
-        const factors=[...this.values].map(v=>v instanceof CSSMathInvert &&
-          v.value instanceof CSSUnitValue && v.value.unit==="number" && v.value.value!==0
-          ? invert(v.value):v);
-        const simple = math(CSSMathProduct, factors);
-        if (simple instanceof CSSUnitValue) return simple.to(unit);
-      }
-      throw new TypeError("Not a single unit");
+      if (!arguments.length) throw new TypeError("Expected a unit");
+      requireNumeric(this);
+      unit = conversionUnit(unit);
+      const { amount, powers } = magnitude(this);
+      const count = Object.keys(powers).length;
+      if (unit === "number" ? count !== 0 : count !== 1 || powers[canonicalUnit(unit)] !== 1)
+        throw new TypeError("Not a single unit");
+      return new CSSUnitValue(amount / (units[unit].factor || 1), unit);
     }
   }
   class CSSUnitValue extends CSSNumericValue {
     constructor(value, unit) {
       super();
-      this.value = value;
-      Object.defineProperty(this, "_unit", { value: unitName(unit) });
+      slots.set(this,{value:finite(value),unit:unitName(unit)});
     }
     get value() {
-      return this._value;
+      return slots.get(this).value;
     }
     set value(v) {
-      this._value = finite(v);
+      slots.get(this).value = finite(v);
     }
     get unit() {
-      return this._unit;
-    }
-    type() {
-      const t = units[this.unit].type;
-      return t ? { [t]: 1 } : {};
+      return slots.get(this).unit;
     }
     to(name) {
-      const target = unitName(name),
+      if (!arguments.length) throw new TypeError("Expected a unit");
+      const target = conversionUnit(name),
         a = units[this.unit],
         b = units[target];
       if (target === this.unit) return new CSSUnitValue(this.value, target);
@@ -495,9 +583,10 @@
   }
   const token = Symbol();
   class CSSNumericArray {
-    constructor(key, values) {
+    get length() {return slots.get(this).length;}
+    constructor(key=undefined, values) {
       if (key !== token) throw new TypeError("Illegal constructor");
-      Object.defineProperty(this, "length", { value: values.length });
+      slots.set(this,{length:values.length});
       values.forEach((x, i) => Object.defineProperty(this, i, { value: x, enumerable: true }));
     }
   }
@@ -511,81 +600,100 @@
     }
   }
   class CSSMathValue extends CSSNumericValue {
-    constructor(operator) {
+    get operator(){return slots.get(this).operator;}
+    constructor(operator=undefined) {
       super();
       if (new.target === CSSMathValue) throw new TypeError("Illegal constructor");
-      Object.defineProperty(this, "operator", { value: operator });
-    }
-    type() {
-      return { ...this._type };
+      slots.set(this,{operator});
     }
   }
-  const multi = (operator) =>
-    class extends CSSMathValue {
-      constructor(...args) {
-        super(operator);
-        if (!args.length) throw syntax("Expected at least one value");
-        const values = args.map(numberish);
-        Object.defineProperty(this, "values", { value: new CSSNumericArray(token, values) });
-        if (operator === "product") {
-          this._type = {};
-          for (const v of values)
-            for (const [key, n] of Object.entries(v.type()))
-              this._type[key] = key === "percentHint" ? n : (this._type[key] || 0) + n;
-        } else this._type = addTypes(values);
-      }
-      toString() {
-        const list = [...this.values];
-        if (operator === "min" || operator === "max") return operator + "(" + list.join(", ") + ")";
-        const join = operator === "sum" ? " + " : " * ";
-        return (
-          "calc(" +
-          list
-            .map((v, i) =>
-              i && v instanceof CSSMathNegate
-                ? " - " + v.value
-                : i && v instanceof CSSMathInvert
-                  ? " / " + v.value
-                  : (i ? join : "") + v,
-            )
-            .join("") +
-          ")"
-        );
-      }
-    };
-  class CSSMathSum extends multi("sum") {}
-  class CSSMathProduct extends multi("product") {}
-  class CSSMathMin extends multi("min") {}
-  class CSSMathMax extends multi("max") {}
+  function initializeMulti(owner,args) {
+    if (!args.length) throw syntax("Expected at least one value");
+    const operator=owner.operator, values=args.map(numberish);
+    slots.get(owner).values=new CSSNumericArray(token,values);
+    slots.get(owner).type = typesOf(values, operator === "product");
+  }
+  // Only a top-level arithmetic expression needs calc(). A function
+  // argument is already a calculation, and subexpressions keep grouping.
+  function serializeMath(value, context = "root") {
+    if (value instanceof CSSUnitValue) return String(value);
+    const op = value.operator;
+    const operand = v => serializeMath(v, "operand");
+    const argument = v => serializeMath(v, "argument");
+    if (op === "min" || op === "max")
+      return op + "(" + [...value.values].map(argument).join(", ") + ")";
+    if (op === "clamp")
+      return "clamp(" + [value.lower, value.value, value.upper].map(argument).join(", ") + ")";
+    let expression;
+    if (op === "negate") expression = "-" + operand(value.value);
+    else if (op === "invert") expression = "1 / " + operand(value.value);
+    else {
+      expression = [...value.values].map((v, i) => {
+        if (!i) return operand(v);
+        if (op === "sum" && v instanceof CSSMathNegate) return " - " + operand(v.value);
+        if (op === "product" && v instanceof CSSMathInvert) return " / " + operand(v.value);
+        return (op === "sum" ? " + " : " * ") + operand(v);
+      }).join("");
+    }
+    if (context === "argument") return expression;
+    return (context === "root" ? "calc(" : "(") + expression + ")";
+  }
+  class CSSMathSum extends CSSMathValue {
+    constructor(...args) { super("sum"); initializeMulti(this,args); }
+    get values() { return slots.get(this).values; }
+    toString() { return serializeMath(this); }
+  }
+  class CSSMathProduct extends CSSMathValue {
+    constructor(...args) { super("product"); initializeMulti(this,args); }
+    get values() { return slots.get(this).values; }
+    toString() { return serializeMath(this); }
+  }
+  class CSSMathMin extends CSSMathValue {
+    constructor(...args) { super("min"); initializeMulti(this,args); }
+    get values() { return slots.get(this).values; }
+    toString() { return serializeMath(this); }
+  }
+  class CSSMathMax extends CSSMathValue {
+    constructor(...args) { super("max"); initializeMulti(this,args); }
+    get values() { return slots.get(this).values; }
+    toString() { return serializeMath(this); }
+  }
   class CSSMathNegate extends CSSMathValue {
+    get value(){return slots.get(this).value;}
     constructor(v) {
       super("negate");
-      this.value = numberish(v);
-      this._type = this.value.type();
+      slots.get(this).value = numberish(v);
+      slots.get(this).type = this.value.type();
     }
     toString() {
-      return "calc(-1 * " + this.value + ")";
+      return serializeMath(this);
     }
   }
   class CSSMathInvert extends CSSMathValue {
+    get value(){return slots.get(this).value;}
     constructor(v) {
       super("invert");
-      this.value = numberish(v);
-      this._type = this.value.type();
-      for (const key of Object.keys(this._type)) if (key !== "percentHint") this._type[key] *= -1;
+      slots.get(this).value = numberish(v);
+      slots.get(this).type = this.value.type();
+      const type = slots.get(this).type;
+      for (const key of Object.keys(type)) if (key !== "percentHint") type[key] *= -1;
     }
     toString() {
-      return "calc(1 / " + this.value + ")";
+      return serializeMath(this);
     }
   }
   class CSSMathClamp extends CSSMathValue {
+    get lower(){return slots.get(this).lower;}
+    get value(){return slots.get(this).value;}
+    get upper(){return slots.get(this).upper;}
     constructor(lower, value, upper) {
       super("clamp");
-      [this.lower, this.value, this.upper] = [lower, value, upper].map(numberish);
-      this._type = addTypes([this.lower, this.value, this.upper]);
+      const data=slots.get(this);
+      [data.lower, data.value, data.upper] = [lower, value, upper].map(numberish);
+      data.type = typesOf([this.lower, this.value, this.upper]);
     }
     toString() {
-      return "clamp(" + [this.lower, this.value, this.upper].join(", ") + ")";
+      return serializeMath(this);
     }
   }
   // Property maps retain a typed numeric expression when the engine's
@@ -647,7 +755,7 @@
     return (multiple.has(key) ? split(text, ",") : [text]).map((v) => reify(key, v, computed));
   }
   class StylePropertyMapReadOnly {
-    constructor(key, style) {
+    constructor(key=undefined, style) {
       if (key !== token) throw new TypeError("Illegal constructor");
       Object.defineProperty(this, "_style", { value: style });
     }
@@ -691,7 +799,7 @@
     [Symbol.iterator]() {
       return this.entries();
     }
-    forEach(fn, receiver) {
+    forEach(fn, receiver=undefined) {
       for (const [key, values] of this.entries()) fn.call(receiver, values, key, this);
     }
   }
@@ -719,6 +827,7 @@
         )
           throw new TypeError("Expected a dimension");
         if (value instanceof CSSNumericValue && (gridLine.test(key) ||
+            /^border-(block|inline)(-(start|end))?$/.test(key) ||
             (key === "shape-image-threshold" && value.type().percent)))
           throw new TypeError("Numeric type does not match this property");
         let text=String(value);
@@ -843,8 +952,54 @@
     StylePropertyMap,
     StylePropertyMapReadOnly,
   };
-  for (const [name, ctor] of Object.entries(api))
-    Object.defineProperty(ctor.prototype, Symbol.toStringTag, { value: name, configurable: true });
+  // Web IDL operations and attributes are enumerable. Apply descriptors
+  // only when a realm first requests the corresponding group of interfaces.
+  function expose(group) {
+    for (const [name, ctor] of Object.entries(group)) {
+      Object.defineProperty(ctor.prototype, Symbol.toStringTag, { value: name, configurable: true });
+      for(const key of Object.getOwnPropertyNames(ctor.prototype)) {
+        if(key!=="constructor")Object.defineProperty(ctor.prototype,key,{enumerable:true});
+      }
+      for(const key of ["parse","parseAll"]) {
+        if(Object.hasOwn(ctor,key))Object.defineProperty(ctor,key,{enumerable:true});
+      }
+    }
+    return group;
+  }
+  expose(api);
+  Object.defineProperty(StylePropertyMapReadOnly.prototype,Symbol.iterator,
+    {value:StylePropertyMapReadOnly.prototype.entries,configurable:true,writable:true});
+  api.exposeTransforms = group => {
+    const base=group.CSSTransformComponent.prototype;
+    for(const key of ["toMatrix","toString"]) {
+      Object.defineProperty(base,key,{configurable:true,writable:true,value:{
+        [key]() {
+          if(!(this instanceof group.CSSTransformComponent))throw new TypeError("Illegal invocation");
+          const method=this[key];
+          if(method===base[key])throw new TypeError("Illegal invocation");
+          return method.call(this);
+        }
+      }[key]});
+    }
+    for(const [name,len] of Object.entries({CSSTransformComponent:0,CSSTranslate:2,CSSScale:2,CSSRotate:1}))
+      Object.defineProperty(group[name],"length",{value:len,configurable:true});
+    for(const ctor of Object.values(group)){
+      for(const key of Object.getOwnPropertyNames(ctor.prototype)){
+        const desc=Object.getOwnPropertyDescriptor(ctor.prototype,key);
+        if(!desc.get)continue;
+        const check=self=>{
+          if(!ctor.prototype.isPrototypeOf(self))throw new TypeError("Illegal invocation");
+        };
+        const accessors=Object.getOwnPropertyDescriptor({
+          get [key](){check(this);return desc.get.call(this);},
+          set [key](value){check(this);desc.set.call(this,value);}
+        },key);
+        if(!desc.set)accessors.set=undefined;
+        Object.defineProperty(ctor.prototype,key,accessors);
+      }
+    }
+    return expose(group);
+  };
   api.inline = function () {
     if (!this?.style) throw new TypeError("Expected a styled element");
     if (!inlineMaps.has(this)) inlineMaps.set(this, new StylePropertyMap(token, this.style));

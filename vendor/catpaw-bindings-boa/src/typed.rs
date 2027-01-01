@@ -61,10 +61,16 @@ fn module(ctx: &mut Context, index: usize) -> JsResult<JsObject> {
         )?,
         2 => {
             let core = module(ctx, 0)?;
-            extension_call(
+            let expose = core.get(js_string!("exposeTransforms"), ctx)?;
+            let transforms = extension_call(
                 ctx,
                 include_str!("extensions/transforms.js"),
                 &[core.into()],
+            )?;
+            expose.as_callable().ok_or_else(illegal_invocation)?.call(
+                &JsValue::undefined(),
+                &[transforms],
+                ctx,
             )?
         }
         3 => ctx.eval(boa_engine::Source::from_bytes(include_str!(

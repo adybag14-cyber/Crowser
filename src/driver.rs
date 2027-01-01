@@ -1,11 +1,13 @@
 //! WebDriver Classic and BiDi project a shared browser session onto two transports.
 mod capabilities;
+#[path = "accessibility/computed.rs"]
+mod computed;
 mod elements;
 mod protocol;
 mod remote;
 mod webauthn;
 use crate::{
-    browser::{Browser, name_of, role_of},
+    browser::Browser,
     job::Job,
     page::quote,
     read::{self, tag},
@@ -709,8 +711,10 @@ fn classic(tools: &mut Tools, method: &str, path: &str, p: &V) -> Result<V> {
                 }
                 "text" => return b.tab()?.read("text", &j),
                 "name" => return Ok(b.tab()?.with_frame_dom(|d| tag(d, node).into())),
-                "computedrole" => return Ok(b.tab()?.with_frame_dom(|d| role_of(d, node).into())),
-                "computedlabel" => return Ok(b.tab()?.with_frame_dom(|d| name_of(d, node).into())),
+                "computedrole" => {
+                    return Ok(b.tab()?.with_frame_dom(|d| computed::role(d, node).into()));
+                }
+                "computedlabel" => return Ok(computed::label(b.tab()?, node).into()),
                 "attribute" => {
                     return Ok(b.tab()?.with_frame_dom(|d| elements::attribute(d, node, k)));
                 }

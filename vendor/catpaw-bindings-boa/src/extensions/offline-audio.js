@@ -94,7 +94,7 @@
 
   function paramSpec(p) {
     return {op:"param",rate:p.ctx.sampleRate,default:p.def,min:p.lo,max:p.hi,
-      initial:p.initial,events:p.events,control:p.rate==="k-rate"};
+      initial:p.initial,events:p.events,quantum:get(contexts,p.ctx).quantum,control:p.rate==="k-rate"};
   }
   function paramAt(p,t) {
     const sample=new Float(1);
@@ -119,9 +119,12 @@
   }
   function cancel(owner,time,hold) {
     const p=get(params,owner), t=max(positive(time),p.ctx.currentTime);
-    const v=hold ? paramAt(p,t) : 0;
     const index=p.events.findIndex(e=>e.t>=t);
     const after=index<0 ? null : p.events[index];
+    const ramp=after && (after.k==="lin"||after.k==="exp");
+    // Only a ramp ending at or after the hold time can affect the
+    // interpolation before it. Exclude steps and curves starting at t.
+    const v=hold?paramAt(index<0?p:{...p,events:p.events.slice(0,index+(ramp?1:0))},t):0;
     if(index>=0)p.events.length=index;
     const prior=p.events.at(-1);
     if(prior && prior.k==="curve" && prior.t+prior.d>t){
@@ -131,7 +134,7 @@
       }else p.events.pop();
     }
     if(hold) {
-      const k=after && (after.k==="lin"||after.k==="exp") ? after.k : "set";
+      const k=ramp ? after.k : "set";
       p.events.push({k,t,v});
     }
     return owner;
@@ -206,7 +209,7 @@
   }
   function checkNode(node) {
     if(node.count<1||node.count>32)fail("NotSupportedError");
-    if(node.kind==="pan" && (node.count>2||node.mode==="max"))fail("NotSupportedError");
+    if(["pan","spatial","compress","convolve"].includes(node.kind) && (node.count>2||node.mode==="max"))fail("NotSupportedError");
     if(node.kind==="merge" && (node.count!==1||node.mode!=="explicit"))fail("InvalidStateError");
     if(node.kind==="split" &&
        (node.count!==node.outputs||node.mode!=="explicit"||node.interpretation!=="discrete"))
@@ -231,13 +234,19 @@
     get channelCount(){return get(nodes,this).count;}
     set channelCount(value){
       const n=get(nodes,this), count=integer(value);
-      if(n.kind==="destination")fail("InvalidStateError");
+      if(n.kind==="script"&&count!==n.count)fail("NotSupportedError");
+      if(n.kind==="destination"){
+        if(count===n.count)return;
+        if(!get(contexts,n.ctx).realtime)fail("InvalidStateError");
+        if(count>this.maxChannelCount)fail("IndexSizeError");
+      }
       checkNode({...n,count});n.count=count;
     }
     get channelCountMode(){return get(nodes,this).mode;}
     set channelCountMode(value){
       const n=get(nodes,this), mode=String(value);
       if(!modes.includes(mode))return;
+      if(n.kind==="script"&&mode!=="explicit")fail("NotSupportedError");
       checkNode({...n,mode});n.mode=mode;
     }
     get channelInterpretation(){return get(nodes,this).interpretation;}
@@ -283,7 +292,7 @@
       if(token!==internal)bad();
       super(token,ctx,"destination",1,0,{},count,"explicit");
     }
-    get maxChannelCount(){return get(nodes,this).count;}
+    get maxChannelCount(){const n=get(nodes,this);return get(contexts,n.ctx).realtime?2:n.count;}
   }
   class GainNode extends AudioNode {
     constructor(ctx,init={}){
@@ -309,6 +318,217 @@
     }
     get pan(){return get(nodes,this).pan||bad();}
   }
+  const sourceAxes={positionX:0,positionY:0,positionZ:0,orientationX:1,orientationY:0,orientationZ:0};
+  const distanceDefaults={refDistance:1,maxDistance:10000,rolloffFactor:1,
+    coneInnerAngle:360,coneOuterAngle:360,coneOuterGain:0};
+  const models=["linear","inverse","exponential"],panning=["equalpower","HRTF"];
+  function stateOf(owner,kind){
+    const n=get(nodes,owner);
+    return n.kind===kind?n:bad();
+  }
+  function exposeParams(type,kind,keys){
+    for(const key of keys)Object.defineProperty(type.prototype,key,{
+      get(){return stateOf(this,kind)[key];},enumerable:true,configurable:true
+    });
+  }
+  class PannerNode extends AudioNode {
+    constructor(ctx,init={}){
+      super(internal,ctx,"spatial",1,1,init,2,"clamped-max");
+      const n=nodes.get(this),o=options(init);
+      n.panningModel=enumValue(required(o.panningModel,"equalpower"),panning);
+      n.distanceModel=enumValue(required(o.distanceModel,"inverse"),models);
+      for(const [key,def] of Object.entries(sourceAxes))n[key]=parameter(ctx,def,o[key]);
+      for(const [key,def] of Object.entries(distanceDefaults))this[key]=required(o[key],def);
+    }
+    get panningModel(){return stateOf(this,"spatial").panningModel;}
+    set panningModel(v){
+      const n=stateOf(this,"spatial");
+      v=String(v);
+      if(panning.includes(v))n.panningModel=v;
+    }
+    get distanceModel(){return stateOf(this,"spatial").distanceModel;}
+    set distanceModel(v){
+      const n=stateOf(this,"spatial");
+      v=String(v);
+      if(models.includes(v))n.distanceModel=v;
+    }
+    setPosition(x,y,z){
+      const n=stateOf(this,"spatial");
+      [n.positionX.value,n.positionY.value,n.positionZ.value]=[x,y,z].map(float);
+    }
+    setOrientation(x,y,z){
+      const n=stateOf(this,"spatial");
+      [n.orientationX.value,n.orientationY.value,n.orientationZ.value]=[x,y,z].map(float);
+    }
+  }
+  exposeParams(PannerNode,"spatial",Object.keys(sourceAxes));
+  for(const key of Object.keys(distanceDefaults)){
+    Object.defineProperty(PannerNode.prototype,key,{
+      configurable:true,enumerable:true,
+      get(){return stateOf(this,"spatial")[key];},
+      set(value){
+        const n=stateOf(this,"spatial"),v=number(value);
+        if((key==="maxDistance"&&v<=0)||((key==="refDistance"||key==="rolloffFactor")&&v<0))
+          throw new RangeError();
+        if(key==="coneOuterGain"&&(v<0||v>1))fail("InvalidStateError");
+        n[key]=v;
+      }
+    });
+  }
+  const biquadTypes=["lowpass","highpass","bandpass","lowshelf","highshelf","peaking","notch","allpass"];
+  const filterParams=["frequency","detune","Q","gain"];
+  function frequencyResponse(n,f,m,p){
+    array(f);array(m);array(p);
+    if(f.length!==m.length||f.length!==p.length)fail("InvalidAccessError");
+    // Work on snapshots: each view may have a byte offset or overlap another.
+    const frequencies=new Float(f),out=new Float(f.length);
+    const op=n.kind==="iir"?{op:"response",a:n.a,b:n.b}:
+      {op:"biquadResponse",kind:n.type,values:filterParams.map(k=>n[k].value)};
+    for(const phase of [false,true]){
+      process(json({...op,phase,rate:n.ctx.sampleRate}),out.buffer,frequencies.buffer);
+      (phase?p:m).set(out);
+    }
+  }
+  class BiquadFilterNode extends AudioNode {
+    constructor(ctx,init={}){
+      super(internal,ctx,"biquad",1,1,init);
+      const n=nodes.get(this),o=options(init);
+      n.type=enumValue(required(o.type,"lowpass"),biquadTypes);
+      n.frequency=parameter(ctx,350,o.frequency,0,ctx.sampleRate/2);
+      n.detune=parameter(ctx,0,o.detune,-153600,153600);
+      n.Q=parameter(ctx,1,o.Q);
+      n.gain=parameter(ctx,0,o.gain,-MAX,40*f32(Math.log10(MAX)));
+    }
+    get type(){return stateOf(this,"biquad").type;}
+    set type(value){
+      const n=stateOf(this,"biquad"),v=String(value);
+      if(biquadTypes.includes(v))n.type=v;
+    }
+    getFrequencyResponse(f,m,p){frequencyResponse(stateOf(this,"biquad"),f,m,p);}
+  }
+  exposeParams(BiquadFilterNode,"biquad",filterParams);
+  function sequence(values,convert,limit){
+    if(values==null||typeof values[Symbol.iterator]!=="function")bad();
+    const out=[];
+    for(const v of values){
+      if(out.length>=limit)fail("NotSupportedError");
+      out.push(convert(v));
+    }
+    return out;
+  }
+  class IIRFilterNode extends AudioNode {
+    constructor(ctx,init){
+      super(internal,ctx,"iir",1,1,init);
+      const n=nodes.get(this),o=options(init);
+      n.a=sequence(o.feedback,number,20);
+      n.b=sequence(o.feedforward,number,20);
+      if(!n.a.length||!n.b.length)fail("NotSupportedError");
+      if(!n.a[0]||!n.b.some(v=>v!==0))fail("InvalidStateError");
+    }
+    getFrequencyResponse(f,m,p){frequencyResponse(stateOf(this,"iir"),f,m,p);}
+  }
+
+  function analyse(node,dest,bytes,frequency){
+    const n=stateOf(node,"analyse");
+    if(originalTag.call(dest)!==(bytes?"Uint8Array":"Float32Array"))bad();
+    const length=n.fftSize,time=new Float(length);
+    if(n.history){
+      const tail=n.history.subarray(-length);
+      time.set(tail,length-tail.length);
+    }
+    if(frequency&&!n.cached){
+      const previous=n.spectrum??new Float(length/2);
+      n.spectrum=new Float(length/2);
+      process(json({op:"spectrum",rate:n.ctx.sampleRate,smooth:n.smoothing}),
+        n.spectrum.buffer,time.buffer,previous.buffer);
+      n.cached=true;
+    }
+    const limit=min(dest.length,frequency?length/2:length);
+    for(let i=0;i<limit;i++){
+      let v=frequency?20*Math.log10(n.spectrum[i]):time[i];
+      if(bytes)v=clamp(Math.floor(frequency?255*(v-n.lo)/(n.hi-n.lo):128*(1+v)),0,255);
+      dest[i]=v;
+    }
+  }
+  class AnalyserNode extends AudioNode {
+    constructor(ctx,init={}){
+      super(internal,ctx,"analyse",1,1,init);
+      const n=nodes.get(this),o=options(init);
+      n.lo=number(required(o.minDecibels,-100));
+      n.hi=number(required(o.maxDecibels,-30));
+      if(n.lo>=n.hi)fail("IndexSizeError");
+      this.fftSize=required(o.fftSize,2048);
+      this.smoothingTimeConstant=required(o.smoothingTimeConstant,0.8);
+    }
+    get frequencyBinCount(){return stateOf(this,"analyse").fftSize/2;}
+    get fftSize(){return stateOf(this,"analyse").fftSize;}
+    set fftSize(value){
+      const n=stateOf(this,"analyse"),v=integer(value);
+      if(v<32||v>32768||(v&(v-1)))fail("IndexSizeError");
+      if(n.fftSize!==v){n.spectrum=null;n.cached=false;n.fftSize=v;}
+    }
+    get minDecibels(){return stateOf(this,"analyse").lo;}
+    set minDecibels(value){
+      const n=stateOf(this,"analyse"),v=number(value);
+      if(v>=n.hi)fail("IndexSizeError");
+      n.lo=v;
+    }
+    get maxDecibels(){return stateOf(this,"analyse").hi;}
+    set maxDecibels(value){
+      const n=stateOf(this,"analyse"),v=number(value);
+      if(v<=n.lo)fail("IndexSizeError");
+      n.hi=v;
+    }
+    get smoothingTimeConstant(){return stateOf(this,"analyse").smoothing;}
+    set smoothingTimeConstant(value){
+      const n=stateOf(this,"analyse"),v=number(value);
+      if(v<0||v>1)fail("IndexSizeError");
+      n.smoothing=v;
+    }
+    getFloatFrequencyData(data){analyse(this,data,false,true);}
+    getByteFrequencyData(data){analyse(this,data,true,true);}
+    getFloatTimeDomainData(data){analyse(this,data,false,false);}
+    getByteTimeDomainData(data){analyse(this,data,true,false);}
+  }
+  class ConvolverNode extends AudioNode {
+    constructor(ctx,init={}){
+      super(internal,ctx,"convolve",1,1,init,2,"clamped-max");
+      const n=nodes.get(this),o=options(init);
+      n.normalize=!o.disableNormalization;
+      this.buffer=o.buffer??null;
+    }
+    get normalize(){return stateOf(this,"convolve").normalize;}
+    set normalize(v){stateOf(this,"convolve").normalize=!!v;}
+    get buffer(){return stateOf(this,"convolve").buffer;}
+    set buffer(value){
+      const n=stateOf(this,"convolve");
+      if(value==null){n.buffer=null;n.response=null;return;}
+      const b=get(buffers,value);
+      if(![1,2,4].includes(b.data.length)||n.ctx.sampleRate!==b.rate)fail("NotSupportedError");
+      const planes=acquire(value);
+      n.scale=1;
+      if(planes.length&&n.normalize){
+        const power=new Float(1);
+        process(json({op:"power",rate:b.rate}),power.buffer,...planes.map(a=>a.buffer));
+        const rms=Number.isFinite(power[0])?max(power[0],0.000125):0.000125;
+        n.scale=0.00125*44100/(b.rate*rms)*(planes.length===4?0.5:1);
+      }
+      n.buffer=value;n.response=planes;
+    }
+  }
+  const dynamics={threshold:[-24,-100,0],knee:[30,0,40],ratio:[12,1,20],
+    attack:[0.003,0,1],release:[0.25,0,1]};
+  class DynamicsCompressorNode extends AudioNode {
+    constructor(ctx,init={}){
+      super(internal,ctx,"compress",1,1,init,2,"clamped-max");
+      const n=nodes.get(this),o=options(init);
+      for(const [key,[def,lo,hi]] of Object.entries(dynamics))
+        n[key]=parameter(ctx,def,o[key],lo,hi,true);
+      n.reduction=0;
+    }
+    get reduction(){return stateOf(this,"compress").reduction;}
+  }
+  exposeParams(DynamicsCompressorNode,"compress",Object.keys(dynamics));
   function ports(v) {
     const count=integer(required(v,6));
     if(count<1||count>32)fail("IndexSizeError");
@@ -410,15 +630,63 @@
     set loopEnd(v){get(nodes,this).loopEnd=number(v);}
     start(when=0,offset=0,duration=undefined){begin(this,when,offset,duration);}
   }
+  const waves=new WeakMap();
+  class PeriodicWave {
+    constructor(ctx,init={}){
+      get(contexts,ctx);
+      const o=options(init);
+      let real=o.real===undefined?null:sequence(o.real,float,32768);
+      let imag=o.imag===undefined?null:sequence(o.imag,float,32768);
+      if(!real&&!imag)imag=[0,1];
+      const size=(real??imag).length;
+      if(size<2||imag&&imag.length!==size)fail("IndexSizeError");
+      const table=new Float(max(16384,2**Math.ceil(Math.log2(2*size))));
+      process(json({op:"wave",rate:ctx.sampleRate,normalize:!o.disableNormalization}),
+        table.buffer,new Float(real??size).buffer,new Float(imag??size).buffer);
+      waves.set(this,table);
+    }
+  }
+
+  const processingEvents=new WeakMap();
+  class AudioProcessingEvent extends Event {
+    constructor(type,init){
+      super(type,init);
+      const o=options(init),inputBuffer=o.inputBuffer,outputBuffer=o.outputBuffer;
+      get(buffers,inputBuffer);get(buffers,outputBuffer);
+      processingEvents.set(this,{inputBuffer,outputBuffer,playbackTime:number(o.playbackTime)});
+    }
+    get playbackTime(){return get(processingEvents,this).playbackTime;}
+    get inputBuffer(){return get(processingEvents,this).inputBuffer;}
+    get outputBuffer(){return get(processingEvents,this).outputBuffer;}
+  }
+  class ScriptProcessorNode extends AudioNode {
+    constructor(token=undefined,ctx,size,inputs,outputs){
+      if(token!==internal)bad();
+      if(!inputs&&!outputs)fail("IndexSizeError");
+      if(inputs>32||outputs>32)fail("IndexSizeError");
+      if(size===0)size=max(4096,ctx.renderQuantumSize);
+      if(size<256||size>16384||(size&(size-1)))fail("IndexSizeError");
+      if(size%ctx.renderQuantumSize)fail("NotSupportedError");
+      super(token,ctx,"script",1,1,{},max(1,inputs),"explicit");
+      const n=nodes.get(this);
+      n.owner=this;n.size=size;n.inputChannels=inputs;n.outputChannels=outputs;n.processed=0;
+    }
+    get bufferSize(){return stateOf(this,"script").size;}
+  }
+  handler(ScriptProcessorNode.prototype,"audioprocess");
   class OscillatorNode extends AudioScheduledSourceNode {
     constructor(ctx,init={}){
       super(internal,ctx,"osc",init);
       const n=nodes.get(this),o=options(init);
-      if(o.periodicWave!=null)fail("NotSupportedError");
       n.frequency=parameter(ctx,440,o.frequency,-ctx.sampleRate/2,ctx.sampleRate/2);
       n.detune=parameter(ctx,0,o.detune,-153600,153600);
       n.type=enumValue(required(o.type,"sine"),["sine","square","sawtooth","triangle","custom"]);
-      if(n.type==="custom")fail("InvalidStateError");
+      if(o.periodicWave!==undefined)this.setPeriodicWave(o.periodicWave);
+      else if(n.type==="custom")fail("InvalidStateError");
+    }
+    setPeriodicWave(wave){
+      const n=stateOf(this,"osc");
+      n.table=get(waves,wave);n.type="custom";
     }
     get frequency(){return get(nodes,this).frequency||bad();}
     get detune(){return get(nodes,this).detune||bad();}
@@ -458,8 +726,22 @@
     }
     function convert(bus,channel,count,discrete){
       if(discrete||bus.length===count)return bus[channel]||zero;
-      if(bus.length===1 && count===2)return bus[0];
+      if(bus.length===1){
+        if(count===2||count===4)return channel<2?bus[0]:zero;
+        if(count===6)return channel===2?bus[0]:zero;
+      }
       if(bus.length===2 && count===1)return sum(bus,0.5);
+      if(bus.length===4){
+        if(count===1)return sum(bus,0.25);
+        if(count===2)return sum([bus[channel],bus[channel+2]],0.5);
+        if(count===6)return channel<2?bus[channel]:channel<4?zero:bus[channel-2];
+      }
+      if(bus.length===6){
+        const [left,right,center,,sl,sr]=bus;
+        if(count===1)return sum([sum([left,right],Math.SQRT1_2),center,sum([sl,sr],0.5)]);
+        if(count===2)return sum([bus[channel],sum([center,bus[channel+4]],Math.SQRT1_2)]);
+        if(count===4)return channel<2?sum([bus[channel],sum([center],Math.SQRT1_2)]):bus[channel+2];
+      }
       return bus[channel]||zero;
     }
     function input(n,index,force){
@@ -497,7 +779,11 @@
         const timing={start:n.start,stop:n.stop};
         switch(n.kind){
           case "constant":return [[kernel("constant",[automation(n.constant)],timing)]];
-          case "osc":return [[kernel("osc",[automation(n.frequency),automation(n.detune)],{...timing,kind:n.type})]];
+          case "osc":{
+            const inputs=[automation(n.frequency),automation(n.detune)];
+            if(n.type==="custom")inputs.push(n.table);
+            return [[kernel("osc",inputs,{...timing,kind:n.type})]];
+          }
           case "buffer":{
             if(!n.samples?.length)return [[zero]];
             const speed=automation(n.playbackRate), detune=automation(n.detune);
@@ -518,6 +804,57 @@
         case "delay":{
           const value=automation(n.delayTime);
           return [planes.map(a=>kernel("delay",[a,value],{max:n.max}))];
+        }
+        case "script":{
+          // Double buffering makes the output of one callback available
+          // two blocks later. Never re-dispatch a block across suspend().
+          const size=n.size;
+          if(n.outputChannels*c.length>16777216||end/size>32768)fail("QuotaExceededError");
+          n.data??=Array.from({length:n.outputChannels},()=>new Float(c.length));
+          for(;n.processed+size<=end;n.processed+=size){
+            const buffer=channels=>new AudioBuffer({sampleRate:rate,length:size,numberOfChannels:max(1,channels)});
+            const inputBuffer=buffer(n.inputChannels),outputBuffer=buffer(n.outputChannels);
+            for(let j=0;j<n.inputChannels;j++)
+              inputBuffer.copyToChannel(planes[j].subarray(n.processed,n.processed+size),j);
+            const playback=n.processed+2*size;
+            n.owner.dispatchEvent(new AudioProcessingEvent("audioprocess",
+              {inputBuffer,outputBuffer,playbackTime:playback/rate}));
+            if(playback<c.length)for(let j=0;j<n.outputChannels;j++)
+              n.data[j].set(outputBuffer.getChannelData(j).subarray(0,c.length-playback),playback);
+          }
+          return [n.data];
+        }
+        case "analyse":{
+          n.history=convert(planes,0,1,false).slice(-32768);
+          n.cached=false;
+          return [planes];
+        }
+        case "convolve":{
+          const ir=n.response;
+          if(!ir?.length)return [[zero]];
+          const apply=(a,b)=>kernel("convolve",[planes[a%planes.length],ir[b%ir.length]],{scale:n.scale});
+          if(ir.length===4)return [[sum([apply(0,0),apply(1,2)]),sum([apply(0,1),apply(1,3)])]];
+          return [planes.length===1&&ir.length===1?[apply(0,0)]:[apply(0,0),apply(1,1)]];
+        }
+        case "compress":{
+          const inputs=[...Object.keys(dynamics).map(k=>automation(n[k])),...planes];
+          const gain=kernel("compression",inputs);
+          n.reduction=kernel("compression",inputs,{meter:true}).at(-1);
+          const latency=new Float(end).fill(0.006);
+          return [planes.map(a=>kernel("gain",[kernel("delay",[a,latency],{max:0.006}),gain]))];
+        }
+        case "iir":return [planes.map(a=>kernel("iir",[a],{a:n.a,b:n.b}))];
+        case "biquad":{
+          const values=filterParams.map(k=>automation(n[k]));
+          return [planes.map(a=>kernel("biquad",[a,...values],{kind:n.type}))];
+        }
+        case "spatial":{
+          const listener=get(listeners,ctx.listener);
+          const values=[...Object.keys(sourceAxes).map(k=>automation(n[k])),
+            ...Object.keys(axes).map(k=>automation(listener[k])),...planes];
+          const settings={model:n.distanceModel,hrtf:n.panningModel==="HRTF",quantum:c.quantum};
+          for(const key of Object.keys(distanceDefaults))settings[key]=n[key];
+          return [[kernel("spatial",values,settings),kernel("spatial",values,{...settings,right:true})]];
         }
         case "pan":{
           const values=[automation(n.pan),...planes];
@@ -567,14 +904,80 @@
     });
   }
 
-  function frameAt(c,now){
-    return c.epoch==null?c.frame:c.frame+128*Math.floor(max(0,now-c.epoch)*c.rate/128000);
+  function renderSize(hint,rate){
+    if(hint===undefined||hint==="default"||hint==="hardware")return 128;
+    if(typeof hint!=="number")bad();
+    const n=integer(hint);
+    if(!n||n>rate*6)fail("NotSupportedError");
+    return n;
   }
+  function frameAt(c,now){
+    return c.epoch==null?c.frame:c.frame+c.quantum*Math.floor(max(0,now-c.epoch)*c.rate/(1000*c.quantum));
+  }
+  const mediaSources=new WeakSet();
+  class MediaElementAudioSourceNode extends AudioNode {
+    constructor(ctx,init){
+      realtime(ctx);
+      const element=options(init).mediaElement;
+      if(!(element instanceof HTMLMediaElement))bad();
+      if(mediaSources.has(element))fail("InvalidStateError");
+      super(internal,ctx,"media",0,1,{});
+      mediaSources.add(element);
+      nodes.get(this).element=element;
+    }
+    get mediaElement(){return stateOf(this,"media").element;}
+  }
+
+  // RIFF/WAVE PCM and IEEE float. Validate chunk bounds before allocating
+  // the planar destination, and resample on the destination context clock.
+  function decodeWave(bytes,rate){
+    const view=new DataView(bytes);
+    const u16=i=>view.getUint16(i,true),u32=i=>view.getUint32(i,true);
+    const code=i=>view.getUint32(i);
+    const invalid=()=>fail("EncodingError");
+    if(bytes.byteLength<12||code(0)!==0x52494646||code(8)!==0x57415645)invalid();
+    const end=min(8+u32(4),bytes.byteLength);
+    let format,count,hz,step,bits,data,size;
+    for(let at=12;at+8<=end;){
+      const id=code(at),n=u32(at+4);
+      at+=8;
+      if(at+n>end)invalid();
+      if(id===0x666d7420){
+        if(n<16)invalid();
+        format=u16(at);count=u16(at+2);hz=u32(at+4);step=u16(at+12);bits=u16(at+14);
+        if(format===65534&&n>=40)format=u16(at+24);
+      }else if(id===0x64617461&&data===undefined){
+        data=at;size=n;
+      }
+      at+=n+(n&1);
+    }
+    if(!count||count>32||!hz||!size||!step||step!==bits*count/8||
+       !(format===1&&[8,16,24,32].includes(bits)||format===3&&[32,64].includes(bits)))invalid();
+    const frames=Math.floor(size/step),length=Math.floor(frames*rate/hz);
+    if(!length||length*count>16777216)invalid();
+    const result=new AudioBuffer({length,numberOfChannels:count,sampleRate:rate});
+    function sample(at){
+      if(format===3)return bits===32?view.getFloat32(at,true):view.getFloat64(at,true);
+      if(bits===8)return (view.getUint8(at)-128)/128;
+      if(bits===16)return view.getInt16(at,true)/32768;
+      if(bits===24)return (u16(at)+(view.getInt8(at+2)<<16))/8388608;
+      return view.getInt32(at,true)/2147483648;
+    }
+    for(let ch=0;ch<count;ch++){
+      const dest=result.getChannelData(ch),start=data+ch*(bits/8);
+      for(let i=0;i<length;i++){
+        const pos=i*hz/rate,j=Math.floor(pos),at=start+j*step,a=sample(at);
+        dest[i]=j+1<frames?a+(sample(at+step)-a)*(pos-j):a;
+      }
+    }
+    return result;
+  }
+
   class BaseAudioContext extends EventTarget {
-    constructor(token=undefined,count,length,rate){
+    constructor(token=undefined,count,length,rate,quantum=128){
       super();
       if(token!==internal)bad();
-      const state={count,length,rate,frame:0,state:"suspended",started:false,
+      const state={count,length,rate,quantum,frame:0,state:"suspended",started:false,
         scheduled:new Set(),pauses:[],destination:null,rendered:null};
       contexts.set(this,state);
       state.destination=new AudioDestinationNode(internal,this,count);
@@ -587,16 +990,47 @@
     }
     get listener(){return get(contexts,this).listener??=new AudioListener(internal,this);}
     get state(){return get(contexts,this).state;}
-    get renderQuantumSize(){get(contexts,this);return 128;}
+    get renderQuantumSize(){return get(contexts,this).quantum;}
     createBuffer(numberOfChannels,length,sampleRate){
       get(contexts,this);
       if(arguments.length<3)bad();
       return new AudioBuffer({numberOfChannels,length,sampleRate});
     }
+    async decodeAudioData(data,success=null,error=null){
+      const c=get(contexts,this);
+      if(!(data instanceof ArrayBuffer)||success!==null&&typeof success!=="function"||
+         error!==null&&typeof error!=="function")bad();
+      const bytes=data.detached?null:data.transfer();
+      await Promise.resolve();
+      let decoded;
+      try{
+        if(!bytes)fail("DataCloneError");
+        decoded=decodeWave(bytes,c.rate);
+      }catch(reason){
+        if(error)queueMicrotask(()=>error(reason));
+        throw reason;
+      }
+      if(success)queueMicrotask(()=>success(decoded));
+      return decoded;
+    }
     createBufferSource(){return new AudioBufferSourceNode(this);}
     createConstantSource(){return new ConstantSourceNode(this);}
     createGain(){return new GainNode(this);}
     createDelay(maxDelayTime=1){return new DelayNode(this,{maxDelayTime});}
+    createBiquadFilter(){return new BiquadFilterNode(this);}
+    createIIRFilter(feedforward,feedback){return new IIRFilterNode(this,{feedforward,feedback});}
+    createAnalyser(){return new AnalyserNode(this);}
+    createConvolver(){return new ConvolverNode(this);}
+    createDynamicsCompressor(){return new DynamicsCompressorNode(this);}
+    createScriptProcessor(bufferSize=0,inputChannels=2,outputChannels=2){
+      get(contexts,this);
+      return new ScriptProcessorNode(internal,this,integer(bufferSize),integer(inputChannels),integer(outputChannels));
+    }
+    createPeriodicWave(real,imag,constraints={}){
+      if(arguments.length<2)bad();
+      return new PeriodicWave(this,{real,imag,disableNormalization:options(constraints).disableNormalization});
+    }
+    createPanner(){return new PannerNode(this);}
     createStereoPanner(){return new StereoPannerNode(this);}
     createChannelMerger(numberOfInputs=6){return new ChannelMergerNode(this,{numberOfInputs});}
     createChannelSplitter(numberOfOutputs=6){return new ChannelSplitterNode(this,{numberOfOutputs});}
@@ -621,7 +1055,7 @@
       }
       // The returned planes stop at the requested frame, but the
       // clock advances to the end of the final render quantum.
-      c.frame=Math.ceil(c.frame/128)*128;
+      c.frame=Math.ceil(c.frame/c.quantum)*c.quantum;
       c.state="closed";
       for(const source of c.scheduled){
         const n=get(nodes,source);
@@ -717,17 +1151,17 @@
     constructor(init={}){
       const o=options(init),rate=float(required(o.sampleRate,48000));
       checkSize(2,1,rate);
-      if(o.renderSizeHint!==undefined&&o.renderSizeHint!=="default"&&o.renderSizeHint!==128)
-        fail("NotSupportedError");
+      const quantum=renderSize(o.renderSizeHint,rate);
       if(o.latencyHint!==undefined&&!["interactive","balanced","playback"].includes(o.latencyHint))
         number(o.latencyHint);
-      super(internal,2,Infinity,rate);
+      super(internal,2,Infinity,rate,quantum);
       const c=get(contexts,this);
       c.realtime=true;
       c.sink=sink(o.sinkId);
       move(this,"running");
     }
-    get baseLatency(){return 128/realtime(this).rate;}
+    createMediaElementSource(mediaElement){return new MediaElementAudioSourceNode(this,{mediaElement});}
+    get baseLatency(){const c=realtime(this);return c.quantum/c.rate;}
     get outputLatency(){realtime(this);return 0;}
     get sinkId(){return realtime(this).sink;}
     get playbackStats(){return realtime(this).stats??=new AudioPlaybackStats(internal,this);}
@@ -753,19 +1187,18 @@
 
   class OfflineAudioContext extends BaseAudioContext {
     constructor(numberOfChannels,length=undefined,sampleRate){
-      let n,rate;
+      let n,rate,quantum;
       if(arguments.length===1){
         const cfg=options(numberOfChannels);
         length=integer(required(cfg.length));n=integer(required(cfg.numberOfChannels,1));
         rate=float(required(cfg.sampleRate));
-        if(cfg.renderSizeHint!==undefined && cfg.renderSizeHint!=="default" && cfg.renderSizeHint!==128)
-          fail("NotSupportedError");
+        quantum=renderSize(cfg.renderSizeHint,rate);
       }else{
         if(arguments.length<3)bad();
         n=integer(numberOfChannels);length=integer(length);rate=float(sampleRate);
       }
       checkSize(n,length,rate);
-      super(internal,n,length,rate);
+      super(internal,n,length,rate,quantum);
     }
     get length(){return get(contexts,this).length;}
     startRendering(){
@@ -778,7 +1211,7 @@
       return result;
     }
     async suspend(time){
-      const c=get(contexts,this), t=number(time),frame=Math.ceil(t*c.rate/128)*128;
+      const c=get(contexts,this), t=number(time),frame=Math.ceil(t*c.rate/c.quantum)*c.quantum;
       if(c.state==="closed"||t<0||frame>=c.length||frame<c.frame||c.pauses.some(p=>p.frame===frame))
         fail("InvalidStateError");
       if(c.pauses.length>=256)fail("QuotaExceededError");
@@ -798,12 +1231,18 @@
   handler(OfflineAudioContext.prototype,"complete");
   const api={BaseAudioContext,AudioListener,AudioContext,AudioPlaybackStats,AudioSinkInfo,OfflineAudioContext,OfflineAudioCompletionEvent,
     AudioBuffer,AudioParam,AudioNode,AudioDestinationNode,AudioScheduledSourceNode,
-    ConstantSourceNode,AudioBufferSourceNode,GainNode,DelayNode,StereoPannerNode,
+    ConstantSourceNode,AudioBufferSourceNode,GainNode,DelayNode,StereoPannerNode,PannerNode,BiquadFilterNode,IIRFilterNode,
+    MediaElementAudioSourceNode,PeriodicWave,AudioProcessingEvent,ScriptProcessorNode,
+    AnalyserNode,ConvolverNode,DynamicsCompressorNode,
     ChannelMergerNode,ChannelSplitterNode,WaveShaperNode,OscillatorNode};
   for(const [name,type] of Object.entries(api)){
     Object.defineProperty(type.prototype,Symbol.toStringTag,{value:name,configurable:true});
     for(const k of Object.getOwnPropertyNames(type.prototype)){
-      if(k!=="constructor")Object.defineProperty(type.prototype,k,{enumerable:true});
+      if(k==="constructor")continue;
+      const desc=Object.getOwnPropertyDescriptor(type.prototype,k);
+      if(desc.get?.name==="get")Object.defineProperty(desc.get,"name",{value:"get "+k});
+      if(desc.set?.name==="set")Object.defineProperty(desc.set,"name",{value:"set "+k});
+      Object.defineProperty(type.prototype,k,{enumerable:true});
     }
   }
   return api;

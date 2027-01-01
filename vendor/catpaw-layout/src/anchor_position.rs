@@ -851,11 +851,26 @@ impl LayoutTree {
                     tree.area_insets.insert(id, [top, right, bottom, left]);
                 } else {
                     tree.layout_absolute_child(id, size, border, pb);
+                    // Before resolving anchors the absolute layout pass
+                    // treats anchor functions like auto. Reuse that static
+                    // position unless a try option has reset a definite inset.
+                    let initial = original.get_position();
+                    let indefinite = |i: &Inset| !matches!(i, Inset::LengthPercentage(_));
+                    let l = &mut tree.boxes[id].layout;
                     if static_x {
-                        tree.boxes[id].layout.location.x = previous.location.x;
+                        if indefinite(&initial.left) && indefinite(&initial.right) {
+                            l.location.x = previous.location.x;
+                        } else if reverse(mode, true) {
+                            l.location.x = size.width - pb.right - l.margin.right - l.size.width;
+                        }
                     }
                     if static_y {
-                        tree.boxes[id].layout.location.y = previous.location.y;
+                        if indefinite(&initial.top) && indefinite(&initial.bottom) {
+                            l.location.y = previous.location.y;
+                        } else if reverse(mode, false) {
+                            l.location.y =
+                                size.height - pb.bottom - l.margin.bottom - l.size.height;
+                        }
                     }
                     if let Some((_, a)) = reference {
                         let l = &mut tree.boxes[id].layout;

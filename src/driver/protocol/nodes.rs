@@ -69,6 +69,14 @@ impl Connection {
                 if name.is_none() && role.is_none() {
                     return Err(bad());
                 }
+                let state = b
+                    .tab_mut()?
+                    .live()?
+                    .frame_state(item.frame)
+                    .ok_or_else(|| no_context(&item.id))?;
+                options["matches"] = json!(crate::driver::computed::matches_in_document(
+                    state, role, name
+                ));
             }
             "context" => {
                 let target = view(views, string(&locator["value"], "context")?)?;
