@@ -1,6 +1,6 @@
 use crate::{
     JsObject, JsString, JsValue, NativeFunction, js_string,
-    native_function::{NativeFunctionObject, NativeFunctionPointer},
+    native_function::{BuiltinFastTag, NativeFunctionObject, NativeFunctionPointer},
     object::{
         CONSTRUCTOR, FunctionBinding, JsFunction, JsPrototype, PROTOTYPE,
         shape::{property_table::PropertyTableInner, slot::SlotAttributes},
@@ -293,10 +293,23 @@ impl BuiltInConstructorWithPrototype<'_> {
 
     /// Adds a new method to the constructor's prototype.
     pub(crate) fn method<B>(
+        self,
+        function: NativeFunctionPointer,
+        binding: B,
+        length: usize,
+    ) -> Self
+    where
+        B: Into<FunctionBinding>,
+    {
+        self.tagged_method(function, binding, length, BuiltinFastTag::None)
+    }
+
+    pub(crate) fn tagged_method<B>(
         mut self,
         function: NativeFunctionPointer,
         binding: B,
         length: usize,
+        tag: BuiltinFastTag,
     ) -> Self
     where
         B: Into<FunctionBinding>,
@@ -305,7 +318,7 @@ impl BuiltInConstructorWithPrototype<'_> {
         let function = BuiltInBuilder::callable(self.realm, function)
             .name(binding.name)
             .length(length)
-            .build();
+            .build_tagged(tag);
 
         debug_assert!(
             !self
@@ -514,14 +527,19 @@ impl BuiltInCallable<'_> {
     }
 
     pub(crate) fn build(self) -> JsFunction {
+        self.build_tagged(BuiltinFastTag::None)
+    }
+
+    fn build_tagged(self, fast_tag: BuiltinFastTag) -> JsFunction {
         let object = self.realm.intrinsics().templates().function().create(
             NativeFunctionObject {
+                fast_tag,
                 f: NativeFunction::from_fn_ptr(self.function),
                 name: self.name.clone(),
                 constructor: None,
                 realm: Some(self.realm.clone()),
             },
-            vec![JsValue::new(self.length), JsValue::new(self.name)],
+            [JsValue::new(self.length), JsValue::new(self.name)],
         );
 
         JsFunction::from_object_unchecked(object)

@@ -57,11 +57,11 @@ pub type JsPrototype = Option<JsObject>;
 
 /// The internal storage of an object's property values.
 ///
-/// Uses inline storage for up to 4 properties (32 bytes with NaN-boxed
+/// Uses inline storage for up to 2 properties (16 bytes with NaN-boxed
 /// `JsValue`), eliminating a separate heap allocation for all arrays,
 /// closures, DOM wrappers, and small object literals.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct ObjectStorage(smallvec::SmallVec<[JsValue; 4]>);
+pub(crate) struct ObjectStorage(smallvec::SmallVec<[JsValue; 2]>);
 
 impl Finalize for ObjectStorage {}
 
@@ -140,13 +140,23 @@ impl std::ops::DerefMut for ObjectStorage {
 impl From<Vec<JsValue>> for ObjectStorage {
     #[inline]
     fn from(v: Vec<JsValue>) -> Self {
-        if v.len() <= 4 {
-            let mut s = smallvec::SmallVec::new();
-            s.extend(v);
-            Self(s)
-        } else {
-            Self(smallvec::SmallVec::from_vec(v))
-        }
+        Self(smallvec::SmallVec::from_vec(v))
+    }
+}
+
+// Function length and name dominate intrinsic initialization. Construct
+// these slots in place instead of allocating and immediately freeing a Vec.
+impl From<[JsValue; 2]> for ObjectStorage {
+    #[inline]
+    fn from(values: [JsValue; 2]) -> Self {
+        Self(smallvec::SmallVec::from_buf(values))
+    }
+}
+
+impl From<[JsValue; 1]> for ObjectStorage {
+    #[inline]
+    fn from([value]: [JsValue; 1]) -> Self {
+        Self(smallvec::smallvec![value])
     }
 }
 
@@ -542,12 +552,13 @@ impl<'realm> FunctionObjectBuilder<'realm> {
     pub fn build(self) -> JsFunction {
         let object = self.realm.intrinsics().templates().function().create(
             NativeFunctionObject {
+                fast_tag: crate::native_function::BuiltinFastTag::None,
                 f: self.function,
                 name: self.name.clone(),
                 constructor: self.constructor,
                 realm: Some(self.realm.clone()),
             },
-            vec![self.length.into(), self.name.into()],
+            [self.length.into(), self.name.into()],
         );
 
         JsFunction::from_object_unchecked(object)
@@ -992,6 +1003,7 @@ impl<'ctx> ConstructorBuilder<'ctx> {
 
         let constructor = {
             let data = NativeFunctionObject {
+                fast_tag: crate::native_function::BuiltinFastTag::None,
                 f: self.function,
                 name: self.name.clone(),
                 constructor: self.kind,

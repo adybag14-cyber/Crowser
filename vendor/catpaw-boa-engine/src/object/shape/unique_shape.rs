@@ -19,8 +19,9 @@ struct Inner {
     property_table: RefCell<PropertyTableInner>,
     // Adding keys to a unique shape does not replace its allocation.
     // A previously missing inherited name might now be shadowed.
+    // Mint a stamp only for layouts actually used by prototype caches.
     #[unsafe_ignore_trace]
-    revision: std::cell::Cell<u64>,
+    layout_id: std::cell::Cell<u32>,
 
     /// The prototype of the shape.
     prototype: GcRefCell<JsPrototype>,
@@ -43,18 +44,25 @@ impl UniqueShape {
         Self {
             inner: Gc::new(Inner {
                 property_table: RefCell::new(property_table),
-                revision: std::cell::Cell::new(0),
+                layout_id: std::cell::Cell::new(0),
                 prototype: GcRefCell::new(prototype),
             }),
         }
     }
 
-    pub(crate) fn revision(&self) -> u64 {
-        self.inner.revision.get()
+    #[inline]
+    pub(super) fn layout_id(&self) -> u32 {
+        let id = self.inner.layout_id.get();
+        if id != 0 {
+            return id;
+        }
+        let id = super::shared_shape::next_layout_id();
+        self.inner.layout_id.set(id);
+        id
     }
 
     fn note_change(&self) {
-        self.inner.revision.set(self.revision().saturating_add(1));
+        self.inner.layout_id.set(0);
     }
 
     pub(crate) fn override_internal(
@@ -70,6 +78,11 @@ impl UniqueShape {
     /// Get the prototype of the [`UniqueShape`].
     pub(crate) fn prototype(&self) -> JsPrototype {
         self.inner.prototype.borrow().clone()
+    }
+
+    #[inline]
+    pub(super) fn with_prototype<R>(&self, f: impl FnOnce(Option<&crate::JsObject>) -> R) -> R {
+        f(self.inner.prototype.borrow().as_ref())
     }
 
     /// Get the property table of the [`UniqueShape`].
@@ -102,6 +115,7 @@ impl UniqueShape {
         // The property that was deleted was not the last property added.
         // Therefore we need to create a new unique shape,
         // to invalidate any pointers to this shape i.e inline caches.
+        self.note_change();
         let mut property_table = std::mem::take(&mut *property_table);
 
         // If it is not the last property that was deleted,
@@ -167,6 +181,7 @@ impl UniqueShape {
             } else {
                 slot.attributes = key.attributes;
                 property_table.keys[index].1.attributes = key.attributes;
+                self.note_change();
                 let table = std::mem::take(&mut *property_table);
                 let prototype = self.inner.prototype.borrow_mut().take();
                 Self::new(prototype, table)
@@ -193,6 +208,7 @@ impl UniqueShape {
         // The property that was deleted was not the last property added.
         // Therefore we need to create a new unique shape,
         // to invalidate any pointers to this shape i.e inline caches.
+        self.note_change();
         let mut property_table = std::mem::take(&mut *property_table);
 
         // Update all slot positions, after the target property.
@@ -247,6 +263,7 @@ impl UniqueShape {
 
         // We need to create a new unique shape,
         // to invalidate any pointers to this shape i.e inline caches.
+        self.note_change();
         let property_table = std::mem::take(&mut *property_table);
         Self::new(prototype, property_table)
     }

@@ -1125,10 +1125,22 @@ impl<T: NativeObject> JsObject<T> {
         )
     }
 
+    // Arrays only override DefineOwnProperty. Both tables use ordinary
+    // named Get and Set. Static identity also works across codegen units.
+    #[inline]
+    fn ordinary_named_methods(&self) -> bool {
+        let methods = self.vtable();
+        std::ptr::eq(methods, &super::internal_methods::ORDINARY_VTABLE)
+            || std::ptr::eq(methods, &ARRAY_EXOTIC_INTERNAL_METHODS)
+    }
+
     /// Lookup can skip descriptor construction only if every operation
     /// in OrdinaryGet is ordinary. Proxies and host traps cannot opt in.
     #[inline]
     pub(crate) fn ordinary_name_lookup(&self) -> bool {
+        if self.ordinary_named_methods() {
+            return true;
+        }
         let methods = self.vtable();
         fn_addr_eq(methods.__get__, ORDINARY_INTERNAL_METHODS.__get__)
             && fn_addr_eq(
@@ -1145,8 +1157,9 @@ impl<T: NativeObject> JsObject<T> {
     /// objects implementing ordinary property lookup and assignment.
     #[inline]
     pub(crate) fn ordinary_set_path(&self) -> bool {
-        self.ordinary_name_lookup()
-            && fn_addr_eq(self.vtable().__set__, ORDINARY_INTERNAL_METHODS.__set__)
+        self.ordinary_named_methods()
+            || (self.ordinary_name_lookup()
+                && fn_addr_eq(self.vtable().__set__, ORDINARY_INTERNAL_METHODS.__set__))
     }
 
     pub(crate) fn vtable(&self) -> &'static InternalObjectMethods {

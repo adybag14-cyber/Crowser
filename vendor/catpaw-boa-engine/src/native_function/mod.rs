@@ -68,9 +68,28 @@ where
     }
 }
 
+/// Assigned only when installing the intrinsic function. Function pointer
+/// equality is not stable across codegen units, and names are mutable.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum BuiltinFastTag {
+    #[default]
+    None,
+    ArrayPush,
+    ArrayPop,
+    MapGet,
+    MapHas,
+    MapSet,
+    MapDelete,
+    SetHas,
+    SetAdd,
+}
+
 #[derive(Clone, Debug, Finalize)]
 /// The data of an object containing a `NativeFunction`.
 pub struct NativeFunctionObject {
+    pub(crate) fast_tag: BuiltinFastTag,
+
     /// The rust function.
     pub(crate) f: NativeFunction,
 
@@ -160,15 +179,6 @@ impl NativeFunction {
     pub fn from_fn_ptr(function: NativeFunctionPointer) -> Self {
         Self {
             inner: Inner::PointerFn(function),
-        }
-    }
-
-    /// Returns the underlying function pointer if this is a direct pointer builtin.
-    #[inline]
-    pub(crate) const fn as_fn_ptr(&self) -> Option<NativeFunctionPointer> {
-        match self.inner {
-            Inner::PointerFn(f) => Some(f),
-            _ => None,
         }
     }
 
@@ -440,6 +450,7 @@ fn native_function_construct(
         name,
         constructor,
         realm,
+        ..
     } = obj
         .downcast_ref::<NativeFunctionObject>()
         .expect("the object should be a native function object")

@@ -16,6 +16,7 @@ use crate::{
     context::intrinsics::{Intrinsics, StandardConstructor, StandardConstructors},
     error::JsNativeError,
     js_error, js_string,
+    native_function::BuiltinFastTag,
     object::{JsFunction, JsObject, internal_methods::get_prototype_from_constructor},
     property::{Attribute, PropertyNameKind},
     realm::Realm,
@@ -78,12 +79,17 @@ impl IntrinsicObject for Map {
                 Attribute::READONLY | Attribute::NON_ENUMERABLE | Attribute::CONFIGURABLE,
             )
             .method(Self::clear, js_string!("clear"), 0)
-            .method(Self::delete, js_string!("delete"), 1)
+            .tagged_method(
+                Self::delete,
+                js_string!("delete"),
+                1,
+                BuiltinFastTag::MapDelete,
+            )
             .method(Self::for_each, js_string!("forEach"), 1)
-            .method(Self::get, js_string!("get"), 1)
-            .method(Self::has, js_string!("has"), 1)
+            .tagged_method(Self::get, js_string!("get"), 1, BuiltinFastTag::MapGet)
+            .tagged_method(Self::has, js_string!("has"), 1, BuiltinFastTag::MapHas)
             .method(Self::keys, js_string!("keys"), 0)
-            .method(Self::set, js_string!("set"), 2)
+            .tagged_method(Self::set, js_string!("set"), 2, BuiltinFastTag::MapSet)
             .method(Self::values, js_string!("values"), 0)
             .method(Self::get_or_insert, js_string!("getOrInsert"), 2)
             .method(

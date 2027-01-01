@@ -4,7 +4,15 @@
 //! a failed property guard or a wide operand. The limit ends at the next
 //! interrupt poll. Traced and asynchronous execution stay single-step.
 use super::{Constant, InlineCache, Opcode, Vm, opcode};
-use crate::{Context, JsValue, object::shape::slot::SlotAttributes};
+use crate::{
+    Context, JsValue,
+    builtins::{
+        Array, function::OrdinaryFunction, map::ordered_map::OrderedMap,
+        set::ordered_set::OrderedSet,
+    },
+    native_function::{BuiltinFastTag, NativeFunctionObject},
+    object::shape::slot::SlotAttributes,
+};
 
 #[inline(always)]
 fn load(receiver: &JsValue, cache: &InlineCache, length: bool) -> Option<JsValue> {
@@ -13,45 +21,14 @@ fn load(receiver: &JsValue, cache: &InlineCache, length: bool) -> Option<JsValue
         if length && obj.is_array() {
             return data.properties().storage.first().cloned();
         }
-        if !obj.is_ordinary() {
-            return None;
-        }
-        let slot = cache.own_data(data.shape())?;
-        data.properties().storage.get(slot.index as usize).cloned()
-    })?
-}
-
-/// Method lookup for `InvokeNamed`/`InvokeNamedArg`/`PrepareNamedCall` that also
-/// checks 1-hop prototype slots and cached prototype paths (skipping accessors).
-#[inline]
-fn load_method(receiver: &JsValue, cache: &InlineCache) -> Option<JsValue> {
-    receiver.with_object(|obj| {
-        let data = obj.try_borrow().ok()?;
         if !obj.ordinary_name_lookup() {
             return None;
         }
         if let Some(slot) = cache.own_data(data.shape()) {
             return data.properties().storage.get(slot.index as usize).cloned();
         }
-        if let Some((shape, slot)) = cache.get(data.shape())
-            && !slot.attributes.is_accessor_descriptor()
-        {
-            let val = if slot.attributes.contains(SlotAttributes::PROTOTYPE) {
-                let proto = shape.prototype()?;
-                proto
-                    .try_borrow()
-                    .ok()?
-                    .properties()
-                    .storage
-                    .get(slot.index as usize)?
-                    .clone()
-            } else {
-                data.properties().storage.get(slot.index as usize)?.clone()
-            };
-            return Some(val);
-        }
-        let (val, is_getter) = cache.read_path(obj, data.shape())?;
-        (!is_getter).then_some(val)
+        let (value, getter) = cache.read_prototype(data.shape())?;
+        (!getter).then_some(value)
     })?
 }
 
@@ -126,12 +103,95 @@ fn immediate_arguments(bytes: &[u8]) -> Option<(u8, Option<u8>)> {
     }
 }
 
+/// Only non-reentrant operations with the exact intrinsic and receiver
+/// brand may complete here. A miss must leave both stack and object intact.
+#[inline]
+fn invoke_builtin(
+    tag: BuiltinFastTag,
+    this: &JsValue,
+    args: &[JsValue],
+    realm: &crate::realm::Realm,
+) -> Option<JsValue> {
+    use BuiltinFastTag as Tag;
+    match (tag, args) {
+        (Tag::ArrayPop, []) => return Array::pop_dense(this),
+        (Tag::ArrayPush, [value]) => return opcode::push_indexed_dense(this, value, realm),
+        (Tag::MapSet, [_, _])
+        | (Tag::MapGet | Tag::MapHas | Tag::MapDelete | Tag::SetAdd | Tag::SetHas, [_]) => {}
+        _ => return None,
+    }
+    let zero = JsValue::new(0);
+    let key = &args[0];
+    let key = if key.as_number().is_some_and(|n| n == 0.0) {
+        &zero
+    } else {
+        key
+    };
+    this.with_object(|obj| match tag {
+        Tag::MapGet => Some(
+            obj.downcast_ref::<OrderedMap<JsValue>>()?
+                .get(key)
+                .cloned()
+                .unwrap_or_default(),
+        ),
+        Tag::MapHas => Some(
+            obj.downcast_ref::<OrderedMap<JsValue>>()?
+                .contains_key(key)
+                .into(),
+        ),
+        Tag::MapDelete => Some(
+            obj.downcast_mut::<OrderedMap<JsValue>>()?
+                .remove(key)
+                .is_some()
+                .into(),
+        ),
+        Tag::MapSet => {
+            obj.downcast_mut::<OrderedMap<JsValue>>()?
+                .insert(key.clone(), args[1].clone());
+            Some(this.clone())
+        }
+        Tag::SetHas => Some(obj.downcast_ref::<OrderedSet>()?.contains(key).into()),
+        Tag::SetAdd => {
+            obj.downcast_mut::<OrderedSet>()?.add(key.clone());
+            Some(this.clone())
+        }
+        _ => None,
+    })?
+}
+
+#[inline]
+fn try_local_call(
+    method: &JsValue,
+    this: &JsValue,
+    args: &[JsValue],
+    realm: &crate::realm::Realm,
+) -> Option<(JsValue, u32)> {
+    method.with_object(|obj| {
+        if let Some(func) = obj.downcast_ref::<OrdinaryFunction>() {
+            let code = func.codeblock();
+            let program = code.leaf.get()?.as_ref()?;
+            return program.evaluate_fast(code, func.realm(), args);
+        }
+        let tag = obj.downcast_ref::<NativeFunctionObject>()?.fast_tag;
+        invoke_builtin(tag, this, args, realm).map(|v| (v, 1))
+    })?
+}
+
 impl Vm {
     /// Return the next PC, the opcode to dispatch normally, and the
     /// number of original instructions already executed. Every branch is
     /// charged. No borrowed value escapes a register or stack mutation.
     #[inline(never)]
     pub(super) fn local_steps(&mut self, limit: u32) -> (usize, Option<Opcode>, u32) {
+        // Neither frame depth nor the journal changes during a local run.
+        // Leave over-limit calls to the normal throwing handler.
+        let can_call = !cfg!(any(
+            feature = "trace",
+            feature = "fuzz",
+            feature = "native-backtrace"
+        )) && self.journal.is_none()
+            && (self.frames.len() - 1).saturating_add(self.host_call_depth)
+                < self.runtime_limits.recursion_limit();
         let frame = self.frames.last_mut().expect("running frame");
         let code = &frame.code_block;
         let bytes = &code.bytecode.bytes;
@@ -158,6 +218,20 @@ impl Vm {
                         break Some(op);
                     }
                     usize::from(v)
+                }};
+            }
+            // Check the bytecode extent once for a group of narrow
+            // operands. Reject the entire group before reading a register.
+            macro_rules! operands {
+                ($count:literal) => {{
+                    let Some(group) = bytes.get(pc + 1..pc + 1 + $count) else {
+                        break Some(op);
+                    };
+                    let group: &[u8; $count] = group.try_into().expect("operand count");
+                    if group.iter().any(|&v| v >= 254) {
+                        break Some(op);
+                    }
+                    group.map(usize::from)
                 }};
             }
             macro_rules! reg {
@@ -291,7 +365,8 @@ impl Vm {
                     pc += 3;
                 }
                 O::GetPropertyByName | O::GetLengthProperty => {
-                    let (dst, obj, ic) = (reg!(1), reg!(2), narrow!(3));
+                    let [dst, obj, ic] = operands!(3);
+                    let (dst, obj) = (rp + dst, rp + obj);
                     let Some(v) = load(&stack[obj], &code.ic[ic], op == O::GetLengthProperty)
                     else {
                         break Some(op);
@@ -329,7 +404,8 @@ impl Vm {
                     pc += 6;
                 }
                 O::SetPropertyByName => {
-                    let (value, obj, ic) = (reg!(1), reg!(2), narrow!(3));
+                    let [value, obj, ic] = operands!(3);
+                    let (value, obj) = (rp + value, rp + obj);
                     if !store(&stack[obj], &stack[value], &code.ic[ic]) {
                         break Some(op);
                     }
@@ -438,7 +514,7 @@ impl Vm {
                     }
                 }
                 O::GetPropertyByValue | O::GetPropertyByValuePush => {
-                    let (dst, key, _receiver, obj) = (reg!(1), reg!(2), reg!(3), reg!(4));
+                    let [dst, key, _, obj] = operands!(4).map(|reg| rp + reg);
                     // Only canonical integral keys and genuine dense
                     // elements get here. A hole can have an inherited getter.
                     let Some(v) = opcode::read_indexed(&stack[obj], &stack[key]) else {
@@ -448,7 +524,7 @@ impl Vm {
                     pc += 5;
                 }
                 O::SetPropertyByValue => {
-                    let (input, key, receiver, obj) = (reg!(1), reg!(2), reg!(3), reg!(4));
+                    let [input, key, receiver, obj] = operands!(4).map(|reg| rp + reg);
                     if receiver != obj
                         || (!opcode::write_indexed(&stack[obj], &stack[key], &stack[input])
                             && !opcode::append_indexed_dense(
@@ -479,7 +555,8 @@ impl Vm {
                     pc += 3;
                 }
                 O::StrictEq | O::StrictNotEq | O::Eq | O::NotEq => {
-                    let (dst, a, b) = (reg!(1), &stack[reg!(2)], &stack[reg!(3)]);
+                    let [dst, a, b] = operands!(3);
+                    let (dst, a, b) = (rp + dst, &stack[rp + a], &stack[rp + b]);
                     let eq = if matches!(op, O::StrictEq | O::StrictNotEq) {
                         a.strict_equals(b)
                     } else {
@@ -492,7 +569,8 @@ impl Vm {
                     pc += 4;
                 }
                 O::Add => {
-                    let (dst, a, b) = (reg!(1), &stack[reg!(2)], &stack[reg!(3)]);
+                    let [dst, a, b] = operands!(3);
+                    let (dst, a, b) = (rp + dst, &stack[rp + a], &stack[rp + b]);
                     let Some(value) = a.add_fast(b) else {
                         break Some(op);
                     };
@@ -518,8 +596,13 @@ impl Vm {
                     let Constant::Record(layout) = &code.constants[index] else {
                         break Some(op);
                     };
-                    let prototype = frame.realm.intrinsics().constructors().object().prototype();
-                    let Some(obj) = layout.create_cached(&prototype, stack, rp, &code.constants)
+                    let prototype = frame
+                        .realm
+                        .intrinsics()
+                        .constructors()
+                        .object()
+                        .prototype_ref();
+                    let Some(obj) = layout.create_cached(prototype, stack, rp, &code.constants)
                     else {
                         break Some(op);
                     };
@@ -528,192 +611,50 @@ impl Vm {
                 }
                 O::PrepareNamedCall => {
                     let (receiver, ic) = (reg!(1), narrow!(2));
-                    let Some(method) = load_method(&stack[receiver], &code.ic[ic]) else {
+                    let Some(method) = load(&stack[receiver], &code.ic[ic], false) else {
                         break Some(op);
                     };
                     let this = stack[receiver].clone();
                     stack.extend([this, method]);
                     pc += 3;
                 }
-                O::InvokeNamed | O::InvokeNamedArg
-                    if !cfg!(any(
-                        feature = "trace",
-                        feature = "fuzz",
-                        feature = "native-backtrace"
-                    )) && self.journal.is_none()
-                        && left >= super::leaf::MAX_LEAF_STEPS =>
+                O::InvokeNamed | O::InvokeNamedArg | O::Call
+                    if can_call
+                        && left >= super::leaf::MAX_LEAF_STEPS
+                        && stack.len() < self.runtime_limits.stack_size_limit() =>
                 {
-                    let is_arg = op == O::InvokeNamedArg;
-                    let receiver = reg!(1);
-                    let ic_idx = narrow!(2);
-                    let arg_reg = if is_arg { reg!(3) } else { 0 };
-                    let Some(method) = load_method(&stack[receiver], &code.ic[ic_idx]) else {
-                        break Some(op);
-                    };
-                    let hit = method.with_object(|obj| {
-                        if let Some(func) =
-                            obj.downcast_ref::<crate::builtins::function::OrdinaryFunction>()
-                        {
-                            let callee_code = func.codeblock();
-                            let program = callee_code.leaf.get()?.as_ref()?;
-                            let slice: &[JsValue] = if is_arg {
-                                std::slice::from_ref(&stack[arg_reg])
-                            } else {
-                                &[]
-                            };
-                            return program.evaluate_fast(callee_code, func.realm(), slice);
-                        }
-                        if is_arg
-                            && let Some(native) =
-                                obj.downcast_ref::<crate::native_function::NativeFunctionObject>()
-                            && let Some(ptr) = native.f.as_fn_ptr()
-                        {
-                            use crate::native_function::NativeFunctionPointer as FnPtr;
-                            let arr_push: FnPtr = crate::builtins::Array::push;
-                            let map_get: FnPtr = crate::builtins::Map::get;
-                            let map_has: FnPtr = crate::builtins::Map::has;
-                            let set_has: FnPtr = crate::builtins::Set::has;
-                            if std::ptr::fn_addr_eq(ptr, arr_push) {
-                                return opcode::push_indexed_dense(
-                                    &stack[receiver],
-                                    &stack[arg_reg],
-                                    &frame.realm,
-                                )
-                                .map(|v| (v, 1));
-                            }
-                            if std::ptr::fn_addr_eq(ptr, map_get) {
-                                let arg_v = &stack[arg_reg];
-                                let zero = JsValue::new(0);
-                                let key = if arg_v.as_number().is_some_and(|n| n == 0.0) {
-                                    &zero
-                                } else {
-                                    arg_v
-                                };
-                                return stack[receiver]
-                                    .with_object(|m| {
-                                        let map = m.downcast_ref::<crate::builtins::map::ordered_map::OrderedMap<JsValue>>()?;
-                                        Some(map.get(key).cloned().unwrap_or_default())
-                                    })
-                                    .flatten()
-                                    .map(|v| (v, 1));
-                            }
-                            if std::ptr::fn_addr_eq(ptr, map_has) {
-                                let arg_v = &stack[arg_reg];
-                                let zero = JsValue::new(0);
-                                let key = if arg_v.as_number().is_some_and(|n| n == 0.0) {
-                                    &zero
-                                } else {
-                                    arg_v
-                                };
-                                return stack[receiver]
-                                    .with_object(|m| {
-                                        let map = m.downcast_ref::<crate::builtins::map::ordered_map::OrderedMap<JsValue>>()?;
-                                        Some(JsValue::from(map.contains_key(key)))
-                                    })
-                                    .flatten()
-                                    .map(|v| (v, 1));
-                            }
-                            if std::ptr::fn_addr_eq(ptr, set_has) {
-                                let arg_v = &stack[arg_reg];
-                                let zero = JsValue::new(0);
-                                let key = if arg_v.as_number().is_some_and(|n| n == 0.0) {
-                                    &zero
-                                } else {
-                                    arg_v
-                                };
-                                return stack[receiver]
-                                    .with_object(|s| {
-                                        let set = s.downcast_ref::<crate::builtins::set::ordered_set::OrderedSet>()?;
-                                        Some(JsValue::from(set.contains(key)))
-                                    })
-                                    .flatten()
-                                    .map(|v| (v, 1));
-                            }
-                        }
-                        None
-                    });
-                    let Some(Some((result, cost))) = hit else {
-                        break Some(op);
-                    };
-                    let charge = cost.min(left);
-                    left -= charge;
-                    pc += if is_arg { 4 } else { 3 };
-                    if left > 0
-                        && bytes.get(pc) == Some(&(O::PopIntoRegister as u8))
-                        && let Some(&d) = bytes.get(pc + 1)
-                        && d < 254
-                    {
-                        stack[rp + usize::from(d)] = result;
+                    let (result, cost) = if op == O::Call {
+                        let argc = narrow!(1);
+                        let Some(start) = stack.len().checked_sub(argc + 2) else {
+                            break Some(op);
+                        };
+                        let [this, method, args @ ..] = &stack[start..] else {
+                            unreachable!("call operands")
+                        };
+                        let Some(hit) = try_local_call(method, this, args, &frame.realm) else {
+                            break Some(op);
+                        };
+                        stack.truncate(start);
                         pc += 2;
-                        left -= 1;
-                    } else if left > 0 && bytes.get(pc) == Some(&(O::Pop as u8)) {
-                        pc += 1;
-                        left -= 1;
+                        hit
                     } else {
-                        stack.push(result);
-                    }
-                    continue;
-                }
-                O::Call
-                    if !cfg!(any(
-                        feature = "trace",
-                        feature = "fuzz",
-                        feature = "native-backtrace"
-                    )) && self.journal.is_none()
-                        && left >= super::leaf::MAX_LEAF_STEPS =>
-                {
-                    let argc = narrow!(1);
-                    let stack_len = stack.len();
-                    if stack_len < argc + 2 {
-                        break Some(op);
-                    }
-                    let first = stack_len - argc;
-                    let func_idx = first - 1;
-                    let hit = stack[func_idx].with_object(|obj| {
-                        if let Some(func) =
-                            obj.downcast_ref::<crate::builtins::function::OrdinaryFunction>()
-                        {
-                            let callee_code = func.codeblock();
-                            let program = callee_code.leaf.get()?.as_ref()?;
-                            return program.evaluate_fast(callee_code, func.realm(), &stack[first..]);
-                        }
-                        if argc == 2
-                            && let Some(native) =
-                                obj.downcast_ref::<crate::native_function::NativeFunctionObject>()
-                            && let Some(ptr) = native.f.as_fn_ptr()
-                        {
-                            let map_set: crate::native_function::NativeFunctionPointer =
-                                crate::builtins::Map::set;
-                            if std::ptr::fn_addr_eq(ptr, map_set) {
-                                let this_idx = first - 2;
-                                let key_arg = &stack[first];
-                                let val_arg = &stack[first + 1];
-                                let ok = stack[this_idx].with_object(|m| {
-                                    let mut map = m.downcast_mut::<crate::builtins::map::ordered_map::OrderedMap<JsValue>>()?;
-                                    let key = if key_arg.as_i32().is_some() {
-                                        key_arg.clone()
-                                    } else if key_arg.as_number().is_some_and(|n| n == 0.0) {
-                                        JsValue::new(0)
-                                    } else {
-                                        key_arg.clone()
-                                    };
-                                    map.insert(key, val_arg.clone());
-                                    Some(())
-                                });
-                                if ok.flatten().is_some() {
-                                    return Some((stack[this_idx].clone(), 1));
-                                }
-                            }
-                        }
-                        None
-                    });
-                    let Some(Some((result, cost))) = hit else {
-                        break Some(op);
+                        let [receiver, ic] = operands!(2);
+                        let this = &stack[rp + receiver];
+                        let args = if op == O::InvokeNamedArg {
+                            std::slice::from_ref(&stack[reg!(3)])
+                        } else {
+                            &[]
+                        };
+                        let Some(method) = load(this, &code.ic[ic], false) else {
+                            break Some(op);
+                        };
+                        let Some(hit) = try_local_call(&method, this, args, &frame.realm) else {
+                            break Some(op);
+                        };
+                        pc += 3 + args.len();
+                        hit
                     };
-                    stack.truncate(first - 2);
-                    let charge = cost.min(left);
-                    left -= charge;
-                    pc += 2;
+                    left -= cost.min(left);
                     if left > 0
                         && bytes.get(pc) == Some(&(O::PopIntoRegister as u8))
                         && let Some(&d) = bytes.get(pc + 1)
@@ -744,7 +685,8 @@ impl Vm {
                 | O::LessThanOrEq
                 | O::GreaterThan
                 | O::GreaterThanOrEq => {
-                    let (dst, a, b) = (reg!(1), &stack[reg!(2)], &stack[reg!(3)]);
+                    let [dst, a, b] = operands!(3);
+                    let (dst, a, b) = (rp + dst, &stack[rp + a], &stack[rp + b]);
                     let Some(value) = binary(op, a, b) else {
                         break Some(op);
                     };

@@ -132,6 +132,7 @@ impl JsFunction {
             inner: JsObject::from_proto_and_data(
                 None,
                 NativeFunctionObject {
+                    fast_tag: crate::native_function::BuiltinFastTag::None,
                     f: NativeFunction::from_fn_ptr(|_, _, _| Ok(JsValue::undefined())),
                     name: js_string!(),
                     constructor: constructor.then_some(ConstructorKind::Base),

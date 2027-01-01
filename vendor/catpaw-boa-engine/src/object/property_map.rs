@@ -679,24 +679,10 @@ impl PropertyMap {
         out_slot.attributes =
             (out_slot.attributes & SlotAttributes::INLINE_CACHE_BITS) | attributes;
 
-        if attributes.is_accessor_descriptor() {
-            self.storage.push(
-                property
-                    .get()
-                    .cloned()
-                    .map(JsValue::new)
-                    .unwrap_or_default(),
-            );
-            self.storage.push(
-                property
-                    .set()
-                    .cloned()
-                    .map(JsValue::new)
-                    .unwrap_or_default(),
-            );
-        } else {
-            self.storage
-                .push(property.value().cloned().unwrap_or_default());
+        let (value, setter) = property.into_slot_values();
+        self.storage.push(value);
+        if let Some(setter) = setter {
+            self.storage.push(setter);
         }
 
         false
@@ -741,6 +727,7 @@ impl PropertyMap {
         }
     }
 
+    #[inline]
     pub(crate) fn set_dense_property(&mut self, index: u32, value: &JsValue) -> bool {
         let index = index as usize;
 

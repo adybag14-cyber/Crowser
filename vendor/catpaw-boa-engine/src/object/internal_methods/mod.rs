@@ -363,6 +363,10 @@ impl JsObject {
     }
 }
 
+/// Stable address for objects using the default JsData implementation.
+/// Keep the constant below for exotic tables built with struct update.
+pub(crate) static ORDINARY_VTABLE: InternalObjectMethods = ORDINARY_INTERNAL_METHODS;
+
 /// Definitions of the internal object methods for ordinary objects.
 ///
 /// If you want to implement an exotic object, create a new `static InternalObjectMethods`

@@ -360,18 +360,18 @@ impl Program {
         realm: &crate::realm::Realm,
         args: &[JsValue],
     ) -> Option<(JsValue, u32)> {
-        self.evaluate(code, realm, args)
+        if let Some(expr) = self.1 {
+            return Some((expr.evaluate(code, args)?, self.0.len() as u32));
+        }
+        self.evaluate_steps(code, realm, args)
     }
 
-    fn evaluate(
+    fn evaluate_steps(
         &self,
         code: &CodeBlock,
         realm: &crate::realm::Realm,
         args: &[JsValue],
     ) -> Option<(JsValue, u32)> {
-        if let Some(expr) = self.1 {
-            return Some((expr.evaluate(code, args)?, self.0.len() as u32));
-        }
         let mut regs = [const { JsValue::undefined() }; MAX_REGS];
         let mut result = JsValue::undefined();
         let mut pc = 0;
@@ -398,8 +398,8 @@ impl Program {
                     let super::Constant::Record(layout) = code.constants.get(index)? else {
                         return None;
                     };
-                    let prototype = realm.intrinsics().constructors().object().prototype();
-                    let obj = layout.create_cached(&prototype, &mut regs, 0, &code.constants)?;
+                    let prototype = realm.intrinsics().constructors().object().prototype_ref();
+                    let obj = layout.create_cached(prototype, &mut regs, 0, &code.constants)?;
                     regs[usize::from(dst)] = obj.into();
                 }
                 Step::Inc(dst, src) => {
@@ -487,7 +487,7 @@ impl Context {
         };
         let stack = &self.vm.stack.stack;
         let first = stack.len() - argc;
-        let Some((result, cost)) = program.evaluate(code, realm, &stack[first..]) else {
+        let Some((result, cost)) = program.evaluate_fast(code, realm, &stack[first..]) else {
             return false;
         };
         if self.deadline.is_some() {
@@ -531,7 +531,7 @@ impl Context {
         {
             return None;
         }
-        let (value, used) = program.evaluate(code, function.realm(), args)?;
+        let (value, used) = program.evaluate_fast(code, function.realm(), args)?;
         if self.deadline.is_some() {
             self.deadline_countdown -= used;
         }

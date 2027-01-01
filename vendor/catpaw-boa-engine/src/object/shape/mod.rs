@@ -184,6 +184,40 @@ impl Shape {
         }
     }
 
+    /// Only shared shapes store an immutable, directly borrowable prototype.
+    #[inline]
+    pub(crate) fn shared_prototype(&self) -> Option<&super::JsObject> {
+        match &self.inner {
+            Inner::Shared(shape) => shape.prototype_ref(),
+            Inner::Unique(_) => None,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn prototype_is(&self, expected: Option<&super::JsObject>) -> bool {
+        self.with_prototype(|proto| proto == expected)
+    }
+
+    /// Non-reentrant traversal only. A unique shape keeps a read loan
+    /// on its prototype until the callback returns.
+    #[inline]
+    pub(crate) fn with_prototype<R>(&self, f: impl FnOnce(Option<&super::JsObject>) -> R) -> R {
+        match &self.inner {
+            Inner::Shared(shape) => f(shape.prototype_ref()),
+            Inner::Unique(shape) => shape.with_prototype(f),
+        }
+    }
+
+    /// A prototype may have a unique shape. In-place transitions revoke
+    /// its stamp, and replacing a shape always creates a fresh identity.
+    #[inline]
+    pub(crate) fn layout_id(&self) -> u32 {
+        match &self.inner {
+            Inner::Shared(shape) => shape.layout_id(),
+            Inner::Unique(shape) => shape.layout_id(),
+        }
+    }
+
     /// Lookup a property in the shape
     #[inline]
     pub(crate) fn lookup(&self, key: &PropertyKey) -> Option<Slot> {
@@ -217,16 +251,6 @@ impl Shape {
         match &self.inner {
             Inner::Shared(shape) => shape.layout_id(),
             Inner::Unique(_) => 0,
-        }
-    }
-
-    /// Shared property sets are immutable. A unique set can grow
-    /// without a transition to a different address.
-    #[inline]
-    pub(crate) fn revision(&self) -> u64 {
-        match &self.inner {
-            Inner::Shared(_) => 0,
-            Inner::Unique(shape) => shape.revision(),
         }
     }
 

@@ -18,6 +18,7 @@ use crate::{
     context::intrinsics::{Intrinsics, StandardConstructor, StandardConstructors},
     error::JsNativeError,
     js_string,
+    native_function::BuiltinFastTag,
     object::{
         CONSTRUCTOR, IndexedProperties, JsData, JsObject,
         internal_methods::{
@@ -141,8 +142,8 @@ impl IntrinsicObject for Array {
             .method(Self::keys, js_string!("keys"), 0)
             .method(Self::last_index_of, js_string!("lastIndexOf"), 1)
             .method(Self::map, js_string!("map"), 1)
-            .method(Self::pop, js_string!("pop"), 0)
-            .method(Self::push, js_string!("push"), 1)
+            .tagged_method(Self::pop, js_string!("pop"), 0, BuiltinFastTag::ArrayPop)
+            .tagged_method(Self::push, js_string!("push"), 1, BuiltinFastTag::ArrayPush)
             .method(Self::reduce, js_string!("reduce"), 1)
             .method(Self::reduce_right, js_string!("reduceRight"), 1)
             .method(Self::reverse, js_string!("reverse"), 0)
@@ -335,7 +336,7 @@ impl Array {
                 .intrinsics()
                 .templates()
                 .array()
-                .create(Array, vec![JsValue::new(length)]));
+                .create(Array, [JsValue::new(length)]));
         }
 
         // 7. Return A.
@@ -357,7 +358,7 @@ impl Array {
                 .intrinsics()
                 .templates()
                 .array()
-                .create(Array, vec![JsValue::new(length)]));
+                .create(Array, [JsValue::new(length)]));
         }
 
         let array =
@@ -407,7 +408,7 @@ impl Array {
             .array()
             .create_with_indexed_properties(
                 Array,
-                vec![JsValue::new(length)],
+                [JsValue::new(length)],
                 IndexedProperties::from_dense_js_value(elements),
             )
     }
@@ -1044,19 +1045,12 @@ impl Array {
         Ok(len.into())
     }
 
-    /// `Array.prototype.pop()`
-    ///
-    /// The last element of the array is removed from the array and returned.
-    ///
-    /// More information:
-    ///  - [ECMAScript reference][spec]
-    ///  - [MDN documentation][mdn]
-    ///
-    /// [spec]: https://tc39.es/ecma262/#sec-array.prototype.pop
-    /// [mdn]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/pop
-    pub(crate) fn pop(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-        if let Some(fast_val) = this.with_object(|o| {
-            if !Self::plain_dense_array_protos_clean(o, context) {
+    /// A present dense last element is always an own, configurable data
+    /// property. Holes and non-writable lengths need the full algorithm.
+    #[inline]
+    pub(crate) fn pop_dense(this: &JsValue) -> Option<JsValue> {
+        this.with_object(|o| {
+            if !o.is_array() {
                 return None;
             }
             let mut obj = o.try_borrow_mut().ok()?;
@@ -1083,8 +1077,21 @@ impl Array {
             };
             props.storage[0] = JsValue::from(cur_len - 1);
             Some(popped)
-        }) && let Some(fast_val) = fast_val
-        {
+        })?
+    }
+
+    /// `Array.prototype.pop()`
+    ///
+    /// The last element of the array is removed from the array and returned.
+    ///
+    /// More information:
+    ///  - [ECMAScript reference][spec]
+    ///  - [MDN documentation][mdn]
+    ///
+    /// [spec]: https://tc39.es/ecma262/#sec-array.prototype.pop
+    /// [mdn]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/pop
+    pub(crate) fn pop(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+        if let Some(fast_val) = Self::pop_dense(this) {
             return Ok(fast_val);
         }
         // 1. Let O be ? ToObject(this value).

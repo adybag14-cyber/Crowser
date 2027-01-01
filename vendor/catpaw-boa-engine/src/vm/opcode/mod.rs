@@ -744,18 +744,28 @@ fn start_parameters(context: &mut Context, frame: &mut crate::vm::CallFrame) {
 #[cfg(not(any(feature = "trace", feature = "fuzz", feature = "native-backtrace")))]
 #[inline]
 fn enter_register_call(context: &mut Context, pc: usize) -> bool {
-    use crate::{
-        builtins::function::{OrdinaryFunction, ThisMode},
-        vm::{CallFrame, CallFrameFlags},
-    };
     let caller = context.vm.frame();
     let Some(&count) = caller.code_block.bytecode.bytes.get(pc + 1) else {
         return false;
     };
-    if count >= 254 || context.vm.journal.is_some() {
+    if count >= 254 {
         return false;
     }
-    let argc = usize::from(count);
+    enter_stacked_call(context, usize::from(count), (pc + 2) as u32)
+}
+
+/// Named invokes already advanced their PC and stacked the live receiver.
+/// Reuse the register-frame setup without another lookup of the method.
+#[cfg(not(any(feature = "trace", feature = "fuzz", feature = "native-backtrace")))]
+#[inline]
+fn enter_stacked_call(context: &mut Context, argc: usize, next_pc: u32) -> bool {
+    use crate::{
+        builtins::function::{OrdinaryFunction, ThisMode},
+        vm::{CallFrame, CallFrameFlags},
+    };
+    if context.vm.journal.is_some() {
+        return false;
+    }
     let stack = &context.vm.stack;
     let target = stack.calling_convention_get_function(argc);
     let Some((mut frame, substitute_global)) = target
@@ -807,7 +817,7 @@ fn enter_register_call(context: &mut Context, pc: usize) -> bool {
             .calling_convention_set_this(argc, frame.realm.global_this().clone().into());
     }
     start_parameters(context, &mut frame);
-    context.vm.frame_mut().pc = (pc + 2) as u32;
+    context.vm.frame_mut().pc = next_pc;
     context.vm.push_frame(frame);
     true
 }

@@ -80,7 +80,7 @@ unsafe impl Trace for ShapeFlags {
 // A shared layout never changes its existing slots. A nonzero stamp is
 // never recycled, even after the GC releases the shape. Gc objects cannot
 // move between threads. If the counter saturates, fall back to weak guards.
-fn next_layout_id() -> u32 {
+pub(super) fn next_layout_id() -> u32 {
     thread_local! { static ISSUED: std::cell::Cell<u32> = const {std::cell::Cell::new(0)}; }
     ISSUED.with(|last| {
         let Some(id) = last.get().checked_add(1) else {
@@ -155,6 +155,11 @@ impl SharedShape {
     pub fn prototype(&self) -> JsPrototype {
         self.inner.prototype.clone()
     }
+    #[inline]
+    pub(super) fn prototype_ref(&self) -> Option<&JsObject> {
+        self.inner.prototype.as_ref()
+    }
+
     /// Get the flags of the shape.
     fn flags(&self) -> ShapeFlags {
         self.inner.flags

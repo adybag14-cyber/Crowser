@@ -1053,7 +1053,6 @@ pub(crate) fn function_call(
     }
 
     context.vm.push_frame(frame);
-    context.vm.set_return_value(JsValue::undefined());
 
     let context = context.context();
 
@@ -1062,7 +1061,7 @@ pub(crate) fn function_call(
         ThisBindingStatus::Lexical
     } else {
         let this = context.vm.stack.get_this(context.vm.frame());
-        if context.vm.frame().code_block.strict() {
+        if context.vm.frame().code_block.strict() || this.is_object() {
             context.vm.frame_mut().flags |= CallFrameFlags::THIS_VALUE_CACHED;
             ThisBindingStatus::Initialized(this)
         } else if this.is_null_or_undefined() {

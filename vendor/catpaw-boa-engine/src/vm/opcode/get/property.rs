@@ -34,25 +34,10 @@ pub(in crate::vm::opcode) fn read_by_name<const LENGTH: bool>(
         if LENGTH && object.is_array() {
             return Some((borrowed.properties().storage[0].clone(), false));
         }
-        if let Some((shape, slot)) = ic.get(borrowed.shape()) {
-            let value = if slot.attributes.contains(SlotAttributes::PROTOTYPE) {
-                let prototype = shape.prototype()?;
-                prototype
-                    .borrow()
-                    .properties()
-                    .storage
-                    .get(slot.index as usize)?
-                    .clone()
-            } else {
-                borrowed
-                    .properties()
-                    .storage
-                    .get(slot.index as usize)?
-                    .clone()
-            };
-            return Some((value, slot.attributes.has_get()));
+        if !object.ordinary_name_lookup() {
+            return None;
         }
-        ic.read_path(object, borrowed.shape())
+        ic.read(object, borrowed.properties())
     };
 
     // On a data hit the stack register keeps the receiver alive. A
@@ -90,7 +75,7 @@ pub(in crate::vm::opcode) fn read_by_name<const LENGTH: bool>(
         let ic = &context.vm.frame().code_block.ic[usize::from(index)];
         let object_borrowed = object.borrow();
         let shape = object_borrowed.shape();
-        ic.set(shape, slot);
+        ic.set_read(shape, slot);
     } else if result.is_undefined()
         || slot
             .attributes
@@ -200,6 +185,13 @@ fn invoke_method_fast(
     } else {
         0u8
     };
+    #[cfg(not(any(feature = "trace", feature = "fuzz", feature = "native-backtrace")))]
+    {
+        let next_pc = context.vm.frame().pc;
+        if crate::vm::opcode::enter_stacked_call(context, usize::from(argc), next_pc) {
+            return Ok(());
+        }
+    }
     crate::vm::opcode::Call::operation(argc.into(), context)
 }
 

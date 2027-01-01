@@ -264,6 +264,20 @@ impl PropertyDescriptor {
         &self.kind
     }
 
+    /// Move a newly defined property's values into object storage. A
+    /// descriptor is consumed by insertion, including during realm setup.
+    #[inline]
+    pub(crate) fn into_slot_values(mut self) -> (JsValue, Option<JsValue>) {
+        match &mut self.kind {
+            DescriptorKind::Data { value, .. } => (value.take().unwrap_or_default(), None),
+            DescriptorKind::Accessor { get, set } if get.is_some() || set.is_some() => (
+                get.take().unwrap_or_default(),
+                Some(set.take().unwrap_or_default()),
+            ),
+            DescriptorKind::Generic | DescriptorKind::Accessor { .. } => (JsValue::undefined(), None),
+        }
+    }
+
     /// Creates a new [`PropertyDescriptorBuilder`].
     #[inline]
     #[must_use]

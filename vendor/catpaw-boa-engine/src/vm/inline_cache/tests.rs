@@ -544,3 +544,75 @@ fn immutable_receivers_do_not_allocate_weak_records() -> JsResult<()> {
     }
     Ok(())
 }
+
+#[test]
+fn prototype_slot_reads_live_values_and_invalidates_on_redefinition() -> JsResult<()> {
+    let context = &mut Context::default();
+    let read = context.eval(Source::from_bytes("(o => o.test)"))?;
+    let (read, code) = get_codeblock(&read).unwrap();
+    let receiver = context.eval(Source::from_bytes("[]"))?;
+    let prototype = context.intrinsics().constructors().array().prototype();
+    let key = js_string!("test");
+    prototype.set(key.clone(), 1, true, context)?;
+    let lookup =
+        |ctx: &mut Context| read.call(&JsValue::undefined(), std::slice::from_ref(&receiver), ctx);
+    assert_eq!(lookup(context)?.as_number(), Some(1.0));
+    let cache = &code.ic[0];
+    let obj = receiver.as_object().unwrap();
+    let shape = obj.borrow().shape().clone();
+    assert!(cache.extra.borrow().is_none());
+    assert!(cache.own_data(&shape).is_none());
+    assert_eq!(
+        cache.read_prototype(&shape).unwrap().0.as_number(),
+        Some(1.0)
+    );
+
+    prototype.set(key.clone(), 2, true, context)?;
+    assert_eq!(
+        cache.read_prototype(&shape).unwrap().0.as_number(),
+        Some(2.0)
+    );
+    prototype.set(js_string!("other"), 3, true, context)?;
+    assert!(cache.read_prototype(&shape).is_none());
+    assert_eq!(lookup(context)?.as_number(), Some(2.0));
+    context.eval(Source::from_bytes(
+        "Object.defineProperty(Array.prototype,'test',{get(){return this.length + 4}, configurable:true})",
+    ))?;
+    assert!(cache.read_prototype(&shape).is_none());
+    assert_eq!(lookup(context)?.as_number(), Some(4.0));
+    assert!(cache.read_prototype(&shape).unwrap().1);
+    prototype.delete_property_or_throw(key, context)?;
+    assert!(lookup(context)?.is_undefined());
+    Ok(())
+}
+
+#[test]
+fn intrinsic_tags_are_attached_to_function_objects() -> JsResult<()> {
+    use crate::native_function::{BuiltinFastTag as Tag, NativeFunctionObject};
+    let ctx = &mut Context::default();
+    assert_eq!(size_of::<Tag>(), 1);
+    for (source, expected) in [
+        ("Array.prototype.push", Tag::ArrayPush),
+        ("Array.prototype.pop", Tag::ArrayPop),
+        ("Map.prototype.get", Tag::MapGet),
+        ("Map.prototype.set", Tag::MapSet),
+        ("Map.prototype.has", Tag::MapHas),
+        ("Map.prototype.delete", Tag::MapDelete),
+        ("Set.prototype.add", Tag::SetAdd),
+        ("Set.prototype.has", Tag::SetHas),
+        ("Array.prototype.shift", Tag::None),
+        (
+            "Object.defineProperty(Math.abs, 'name', {value:'push'})",
+            Tag::None,
+        ),
+    ] {
+        let func = ctx.eval(Source::from_bytes(source))?.as_object().unwrap();
+        assert_eq!(
+            func.downcast_ref::<NativeFunctionObject>()
+                .unwrap()
+                .fast_tag,
+            expected
+        );
+    }
+    Ok(())
+}

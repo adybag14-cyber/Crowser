@@ -114,15 +114,20 @@ pub(crate) struct StoreRecord;
 
 impl StoreRecord {
     pub(crate) fn operation((dst, index): (RegisterOperand, IndexOperand), context: &mut Context) {
-        let prototype = context.intrinsics().constructors().object().prototype();
         let rp = context.vm.frame().rp as usize;
         let object = {
             let frame = context.vm.frames.last().expect("running frame");
+            let prototype = frame
+                .realm
+                .intrinsics()
+                .constructors()
+                .object()
+                .prototype_ref();
             let code = &frame.code_block;
             let Constant::Record(layout) = &code.constants[usize::from(index)] else {
                 unreachable!("record layout must be present")
             };
-            layout.create_cached(&prototype, &mut context.vm.stack.stack, rp, &code.constants)
+            layout.create_cached(prototype, &mut context.vm.stack.stack, rp, &code.constants)
         };
         let object = match object {
             Some(obj) => obj,
@@ -132,8 +137,15 @@ impl StoreRecord {
                     unreachable!("record layout must be present")
                 };
                 layout.populate_template(context);
+                let frame = context.vm.frames.last().expect("running frame");
+                let prototype = frame
+                    .realm
+                    .intrinsics()
+                    .constructors()
+                    .object()
+                    .prototype_ref();
                 layout
-                    .create_cached(&prototype, &mut context.vm.stack.stack, rp, &code.constants)
+                    .create_cached(prototype, &mut context.vm.stack.stack, rp, &code.constants)
                     .expect("freshly populated record template must match")
             }
         };
