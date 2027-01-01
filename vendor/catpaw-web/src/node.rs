@@ -347,16 +347,52 @@ pub(crate) fn insert(
     child: Option<NodeId>,
     suppress_observers: bool,
 ) {
-    let (is_fragment, attached, nodes) = {
+    let nodes = nodes_of(&cx.dom(), &node);
+    insert_nodes(cx, node, parent, child, suppress_observers, &nodes);
+}
+
+fn insert_nodes(
+    cx: &mut Cx<'_>,
+    node: NodeId,
+    parent: NodeId,
+    child: Option<NodeId>,
+    suppress_observers: bool,
+    nodes: &[NodeId],
+) {
+    let (is_fragment, attached) = {
         let dom = cx.dom();
-        let is_fragment = matches!(dom.kind(node), NodeKind::DocumentFragment(_));
         (
-            is_fragment,
+            matches!(dom.kind(node), NodeKind::DocumentFragment(_)),
             dom.parent(node).is_some(),
-            nodes_of(&dom, &node),
         )
     };
-    if is_fragment {
+    // A detached, same-document fragment with no removal observers or
+    // resource hooks can transfer directly. insert_before unlinks each
+    // child, recording both changes but rewriting descendant roots once.
+    // Keep iterator pre-removal steps immediately before each unlink.
+    let transfer = is_fragment && !nodes.is_empty() && child.is_none() && {
+        let dom = cx.dom();
+        matches!(
+            dom.kind(node),
+            NodeKind::DocumentFragment(FragmentKind::Plain)
+        ) && dom.owner_document(node) == dom.owner_document(parent)
+            && !dom.has_control_state()
+            && !dom.has_frames()
+            && !dom.has_media()
+            && !cx.page.has_live_ranges()
+            && !cx.page.has_mutation_observers()
+            && !crate::custom_elements::has_definitions(cx.page)
+            && !crate::stylesheets::needs_removal_steps(cx.page)
+            && nodes
+                .iter()
+                .all(|&n| dom.owner_document(n) == dom.owner_document(parent))
+    };
+    if transfer {
+        for &n in nodes {
+            crate::traversal::before_removal(cx.page, n);
+            cx.dom_mut().append_child(parent, n);
+        }
+    } else if is_fragment {
         for &n in nodes.iter() {
             remove(cx, n, true);
         }
@@ -369,7 +405,7 @@ pub(crate) fn insert(
         if nodes.is_empty() {
             return;
         }
-        mutation_observer::queue_child_list(cx.page, node, &[], &nodes, None, None);
+        mutation_observer::queue_child_list(cx.page, node, &[], nodes, None, None);
     } else if attached {
         // The node leaves the tree it was in.
         remove(cx, node, false);
@@ -378,7 +414,9 @@ pub(crate) fn insert(
         let dom = cx.dom();
         crate::range::nodes_inserting(cx.page, &dom, parent, child, nodes.len() as u32);
     }
-    let previous = {
+    let previous = if transfer {
+        cx.dom().prev_sibling(nodes[0])
+    } else {
         let mut dom = cx.dom_mut();
         let previous = match child {
             Some(child) => dom.prev_sibling(child),
@@ -401,14 +439,14 @@ pub(crate) fn insert(
         previous
     };
     if !suppress_observers {
-        mutation_observer::queue_child_list(cx.page, parent, &nodes, &[], previous, child);
+        mutation_observer::queue_child_list(cx.page, parent, nodes, &[], previous, child);
     }
-    if cx.dom().has_form_controls() {
+    if cx.dom().has_control_state() {
         for &child in nodes.iter().rev() {
             crate::element::control_moved(cx, child);
         }
     }
-    scripting::nodes_inserted(cx, parent, &nodes);
+    scripting::nodes_inserted(cx, parent, nodes);
 }
 
 /// Move an existing node without running insertion/removal steps which tear
@@ -531,14 +569,15 @@ pub(crate) fn append(cx: &mut Cx<'_>, node: NodeId, parent: NodeId) -> Fallible<
 /// `suppress_observers` the caller reports the removal to mutation
 /// observers itself.
 pub(crate) fn remove(cx: &mut Cx<'_>, node: NodeId, suppress_observers: bool) {
-    let (connected, has_forms, has_frames, has_media, has_sheets) = {
+    let (connected, has_forms, has_select, has_frames, has_media, has_sheets) = {
         let dom = cx.dom();
         if !dom.contains(node) || dom.parent(node).is_none() {
             return;
         }
         (
             dom.is_connected(node),
-            dom.has_form_controls(),
+            dom.has_control_state(),
+            dom.has_select(),
             dom.has_frames(),
             dom.has_media(),
             dom.has_sheets(),
@@ -547,7 +586,7 @@ pub(crate) fn remove(cx: &mut Cx<'_>, node: NodeId, suppress_observers: bool) {
     {
         crate::frames::embedding_removed(cx.page, node);
         crate::traversal::before_removal(cx.page, node);
-        if has_forms {
+        if has_select {
             crate::forms::leaving_options(cx, node);
             crate::forms::options_changed(cx.page, &[node]);
         }
@@ -658,6 +697,33 @@ pub(crate) fn replace(
     Ok(child)
 }
 
+/// The parser has never exposed these new nodes or their temporary
+/// parent to script. Only the *old* children can have observers, range
+/// endpoints, focus, CSS effects, iterators or other removal state.
+pub(crate) fn replace_with_plain_fragment(cx: &mut Cx<'_>, fragment: NodeId, parent: NodeId) {
+    let removed: Vec<_> = cx.dom().children(parent).collect();
+    for &child in &removed {
+        remove(cx, child, true);
+    }
+    let added = {
+        let mut dom = cx.dom_mut();
+        let added: Vec<_> = dom.children(fragment).collect();
+        for &child in &added {
+            dom.append_child(parent, child);
+        }
+        added
+    };
+    if !added.is_empty() {
+        mutation_observer::queue_child_list(cx.page, fragment, &[], &added, None, None);
+        // The scanner excludes controls and all element insertion
+        // hooks. A select ancestor can still need selectedness reset.
+        if cx.dom().has_select() {
+            crate::forms::options_changed(cx.page, &added);
+        }
+    }
+    mutation_observer::queue_child_list(cx.page, parent, &added, &removed, None, None);
+}
+
 /// <https://dom.spec.whatwg.org/#concept-node-replace-all>
 pub(crate) fn replace_all(cx: &mut Cx<'_>, node: Option<NodeId>, parent: NodeId) {
     let (removed, added) = {
@@ -666,11 +732,17 @@ pub(crate) fn replace_all(cx: &mut Cx<'_>, node: Option<NodeId>, parent: NodeId)
         let added = node.as_ref().map(|n| nodes_of(&dom, n)).unwrap_or_default();
         (removed, added)
     };
+    let before = cx.dom().structure_version();
     for &child in &removed {
         remove(cx, child, true);
     }
     if let Some(node) = node {
-        insert(cx, node, parent, None, true);
+        // Reuse the snapshot unless removal steps made further edits.
+        if cx.dom().structure_version() == before + removed.len() as u64 {
+            insert_nodes(cx, node, parent, None, true, &added);
+        } else {
+            insert(cx, node, parent, None, true);
+        }
     }
     mutation_observer::queue_child_list(cx.page, parent, &added, &removed, None, None);
 }
@@ -773,7 +845,7 @@ pub(crate) fn clone_node(cx: &Cx<'_>, node: NodeId, deep: bool) -> Fallible<Node
 }
 
 fn copy_control_values(cx: &Cx<'_>, source: NodeId, target: NodeId, deep: bool) {
-    if !cx.dom().has_form_controls() {
+    if !cx.dom().has_control_state() {
         return;
     }
     let pairs = {
@@ -1464,9 +1536,14 @@ impl web::ParentNodeImpl for Web {
         if let Some(items) = cached {
             return Ok(collections::snapshot_node_list(cx.page, items));
         }
-        let parsed = parse_selectors(&selectors)?;
-        crate::validation::before_selector(cx, this, &selectors);
-        let items = catpaw_style::query::query_all(&cx.dom(), this, &parsed);
+        let simple = catpaw_style::query::query_simple(&cx.dom(), this, &selectors);
+        let items = if let Some(items) = simple {
+            items
+        } else {
+            let parsed = parse_selectors(&selectors)?;
+            crate::validation::before_selector(cx, this, &selectors);
+            catpaw_style::query::query_all(&cx.dom(), this, &parsed)
+        };
         if !QueryCache::eligible(&selectors, items.len()) {
             return Ok(collections::static_node_list(cx.page, items));
         }

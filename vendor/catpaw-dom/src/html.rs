@@ -563,6 +563,8 @@ impl TreeSink for Sink {
             }
             // The tree builder continues inserting into the template's
             // content fragment. Give that same fragment its new host now.
+            let defer_registry = attr("shadowrootcustomelementregistry").is_some();
+            dom.note_shadow_root(defer_registry);
             dom.node_mut(root).kind = NodeKind::DocumentFragment(FragmentKind::ShadowRoot {
                 host: *host,
                 open,
@@ -572,7 +574,7 @@ impl TreeSink for Sink {
                 clonable: attr("shadowrootclonable").is_some(),
                 serializable: attr("shadowrootserializable").is_some(),
                 delegates_focus: attr("shadowrootdelegatesfocus").is_some(),
-                defer_registry: attr("shadowrootcustomelementregistry").is_some(),
+                defer_registry,
             });
             dom.adopt_subtree(root, dom.owner_document(*host));
             dom.element_mut(*host).unwrap().shadow_root = Some(root);
@@ -697,8 +699,21 @@ pub fn parse_fragment_with_shadow(
     scripting_enabled: bool,
     declarative: bool,
 ) -> NodeId {
+    parse_fragment_classified(dom, input, context, scripting_enabled, declarative).0
+}
+
+/// Also report whether the entire fragment consisted of plain HTML
+/// grouping and formatting elements, inert attributes and text. No
+/// script, custom element, form, template or shadow hook can be present.
+pub fn parse_fragment_classified(
+    dom: &Rc<RefCell<Dom>>,
+    input: &str,
+    context: NodeId,
+    scripting_enabled: bool,
+    declarative: bool,
+) -> (NodeId, bool) {
     if !declarative && let Some(root) = simple::parse(&mut dom.borrow_mut(), input, context) {
-        return root;
+        return (root, true);
     }
     let (root, form) = {
         let mut d = dom.borrow_mut();
@@ -723,7 +738,7 @@ pub fn parse_fragment_with_shadow(
         d.reparent_children(html, root);
         d.remove_subtree(html);
     }
-    root
+    (root, false)
 }
 
 /// Parses `input` as a complete HTML document into `document`, a document
@@ -1236,6 +1251,29 @@ mod other_document_tests {
 mod rendered_children_tests {
     use super::*;
     use crate::FragmentKind;
+
+    #[test]
+    fn declarative_shadow_roots_enable_slot_and_host_traversal() {
+        let dom = Rc::new(RefCell::new(Dom::new()));
+        let document = dom.borrow().document();
+        parse_document_with_shadow(
+            &dom,
+            document,
+            "<div><template shadowrootmode=open><slot></slot></template><i>A</i></div>",
+            &Default::default(),
+            true,
+        );
+        let dom = dom.borrow();
+        let light = dom
+            .descendants(document)
+            .find(|&n| dom.is_html_element(n, "i"))
+            .unwrap();
+        let slot = dom.assigned_slot(light).unwrap();
+        let shadow = dom.containing_shadow_root(slot).unwrap();
+        assert_eq!(dom.shadow_host(shadow), dom.parent(light));
+        assert_eq!(dom.flat_parent(light), Some(slot));
+        assert!(dom.is_connected(slot));
+    }
 
     #[test]
     fn shadow_trees_are_rendered_with_their_slots_filled() {

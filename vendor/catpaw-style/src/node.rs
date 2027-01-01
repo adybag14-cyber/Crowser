@@ -831,6 +831,9 @@ impl TElement for CatNode {
     }
 
     fn shadow_root(&self) -> Option<<Self::ConcreteNode as TNode>::ConcreteShadowRoot> {
+        if !self.dom().has_shadow_roots() {
+            return None;
+        }
         self.element()?.shadow_root.map(CatNode::new)
     }
 

@@ -80,6 +80,56 @@ pub fn query_first(dom: &Dom, root: NodeId, selectors: &Selectors) -> Option<Nod
     })
 }
 
+/// A restricted grammar for a single compound selector in standards
+/// mode. Lowercase type and attribute names work unchanged in foreign
+/// content. Reject escapes, namespaces, pseudos and all combinators.
+pub fn query_simple(dom: &Dom, root: NodeId, css: &str) -> Option<Vec<NodeId>> {
+    fn ident(s: &str) -> bool {
+        s.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+            && s.bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'_'))
+    }
+    if dom.quirks_mode() != catpaw_dom::QuirksMode::NoQuirks
+        || dom.document_data_of(dom.owner_document(root))?.is_xml
+    {
+        return None;
+    }
+    let (head, attr) = match css.split_once('[') {
+        Some((head, key)) => {
+            let key = key.strip_suffix(']')?;
+            if !ident(key) {
+                return None;
+            }
+            (head, Some(key))
+        }
+        None => (css, None),
+    };
+    let mut parts = head.split('.');
+    let tag = parts.next()?;
+    let first = parts.next();
+    let second = parts.next();
+    if parts.next().is_some()
+        || (!tag.is_empty() && !ident(tag))
+        || (tag.is_empty() && first.is_none() && attr.is_none())
+        || first.is_some_and(|s| !ident(s))
+        || second.is_some_and(|s| !ident(s))
+    {
+        return None;
+    }
+    Some(
+        dom.descendants(root)
+            .filter(|&node| {
+                dom.element(node).is_some_and(|el| {
+                    (tag.is_empty() || &*el.name.local == tag)
+                        && first.is_none_or(|c| el.has_class(c))
+                        && second.is_none_or(|c| el.has_class(c))
+                        && attr.is_none_or(|a| el.has_attr(a))
+                })
+            })
+            .collect(),
+    )
+}
+
 /// Every descendant of `root` that matches, in tree order.
 pub fn query_all(dom: &Dom, root: NodeId, selectors: &Selectors) -> Vec<NodeId> {
     with_query_context(dom, || {
@@ -107,6 +157,45 @@ mod tests {
         dom.descendants(dom.document())
             .find(|&n| dom.is_html_element(n, local))
             .unwrap()
+    }
+
+    #[test]
+    fn simple_queries_match_stylo_and_leave_other_syntax_to_the_parser() {
+        let dom = doc(
+            "<!doctype html><p class='row even' data-i></p><p class='ROW'></p><svg><g class='row even' data-i='3'/></svg>",
+        );
+        let root = dom.document();
+        for css in [
+            "p",
+            "p.row",
+            ".row.even[data-i]",
+            "[data-i]",
+            "g",
+            ".row.row",
+        ] {
+            let parsed = Selectors::parse(css).unwrap();
+            assert_eq!(
+                query_simple(&dom, root, css).unwrap(),
+                query_all(&dom, root, &parsed)
+            );
+        }
+        for css in [
+            "",
+            ".",
+            "p.",
+            ".1",
+            ".a..b",
+            "p[id=x]",
+            "p,div",
+            "p:not(.a)",
+            "p > b",
+            "[x][y]",
+            ".R",
+        ] {
+            assert!(query_simple(&dom, root, css).is_none());
+        }
+        let quirks = doc("<p class='ROW'>");
+        assert!(query_simple(&quirks, quirks.document(), ".row").is_none());
     }
 
     #[test]

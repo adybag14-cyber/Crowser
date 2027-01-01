@@ -32,7 +32,14 @@ impl crate::LayoutBox {
     /// entry for that height. The parent must still supply matching
     /// constraints, including the same width and percentage bases.
     pub(crate) fn update_size_cache(&mut self, previous: &ComputedValues) {
-        let mut old = std::mem::replace(&mut self.cache, taffy::Cache::new());
+        // Save only the final result, not the entire table of
+        // intrinsic measurements. All old constraints are invalid now.
+        let old = self
+            .inline
+            .as_ref()
+            .and_then(|context| context.flow_input)
+            .and_then(|input| self.cache.get(&input));
+        self.cache.clear();
         let Some(context) = &self.inline else { return };
         let Some(mut input) = context.flow_input else {
             return;
@@ -59,7 +66,7 @@ impl crate::LayoutBox {
         {
             return;
         }
-        let Some(mut output) = old.get(&input) else {
+        let Some(mut output) = old else {
             return;
         };
         input.known_dimensions.height = Some(height);

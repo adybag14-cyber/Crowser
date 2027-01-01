@@ -213,6 +213,47 @@ fn height_only_keeps_lines_and_updates_overflow_but_width_rewraps() {
 }
 
 #[test]
+fn height_toggles_match_fresh_layout_and_drop_stale_geometry() {
+    let mut page = Page::new(
+        &"<div>two words</div>".repeat(80),
+        "main {width:160px;position:relative} div {font:12px/14px sans-serif;height:18px;margin:-2px 0 5px}
+         .compact div {height:9px} .narrow div {width:32px;height:9px}
+         .mixed div:nth-child(even) {height:21px}",
+    );
+    let mut tree = LayoutTree::build(page.input());
+    for (step, class) in [
+        "compact", "", "compact", "mixed", "", "narrow", "compact", "",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let since = page.dom.version();
+        page.attr(page.main, "class", class);
+        assert!(page.update(&mut tree, since));
+        if matches!(step, 1 | 2) {
+            assert_eq!(tree.reused().laid_out, tree.boxes.len());
+        }
+        if class == "narrow" {
+            assert!(tree.previous_heights.is_none());
+        }
+        page.check(&tree);
+    }
+    assert!(tree.previous_heights.is_some());
+    let since = page.dom.version();
+    let first = page.rows()[0];
+    page.dom.detach(first);
+    // Structural selectors may force a full rebuild on removal.
+    if !page.update(&mut tree, since) {
+        tree = LayoutTree::rebuild(tree, page.input());
+    }
+    page.check(&tree);
+    let since = page.dom.version();
+    page.attr(page.main, "class", "compact");
+    assert!(page.update(&mut tree, since));
+    page.check(&tree);
+}
+
+#[test]
 fn resize_empty_block_beside_atomic_button_and_list_markers() {
     let mut page = Page::new(
         "<p>Plot <strong>trees</strong></p><div id=box></div><button>Count</button><section><li>entry</li></section>",

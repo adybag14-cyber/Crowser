@@ -832,6 +832,16 @@ fn event_path(
     if !dom.contains(node) {
         return path;
     }
+    if !dom.has_shadow_roots() {
+        path.extend(
+            dom.ancestors(node)
+                .map(|id| (EventTargetRef::Node(id), target)),
+        );
+        if type_ != "load" && dom.root_of(node) == dom.document() {
+            path.push((EventTargetRef::Window, target));
+        }
+        return path;
+    }
     let mut through_slots = Vec::new();
     let mut seen = target;
     let mut at = node;
@@ -1106,11 +1116,15 @@ fn dispatch_path(
     event: ObjectId,
     parents: &[EventTargetRef],
 ) -> bool {
-    let Ok((type_, bubbles, composed)) = cx.page.with::<Event, _>(event, |e| {
+    let Ok((type_, bubbles, composed, related)) = cx.page.with::<Event, _>(event, |e| {
         e.dispatching = true;
         e.listener_failed = false;
         e.target = Some(target);
-        (e.type_.clone(), e.bubbles, e.composed)
+        let related = match &e.data {
+            EventData::Ui(state) => state.related_target,
+            _ => None,
+        };
+        (e.type_.clone(), e.bubbles, e.composed, related)
     }) else {
         return true;
     };
@@ -1172,13 +1186,6 @@ fn dispatch_path(
     // Snapshot both endpoints before listeners can move either node.
     // Ancestors seeing the same adjusted endpoints do not get a
     // transition which took place entirely within a shadow tree.
-    let related = cx
-        .page
-        .try_with::<Event, _>(event, |e| match &e.data {
-            EventData::Ui(state) => state.related_target,
-            _ => None,
-        })
-        .flatten();
     let adjusted = if let Some(EventTargetRef::Node(other)) = related {
         let d = cx.dom();
         let mut items = Vec::new();
@@ -1218,6 +1225,9 @@ fn dispatch_path(
     // A target inside a shadow tree is not told of afterwards.
     let in_shadow = path.last().is_none_or(|&(_,seen)|{
         let d=cx.dom();
+        if !d.has_shadow_roots() {
+            return false;
+        }
         let hidden=|target|matches!(target,EventTargetRef::Node(id) if d.contains(id) && d.shadow_host(d.root_of(id)).is_some());
         hidden(seen)||adjusted.last().is_some_and(|&other|hidden(other))
     });

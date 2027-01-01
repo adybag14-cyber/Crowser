@@ -1675,9 +1675,26 @@ impl web::ElementImpl for Web {
 
     fn set_inner_html(cx: &mut Cx<'_>, this: NodeId, value: String) -> Fallible<()> {
         node::check(cx, this)?;
-        let fragment = parse_fragment(cx, &value, this);
-        let target = inner_target(&cx.dom(), this);
-        node::replace_all(cx, Some(fragment), target);
+        let (fragment, simple) =
+            catpaw_dom::html::parse_fragment_classified(&cx.page.dom, &value, this, true, false);
+        // A fresh, ordinary fragment in the active global registry has
+        // no per-element registry state. Keep scoped registries, inert
+        // documents, template contents and upgrades on the full path.
+        if simple && {
+            let dom = cx.dom();
+            dom.owner_document(this) == dom.document()
+                && !dom.has_frames()
+                && !crate::custom_elements::has_definitions(cx.page)
+                && crate::custom_elements::association(cx.page, &dom, this)
+                    == crate::custom_elements::Scope::Global
+        } {
+            node::replace_with_plain_fragment(cx, fragment, this);
+        } else {
+            crate::custom_elements::associate_fragment(cx.page, fragment, this);
+            crate::custom_elements::subtree_created(cx.page, fragment);
+            let target = inner_target(&cx.dom(), this);
+            node::replace_all(cx, Some(fragment), target);
+        }
         Ok(())
     }
 

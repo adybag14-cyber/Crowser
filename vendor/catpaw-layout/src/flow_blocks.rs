@@ -241,7 +241,12 @@ impl LayoutTree {
             .take()
             .and_then(|(owner, cache)| (added > 0 && owner == parent).then_some(cache));
         if !removed.is_empty() && shaped.is_none() {
-            shaped = Some(Box::new(ShapedCache::with_capacity(removed.len().min(512))));
+            // Only a removal-only edit retains the cache across turns.
+            // Reserve once for the current batch on direct replacements.
+            let limit = if added == 0 { 512 } else { 4096 };
+            shaped = Some(Box::new(ShapedCache::with_capacity(
+                removed.len().min(limit),
+            )));
         }
         if !removed.is_empty() {
             while let Some(id) = removed.pop() {

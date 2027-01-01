@@ -550,6 +550,10 @@ pub struct Dom {
     svg_animations: bool,
     /// Monotonic document-wide latches for O(1) negative checks on DOM hot paths.
     has_form_controls: bool,
+    has_control_state: bool,
+    has_select: bool,
+    has_nameable: bool,
+    has_shadow_roots: bool,
     has_frames: bool,
     has_media: bool,
     has_sheets: bool,
@@ -604,6 +608,10 @@ impl Dom {
             blocked_style_attrs: Default::default(),
             svg_animations: false,
             has_form_controls: false,
+            has_control_state: false,
+            has_select: false,
+            has_nameable: false,
+            has_shadow_roots: false,
             has_frames: false,
             has_media: false,
             has_sheets: false,
@@ -652,11 +660,17 @@ impl Dom {
     /// so that large text-only inputs do not preallocate huge node arrays.
     pub(crate) fn for_input(url: Option<Url>, input: &[u8]) -> Self {
         let mut dom = Self::with_url(url);
+        dom.reserve_for_input(input);
+        dom
+    }
+
+    /// Use the same bounded estimate for a scripting document as for
+    /// a one-shot parse. Reserve before the parser publishes any nodes.
+    pub fn reserve_for_input(&mut self, input: &[u8]) {
         let sample = &input[..input.len().min(32 * 1024)];
         let count = sample.iter().filter(|&&c| c == b'<').count();
         let expected = (count + count / 3 + 8).min(4096);
-        dom.reserve_nodes(expected);
-        dom
+        self.reserve_nodes(expected);
     }
 
     pub(crate) fn reserve_nodes(&mut self, count: usize) {
@@ -971,7 +985,14 @@ impl Dom {
                 self.has_on_attrs = true;
             }
             if el.is_html() {
-                match &*el.name.local {
+                let local = &*el.name.local;
+                self.has_control_state |=
+                    matches!(local, "form" | "input" | "textarea" | "option" | "select")
+                        || el.form_owner.is_some();
+                self.has_select |= local == "select";
+                self.has_nameable |=
+                    matches!(local, "embed" | "form" | "iframe" | "img" | "object");
+                match local {
                     "input" | "textarea" | "select" | "option" | "optgroup" | "fieldset"
                     | "button" | "output" | "form" | "selectedcontent" => {
                         self.has_form_controls = true;
@@ -996,15 +1017,21 @@ impl Dom {
                 self.svg_animations = true;
             }
         } else if let NodeKind::DocumentFragment(FragmentKind::ShadowRoot {
-            defer_registry: true,
-            ..
+            defer_registry, ..
         }) = &kind
         {
-            self.has_defer_registry = true;
+            self.note_shadow_root(*defer_registry);
         }
-        let id = self.nodes.insert(Node::new(kind));
-        self.nodes[id].owner = self.document;
-        id
+        let mut node = Node::new(kind);
+        node.owner = self.document;
+        self.nodes.insert(node)
+    }
+
+    // Both newly allocated roots and template contents converted in
+    // place by the declarative parser must disable light-tree shortcuts.
+    pub(crate) fn note_shadow_root(&mut self, defer_registry: bool) {
+        self.has_shadow_roots = true;
+        self.has_defer_registry |= defer_registry;
     }
 
     pub fn may_have_svg_animations(&self) -> bool {
@@ -1014,6 +1041,25 @@ impl Dom {
     #[inline]
     pub fn has_form_controls(&self) -> bool {
         self.has_form_controls
+    }
+
+    /// Negative checks for tree hooks. An element's tag never changes.
+    pub fn has_shadow_roots(&self) -> bool {
+        self.has_shadow_roots
+    }
+
+    /// Parser-assigned form owners, radio groups, or values copied by
+    /// cloneNode. A standalone button, for instance, needs none of these.
+    pub fn has_control_state(&self) -> bool {
+        self.has_control_state
+    }
+
+    pub fn has_select(&self) -> bool {
+        self.has_select
+    }
+
+    pub fn may_have_named_elements(&self) -> bool {
+        self.has_nameable
     }
 
     #[inline]
@@ -1069,26 +1115,28 @@ impl Dom {
     /// Makes `document` the node document of `id`, of its descendants and
     /// of the contents of the templates among them.
     pub fn adopt_subtree(&mut self, id: NodeId, document: NodeId) {
-        let mut stack = vec![(id, document)];
-        while let Some((n, doc)) = stack.pop() {
-            let node = &mut self.nodes[n];
-            let mut contents = None;
-            match &node.kind {
-                NodeKind::Document(_) => {}
-                NodeKind::Element(el) => {
+        // Parent links supply the traversal stack in an ordinary light
+        // tree. Only separate host trees need an explicit pending entry.
+        let mut pending = Vec::new();
+        let mut tree = Some((id, document));
+        while let Some((root, doc)) = tree {
+            let mut next = Some(root);
+            while let Some(n) = next {
+                let node = &mut self.nodes[n];
+                if !matches!(node.kind, NodeKind::Document(_)) {
                     node.owner = doc;
-                    contents = el.template_contents;
+                }
+                if let NodeKind::Element(el) = &node.kind {
                     if let Some(shadow) = el.shadow_root {
-                        stack.push((shadow, doc));
+                        pending.push((shadow, doc));
+                    }
+                    if let Some(fragment) = el.template_contents {
+                        pending.push((fragment, self.template_owner(doc)));
                     }
                 }
-                _ => node.owner = doc,
+                next = self.next_in_preorder(n, root);
             }
-            if let Some(fragment) = contents {
-                let owner = self.template_owner(doc);
-                stack.push((fragment, owner));
-            }
-            stack.extend(self.children(n).map(|child| (child, doc)));
+            tree = pending.pop();
         }
     }
 
@@ -1310,6 +1358,9 @@ impl Dom {
     /// its host: the shadow-including root.
     pub fn shadow_including_root(&self, id: NodeId) -> NodeId {
         let mut root = self.root_of(id);
+        if !self.has_shadow_roots {
+            return root;
+        }
         while let NodeKind::DocumentFragment(FragmentKind::ShadowRoot { host, .. }) =
             &self.nodes[root].kind
         {
@@ -1509,6 +1560,9 @@ impl Dom {
     /// a shadow tree, and otherwise its parent.
     pub fn flat_parent(&self, id: NodeId) -> Option<NodeId> {
         let parent = self.nodes.get(id)?.parent?;
+        if !self.has_shadow_roots {
+            return Some(parent);
+        }
         match &self.nodes[parent].kind {
             NodeKind::DocumentFragment(FragmentKind::ShadowRoot { host, .. }) => Some(*host),
             NodeKind::Element(el) if el.shadow_root.is_some() => self.assigned_slot(id),
@@ -1518,6 +1572,9 @@ impl Dom {
 
     /// The shadow root whose tree `id` is in, if it is in one.
     pub fn containing_shadow_root(&self, id: NodeId) -> Option<NodeId> {
+        if !self.has_shadow_roots {
+            return None;
+        }
         let root = self.root_of(id);
         matches!(
             self.nodes[root].kind,
@@ -1528,6 +1585,9 @@ impl Dom {
 
     /// The host of a shadow root.
     pub fn shadow_host(&self, shadow_root: NodeId) -> Option<NodeId> {
+        if !self.has_shadow_roots {
+            return None;
+        }
         match &self.nodes.get(shadow_root)?.kind {
             NodeKind::DocumentFragment(FragmentKind::ShadowRoot { host, .. }) => Some(*host),
             _ => None,
@@ -1536,6 +1596,9 @@ impl Dom {
 
     /// The slot in the parent's shadow tree that `node` is assigned to.
     pub fn assigned_slot(&self, node: NodeId) -> Option<NodeId> {
+        if !self.has_shadow_roots {
+            return None;
+        }
         let parent = self.parent(node)?;
         let shadow = self.element(parent)?.shadow_root?;
         if matches!(
@@ -1566,6 +1629,9 @@ impl Dom {
     /// stack, so even deep trees need no temporary vectors.
     pub fn shadow_including_tree(&self, root: NodeId) -> impl Iterator<Item = NodeId> + '_ {
         std::iter::successors(Some(root), move |&node| {
+            if !self.has_shadow_roots {
+                return self.next_in_preorder(node, root);
+            }
             if let Some(shadow) = self.element(node).and_then(|el| el.shadow_root) {
                 return Some(shadow);
             }
@@ -1628,8 +1694,26 @@ impl Dom {
             reference.is_none_or(|r| self.nodes[r].parent == Some(parent)),
             "reference node is not a child of parent"
         );
-        let same_parent = self.nodes[child].parent == Some(parent);
-        if same_parent {
+        let current = &self.nodes[child];
+        if reference.is_none() && current.parent.is_none() && current.first_child.is_none() {
+            // The usual parser / appendChild case. No old links or
+            // descendants to visit, but both mutation logs still apply.
+            let prev = self.attach_new_child(parent, child, self.root_of(parent));
+            self.log(Change::Inserted {
+                parent,
+                node: child,
+            });
+            if let Some(log) = &mut self.changes {
+                log.push(TreeChange::Inserted {
+                    parent,
+                    node: child,
+                    prev,
+                    next: None,
+                });
+            }
+            return;
+        }
+        if current.parent == Some(parent) {
             self.unlink_inner(child, false);
             self.log(Change::Moved {
                 parent,
@@ -1861,9 +1945,9 @@ impl Dom {
         self.clone_tree(id, true)
     }
 
-    /// Link a brand-new unexposed clone into `parent` without touching the
-    /// mutation journal or observer change log.
-    fn attach_cloned_child(&mut self, parent: NodeId, child: NodeId, root: NodeId) {
+    /// Link a detached leaf. Unexposed clone and fragment descendants
+    /// need no journal entry. Other callers record the insertion.
+    fn attach_new_child(&mut self, parent: NodeId, child: NodeId, root: NodeId) -> Option<NodeId> {
         let prev = self.nodes[parent].last_child;
         {
             let c = &mut self.nodes[child];
@@ -1877,12 +1961,23 @@ impl Dom {
             None => self.nodes[parent].first_child = Some(child),
         }
         self.nodes[parent].last_child = Some(child);
+        prev
+    }
+
+    pub(crate) fn append_fragment_child(&mut self, parent: NodeId, child: NodeId, root: NodeId) {
+        if self.changes.is_some() {
+            self.append_child(parent, child);
+        } else {
+            self.attach_new_child(parent, child, root);
+        }
     }
 
     fn clone_tree(&mut self, id: NodeId, selectedcontent: bool) -> NodeId {
         let result = self.clone_single(id);
-        let mut work = vec![(id, result, result)];
-        while let Some((source, copy, root)) = work.pop() {
+        // The common shallow tree has no pending subtrees.
+        let mut work = Vec::new();
+        let mut current = Some((id, result, result));
+        while let Some((source, copy, root)) = current {
             if let (Some(old), Some(new)) = (self.element(source), self.element(copy)) {
                 if let (Some(a), Some(b)) = (old.template_contents, new.template_contents) {
                     work.push((a, b, b));
@@ -1898,7 +1993,7 @@ impl Dom {
                     continue;
                 }
                 let new = self.clone_single(child);
-                self.attach_cloned_child(copy, new, root);
+                self.attach_new_child(copy, new, root);
                 if self.first_child(child).is_some()
                     || self
                         .element(child)
@@ -1907,6 +2002,7 @@ impl Dom {
                     work.push((child, new, root));
                 }
             }
+            current = work.pop();
         }
         if matches!(self.kind(id), NodeKind::Document(_)) {
             self.adopt_subtree(result, result);
@@ -1935,11 +2031,18 @@ impl Dom {
         // A clone belongs to the document of its original; a cloned
         // document is its own.
         let is_document = matches!(kind, NodeKind::Document(_));
-        let owner = self.nodes[id].owner;
-        let new = self.create(kind);
-        self.nodes[new].owner = if is_document { new } else { owner };
-        self.nodes[new].cdata = self.nodes[id].cdata;
-        if self.element(id).is_some_and(|e| e.shadow_root.is_some()) {
+        // Every tag and attribute in a clone already occurs in this
+        // arena. The monotonic feature flags need no second scan.
+        let source = &self.nodes[id];
+        let mut node = Node::new(kind);
+        node.owner = source.owner;
+        node.cdata = source.cdata;
+        let shadow = source.as_element().is_some_and(|e| e.shadow_root.is_some());
+        let new = self.nodes.insert(node);
+        if is_document {
+            self.nodes[new].owner = new;
+        }
+        if shadow {
             self.clone_shadow_tree(id, new, false);
         }
         if let Some(contents) = template_contents {
