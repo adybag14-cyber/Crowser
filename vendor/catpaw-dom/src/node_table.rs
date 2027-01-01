@@ -63,6 +63,7 @@ impl<T> NodeTable<T> {
         self.get(key).is_some()
     }
 
+    #[inline]
     pub fn insert(&mut self, key: NodeId, value: T) {
         let (page, offset) = position(key);
         if page >= self.pages.len() {

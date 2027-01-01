@@ -611,6 +611,7 @@ impl crate::PageState {
 
     /// Remove a verified child without entering a script context. Iterators
     /// observe every unlink, even in documents without ranges or observers.
+    #[inline]
     pub fn remove_light_child(&self, parent: NodeId, child: NodeId) -> bool {
         {
             let dom = self.dom.borrow();

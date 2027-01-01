@@ -353,6 +353,7 @@ impl<'a> BoaHost<'a> {
         pick: fn(&rt::Prelude) -> &boa_engine::JsObject,
         args: &[JsValue],
     ) -> Result<JsValue, JsError> {
+        self.rt.ensure_prelude(self.ctx)?;
         let function = self
             .rt
             .prelude
@@ -1244,6 +1245,7 @@ pub(crate) fn frame_document_api(
         };
         let api = rt::new_plain_object(&mut child);
         api.create_data_property_or_throw(boa_engine::js_string!("childNodes"), list, &mut child)?;
+        source.ensure_prelude(&mut child)?;
         let ctor = source
             .prelude
             .borrow()

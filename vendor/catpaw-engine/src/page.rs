@@ -2505,11 +2505,16 @@ impl Page {
     }
 
     /// Every scope: the top page first, then frames, then workers.
-    fn scopes(&self) -> Vec<ScopeId> {
-        std::iter::once(ScopeId::Frame(FrameId(0)))
-            .chain(self.frames.iter().map(|f| ScopeId::Frame(f.id)))
+    fn scopes(&self) -> impl DoubleEndedIterator<Item = ScopeId> + use<> {
+        // Snapshot the other scopes before pumping commands. The top
+        // document exists unconditionally and needs no queue allocation.
+        let others: Vec<_> = self
+            .frames
+            .iter()
+            .map(|f| ScopeId::Frame(f.id))
             .chain(self.workers.iter().map(|w| ScopeId::Worker(w.key)))
-            .collect()
+            .collect();
+        std::iter::once(ScopeId::Frame(FrameId(0))).chain(others)
     }
 
     fn worker_key(&self, owner: ScopeId, local: WorkerId) -> Option<u32> {
@@ -3157,10 +3162,8 @@ impl Page {
     /// whether anything was done.
     fn pump_frames(&mut self) -> bool {
         let mut did = false;
-        let ids: Vec<FrameId> = std::iter::once(FrameId(0))
-            .chain(self.frames.iter().map(|f| f.id))
-            .collect();
-        for id in ids {
+        let ids: Vec<_> = self.frames.iter().map(|f| f.id).collect();
+        for id in std::iter::once(FrameId(0)).chain(ids) {
             let Some(page) = self.page_of(id).cloned() else {
                 continue;
             };
@@ -3433,9 +3436,11 @@ impl Page {
             // worker) goes before the rest: a frame's document is parsed,
             // and its `load` reported, before its parent's clock moves on
             // without it.
-            let mut queue: VecDeque<ScopeId> = self.scopes().into();
-            let mut seen: HashSet<ScopeId> = queue.iter().copied().collect();
-            while let Some(scope) = queue.pop_front() {
+            let mut initial = self.scopes();
+            let mut next = initial.next();
+            let mut queue: VecDeque<_> = initial.collect();
+            let mut seen: HashSet<_> = queue.iter().copied().collect();
+            while let Some(scope) = next.take().or_else(|| queue.pop_front()) {
                 if self.scope_page(scope).is_none() {
                     continue;
                 }
@@ -3461,13 +3466,12 @@ impl Page {
                 if self.pump_all() {
                     progress = true;
                 }
-                let opened: Vec<ScopeId> = self
-                    .scopes()
-                    .into_iter()
-                    .filter(|scope| seen.insert(*scope))
-                    .collect();
-                for scope in opened.into_iter().rev() {
-                    queue.push_front(scope);
+                if !self.frames.is_empty() || !self.workers.is_empty() {
+                    for scope in self.scopes().rev() {
+                        if scope != top && seen.insert(scope) {
+                            queue.push_front(scope);
+                        }
+                    }
                 }
             }
             if progress {

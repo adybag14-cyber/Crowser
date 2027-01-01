@@ -286,6 +286,7 @@ impl ElementData {
     }
 
     /// Looks up an attribute in the null namespace by local name.
+    #[inline]
     pub fn attr(&self, local: &str) -> Option<&str> {
         self.attrs
             .iter()
@@ -316,6 +317,7 @@ impl ElementData {
 
     /// Dynamic elements commonly start with one or two attributes.
     /// Avoid reserving four large entries for the first insertion.
+    #[inline]
     pub fn push_attr(&mut self, attr: Attr) {
         if self.attrs.capacity() == 0 {
             self.attrs.reserve_exact(2);
@@ -727,6 +729,7 @@ impl Dom {
         Some(&self.journal[(version - self.journal_base) as usize..])
     }
 
+    #[inline]
     fn log(&mut self, change: Change) {
         if self.journal.len() >= JOURNAL_LIMIT {
             let reclaim = JOURNAL_LIMIT / 2;
@@ -887,6 +890,7 @@ impl Dom {
     }
 
     /// The element, to change; the change is logged.
+    #[inline]
     pub fn element_mut(&mut self, id: NodeId) -> Option<&mut ElementData> {
         if !self.is_element(id) {
             return None;
@@ -1300,6 +1304,7 @@ impl Dom {
         self.create_element(name, attrs)
     }
 
+    #[inline]
     pub fn create_text(&mut self, text: impl Into<String>) -> NodeId {
         self.create_plain(NodeKind::Text(text.into()))
     }
@@ -1741,41 +1746,53 @@ impl Dom {
 
     /// Appends `child` as the last child of `parent`, detaching it from any
     /// previous parent first.
+    #[inline]
     pub fn append_child(&mut self, parent: NodeId, child: NodeId) {
-        self.insert_before(parent, child, None);
+        debug_assert_ne!(parent, child);
+        let old = self.nodes[child].parent;
+        let old_root = self.nodes[child].tree_root;
+        let moved = old == Some(parent);
+        if old.is_some() {
+            self.unlink_inner(child, !moved);
+        }
+        let root = self.root_of(parent);
+        let prev = self.attach_new_child(parent, child, root);
+        if moved {
+            self.log(Change::Moved {
+                parent,
+                node: child,
+            });
+        } else {
+            // The root of the inserted node was set while linking it.
+            // Fragment transfers need just one pass over its descendants.
+            if old_root != Some(root) {
+                self.set_descendant_roots(child, root);
+            }
+            self.log(Change::Inserted {
+                parent,
+                node: child,
+            });
+        }
+        if let Some(log) = &mut self.changes {
+            log.push(TreeChange::Inserted {
+                parent,
+                node: child,
+                prev,
+                next: None,
+            });
+        }
     }
 
     /// Inserts `child` into `parent` before `reference` (or at the end when
     /// `reference` is `None`). `reference` must be a child of `parent`.
     pub fn insert_before(&mut self, parent: NodeId, child: NodeId, reference: Option<NodeId>) {
         debug_assert_ne!(parent, child, "cannot insert a node into itself");
-        debug_assert!(
-            reference.is_none_or(|r| self.nodes[r].parent == Some(parent)),
-            "reference node is not a child of parent"
-        );
-        let current = &self.nodes[child];
-        if reference.is_none() && current.parent.is_none() {
-            // No old links. Set descendant roots just once, then publish
-            // the child with the same journals as a leaf insertion.
-            let root = self.root_of(parent);
-            if current.first_child.is_some() {
-                self.set_tree_root(child, root);
-            }
-            let prev = self.attach_new_child(parent, child, root);
-            self.log(Change::Inserted {
-                parent,
-                node: child,
-            });
-            if let Some(log) = &mut self.changes {
-                log.push(TreeChange::Inserted {
-                    parent,
-                    node: child,
-                    prev,
-                    next: None,
-                });
-            }
+        let Some(reference) = reference else {
+            self.append_child(parent, child);
             return;
-        }
+        };
+        debug_assert_eq!(self.nodes[reference].parent, Some(parent));
+        let current = &self.nodes[child];
         if current.parent == Some(parent) {
             self.unlink_inner(child, false);
             self.log(Change::Moved {
@@ -1790,51 +1807,25 @@ impl Dom {
                 node: child,
             });
         }
-        match reference {
-            None => {
-                let prev = self.nodes[parent].last_child;
-                {
-                    let c = &mut self.nodes[child];
-                    c.parent = Some(parent);
-                    c.prev_sibling = prev;
-                    c.next_sibling = None;
-                }
-                match prev {
-                    Some(p) => self.nodes[p].next_sibling = Some(child),
-                    None => self.nodes[parent].first_child = Some(child),
-                }
-                self.nodes[parent].last_child = Some(child);
-                if let Some(log) = &mut self.changes {
-                    log.push(TreeChange::Inserted {
-                        parent,
-                        node: child,
-                        prev,
-                        next: None,
-                    });
-                }
-            }
-            Some(reference) => {
-                let prev = self.nodes[reference].prev_sibling;
-                {
-                    let c = &mut self.nodes[child];
-                    c.parent = Some(parent);
-                    c.prev_sibling = prev;
-                    c.next_sibling = Some(reference);
-                }
-                self.nodes[reference].prev_sibling = Some(child);
-                match prev {
-                    Some(p) => self.nodes[p].next_sibling = Some(child),
-                    None => self.nodes[parent].first_child = Some(child),
-                }
-                if let Some(log) = &mut self.changes {
-                    log.push(TreeChange::Inserted {
-                        parent,
-                        node: child,
-                        prev,
-                        next: Some(reference),
-                    });
-                }
-            }
+        let prev = self.nodes[reference].prev_sibling;
+        {
+            let c = &mut self.nodes[child];
+            c.parent = Some(parent);
+            c.prev_sibling = prev;
+            c.next_sibling = Some(reference);
+        }
+        self.nodes[reference].prev_sibling = Some(child);
+        match prev {
+            Some(p) => self.nodes[p].next_sibling = Some(child),
+            None => self.nodes[parent].first_child = Some(child),
+        }
+        if let Some(log) = &mut self.changes {
+            log.push(TreeChange::Inserted {
+                parent,
+                node: child,
+                prev,
+                next: Some(reference),
+            });
         }
     }
 
@@ -1872,7 +1863,20 @@ impl Dom {
             return;
         }
         self.nodes[id].tree_root = (id != root).then_some(root);
+        self.set_descendant_roots(id, root);
+    }
+
+    #[inline]
+    fn set_descendant_roots(&mut self, id: NodeId, root: NodeId) {
         let mut next = self.nodes[id].first_child;
+        if next == self.nodes[id].last_child {
+            let Some(child) = next else { return };
+            let n = &mut self.nodes[child];
+            if n.first_child.is_none() {
+                n.tree_root = Some(root);
+                return;
+            }
+        }
         while let Some(child) = next {
             self.nodes[child].tree_root = Some(root);
             next = self.next_in_preorder(child, id);
@@ -1883,6 +1887,7 @@ impl Dom {
         self.unlink_inner(id, true);
     }
 
+    #[inline]
     fn unlink_inner(&mut self, id: NodeId, log_journal: bool) {
         let (parent, prev, next) = {
             let n = &self.nodes[id];
@@ -2013,8 +2018,9 @@ impl Dom {
         self.clone_tree(id, true)
     }
 
-    /// Link a detached leaf. Unexposed clone and fragment descendants
+    /// Link an unparented node. Unexposed clone and fragment descendants
     /// need no journal entry. Other callers record the insertion.
+    #[inline]
     fn attach_new_child(&mut self, parent: NodeId, child: NodeId, root: NodeId) -> Option<NodeId> {
         let prev = self.nodes[parent].last_child;
         {
@@ -2076,6 +2082,7 @@ impl Dom {
     }
 
     // Return traversal information while the source is still borrowed.
+    #[inline]
     fn clone_single(&mut self, id: NodeId) -> (NodeId, Option<NodeId>, bool) {
         let source = &self.nodes[id];
         let (kind, template_contents) = match &source.kind {

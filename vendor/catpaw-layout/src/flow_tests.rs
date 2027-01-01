@@ -359,3 +359,46 @@ fn thousand_row_fragment_shapes_only_new_content() {
         assert_eq!(tree.border_box(tree.box_of(row).unwrap()).y, i as f32 * 18.);
     }
 }
+
+#[test]
+fn replace_text_blocks_rebinds_owners_and_rechecks_overflow() {
+    let mut page = Page::new(
+        "<div>one</div><div>two</div><div>three</div>",
+        "main {width:90px} div {font:14px/18px sans-serif; padding:2px; margin:1px}",
+    );
+    let mut tree = LayoutTree::build(page.input());
+    for (i, values) in [
+        ["two", "three", "four"],
+        ["four", "two", "five"],
+        ["five", "four", "long long long long long long long"],
+        ["short", "short", "four"],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let since = page.dom.version();
+        let old = page.rows();
+        for &row in &old {
+            page.dom.detach(row);
+        }
+        for value in values {
+            let row = page.dom.create_html_element("div", vec![]);
+            let text = page.dom.create_text(value);
+            page.dom.append_child(row, text);
+            page.dom.append_child(page.main, row);
+        }
+        assert!(page.update(&mut tree, since));
+        if i < 2 {
+            assert_eq!(tree.reused().kept_records, 2);
+            assert_eq!(tree.reused().laid_out, tree.len() - 1);
+        }
+        for row in old {
+            assert!(tree.box_of(row).is_none());
+            assert!(
+                tree.inline_container(page.dom.first_child(row).unwrap())
+                    .is_none()
+            );
+        }
+        page.check(&tree);
+    }
+}

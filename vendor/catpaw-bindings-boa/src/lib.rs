@@ -35,7 +35,7 @@ use timezone_provider::{
 
 pub use crate::rt::Realm;
 
-use crate::rt::{Prelude, Runtime};
+use crate::rt::Runtime;
 
 /// The locale `Intl` uses when script names none, if the page's languages
 /// offer none that parses.
@@ -313,36 +313,9 @@ impl BoaPage {
         rt::install(&mut context, &runtime, realm)
             .map_err(|e| format!("failed to install the bindings: {e}"))?;
 
-        boa_engine::Script::register_host_expression(None, PRELUDE);
-        let exports = boa_engine::Script::parse_host_expression(PRELUDE, None, &mut context)
-            .and_then(|script| script.evaluate(&mut context))
-            .map_err(|e| format!("failed to evaluate the prelude: {e}"))?;
-        let exports = exports
-            .as_object()
-            .ok_or("the prelude did not return its exports")?;
-        let mut export = |name: &'static str| -> Result<JsObject, String> {
-            exports
-                .get(rt::intern_str(name), &mut context)
-                .ok()
-                .and_then(|v| v.as_object())
-                .ok_or_else(|| format!("the prelude does not export `{name}`"))
-        };
-        *runtime.prelude.borrow_mut() = Some(Prelude {
-            dom_exception: export("DOMException")?,
-            is_dom_exception: export("isDOMException")?,
-            quota_error: export("QuotaExceededError")?,
-            make_cloner: export("makeCloner")?,
-            make_editor: export("makeEditor")?,
-            evaluate_json: export("evaluateJson")?,
-            editor: None,
-            structured_clone: None,
-            message_codec: None,
-            descriptors: export("descriptors")?,
-            json_parse: export("jsonParse")?,
-            json_stringify: export("jsonStringify")?,
-        });
-        rt::exception_constants(&mut context, &runtime)
-            .map_err(|e| format!("DOM exception constants: {e}"))?;
+        runtime
+            .capture_prelude(&mut context)
+            .map_err(|e| format!("failed to capture realm intrinsics: {e}"))?;
         // `globalThis` must be the global object scripts see as `window`
         // or `self`.
         debug_assert!(
@@ -600,12 +573,8 @@ impl BoaPage {
     fn eval_bridge(&mut self, args: &[Value]) -> Result<Value, String> {
         let evaluate = self
             .runtime
-            .prelude
-            .borrow()
-            .as_ref()
-            .ok_or("Missing page prelude")?
-            .evaluate_json
-            .clone();
+            .evaluator(&mut self.context.borrow_mut())
+            .map_err(|e| format!("failed to initialize script bridge: {e}"))?;
         let callback = catpaw_js::Callback {
             root: rt::root(evaluate.into()),
             kind: catpaw_js::CallbackKind::Function,

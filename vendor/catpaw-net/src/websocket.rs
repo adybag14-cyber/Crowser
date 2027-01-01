@@ -101,7 +101,7 @@ impl NetClient {
             let lock = self.socket_handshake(host, port);
             let _opening = lock.lock().await;
             let mut stream = self
-                .connector()
+                .connector()?
                 .call(authority.clone())
                 .await
                 .map_err(|e| NetError::Proxy(format!("connecting to {host}:{port}: {e}")))?;
@@ -116,7 +116,7 @@ impl NetClient {
                     return Ok(open);
                 }
                 stream =
-                    self.websocket_http1().call(authority).await.map_err(|e| {
+                    self.websocket_http1()?.call(authority).await.map_err(|e| {
                         NetError::Proxy(format!("connecting to {host}:{port}: {e}"))
                     })?;
             }

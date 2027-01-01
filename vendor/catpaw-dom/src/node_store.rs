@@ -162,6 +162,7 @@ impl NodeStore {
     pub(super) fn contains_key(&self, id: NodeId) -> bool {
         self.index.contains_key(id)
     }
+    #[inline]
     fn allocate(&mut self, node: Node) -> usize {
         if let Some(i) = self.available.pop() {
             self.live[i] = node;
@@ -193,6 +194,7 @@ impl NodeStore {
             self.wide.as_mut().expect("full-width entry").remove(&id);
         }
     }
+    #[inline]
     pub(super) fn insert(&mut self, node: Node) -> NodeId {
         let slot = self.allocate(node);
         let raw = small_address(slot);

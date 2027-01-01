@@ -779,8 +779,13 @@ pub(crate) struct ShapedCache {
     // mandatory even for a unique candidate.
     heads: FxHashMap<u64, usize>,
     by_text: FxHashMap<u64, Option<usize>>,
-    // Keep both Arcs live while caching the result. A rebuild can
-    // replace all DOM owners but reuse the same pair of computed styles.
+    styles: SimpleStyles,
+}
+
+// Retaining both Arcs makes a pointer comparison safe across repeated
+// matches, even when every DOM owner has been replaced.
+#[derive(Default)]
+pub(crate) struct SimpleStyles {
     compatible: Option<(Arc<ComputedValues>, Arc<ComputedValues>)>,
 }
 
@@ -801,7 +806,7 @@ fn simple_ascii(text: &str) -> bool {
 impl ShapedCache {
     pub(crate) fn with_capacity(count: usize) -> Self {
         Self {
-            compatible: None,
+            styles: SimpleStyles::default(),
             entries: Vec::with_capacity(count),
             heads: FxHashMap::with_capacity_and_hasher(count, Default::default()),
             by_text: FxHashMap::with_capacity_and_hasher(count, Default::default()),
@@ -864,56 +869,18 @@ impl ShapedCache {
         owner: Brush,
         brush: Brush,
     ) -> Option<InlineContext> {
-        if self.by_text.is_empty()
-            || text.is_empty()
-            || !root.clone_text_transform().is_empty()
-            || !simple_ascii(text)
-            || !matches!(
-                root.get_inherited_text().text_emphasis_style,
-                style::values::computed::TextEmphasisStyle::None
-            )
-        {
-            return None;
-        }
         let i = (*self.by_text.get(&Ops::hash_text(text))?)?;
         let candidate = &mut self.entries[i];
-        let source = &candidate.ops;
-        let (old, Some(span)) = source.plain_text()? else {
-            return None;
-        };
-        if source.text != text
-            || source.break_language.is_some()
-            || !Arc::ptr_eq(&source.root.0, span)
-        {
-            return None;
-        }
-        if !Arc::ptr_eq(&source.root.0, root)
-            && !self
-                .compatible
-                .as_ref()
-                .is_some_and(|(a, b)| Arc::ptr_eq(a, &source.root.0) && Arc::ptr_eq(b, root))
-        {
-            if !Ops::matches_style(&source.root.0, root, source.root.1) {
-                return None;
-            }
-            self.compatible = Some((source.root.0.clone(), root.clone()));
-        }
-        let same_nodes = source.root.1 == owner && old == brush;
-        let exact = same_nodes && Arc::ptr_eq(&source.root.0, root);
-        if !same_nodes
-            && !source.update_brushes(&mut candidate.shaped.as_mut()?.layout, old, brush, owner)
-        {
-            return None;
-        }
+        let exact = self.styles.bind(
+            &mut candidate.ops,
+            &mut candidate.shaped.as_mut()?.layout,
+            text,
+            root,
+            owner,
+            brush,
+        )?;
         let shaped = candidate.shaped.take()?;
-        let mut ops = std::mem::replace(&mut candidate.ops, Ops::new(root.clone(), owner));
-        if !exact {
-            ops.root = (root.clone(), owner);
-            ops.items[0] = Op::Span(root.clone(), brush, TextSource::Element);
-            if !same_nodes {
-                ops.finish();
-            }
-        }
+        let ops = std::mem::replace(&mut candidate.ops, Ops::new(root.clone(), owner));
         Some(InlineContext {
             layout: shaped.layout,
             text: shaped.text,
@@ -955,7 +922,81 @@ impl ShapedCache {
     }
 }
 
+impl SimpleStyles {
+    /// Return whether even the original style and brush IDs matched.
+    fn bind(
+        &mut self,
+        source: &mut Ops,
+        layout: &mut parley::Layout<Brush>,
+        text: &str,
+        root: &Arc<ComputedValues>,
+        owner: Brush,
+        brush: Brush,
+    ) -> Option<bool> {
+        if text.is_empty()
+            || !root.clone_text_transform().is_empty()
+            || !simple_ascii(text)
+            || !matches!(
+                root.get_inherited_text().text_emphasis_style,
+                style::values::computed::TextEmphasisStyle::None
+            )
+        {
+            return None;
+        }
+        let (old, Some(span)) = source.plain_text()? else {
+            return None;
+        };
+        if source.text != text
+            || source.break_language.is_some()
+            || !Arc::ptr_eq(&source.root.0, span)
+        {
+            return None;
+        }
+        if !Arc::ptr_eq(&source.root.0, root)
+            && !self
+                .compatible
+                .as_ref()
+                .is_some_and(|(a, b)| Arc::ptr_eq(a, &source.root.0) && Arc::ptr_eq(b, root))
+        {
+            if !Ops::matches_style(&source.root.0, root, source.root.1) {
+                return None;
+            }
+            self.compatible = Some((source.root.0.clone(), root.clone()));
+        }
+        let same_nodes = source.root.1 == owner && old == brush;
+        let exact = same_nodes && Arc::ptr_eq(&source.root.0, root);
+        if !same_nodes && !source.update_brushes(layout, old, brush, owner) {
+            return None;
+        }
+        if !exact {
+            source.root = (root.clone(), owner);
+            source.items[0] = Op::Span(root.clone(), brush, TextSource::Element);
+            if !same_nodes {
+                source.finish();
+            }
+        }
+        Some(exact)
+    }
+}
+
 impl InlineContext {
+    pub(crate) fn source_text(&self) -> &str {
+        &self.ops.text
+    }
+
+    pub(crate) fn rebind_text(
+        &mut self,
+        styles: &mut SimpleStyles,
+        text: &str,
+        root: &Arc<ComputedValues>,
+        owner: Brush,
+        brush: Brush,
+    ) -> bool {
+        styles
+            .bind(&mut self.ops, &mut self.layout, text, root, owner, brush)
+            .is_some()
+    }
+
     pub(crate) fn direct_text_node(&self) -> Option<NodeId> {
         let (brush, _) = self.ops.plain_text()?;
         Some(node_of_brush(brush))

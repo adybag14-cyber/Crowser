@@ -555,6 +555,7 @@ pub fn options_owner(page: &PageState, id: ObjectId) -> Option<NodeId> {
 /// Read the length and item together only for a current list. A stale
 /// live list returns no result so that the normal lookup refreshes it.
 /// A successful read of None means the iterator is exhausted.
+#[inline]
 pub fn cached_list_entry(
     page: &PageState,
     id: ObjectId,

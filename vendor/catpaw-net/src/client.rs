@@ -495,19 +495,19 @@ struct Hop {
     saved: Option<std::sync::Arc<crate::download::DownloadProgress>>,
 }
 
-/// An HTTP client with its own cookie jar and identity.
-pub struct NetClient {
+struct TlsClients {
     inner: Client<Connector, Full<Bytes>>,
-    /// The same transport offering HTTP/1.1 only, for hosts whose HTTP/2
-    /// stalls.
     h1: Client<Connector, Full<Bytes>>,
-    /// Hosts (authorities) seen answering over HTTP/2, and those moved to
-    /// HTTP/1.1 after a stall.
-    protocols: Protocols,
-    /// The transport again, for connections hyper does not make
-    /// (WebSockets).
     connector: Connector,
     websocket_h1: Connector,
+}
+
+/// An HTTP client with its own cookie jar and identity.
+pub struct NetClient {
+    transport: Transport,
+    plain: std::sync::OnceLock<Client<Transport, Full<Bytes>>>,
+    tls: std::sync::OnceLock<TlsClients>,
+    protocols: Protocols,
     ws_opening: std::sync::Mutex<
         std::collections::HashMap<(String, u16), std::sync::Weak<tokio::sync::Mutex<()>>>,
     >,
@@ -791,6 +791,7 @@ impl Transport {
             allow_private: config.allow_private_network,
         });
         direct.enforce_http(false);
+        direct.set_nodelay(true);
         let via = |proxy: &Option<Url>| proxy.as_ref().map(proxy_connector).transpose();
         Ok(Self {
             direct: ProxyOrDirect::Direct(direct),
@@ -914,9 +915,15 @@ impl tower_service::Service<Uri> for ProxyOrDirect {
 pub type StreamObserver<'a> = dyn Fn(&Url, &str, &HeaderMap, Option<&[u8]>) + Sync + 'a;
 
 impl NetClient {
-    pub fn new(config: NetConfig) -> Result<Self, NetError> {
+    // Cleartext requests never negotiate ALPN. Keep the same filtered,
+    // proxy-aware transport and connection reuse without building either
+    // TLS pool, loading trust anchors or registering HTTP/2 stall timers.
+    fn tls(&self) -> Result<&TlsClients, NetError> {
+        if let Some(clients) = self.tls.get() {
+            return Ok(clients);
+        }
         let tls = build_tls_config()?;
-        let transport = Transport::new(&config)?;
+        let transport = self.transport.clone();
         let https = hyper_rustls::HttpsConnectorBuilder::new()
             .with_tls_config(tls.clone())
             .https_or_http()
@@ -934,6 +941,20 @@ impl NetClient {
         let h1 = Client::builder(TokioExecutor::new())
             .http1_title_case_headers(true)
             .build(https_h1.clone());
+        Ok(self.tls.get_or_init(|| TlsClients {
+            inner,
+            h1,
+            connector: https,
+            websocket_h1: https_h1,
+        }))
+    }
+
+    pub fn new(config: NetConfig) -> Result<Self, NetError> {
+        let transport = Transport::new(&config)?;
+        // Preserve eager diagnostics for an explicitly supplied CA bundle.
+        if std::env::var_os("CROWSER_EXTRA_CA_CERTS").is_some() {
+            build_tls_config()?;
+        }
         let signer = config
             .bot_auth
             .as_ref()
@@ -956,11 +977,10 @@ impl NetClient {
             ),
         };
         Ok(Self {
-            inner,
-            h1,
+            transport,
+            plain: Default::default(),
+            tls: Default::default(),
             protocols: Default::default(),
-            connector: https,
-            websocket_h1: https_h1,
             ws_opening: Default::default(),
             config,
             cookies,
@@ -1000,12 +1020,12 @@ impl NetClient {
         lock
     }
 
-    pub(crate) fn websocket_http1(&self) -> Connector {
-        self.websocket_h1.clone()
+    pub(crate) fn websocket_http1(&self) -> Result<Connector, NetError> {
+        Ok(self.tls()?.websocket_h1.clone())
     }
 
-    pub(crate) fn connector(&self) -> Connector {
-        self.connector.clone()
+    pub(crate) fn connector(&self) -> Result<Connector, NetError> {
+        Ok(self.tls()?.connector.clone())
     }
 
     pub fn config(&self) -> &NetConfig {
@@ -1296,10 +1316,6 @@ impl NetClient {
                 crate::har::now_ms(),
             )
         });
-        let authority = uri
-            .authority()
-            .map(|a| a.as_str().to_string())
-            .unwrap_or_default();
         let build = |uri: Uri, headers: HeaderMap, body: Option<Bytes>| {
             let mut request = Request::builder().method(method.clone()).uri(uri);
             if let Some(h) = request.headers_mut() {
@@ -1319,59 +1335,116 @@ impl NetClient {
         };
         let timeout = self.config.timeout;
         let started = Instant::now();
-        let stalled = self.protocols.lock().stalled.contains(&authority);
-        let idempotent = matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS);
-        let response = if stalled {
-            tokio::time::timeout(timeout, self.h1.request(build(uri.clone(),headers.clone(),body.clone())?))
+        let response = if url.scheme() == "http" {
+            let plain = self.plain.get_or_init(|| {
+                Client::builder(TokioExecutor::new())
+                    .http1_title_case_headers(true)
+                    .build(self.transport.clone())
+            });
+            // Only fetch-like destinations can need a replay for HTTP 421.
+            let retry = matches!(options.destination, "Fetch" | "XHR")
+                .then(|| (uri.clone(), headers.clone(), body.clone()));
+            let response = tokio::time::timeout(timeout, plain.request(build(uri, headers, body)?))
                 .await
-                .map_err(|_| NetError::Timeout(timeout))??
-        } else {
-            let number = self.protocols.sent(&authority);
-            // Whether the host speaks HTTP/2 is known only once a
-            // connection is up, so a request to a host not met before is
-            // watched too.
-            let response = if idempotent && timeout > HTTP2_STALL {
-                let first = self
-                    .inner
-                    .request(build(uri.clone(), headers.clone(), body.clone())?);
-                match self
-                    .protocols
-                    .wait_h2(&authority, number, first, HTTP2_STALL, timeout)
-                    .await
-                {
-                    H2Wait::Done(response) => response?,
-                    H2Wait::TimedOut => return Err(NetError::Timeout(timeout)),
-                    H2Wait::Resend => {
-                        // Ask again on a connection of its own.
-                        let rest = timeout.saturating_sub(started.elapsed());
-                        tokio::time::timeout(rest, self.h1.request(build(uri.clone(),headers.clone(),body.clone())?))
-                            .await
-                            .map_err(|_| NetError::Timeout(timeout))??
-                    }
-                }
-            } else {
-                tokio::time::timeout(timeout, self.inner.request(build(uri.clone(),headers.clone(),body.clone())?))
+                .map_err(|_| NetError::Timeout(timeout))??;
+            if response.status() == StatusCode::MISDIRECTED_REQUEST
+                && let Some((uri, headers, body)) = retry
+            {
+                drop(response);
+                let dedicated = Client::builder(TokioExecutor::new())
+                    .http1_title_case_headers(true)
+                    .pool_max_idle_per_host(0)
+                    .build(self.transport.clone());
+                let rest = timeout.saturating_sub(started.elapsed());
+                tokio::time::timeout(rest, dedicated.request(build(uri, headers, body)?))
                     .await
                     .map_err(|_| NetError::Timeout(timeout))??
-            };
-            if response.version() == http::Version::HTTP_2 {
-                self.protocols.answered_h2(&authority, number);
+            } else {
+                response
             }
-            response
+        } else {
+            let tls = self.tls()?;
+            let authority = uri
+                .authority()
+                .map(|a| a.as_str().to_string())
+                .unwrap_or_default();
+            let stalled = self.protocols.lock().stalled.contains(&authority);
+            let idempotent = matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS);
+            let response = if stalled {
+                tokio::time::timeout(
+                    timeout,
+                    tls.h1
+                        .request(build(uri.clone(), headers.clone(), body.clone())?),
+                )
+                .await
+                .map_err(|_| NetError::Timeout(timeout))??
+            } else {
+                let number = self.protocols.sent(&authority);
+                // Whether the host speaks HTTP/2 is known only once a
+                // connection is up, so a request to a host not met before is
+                // watched too.
+                let response = if idempotent && timeout > HTTP2_STALL {
+                    let first =
+                        tls.inner
+                            .request(build(uri.clone(), headers.clone(), body.clone())?);
+                    match self
+                        .protocols
+                        .wait_h2(&authority, number, first, HTTP2_STALL, timeout)
+                        .await
+                    {
+                        H2Wait::Done(response) => response?,
+                        H2Wait::TimedOut => return Err(NetError::Timeout(timeout)),
+                        H2Wait::Resend => {
+                            // Ask again on a connection of its own.
+                            let rest = timeout.saturating_sub(started.elapsed());
+                            tokio::time::timeout(
+                                rest,
+                                tls.h1
+                                    .request(build(uri.clone(), headers.clone(), body.clone())?),
+                            )
+                            .await
+                            .map_err(|_| NetError::Timeout(timeout))??
+                        }
+                    }
+                } else {
+                    tokio::time::timeout(
+                        timeout,
+                        tls.inner
+                            .request(build(uri.clone(), headers.clone(), body.clone())?),
+                    )
+                    .await
+                    .map_err(|_| NetError::Timeout(timeout))??
+                };
+                if response.version() == http::Version::HTTP_2 {
+                    self.protocols.answered_h2(&authority, number);
+                }
+                response
+            };
+            // A misdirected Fetch can be retried exactly once over a fresh
+            // connection. This transport has a fully replayable Bytes body.
+            // The retry shares the original deadline and the filtered connector.
+            if response.status() == StatusCode::MISDIRECTED_REQUEST
+                && matches!(options.destination, "Fetch" | "XHR")
+            {
+                drop(response);
+                let transport = if stalled {
+                    tls.websocket_h1.clone()
+                } else {
+                    tls.connector.clone()
+                };
+                let dedicated: Client<Connector, Full<Bytes>> =
+                    Client::builder(TokioExecutor::new())
+                        .http1_title_case_headers(true)
+                        .pool_max_idle_per_host(0)
+                        .build(transport);
+                let rest = timeout.saturating_sub(started.elapsed());
+                tokio::time::timeout(rest, dedicated.request(build(uri, headers, body)?))
+                    .await
+                    .map_err(|_| NetError::Timeout(timeout))??
+            } else {
+                response
+            }
         };
-        // A misdirected Fetch can be retried exactly once over a fresh
-        // connection. This transport has a fully replayable Bytes body.
-        // The retry shares the original deadline and the filtered connector.
-        let response=if response.status()==StatusCode::MISDIRECTED_REQUEST
-            && matches!(options.destination, "Fetch"|"XHR") {
-            drop(response);
-            let transport=if stalled {self.websocket_h1.clone()} else {self.connector.clone()};
-            let dedicated:Client<Connector,Full<Bytes>>=Client::builder(TokioExecutor::new())
-                .http1_title_case_headers(true).pool_max_idle_per_host(0).build(transport);
-            let rest=timeout.saturating_sub(started.elapsed());
-            tokio::time::timeout(rest,dedicated.request(build(uri,headers,body)?))
-                .await.map_err(|_|NetError::Timeout(timeout))??
-        }else{response};
         let address = response
             .extensions()
             .get::<hyper_util::client::legacy::connect::HttpInfo>()
@@ -1621,6 +1694,46 @@ mod tests {
         let client = NetClient::new(NetConfig::default()).unwrap();
         assert!(client.cookies().is_empty());
         assert_eq!(client.config().user_agent, DEFAULT_USER_AGENT);
+    }
+
+    #[tokio::test]
+    async fn plain_requests_reuse_the_connection_without_initializing_tls() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!(
+            "http://localhost:{}/",
+            listener.local_addr().unwrap().port()
+        ))
+        .unwrap();
+        let blocked = NetClient::new(NetConfig::default()).unwrap();
+        assert!(blocked.get(&url).await.is_err());
+        assert!(blocked.plain.get().is_none());
+
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            for _ in 0..2 {
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    request.push(stream.read_u8().await.unwrap());
+                }
+                stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                    .await
+                    .unwrap();
+            }
+        });
+        let client = NetClient::new(NetConfig {
+            allow_private_network: true,
+            timeout: Duration::from_secs(3),
+            ..NetConfig::default()
+        })
+        .unwrap();
+        for _ in 0..2 {
+            assert_eq!(client.get(&url).await.unwrap().body, "ok");
+        }
+        server.await.unwrap();
+        assert!(client.tls.get().is_none());
     }
 
     const STALL: Duration = Duration::from_millis(40);

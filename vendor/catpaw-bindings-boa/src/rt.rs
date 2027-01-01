@@ -264,7 +264,6 @@ pub(crate) struct Prelude {
     pub quota_error: JsObject,
     pub make_cloner: JsObject,
     pub make_editor: JsObject,
-    pub evaluate_json: JsObject,
     pub editor: Option<JsObject>,
     pub structured_clone: Option<JsObject>,
     pub message_codec: Option<JsObject>,
@@ -273,14 +272,173 @@ pub(crate) struct Prelude {
     pub json_stringify: JsObject,
 }
 
-/// Install the numeric constants in the binding layer, avoiding 50 calls
-/// through script property descriptors at every document creation.
-pub(crate) fn exception_constants(ctx: &mut Context, rt: &Runtime) -> JsResult<()> {
-    let prelude = rt.prelude.borrow();
-    let prelude = prelude
-        .as_ref()
-        .ok_or_else(|| type_error("Missing DOMException"))?;
-    install_exceptions(ctx, &prelude.dom_exception, &prelude.quota_error)
+// Keep the original realm references even if the first exception, clone or
+// driver command comes after author script. Each factory takes its own
+// inputs so evaluating a script does not create either exception class.
+fn capture_inputs(ctx: &mut Context, names: &[&'static str]) -> JsResult<Vec<JsValue>> {
+    let global = ctx.global_object();
+    let mut args = Vec::with_capacity(names.len() + 1);
+    args.push(global.clone().into());
+    for &name in names {
+        let mut object = global.clone();
+        for key in name.split('.') {
+            object = object
+                .get(intern_str(key), ctx)?
+                .as_object()
+                .ok_or_else(illegal_invocation)?;
+        }
+        args.push(object.into());
+    }
+    Ok(args)
+}
+
+fn prelude_inputs(ctx: &mut Context) -> JsResult<Vec<JsValue>> {
+    capture_inputs(
+        ctx,
+        &[
+            "Error",
+            "TypeError",
+            "WeakMap",
+            "WeakSet",
+            "String",
+            "EvalError",
+            "RangeError",
+            "ReferenceError",
+            "SyntaxError",
+            "URIError",
+            "JSON.stringify",
+            "JSON.parse",
+            "Reflect.apply",
+            "Object.hasOwn",
+            "Object.prototype.toString",
+            "Object.defineProperty",
+            "Object.getOwnPropertyDescriptor",
+            "Number.isFinite",
+            "WeakMap.prototype.get",
+            "WeakMap.prototype.set",
+            "WeakMap.prototype.has",
+        ],
+    )
+}
+
+const EVALUATOR_INPUTS: &[&str] = &[
+    "String",
+    "eval",
+    "JSON.stringify",
+    "Promise.resolve",
+    "Reflect.apply",
+    "Promise.prototype.then",
+    "Promise",
+    "Array.isArray",
+    "Object.create",
+    "Object.setPrototypeOf",
+    "Object.prototype.isPrototypeOf",
+    "Object.hasOwn",
+    "Object.keys",
+    "Set",
+    "Set.prototype.has",
+    "Set.prototype.add",
+    "Set.prototype.delete",
+    "Object.prototype.toString",
+];
+
+const EVALUATOR: &str = r#"
+(function (global, intrinsicString, indirect, encode, resolvePromise, apply,
+           then, promise, array, create, setProto, proto, own, keys, set,
+           has, add, remove, objectToString) {
+  "use strict";
+  const resolve = value => apply(resolvePromise, promise, [value]);
+  let driver;
+  const encodeResult = value => encode(value, (_,v) => typeof v === "bigint" ? intrinsicString(v) : v) ?? "null";
+  return (source,args,asynchronous,codec)=>{
+    if(args===undefined)return apply(then,resolve(indirect(source)),[encodeResult]);
+    // This codec lives in the host closure. It is never a property of Window.
+    if(!driver)driver=indirect(codec)({global,indirect,resolve,apply,then,encode,promise,
+      array,create,proto,setProto,own,keys,tag:objectToString,text:intrinsicString,
+      set,has,add,remove});
+    return driver(source,args,asynchronous);
+  };
+})
+"#;
+
+fn call_factory(ctx: &mut Context, source: &'static str, args: &[JsValue]) -> JsResult<JsObject> {
+    boa_engine::Script::parse_host_expression(source, None, ctx)?
+        .evaluate(ctx)?
+        .as_callable()
+        .ok_or_else(illegal_invocation)?
+        .call(&JsValue::undefined(), args, ctx)?
+        .as_object()
+        .ok_or_else(illegal_invocation)
+}
+
+fn build_prelude(ctx: &mut Context, args: &[JsValue]) -> JsResult<Prelude> {
+    let exports = call_factory(ctx, crate::PRELUDE, args)?;
+    let mut get = |key| {
+        exports
+            .get(intern_str(key), ctx)?
+            .as_object()
+            .ok_or_else(illegal_invocation)
+    };
+    let prelude = Prelude {
+        dom_exception: get("DOMException")?,
+        is_dom_exception: get("isDOMException")?,
+        quota_error: get("QuotaExceededError")?,
+        make_cloner: get("makeCloner")?,
+        make_editor: get("makeEditor")?,
+        editor: None,
+        structured_clone: None,
+        message_codec: None,
+        descriptors: get("descriptors")?,
+        json_parse: get("jsonParse")?,
+        json_stringify: get("jsonStringify")?,
+    };
+    install_exceptions(ctx, &prelude.dom_exception, &prelude.quota_error)?;
+    Ok(prelude)
+}
+
+impl Runtime {
+    pub(crate) fn capture_prelude(&self, ctx: &mut Context) -> JsResult<()> {
+        boa_engine::Script::register_host_expression(None, crate::PRELUDE);
+        boa_engine::Script::register_host_expression(None, EVALUATOR);
+        self.prelude_args.replace(prelude_inputs(ctx)?);
+        self.evaluator_args
+            .replace(capture_inputs(ctx, EVALUATOR_INPUTS)?);
+        Ok(())
+    }
+
+    pub(crate) fn evaluator(&self, ctx: &mut Context) -> JsResult<JsObject> {
+        if let Some(evaluator) = self.evaluator.borrow().as_ref() {
+            return Ok(evaluator.clone());
+        }
+        let args = self.evaluator_args.take();
+        match call_factory(ctx, EVALUATOR, &args) {
+            Ok(evaluator) => {
+                self.evaluator.replace(Some(evaluator.clone()));
+                Ok(evaluator)
+            }
+            Err(err) => {
+                self.evaluator_args.replace(args);
+                Err(err)
+            }
+        }
+    }
+
+    pub(crate) fn ensure_prelude(&self, ctx: &mut Context) -> JsResult<()> {
+        if self.prelude.borrow().is_none() {
+            let args = self.prelude_args.take();
+            if args.is_empty() {
+                return Err(type_error("Missing realm intrinsics"));
+            }
+            match build_prelude(ctx, &args) {
+                Ok(value) => self.prelude.replace(Some(value)),
+                Err(err) => {
+                    self.prelude_args.replace(args);
+                    return Err(err);
+                }
+            };
+        }
+        Ok(())
+    }
 }
 
 fn install_exceptions(ctx: &mut Context, ctor: &JsObject, quota: &JsObject) -> JsResult<()> {
@@ -295,16 +453,10 @@ fn install_exceptions(ctx: &mut Context, ctor: &JsObject, quota: &JsObject) -> J
         .get(js_string!("prototype"), ctx)?
         .as_object()
         .ok_or_else(|| type_error("Missing QuotaExceededError prototype"))?;
-    for (name, constructor, prototype, keys) in [
-        (
-            "DOMException",
-            ctor,
-            &proto,
-            &["name", "message", "code"][..],
-        ),
+    for (name, prototype, keys) in [
+        ("DOMException", &proto, &["name", "message", "code"][..]),
         (
             "QuotaExceededError",
-            quota,
             &quota_proto,
             &["quota", "requested"][..],
         ),
@@ -337,8 +489,6 @@ fn install_exceptions(ctx: &mut Context, ctor: &JsObject, quota: &JsObject) -> J
                 .configurable(true)
                 .build(),
         );
-        ctx.global_object()
-            .insert_property(intern_str(name), hidden_descriptor(constructor.clone()));
     }
     for (i, key) in [
         "INDEX_SIZE_ERR",
@@ -542,6 +692,9 @@ pub struct Runtime {
     weak_ref: RefCell<Option<(JsObject, JsObject)>>,
     error_locations: RefCell<Vec<(JsObject, catpaw_js::SourceSite)>>,
     pub(crate) prelude: RefCell<Option<Prelude>>,
+    prelude_args: RefCell<Vec<JsValue>>,
+    evaluator_args: RefCell<Vec<JsValue>>,
+    evaluator: RefCell<Option<JsObject>>,
     typed: RefCell<[Option<JsObject>; 4]>,
     builtins: RefCell<HashMap<&'static str, JsValue>>,
     service: RefCell<Option<JsObject>>,
@@ -782,6 +935,9 @@ impl Runtime {
             weak_ref: RefCell::new(None),
             error_locations: RefCell::new(Vec::new()),
             prelude: RefCell::new(None),
+            prelude_args: RefCell::new(Vec::new()),
+            evaluator_args: RefCell::new(Vec::new()),
+            evaluator: RefCell::new(None),
             typed: RefCell::new([None, None, None, None]),
             builtins: RefCell::new(HashMap::new()),
             service: RefCell::new(None),
@@ -811,7 +967,7 @@ impl Runtime {
             inspector_expressions: Default::default(),
             in_checkpoint: Cell::new(false),
             sweep_at: Cell::new(4096),
-            node_sweep_at: Cell::new(2048),
+            node_sweep_at: Cell::new(1536),
             rejections: RefCell::new(Vec::new()),
         })
     }
@@ -1341,7 +1497,7 @@ impl Runtime {
         // Keep a bounded working set for live collections. Otherwise a
         // sweep between building a list and reading it recreates every
         // connected wrapper, including its GC registration.
-        let mut live_budget = 1024;
+        let mut live_budget = 2048;
         nodes.retain(|id, slot| {
             // A later wrapper sweep can reach an entire batch of packed
             // subtrees. Inspect their element data in place. Recreating every
@@ -1387,7 +1543,7 @@ impl Runtime {
                         live_budget -= 1;
                         return true;
                     }
-                } else {
+                } else if dom.element(id).is_some_and(|el| !el.attrs.is_empty()) {
                     dom.share_detached_attributes(id);
                 }
             }
@@ -1403,7 +1559,7 @@ impl Runtime {
         }
         // Amortize scans over insertions on pages that keep many live nodes.
         self.node_sweep_at
-            .set(nodes.len().saturating_add((nodes.len() / 2).max(2048)));
+            .set(nodes.len().saturating_add((nodes.len() / 2).max(1536)));
     }
 
     /// Housekeeping between tasks, with no script on the stack.
@@ -1527,7 +1683,11 @@ pub fn ret_document<T: IntoJs>(
 pub fn exception_to_js(exception: Exception, ctx: &mut Context) -> JsError {
     match exception {
         Exception::Dom { name, message } => {
-            let constructor = runtime(ctx).prelude.borrow().as_ref().map(|p| {
+            let rt = runtime(ctx);
+            if let Err(err) = rt.ensure_prelude(ctx) {
+                return err;
+            }
+            let constructor = rt.prelude.borrow().as_ref().map(|p| {
                 if name == "QuotaExceededError" {
                     p.quota_error.clone()
                 } else {
@@ -2205,6 +2365,46 @@ fn convert_record<T>(
     Ok(out)
 }
 
+/// Read ordinary EventInit data fields under one borrow. Reject accessors
+/// before any observable Get, so Web IDL can replay the full member order.
+/// The prototype is checked on each call, including inherited members.
+fn plain_event_init(init: &JsValue, custom: bool) -> Option<(bool, bool, bool, JsValue)> {
+    init.with_object(|object| {
+        if !object.is_ordinary() {
+            return None;
+        }
+        let proto = object.prototype();
+        if let Some(proto) = &proto
+            && (!proto.is_ordinary() || proto.prototype().is_some())
+        {
+            return None;
+        }
+        let object = object.borrow();
+        let proto = proto.as_ref().map(JsObject::borrow);
+        let read = |key: JsString| {
+            let key = PropertyKey::String(key);
+            match object
+                .properties()
+                .get(&key)
+                .or_else(|| proto.as_ref()?.properties().get(&key))
+            {
+                Some(desc) => desc.value().cloned(),
+                None => Some(JsValue::undefined()),
+            }
+        };
+        Some((
+            read(js_string!("bubbles"))?.to_boolean(),
+            read(js_string!("cancelable"))?.to_boolean(),
+            read(js_string!("composed"))?.to_boolean(),
+            if custom {
+                read(js_string!("detail"))?
+            } else {
+                JsValue::undefined()
+            },
+        ))
+    })?
+}
+
 /// Construct the two base event classes using the generated dictionary
 /// conversions. These allocations do not invoke Web callbacks or need a Cx.
 fn event_ctor(
@@ -2229,13 +2429,21 @@ fn event_ctor(
     )?;
     let name = string_from_js(&args[0], ctx)?;
     let init = arg(args, 1);
-    let (bubbles, cancelable, composed, detail) = if iface == I::CustomEvent {
-        let init = CustomEventInit::from_js(init, ctx)?;
-        (init.bubbles, init.cancelable, init.composed, init.detail)
-    } else {
-        let init = EventInit::from_js(init, ctx)?;
-        (init.bubbles, init.cancelable, init.composed, Value::Null)
-    };
+    let (bubbles, cancelable, composed, detail) =
+        if let Some((b, c, composed, detail)) = plain_event_init(init, iface == I::CustomEvent) {
+            let detail = if detail.is_undefined() {
+                Value::Null
+            } else {
+                value_from_js(&detail, ctx)?
+            };
+            (b, c, composed, detail)
+        } else if iface == I::CustomEvent {
+            let init = CustomEventInit::from_js(init, ctx)?;
+            (init.bubbles, init.cancelable, init.composed, init.detail)
+        } else {
+            let init = EventInit::from_js(init, ctx)?;
+            (init.bubbles, init.cancelable, init.composed, Value::Null)
+        };
     let rt = runtime(ctx);
     let stamp = if iface == I::Event {
         rt.page.clock.now()
@@ -2881,6 +3089,10 @@ fn fast_char_data_setter(node_value: bool, original: NativeFunctionPointer) -> N
                 {
                     let mut dom = page.dom.borrow_mut();
                     if dom.contains(id) {
+                        // No character-data write is observable for the same
+                        // value once ranges, mutation observers and script/style
+                        // parents have been excluded. Preserve the DOM stamp so
+                        // cached queries and layout remain current.
                         let special_parent = dom.parent(id).is_some_and(|p| {
                             dom.element(p).is_some_and(|e| {
                                 (e.is_html() && matches!(&*e.name.local, "style" | "script"))
@@ -2893,6 +3105,15 @@ fn fast_char_data_setter(node_value: bool, original: NativeFunctionPointer) -> N
                                 catpaw_dom::NodeKind::Text(_)
                                 | catpaw_dom::NodeKind::Comment(_)
                                 | catpaw_dom::NodeKind::ProcessingInstruction { .. } => {
+                                    if let Some(text) = dom.node(id).as_text()
+                                        && val.with_string(|value| {
+                                            value.as_str().as_latin1().is_some_and(|v| {
+                                                v.is_ascii() && v == text.as_bytes()
+                                            })
+                                        }) == Some(true)
+                                    {
+                                        return Ok(JsValue::undefined());
+                                    }
                                     match dom.get_mut(id).map(|n| &mut n.kind) {
                                         Some(
                                             catpaw_dom::NodeKind::Text(s)
@@ -3067,11 +3288,19 @@ fn fast_class_name_getter(original: NativeFunctionPointer) -> NativeFunction {
 #[inline]
 fn primitive_string(value: &JsValue) -> Option<String> {
     value
-        .with_string(JsString::to_std_string_lossy)
+        .with_string(|s| {
+            if let Some(bytes) = s.as_str().as_latin1()
+                && bytes.is_ascii()
+            {
+                return std::str::from_utf8(bytes).expect("ASCII").to_owned();
+            }
+            s.to_std_string_lossy()
+        })
         .or_else(|| value.as_i32().map(|n| n.to_string()))
 }
 
 /// No script, form, resource, template, shadow, or document-name hooks.
+#[inline]
 fn plain_element(el: &catpaw_dom::ElementData) -> bool {
     el.is_html()
         && el.shadow_root.is_none()
@@ -3169,6 +3398,7 @@ fn set_simple_attribute(this: &JsValue, args: &[JsValue], ctx: &Context) -> Opti
 
 /// The insertion hook resets ancestor selects even for a plain text
 /// child. Template contents and shadow trees have additional host edges.
+#[inline]
 fn plain_parent(dom: &catpaw_dom::Dom, parent: NodeId) -> bool {
     if dom.get(parent).is_some_and(|node| {
         matches!(
@@ -3193,6 +3423,7 @@ fn plain_parent(dom: &catpaw_dom::Dom, parent: NodeId) -> bool {
 /// Check small, detached subtrees without allocating an insertion list.
 /// The caller rules out cycles by comparing the parent's light tree root.
 /// Don't walk an arbitrarily large tree just to discover a special node.
+#[inline]
 fn plain_child(dom: &catpaw_dom::Dom, child: NodeId, owner: NodeId) -> bool {
     use catpaw_dom::NodeKind;
     let Some(node) = dom.get(child) else {
@@ -3205,7 +3436,10 @@ fn plain_child(dom: &catpaw_dom::Dom, child: NodeId, owner: NodeId) -> bool {
         NodeKind::Text(_) => !node.cdata,
         NodeKind::Comment(_) => true,
         NodeKind::Element(el) => {
-            plain_element(el) && !el.has_attr("style") && !el.has_attr("autofocus")
+            plain_element(el)
+                && !el.attrs.iter().any(|attr| {
+                    attr.name.ns.is_empty() && matches!(&*attr.name.local, "style" | "autofocus")
+                })
         }
         _ => false,
     }
@@ -3230,7 +3464,9 @@ fn tree_operation(
         generated::{ChildNodeImpl, NodeImpl},
     };
     let rt = &ctx.get_data::<RuntimeHandle>()?.0;
-    if !simple_dom(&rt.page) {
+    // remove_light_child already checks ranges, observers and custom
+    // elements. Do not repeat those checks before the removal.
+    if matches!(op, TreeOp::Append | TreeOp::Insert) && !simple_dom(&rt.page) {
         return None;
     }
     let (parent, child) = {
@@ -3286,12 +3522,18 @@ fn tree_operation(
             {
                 return None;
             }
-            if !plain_child(&dom, child, owner)
-                || (dom.has_children(child)
-                    && !dom
-                        .descendants(child)
-                        .enumerate()
-                        .all(|(i, id)| i < 15 && plain_child(&dom, id, owner)))
+            if !plain_child(&dom, child, owner) {
+                return None;
+            }
+            if let Some(first) = dom.first_child(child)
+                && !(dom.last_child(child) == Some(first)
+                    && dom.node(first).is_text()
+                    && !dom.node(first).cdata
+                    && dom.owner_document(first) == owner)
+                && !dom
+                    .descendants(child)
+                    .enumerate()
+                    .all(|(i, id)| i < 15 && plain_child(&dom, id, owner))
             {
                 return None;
             }
@@ -3301,7 +3543,11 @@ fn tree_operation(
                     return None;
                 }
             } else {
-                dom.insert_before(parent, child, reference);
+                if reference.is_none() {
+                    dom.append_child(parent, child);
+                } else {
+                    dom.insert_before(parent, child, reference);
+                }
                 if adopting {
                     drop(dom);
                     rt.page.adopt_template_child(child, owner, document);
@@ -3317,6 +3563,9 @@ fn tree_operation(
         } else {
             JsValue::undefined()
         }));
+    }
+    if !simple_dom(&rt.page) {
+        return None;
     }
     let result = if matches!(op, TreeOp::RemoveChild) {
         with_cx(ctx, |cx| <Web as NodeImpl>::remove_child(cx, parent, child))
@@ -5200,6 +5449,44 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
                     .configurable(true)
                     .build(),
             );
+            continue;
+        }
+        if matches!(
+            (def.id, attr.name),
+            (I::Event, "target") | (I::CustomEvent, "detail")
+        ) {
+            let original = attr.getter;
+            let detail = def.id == I::CustomEvent;
+            let get = NativeFunction::from_copy_closure(move |this, args, ctx| {
+                if let Some(Native::Object(id, iface)) = this.with_object(direct_native).flatten()
+                    && matches!(iface, I::Event | I::CustomEvent)
+                    && let Some(handle) = ctx.get_data::<RuntimeHandle>()
+                {
+                    let rt = &handle.0;
+                    if detail && iface == I::CustomEvent {
+                        if let Some(Some(n)) =
+                            rt.page
+                                .try_with::<catpaw_web::events::Event, _>(id, |event| match &event
+                                    .detail
+                                {
+                                    Value::Number(n) => Some(*n),
+                                    _ => None,
+                                })
+                        {
+                            return Ok(n.into());
+                        }
+                    } else if !detail
+                        && let Some(Some(EventTargetRef::Node(node))) =
+                            rt.page
+                                .try_with::<catpaw_web::events::Event, _>(id, |event| event.target)
+                        && let Some(slot) = rt.nodes.borrow().get(node)
+                    {
+                        return Ok(slot.wrapper.clone().into());
+                    }
+                }
+                original(this, args, ctx)
+            });
+            define_attr_pair(ctx, member_holder, attr, true, get, None);
             continue;
         }
         if def.id == I::Node && attr.name == "textContent" {
@@ -7368,6 +7655,7 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
     ) {
         // Lazy IDL setup must use the realm's original descriptor functions,
         // even if the page has installed its own Object.defineProperty.
+        runtime(ctx).ensure_prelude(ctx)?;
         let descriptors = runtime(ctx)
             .prelude
             .borrow()
@@ -7393,6 +7681,7 @@ mod typed;
 /// property descriptors and user overrides remain untouched.
 fn editing_api(ctx: &mut Context) -> JsResult<JsObject> {
     let rt = runtime(ctx);
+    rt.ensure_prelude(ctx)?;
     let factory = {
         let prelude = rt.prelude.borrow();
         let prelude = prelude
@@ -7820,19 +8109,18 @@ fn frame_bindings(
     let old = ctx.enter_realm(realm);
     let result = (|| -> JsResult<FrameBindings> {
         let global = ctx.global_object();
-        let exports = boa_engine::Script::parse_host_expression(crate::PRELUDE, None, ctx)?
-            .evaluate(ctx)?
-            .as_object()
-            .ok_or_else(|| type_error("Missing frame bindings"))?;
-        let dom_exception = exports
-            .get(js_string!("DOMException"), ctx)?
-            .as_object()
-            .ok_or_else(|| type_error("Missing frame DOMException"))?;
-        let quota_error = exports
-            .get(js_string!("QuotaExceededError"), ctx)?
-            .as_object()
-            .ok_or_else(|| type_error("Missing frame QuotaExceededError"))?;
-        install_exceptions(ctx, &dom_exception, &quota_error)?;
+        let inputs = prelude_inputs(ctx)?;
+        let Prelude {
+            dom_exception,
+            quota_error,
+            ..
+        } = build_prelude(ctx, &inputs)?;
+        for (key, ctor) in [
+            ("DOMException", &dom_exception),
+            ("QuotaExceededError", &quota_error),
+        ] {
+            global.insert_property(intern_str(key), hidden_descriptor(ctor.clone()));
+        }
         Ok(FrameBindings {
             global,
             dom_exception,
@@ -9576,6 +9864,16 @@ fn eval_lazy_builtin(ctx: &mut Context, key: &'static str) -> JsResult<JsValue> 
         return Ok(value);
     }
     let value = match key {
+            "DOMException" | "QuotaExceededError" => {
+                rt.ensure_prelude(ctx)?;
+                let prelude = rt.prelude.borrow();
+                let p = prelude.as_ref().ok_or_else(illegal_invocation)?;
+                if key == "DOMException" {
+                    p.dom_exception.clone().into()
+                } else {
+                    p.quota_error.clone().into()
+                }
+            }
             key if key == "scheduler" || TASK_TYPES.contains(&key) => {
                 return scheduling_api(ctx, key);
             }
@@ -10061,6 +10359,8 @@ impl LazyGlobalTable {
             );
         }
         for name in [
+            "DOMException",
+            "QuotaExceededError",
             "URLPattern",
             "NodeFilter",
             "BeforeUnloadEvent",
@@ -10465,6 +10765,71 @@ pub(crate) fn describe_native(obj: &JsObject, ctx: &mut Context) -> Option<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_page() -> crate::BoaPage {
+        let url = url::Url::parse("https://example.org/").unwrap();
+        crate::BoaPage::new(Rc::new(PageState::new(url, Default::default()))).unwrap()
+    }
+
+    #[test]
+    fn evaluation_has_an_independent_private_bridge() {
+        let mut page = test_page();
+        page.eval("globalThis.eval = JSON.stringify = Promise.resolve = null;")
+            .unwrap();
+        page.eval_json("42").unwrap();
+        assert!(page.runtime().evaluator.borrow().is_some());
+        assert!(page.runtime().prelude.borrow().is_none());
+    }
+
+    #[test]
+    fn lazy_exceptions_use_realm_intrinsics_and_preserve_deleted_globals() {
+        let mut page = test_page();
+        page.eval(
+            r#"
+                WeakMap.prototype.get = WeakMap.prototype.set = null;
+                globalThis.WeakMap = globalThis.Error = globalThis.String = null;
+                globalThis.Reflect = null;
+                Object.hasOwn = null;
+            "#,
+        )
+        .unwrap();
+        assert!(page.runtime().prelude.borrow().is_none());
+        let result = page.eval(
+            r#"
+                const Original = DOMException;
+                const error = new QuotaExceededError("test", {quota: 13});
+                delete globalThis.DOMException;
+                error instanceof Original && error.code === 22 && error.quota === 13 &&
+                    new Original("x", "SyntaxError").code === 12 &&
+                    new Original("y", "toString").code === 0 &&
+                    !("DOMException" in globalThis)
+            "#,
+        ).unwrap();
+        assert!(matches!(result, Value::Bool(true)));
+    }
+
+    #[test]
+    fn event_init_observes_inheritance_getter_order_and_detail_identity() {
+        let mut page = test_page();
+        let result = page.eval(
+            r#"
+                Object.prototype.bubbles = true;
+                const detail = {};
+                const plain = new CustomEvent("plain", {detail});
+                let order = "";
+                const event = new CustomEvent("observed", {
+                    get bubbles() { order += "b"; return false; },
+                    get cancelable() { order += "c"; return true; },
+                    get composed() { order += "m"; return false; },
+                    get detail() { order += "d"; return 3; }
+                });
+                plain.bubbles && plain.detail === detail &&
+                    order === "bcmd" && !event.bubbles && event.cancelable &&
+                    !event.composed && event.detail === 3
+            "#,
+        ).unwrap();
+        assert!(matches!(result, Value::Bool(true)));
+    }
 
     #[test]
     fn recognises_array_indices() {
