@@ -29,8 +29,7 @@ mod generated;
 mod inline;
 mod motion;
 mod nested_text;
-mod node_table;
-use node_table::NodeTable;
+use catpaw_dom::NodeTable;
 pub mod projection;
 mod query;
 mod reuse;
@@ -295,6 +294,7 @@ pub struct LayoutTree {
     /// Short text runs from one removal batch, eligible for the next
     /// insertion into the same container. Never retains detached boxes.
     removed_text: Option<(BoxId, Box<inline::ShapedCache>)>,
+    previous_heights: Option<Box<flow_text::HeightLayout>>,
 }
 
 /// What a tree built with [`LayoutTree::rebuild`] took from the last one.
@@ -452,6 +452,7 @@ impl LayoutTree {
             reused: Reused::default(),
             fingerprints_current: false,
             removed_text: None,
+            previous_heights: None,
         };
         construct::build(
             &mut tree,

@@ -107,7 +107,7 @@ pub(crate) fn is_nameable(dom: &Dom, node: NodeId) -> bool {
 
 /// Whether the subtree at `node` holds a nameable element.
 pub(crate) fn has_nameable(dom: &Dom, node: NodeId) -> bool {
-    dom.traverse(node).any(|n| is_nameable(dom, n))
+    dom.may_have_named_elements() && dom.traverse(node).any(|n| is_nameable(dom, n))
 }
 
 /// An `embed` or `object` is exposed unless an `object` contains it; an
@@ -194,15 +194,15 @@ pub(crate) struct DocumentNames {
 }
 
 /// Only the current document uses the indexed named-property list.
-/// A stale or unbuilt index must perform the original named lookup.
+/// Before a nameable tag exists even an unbuilt index is known empty.
 pub fn known_unnamed_document(page: &crate::page::PageState, document: NodeId) -> bool {
     let names = &page.document_names;
-    names.built_for.get() == Some(names.version.get())
-        && names.names.borrow().is_empty()
-        && page
-            .dom
-            .try_borrow()
-            .is_ok_and(|dom| dom.document() == document)
+    page.dom.try_borrow().is_ok_and(|dom| {
+        dom.document() == document
+            && (!dom.may_have_named_elements()
+                || names.built_for.get() == Some(names.version.get())
+                    && names.names.borrow().is_empty())
+    })
 }
 
 impl DocumentNames {

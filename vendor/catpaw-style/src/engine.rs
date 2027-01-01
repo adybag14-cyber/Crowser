@@ -1386,7 +1386,7 @@ pub(crate) fn element_state(dom: &Dom, id: NodeId) -> ElementState {
     if el.focus_within {
         state.insert(ElementState::FOCUS_WITHIN);
     }
-    if el.has_attr("open") && matches!(local, "details" | "dialog") {
+    if matches!(local, "details" | "dialog") && el.has_attr("open") {
         state.insert(ElementState::OPEN);
     }
     if matches!(local, "a" | "area" | "link") && el.has_attr("href") {

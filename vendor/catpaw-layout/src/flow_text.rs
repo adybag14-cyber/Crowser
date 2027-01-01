@@ -9,6 +9,39 @@ use std::collections::HashSet;
 use style::servo_arc::Arc;
 use style::values::specified::box_::DisplayInside;
 
+/// One previous layout for toggles between two sets of definite leaf
+/// heights. The normal style, DOM and layout validation still runs on
+/// every change. Never infer positions, overflow or collapsed margins.
+pub(super) struct HeightLayout {
+    version: u64,
+    changes: Vec<(super::BoxId, f32, f32)>,
+    boxes: Vec<(super::BoxId, taffy::Layout)>,
+}
+
+fn height_change(
+    b: &super::LayoutBox,
+    next: &style::properties::ComputedValues,
+) -> Option<(f32, f32)> {
+    use style::values::computed::Size;
+    let before = b.style.get_position();
+    let after = next.get_position();
+    if b.kind != BoxKind::InlineRoot
+        || !b.children.is_empty()
+        || before.width != after.width
+        || before.min_width != after.min_width
+        || before.max_width != after.max_width
+        || before.min_height != after.min_height
+        || before.max_height != after.max_height
+    {
+        return None;
+    }
+    let (Size::LengthPercentage(a), Size::LengthPercentage(b)) = (&before.height, &after.height)
+    else {
+        return None;
+    };
+    Some((a.0.to_length()?.px(), b.0.to_length()?.px()))
+}
+
 impl LayoutTree {
     /// Keep block identities for text edits and changes to a block's
     /// child list. The page checks stylesheet and scroll generations
@@ -328,6 +361,9 @@ impl LayoutTree {
         let mut compared = [None; 4];
         let mut cursor = 0;
         let mut geometry = false;
+        // Bound the extra storage, and only snapshot broad restyles.
+        let mut heights = (self.boxes.len() <= 4096 && nodes.len() >= 32)
+            .then(|| Vec::with_capacity(nodes.len()));
         for node in nodes {
             if !dom.contains(node) {
                 return false;
@@ -376,6 +412,13 @@ impl LayoutTree {
                     resize
                 };
                 geometry |= resize;
+                if resize && let Some(changes) = &mut heights {
+                    if let Some((old, new)) = height_change(b, &style) {
+                        changes.push((id, old, new));
+                    } else {
+                        heights = None;
+                    }
+                }
                 updates.push((id, style));
             }
         }
@@ -412,11 +455,48 @@ impl LayoutTree {
         {
             return false;
         }
+        // All styles are compatible except for the dimensions checked
+        // above and background color. Require exactly the inverse set of
+        // height changes on the same boxes and consecutive DOM revisions.
+        let previous = self.previous_heights.take();
+        let mut restored = false;
+        if let Some(changes) = heights.filter(|c| c.len() >= 32) {
+            let mut boxes = previous
+                .filter(|last| {
+                    last.version == since
+                        && last.changes.len() == changes.len()
+                        && last
+                            .changes
+                            .iter()
+                            .zip(&changes)
+                            .all(|(&(id, a, b), &change)| change == (id, b, a))
+                        && last.boxes.len() == self.boxes.len()
+                        && last.boxes.iter().map(|&(id, _)| id).eq(self.boxes.keys())
+                })
+                .map(|last| last.boxes);
+            if let Some(saved) = &mut boxes {
+                for ((_, geometry), b) in saved.iter_mut().zip(self.boxes.values_mut()) {
+                    std::mem::swap(geometry, &mut b.layout);
+                    b.transplanted = false;
+                    b.cache.clear();
+                    if let Some(text) = &mut b.inline {
+                        text.flow_input = None;
+                    }
+                }
+                restored = true;
+            }
+            self.previous_heights = Some(Box::new(HeightLayout {
+                version: dom.version(),
+                changes,
+                boxes: boxes
+                    .unwrap_or_else(|| self.boxes.iter().map(|(id, b)| (id, b.layout)).collect()),
+            }));
+        }
         let mut cleared_parent = None;
         for (id, style) in updates {
             let b = &mut self.boxes[id];
             let previous = std::mem::replace(&mut b.style, style);
-            if geometry {
+            if geometry && !restored {
                 b.transplanted = false;
                 b.update_size_cache(&previous);
                 // No layout runs between these assignments. A second
@@ -443,7 +523,11 @@ impl LayoutTree {
         }
         self.fingerprints_current = false;
         if geometry {
-            crate::tree::perform_layout(self);
+            if restored {
+                reused.laid_out = self.boxes.len();
+            } else {
+                crate::tree::perform_layout(self);
+            }
             crate::query::place(self);
         } else {
             reused.laid_out = self.boxes.len();
@@ -453,6 +537,11 @@ impl LayoutTree {
             .values()
             .filter(|b| b.inline.as_ref().is_some_and(|i| i.kept_lines))
             .count();
+        // A change in wrapping, line metrics or text placement prevents
+        // geometry-only reuse, even when both heights were definite.
+        if reused.kept_lines != reused.shaped {
+            self.previous_heights = None;
+        }
         self.reused = reused;
         true
     }

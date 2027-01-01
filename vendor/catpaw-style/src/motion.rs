@@ -65,11 +65,17 @@ fn serialize_frames(
 }
 
 impl StyleEngine {
+    /// A negative answer lets disconnected fragment transfers avoid a
+    /// removal check on every child when no animation sets exist.
+    pub fn has_effect_sets(&self) -> bool {
+        !self.animations.sets.read().is_empty()
+    }
+
     /// Ordinary removal interrupts CSS effects even if script inserts
     /// the same subtree again before the next style flush. Atomic moves
     /// deliberately bypass the DOM removal steps.
     pub fn detach_css_effects(&mut self, dom: &Dom, root: NodeId) {
-        if self.animations.sets.read().is_empty() {
+        if !self.has_effect_sets() {
             return;
         }
         let mut sets = self.animations.sets.write();

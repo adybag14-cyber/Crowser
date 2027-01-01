@@ -664,6 +664,9 @@ fn load(
     config.history_before = placement.history.0;
     config.history_after = placement.history.1;
     let state = PageState::new(info.url.clone(), config);
+    if !html.is_empty() {
+        state.dom.borrow_mut().reserve_for_input(html.as_bytes());
+    }
     let state = placement
         .tree
         .borrow_mut()

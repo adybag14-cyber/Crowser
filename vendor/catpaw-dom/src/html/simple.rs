@@ -49,7 +49,7 @@ fn scan(mut input: &str) -> Option<Vec<Item<'_>>> {
     if input.bytes().any(|b| matches!(b, b'&' | b'\r' | 0)) {
         return None;
     }
-    let mut items = Vec::with_capacity((input.len() / 12).min(8192));
+    let mut items = Vec::with_capacity((input.len() / 7).min(8192));
     let mut open = Vec::new();
     let mut active = 0;
     while !input.is_empty() {
@@ -123,6 +123,9 @@ fn scan(mut input: &str) -> Option<Vec<Item<'_>>> {
             if value.contains('<') {
                 return None;
             }
+            if attributes.is_empty() {
+                attributes.reserve_exact(2);
+            }
             attributes.push(Attr::html(key, value));
             input = tail;
         }
@@ -154,12 +157,12 @@ pub(super) fn parse(dom: &mut Dom, source: &str, context: NodeId) -> Option<Node
                 );
                 data.script_force_async = false;
                 let child = dom.create(NodeKind::Element(data));
-                dom.append_child(parents[depth], child);
+                dom.append_fragment_child(parents[depth], child, root);
                 parents[depth + 1] = child;
             }
             Item::Text(depth, text) => {
                 let child = dom.create_text(text);
-                dom.append_child(parents[depth], child);
+                dom.append_fragment_child(parents[depth], child, root);
             }
         }
     }

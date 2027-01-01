@@ -317,6 +317,42 @@ struct NodeReads {
     text: Option<JsValue>,
 }
 
+/// Read directly from borrowed DOM strings on a cache miss. Lowercase,
+/// unprefixed ASCII names need no HTML case folding or prefix assembly.
+/// A prefixless namespaced attribute is visible to getAttribute too.
+fn borrowed_dom_read(
+    dom: &catpaw_dom::Dom,
+    id: NodeId,
+    name: Option<&JsString>,
+) -> Option<JsValue> {
+    use catpaw_dom::NodeKind;
+    if let Some(name) = name {
+        let key = name.as_str();
+        let bytes = key.as_latin1()?;
+        if !bytes.is_ascii() || bytes.iter().any(|b| b.is_ascii_uppercase() || *b == b':') {
+            return None;
+        }
+        let attr = dom
+            .element(id)?
+            .attrs
+            .iter()
+            .find(|attr| attr.name.prefix.is_none() && attr.name.local.as_bytes() == bytes);
+        return Some(attr.map_or_else(JsValue::null, |a| JsString::from(a.value.as_str()).into()));
+    }
+    let node = dom.get(id)?;
+    let data = match &node.kind {
+        NodeKind::Text(s) | NodeKind::Comment(s) => s.as_str(),
+        NodeKind::ProcessingInstruction { data, .. } => data.as_str(),
+        NodeKind::Element(_) | NodeKind::DocumentFragment(_) => match node.first_child() {
+            None => "",
+            Some(child) if node.last_child() == Some(child) => dom.node(child).as_text()?,
+            _ => return None,
+        },
+        NodeKind::Document(_) | NodeKind::Doctype(_) => return Some(JsValue::null()),
+    };
+    Some(JsString::from(data).into())
+}
+
 fn dom_read(original: NativeFunctionPointer, attribute: bool) -> NativeFunction {
     NativeFunction::from_copy_closure(move |this, args, ctx| {
         let Some(Native::Node(id, iface)) = this.with_object(direct_native).flatten() else {
@@ -367,7 +403,11 @@ fn dom_read(original: NativeFunctionPointer, attribute: bool) -> NativeFunction 
         } else {
             None
         };
-        let value = original(this, args, ctx)?;
+        let direct = borrowed_dom_read(&rt.page.dom.borrow(), id, name.as_ref());
+        let value = match direct {
+            Some(value) => value,
+            None => original(this, args, ctx)?,
+        };
         if (value.is_null() || value.with_string(|s| s.len() <= 256) == Some(true))
             && version == rt.page.dom.borrow().version()
         {
@@ -413,7 +453,7 @@ pub struct Runtime {
     resolving_globals: RefCell<Vec<JsString>>,
     // Engine-assigned numeric IDs. Keep the randomized maps for
     // arbitrary names and other strings supplied by page scripts.
-    nodes: RefCell<rustc_hash::FxHashMap<NodeId, NodeSlot>>,
+    nodes: RefCell<catpaw_dom::NodeTable<NodeSlot>>,
     objects: RefCell<rustc_hash::FxHashMap<ObjectId, ObjectSlot>>,
     window_cache: RefCell<SameObjectCache>,
     /// `WeakRef` and `WeakRef.prototype.deref`, captured at startup.
@@ -797,7 +837,7 @@ impl Runtime {
 
     /// The wrapper of a node, created on first use.
     pub fn wrap_node(&self, id: NodeId, ctx: &mut Context) -> JsValue {
-        if let Some(slot) = self.nodes.borrow().get(&id) {
+        if let Some(slot) = self.nodes.borrow().get(id) {
             return slot.wrapper.clone().into();
         }
         let iface = {
@@ -1183,7 +1223,7 @@ impl Runtime {
         };
         let protos = self.protos.borrow();
         let before = nodes.len();
-        nodes.retain(|&id, slot| {
+        nodes.retain(|id, slot| {
             // A later wrapper sweep can reach an entire batch of packed
             // subtrees. Inspect their element data in place. Recreating every
             // page simply to discard a wrapper defeats the storage savings.
@@ -1281,11 +1321,7 @@ impl Runtime {
             None => Native::Window,
         };
         match native {
-            Native::Node(id, _) => self
-                .nodes
-                .borrow_mut()
-                .get_mut(&id)
-                .map(|s| f(&mut s.cache)),
+            Native::Node(id, _) => self.nodes.borrow_mut().get_mut(id).map(|s| f(&mut s.cache)),
             Native::Object(id, _) => self
                 .objects
                 .borrow_mut()
@@ -2406,15 +2442,13 @@ pub(crate) fn fast_node_link(id: NodeId, name: &str, ctx: &mut Context) -> JsRes
         };
         let rt = &handle.0;
         let dom = rt.page.dom.borrow();
-        if !dom.contains(id) {
-            return Err(illegal_invocation());
-        }
+        let node = dom.get(id).ok_or_else(illegal_invocation)?;
         let target = match name {
-            "firstChild" => dom.first_child(id),
-            "lastChild" => dom.last_child(id),
-            "nextSibling" => dom.next_sibling(id),
-            "previousSibling" => dom.prev_sibling(id),
-            "parentNode" => dom.parent(id),
+            "firstChild" => node.first_child(),
+            "lastChild" => node.last_child(),
+            "nextSibling" => node.next_sibling(),
+            "previousSibling" => node.prev_sibling(),
+            "parentNode" => node.parent(),
             "parentElement" => dom.parent_element(id),
             "firstElementChild" => dom.child_elements(id).next(),
             "lastElementChild" => {
@@ -2452,7 +2486,7 @@ pub(crate) fn fast_node_link(id: NodeId, name: &str, ctx: &mut Context) -> JsRes
         let Some(target) = target else {
             return Ok(JsValue::null());
         };
-        if let Some(slot) = rt.nodes.borrow().get(&target) {
+        if let Some(slot) = rt.nodes.borrow().get(target) {
             return Ok(slot.wrapper.clone().into());
         }
         target
@@ -2596,8 +2630,8 @@ fn simple_dom(page: &PageState) -> bool {
 fn local_node(rt: &Runtime, value: &JsValue, iface: I) -> Option<NodeId> {
     value.with_object(|object| {
         let node = object.downcast_ref::<NodeWrapper>()?;
-        if !node.iface.is_a(iface)
-            || !JsObject::equals(object, &rt.nodes.borrow().get(&node.id)?.wrapper)
+        if (iface != I::Node && !node.iface.is_a(iface))
+            || !JsObject::equals(object, &rt.nodes.borrow().get(node.id)?.wrapper)
         {
             return None;
         }
@@ -2633,7 +2667,7 @@ fn create_node(
             || !this.with_object(|o| {
                 rt.nodes
                     .borrow()
-                    .get(&doc)
+                    .get(doc)
                     .is_some_and(|slot| JsObject::equals(&slot.wrapper, o))
             })?
         {
@@ -2644,14 +2678,10 @@ fn create_node(
                 dom.create_fragment(FragmentKind::Plain),
                 I::DocumentFragment,
             ),
-            (CreateNode::Text, [data]) => (
-                dom.create_text(data.with_string(JsString::to_std_string_lossy)?),
-                I::Text,
-            ),
-            (CreateNode::Comment, [data]) => (
-                dom.create_comment(data.with_string(JsString::to_std_string_lossy)?),
-                I::Comment,
-            ),
+            (CreateNode::Text, [data]) => (dom.create_text(primitive_string(data)?), I::Text),
+            (CreateNode::Comment, [data]) => {
+                (dom.create_comment(primitive_string(data)?), I::Comment)
+            }
             (CreateNode::Element, [tag]) => {
                 let node = tag.with_string(|s| {
                     let tag = s.as_str();
@@ -2694,6 +2724,15 @@ fn fast_class_name_getter(original: NativeFunctionPointer) -> NativeFunction {
         }
         original(this, args, ctx)
     })
+}
+
+/// Integer DOMStrings have the same decimal representation in JS and
+/// Rust. All other conversions (including objects) stay in Web IDL.
+#[inline]
+fn primitive_string(value: &JsValue) -> Option<String> {
+    value
+        .with_string(JsString::to_std_string_lossy)
+        .or_else(|| value.as_i32().map(|n| n.to_string()))
 }
 
 /// No script, form, resource, template, shadow, or document-name hooks.
@@ -2745,7 +2784,7 @@ fn plain_element(el: &catpaw_dom::ElementData) -> bool {
 fn set_simple_attribute(this: &JsValue, args: &[JsValue], ctx: &Context) -> Option<()> {
     let [key, input] = args else { return None };
     let rt = &ctx.get_data::<RuntimeHandle>()?.0;
-    if !simple_dom(&rt.page) || !input.is_string() {
+    if !simple_dom(&rt.page) {
         return None;
     }
     let id = local_node(rt, this, I::Element)?;
@@ -2780,7 +2819,7 @@ fn set_simple_attribute(this: &JsValue, args: &[JsValue], ctx: &Context) -> Opti
         if index.is_some_and(|i| !element.attrs[i].name.ns.is_empty()) {
             return None;
         }
-        let value = input.with_string(JsString::to_std_string_lossy)?;
+        let value = primitive_string(input)?;
         // element_mut records Change::Data and invalidates versioned reads.
         let element = dom.element_mut(id)?;
         if let Some(i) = index {
@@ -2795,20 +2834,29 @@ fn set_simple_attribute(this: &JsValue, args: &[JsValue], ctx: &Context) -> Opti
 /// The insertion hook resets ancestor selects even for a plain text
 /// child. Template contents and shadow trees have additional host edges.
 fn plain_parent(dom: &catpaw_dom::Dom, parent: NodeId) -> bool {
+    if dom.get(parent).is_some_and(|node| {
+        matches!(
+            node.kind,
+            catpaw_dom::NodeKind::DocumentFragment(catpaw_dom::FragmentKind::Plain)
+        )
+    }) {
+        return dom.owner_document(parent) == dom.document();
+    }
     dom.element(parent).is_some_and(plain_element)
         && dom.owner_document(parent) == dom.document()
         && !matches!(
             dom.kind(dom.root_of(parent)),
             catpaw_dom::NodeKind::DocumentFragment(_)
         )
-        && (!dom.has_form_controls()
+        && (!dom.has_select()
             || !dom
                 .ancestors(parent)
                 .any(|n| dom.is_html_element(n, "select")))
 }
 
-/// A leaf or a single text child cannot contain the proposed parent or
-/// hide a descendant with insertion hooks. Style can require a CSP check.
+/// Check small, detached subtrees without allocating an insertion list.
+/// The caller rules out cycles by comparing the parent's light tree root.
+/// Don't walk an arbitrarily large tree just to discover a special node.
 fn plain_child(dom: &catpaw_dom::Dom, child: NodeId) -> bool {
     use catpaw_dom::NodeKind;
     let Some(node) = dom.get(child) else {
@@ -2821,12 +2869,7 @@ fn plain_child(dom: &catpaw_dom::Dom, child: NodeId) -> bool {
         NodeKind::Text(_) => !node.cdata,
         NodeKind::Comment(_) => true,
         NodeKind::Element(el) => {
-            plain_element(el)
-                && !el.has_attr("style")
-                && !el.has_attr("autofocus")
-                && dom
-                    .first_child(child)
-                    .is_none_or(|n| dom.last_child(child) == Some(n) && dom.node(n).is_text())
+            plain_element(el) && !el.has_attr("style") && !el.has_attr("autofocus")
         }
         _ => false,
     }
@@ -2883,21 +2926,25 @@ fn tree_operation(
             }
             _ => return None,
         };
-        if parent == child || !plain_parent(&dom, parent) || !plain_child(&dom, child) {
-            return None;
-        }
         if matches!(op, TreeOp::Append | TreeOp::Insert) {
-            // Reparenting runs removal steps even within the same parent.
-            // Leave moves, invalid references and all adoption to pre_insert.
-            if dom.parent(child).is_some()
+            // An ancestor through a template or shadow root would require
+            // one of those hosts in the subtree, excluded by plain_child.
+            if !plain_parent(&dom, parent)
+                || !dom.contains(child)
+                || dom.parent(child).is_some()
+                || dom.root_of(parent) == child
                 || reference.is_some_and(|r| !dom.contains(r) || dom.parent(r) != Some(parent))
+                || !dom
+                    .traverse(child)
+                    .enumerate()
+                    .all(|(i, id)| i < 16 && plain_child(&dom, id))
             {
                 return None;
             }
             dom.insert_before(parent, child, reference);
             return Some(Ok(args[0].clone()));
         }
-        if dom.parent(child) != Some(parent) {
+        if !dom.contains(child) || dom.parent(child) != Some(parent) {
             return None;
         }
         (parent, child)
@@ -2939,7 +2986,7 @@ fn set_simple_text(
         let text = if value.is_null_or_undefined() {
             String::new()
         } else {
-            value.with_string(JsString::to_std_string_lossy)?
+            primitive_string(value)?
         };
         if first.is_none() {
             if !text.is_empty() {
@@ -3202,14 +3249,14 @@ fn collection_next(target: &JsObject, index: u32, ctx: &Context) -> Option<Optio
         return None;
     }
     let length: PropertyKey = js_string!("length").into();
-    let rt = runtime(ctx);
+    let rt = &ctx.get_data::<RuntimeHandle>()?.0;
     if rt.exotic(iface)?.override_builtins {
         return None;
     }
     {
         let target = target.borrow();
-        if target.properties().get(&length).is_some()
-            || target.properties().get(&index.into()).is_some()
+        if target.properties().contains_key(&length)
+            || target.properties().contains_key(&index.into())
         {
             return None;
         }
@@ -3231,7 +3278,7 @@ fn collection_next(target: &JsObject, index: u32, ctx: &Context) -> Option<Optio
     let Some(node) = catpaw_web::cached_list_entry(&rt.page, id, iface, index)? else {
         return Some(None);
     };
-    let value = rt.nodes.borrow().get(&node)?.wrapper.clone();
+    let value = rt.nodes.borrow().get(node)?.wrapper.clone();
     Some(Some(value.into()))
 }
 
@@ -3296,7 +3343,27 @@ fn legacy_lookup(
         let wrapper = target.downcast_ref::<ObjectWrapper>()?;
         (Handle::Object(wrapper.id), wrapper.iface)
     };
-    let def = runtime(ctx).exotic(iface)?;
+    let rt = &ctx.get_data::<RuntimeHandle>()?.0;
+    let def = rt.exotic(iface)?;
+    if iface == I::DOMStringMap
+        && def.override_builtins
+        && let PropertyKey::String(key) = key
+        && let Some(bytes) = key.as_str().as_latin1()
+        && bytes.iter().all(u8::is_ascii_lowercase)
+    {
+        // These keys map verbatim to the suffix of a null-namespace
+        // data-* attribute. Keep the live proxy and its normal miss path.
+        let node = rt
+            .page
+            .try_with::<catpaw_web::element::StringMapObject, _>(handle.object(), |map| {
+                map.element
+            })?;
+        let dom = rt.page.dom.borrow();
+        let attr = dom.element(node)?.attrs.iter().find(|a| {
+            a.name.ns.is_empty() && a.name.local.as_bytes().strip_prefix(b"data-") == Some(bytes)
+        })?;
+        return Some(Ok(JsString::from(attr.value.as_str()).into()));
+    }
     if let PropertyKey::Index(index) = key
         && let Some(read) = def.indexed_get
     {
@@ -4372,17 +4439,18 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
         def.id,
         I::Window | I::Document | I::HTMLElement | I::SVGElement
     ) {
-        for name in [
-            "animationstart",
-            "animationend",
-            "animationiteration",
-            "animationcancel",
-            "transitionrun",
-            "transitionstart",
-            "transitionend",
-            "transitioncancel",
-            "contentvisibilityautostatechange",
+        for prop in [
+            "onanimationstart",
+            "onanimationend",
+            "onanimationiteration",
+            "onanimationcancel",
+            "ontransitionrun",
+            "ontransitionstart",
+            "ontransitionend",
+            "ontransitioncancel",
+            "oncontentvisibilityautostatechange",
         ] {
+            let name = &prop[2..];
             let get = NativeFunction::from_copy_closure(move |this, _, ctx| {
                 let owner = this_event_target(this, ctx)?;
                 let result = with_cx(ctx, |cx| catpaw_web::events::event_handler(cx, owner, name));
@@ -4397,10 +4465,10 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
                 ret(result, ctx)
             });
             member_holder.insert_property(
-                JsString::from(format!("on{name}")),
+                intern_str(prop),
                 PropertyDescriptor::builder()
-                    .get(function(ctx, get, &format!("get on{name}"), 0, false))
-                    .set(function(ctx, set, &format!("set on{name}"), 1, false))
+                    .get(function_js(ctx, get, intern_get(prop), 0, false))
+                    .set(function_js(ctx, set, intern_set(prop), 1, false))
                     .enumerable(true)
                     .configurable(true)
                     .build(),
@@ -4636,6 +4704,40 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
                     .configurable(true)
                     .build(),
             );
+            continue;
+        }
+        if matches!(
+            (def.id, attr.name),
+            (I::Event, "target") | (I::CustomEvent, "detail")
+        ) {
+            // Both are simple reads from the *current* dispatch state.
+            // Re-read on every access (retargeting and initCustomEvent).
+            let iface = def.id;
+            let original = attr.getter;
+            let read = NativeFunction::from_copy_closure(move |this, args, ctx| {
+                let Some(Native::Object(id, actual)) = this.with_object(direct_native).flatten()
+                else {
+                    return original(this, args, ctx);
+                };
+                if actual.is_a(iface)
+                    && let Some(handle) = ctx.get_data::<RuntimeHandle>()
+                {
+                    let page = &handle.0.page;
+                    if iface == I::Event {
+                        if let Some(target) =
+                            page.try_with::<catpaw_web::events::Event, _>(id, |event| event.target)
+                        {
+                            return target.into_js(ctx);
+                        }
+                    } else if let Some(detail) = page
+                        .try_with::<catpaw_web::events::Event, _>(id, |event| event.detail.clone())
+                    {
+                        return detail.into_js(ctx);
+                    }
+                }
+                original(this, args, ctx)
+            });
+            define_attr_getter(ctx, member_holder, attr, true, read);
             continue;
         }
         if def.id == I::Event && attr.name == "isTrusted" {

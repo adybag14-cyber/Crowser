@@ -7,15 +7,13 @@
 //! last layout's takes that one's shaped text ([`Shaped`]) instead of
 //! shaping it again.
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHasher};
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use crate::node_table::NodeTable;
-use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
-use catpaw_dom::{Dom, NodeId};
+use catpaw_dom::{Dom, NodeId, NodeTable};
 use catpaw_style::StyleEngine;
 use catpaw_text::parley;
 use catpaw_text::parley::style::{
@@ -416,7 +414,9 @@ impl Ops {
     }
 
     fn finish(&mut self) {
-        let mut hasher = DefaultHasher::new();
+        // The hash is only a bucket index. Rebinding checks the full
+        // record and all brush owners, including their generations.
+        let mut hasher = FxHasher::default();
         // Style identity is checked after looking up the text and node
         // sequence. A color or dimension change need not invalidate shaping.
         self.root.1.hash(&mut hasher);
@@ -518,7 +518,7 @@ impl Ops {
     }
 
     fn hash_text(text: &str) -> u64 {
-        let mut h = DefaultHasher::new();
+        let mut h = FxHasher::default();
         text.hash(&mut h);
         h.finish()
     }
@@ -779,11 +779,15 @@ pub(crate) struct ShapedCache {
     // mandatory even for a unique candidate.
     heads: FxHashMap<u64, usize>,
     by_text: FxHashMap<u64, Option<usize>>,
+    // Keep both Arcs live while caching the result. A rebuild can
+    // replace all DOM owners but reuse the same pair of computed styles.
+    compatible: Option<(Arc<ComputedValues>, Arc<ComputedValues>)>,
 }
 
 impl ShapedCache {
     pub(crate) fn with_capacity(count: usize) -> Self {
         Self {
+            compatible: None,
             entries: Vec::with_capacity(count),
             heads: FxHashMap::with_capacity_and_hasher(count, Default::default()),
             by_text: FxHashMap::with_capacity_and_hasher(count, Default::default()),
@@ -869,9 +873,19 @@ impl ShapedCache {
         if source.text != text
             || source.break_language.is_some()
             || !Arc::ptr_eq(&source.root.0, span)
-            || !Ops::matches_style(&source.root.0, root, source.root.1)
         {
             return None;
+        }
+        if !Arc::ptr_eq(&source.root.0, root)
+            && !self
+                .compatible
+                .as_ref()
+                .is_some_and(|(a, b)| Arc::ptr_eq(a, &source.root.0) && Arc::ptr_eq(b, root))
+        {
+            if !Ops::matches_style(&source.root.0, root, source.root.1) {
+                return None;
+            }
+            self.compatible = Some((source.root.0.clone(), root.clone()));
         }
         let same_nodes = source.root.1 == owner && old == brush;
         let exact = same_nodes && Arc::ptr_eq(&source.root.0, root);

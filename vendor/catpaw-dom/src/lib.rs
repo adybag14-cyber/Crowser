@@ -9,6 +9,8 @@
 pub mod arena;
 pub mod html;
 pub mod language;
+mod node_table;
+pub use node_table::NodeTable;
 pub mod serialize;
 pub mod xpath;
 
