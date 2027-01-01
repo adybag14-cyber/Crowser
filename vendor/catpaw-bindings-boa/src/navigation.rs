@@ -67,6 +67,24 @@ pub(super) fn api(ctx: &mut Context) -> JsResult<JsObject> {
     )?
     .as_object()
     .ok_or_else(illegal_invocation)?;
+    // Location setters on a same-origin WindowProxy belong to its
+    // document's realm. Use the saved intrinsic, never a script-supplied
+    // window.DOMException constructor.
+    let syntax_error = NativeFunction::from_copy_closure(|_, args, ctx| {
+        let doc = node_from_js(arg(args, 0), I::Document, ctx)?;
+        let message = string_from_js(arg(args, 1), ctx)?;
+        ret_document::<()>(Err(Exception::syntax(message)), doc, ctx)
+    });
+    object.insert_property(
+        js_string!("historyLocationSyntaxError"),
+        method_descriptor(function(
+            ctx,
+            syntax_error,
+            "historyLocationSyntaxError",
+            2,
+            false,
+        )),
+    );
     rt.builtins
         .borrow_mut()
         .insert(CACHE, object.clone().into());

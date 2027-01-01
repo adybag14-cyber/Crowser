@@ -676,9 +676,10 @@ fn current<R>(cx: &Cx<'_>, this: ObjectId, f: impl FnOnce(&Url) -> R) -> Fallibl
     let tree = cx.page.frames.tree();
     let tree = tree.borrow();
     let epoch = tree.active_document(frame).map_or(0, |p| p.epoch);
-    if cx
-        .page
-        .with(this, |loc: &mut LocationObject| loc.1 != epoch)?
+    if !tree.contains(frame)
+        || cx
+            .page
+            .with(this, |loc: &mut LocationObject| loc.1 != epoch)?
     {
         let snapshot = cx
             .page
@@ -717,9 +718,10 @@ fn navigate_location(cx: &mut Cx<'_>, this: ObjectId, url: Url, replace: bool) -
     };
     let tree = cx.page.frames.tree();
     let epoch = tree.borrow().active_document(frame).map_or(0, |p| p.epoch);
-    if cx
-        .page
-        .with(this, |loc: &mut LocationObject| loc.1 != epoch)?
+    if !tree.borrow().contains(frame)
+        || cx
+            .page
+            .with(this, |loc: &mut LocationObject| loc.1 != epoch)?
     {
         return Ok(());
     }
@@ -801,11 +803,35 @@ fn navigate_location(cx: &mut Cx<'_>, this: ObjectId, url: Url, replace: bool) -
     Ok(())
 }
 
+fn location_syntax_error(cx: &mut Cx<'_>, this: ObjectId, message: String) -> Exception {
+    if let Ok(Some(frame)) = target(cx, this)
+        && crate::frames::location_readable(cx.page, this)
+        && let Some(owner) = cx.page.frames.element_of(frame)
+        && let Some(doc) = crate::frames::child_document(cx.page, owner)
+        && let Err(error) = cx.script.navigation_lifecycle(
+            "historyLocationSyntaxError",
+            &[Value::Node(doc), Value::String(message.clone())],
+        )
+    {
+        return error;
+    }
+    Exception::syntax(message)
+}
+
+// The relevant document of a Location is null after its browsing
+// context is discarded. Setters must return before parsing their input.
+fn discarded(cx: &Cx<'_>, this: ObjectId) -> Fallible<bool> {
+    Ok(target(cx, this)?.is_some_and(|frame| !cx.page.frames.tree().borrow().contains(frame)))
+}
+
 fn navigate_to(cx: &mut Cx<'_>, this: ObjectId, input: &str, replace: bool) -> Fallible<()> {
+    if discarded(cx, this)? {
+        return Ok(());
+    }
     let url = cx
         .page
         .resolve_document_url(input)
-        .ok_or_else(|| Exception::syntax(format!("'{input}' is not a valid URL")))?;
+        .ok_or_else(|| location_syntax_error(cx, this, format!("'{input}' is not a valid URL")))?;
     navigate_location(cx, this, url, replace)
 }
 
@@ -833,6 +859,9 @@ impl web::LocationImpl for Web {
     }
 
     fn set_protocol(cx: &mut Cx<'_>, this: ObjectId, value: String) -> Fallible<()> {
+        if discarded(cx, this)? {
+            return Ok(());
+        }
         let mut url = current(cx, this, Clone::clone)?;
         // With a scheme-start override the parser strips tabs and newlines,
         // but never trims spaces or C0 controls. Ignore input after ':'.
@@ -843,7 +872,7 @@ impl web::LocationImpl for Web {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
         {
-            return Err(Exception::dom("SyntaxError", "Invalid URL scheme"));
+            return Err(location_syntax_error(cx, this, "Invalid URL scheme".into()));
         }
         // A valid but disallowed scheme transition leaves the copy intact.
         let _ = url.set_scheme(&scheme);

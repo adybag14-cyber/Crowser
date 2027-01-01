@@ -56,6 +56,9 @@ pub struct Canvases {
     animations: RefCell<HashMap<usize, crate::raster_images::Sequence>>,
     wide_sources: RefCell<HashMap<usize, WideSource>>,
     requests: RefCell<HashMap<NodeId, ImageRequest>>,
+    intrinsic: std::cell::OnceCell<Rc<catpaw_layout::svg::ImageSizes>>,
+    auto_sizes: RefCell<HashMap<NodeId, crate::responsive::AutoSize>>,
+    auto_version: Cell<Option<u64>>,
     available: RefCell<HashMap<(String, Option<bool>), AvailableImage>>,
     lazy: RefCell<std::collections::HashSet<NodeId>>,
     active: Cell<usize>,
@@ -214,7 +217,10 @@ pub fn external_image(cx: &mut Cx<'_>, url: &str, width: u32, height: u32) {
             if !dom.contains(node) || !dom.is_connected(node) {
                 continue;
             }
-            let Some((src, density)) = crate::image_source(&dom, node, &options) else {
+            let auto = cx.page.canvases.auto_sizes.borrow().get(&node).copied();
+            let Some((src, density)) =
+                crate::responsive::source_with_size(&dom, node, &options, auto)
+            else {
                 continue;
             };
             if !base.join(src).is_ok_and(|src| src.as_str() == url) {
@@ -223,6 +229,9 @@ pub fn external_image(cx: &mut Cx<'_>, url: &str, width: u32, height: u32) {
             density
         };
         let cache = &cx.page.canvases;
+        if let Some(sizes) = cache.intrinsic.get() {
+            sizes.remove(node);
+        }
         let serial = cache.sequence.get().wrapping_add(1);
         cache.sequence.set(serial);
         cache.requests.borrow_mut().insert(
@@ -343,7 +352,30 @@ pub(crate) fn load_image(page: &PageState, node: NodeId) {
 }
 
 pub(crate) fn resume_lazy(page: &PageState) {
-    if page.canvases.lazy.borrow().is_empty() {
+    // A change to the rendered box, object fit or dimension attributes can
+    // select another candidate even after a lazy image has finished loading.
+    // Coalesce these checks with the normal post-task intersection check.
+    let cache = &page.canvases;
+    if !cache.auto_sizes.borrow().is_empty() {
+        let version = crate::layout::geometry_version(page);
+        if cache.auto_version.replace(Some(version)) != Some(version) {
+            let rendered: Vec<_> = {
+                let dom = page.dom.borrow();
+                let waiting = cache.lazy.borrow();
+                let mut sizes = cache.auto_sizes.borrow_mut();
+                sizes.retain(|&node, _| dom.contains(node) && dom.is_connected(node));
+                sizes
+                    .keys()
+                    .filter(|n| !waiting.contains(n))
+                    .copied()
+                    .collect()
+            };
+            for node in rendered {
+                select_image(page, node, true);
+            }
+        }
+    }
+    if cache.lazy.borrow().is_empty() {
         return;
     }
     let waiting: Vec<_> = page.canvases.lazy.borrow().iter().copied().collect();
@@ -368,17 +400,68 @@ fn image_referrer_policy(page: &PageState, node: NodeId) -> web::ReferrerPolicy 
         .unwrap_or(web::ReferrerPolicy::Empty)
 }
 
+pub(crate) fn discard_image(page: &PageState, node: NodeId) {
+    let cache = &page.canvases;
+    if cache.requests.borrow_mut().remove(&node).is_some() {
+        cache.lazy.borrow_mut().remove(&node);
+        cache.auto_sizes.borrow_mut().remove(&node);
+        if let Some(sizes) = cache.intrinsic.get() {
+            sizes.remove(node);
+        }
+        crate::layout::invalidate_resources(page);
+    }
+}
+
 fn select_image(page: &PageState, node: NodeId, resuming: bool) {
     if !page.config.load_images {
         return;
     }
     let (selected, empty_src) = {
         let dom = page.dom.borrow();
-        if !dom.contains(node) || !dom.is_html_element(node, "img") {
+        if !dom.contains(node) {
             return;
         }
-        let selected = crate::image_source(&dom, node, &crate::media::device(page))
-            .map(|(src, density)| (src.to_owned(), density));
+        let selected = if dom.is_html_element(node, "img") {
+            let options = crate::media::device(page);
+            // Keep the last rendered automatic size while hidden. Moving to
+            // eager resumes an already selected deferred request.
+            let cache = &page.canvases;
+            let lazy = dom
+                .attr(node, "loading")
+                .is_some_and(|s| s.eq_ignore_ascii_case("lazy"));
+            let auto = if dom
+                .attr(node, "sizes")
+                .is_some_and(crate::responsive::starts_with_auto)
+                && dom.is_connected(node)
+                && (lazy || cache.lazy.borrow().contains(&node))
+            {
+                if !lazy {
+                    // Resume the selected request once. Eager images must
+                    // not participate in further automatic size updates.
+                    cache.auto_sizes.borrow_mut().remove(&node)
+                } else {
+                    if resuming && let Some(size) = crate::responsive::measure_auto_size(page, node)
+                    {
+                        cache.auto_sizes.borrow_mut().insert(node, size);
+                    }
+                    cache.auto_sizes.borrow().get(&node).copied()
+                }
+            } else {
+                if !cache.auto_sizes.borrow().is_empty() {
+                    cache.auto_sizes.borrow_mut().remove(&node);
+                }
+                None
+            };
+            crate::responsive::source_with_size(&dom, node, &options, auto)
+                .map(|(src, density)| (src.to_owned(), density))
+        } else if let Some(src) = crate::frames::image_embed(&dom, node) {
+            if !dom.is_connected(node) {
+                return;
+            }
+            Some((src.to_owned(), 1.))
+        } else {
+            return;
+        };
         (
             selected,
             dom.attr(node, "src").is_some_and(|s| s.trim().is_empty()),
@@ -388,9 +471,7 @@ fn select_image(page: &PageState, node: NodeId, resuming: bool) {
     cache.document.get_or_init(|| Rc::downgrade(&page.dom));
     let was_deferred = cache.lazy.borrow_mut().remove(&node);
     let Some((src, density)) = selected else {
-        if cache.requests.borrow_mut().remove(&node).is_some() {
-            crate::layout::invalidate_resources(page);
-        }
+        discard_image(page, node);
         if empty_src {
             event_loop::queue_task(page, "empty image", move |cx| {
                 if cx.dom().contains(node)
@@ -409,7 +490,7 @@ fn select_image(page: &PageState, node: NodeId, resuming: bool) {
         return;
     };
     let Some(url) = page.resolve_document_url(src.trim()) else {
-        cache.requests.borrow_mut().remove(&node);
+        discard_image(page, node);
         event_loop::queue_task(page, "invalid image URL", move |cx| {
             if cx.dom().contains(node) && !cx.page.canvases.requests.borrow().contains_key(&node) {
                 crate::events::fire(
@@ -425,7 +506,7 @@ fn select_image(page: &PageState, node: NodeId, resuming: bool) {
     };
     let network = matches!(url.scheme(), "http" | "https");
     if !network && !matches!(url.scheme(), "data" | "blob") {
-        cache.requests.borrow_mut().remove(&node);
+        discard_image(page, node);
         return;
     }
     let cross_origin = page
@@ -434,14 +515,37 @@ fn select_image(page: &PageState, node: NodeId, resuming: bool) {
         .attr(node, "crossorigin")
         .map(|v| v.eq_ignore_ascii_case("use-credentials"));
     let policy = image_referrer_policy(page, node);
-    let same_request = cache.requests.borrow().get(&node).is_some_and(|r| {
-        r.url == url.as_str()
-            && r.density == density
-            && r.cross_origin == cross_origin
-            && r.policy == policy
+    let same_resource = cache.requests.borrow().get(&node).is_some_and(|r| {
+        r.url == url.as_str() && r.cross_origin == cross_origin && r.policy == policy
     });
+    let same_request = same_resource
+        && cache
+            .requests
+            .borrow()
+            .get(&node)
+            .is_some_and(|r| r.density == density);
+    if resuming
+        && same_resource
+        && !was_deferred
+        && !same_request
+        && cache.auto_sizes.borrow().contains_key(&node)
+    {
+        // Density corrections on the same selected resource do not cause a
+        // second fetch or another load event.
+        if let Some(request) = cache.requests.borrow_mut().get_mut(&node) {
+            request.density = density;
+        }
+        if cache.image_decoded(node) {
+            cache.record_intrinsic(page, node);
+        }
+        crate::layout::invalidate_resources(page);
+        return;
+    }
     if !was_deferred && same_request {
         return;
+    }
+    if let Some(sizes) = cache.intrinsic.get() {
+        sizes.remove(node);
     }
     let available = cache
         .available
@@ -455,7 +559,15 @@ fn select_image(page: &PageState, node: NodeId, resuming: bool) {
         .borrow()
         .attr(node, "loading")
         .is_some_and(|v| v.eq_ignore_ascii_case("lazy"));
-    let defer = lazy && !cached && !resuming && !page.config.sandbox_scripts;
+    let needs_measurement = lazy
+        && cached
+        && page
+            .dom
+            .borrow()
+            .attr(node, "sizes")
+            .is_some_and(crate::responsive::starts_with_auto)
+        && !cache.auto_sizes.borrow().contains_key(&node);
+    let defer = lazy && (!cached || needs_measurement) && !resuming && !page.config.sandbox_scripts;
     let serial = if same_request && was_deferred {
         cache.image_serial(node)
     } else {
@@ -561,6 +673,7 @@ fn start_image(page: &PageState, request: PendingImage, cached: bool) {
             }
             crate::layout::invalidate_resources(cx.page);
             let event = if cache.image_decoded(node) {
+                cache.record_intrinsic(cx.page, node);
                 "load"
             } else {
                 "error"
@@ -682,6 +795,44 @@ fn svg_natural_size(
 }
 
 impl Canvases {
+    // The bitmap-only size callback cannot distinguish a missing SVG
+    // dimension from a default size or express the absence of a ratio.
+    fn record_intrinsic(&self, page: &PageState, node: NodeId) {
+        let size = if let Some((
+            catpaw_paint::BackgroundImage::Vector {
+                width,
+                height,
+                ratio,
+                ..
+            },
+            density,
+        )) = self.vector_for(node)
+        {
+            let scale = if density > 0. { density } else { 1. };
+            catpaw_layout::Intrinsic {
+                width: width.map(|v| v / scale),
+                height: height.map(|v| v / scale),
+                ratio,
+                default_width: 300.,
+                default_height: 150.,
+            }
+        } else if crate::frames::image_embed(&page.dom.borrow(), node).is_some() {
+            let (width, height, ..) = self.natural_info(node);
+            catpaw_layout::Intrinsic {
+                width: Some(width as f32),
+                height: Some(height as f32),
+                ratio: (height > 0).then(|| width as f32 / height as f32),
+                default_width: 300.,
+                default_height: 150.,
+            }
+        } else {
+            return;
+        };
+        self.intrinsic
+            .get_or_init(|| catpaw_layout::svg::ImageSizes::new(&page.dom))
+            .insert(node, size);
+    }
+
     // A valid SVG whose intrinsic size has a zero axis has no pixmap.
     // Keep its dimensions and load state distinct from a broken image.
     fn record_empty_vector(&self, node: NodeId, serial: usize, bytes: &[u8], clean: bool) {

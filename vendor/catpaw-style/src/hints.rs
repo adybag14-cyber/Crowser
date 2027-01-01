@@ -579,6 +579,16 @@ pub(crate) fn declarations(dom: &Dom, id: NodeId) -> String {
         }
     }
     if tag == "li"
+        && dom.quirks_mode() == catpaw_dom::QuirksMode::Quirks
+        && !dom.ancestors(id).any(|n| {
+            dom.element(n).is_some_and(|e| {
+                e.is_html() && matches!(&*e.name.local, "ol" | "ul" | "menu" | "dir")
+            })
+        })
+    {
+        out.push_str("list-style-position:inside;");
+    }
+    if tag == "li"
         && let Some(n) = attr("value").and_then(catpaw_dom::parse_integer)
     {
         let _ = write!(out, "counter-set:list-item {n};");

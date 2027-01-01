@@ -374,6 +374,10 @@ pub struct FrameState {
     tree: RefCell<Rc<RefCell<FrameTree>>>,
     /// The child frames by their `iframe` element.
     children: RefCell<HashMap<NodeId, FrameId>>,
+    // A frame created synchronously in a readable initial document has
+    // an initial WindowProxy before its parent's first scheduler turn.
+    // Keep these out of the embedding page's own window.length.
+    view_children: RefCell<HashMap<NodeId, (NodeId, FrameId)>>,
     initial_factory: RefCell<Option<Box<InitialWindowFactory>>>,
     initial_windows: RefCell<HashMap<FrameId, Box<dyn std::any::Any>>>,
     /// Readable documents are nodes in the parent's arena. A null value
@@ -673,7 +677,23 @@ impl FrameState {
     }
 
     pub fn clear_view(&self, element: NodeId) {
-        if let Some(Some(doc)) = self.views.borrow_mut().remove(&element) {
+        let view = self.views.borrow_mut().remove(&element);
+        if let Some(Some(doc)) = view {
+            let mut nested = Vec::new();
+            self.view_children
+                .borrow_mut()
+                .retain(|&owner, (parent, id)| {
+                    if *parent == doc {
+                        nested.push((owner, *id));
+                        false
+                    } else {
+                        true
+                    }
+                });
+            for (owner, id) in nested {
+                self.clear_view(owner);
+                self.tree().borrow_mut().remove(id);
+            }
             self.input.borrow_mut().remove(&doc);
             self.mirrors.borrow_mut().remove(&doc);
         }
@@ -887,11 +907,21 @@ impl FrameState {
             .iter()
             .find(|(_, f)| **f == frame)
             .map(|(e, _)| *e)
+            .or_else(|| {
+                self.view_children
+                    .borrow()
+                    .iter()
+                    .find_map(|(&owner, &(_, id))| (id == frame).then_some(owner))
+            })
     }
 
     /// The frame of an `iframe` element, once opened.
     pub fn child_of(&self, element: NodeId) -> Option<FrameId> {
-        self.children.borrow().get(&element).copied()
+        self.children
+            .borrow()
+            .get(&element)
+            .copied()
+            .or_else(|| self.view_children.borrow().get(&element).map(|&(_, id)| id))
     }
 
     /// Resolve a cached WindowProxy without invoking user-defined traps.
@@ -1497,12 +1527,28 @@ pub(crate) fn post_to_frame(
 pub(crate) fn iframe_changed(page: &PageState, el: NodeId) {
     let (url, srcdoc) = {
         let dom = page.dom.borrow();
-        if !dom.contains(el)
-            || !is_frame_element(&dom, el)
-            || !dom.is_connected(el)
-            || (!page.config.load_document_embeds && document_embed(&dom, el))
-        {
+        if !dom.contains(el) || !is_frame_element(&dom, el) || !dom.is_connected(el) {
             return;
+        }
+        if dom.is_html_element(el, "object") || dom.is_html_element(el, "embed") {
+            // Image-valued embeds share the decoder and load blockers with
+            // img. Supersede a previous representation on data/type changes.
+            if image_embed(&dom, el).is_some() {
+                drop(dom);
+                if page.frames.child_of(el).is_some() {
+                    subtree_removed(page, el);
+                }
+                crate::canvas::load_image(page, el);
+                return;
+            }
+            crate::canvas::discard_image(page, el);
+            if !page.config.load_document_embeds || !document_embed(&dom, el) {
+                drop(dom);
+                if page.frames.child_of(el).is_some() {
+                    subtree_removed(page, el);
+                }
+                return;
+            }
         }
         if document_embed(&dom, el) {
             if dom.ancestors(el).any(|p| {
@@ -2031,13 +2077,51 @@ pub(crate) fn refresh_query(page: &PageState, node: NodeId) {
     }
 }
 
+// A document view has a different root in this arena. Only expose the
+// inherited initial blank of a frame in a live, same-origin view. A
+// detached document, a sandbox, or an active peer owns no such local view.
+fn child_frame(page: &PageState, element: NodeId) -> Option<FrameId> {
+    let frames = &page.frames;
+    if let Some(id) = frames.children.borrow().get(&element) {
+        return Some(*id);
+    }
+    let dom = page.dom.borrow();
+    if !dom.contains(element)
+        || !(dom.is_html_element(element, "frame") || dom.is_html_element(element, "iframe"))
+        || dom.attr(element, "sandbox").is_some()
+    {
+        return None;
+    }
+    let doc = dom.shadow_including_root(element);
+    let owner = frames.document_owner(doc)?;
+    let parent = frames.children.borrow().get(&owner).copied()?;
+    if !dom.is_connected(owner) || frames.has_document_mirror(doc) {
+        return None;
+    }
+    let tree = frames.tree();
+    let mut tree = tree.borrow_mut();
+    if !tree.may_read(page, parent) || tree.active_document(parent).is_some() {
+        return None;
+    }
+    let mut children = frames.view_children.borrow_mut();
+    if let Some(&(root, id)) = children.get(&element) {
+        return (root == doc).then_some(id);
+    }
+    if tree.parents.len() >= 32 {
+        return None;
+    }
+    let id = tree.allocate(parent);
+    children.insert(element, (doc, id));
+    Some(id)
+}
+
 pub(crate) fn child_document(page: &PageState, element: NodeId) -> Option<NodeId> {
     let frames = &page.frames;
-    let frame = frames.child_of(element)?;
+    let frame = child_frame(page, element)?;
     {
         let dom = page.dom.borrow();
         if !dom.contains(element)
-            || !dom.is_connected(element)
+            || (!dom.is_connected(element) && !frames.view_children.borrow().contains_key(&element))
             || dom.attr(element, "sandbox").is_some_and(|value| {
                 !value
                     .split_ascii_whitespace()
@@ -2581,8 +2665,37 @@ pub fn document_embed(dom: &catpaw_dom::Dom, el: NodeId) -> bool {
             .any(|s| s.eq_ignore_ascii_case(suffix))
     })
 }
+// A data URL carries the resource MIME type even without a type hint.
+// Only hand self-contained image resources to the static image decoder.
+pub(crate) fn image_embed(dom: &catpaw_dom::Dom, el: NodeId) -> Option<&str> {
+    let attr = if dom.is_html_element(el, "object") {
+        "data"
+    } else if dom.is_html_element(el, "embed") {
+        "src"
+    } else {
+        return None;
+    };
+    let url = dom.attr(el, attr)?.trim();
+    let (header, _) = url.split_once(',')?;
+    let (scheme, media) = header.split_once(':')?;
+    let mime = media.split(';').next()?.trim();
+    if !scheme.eq_ignore_ascii_case("data") || !mime.get(..6)?.eq_ignore_ascii_case("image/") {
+        return None;
+    }
+    let hint = dom
+        .attr(el, "type")
+        .unwrap_or_default()
+        .split(';')
+        .next()?
+        .trim();
+    (hint.is_empty() || hint.eq_ignore_ascii_case(mime)).then_some(url)
+}
+
 pub(crate) fn is_frame_element(dom: &catpaw_dom::Dom, el: NodeId) -> bool {
-    dom.is_html_element(el, "iframe") || dom.is_html_element(el, "frame") || document_embed(dom, el)
+    dom.is_html_element(el, "iframe")
+        || dom.is_html_element(el, "frame")
+        || dom.is_html_element(el, "object")
+        || dom.is_html_element(el, "embed")
 }
 
 /// The element is no longer waiting for its frame.
@@ -2811,7 +2924,7 @@ impl web::HTMLIFrameElementImpl for Web {
 
     fn content_window(cx: &mut Cx<'_>, this: NodeId) -> Fallible<Option<WindowRef>> {
         node::check(cx, this)?;
-        let frame = cx.page.frames.child_of(this);
+        let frame = child_frame(cx.page, this);
         Ok(frame.map(|frame| WindowRef::Remote(remote_window(cx, frame))))
     }
 }

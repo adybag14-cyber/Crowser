@@ -14,7 +14,7 @@
     selectall:true,inserttext:true,insertlinebreak:true,insertparagraph:true,insertimage:true,
     inserthorizontalrule:true,inserthtml:true,createlink:true,unlink:true,delete:true,forwarddelete:true,
     indent:true,outdent:true,formatblock:true,removeformat:true};
-  const blocks = /^(address|blockquote|dd|div|dt|h[1-6]|p|pre)$/;
+  const blocks = /^(address|article|aside|blockquote|dd|div|dt|footer|h[1-6]|header|hgroup|nav|p|pre|section)$/;
   const containers = /^(address|blockquote|dd|div|dt|h[1-6]|p|pre|li|td|th|section|article)$/;
   const inlineTags = /^(a|abbr|acronym|b|bdi|bdo|big|cite|code|dfn|em|font|i|kbd|mark|nobr|s|samp|small|span|strike|strong|sub|sup|tt|u|var)$/;
   const sizes = ["","x-small","small","medium","large","x-large","xx-large","xxx-large"];
@@ -35,6 +35,9 @@
   function editorFor(doc,node) {
     let editable=null;
     for(let el=element(node);el;el=el.parentElement){
+      // A form control is atomic in the surrounding editor. In particular
+      // a programmatic Range endpoint inside an option must not edit it.
+      if(el.localName==="select")return null;
       const attr=el.getAttribute("contenteditable")?.toLowerCase();
       if(attr==="false")return editable;
       if(attr===""||attr==="true"||attr==="plaintext-only")editable=el;
@@ -48,6 +51,18 @@
     const root=editorFor(doc,s?.focusNode||active);
     if(s?.anchorNode&&editorFor(doc,s.anchorNode)!==root)return null;
     return root;
+  }
+  function formatInputType(key){
+    switch(key){
+      case "createlink":return "insertLink";
+      case "unlink":return "";
+      case "removeformat":return "formatRemove";
+      case "strikethrough":return "formatStrikeThrough";
+      case "insertorderedlist":return "insertOrderedList";
+      case "insertunorderedlist":return "insertUnorderedList";
+    }
+    if(alignment[key])return "formatJustify"+key[7].toUpperCase()+key.slice(8);
+    return "format"+key[0].toUpperCase()+key.slice(1);
   }
   function emit(el,type,text=null) {
     const opts={bubbles:true,composed:true,inputType:type,data:text};
@@ -77,7 +92,7 @@
     }
     if(controlCommands[key])return false;
     if(el.getAttribute("contenteditable")?.toLowerCase()==="plaintext-only")
-      return ["inserttext","insertlinebreak","insertparagraph","delete","forwarddelete"].includes(key);
+      return ["inserttext","inserthtml","insertlinebreak","insertparagraph","delete","forwarddelete"].includes(key);
     return true;
   }
   function current(doc,s,create=false){
@@ -150,8 +165,11 @@
     if(!el)return "";
     if(lists[key])return listOf(el,root)?.localName===lists[key];
     if(key==="formatblock"){
-      const name=blockOf(el,root)?.localName;
-      return name&&blocks.test(name)?name:"";
+      for(let at=el;at&&at!==root;at=at.parentElement){
+        if(blocks.test(at.localName))return at.localName;
+        if(containers.test(at.localName))break;
+      }
+      return "";
     }
     if(alignment[key]){
       const st=style(blockOf(el,root)||el);
@@ -196,6 +214,9 @@
     const overrides=current(doc,s);
     if(kind!=="indeterm"&&overrides&&key in overrides)return overrides[key];
     const r=s.getRangeAt(0),root=host(doc,s);
+    if(key==="formatblock"&&kind==="value"&&r.commonAncestorContainer.localName==="dl"&&
+       /^(dt|dd)$/.test(blockOf(r.startContainer,root)?.localName)&&
+       /^(dt|dd)$/.test(blockOf(r.endContainer,root)?.localName))return "dl";
     const runs=nodesIn(r,root);
     let saw=false,first,previous;
     for(let i=0;i<runs.length||i===0;i++){
@@ -203,13 +224,17 @@
       if(!el||el===previous)continue;
       previous=el;
       let v=effective(el,key,root);
-      if(kind==="value")return v;
+      if(kind==="value"){
+        if(key!=="formatblock")return v;
+        if(saw&&v!==first)return "";
+      }
       if(alignment[key])v=v===alignment[key];
       if(kind==="state"&&!v)return false;
       if(kind==="indeterm"&&saw&&first!==v)return true;
       first=v;
       saw=true;
     }
+    if(kind==="value")return first||"";
     return kind==="state"&&saw;
   }
   function normalize(doc,key,value){
@@ -271,16 +296,24 @@
       if(key==="italic")attr="font-style";
       if(key==="underline"||key==="strikethrough")attr="text-decoration";
       if(key==="superscript"||key==="subscript")attr="vertical-align";
+      if(key==="forecolor")attr="color";
+      if(key==="fontname")attr="font-family";
+      if(key==="fontsize")attr="font-size";
+      const legacy=key==="forecolor"?"color":key==="fontname"?"face":key==="fontsize"?"size":null;
+      const font=name==="font"&&legacy&&at.hasAttribute(legacy);
       const styled=attr&&at.style.getPropertyValue(attr);
-      if(remove||styled){
+      if(remove||styled||font){
         splitAt(node,at);
         if(remove)unwrap(at);
         else {
-          at.style.removeProperty(attr);
+          if(font)at.removeAttribute(legacy);
+          if(styled)at.style.removeProperty(attr);
           if(!at.style.cssText)at.removeAttribute("style");
-          if(at.localName==="span"&&!at.attributes.length)unwrap(at);
+          if((name==="span"||name==="font")&&!at.attributes.length)unwrap(at);
         }
       }
+      // Do not split a second formatting context higher in the tree.
+      if(values[key]&&(styled||font||at.id||at.className))break;
       at=parent;
     }
   }
@@ -301,7 +334,12 @@
       return;
     }
     if(marks[key]&&effective(element(node),key,root))return;
+    if(key==="forecolor"||key==="fontname"||key==="fontsize")clearMark(node,key,root);
+    if(key==="subscript"||key==="superscript")
+      clearMark(node,key==="subscript"?"superscript":"subscript",root);
     const css=config(doc).css;
+    if(key==="forecolor"&&node.parentElement!==root&&
+       node.parentElement?.style.color&&effective(node.parentElement,key,root)===value)return;
     if(!css&&marks[key]){
       wrap(doc,node,marks[key]);
       return;
@@ -353,9 +391,7 @@
     if(last.nodeType===3)after.setEnd(last,last.length);else after.setEndAfter(last);
     if(backwards)s.setBaseAndExtent(after.endContainer,after.endOffset,after.startContainer,after.startOffset);
     else {s.removeAllRanges();s.addRange(after)}
-    const type=key==="createlink"?"insertLink":key==="unlink"?"formatRemove":
-      "format"+key[0].toUpperCase()+key.slice(1);
-    emit(root,type,key==="createlink"?value:null);
+    emit(root,formatInputType(key),key==="createlink"?value:null);
     return true;
   }
   function separatesLines(node){
@@ -461,7 +497,7 @@
       s.setBaseAndExtent(start,so,end,eo);
     else if(caret!==start&&root.contains(caret))
       s.collapse(caret.parentNode,Array.prototype.indexOf.call(caret.parentNode.childNodes,caret));
-    emit(root,"format"+key[0].toUpperCase()+key.slice(1));
+    emit(root,formatInputType(key));
     return true;
   }
   function preservesLines(node){
@@ -496,9 +532,21 @@
   }
   function paragraph(doc,r,s,root){
     const pending=current(doc,s);
-    const block=blockOf(r.startContainer,root);
-    const split=block&&/^(p|div|li|dd|dt|h[1-6])$/.test(block.localName);
-    if(!split&&style(root).display.startsWith("inline"))return lineBreak(doc,r,s,root);
+    // An editing host cannot itself be split. Phrasing content stays
+    // phrasing even when the host generates a block-level CSS box.
+    const phrasing=inlineTags.test(root.localName)||/^(p|h[1-6]|pre)$/.test(root.localName);
+    let block=blockOf(r.startContainer,root);
+    if(phrasing){
+      block=null;
+      for(let el=element(r.startContainer);el&&el!==root;el=el.parentElement){
+        if(/^(block|list-item|flow-root)$/.test(style(el).display)){
+          block=el;
+          break;
+        }
+      }
+    }
+    const split=block&&(phrasing||/^(p|div|li|dd|dt|h[1-6])$/.test(block.localName));
+    if(!split&&(phrasing||style(root).display.startsWith("inline")))return lineBreak(doc,r,s,root);
     r.deleteContents();
     const source=block||root;
     const tail=doc.createRange();
@@ -513,6 +561,14 @@
     for(let n=element(r.startContainer);n&&n!==source;n=n.parentElement)
       if(n.id)splitIds.add(n.id);
     next.appendChild(tail.extractContents());
+    // Whitespace collapsed against a paragraph edge cannot provide a
+    // caret position. Keep preserved spaces and non-breaking spaces.
+    if(/^(normal|nowrap)$/.test(style(source).whiteSpace)){
+      for(const part of [source,next]){
+        const only=part.firstChild;
+        if(only?.nodeType===3&&!only.nextSibling&&/^[ \t\r\n]+$/.test(only.data))only.remove();
+      }
+    }
     if(splitIds.size)for(const n of next.querySelectorAll("[id]"))
       if(splitIds.has(n.id))n.removeAttribute("id");
     const empty=node=>!node.textContent&&!node.querySelector("br,img");
@@ -523,7 +579,12 @@
       caret.replaceChildren(doc.createElement("br"));
     }
     if(split){
-      if(empty(block))block.appendChild(doc.createElement("br"));
+      if(empty(block)){
+        let first=block;
+        while(first.firstElementChild&&inlineTags.test(first.firstElementChild.localName))
+          first=first.firstElementChild;
+        first.appendChild(doc.createElement("br"));
+      }
       block.after(next);
       if(style(block).display.startsWith("inline")){
         wrap(doc,block,"div");
@@ -618,15 +679,15 @@
     // A run that crosses a text or formatting boundary cannot be
     // normalized in isolation without changing the adjacent inline box.
     for(let node=text;!inserting&&node;node=node.parentElement){
-      if((start===0&&node.previousSibling&&node.previousSibling.localName!=="br")||
-         (end===data.length&&node.nextSibling&&node.nextSibling.localName!=="br"))return;
+      if((start===0&&node.previousSibling&&node.previousSibling.localName!=="br"&&!separatesLines(node.previousSibling))||
+         (end===data.length&&node.nextSibling&&node.nextSibling.localName!=="br"&&!separatesLines(node.nextSibling)))return;
       if(node.parentElement===null||node.parentElement.hasAttribute("contenteditable")||
           containers.test(node.parentElement.localName))break;
     }
     const style=getComputedStyle(text.parentElement);
     if(["pre","pre-wrap","break-spaces"].includes(style.whiteSpace))return;
-    const left=start===0&&(inserting||!text.previousSibling||text.previousSibling.localName==="br");
-    const right=end===data.length&&(inserting||!text.nextSibling||text.nextSibling.localName==="br");
+    const left=start===0&&(inserting||!text.previousSibling||text.previousSibling.localName==="br"||separatesLines(text.previousSibling));
+    const right=end===data.length&&(inserting||!text.nextSibling||text.nextSibling.localName==="br"||separatesLines(text.nextSibling));
     let run="";
     for(let i=start;i<end;i++){
       const hard=(i===start&&left)||(i===end-1&&right)||(end-start>1&&(i-start)%2===0);
@@ -664,20 +725,134 @@
     }
     return root;
   }
+  function contentRange(r,root){
+    const parent=r.startContainer;
+    if(parent.nodeType!==1||parent!==r.endContainer||r.endOffset!==r.startOffset+1)return r;
+    const selected=parent.childNodes[r.startOffset];
+    // Selecting the last item includes its contents, but there is no
+    // subsequent line into which its paragraph boundary can be deleted.
+    let first=selected,last=selected;
+    if(/^(ul|ol|li)$/.test(selected?.localName)){
+      if(selected.nextSibling)return r;
+      while(/^(ul|ol|li)$/.test(first?.localName))first=first.firstChild;
+      while(/^(ul|ol|li)$/.test(last?.localName))last=last.lastChild;
+    }
+    if(first!==last&&first?.localName==="br"&&last?.localName==="br"&&
+       editorFor(root.ownerDocument,first)===root&&editorFor(root.ownerDocument,last)===root){
+      r.setStart(first,0);
+      r.setEndAfter(last);
+    }else if(first?.nodeType===3&&last?.nodeType===3&&first.length&&last.length&&
+       editorFor(root.ownerDocument,first)===root&&editorFor(root.ownerDocument,last)===root){
+      r.setStart(first,0);
+      r.setEnd(last,last.length);
+    }
+    return r;
+  }
   function deletionRange(s,root,back){
     const r=s.getRangeAt(0).cloneRange();
-    if(!r.collapsed)return r;
+    if(!r.collapsed)return contentRange(r,root);
     const node=r.startContainer,offset=r.startOffset;
-    if(node.nodeType!==3)return r;
+    const block=lineBlock(node,root);
+    const text=node.nodeType===3;
+    const edge=text?(back?offset===0:offset===node.length):true;
+    if(edge){
+      const adjacent=text?(back?node.previousSibling:node.nextSibling):
+        node.childNodes[back?offset-1:offset];
+      const trailing=adjacent?.localName==="br"&&!adjacent.nextSibling;
+      if(back&&!offset&&node===block&&block.localName==="li"&&
+         block.childNodes.length===1&&block.firstChild.localName==="br"&&
+         block.parentNode!==root&&!block.previousSibling&&!block.nextSibling){
+        r.selectNode(block.parentNode);
+        return r;
+      }
+      if(!back&&trailing&&block!==root&&block.nextSibling&&
+         containers.test(block.nextSibling.localName)){
+        const other=neighbor(block,root,false);
+        if(other){r.setEnd(other,0);return r;}
+      }
+      // A final br holds a caret position, but paints no further line.
+      if(!back&&trailing)return r;
+      const rule=adjacent?.localName==="br"&&!back?adjacent.nextSibling:adjacent;
+      if(rule?.localName==="hr"){
+        r.selectNode(rule);
+        if(rule.previousSibling?.localName==="br")r.setStartBefore(rule.previousSibling);
+        return r;
+      }
+      if(adjacent&&/^(img|br|input|select|textarea|video|canvas)$/.test(adjacent.localName)&&
+         style(adjacent).display!=="none"){
+        r.selectNode(adjacent);
+        return r;
+      }
+      if(block!==root&&!adjacent){
+        const sibling=back?block.previousSibling:block.nextSibling;
+        if(sibling&&containers.test(sibling.localName)&&editorFor(root.ownerDocument,sibling)===root){
+          if(back&&sibling.lastChild?.localName==="br"){
+            r.setStartBefore(sibling.lastChild);
+            return r;
+          }
+          if(!back&&sibling.firstChild?.localName==="br"){
+            r.setEnd(sibling,0);
+            return r;
+          }
+          if(!text&&node===block){
+            const other=neighbor(block,root,back);
+            if(other){
+              if(back)r.setStart(other,other.length);
+              else r.setEnd(other,0);
+              return r;
+            }
+          }
+        }
+      }
+    }
+    if(!text)return r;
+    const data=node.data;
+    if(block!==root&&/[\t\n ]/.test(back?data[offset-1]||"":data[offset]||"")){
+      const white=style(node.parentElement).whiteSpace;
+      if(white==="pre-line"){
+        const match=back?/[ \t]*\n[ \t]*$/.exec(data.slice(0,offset)):
+          /^[ \t]*\n[ \t]*/.exec(data.slice(offset));
+        if(match){
+          if(back)r.setStart(node,match.index);
+          else r.setEnd(node,offset+match[0].length);
+          return r;
+        }
+      }
+      if(/^(normal|nowrap)$/.test(white)&&
+         /^[ \r\n\t]*$/.test(back?data.slice(0,offset):data.slice(offset))){
+        const adjacent=back?node.previousSibling:node.nextSibling;
+        if(adjacent?.localName==="hr"){
+          if(back)r.setStartBefore(adjacent);
+          else r.setEndAfter(adjacent);
+          return r;
+        }
+        const other=neighbor(node,root,back);
+        if(other&&lineBlock(other,root)!==block){
+          if(back)r.setStart(other,other.length);
+          else r.setEnd(other,0);
+          return r;
+        }
+      }
+    }
     if(back&&offset){
       r.setStart(node,offset-(offset>1&&node.data.codePointAt(offset-2)>65535?2:1));
     }else if(!back&&offset<node.length){
       r.setEnd(node,offset+(node.data.codePointAt(offset)>65535?2:1));
     }else{
       const other=neighbor(node,root,back);
-      if(other&&lineBlock(other,root)!==lineBlock(node,root)){
+      if(other&&lineBlock(other,root)!==block){
         if(back)r.setStart(other,other.length);
         else r.setEnd(other,0);
+      }else if(other&&other.parentNode===node.parentNode){
+        // Equivalent carets on opposite sides of a text-node boundary
+        // delete the same character. Leave unrelated text nodes intact.
+        if(back){
+          r.setEnd(other,other.length);
+          r.setStart(other,other.length-(other.length>1&&other.data.codePointAt(other.length-2)>65535?2:1));
+        }else{
+          r.setStart(other,0);
+          r.setEnd(other,other.data.codePointAt(0)>65535?2:1);
+        }
       }
     }
     return r;
@@ -766,9 +941,10 @@
     // Delete selected content before moving the first remaining line.
     r.deleteContents();
     if(!root.contains(left)||!root.contains(source))return false;
-    // A fully selected term can disappear without converting the definition
-    // on its right into another term.
-    if(left.localName==="dt"&&right.localName==="dd"&&!left.textContent&&right.textContent){
+    // Preserve the following definition or list item when the last term
+    // of a definition list has been consumed.
+    if(left.localName==="dt"&&!left.textContent&&right.textContent&&
+       (right.localName==="dd"||right.localName==="li"&&left.previousElementSibling)){
       removeEmpty(left,root);
       s.collapse(right,0);
       return true;
@@ -777,6 +953,19 @@
       while(before.nextSibling&&before.nextSibling!==after&&
             before.nextSibling.nodeType===3&&!before.nextSibling.data.trim())before.nextSibling.remove();
     }
+    // A fully consumed item before a nested list must not absorb the
+    // nested line or change its indentation.
+    if(left.localName==="li"&&right.localName==="li"&&!left.textContent&&
+       right.textContent&&right.parentNode!==left.parentNode&&
+       listOf(right.parentNode.parentNode,root)){
+      removeEmpty(left,root);
+      s.collapse(right,0);
+      return true;
+    }
+    if(start.nodeType===3&&/^(normal|nowrap)$/.test(targetSpace)&&/[ \n\r\t]$/.test(start.data))
+      start.data=start.data.replace(/[ \n\r\t]+$/,"");
+    if(end.nodeType===3&&/^(normal|nowrap)$/.test(sourceSpace)&&/^[ \n\r\t]/.test(end.data))
+      end.data=end.data.replace(/^[ \n\r\t]+/,"");
     const line=doc.createDocumentFragment();
     moveLine(doc,source===root?after:source.firstChild,line);
     if(preserve){
@@ -786,12 +975,23 @@
         if(styled.style&&!styled.style.whiteSpace)styled.style.whiteSpace=sourceSpace;
       }
     }
+    const last=left===root?before:left.lastChild,first=line.firstChild;
     if(left===root)before.after(line);
     else left.appendChild(line);
-    removeEmpty(source,root);
+    // Protect the destination before pruning empty list ancestors.
     if(left!==root&&!left.textContent&&!left.firstElementChild)left.appendChild(doc.createElement("br"));
+    removeEmpty(source,root);
     if(root.contains(start))s.collapse(start,Math.min(offset,start.nodeType===3?start.length:start.childNodes.length));
     else s.collapse(left,0);
+    if(!preserve&&last?.nodeType===3&&first?.nodeType===3&&last.nextSibling===first&&
+       (last.data.endsWith("\u00a0")||first.data.startsWith("\u00a0"))){
+      const join=last.length;
+      last.appendData(first.data);
+      first.remove();
+      s.collapse(last,join);
+      rebalance(s);
+    }else if(last?.nodeType===3&&last.data.endsWith("\u00a0"))rebalance(s,false,last,last.length);
+    else if(first?.nodeType===3&&first.data.startsWith("\u00a0"))rebalance(s,false,first,0);
     return true;
   }
   // If the selection consumes the whole preceding line, there is no
@@ -826,9 +1026,70 @@
       s.removeAllRanges();
       s.addRange(r);
     }
+    const selected=s.getRangeAt(0);
+    const parent=selected.startContainer;
+    const child=parent.nodeType===1&&parent===selected.endContainer&&
+      selected.endOffset===selected.startOffset+1?parent.childNodes[selected.startOffset]:null;
+    const block=lineBlock(parent,root);
+    if(back&&child&&/^(ul|ol)$/.test(child.localName)&&!child.textContent&&
+       /^(ol|ul)$/.test(parent.localName)&&child.children.length===1&&child.firstChild.localName==="li"){
+      const item=child.firstChild;
+      child.replaceWith(item);
+      s.collapse(item,0);
+      return true;
+    }
+    const inline=element(parent);
+    const rule=child?.localName==="hr"?child:
+      child?.localName==="br"?child.nextSibling:null;
+    const before=rule?.previousSibling,after=rule?.nextSibling;
     s.deleteFromDocument();
-    rebalance(s);
-    if(!root.firstChild)root.appendChild(doc.createElement("br"));
+    if(rule?.localName==="hr"&&!root.contains(rule)){
+      if(before?.nodeType===3&&/[ \n\r\t]$/.test(before.data)&&
+         !preservesLines(before))before.data=before.data.replace(/[ \n\r\t]+$/,"");
+      if(after?.nodeType===3&&/^[ \n\r\t]/.test(after.data)&&
+         !preservesLines(after))after.data=after.data.replace(/^[ \n\r\t]+/,"");
+    }
+    const focus=s.focusNode;
+    if(focus?.nodeType===3&&/^[ \t]+$/.test(focus.data)&&
+       /^(normal|pre-line|nowrap)$/.test(style(focus.parentElement).whiteSpace)){
+      let outer=focus;
+      while(outer.parentNode!==root&&inlineTags.test(outer.parentNode?.localName)&&
+            !outer.previousSibling&&!outer.nextSibling)outer=outer.parentNode;
+      if((!outer.previousSibling||separatesLines(outer.previousSibling))&&
+         (!outer.nextSibling||separatesLines(outer.nextSibling))){
+        const index=Array.prototype.indexOf.call(focus.parentNode.childNodes,focus);
+        const box=focus.parentNode;
+        focus.replaceWith(doc.createElement("br"));
+        s.collapse(box,index);
+        return true;
+      }
+    }
+    if(child&&/^(img|br|hr|input|select|textarea|video|canvas)$/.test(child.localName)){
+      const at=s.focusOffset,previous=parent.childNodes[at-1],next=parent.childNodes[at];
+      if(next?.nodeType===3&&/^[ \u00a0]/.test(next.data))rebalance(s,true,next,0);
+      else if(previous?.nodeType===3)rebalance(s,false,previous,previous.length);
+    }else if(focus?.nodeType===3&&focus.length){
+      // The upstream text boundary is the canonical caret. Rebalance the
+      // downstream run without normalizing or merging author text nodes.
+      const at=s.focusOffset;
+      const left=at===0?focus.previousSibling:focus;
+      const right=at===focus.length?focus.nextSibling:focus;
+      if(left?.nodeType===3&&right?.nodeType===3&&left!==right){
+        s.collapse(left,left.length);
+        if(/^[ \u00a0]/.test(right.data))rebalance(s,true,right,0);
+      }else if(at>0&&at<focus.length&&focus.previousSibling?.nodeType===3)
+        rebalance(s,true,focus,at);
+      else rebalance(s);
+    }else rebalance(s);
+    if(inline!==root&&inline?.localName==="span"&&!inline.textContent&&!inline.firstElementChild&&!inline.attributes.length&&inline.parentNode){
+      const box=inline.parentNode,index=Array.prototype.indexOf.call(box.childNodes,inline);
+      inline.remove();
+      s.collapse(box,index);
+    }
+    if(root.contains(block)&&!block.firstChild){
+      block.appendChild(doc.createElement("br"));
+      s.collapse(block,0);
+    }
     return true;
   }
 
@@ -845,6 +1106,11 @@
   window.addEventListener("keyup",event=>{
     if(event.isTrusted&&event.key==="Enter")softBreak.delete(event.target);
   },true);
+  if(typeof InputEvent==="function"&&!("dataTransfer" in InputEvent.prototype)){
+    Object.defineProperty(InputEvent.prototype,"dataTransfer",{
+      configurable:true,enumerable:true,get(){return null}
+    });
+  }
   if(typeof InputEvent==="function"&&!InputEvent.prototype.getTargetRanges){
     Object.defineProperty(InputEvent.prototype,"getTargetRanges",{
       configurable:true,enumerable:true,writable:true,
@@ -863,24 +1129,26 @@
     const s=doc.getSelection();
     if(!s?.rangeCount||host(doc,s)!==root)return;
     const back=event.inputType==="deleteContentBackward";
-    const r=deleting?deletionRange(s,root,back):s.getRangeAt(0).cloneRange();
+    const r=deleting?deletionRange(s,root,back):contentRange(s.getRangeAt(0).cloneRange(),root);
     const target=r.cloneRange();
     const destination=deleting&&lineDestination(r,root);
     if(destination&&!r.endOffset)target.setEndBefore(destination.parentNode);
     const {startContainer,startOffset,endContainer,endOffset}=target;
     const snapshot=new StaticRange({startContainer,startOffset,endContainer,endOffset});
-    edits.set(event,{doc,root,s,r,back,deleting,snapshot});
+    edits.set(event,{doc,root,s,back,deleting,snapshot});
   },true);
   window.addEventListener("beforeinput",event=>{
     const entry=edits.get(event);
     if(!entry||event.defaultPrevented)return;
-    const {doc,root,s,r,back,deleting}=entry;
+    const {doc,root,s,back,deleting}=entry;
     event.preventDefault();
     if(!s.rangeCount||host(doc,s)!==root||busy.has(doc))return;
     busy.add(doc);
     try{
       if(deleting){
-        if(deleteSelection(doc,s,root,back,r))emit(root,event.inputType);
+        // Author handlers can move the selection during beforeinput.
+        // The StaticRange remains a snapshot, but the edit uses the live caret.
+        if(deleteSelection(doc,s,root,back,deletionRange(s,root,back)))emit(root,event.inputType);
       }else if(event.inputType==="insertText"){
         apply(doc,"inserttext",event.data??"");
       }else{
@@ -890,6 +1158,83 @@
       }
     }finally{busy.delete(doc)}
   });
+
+  // Convert rich clipboard/command markup in an inert template. A
+  // plaintext host accepts the rendered text and explicit line breaks
+  // without adopting any of the input's elements or event handlers.
+  function plainFragment(doc,value,point){
+    const template=doc.createElement("template");
+    template.innerHTML=value;
+    let output="",space=false,breakBefore=false;
+    // Use an explicit stack so deeply nested markup does not consume
+    // the JavaScript call stack. A null entry ends a block.
+    const stack=[];
+    function children(parent,white){
+      for(let node=parent.lastChild;node;node=node.previousSibling)stack.push({node,white});
+    }
+    children(template.content,"normal");
+    while(stack.length){
+      const entry=stack.pop();
+      if(!entry){breakBefore=true;continue;}
+      const {node,white}=entry;
+      if(node.nodeType===3){
+        const pre=/^(pre|pre-wrap|break-spaces)$/.test(white);
+        const text=pre?node.data:node.data.replace(white==="pre-line"?/[ \t\r\f]+/g:/[ \t\r\n\f]+/g," ");
+        for(const ch of text){
+          if(!pre&&ch===" "){space=true;continue;}
+          if(breakBefore&&output&&!output.endsWith("\n"))output+="\n";
+          else if(space&&output&&!output.endsWith("\n")&&ch!=="\n")output+=" ";
+          breakBefore=space=false;
+          output+=ch;
+        }
+        continue;
+      }
+      if(node.nodeType!==1||node.hidden||node.style?.display==="none"||
+         /^(head|title|script|style|noscript|noframes|template)$/.test(node.localName))continue;
+      if(node.localName==="br"){output+="\n";space=breakBefore=false;continue;}
+      const block=separatesLines(node)||node.style?.display==="block";
+      if(block)breakBefore=true;
+      const mode=node.style?.whiteSpace||(node.localName==="pre"?"pre":white);
+      if(block)stack.push(null);
+      children(node,mode);
+    }
+    const fragment=doc.createDocumentFragment(),white=style(element(point)).whiteSpace;
+    if(!/^(pre|pre-wrap|break-spaces)$/.test(white))
+      output=output.replace(/  /g,"\u00a0 ");
+    if(preservesLines(point)){
+      if(output)fragment.appendChild(doc.createTextNode(output));
+    }else{
+      let first=true;
+      for(const line of output.split("\n")){
+        if(!first)fragment.appendChild(doc.createElement("br"));
+        if(line)fragment.appendChild(doc.createTextNode(line));
+        first=false;
+      }
+    }
+    return fragment;
+  }
+
+  function includeSelectedInline(r,root){
+    // Replacing a fully selected inline element with an atomic box
+    // consumes its wrapper. Keep partially selected ancestors intact.
+    const edge=start=>{
+      let node=start?r.startContainer:r.endContainer;
+      const offset=start?r.startOffset:r.endOffset;
+      if(offset!==(start?0:node.nodeType===3?node.length:node.childNodes.length))return;
+      if(node.nodeType===3){
+        if(start?node.previousSibling:node.nextSibling)return;
+        node=node.parentElement;
+      }
+      while(node&&node!==root&&inlineTags.test(node.localName)){
+        if(start)r.setStartBefore(node);
+        else r.setEndAfter(node);
+        if(start?node.previousSibling:node.nextSibling)return;
+        node=node.parentElement;
+      }
+    };
+    edge(true);
+    edge(false);
+  }
 
   function apply(doc,key,value) {
     if(modes[key]){
@@ -945,12 +1290,17 @@
     switch(key){
       case "insertimage":
         if(!value)return false;
+        if(!r.collapsed){
+          includeSelectedInline(r,el);
+          if(joinBlocks(doc,s,r,el))r=s.getRangeAt(0);
+        }
         item=doc.createElement("img");
         item.setAttribute("src",value);
         input="insertImage";
         break;
       case "inserthtml":
-        item=r.createContextualFragment(value);
+        item=el.getAttribute("contenteditable")?.toLowerCase()==="plaintext-only"?
+          plainFragment(doc,value,r.startContainer):r.createContextualFragment(value);
         input="insertHTML";
         break;
       case "inserthorizontalrule":
@@ -972,6 +1322,10 @@
       r.collapse(true);
     }
     const last=item.nodeType===11?item.lastChild:item;
+    if(!last){
+      s.collapse(r.startContainer,r.startOffset);
+      return true;
+    }
     r.insertNode(item);
     if(key==="inserttext"){
       if(pending){
@@ -979,7 +1333,8 @@
         config(doc).pending=null;
       }
       s.collapse(item,item.length);
-    }else if(last){
+      if(value)rebalance(s,true);
+    }else{
       if(last.localName==="img"&&last.previousSibling?.nodeType===3)
         rebalance(s,true,last.previousSibling,last.previousSibling.length);
       r.setStartAfter(last);r.collapse(true);

@@ -6,11 +6,67 @@ use catpaw_dom::serialize::SvgFrame;
 use catpaw_dom::{Dom, ElementData, NodeId, ns};
 use catpaw_style::StyleEngine;
 use kurbo::{BezPath, Shape};
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fmt::Write;
+use std::rc::{Rc, Weak};
 use style::values::computed::basic_shape::{BasicShape, ClipPath, ShapeRadius};
 use style::values::computed::{Length, SVGPaintKind, SVGWidth, Size, TransformBox};
 use style::values::generics::basic_shape::{FillRule, ShapeBox, ShapeGeometryBox};
 use svgtypes::{LengthUnit, ViewBox};
+
+// A decoded SVG may have a ratio without dimensions, or dimensions
+// without a ratio. The raster size callback cannot represent either.
+// The page owns this supplementary table. Layout borrows it by document
+// identity, including when several child realms share an event loop.
+pub struct ImageSizes {
+    // Identity only. Never dereference this key, even on drop.
+    key: *const Dom,
+    entries: RefCell<HashMap<NodeId, super::Intrinsic>>,
+}
+
+thread_local! {
+    static SIZES: RefCell<HashMap<*const Dom, Weak<ImageSizes>>> = RefCell::default();
+}
+
+impl ImageSizes {
+    pub fn new(dom: &Rc<RefCell<Dom>>) -> Rc<Self> {
+        let sizes = Rc::new(Self {
+            key: dom.as_ptr(),
+            entries: RefCell::default(),
+        });
+        SIZES.with_borrow_mut(|tables| {
+            tables.insert(dom.as_ptr(), Rc::downgrade(&sizes));
+        });
+        sizes
+    }
+
+    fn for_document(dom: &Dom) -> Option<Rc<Self>> {
+        SIZES.with_borrow(|tables| tables.get(&std::ptr::from_ref(dom))?.upgrade())
+    }
+
+    pub fn insert(&self, node: NodeId, size: super::Intrinsic) {
+        self.entries.borrow_mut().insert(node, size);
+    }
+
+    pub fn remove(&self, node: NodeId) {
+        self.entries.borrow_mut().remove(&node);
+    }
+}
+
+impl Drop for ImageSizes {
+    fn drop(&mut self) {
+        let _ = SIZES.try_with(|tables| {
+            let mut tables = tables.borrow_mut();
+            if tables
+                .get(&self.key)
+                .is_some_and(|w| std::ptr::eq(w.as_ptr(), self))
+            {
+                tables.remove(&self.key);
+            }
+        });
+    }
+}
 
 fn length(v: &str, base: f32, em: f32) -> Option<f32> {
     let n = v.trim().parse::<svgtypes::Length>().ok()?;
@@ -1372,7 +1428,123 @@ impl LayoutTree {
     }
 
     pub(crate) fn collect_graphics(&mut self, dom: &Dom, styles: &StyleEngine) {
-        self.collect_frame(dom, styles, &SvgFrame::default())
+        if self.resolve_replaced_sizes(dom, styles) {
+            self.collect_frame(dom, styles, &SvgFrame::default());
+        }
+    }
+
+    // Resolve ratio-only SVGs against the measured containing block.
+    // Percentage attributes are CSS sizes, never intrinsic pixel lengths.
+    // Remeasure affected paths before collecting geometry for paint/hits.
+    // Report whether any inline SVG needs graphics collection so that
+    // ordinary documents still need only one scan of their layout boxes.
+    fn resolve_replaced_sizes(&mut self, dom: &Dom, styles: &StyleEngine) -> bool {
+        let mut inline_svg = false;
+        let sizes = ImageSizes::for_document(dom);
+        let images = sizes.as_ref().map(|s| s.entries.borrow());
+        let mut changes = Vec::new();
+        for (id, b) in &self.boxes {
+            if b.kind != super::BoxKind::Replaced {
+                continue;
+            }
+            let Some(node) = b.node else { continue };
+            let Some(el) = dom.element(node) else {
+                continue;
+            };
+            let mut size = if let Some(size) = images.as_ref().and_then(|m| m.get(&node)) {
+                *size
+            } else if el.name.ns == ns!(svg) && &*el.name.local == "svg" {
+                inline_svg = true;
+                let dimension = |name| {
+                    let attr = el.attr(name)?;
+                    if attr.trim().ends_with('%') {
+                        return None;
+                    }
+                    length(attr, 0., b.style.clone_font_size().used_size().px())
+                        .filter(|&n| n >= 0.)
+                };
+                let width = dimension("width");
+                let height = dimension("height");
+                let ratio = width
+                    .zip(height)
+                    .filter(|&(w, h)| w > 0. && h > 0.)
+                    .map(|(w, h)| w / h)
+                    .or_else(|| {
+                        let v = el.attr("viewBox")?.parse::<ViewBox>().ok()?;
+                        (v.w > 0. && v.h > 0.).then_some((v.w / v.h) as f32)
+                    });
+                super::Intrinsic {
+                    width,
+                    height,
+                    ratio,
+                    default_width: 300.,
+                    default_height: 150.,
+                }
+            } else if el.is_html()
+                && matches!(&*el.name.local, "iframe" | "frame")
+                && ["width", "height"]
+                    .iter()
+                    .any(|name| el.attr(name).is_some_and(|v| v.contains('%')))
+            {
+                super::Intrinsic {
+                    default_width: 300.,
+                    default_height: 150.,
+                    ..Default::default()
+                }
+            } else {
+                continue;
+            };
+            if let Some(ratio) = size.ratio
+                && size.width.is_none()
+                && size.height.is_none()
+                && let Some(parent) = b.parent
+            {
+                let width = self.content_box(parent).width;
+                if width > 0. && ratio > 0. {
+                    size.default_width = width;
+                    size.default_height = width / ratio;
+                }
+            }
+            if b.intrinsic != size {
+                changes.push((id, size));
+            }
+        }
+        // Fragmented and vertical trees have already been converted to
+        // physical fragments. Those boxes cannot be relaid out in place.
+        if changes.is_empty()
+            || !self.column_fragments.is_empty()
+            || self
+                .boxes
+                .values()
+                .any(|b| b.style.writing_mode.is_vertical())
+        {
+            return inline_svg;
+        }
+        for (id, size) in changes {
+            self.boxes[id].intrinsic = size;
+            let mut next = Some(id);
+            while let Some(key) = next {
+                let b = &mut self.boxes[key];
+                b.cache.clear();
+                if let Some(context) = &mut b.inline {
+                    context.line_inputs = None;
+                }
+                next = b.parent;
+            }
+        }
+        super::tree::perform_layout(self);
+        super::tree::layout_root_oof(self);
+        query::place(self);
+        self.position_auto_insets(dom);
+        query::place(self);
+        if self
+            .boxes
+            .values()
+            .any(super::anchor_position::has_references)
+        {
+            self.resolve_position_anchors(dom, styles);
+        }
+        inline_svg
     }
 
     pub fn apply_svg_frame(&mut self, dom: &Dom, styles: &StyleEngine, frame: &SvgFrame) {
