@@ -44,7 +44,11 @@ fn ordinary_element(dom: &Dom, node: NodeId) -> bool {
 
 /// New boxes must not require any of the document-wide passes skipped
 /// by the live update (generated content, fragmentation, transforms, etc.).
-fn new_block(input: &BuildInput<'_>, root: NodeId) -> Option<Arc<ComputedValues>> {
+fn new_block(
+    input: &BuildInput<'_>,
+    root: NodeId,
+    previous: Option<&Arc<ComputedValues>>,
+) -> Option<Arc<ComputedValues>> {
     let dom = input.dom;
     let mut root_style = None;
     for node in dom.traverse(root) {
@@ -54,11 +58,18 @@ fn new_block(input: &BuildInput<'_>, root: NodeId) -> Option<Arc<ComputedValues>
             _ => return None,
         }
         let style = input.styles.plain_flow_style(node)?;
+        if !ordinary_element(dom, node) || construct::is_replaced(dom, node) {
+            return None;
+        }
+        // Shared computed values have identical flow constraints. The
+        // per-node pseudo, element and replacement checks still apply.
+        if node == root && previous.is_some_and(|prev| Arc::ptr_eq(prev, &style)) {
+            root_style = Some(style);
+            continue;
+        }
         let display = style.clone_display();
         let block = display.outside() == DisplayOutside::Block;
-        if !ordinary_element(dom, node)
-            || construct::is_replaced(dom, node)
-            || display.is_list_item()
+        if display.is_list_item()
             || !matches!(
                 display.inside(),
                 DisplayInside::Flow | DisplayInside::FlowRoot
@@ -199,7 +210,11 @@ impl LayoutTree {
                 }
                 children.push(Child::Kept(child));
             } else {
-                children.push(Child::New(node, new_block(input, node)?));
+                let previous = match children.last() {
+                    Some(Child::New(_, style)) => Some(style),
+                    _ => None,
+                };
+                children.push(Child::New(node, new_block(input, node, previous)?));
             }
         }
         // A whitespace-only container becomes an inline formatting context

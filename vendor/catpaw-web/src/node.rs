@@ -564,6 +564,71 @@ pub(crate) fn append(cx: &mut Cx<'_>, node: NodeId, parent: NodeId) -> Fallible<
     pre_insert(cx, node, parent, None)
 }
 
+impl crate::PageState {
+    /// Deep element clones in a document without form state or custom
+    /// element definitions need only copy the arena and registry bindings.
+    #[inline]
+    pub fn clone_element_subtree(&self, node: NodeId) -> Option<NodeId> {
+        let mut dom = self.dom.borrow_mut();
+        if dom.has_control_state()
+            || crate::custom_elements::has_definitions(self)
+            || !dom.get(node)?.as_element()?.is_html()
+        {
+            return None;
+        }
+        let copy = dom.clone_subtree(node);
+        drop(dom);
+        crate::custom_elements::copy_associations(self, node, copy, None);
+        Some(copy)
+    }
+
+    /// Complete the adoption of a detached, ordinary tree inserted from
+    /// the inert template document. Scoped registries survive adoption.
+    #[inline]
+    pub fn adopt_template_child(&self, child: NodeId, old: NodeId, document: NodeId) {
+        self.dom.borrow_mut().adopt_subtree(child, document);
+        crate::custom_elements::subtree_adopted(self, child, old, document);
+    }
+
+    /// A caller that has ruled out hooks on the subtree can move it
+    /// within a single light parent without resetting descendant roots.
+    /// NodeIterator pre-removal is observable even without live ranges.
+    #[inline]
+    pub fn reorder_plain_child(
+        &self,
+        parent: NodeId,
+        child: NodeId,
+        reference: Option<NodeId>,
+    ) -> bool {
+        {
+            let dom = self.dom.borrow();
+            if dom.parent(child) != Some(parent)
+                || dom.has_shadow_roots()
+                || dom.has_frames()
+                || dom.has_control_state()
+                || dom.has_media()
+                || !dom.top_layer().is_empty()
+                || self.document_state.borrow().focused.is_some()
+                || self.has_mutation_observers()
+                || self.has_live_ranges()
+                || crate::custom_elements::has_definitions(self)
+                || crate::stylesheets::needs_removal_steps(self)
+            {
+                return false;
+            }
+        }
+        crate::traversal::before_removal(self, child);
+        let mut dom = self.dom.borrow_mut();
+        let before = if reference == Some(child) {
+            dom.next_sibling(child)
+        } else {
+            reference
+        };
+        dom.insert_before(parent, child, before);
+        true
+    }
+}
+
 /// <https://dom.spec.whatwg.org/#concept-node-remove>: removes `node` from
 /// its parent, if it has one, keeping it (and its subtree) alive. With
 /// `suppress_observers` the caller reports the removal to mutation
@@ -571,7 +636,30 @@ pub(crate) fn append(cx: &mut Cx<'_>, node: NodeId, parent: NodeId) -> Fallible<
 pub(crate) fn remove(cx: &mut Cx<'_>, node: NodeId, suppress_observers: bool) {
     let (connected, has_forms, has_select, has_frames, has_media, has_sheets) = {
         let dom = cx.dom();
-        if !dom.contains(node) || dom.parent(node).is_none() {
+        let Some(parent) = dom.get(node).and_then(|n| n.parent()) else {
+            return;
+        };
+        if !dom.has_control_state()
+            && !dom.has_frames()
+            && !dom.has_media()
+            && !dom.may_have_named_elements()
+            && !dom.has_shadow_roots()
+            && !cx.page.has_mutation_observers()
+            && !cx.page.has_live_ranges()
+            && !crate::custom_elements::has_definitions(cx.page)
+            && cx.page.document_state.borrow().focused.is_none()
+            && (!dom.has_sheets()
+                || (!dom.is_html_element(parent, "style")
+                    && !crate::stylesheets::needs_removal_steps(cx.page)))
+        {
+            let connected = dom.is_connected(node);
+            drop(dom);
+            crate::frames::embedding_removed(cx.page, node);
+            crate::traversal::before_removal(cx.page, node);
+            if connected {
+                crate::overlays::disconnected(cx, node);
+            }
+            cx.dom_mut().detach(node);
             return;
         }
         (
@@ -1518,6 +1606,9 @@ impl web::ParentNodeImpl for Web {
             .get(&cx.dom(), this, &selectors)
         {
             return Ok(list.first().copied());
+        }
+        if let Some(first) = catpaw_style::query::query_simple_first(&cx.dom(), this, &selectors) {
+            return Ok(first);
         }
         let parsed = parse_selectors(&selectors)?;
         crate::validation::before_selector(cx, this, &selectors);

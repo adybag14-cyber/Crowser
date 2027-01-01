@@ -27,8 +27,7 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 const STACK: usize = catpaw_engine::PAGE_STACK_SIZE;
 
-fn dispatch() -> anyhow::Result<u8> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+fn dispatch(args: Vec<String>) -> anyhow::Result<u8> {
     if args
         .iter()
         .any(|s| s == "--remote-debugging-port" || s.starts_with("--remote-debugging-port="))
@@ -96,13 +95,14 @@ fn configure_arenas() {
 fn main() -> std::process::ExitCode {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     configure_arenas();
-    // The CLI starts a stack-sized thread per job. Persistent controllers run
+    // The CLI sizes a page thread for jobs that need one. Persistent controllers run
     // directly on a page thread, while the HTTP supervisor stays on the main thread.
+    let args: Vec<_> = std::env::args().skip(1).collect();
     if !matches!(
-        std::env::args().nth(1).as_deref(),
+        args.first().map(String::as_str),
         Some("__worker" | "mcp" | "agent" | "run")
     ) {
-        return match dispatch() {
+        return match dispatch(args) {
             Ok(code) => code.into(),
             Err(e) => {
                 eprintln!("crowser: {e:#}");
@@ -113,7 +113,7 @@ fn main() -> std::process::ExitCode {
     let result = std::thread::Builder::new()
         .name("browser".into())
         .stack_size(STACK)
-        .spawn(dispatch)
+        .spawn(move || dispatch(args))
         .expect("starting browser")
         .join();
     match result {

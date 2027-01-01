@@ -1672,6 +1672,12 @@ impl Page {
         }
     }
 
+    /// True when the page has a frame other than its top-level window.
+    /// Controllers can skip cloning the top-level URL on single-frame pages.
+    pub fn has_additional_frames(&self) -> bool {
+        !self.frames.is_empty()
+    }
+
     /// The frames of the page, the top one first.
     pub fn frames(&self) -> Vec<FrameInfo> {
         let mut out = vec![FrameInfo {

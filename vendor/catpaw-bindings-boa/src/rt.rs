@@ -435,7 +435,7 @@ fn dom_read(original: NativeFunctionPointer, attribute: bool) -> NativeFunction 
 pub struct Runtime {
     pub page: Rc<PageState>,
     print_function: RefCell<Option<JsObject>>,
-    trusted_getter: RefCell<Option<JsObject>>,
+    trusted_descriptor: RefCell<Option<PropertyDescriptor>>,
     is_trusted_key: JsString,
     exotic_flags: &'static [bool],
     list_lengths: RefCell<Vec<(I, JsObject)>>,
@@ -517,7 +517,7 @@ thread_local! {
 }
 
 #[inline]
-fn intern_str(s: &'static str) -> JsString {
+pub(crate) fn intern_str(s: &'static str) -> JsString {
     STR_CACHE.with(|c| {
         let mut map = c.borrow_mut();
         if let Some(existing) = map.get(s) {
@@ -676,7 +676,7 @@ impl Runtime {
         });
         Rc::new(Self {
             print_function: Default::default(),
-            trusted_getter: RefCell::new(None),
+            trusted_descriptor: RefCell::new(None),
             is_trusted_key: js_string!("isTrusted"),
             exotic_flags: exotic_flags.as_slice(),
             list_lengths: RefCell::new(Vec::new()),
@@ -1010,16 +1010,9 @@ impl Runtime {
         let target =
             JsObject::from_proto_and_data_in_context(ctx, proto, ObjectWrapper { id, iface });
         if iface.is_a(I::Event)
-            && let Some(get) = self.trusted_getter.borrow().clone()
+            && let Some(desc) = self.trusted_descriptor.borrow().as_ref()
         {
-            target.insert_property(
-                self.is_trusted_key.clone(),
-                PropertyDescriptor::builder()
-                    .get(get)
-                    .enumerable(true)
-                    .configurable(false)
-                    .build(),
-            );
+            target.insert_property(self.is_trusted_key.clone(), desc.clone());
         }
         if iface == I::Location {
             let read = NativeFunction::from_copy_closure(|this, _, ctx| {
@@ -1160,6 +1153,19 @@ impl Runtime {
             && let Some(slot) = self.objects.borrow_mut().get_mut(&id)
         {
             slot.strong = Some(wrapper);
+            return;
+        }
+        // Trusted input can be the first use of the touch API. Install
+        // compatibility listeners before capture even on pages which
+        // never read any Touch constructor.
+        if self.page.interface_of(id) == Some(I::PointerEvent)
+            && self.page.try_with::<catpaw_web::events::Event, _>(id, |e| {
+                e.trusted
+                    && matches!(&e.data, catpaw_web::events::EventData::Ui(ui)
+                    if ui.pointer.pointer_type == "touch")
+            }) == Some(true)
+        {
+            let _ = touch_api(ctx);
         }
     }
 
@@ -2509,6 +2515,95 @@ fn fast_node_link_getter(
     })
 }
 
+// The two sibling getters have no frame-specific child list. Dispatch
+// native wrappers directly and leave Attr and proxy receivers to Web IDL.
+fn sibling<const NEXT: bool>(
+    this: &JsValue,
+    _: &[JsValue],
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    let target = {
+        let rt = &ctx
+            .get_data::<RuntimeHandle>()
+            .ok_or_else(illegal_invocation)?
+            .0;
+        let id = this
+            .with_object(|o| o.downcast_ref::<NodeWrapper>().map(|n| n.id))
+            .flatten();
+        let Some(id) = id else {
+            if is_instance(this, I::Attr, ctx) {
+                return Ok(JsValue::null());
+            }
+            let id = this_node(this, I::Node, ctx)?;
+            return fast_node_link(
+                id,
+                if NEXT {
+                    "nextSibling"
+                } else {
+                    "previousSibling"
+                },
+                ctx,
+            );
+        };
+        let dom = rt.page.dom.borrow();
+        let node = dom.get(id).ok_or_else(illegal_invocation)?;
+        let Some(target) = (if NEXT {
+            node.next_sibling()
+        } else {
+            node.prev_sibling()
+        }) else {
+            return Ok(JsValue::null());
+        };
+        if let Some(slot) = rt.nodes.borrow().get(target) {
+            return Ok(slot.wrapper.clone().into());
+        }
+        target
+    };
+    Ok(runtime(ctx).wrap_node(target, ctx))
+}
+
+fn fast_name_getter(tag: bool, original: NativeFunctionPointer) -> NativeFunction {
+    NativeFunction::from_copy_closure(move |this, args, ctx| {
+        if let Some(handle) = ctx.get_data::<RuntimeHandle>()
+            && let Some(id) = local_node(&handle.0, this, if tag { I::Element } else { I::Node })
+        {
+            let dom = handle.0.page.dom.borrow();
+            if let Some(node) = dom.get(id) {
+                use catpaw_dom::NodeKind;
+                match &node.kind {
+                    NodeKind::Element(el) if el.name.prefix.is_none() => {
+                        let name = &*el.name.local;
+                        if !el.is_html()
+                            || dom
+                                .document_data_of(dom.owner_document(id))
+                                .is_some_and(|d| d.is_xml)
+                        {
+                            return Ok(JsString::from(name).into());
+                        }
+                        if name.len() <= 64 && name.is_ascii() {
+                            let mut buf = [0; 64];
+                            let upper = &mut buf[..name.len()];
+                            upper.copy_from_slice(name.as_bytes());
+                            upper.make_ascii_uppercase();
+                            return Ok(JsString::from(std::str::from_utf8(upper).unwrap()).into());
+                        }
+                    }
+                    NodeKind::Text(_) if node.cdata => {
+                        return Ok(js_string!("#cdata-section").into());
+                    }
+                    NodeKind::Text(_) => return Ok(js_string!("#text").into()),
+                    NodeKind::Comment(_) => return Ok(js_string!("#comment").into()),
+                    NodeKind::DocumentFragment(_) => {
+                        return Ok(js_string!("#document-fragment").into());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        original(this, args, ctx)
+    })
+}
+
 fn fast_node_type_getter(original: NativeFunctionPointer) -> NativeFunction {
     NativeFunction::from_copy_closure(move |this, args, ctx| {
         if let Some(Native::Node(id, _)) = this.with_object(direct_native).flatten()
@@ -2694,29 +2789,51 @@ fn create_node(
                         return None;
                     }
                     let name = std::str::from_utf8(bytes).ok()?;
-                    // In particular, template needs a separate contents fragment.
                     if matches!(
                         name,
-                        "template" | "script" | "style" | "title" | "iframe" | "link" | "meta"
+                        "script" | "style" | "title" | "iframe" | "link" | "meta"
                     ) {
                         return None;
                     }
-                    Some(dom.create_html_element(name, Vec::new()))
+                    let node = dom.create_html_element(name, Vec::new());
+                    if name == "template" {
+                        let contents =
+                            dom.create_fragment(FragmentKind::TemplateContents { host: node });
+                        dom.element_mut(node).unwrap().template_contents = Some(contents);
+                    }
+                    // All names accepted above are built-ins or unknown
+                    // HTML elements. Hyphenated names use the registry.
+                    let iface = I::for_html_tag(name)
+                        .unwrap_or_else(|| catpaw_web::interface_for_node(&dom, node));
+                    Some((node, iface))
                 })??;
-                (node, catpaw_web::interface_for_node(&dom, node))
+                node
             }
             _ => return None,
         }
     };
     // Installation can lazily create interface prototypes. The DOM loan
     // must be over before entering the binding layer again.
-    Some(runtime(ctx).wrap_fresh_node(id, iface, ctx))
+    if !rt.exotic_flags[iface as usize]
+        && let Some(proto) = rt.proto(iface)
+    {
+        let wrapper =
+            JsObject::from_proto_and_data_in_context(ctx, proto, NodeWrapper { id, iface });
+        rt.nodes.borrow_mut().insert(
+            id,
+            NodeSlot {
+                wrapper: wrapper.clone(),
+                cache: Vec::new(),
+            },
+        );
+        return Some(wrapper.into());
+    }
+    Some(rt.clone().wrap_fresh_node(id, iface, ctx))
 }
 
 fn fast_class_name_getter(original: NativeFunctionPointer) -> NativeFunction {
     NativeFunction::from_copy_closure(move |this, args, ctx| {
         if let Some(handle) = ctx.get_data::<RuntimeHandle>()
-            && simple_dom(&handle.0.page)
             && let Some(id) = local_node(&handle.0, this, I::Element)
             && let Some(el) = handle.0.page.dom.borrow().element(id)
         {
@@ -2857,12 +2974,12 @@ fn plain_parent(dom: &catpaw_dom::Dom, parent: NodeId) -> bool {
 /// Check small, detached subtrees without allocating an insertion list.
 /// The caller rules out cycles by comparing the parent's light tree root.
 /// Don't walk an arbitrarily large tree just to discover a special node.
-fn plain_child(dom: &catpaw_dom::Dom, child: NodeId) -> bool {
+fn plain_child(dom: &catpaw_dom::Dom, child: NodeId, owner: NodeId) -> bool {
     use catpaw_dom::NodeKind;
     let Some(node) = dom.get(child) else {
         return false;
     };
-    if dom.owner_document(child) != dom.document() {
+    if dom.owner_document(child) != owner {
         return false;
     }
     match &node.kind {
@@ -2931,17 +3048,44 @@ fn tree_operation(
             // one of those hosts in the subtree, excluded by plain_child.
             if !plain_parent(&dom, parent)
                 || !dom.contains(child)
-                || dom.parent(child).is_some()
                 || dom.root_of(parent) == child
                 || reference.is_some_and(|r| !dom.contains(r) || dom.parent(r) != Some(parent))
-                || !dom
-                    .traverse(child)
-                    .enumerate()
-                    .all(|(i, id)| i < 16 && plain_child(&dom, id))
             {
                 return None;
             }
-            dom.insert_before(parent, child, reference);
+            let owner = dom.owner_document(child);
+            let document = dom.document();
+            let adopting = owner != document;
+            if adopting
+                && (Some(owner) != dom.template_document()
+                    || dom.parent(child).is_some()
+                    || dom.has_control_state()
+                    || !matches!(
+                        dom.kind(parent),
+                        catpaw_dom::NodeKind::DocumentFragment(catpaw_dom::FragmentKind::Plain)
+                    ))
+            {
+                return None;
+            }
+            if !dom
+                .traverse(child)
+                .enumerate()
+                .all(|(i, id)| i < 16 && plain_child(&dom, id, owner))
+            {
+                return None;
+            }
+            if dom.parent(child).is_some() {
+                drop(dom);
+                if !rt.page.reorder_plain_child(parent, child, reference) {
+                    return None;
+                }
+            } else {
+                dom.insert_before(parent, child, reference);
+                if adopting {
+                    drop(dom);
+                    rt.page.adopt_template_child(child, owner, document);
+                }
+            }
             return Some(Ok(args[0].clone()));
         }
         if !dom.contains(child) || dom.parent(child) != Some(parent) {
@@ -3051,6 +3195,27 @@ fn fast_dom_operation(iface: I, op: &OpDef) -> Option<NativeFunction> {
             return Some(NativeFunction::from_copy_closure(move |this, args, ctx| {
                 if set_simple_attribute(this, args, ctx).is_some() {
                     return Ok(JsValue::undefined());
+                }
+                original(this, args, ctx)
+            }));
+        }
+        (I::Node, "cloneNode") => {
+            return Some(NativeFunction::from_copy_closure(move |this, args, ctx| {
+                if let [deep] = args
+                    && deep.to_boolean()
+                    && let Some(handle) = ctx.get_data::<RuntimeHandle>()
+                    && let Some(id) = local_node(&handle.0, this, I::Element)
+                    && let Some(copy) = handle.0.page.clone_element_subtree(id)
+                {
+                    return Ok(handle.0.clone().wrap_node(copy, ctx));
+                }
+                // Attr inherits Node but its live value is outside the
+                // arena. Preserve the attribute_node clone operation.
+                if let Some(Native::Object(id, I::Attr)) = this.with_object(direct_native).flatten() {
+                    return ret(
+                        with_cx(ctx, |cx| catpaw_web::clone_attribute(cx, id, None)),
+                        ctx,
+                    );
                 }
                 original(this, args, ctx)
             }));
@@ -3367,6 +3532,18 @@ fn legacy_lookup(
     if let PropertyKey::Index(index) = key
         && let Some(read) = def.indexed_get
     {
+        if matches!(iface, I::NodeList | I::HTMLCollection)
+            && let Some(item) =
+                catpaw_web::cached_list_entry(&rt.page, handle.object(), iface, index.get())
+        {
+            let Some(node) = item else {
+                return Some(Ok(JsValue::undefined()));
+            };
+            if let Some(slot) = rt.nodes.borrow().get(node) {
+                return Some(Ok(slot.wrapper.clone().into()));
+            }
+            return Some(Ok(rt.clone().wrap_node(node, ctx)));
+        }
         return Some(read(handle, index.get(), ctx).map(Option::unwrap_or_default));
     }
     // A collection's length must stay live throughout iteration. Use
@@ -3380,17 +3557,20 @@ fn legacy_lookup(
         && let Some(length) = def.length
         && target.borrow().properties().get(key).is_none()
         && let Some(proto) = target.prototype()
-        && runtime(ctx)
+        && rt
             .proto(iface)
             .is_some_and(|canonical| JsObject::equals(&canonical, &proto))
         && let Some(descriptor) = proto.borrow().properties().get(key)
         && let Some(getter) = descriptor.get().and_then(JsValue::as_object)
-        && runtime(ctx)
+        && rt
             .list_lengths
             .borrow()
             .iter()
             .any(|(id, installed)| *id == iface && JsObject::equals(installed, &getter))
     {
+        if let Some(len) = rt.page.cached_list_length(handle.object(), iface) {
+            return Some(Ok(JsValue::from(len)));
+        }
         return Some(length(handle, ctx).map(JsValue::from));
     }
     if def.named_get.is_none() && def.indexed_get.is_some() {
@@ -4743,13 +4923,20 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
         if def.id == I::Event && attr.name == "isTrusted" {
             // The unforgeable getter is shared by all instances in this
             // realm, and belongs to each wrapper rather than its prototype.
-            *rt.trusted_getter.borrow_mut() = Some(function(
+            let getter = function(
                 ctx,
                 NativeFunction::from_fn_ptr(attr.getter),
                 "get isTrusted",
                 0,
                 false,
-            ));
+            );
+            *rt.trusted_descriptor.borrow_mut() = Some(
+                PropertyDescriptor::builder()
+                    .get(getter)
+                    .enumerable(true)
+                    .configurable(false)
+                    .build(),
+            );
             continue;
         }
         if def.id == I::ImageData && attr.name == "data" {
@@ -4777,6 +4964,34 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
                 true,
                 dom_read(attr.getter, false),
                 attr.setter.map(fast_text_content_setter),
+            );
+            continue;
+        }
+        if def.id == I::Node && matches!(attr.name, "nextSibling" | "previousSibling") {
+            let getter = if attr.name == "nextSibling" {
+                sibling::<true>
+            } else {
+                sibling::<false>
+            };
+            define_attr_getter(
+                ctx,
+                member_holder,
+                attr,
+                true,
+                NativeFunction::from_fn_ptr(getter),
+            );
+            continue;
+        }
+        if matches!(
+            (def.id, attr.name),
+            (I::Node, "nodeName") | (I::Element, "tagName")
+        ) {
+            define_attr_getter(
+                ctx,
+                member_holder,
+                attr,
+                true,
+                fast_name_getter(def.id == I::Element, attr.getter),
             );
             continue;
         }
@@ -5711,33 +5926,23 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
                 },
             },
         );
-        sanitizer::install(
-            ctx,
-            member_holder,
-            def.id,
-            &[
-                "setHTML",
-                "setHTMLUnsafe",
-                "appendHTML",
-                "appendHTMLUnsafe",
-                "prependHTML",
-                "prependHTMLUnsafe",
-            ],
-        );
+        sanitizer::install(ctx, member_holder, def.id, &["setHTML", "setHTMLUnsafe"]);
     }
-    if matches!(def.id, I::Element | I::CharacterData) {
-        sanitizer::install(
+    if matches!(def.id, I::Element | I::ShadowRoot | I::CharacterData) {
+        install_positional(ctx, member_holder, def.id);
+    }
+    if def.id == I::Navigator {
+        define_attr(
             ctx,
             member_holder,
-            def.id,
-            &[
-                "beforeHTML",
-                "beforeHTMLUnsafe",
-                "afterHTML",
-                "afterHTMLUnsafe",
-                "replaceWithHTML",
-                "replaceWithHTMLUnsafe",
-            ],
+            &AttrDef {
+                name: "userActivation",
+                getter: |this, _, ctx| {
+                    this_object(this, I::Navigator, ctx)?;
+                    window_events(ctx)?.get(js_string!("active"), ctx)
+                },
+                setter: None,
+            },
         );
     }
     if def.name.starts_with("SVG") {
@@ -6398,6 +6603,20 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
     }
     rt.protos.borrow_mut()[def.id as usize] = Some(proto.clone());
     rt.constructors.borrow_mut()[def.id as usize] = Some(constructor);
+    if def.id == I::ProcessingInstruction {
+        let ctor = rt.constructors.borrow()[def.id as usize].clone().unwrap();
+        crate::host::extension(
+            ctx,
+            concat!(
+                "(ProcessingInstruction => (",
+                include_str!("extensions/processing-instruction.js"),
+                "))"
+            ),
+        )?
+        .as_callable()
+        .ok_or_else(illegal_invocation)?
+        .call(&JsValue::undefined(), &[ctor.into()], ctx)?;
+    }
     // Attach additional DOM members to the canonical prototype, including
     // when the first access comes from a native wrapper instead of a global.
     if matches!(def.id, I::Navigator | I::WorkerNavigator) && rt.page.storage_api_available() {
@@ -8844,6 +9063,7 @@ fn math_element_class(ctx: &mut Context) -> JsResult<JsValue> {
         &[base.into(), call.into()],
     )?;
     rt.builtins.borrow_mut().insert(KEY, class.clone());
+    crate::host::install_math_events(ctx, class.clone())?;
     Ok(class)
 }
 
@@ -8943,6 +9163,150 @@ const WEBGL_INTERFACES: &[&str] = &[
     "WebGLVertexArrayObject",
     "WebGL2RenderingContext",
 ];
+
+/// One set of private brands per realm, independent of global lookup order.
+fn extension_api(
+    ctx: &mut Context,
+    key: &'static str,
+    make: impl FnOnce(&mut Context) -> JsResult<JsValue>,
+) -> JsResult<JsObject> {
+    let rt = runtime(ctx);
+    if let Some(api) = rt.builtins.borrow().get(key).and_then(JsValue::as_object) {
+        return Ok(api);
+    }
+    let api = make(ctx)?.as_object().ok_or_else(illegal_invocation)?;
+    rt.builtins.borrow_mut().insert(key, api.clone().into());
+    Ok(api)
+}
+
+fn touch_api(ctx: &mut Context) -> JsResult<JsObject> {
+    extension_api(ctx, "[[Touch]]", |ctx| {
+        crate::host::extension(
+            ctx,
+            concat!(
+                "((globalThis) => { globalThis.TouchEvent = (",
+                include_str!("extensions/touch.js"),
+                "); return globalThis; })({})"
+            ),
+        )
+    })
+}
+
+fn intrinsic_constructor(ctx: &mut Context, iface: I) -> JsResult<JsValue> {
+    let rt = runtime(ctx);
+    rt.ensure(iface, ctx)?;
+    rt.constructors.borrow()[iface as usize]
+        .clone()
+        .map(Into::into)
+        .ok_or_else(illegal_invocation)
+}
+
+fn window_events(ctx: &mut Context) -> JsResult<JsObject> {
+    extension_api(ctx, "[[WindowEvents]]", |ctx| {
+        let tracks = tracks_api(ctx)?;
+        let validity = validation_api(ctx)?.get(js_string!("ValidityState"), ctx)?;
+        let cue = tracks.get(js_string!("TextTrackCue"), ctx)?;
+        let list = tracks.get(js_string!("TextTrackCueList"), ctx)?;
+        let track = intrinsic_constructor(ctx, I::TextTrack)?;
+        crate::host::window_events(ctx, cue, list, track, validity)
+    })
+}
+
+const PARENT_HTML: &[&str] = &[
+    "setHTML",
+    "setHTMLUnsafe",
+    "appendHTML",
+    "appendHTMLUnsafe",
+    "prependHTML",
+    "prependHTMLUnsafe",
+];
+const CHILD_HTML: &[&str] = &[
+    "beforeHTML",
+    "beforeHTMLUnsafe",
+    "afterHTML",
+    "afterHTMLUnsafe",
+    "replaceWithHTML",
+    "replaceWithHTMLUnsafe",
+];
+
+fn positional_api(ctx: &mut Context) -> JsResult<JsObject> {
+    extension_api(ctx, "[[Positional]]", |ctx| {
+        let sinks = JsObject::with_null_proto();
+        for iface in [I::Element, I::ShadowRoot, I::CharacterData] {
+            let holder = JsObject::with_null_proto();
+            if iface != I::CharacterData {
+                sanitizer::install(ctx, &holder, iface, PARENT_HTML);
+            }
+            if iface != I::ShadowRoot {
+                sanitizer::install(ctx, &holder, iface, CHILD_HTML);
+            }
+            sinks.insert_property(intern_str(iface.name()), hidden_descriptor(holder));
+        }
+        // Ordinary insertion must not pay for the streams implementation.
+        let stream = NativeFunction::from_copy_closure(|_, _, ctx| {
+            stream_api(ctx)?.get(js_string!("WritableStream"), ctx)
+        });
+        let args = [
+            sinks.into(),
+            intrinsic_constructor(ctx, I::Element)?,
+            intrinsic_constructor(ctx, I::ShadowRoot)?,
+            intrinsic_constructor(ctx, I::CharacterData)?,
+            intrinsic_constructor(ctx, I::HTMLTemplateElement)?,
+            function(ctx, stream, "getWritableStream", 0, false).into(),
+        ];
+        crate::host::positional(ctx, args)
+    })
+}
+
+fn install_positional(ctx: &Context, proto: &JsObject, iface: I) {
+    let install = |name: &'static str, length| {
+        let method = NativeFunction::from_copy_closure(move |this, args, ctx| {
+            let holder = positional_api(ctx)?
+                .get(intern_str(iface.name()), ctx)?
+                .as_object()
+                .ok_or_else(illegal_invocation)?;
+            holder
+                .get(intern_str(name), ctx)?
+                .as_callable()
+                .ok_or_else(illegal_invocation)?
+                .call(this, args, ctx)
+        });
+        proto.insert_property(
+            intern_str(name),
+            method_descriptor(function_js(ctx, method, intern_str(name), length, false)),
+        );
+    };
+    if iface != I::CharacterData {
+        for &name in &PARENT_HTML[2..] {
+            install(name, 1);
+        }
+        for name in [
+            "streamHTML",
+            "streamHTMLUnsafe",
+            "streamAppendHTML",
+            "streamAppendHTMLUnsafe",
+            "streamPrependHTML",
+            "streamPrependHTMLUnsafe",
+        ] {
+            install(name, 0);
+        }
+    }
+    if iface != I::ShadowRoot {
+        for &name in CHILD_HTML {
+            install(name, 1);
+        }
+        for name in [
+            "streamBeforeHTML",
+            "streamBeforeHTMLUnsafe",
+            "streamAfterHTML",
+            "streamAfterHTMLUnsafe",
+            "streamReplaceWithHTML",
+            "streamReplaceWithHTMLUnsafe",
+        ] {
+            install(name, 0);
+        }
+    }
+}
 
 fn eval_lazy_builtin(ctx: &mut Context, key: &'static str) -> JsResult<JsValue> {
     let rt = runtime(ctx);
@@ -9180,7 +9544,10 @@ fn eval_lazy_builtin(ctx: &mut Context, key: &'static str) -> JsResult<JsValue> 
                 service_api(ctx)?.get(JsString::from(key), ctx)?
             }
             "HTMLAllCollection" => html_all_api(ctx)?.get(js_string!("HTMLAllCollection"), ctx)?,
-            "ValidityState" => validation_api(ctx)?.get(js_string!("ValidityState"), ctx)?,
+            "ValidityState" => {
+                window_events(ctx)?;
+                validation_api(ctx)?.get(js_string!("ValidityState"), ctx)?
+            }
             "EventSource" => {
                 // Fresh browser events in the receiving realm. The factory
                 // keeps the native dispatcher private.
@@ -9245,9 +9612,11 @@ fn eval_lazy_builtin(ctx: &mut Context, key: &'static str) -> JsResult<JsValue> 
             "NodeFilter" => ctx.eval(boa_engine::Source::from_bytes(include_str!(
                 "extensions/filter.js"
             )))?,
-            "TouchEvent" => ctx.eval(boa_engine::Source::from_bytes(include_str!(
-                "extensions/touch.js"
-            )))?,
+            "URLPattern" => crate::host::extension(ctx, include_str!("extensions/urlpattern.js"))?,
+            "Touch" | "TouchList" | "TouchEvent" => touch_api(ctx)?.get(intern_str(key), ctx)?,
+            "UserActivation" | "CloseWatcher" | "VisibilityStateEntry" => {
+                window_events(ctx)?.get(intern_str(key), ctx)?
+            }
             "CaretPosition" => caret_api(ctx)?.get(js_string!("CaretPosition"), ctx)?,
             "Highlight" | "HighlightRegistry" => {
                 highlight_api(ctx)?.get(JsString::from(key), ctx)?
@@ -9263,7 +9632,10 @@ fn eval_lazy_builtin(ctx: &mut Context, key: &'static str) -> JsResult<JsValue> 
             | "DocumentTimeline" | "ScrollTimeline" | "ViewTimeline" => {
                 motion_api(ctx)?.get(JsString::from(key), ctx)?
             }
-            key if TRACK_TYPES.contains(&key) => tracks_api(ctx)?.get(JsString::from(key), ctx)?,
+            key if TRACK_TYPES.contains(&key) => {
+                window_events(ctx)?;
+                tracks_api(ctx)?.get(JsString::from(key), ctx)?
+            }
             key if STREAM_NAMES.contains(&key) => stream_api(ctx)?.get(JsString::from(key), ctx)?,
             _ => legacy_constructor(ctx, key)?,
         };
@@ -9428,7 +9800,12 @@ impl LazyGlobalTable {
                 },
             );
         }
-        for name in ["NodeFilter", "BeforeUnloadEvent", "PageTransitionEvent"] {
+        for name in [
+            "URLPattern",
+            "NodeFilter",
+            "BeforeUnloadEvent",
+            "PageTransitionEvent",
+        ] {
             push(
                 name,
                 LazyEntry {
@@ -9506,7 +9883,12 @@ impl LazyGlobalTable {
             "HighlightRegistry",
             "CaretPosition",
             "Sanitizer",
+            "Touch",
+            "TouchList",
             "TouchEvent",
+            "UserActivation",
+            "CloseWatcher",
+            "VisibilityStateEntry",
             "Image",
             "Audio",
             "Option",
@@ -9732,8 +10114,18 @@ pub(crate) fn install(ctx: &mut Context, rt: &Runtime, realm: Realm) -> JsResult
     rt.allows_service.set(allows_service);
     rt.storage_api.set(storage_api);
     let global = ctx.global_object();
-    for def in crate::generated::INTERFACES {
-        if def.global && (def.exposed.includes(realm) || worker_canvas(def.name)) {
+    // Only global interfaces participate in boot. Keep the generated
+    // installation order while avoiding a full scan for every realm.
+    static GLOBALS: std::sync::OnceLock<Vec<&'static InterfaceDef>> = std::sync::OnceLock::new();
+    let globals = GLOBALS.get_or_init(|| {
+        crate::generated::INTERFACES
+            .iter()
+            .copied()
+            .filter(|def| def.global)
+            .collect()
+    });
+    for def in globals {
+        if def.exposed.includes(realm) || worker_canvas(def.name) {
             rt.ensure(def.id, ctx)?;
         }
     }

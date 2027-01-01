@@ -8,6 +8,7 @@
 
 mod patch;
 mod simple;
+pub use simple::{PlainFragment, plain_fragment};
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::fmt;
@@ -715,6 +716,21 @@ pub fn parse_fragment_classified(
     if !declarative && let Some(root) = simple::parse(&mut dom.borrow_mut(), input, context) {
         return (root, true);
     }
+    (
+        parse_fragment_full(dom, input, context, scripting_enabled, declarative),
+        false,
+    )
+}
+
+/// Run the full tree builder when a caller has already rejected the
+/// restricted fragment grammar.
+pub fn parse_fragment_full(
+    dom: &Rc<RefCell<Dom>>,
+    input: &str,
+    context: NodeId,
+    scripting_enabled: bool,
+    declarative: bool,
+) -> NodeId {
     let (root, form) = {
         let mut d = dom.borrow_mut();
         let form = std::iter::once(context)
@@ -738,7 +754,7 @@ pub fn parse_fragment_classified(
         d.reparent_children(html, root);
         d.remove_subtree(html);
     }
-    (root, false)
+    root
 }
 
 /// Parses `input` as a complete HTML document into `document`, a document

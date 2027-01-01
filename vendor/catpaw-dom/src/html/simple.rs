@@ -50,17 +50,21 @@ fn scan(mut input: &str) -> Option<Vec<Item<'_>>> {
         return None;
     }
     let mut items = Vec::with_capacity((input.len() / 7).min(8192));
-    let mut open = Vec::new();
+    // Bounded, borrowed tag names. Small fragment assignments need no
+    // separate heap allocation for the stack of open elements.
+    let mut open = [""; MAX_DEPTH];
+    let mut depth = 0usize;
     let mut active = 0;
     while !input.is_empty() {
         let Some(tag) = input.strip_prefix('<') else {
             let end = input.find('<').unwrap_or(input.len());
-            items.push(Item::Text(open.len(), &input[..end]));
+            items.push(Item::Text(depth, &input[..end]));
             input = &input[end..];
             continue;
         };
         if let Some(close) = tag.strip_prefix('/') {
-            let name = open.pop()?;
+            depth = depth.checked_sub(1)?;
+            let name = open[depth];
             input = close
                 .strip_prefix(name)?
                 .trim_start_matches(space)
@@ -83,7 +87,7 @@ fn scan(mut input: &str) -> Option<Vec<Item<'_>>> {
         } else if !grouping(name) || (active != 0 && name != "span") {
             return None;
         }
-        if open.len() >= MAX_DEPTH {
+        if depth >= MAX_DEPTH {
             return None;
         }
         input = &tag[end..];
@@ -129,44 +133,68 @@ fn scan(mut input: &str) -> Option<Vec<Item<'_>>> {
             attributes.push(Attr::html(key, value));
             input = tail;
         }
-        items.push(Item::Start(open.len(), name, attributes));
-        open.push(name);
+        items.push(Item::Start(depth, name, attributes));
+        open[depth] = name;
+        depth += 1;
     }
-    open.is_empty().then_some(items)
+    (depth == 0).then_some(items)
 }
 
-pub(super) fn parse(dom: &mut Dom, source: &str, context: NodeId) -> Option<NodeId> {
+/// A fully validated ordinary fragment. No arena changes occur on rejection.
+pub struct PlainFragment<'a>(Vec<Item<'a>>);
+
+pub fn plain_fragment<'a>(
+    dom: &Dom,
+    source: &'a str,
+    context: NodeId,
+) -> Option<PlainFragment<'a>> {
     let element = dom.element(context)?;
     let name = &*element.name.local;
     if !element.is_html() || !(name == "body" || grouping(name)) {
         return None;
     }
-    let items = scan(source)?;
-    dom.reserve_nodes(items.len() + 1);
+    scan(source).map(PlainFragment)
+}
+
+pub(super) fn parse(dom: &mut Dom, source: &str, context: NodeId) -> Option<NodeId> {
+    let fragment = plain_fragment(dom, source, context)?;
     let root = dom.create_fragment(FragmentKind::Plain);
-    // All nodes, including the plain fragment, are new in this document.
-    // No accepted attribute can set a deferred custom element registry.
-    // Text runs are maximal, so there is no adjacent text to coalesce.
-    let mut parents = [root; MAX_DEPTH + 1];
-    for item in items {
-        match item {
-            Item::Start(depth, local, attrs) => {
-                let mut data = ElementData::new(
-                    QualName::new(None, ns!(html), LocalName::from(local)),
-                    attrs,
-                );
-                data.script_force_async = false;
-                let child = dom.create(NodeKind::Element(data));
-                dom.append_fragment_child(parents[depth], child, root);
-                parents[depth + 1] = child;
-            }
-            Item::Text(depth, text) => {
-                let child = dom.create_text(text);
+    fragment.build(dom, root, false);
+    Some(root)
+}
+
+impl PlainFragment<'_> {
+    /// The caller has already run removal steps and ruled out observers,
+    /// registry, select and adoption hooks. Publish only top-level insertions.
+    pub fn append_to(self, dom: &mut Dom, parent: NodeId) {
+        self.build(dom, parent, true);
+    }
+
+    fn build(self, dom: &mut Dom, parent: NodeId, publish: bool) {
+        dom.reserve_nodes(self.0.len());
+        let root = dom.root_of(parent);
+        let mut parents = [parent; MAX_DEPTH + 1];
+        for item in self.0 {
+            let (depth, child) = match item {
+                Item::Start(depth, local, attrs) => {
+                    let mut data = ElementData::new(
+                        QualName::new(None, ns!(html), LocalName::from(local)),
+                        attrs,
+                    );
+                    data.script_force_async = false;
+                    let child = dom.create_plain(NodeKind::Element(data));
+                    parents[depth + 1] = child;
+                    (depth, child)
+                }
+                Item::Text(depth, text) => (depth, dom.create_text(text)),
+            };
+            if depth == 0 && publish {
+                dom.append_child(parent, child);
+            } else {
                 dom.append_fragment_child(parents[depth], child, root);
             }
         }
     }
-    Some(root)
 }
 
 #[cfg(test)]
@@ -196,6 +224,24 @@ mod tests {
                 assert_eq!(d.root_of(id), fast);
             }
         }
+    }
+
+    #[test]
+    fn direct_build_publishes_roots_and_preserves_tree_ownership() {
+        let mut dom = Dom::new();
+        let document = dom.document();
+        let parent = dom.create_html_element("div", vec![]);
+        dom.append_child(document, parent);
+        let start = dom.version();
+        let plan = plain_fragment(&dom, "<div><b>one</b></div>two", parent).unwrap();
+        assert_eq!(dom.version(), start);
+        plan.append_to(&mut dom, parent);
+        assert_eq!(dom.changes_since(start).unwrap().len(), 2);
+        for node in dom.descendants(parent) {
+            assert_eq!(dom.root_of(node), document);
+            assert_eq!(dom.owner_document(node), document);
+        }
+        assert_eq!(dom.text_content(parent), "onetwo");
     }
 
     #[test]

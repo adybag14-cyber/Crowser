@@ -421,6 +421,7 @@ impl Connection {
     }
     fn navigate(&mut self, url: &str, html: Option<String>) -> Result<V> {
         if html.is_none()
+            && url.contains('#')
             && let Ok(mut target) = url::Url::parse(url)
         {
             let mut old = self.target_url()?;
@@ -2906,7 +2907,7 @@ impl Connection {
         let event = kind.to_lowercase();
         let ok=page.eval(&format!(r#"(()=>{{
             const target=document.elementFromPoint({x},{y})??document;
-            const point={{target,clientX:{x},clientY:{y},identifier:0}};
+            const point=new Touch({{target,clientX:{x},clientY:{y},identifier:0}});
             return target.dispatchEvent(new TouchEvent('{event}',{{bubbles:true,cancelable:true,touches:{active}?[point]:[],changedTouches:[point]}}))
         }})()"#))?;
         if kind == "touchEnd" && ok == true {
@@ -2996,6 +2997,9 @@ impl Connection {
         let top = self.b.current.clone();
         let root = self.b.root_frame();
         let page = self.b.tab_mut()?.live()?;
+        if !page.has_additional_frames() {
+            return Ok(Vec::new());
+        }
         let key = |id: u32| {
             if id == root.0 {
                 top.clone()

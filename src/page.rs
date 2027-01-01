@@ -512,6 +512,69 @@ pub(crate) fn active_elements(dom: &Dom) -> bool {
     })
 }
 
+/// Keep small, passive inline reads on the calling thread. The full page
+/// path still owns active content, external sheets, long jobs and any
+/// unbounded nesting that needs the larger worker stack.
+pub(crate) fn inline_read(j: &Job) -> bool {
+    let Some(html) = j.html.as_deref() else {
+        return false;
+    };
+    if !matches!(
+        j.kind.as_str(),
+        "text" | "markdown" | "links" | "tables" | "extract" | "render"
+    ) || j.wants("data")
+        || j.wants("screenshot")
+        || !j.actions.is_empty()
+        || !j.selector.is_empty()
+        || !j.script.is_empty()
+        || !j.wait_for.is_empty()
+        || !j.wait_function.is_empty()
+        || j.advance_ms != 0
+        || j.delay_ms != 0
+        || j.timeout_ms < 5000
+        || html.len() > 65536
+        || html.contains('@')
+        || has_active_markup(html)
+    {
+        return false;
+    }
+    // Bound the total number of elements as well as explicit nesting.
+    // Don't trust arbitrary end tags to balance the stack. Ordinary table
+    // cells and rows auto-close at the next cell, row or table boundary.
+    let mut stack: [&[u8]; 64] = [&[]; 64];
+    let mut depth = 0usize;
+    for (i, tag) in html.as_bytes().split(|&c| c == b'<').skip(1).enumerate() {
+        if i >= 1024 {
+            return false;
+        }
+        let (closing, tag) = tag.strip_prefix(b"/").map_or((false, tag), |t| (true, t));
+        let name = tag
+            .split(|c| c.is_ascii_whitespace() || matches!(c, b'>' | b'/'))
+            .next()
+            .unwrap_or_default();
+        if name.eq_ignore_ascii_case(b"link")
+            || name.eq_ignore_ascii_case(b"meta")
+            || name.is_empty()
+            || !tag.contains(&b'>')
+        {
+            return false;
+        }
+        if closing {
+            if depth == 0 || !stack[depth - 1].eq_ignore_ascii_case(name) {
+                return false;
+            }
+            depth -= 1;
+        } else if !matches!(name, b"tr" | b"td" | b"th" | b"!doctype") {
+            if depth == stack.len() {
+                return false;
+            }
+            stack[depth] = name;
+            depth += 1;
+        }
+    }
+    true
+}
+
 fn has_active_markup(html: &str) -> bool {
     // A conservative scan keeps pages with event attributes on the active path.
     // False positives cost a realm, false negatives would change the result.
@@ -792,5 +855,66 @@ impl Tab {
     }
     pub fn snapshot(&self, j: &Job) -> Result<capture::Shot> {
         capture::shot(self, j)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_bounded_passive_reads_use_the_cli_stack() {
+        let mut j = Job {
+            kind: "text".into(),
+            html: Some("<p>hi</p>".into()),
+            ..Job::default()
+        };
+        assert!(inline_read(&j));
+        for markup in [
+            "<script>for(;;){}</script>",
+            "<IFRAME src='/'>",
+            "<link/rel=stylesheet href='/'>",
+            "<meta http-equiv=refresh>",
+            "<div onclick='f()'>",
+            "<style>@import '/sheet';</style>",
+            "<div></p>",
+            &"<section>".repeat(65),
+        ] {
+            j.html = Some(markup.into());
+            assert!(!inline_read(&j), "{markup}");
+        }
+        j.html = Some("<div>hello</div>".into());
+        j.timeout_ms = 10;
+        assert!(!inline_read(&j));
+    }
+
+    #[test]
+    fn lazy_extensions_keep_realm_intrinsics_and_deleted_globals() {
+        std::thread::Builder::new()
+            .stack_size(crate::STACK)
+            .spawn(|| {
+                let mut tab = Session::default().open(&Job {
+                    html: Some("<!doctype html><body>".into()),
+                    ..Job::default()
+                }, true).unwrap();
+                let value = tab.eval(r#"(() => {
+                    const d = document.createElement("div"), append = d.appendHTML;
+                    globalThis.Element = 42;
+                    globalThis.TextTrack = null;
+                    delete globalThis.CloseWatcher;
+                    delete globalThis.TouchList;
+                    delete globalThis.ShadowRoot;
+                    append.call(d, "<em>ok</em>");
+                    const touch = new Touch({identifier: 3, target: d});
+                    const event = new TouchEvent("touchstart", {touches: [touch]});
+                    return [d.innerHTML, append === d.appendHTML, event.touches[0] === touch,
+                        navigator.userActivation instanceof UserActivation, Element, TextTrack,
+                        "CloseWatcher" in globalThis, "TouchList" in globalThis, "ShadowRoot" in globalThis];
+                })()"#).unwrap();
+                assert_eq!(value, json!(["<em>ok</em>", true, true, true, 42, null, false, false, false]));
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 }

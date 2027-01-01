@@ -1361,25 +1361,14 @@ pub(crate) fn frame_document_api(
     result.map(Some)
 }
 
-fn extension(ctx: &mut Context, source: &'static str) -> boa_engine::JsResult<JsValue> {
+pub(crate) fn extension(ctx: &mut Context, source: &'static str) -> boa_engine::JsResult<JsValue> {
     Script::register_host_expression(None, source);
     Script::parse_host_expression(source, None, ctx)?.evaluate(ctx)
 }
 
-pub(crate) fn install_extensions(ctx: &mut Context, realm: rt::Realm) -> boa_engine::JsResult<()> {
-    use boa_engine::{js_string, object::FunctionObjectBuilder, property::Attribute};
+pub(crate) fn install_math_events(ctx: &mut Context, class: JsValue) -> boa_engine::JsResult<()> {
+    use boa_engine::object::FunctionObjectBuilder;
     use catpaw_web::generated::InterfaceId as I;
-    let pattern = extension(ctx, include_str!("extensions/urlpattern.js"))?;
-    ctx.register_global_property(
-        js_string!("URLPattern"),
-        pattern,
-        Attribute::WRITABLE | Attribute::CONFIGURABLE,
-    )?;
-    if realm != rt::Realm::Window {
-        return Ok(());
-    }
-    // Touch and TouchList share their private brand with TouchEvent.
-    rt::resolve_lazy_global(&js_string!("TouchEvent"), ctx)?;
     let handler = NativeFunction::from_copy_closure(|this, args, ctx| {
         let node = rt::this_node(this, I::Element, ctx)?;
         let target = catpaw_js::EventTargetRef::Node(node);
@@ -1400,11 +1389,28 @@ pub(crate) fn install_extensions(ctx: &mut Context, realm: rt::Realm) -> boa_eng
         }
     });
     let handler = FunctionObjectBuilder::new(ctx.realm(), handler).build();
-    extension(ctx, include_str!("extensions/math-events.js"))?
-        .as_callable()
-        .unwrap()
-        .call(&JsValue::undefined(), &[handler.into()], ctx)?;
-    extension(ctx, include_str!("extensions/processing-instruction.js"))?;
+    extension(
+        ctx,
+        concat!(
+            "((MathMLElement, handler) => (",
+            include_str!("extensions/math-events.js"),
+            ")(handler))"
+        ),
+    )?
+    .as_callable()
+    .unwrap()
+    .call(&JsValue::undefined(), &[class, handler.into()], ctx)?;
+    Ok(())
+}
+
+pub(crate) fn window_events(
+    ctx: &mut Context,
+    cue: JsValue,
+    list: JsValue,
+    track: JsValue,
+    validity: JsValue,
+) -> boa_engine::JsResult<JsValue> {
+    use boa_engine::object::FunctionObjectBuilder;
     let activation = NativeFunction::from_copy_closure(|_, args, ctx| {
         let page = &rt::runtime(ctx).page;
         Ok(if rt::arg(args, 0).to_boolean() {
@@ -1415,10 +1421,25 @@ pub(crate) fn install_extensions(ctx: &mut Context, realm: rt::Realm) -> boa_eng
         .into())
     });
     let activation = FunctionObjectBuilder::new(ctx.realm(), activation).build();
-    extension(ctx, include_str!("extensions/window-events.js"))?
-        .as_callable()
-        .unwrap()
-        .call(&JsValue::undefined(), &[activation.into()], ctx)?;
+    // Keep the exports private. Resolving a sibling must not resurrect
+    // deleted globals, overwrite author properties or trigger the resolver
+    // recursively via Object.defineProperty on the real global.
+    extension(ctx, concat!(
+        "((activation, TextTrackCue, TextTrackCueList, TextTrack, ValidityState) => { const globalThis = {}; class Navigator {} (",
+        include_str!("extensions/window-events.js"),
+        ")(activation); globalThis.active = new Navigator().userActivation; return globalThis; })"
+    ))?
+    .as_callable()
+    .unwrap()
+    .call(&JsValue::undefined(), &[activation.into(), cue, list, track, validity], ctx)
+}
+
+pub(crate) fn positional(
+    ctx: &mut Context,
+    [sinks, element, shadow, data, template_element, stream]: [JsValue; 6],
+) -> boa_engine::JsResult<JsValue> {
+    use boa_engine::object::FunctionObjectBuilder;
+    use catpaw_web::generated::InterfaceId as I;
     let template = NativeFunction::from_copy_closure(|_, args, ctx| {
         let node = rt::node_from_js(rt::arg(args, 0), I::DocumentFragment, ctx)?;
         let rt = rt::runtime(ctx);
@@ -1431,9 +1452,24 @@ pub(crate) fn install_extensions(ctx: &mut Context, realm: rt::Realm) -> boa_eng
         Ok(rt.wrap_node(host, ctx))
     });
     let template = FunctionObjectBuilder::new(ctx.realm(), template).build();
-    extension(ctx, include_str!("extensions/positional.js"))?
-        .as_callable()
-        .unwrap()
-        .call(&JsValue::undefined(), &[template.into()], ctx)?;
-    Ok(())
+    // Install against private native sinks. Public methods keep stable
+    // identity, including a detached method called after a prototype edit.
+    extension(ctx, concat!(
+        r#"((templateHost, sinks, Element, ShadowRoot, CharacterData, HTMLTemplateElement, getStream) => {
+            function WritableStream(sink) { return new (getStream())(sink); }
+            function holder(name, ctor) {
+                const prototype = sinks[name];
+                prototype.isPrototypeOf = Object.prototype.isPrototypeOf.bind(ctor.prototype);
+                return {prototype, [Symbol.hasInstance](v) { return v instanceof ctor; }};
+            }
+            ((Element, ShadowRoot, CharacterData) => ("#,
+        include_str!("extensions/positional.js"),
+        r#")(templateHost))(holder("Element", Element), holder("ShadowRoot", ShadowRoot),
+                holder("CharacterData", CharacterData));
+            return sinks;
+        })"#
+    ))?
+    .as_callable()
+    .unwrap()
+    .call(&JsValue::undefined(), &[template.into(), sinks, element, shadow, data, template_element, stream], ctx)
 }
