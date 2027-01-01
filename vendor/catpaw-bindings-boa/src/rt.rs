@@ -586,12 +586,15 @@ fn borrowed_dom_read(
 
 fn dom_read(original: NativeFunctionPointer, attribute: bool) -> NativeFunction {
     NativeFunction::from_copy_closure(move |this, args, ctx| {
-        let Some(Native::Node(id, iface)) = this.with_object(direct_native).flatten() else {
+        let Some((id, iface)) = this
+            .with_object(|o| o.downcast_ref::<NodeWrapper>().map(|n| (n.id, n.iface)))
+            .flatten()
+        else {
             return original(this, args, ctx);
         };
         // Only already primitive names qualify. The general operation
         // performs any conversion, which could itself mutate the DOM.
-        if attribute && (!iface.is_a(I::Element) || !args.first().is_some_and(JsValue::is_string)) {
+        if attribute && !args.first().is_some_and(JsValue::is_string) {
             return original(this, args, ctx);
         }
         let (version, cached_val) = {
@@ -599,6 +602,9 @@ fn dom_read(original: NativeFunctionPointer, attribute: bool) -> NativeFunction 
                 return original(this, args, ctx);
             };
             let rt = &handle.0;
+            if attribute && !rt.element_flags[iface as usize] {
+                return original(this, args, ctx);
+            }
             let version = rt.page.dom.borrow().version();
             let cache = rt.dom_reads.borrow();
             let found = if cache.version == version
@@ -669,6 +675,7 @@ pub struct Runtime {
     trusted_descriptor: RefCell<Option<PropertyDescriptor>>,
     is_trusted_key: JsString,
     exotic_flags: &'static [bool],
+    element_flags: &'static [bool],
     list_lengths: RefCell<Vec<(I, JsObject)>>,
     dom_reads: RefCell<DomReads>,
     pub jobs: Rc<Jobs>,
@@ -747,6 +754,7 @@ thread_local! {
     static RESOLVERS: RefCell<rustc_hash::FxHashMap<u64, ResolvingFunctions>> = RefCell::default();
     static UNDEFINED: &'static JsValue = Box::leak(Box::new(JsValue::undefined()));
     static STR_CACHE: RefCell<rustc_hash::FxHashMap<&'static str, JsString>> = RefCell::default();
+    static ATTR_NAMES: RefCell<rustc_hash::FxHashMap<&'static str, AccessorNames>> = RefCell::default();
     static GET_STR_CACHE: RefCell<rustc_hash::FxHashMap<&'static str, JsString>> = RefCell::default();
     static SET_STR_CACHE: RefCell<rustc_hash::FxHashMap<&'static str, JsString>> = RefCell::default();
 }
@@ -888,9 +896,9 @@ enum Native {
 
 impl Runtime {
     pub(crate) fn new(page: Rc<PageState>, jobs: Rc<Jobs>) -> Rc<Self> {
-        static TABLES: std::sync::OnceLock<(Vec<Option<&'static InterfaceDef>>, Vec<bool>)> =
-            std::sync::OnceLock::new();
-        let (defs, exotic_flags) = TABLES.get_or_init(|| {
+        type InterfaceTables = (Vec<Option<&'static InterfaceDef>>, Vec<bool>, Vec<bool>);
+        static TABLES: std::sync::OnceLock<InterfaceTables> = std::sync::OnceLock::new();
+        let (defs, exotic_flags, element_flags) = TABLES.get_or_init(|| {
             let mut defs: Vec<Option<&'static InterfaceDef>> = vec![None; I::COUNT];
             for def in crate::generated::INTERFACES {
                 defs[def.id as usize] = Some(def);
@@ -907,13 +915,18 @@ impl Runtime {
                 }
                 exotic_flags[def.id as usize] = is_exotic;
             }
-            (defs, exotic_flags)
+            let mut element_flags = vec![false; I::COUNT];
+            for def in crate::generated::INTERFACES {
+                element_flags[def.id as usize] = def.id.is_a(I::Element);
+            }
+            (defs, exotic_flags, element_flags)
         });
         Rc::new(Self {
             print_function: Default::default(),
             trusted_descriptor: RefCell::new(None),
             is_trusted_key: js_string!("isTrusted"),
             exotic_flags: exotic_flags.as_slice(),
+            element_flags: element_flags.as_slice(),
             list_lengths: RefCell::new(Vec::new()),
             dom_reads: Default::default(),
             page,
@@ -1413,11 +1426,13 @@ impl Runtime {
 
     /// `Cx::pin` reached one: keep the wrapper (if any) alive.
     pub(crate) fn root_object(&self, id: ObjectId, ctx: &mut Context) {
-        if let Some(wrapper) = self.live_wrapper(id, ctx)
-            && let Some(slot) = self.objects.borrow_mut().get_mut(&id)
-        {
-            slot.strong = Some(wrapper);
-            return;
+        if let Some(slot) = self.objects.borrow_mut().get_mut(&id) {
+            if slot.strong.is_none() {
+                slot.strong = slot.weak.deref(ctx);
+            }
+            if slot.strong.is_some() {
+                return;
+            }
         }
         // Trusted input can be the first use of the touch API. Install
         // compatibility listeners before capture even on pages which
@@ -1437,8 +1452,10 @@ impl Runtime {
     /// again. An object script never saw is freed right away.
     pub(crate) fn unroot_object(&self, id: ObjectId, ctx: &mut Context) {
         let alive = self.objects.borrow_mut().get_mut(&id).is_some_and(|slot| {
+            // No JS value escapes this check. Upgrading the weak handle
+            // here would needlessly retain the object through another job.
             slot.strong = None;
-            slot.weak.deref(ctx).is_some()
+            !slot.weak.is_cleared()
         });
         if !alive {
             self.objects.borrow_mut().remove(&id);
@@ -1498,11 +1515,20 @@ impl Runtime {
         // sweep between building a list and reading it recreates every
         // connected wrapper, including its GC registration.
         let mut live_budget = 2048;
+        let light_tree = !dom.has_shadow_roots();
+        let document = dom.document();
         nodes.retain(|id, slot| {
             // A later wrapper sweep can reach an entire batch of packed
             // subtrees. Inspect their element data in place. Recreating every
             // page simply to discard a wrapper defeats the storage savings.
             if !slot.cache.is_empty() || !dom.contains(id) {
+                return true;
+            }
+            let packed = dom.is_packed_detached(id);
+            // Reserve the working set before inspecting the JS object. A
+            // retained live node needs no GC, prototype or attribute checks.
+            if live_budget > 0 && !packed && light_tree && dom.root_of(id) == document {
+                live_budget -= 1;
                 return true;
             }
             // Connectivity keeps the native node alive. A pure wrapper
@@ -1518,8 +1544,9 @@ impl Runtime {
             {
                 return true;
             }
-            let packed = dom.is_packed_detached(id);
+            let mut has_attrs = false;
             if let Some(el) = dom.element(id) {
+                has_attrs = !el.attrs.is_empty();
                 if !el.is_html()
                     || el.custom_element_state != catpaw_dom::CustomElementState::Undefined
                     || el.local_name().contains('-')
@@ -1537,13 +1564,13 @@ impl Runtime {
             {
                 return true;
             }
-            if !packed {
+            if !packed && (live_budget > 0 || has_attrs) {
                 if dom.is_connected(id) {
                     if live_budget > 0 {
                         live_budget -= 1;
                         return true;
                     }
-                } else if dom.element(id).is_some_and(|el| !el.attrs.is_empty()) {
+                } else if has_attrs {
                     dom.share_detached_attributes(id);
                 }
             }
@@ -2427,23 +2454,27 @@ fn event_ctor(
             "Event constructor"
         },
     )?;
-    let name = string_from_js(&args[0], ctx)?;
+    let name = match primitive_string(&args[0]) {
+        Some(name) => name,
+        None => string_from_js(&args[0], ctx)?,
+    };
     let init = arg(args, 1);
-    let (bubbles, cancelable, composed, detail) =
-        if let Some((b, c, composed, detail)) = plain_event_init(init, iface == I::CustomEvent) {
-            let detail = if detail.is_undefined() {
-                Value::Null
-            } else {
-                value_from_js(&detail, ctx)?
-            };
-            (b, c, composed, detail)
-        } else if iface == I::CustomEvent {
-            let init = CustomEventInit::from_js(init, ctx)?;
-            (init.bubbles, init.cancelable, init.composed, init.detail)
+    let (bubbles, cancelable, composed, detail) = if init.is_null_or_undefined() {
+        (false, false, false, Value::Null)
+    } else if let Some((b, c, composed, detail)) = plain_event_init(init, iface == I::CustomEvent) {
+        let detail = if detail.is_undefined() {
+            Value::Null
         } else {
-            let init = EventInit::from_js(init, ctx)?;
-            (init.bubbles, init.cancelable, init.composed, Value::Null)
+            value_from_js(&detail, ctx)?
         };
+        (b, c, composed, detail)
+    } else if iface == I::CustomEvent {
+        let init = CustomEventInit::from_js(init, ctx)?;
+        (init.bubbles, init.cancelable, init.composed, init.detail)
+    } else {
+        let init = EventInit::from_js(init, ctx)?;
+        (init.bubbles, init.cancelable, init.composed, Value::Null)
+    };
     let rt = runtime(ctx);
     let stamp = if iface == I::Event {
         rt.page.clock.now()
@@ -2912,8 +2943,10 @@ fn fast_node_link_getter(
     original: NativeFunctionPointer,
 ) -> NativeFunction {
     NativeFunction::from_copy_closure(move |this, args, ctx| {
-        if let Some(Native::Node(id, actual)) = this.with_object(direct_native).flatten()
-            && actual.is_a(iface)
+        if let Some((id, actual)) = this
+            .with_object(|o| o.downcast_ref::<NodeWrapper>().map(|n| (n.id, n.iface)))
+            .flatten()
+            && (iface == I::Node || actual.is_a(iface))
         {
             return fast_node_link(id, name, ctx);
         }
@@ -3088,12 +3121,12 @@ fn fast_char_data_setter(node_value: bool, original: NativeFunctionPointer) -> N
                     && !page.has_live_ranges()
                 {
                     let mut dom = page.dom.borrow_mut();
-                    if dom.contains(id) {
+                    if let Some(node) = dom.get(id) {
                         // No character-data write is observable for the same
                         // value once ranges, mutation observers and script/style
                         // parents have been excluded. Preserve the DOM stamp so
                         // cached queries and layout remain current.
-                        let special_parent = dom.parent(id).is_some_and(|p| {
+                        let special_parent = node.parent().is_some_and(|p| {
                             dom.element(p).is_some_and(|e| {
                                 (e.is_html() && matches!(&*e.name.local, "style" | "script"))
                                     || (e.name.ns == catpaw_dom::ns!(svg)
@@ -3101,11 +3134,11 @@ fn fast_char_data_setter(node_value: bool, original: NativeFunctionPointer) -> N
                             })
                         });
                         if !special_parent {
-                            match dom.kind(id) {
+                            match &node.kind {
                                 catpaw_dom::NodeKind::Text(_)
                                 | catpaw_dom::NodeKind::Comment(_)
                                 | catpaw_dom::NodeKind::ProcessingInstruction { .. } => {
-                                    if let Some(text) = dom.node(id).as_text()
+                                    if let Some(text) = node.as_text()
                                         && val.with_string(|value| {
                                             value.as_str().as_latin1().is_some_and(|v| {
                                                 v.is_ascii() && v == text.as_bytes()
@@ -3156,9 +3189,12 @@ fn simple_dom(page: &PageState) -> bool {
 fn local_node(rt: &Runtime, value: &JsValue, iface: I) -> Option<NodeId> {
     value.with_object(|object| {
         let node = object.downcast_ref::<NodeWrapper>()?;
-        if (iface != I::Node && !node.iface.is_a(iface))
-            || !JsObject::equals(object, &rt.nodes.borrow().get(node.id)?.wrapper)
-        {
+        let valid = match iface {
+            I::Node => true,
+            I::Element => rt.element_flags[node.iface as usize],
+            _ => node.iface.is_a(iface),
+        };
+        if !valid || !JsObject::equals(object, &rt.nodes.borrow().get(node.id)?.wrapper) {
             return None;
         }
         Some(node.id)
@@ -3306,44 +3342,43 @@ fn plain_element(el: &catpaw_dom::ElementData) -> bool {
         && el.shadow_root.is_none()
         && el.template_contents.is_none()
         && el.form_owner.is_none()
-        && matches!(
-            &*el.name.local,
-            "div"
-                | "span"
-                | "a"
-                | "b"
-                | "i"
-                | "p"
-                | "li"
-                | "ul"
-                | "ol"
-                | "table"
-                | "thead"
-                | "tbody"
-                | "tfoot"
-                | "tr"
-                | "td"
-                | "th"
-                | "em"
-                | "strong"
-                | "small"
-                | "section"
-                | "article"
-                | "main"
-                | "header"
-                | "footer"
-                | "nav"
-                | "aside"
-                | "body"
-                | "br"
-                | "label"
-                | "h1"
-                | "h2"
-                | "h3"
-                | "h4"
-                | "h5"
-                | "h6"
-        )
+        && (el.name.local == catpaw_dom::local_name!("div")
+            || el.name.local == catpaw_dom::local_name!("span")
+            || el.name.local == catpaw_dom::local_name!("b")
+            || matches!(
+                &*el.name.local,
+                "a" | "i"
+                    | "p"
+                    | "li"
+                    | "ul"
+                    | "ol"
+                    | "table"
+                    | "thead"
+                    | "tbody"
+                    | "tfoot"
+                    | "tr"
+                    | "td"
+                    | "th"
+                    | "em"
+                    | "strong"
+                    | "small"
+                    | "section"
+                    | "article"
+                    | "main"
+                    | "header"
+                    | "footer"
+                    | "nav"
+                    | "aside"
+                    | "body"
+                    | "br"
+                    | "label"
+                    | "h1"
+                    | "h2"
+                    | "h3"
+                    | "h4"
+                    | "h5"
+                    | "h6"
+            ))
 }
 
 fn set_simple_attribute(this: &JsValue, args: &[JsValue], ctx: &Context) -> Option<()> {
@@ -3400,20 +3435,24 @@ fn set_simple_attribute(this: &JsValue, args: &[JsValue], ctx: &Context) -> Opti
 /// child. Template contents and shadow trees have additional host edges.
 #[inline]
 fn plain_parent(dom: &catpaw_dom::Dom, parent: NodeId) -> bool {
-    if dom.get(parent).is_some_and(|node| {
-        matches!(
-            node.kind,
-            catpaw_dom::NodeKind::DocumentFragment(catpaw_dom::FragmentKind::Plain)
-        )
-    }) {
-        return dom.owner_document(parent) == dom.document();
+    let Some(node) = dom.get(parent) else {
+        return false;
+    };
+    if node.owner_document() != dom.document() {
+        return false;
     }
-    dom.element(parent).is_some_and(plain_element)
-        && dom.owner_document(parent) == dom.document()
-        && !matches!(
-            dom.kind(dom.root_of(parent)),
-            catpaw_dom::NodeKind::DocumentFragment(_)
-        )
+    if matches!(
+        node.kind,
+        catpaw_dom::NodeKind::DocumentFragment(catpaw_dom::FragmentKind::Plain)
+    ) {
+        return true;
+    }
+    node.as_element().is_some_and(plain_element)
+        && (node.parent().is_none()
+            || !matches!(
+                dom.kind(dom.root_of(parent)),
+                catpaw_dom::NodeKind::DocumentFragment(_)
+            ))
         && (!dom.has_select()
             || !dom
                 .ancestors(parent)
@@ -3424,14 +3463,8 @@ fn plain_parent(dom: &catpaw_dom::Dom, parent: NodeId) -> bool {
 /// The caller rules out cycles by comparing the parent's light tree root.
 /// Don't walk an arbitrarily large tree just to discover a special node.
 #[inline]
-fn plain_child(dom: &catpaw_dom::Dom, child: NodeId, owner: NodeId) -> bool {
+fn plain_child(node: &catpaw_dom::Node) -> bool {
     use catpaw_dom::NodeKind;
-    let Some(node) = dom.get(child) else {
-        return false;
-    };
-    if dom.owner_document(child) != owner {
-        return false;
-    }
     match &node.kind {
         NodeKind::Text(_) => !node.cdata,
         NodeKind::Comment(_) => true,
@@ -3501,19 +3534,20 @@ fn tree_operation(
         if matches!(op, TreeOp::Append | TreeOp::Insert) {
             // An ancestor through a template or shadow root would require
             // one of those hosts in the subtree, excluded by plain_child.
+            let node = dom.get(child)?;
             if !plain_parent(&dom, parent)
-                || !dom.contains(child)
+                || !plain_child(node)
                 || dom.root_of(parent) == child
                 || reference.is_some_and(|r| !dom.contains(r) || dom.parent(r) != Some(parent))
             {
                 return None;
             }
-            let owner = dom.owner_document(child);
+            let owner = node.owner_document();
             let document = dom.document();
             let adopting = owner != document;
             if adopting
                 && (Some(owner) != dom.template_document()
-                    || dom.parent(child).is_some()
+                    || node.parent().is_some()
                     || dom.has_control_state()
                     || !matches!(
                         dom.kind(parent),
@@ -3522,22 +3556,21 @@ fn tree_operation(
             {
                 return None;
             }
-            if !plain_child(&dom, child, owner) {
-                return None;
-            }
-            if let Some(first) = dom.first_child(child)
-                && !(dom.last_child(child) == Some(first)
-                    && dom.node(first).is_text()
-                    && !dom.node(first).cdata
-                    && dom.owner_document(first) == owner)
-                && !dom
-                    .descendants(child)
-                    .enumerate()
-                    .all(|(i, id)| i < 15 && plain_child(&dom, id, owner))
+            if let Some(first) = node.first_child()
+                && !(node.last_child() == Some(first)
+                    && dom.get(first).is_some_and(|n| {
+                        n.first_child().is_none() && n.owner_document() == owner && plain_child(n)
+                    }))
+                && !dom.descendants(child).enumerate().all(|(i, id)| {
+                    i < 15
+                        && dom
+                            .get(id)
+                            .is_some_and(|n| n.owner_document() == owner && plain_child(n))
+                })
             {
                 return None;
             }
-            if dom.parent(child).is_some() {
+            if node.parent().is_some() {
                 drop(dom);
                 if !rt.page.reorder_plain_child(parent, child, reference) {
                     return None;
@@ -3606,8 +3639,7 @@ fn set_simple_text(
         };
         if first.is_none() {
             if !text.is_empty() {
-                let new = dom.create_text(text);
-                dom.append_child(id, new);
+                dom.append_new_text(id, text);
             }
             return Some(Ok(JsValue::undefined()));
         }
@@ -3618,8 +3650,7 @@ fn set_simple_text(
     if rt.page.clear_light_children(id) {
         if !text.is_empty() {
             let mut dom = rt.page.dom.borrow_mut();
-            let new = dom.create_text(text);
-            dom.append_child(id, new);
+            dom.append_new_text(id, text);
         }
         return Some(Ok(JsValue::undefined()));
     }
@@ -3721,9 +3752,9 @@ fn fast_dom_operation(iface: I, op: &OpDef) -> Option<NativeFunction> {
 fn fast_class_name_setter(original: NativeFunctionPointer) -> NativeFunction {
     NativeFunction::from_copy_closure(move |this, args, ctx| {
         if let Some(Native::Node(id, actual)) = this.with_object(direct_native).flatten()
-            && actual.is_a(I::Element)
-            && let Some(s) = arg(args, 0).as_string()
             && let Some(handle) = ctx.get_data::<RuntimeHandle>()
+            && handle.0.element_flags[actual as usize]
+            && arg(args, 0).is_string()
         {
             let page = &handle.0.page;
             if simple_dom(page) {
@@ -3734,10 +3765,17 @@ fn fast_class_name_setter(original: NativeFunctionPointer) -> NativeFunction {
                         .iter_mut()
                         .find(|a| a.name.ns.is_empty() && &*a.name.local == "class")
                     {
-                        Some(existing) => assign_string(&mut existing.value, &s),
-                        None => {
-                            data.push_attr(catpaw_dom::Attr::html("class", s.to_std_string_lossy()))
+                        Some(existing) => {
+                            args[0].with_string(|s| assign_string(&mut existing.value, s));
                         }
+                        None => data.push_attr(catpaw_dom::Attr::new(
+                            catpaw_dom::QualName::new(
+                                None,
+                                catpaw_dom::ns!(),
+                                catpaw_dom::local_name!("class"),
+                            ),
+                            primitive_string(&args[0]).expect("string argument"),
+                        )),
                     }
                     return Ok(JsValue::undefined());
                 }
@@ -3890,6 +3928,29 @@ fn named_visible(
     named_get(t.handle, name, ctx)
 }
 
+// Test the actual getter every time. A shape check alone cannot detect
+// replacement by another accessor with the same descriptor flags.
+#[inline]
+fn native_list_length(rt: &Runtime, iface: I, proto: &JsObject, key: &PropertyKey) -> bool {
+    if !rt.protos.borrow()[iface as usize]
+        .as_ref()
+        .is_some_and(|p| JsObject::equals(p, proto))
+    {
+        return false;
+    }
+    let Some(descriptor) = proto.borrow().properties().get(key) else {
+        return false;
+    };
+    descriptor.get().is_some_and(|getter| {
+        getter.with_object(|getter| {
+            rt.list_lengths
+                .borrow()
+                .iter()
+                .any(|(id, installed)| *id == iface && JsObject::equals(installed, getter))
+        }) == Some(true)
+    })
+}
+
 /// A combined length and index read is observable if an accessor,
 /// expando or prototype has changed. Only return an existing wrapper, so
 /// moving the iterator forward cannot race an author callback or GC.
@@ -3915,17 +3976,7 @@ fn collection_next(target: &JsObject, index: u32, ctx: &Context) -> Option<Optio
         }
     }
     let proto = target.prototype()?;
-    if !JsObject::equals(&rt.proto(iface)?, &proto) {
-        return None;
-    }
-    let descriptor = proto.borrow().properties().get(&length)?;
-    let getter = descriptor.get()?.as_object()?;
-    if !rt
-        .list_lengths
-        .borrow()
-        .iter()
-        .any(|(id, f)| *id == iface && JsObject::equals(f, &getter))
-    {
+    if !native_list_length(rt, iface, &proto, &length) {
         return None;
     }
     let Some(node) = catpaw_web::cached_list_entry(&rt.page, id, iface, index)? else {
@@ -4050,18 +4101,9 @@ fn legacy_lookup(
         && matches!(iface, I::NodeList | I::HTMLCollection)
         && !def.override_builtins
         && let Some(length) = def.length
-        && target.borrow().properties().get(key).is_none()
+        && !target.borrow().properties().contains_key(key)
         && let Some(proto) = target.prototype()
-        && rt
-            .proto(iface)
-            .is_some_and(|canonical| JsObject::equals(&canonical, &proto))
-        && let Some(descriptor) = proto.borrow().properties().get(key)
-        && let Some(getter) = descriptor.get().and_then(JsValue::as_object)
-        && rt
-            .list_lengths
-            .borrow()
-            .iter()
-            .any(|(id, installed)| *id == iface && JsObject::equals(installed, &getter))
+        && native_list_length(rt, iface, &proto, key)
     {
         if let Some(len) = rt.page.cached_list_length(handle.object(), iface) {
             return Some(Ok(JsValue::from(len)));
@@ -4698,6 +4740,15 @@ fn define_attr(ctx: &Context, holder: &JsObject, attr: &AttrDef) {
     define_attr_flags(ctx, holder, attr, true);
 }
 
+// Ordinary generated attributes share their three immutable strings
+// across interfaces and realms. Functions and descriptors are always
+// created in the receiving realm, outside the thread-local cache borrow.
+struct AccessorNames {
+    key: JsString,
+    get: JsString,
+    set: Option<JsString>,
+}
+
 fn define_attr_flags(ctx: &Context, holder: &JsObject, attr: &AttrDef, configurable: bool) {
     define_attr_getter(
         ctx,
@@ -4716,16 +4767,34 @@ fn define_attr_pair(
     getter_fn: NativeFunction,
     setter_fn: Option<NativeFunction>,
 ) {
-    let getter = function_js(ctx, getter_fn, intern_get(attr.name), 0, false);
-    let mut descriptor = PropertyDescriptor::builder()
-        .get(getter)
-        .enumerable(true)
-        .configurable(configurable);
-    descriptor = match setter_fn {
-        Some(setter) => descriptor.set(function_js(ctx, setter, intern_set(attr.name), 1, false)),
-        None => descriptor.set(JsValue::undefined()),
-    };
-    holder.insert_property(intern_str(attr.name), descriptor.build());
+    let (key, get, set) = ATTR_NAMES.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        let names = cache.entry(attr.name).or_insert_with(|| AccessorNames {
+            key: JsString::from(attr.name),
+            get: JsString::from(format!("get {}", attr.name)),
+            set: None,
+        });
+        let set = setter_fn.map(|setter| {
+            let name = names
+                .set
+                .get_or_insert_with(|| JsString::from(format!("set {}", attr.name)));
+            (setter, name.clone())
+        });
+        (names.key.clone(), names.get.clone(), set)
+    });
+    let getter = function_js(ctx, getter_fn, get, 0, false);
+    let setter = set.map_or_else(JsValue::undefined, |(setter, name)| {
+        function_js(ctx, setter, name, 1, false).into()
+    });
+    holder.insert_property(
+        key,
+        PropertyDescriptor::builder()
+            .get(getter)
+            .set(setter)
+            .enumerable(true)
+            .configurable(configurable)
+            .build(),
+    );
 }
 
 fn define_attr_getter(
@@ -5402,11 +5471,19 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
                         if let Some(target) =
                             page.try_with::<catpaw_web::events::Event, _>(id, |event| event.target)
                         {
+                            if let Some(EventTargetRef::Node(node)) = target
+                                && let Some(slot) = handle.0.nodes.borrow().get(node)
+                            {
+                                return Ok(slot.wrapper.clone().into());
+                            }
                             return target.into_js(ctx);
                         }
                     } else if let Some(detail) = page
                         .try_with::<catpaw_web::events::Event, _>(id, |event| event.detail.clone())
                     {
+                        if let Value::Number(number) = detail {
+                            return Ok(number.into());
+                        }
                         return detail.into_js(ctx);
                     }
                 }
@@ -5449,44 +5526,6 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
                     .configurable(true)
                     .build(),
             );
-            continue;
-        }
-        if matches!(
-            (def.id, attr.name),
-            (I::Event, "target") | (I::CustomEvent, "detail")
-        ) {
-            let original = attr.getter;
-            let detail = def.id == I::CustomEvent;
-            let get = NativeFunction::from_copy_closure(move |this, args, ctx| {
-                if let Some(Native::Object(id, iface)) = this.with_object(direct_native).flatten()
-                    && matches!(iface, I::Event | I::CustomEvent)
-                    && let Some(handle) = ctx.get_data::<RuntimeHandle>()
-                {
-                    let rt = &handle.0;
-                    if detail && iface == I::CustomEvent {
-                        if let Some(Some(n)) =
-                            rt.page
-                                .try_with::<catpaw_web::events::Event, _>(id, |event| match &event
-                                    .detail
-                                {
-                                    Value::Number(n) => Some(*n),
-                                    _ => None,
-                                })
-                        {
-                            return Ok(n.into());
-                        }
-                    } else if !detail
-                        && let Some(Some(EventTargetRef::Node(node))) =
-                            rt.page
-                                .try_with::<catpaw_web::events::Event, _>(id, |event| event.target)
-                        && let Some(slot) = rt.nodes.borrow().get(node)
-                    {
-                        return Ok(slot.wrapper.clone().into());
-                    }
-                }
-                original(this, args, ctx)
-            });
-            define_attr_pair(ctx, member_holder, attr, true, get, None);
             continue;
         }
         if def.id == I::Node && attr.name == "textContent" {
@@ -10828,6 +10867,58 @@ mod tests {
                     !event.composed && event.detail === 3
             "#,
         ).unwrap();
+        assert!(matches!(result, Value::Bool(true)));
+    }
+
+    #[test]
+    fn window_handler_access_preserves_key_order_and_respects_deletion() {
+        let mut page = test_page();
+        let result = page
+            .eval(
+                r#"
+            const names = Object.getOwnPropertyNames(window);
+            const d = Object.getOwnPropertyDescriptor(window, "onclick");
+            const listener = () => {};
+            window.onclick = listener;
+            const reflected = names.join() === Object.getOwnPropertyNames(window).join() &&
+                names.filter(n => n === 'onclick').length === 1 &&
+                d.get.name === "get onclick" && d.set.name === "set onclick" &&
+                d.enumerable && d.configurable && window.onclick === listener;
+            delete window.onclick;
+            delete window.onblur;
+            Object.defineProperty(window, 'onfocus', {value: 42});
+            reflected && !('onclick' in window) && !('onblur' in window)
+                && window.onfocus === 42 && ('onerror' in window)
+                && Object.keys(window).includes('onload')
+                && !Object.getOwnPropertyNames(window).includes('onblur')
+        "#,
+            )
+            .unwrap();
+        assert!(matches!(result, Value::Bool(true)));
+    }
+
+    #[test]
+    fn delegated_listener_keeps_the_original_path_and_dispatch_state() {
+        let mut page = test_page();
+        let result = page.eval(r#"
+            const root = document.createElement('main');
+            const host = root.appendChild(document.createElement('div'));
+            const row = host.appendChild(document.createElement('span'));
+            const event = new CustomEvent('change-row', {bubbles:true, cancelable:true, detail: 12});
+            const seen = [];
+            host.addEventListener('change-row', e => {
+                seen.push(e === event && window.event === e && e.target === row &&
+                    e.currentTarget === host && e.eventPhase === 3 && e.detail === 12);
+                host.remove();
+                root.addEventListener('change-row', next => {
+                    seen.push(next.composedPath()[2] === root && next.currentTarget === root);
+                    next.preventDefault();
+                });
+            });
+            !row.dispatchEvent(event) && seen.length === 2 && seen.every(Boolean) &&
+                event.currentTarget === null && event.eventPhase === 0 &&
+                event.target === row && event.composedPath().length === 0
+        "#).unwrap();
         assert!(matches!(result, Value::Bool(true)));
     }
 

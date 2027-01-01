@@ -7,7 +7,7 @@
 //! removal O(1) and lets traversals run without allocation.
 
 use markup5ever::interface::QuirksMode;
-use markup5ever::{LocalName, Namespace, QualName, ns};
+use markup5ever::{LocalName, Namespace, QualName, local_name, ns};
 use slotmap::new_key_type;
 #[path = "node_store.rs"]
 mod node_store;
@@ -447,6 +447,12 @@ impl Node {
         }
     }
 
+    /// The document recorded on this node, including inert template documents.
+    #[inline]
+    pub fn owner_document(&self) -> NodeId {
+        self.owner
+    }
+
     pub fn parent(&self) -> Option<NodeId> {
         self.parent
     }
@@ -777,6 +783,7 @@ impl Dom {
         self.nodes.contains_key(id)
     }
 
+    #[inline]
     pub fn get(&self, id: NodeId) -> Option<&Node> {
         self.nodes.get(id)
     }
@@ -806,6 +813,7 @@ impl Dom {
         &self.nodes[id].kind
     }
 
+    #[inline]
     pub fn element(&self, id: NodeId) -> Option<&ElementData> {
         self.nodes.element(id)
     }
@@ -1279,26 +1287,28 @@ impl Dom {
     pub fn create_html_element_named(&mut self, local: LocalName) -> NodeId {
         let name = QualName::new(None, ns!(html), local);
         let attrs = Vec::new();
-        if matches!(
-            &*name.local,
-            "div"
-                | "span"
-                | "p"
-                | "a"
-                | "li"
-                | "ul"
-                | "ol"
-                | "b"
-                | "i"
-                | "em"
-                | "strong"
-                | "section"
-                | "article"
-                | "main"
-                | "tr"
-                | "td"
-                | "th"
-        ) {
+        // Most dynamic elements are the same few interned atoms. Comparing
+        // the atom IDs here avoids loading and comparing their strings.
+        if name.local == local_name!("div")
+            || name.local == local_name!("span")
+            || name.local == local_name!("b")
+            || matches!(
+                &*name.local,
+                "p" | "a"
+                    | "li"
+                    | "ul"
+                    | "ol"
+                    | "i"
+                    | "em"
+                    | "strong"
+                    | "section"
+                    | "article"
+                    | "main"
+                    | "tr"
+                    | "td"
+                    | "th"
+            )
+        {
             return self.create_plain(NodeKind::Element(ElementData::new(name, attrs)));
         }
         self.create_element(name, attrs)
@@ -1307,6 +1317,28 @@ impl Dom {
     #[inline]
     pub fn create_text(&mut self, text: impl Into<String>) -> NodeId {
         self.create_plain(NodeKind::Text(text.into()))
+    }
+
+    /// Allocate and append a new text node in the parent's document. Its
+    /// parent and root can be initialized before publishing the arena slot.
+    #[inline]
+    pub fn append_new_text(&mut self, parent: NodeId, text: String) -> NodeId {
+        let p = &self.nodes[parent];
+        let prev = p.last_child;
+        let mut node = Node::new(NodeKind::Text(text));
+        node.owner = p.owner;
+        node.parent = Some(parent);
+        node.tree_root = Some(p.tree_root.unwrap_or(parent));
+        node.prev_sibling = prev;
+        let id = self.nodes.insert(node);
+        if let Some(prev) = prev {
+            self.nodes[prev].next_sibling = Some(id);
+        } else {
+            self.nodes[parent].first_child = Some(id);
+        }
+        self.nodes[parent].last_child = Some(id);
+        self.record_append(parent, id, prev, false);
+        id
     }
 
     pub fn create_cdata(&mut self, data: impl Into<String>) -> NodeId {
@@ -1414,6 +1446,7 @@ impl Dom {
     }
 
     /// The root of the tree containing `id` (the node without a parent).
+    #[inline]
     pub fn root_of(&self, id: NodeId) -> NodeId {
         self.nodes[id].tree_root.unwrap_or(id)
     }
@@ -1726,20 +1759,24 @@ impl Dom {
     }
 
     /// The next node in pre-order after `id` within the subtree rooted at `root`.
+    #[inline]
     pub fn next_in_preorder(&self, id: NodeId, root: NodeId) -> Option<NodeId> {
-        if let Some(c) = self.nodes[id].first_child {
-            return Some(c);
+        let node = &self.nodes[id];
+        if node.first_child.is_some() || id == root {
+            return node.first_child;
         }
-        let mut cur = id;
-        loop {
-            if cur == root {
-                return None;
-            }
-            if let Some(s) = self.nodes[cur].next_sibling {
-                return Some(s);
-            }
-            cur = self.nodes[cur].parent?;
+        if node.next_sibling.is_some() {
+            return node.next_sibling;
         }
+        let mut cur = node.parent?;
+        while cur != root {
+            let ancestor = &self.nodes[cur];
+            if ancestor.next_sibling.is_some() {
+                return ancestor.next_sibling;
+            }
+            cur = ancestor.parent?;
+        }
+        None
     }
 
     // ---- mutation -------------------------------------------------------
@@ -1749,30 +1786,34 @@ impl Dom {
     #[inline]
     pub fn append_child(&mut self, parent: NodeId, child: NodeId) {
         debug_assert_ne!(parent, child);
-        let old = self.nodes[child].parent;
-        let old_root = self.nodes[child].tree_root;
-        let moved = old == Some(parent);
-        if old.is_some() {
+        let current = &self.nodes[child];
+        let old_root = current.tree_root;
+        let has_children = current.first_child.is_some();
+        let moved = current.parent == Some(parent);
+        if current.parent.is_some() {
             self.unlink_inner(child, !moved);
         }
         let root = self.root_of(parent);
         let prev = self.attach_new_child(parent, child, root);
-        if moved {
-            self.log(Change::Moved {
-                parent,
-                node: child,
-            });
-        } else {
-            // The root of the inserted node was set while linking it.
-            // Fragment transfers need just one pass over its descendants.
-            if old_root != Some(root) {
-                self.set_descendant_roots(child, root);
-            }
-            self.log(Change::Inserted {
-                parent,
-                node: child,
-            });
+        if has_children && !moved && old_root != Some(root) {
+            self.set_descendant_roots(child, root);
         }
+        self.record_append(parent, child, prev, moved);
+    }
+
+    #[inline]
+    fn record_append(&mut self, parent: NodeId, child: NodeId, prev: Option<NodeId>, moved: bool) {
+        self.log(if moved {
+            Change::Moved {
+                parent,
+                node: child,
+            }
+        } else {
+            Change::Inserted {
+                parent,
+                node: child,
+            }
+        });
         if let Some(log) = &mut self.changes {
             log.push(TreeChange::Inserted {
                 parent,
@@ -1869,14 +1910,6 @@ impl Dom {
     #[inline]
     fn set_descendant_roots(&mut self, id: NodeId, root: NodeId) {
         let mut next = self.nodes[id].first_child;
-        if next == self.nodes[id].last_child {
-            let Some(child) = next else { return };
-            let n = &mut self.nodes[child];
-            if n.first_child.is_none() {
-                n.tree_root = Some(root);
-                return;
-            }
-        }
         while let Some(child) = next {
             self.nodes[child].tree_root = Some(root);
             next = self.next_in_preorder(child, id);
@@ -2022,7 +2055,11 @@ impl Dom {
     /// need no journal entry. Other callers record the insertion.
     #[inline]
     fn attach_new_child(&mut self, parent: NodeId, child: NodeId, root: NodeId) -> Option<NodeId> {
-        let prev = self.nodes[parent].last_child;
+        let p = &mut self.nodes[parent];
+        let prev = p.last_child.replace(child);
+        if prev.is_none() {
+            p.first_child = Some(child);
+        }
         {
             let c = &mut self.nodes[child];
             c.parent = Some(parent);
@@ -2030,11 +2067,9 @@ impl Dom {
             c.prev_sibling = prev;
             c.next_sibling = None;
         }
-        match prev {
-            Some(p) => self.nodes[p].next_sibling = Some(child),
-            None => self.nodes[parent].first_child = Some(child),
+        if let Some(p) = prev {
+            self.nodes[p].next_sibling = Some(child);
         }
-        self.nodes[parent].last_child = Some(child);
         prev
     }
 
@@ -2047,7 +2082,7 @@ impl Dom {
     }
 
     fn clone_tree(&mut self, id: NodeId, selectedcontent: bool) -> NodeId {
-        let (result, _, _) = self.clone_single(id);
+        let (result, _, _) = self.clone_single(id, None);
         // The common shallow tree has no pending subtrees.
         let mut work = Vec::new();
         let mut current = Some((id, result, result));
@@ -2060,18 +2095,32 @@ impl Dom {
                     work.push((a, b, b));
                 }
             }
+            // No observer can see a partially cloned tree. Build the
+            // sibling chain in order, then publish both ends together.
             let mut next = self.first_child(source);
+            let mut first = None;
+            let mut prev = None;
             while let Some(child) = next {
                 if selectedcontent && self.excluded_from_selectedcontent(child) {
                     next = self.next_sibling(child);
                     continue;
                 }
-                let (new, sibling, descend) = self.clone_single(child);
+                let (new, sibling, descend) = self.clone_single(child, Some((copy, root, prev)));
                 next = sibling;
-                self.attach_new_child(copy, new, root);
+                if let Some(last) = prev {
+                    self.nodes[last].next_sibling = Some(new);
+                } else {
+                    first = Some(new);
+                }
+                prev = Some(new);
                 if descend {
                     work.push((child, new, root));
                 }
+            }
+            if first.is_some() {
+                let parent = &mut self.nodes[copy];
+                parent.first_child = first;
+                parent.last_child = prev;
             }
             current = work.pop();
         }
@@ -2083,7 +2132,11 @@ impl Dom {
 
     // Return traversal information while the source is still borrowed.
     #[inline]
-    fn clone_single(&mut self, id: NodeId) -> (NodeId, Option<NodeId>, bool) {
+    fn clone_single(
+        &mut self,
+        id: NodeId,
+        links: Option<(NodeId, NodeId, Option<NodeId>)>,
+    ) -> (NodeId, Option<NodeId>, bool) {
         let source = &self.nodes[id];
         let (kind, template_contents) = match &source.kind {
             NodeKind::Element(el) => {
@@ -2112,6 +2165,11 @@ impl Dom {
         let mut node = Node::new(kind);
         node.owner = source.owner;
         node.cdata = source.cdata;
+        if let Some((parent, root, prev)) = links {
+            node.parent = Some(parent);
+            node.tree_root = Some(root);
+            node.prev_sibling = prev;
+        }
         let shadow = source.as_element().is_some_and(|e| e.shadow_root.is_some());
         let new = self.nodes.insert(node);
         if is_document {
@@ -2391,6 +2449,43 @@ mod tests {
             vec![child, root, doc]
         );
         assert!(dom.is_connected(t2));
+    }
+
+    #[test]
+    fn text_append_and_deep_clone_keep_sibling_boundaries_and_journals() {
+        let mut dom = Dom::new();
+        let host = p(&mut dom, "main");
+        let row = p(&mut dom, "div");
+        let inner = p(&mut dom, "span");
+        dom.append_child(host, row);
+        dom.append_child(row, inner);
+        let text = dom.append_new_text(inner, "child".into());
+        dom.log_changes(true);
+        let version = dom.version();
+        let tail = dom.append_new_text(row, "tail".into());
+        assert_eq!(dom.root_of(tail), host);
+        assert_eq!(dom.prev_sibling(tail), Some(inner));
+        assert_eq!(dom.next_sibling(inner), Some(tail));
+        assert_eq!(dom.next_in_preorder(text, inner), None);
+        assert_eq!(dom.next_in_preorder(text, row), Some(tail));
+        let copy = dom.clone_subtree(row);
+        let first = dom.first_child(copy).unwrap();
+        let last = dom.last_child(copy).unwrap();
+        assert_eq!(dom.next_sibling(first), Some(last));
+        assert_eq!(dom.prev_sibling(last), Some(first));
+        assert_eq!(dom.parent(last), Some(copy));
+        assert_eq!(dom.text_content(copy), "childtail");
+        assert!(dom.descendants(copy).all(|n| dom.root_of(n) == copy));
+        assert_eq!(
+            dom.changes_since(version).unwrap(),
+            &[Change::Inserted {
+                parent: row,
+                node: tail
+            }]
+        );
+        assert!(matches!(dom.take_changes().as_slice(),
+            [TreeChange::Inserted { parent, node, prev: Some(prev), next: None }]
+                if (*parent, *node, *prev) == (row, tail, inner)));
     }
 
     #[test]

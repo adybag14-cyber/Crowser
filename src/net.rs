@@ -300,9 +300,8 @@ fn document_request(
                         let mut cfg = opt.net.clone();
                         cfg.cookies_json = None;
                         cfg.inspection = None;
-                        let created = std::sync::Arc::new(
-                            catpaw_net::NetClient::new(cfg).map_err(net_err)?,
-                        );
+                        let created =
+                            std::sync::Arc::new(catpaw_net::NetClient::new(cfg).map_err(net_err)?);
                         slot.insert(CachedDocClient {
                             key,
                             client: created,

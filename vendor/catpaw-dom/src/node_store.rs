@@ -172,12 +172,16 @@ impl NodeStore {
             self.live.len() - 1
         }
     }
-    #[inline]
+    #[inline(always)]
     fn address(&self, id: NodeId) -> Option<usize> {
         let raw = *self.index.get(id)?;
         if raw < COLD {
             return Some(raw as usize);
         }
+        self.cold_address(id, raw)
+    }
+    #[cold]
+    fn cold_address(&self, id: NodeId, raw: u32) -> Option<usize> {
         if raw == WIDE {
             return self.wide.as_ref()?.get(&id).copied();
         }
@@ -206,7 +210,7 @@ impl NodeStore {
         }
         id
     }
-    #[inline]
+    #[inline(always)]
     pub(super) fn get(&self, id: NodeId) -> Option<&Node> {
         let slot = self.address(id)?;
         Some(if slot < PACKED {
@@ -225,6 +229,10 @@ impl NodeStore {
         if slot < PACKED {
             return self.live[slot].as_element();
         }
+        self.packed_element(slot)
+    }
+    #[cold]
+    fn packed_element(&self, slot: usize) -> Option<&ElementData> {
         let pos = slot - PACKED;
         let page = self.pages[pos / PAGE].as_ref()?;
         let record = &page.records[pos % PAGE];
@@ -257,7 +265,7 @@ impl NodeStore {
             .expect("live page")
             .get(pos % PAGE, &self.decoded_pages)
     }
-    #[inline]
+    #[inline(always)]
     pub(super) fn get_mut(&mut self, id: NodeId) -> Option<&mut Node> {
         let mut slot = self.address(id)?;
         if slot >= PACKED {
@@ -361,6 +369,17 @@ impl NodeStore {
                 return false;
             }
             items.push((id, parent));
+            // Single children have no previous sibling to discover. The
+            // loop above will validate the child's address and page limit.
+            if node.first_child == node.last_child {
+                if let Some(c) = node.first_child {
+                    if pending.len() + items.len() >= PAGE {
+                        return false;
+                    }
+                    pending.push((c, next_parent as u8));
+                }
+                continue;
+            }
             let mut child = node.last_child;
             while let Some(c) = child {
                 if pending.len() + items.len() >= PAGE {
@@ -398,9 +417,15 @@ impl NodeStore {
         for (i, (id, parent)) in items.drain(..).enumerate() {
             let slot = self.address(id).expect("validated live record");
             self.assign(id, PACKED + page * PAGE + i);
-            let node = self.take(slot);
-            let comment = matches!(&node.kind, NodeKind::Comment(_));
-            let (content, payload) = match node.kind {
+            // The original links are unreachable after assign. Move only
+            // the payload out of the retired slot. allocate replaces the
+            // whole node, including its links, before publishing the slot.
+            self.available.push(slot);
+            let node = &mut self.live[slot];
+            let cdata = node.cdata;
+            let kind = std::mem::replace(&mut node.kind, NodeKind::Text(String::new()));
+            let comment = matches!(kind, NodeKind::Comment(_));
+            let (content, payload) = match kind {
                 NodeKind::Text(text) | NodeKind::Comment(text) => {
                     if text.len() > SMALL_TEXT {
                         let index = long.len();
@@ -445,7 +470,7 @@ impl NodeStore {
                 content,
                 payload: payload as u32,
                 parent,
-                cdata: node.cdata,
+                cdata,
             });
         }
         self.pages[page] = Some(Page {
@@ -477,8 +502,12 @@ impl NodeStore {
             return 0;
         }
         let mut pending = std::mem::take(&mut self.pending);
-        pending.sort_unstable();
-        pending.dedup();
+        // Child lists are often detached in allocation order. Repeated
+        // candidates need no deduplication in a strictly increasing run.
+        if !pending.windows(2).all(|pair| pair[0] < pair[1]) {
+            pending.sort_unstable();
+            pending.dedup();
+        }
         if self.pool.len() >= POOL {
             self.pool.retain(|_, v| v.strong_count() > 0);
         }
