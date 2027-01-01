@@ -150,6 +150,7 @@ struct Paused {
     index: u64,
     phase: &'static str,
     request: NetRequest,
+    store_cookies: Vec<V>,
     replace_cookies: bool,
     started: u64,
     response: Option<NetResponse>,
@@ -564,7 +565,23 @@ fn length(pairs: &Headers) -> usize {
         .sum::<usize>()
         + 2
 }
-fn request_data(id: &str, req: &NetRequest, kind: &str, started: u64) -> V {
+// Interception happens before the HTTP client attaches the jar. Preserve
+// the matching stored cookies across response stages, even if Set-Cookie
+// changes the jar. Command-only cookies have no stored attributes.
+fn store_cookies(page: &catpaw_engine::Page, request: &NetRequest) -> Vec<V> {
+    if !request.credentials {
+        return Vec::new();
+    }
+    page.net()
+        .client()
+        .cookies()
+        .entries_for(std::slice::from_ref(&request.url))
+        .iter()
+        .map(storage::cookie)
+        .collect()
+}
+
+fn request_data(id: &str, req: &NetRequest, kind: &str, started: u64, cookies: &[V]) -> V {
     let (dest, initiator) = match kind {
         "Fetch" => ("", "fetch"),
         "XHR" => ("", "xmlhttprequest"),
@@ -576,14 +593,17 @@ fn request_data(id: &str, req: &NetRequest, kind: &str, started: u64) -> V {
         _ => ("", "other"),
     };
     json!({"request":id,"url":req.url.as_str(),"method":req.method,"destination":dest,"initiatorType":initiator,
-        "bodySize":req.body.as_ref().map_or(0,Vec::len),"headers":fields(&req.headers),"cookies":[],"headersSize":length(&req.headers),
+        "bodySize":req.body.as_ref().map_or(0,Vec::len),"headers":fields(&req.headers),"cookies":cookies,"headersSize":length(&req.headers),
         "timings":{"timeOrigin":started,"requestTime":0,"redirectStart":0,"redirectEnd":0,"fetchStart":0,
         "dnsStart":0,"dnsEnd":0,"connectStart":0,"connectEnd":0,"tlsStart":0,"requestStart":0,"responseStart":0,"responseEnd":0}})
 }
 impl Paused {
     fn parameters(&self, v: &View, id: &str) -> V {
         let kind = catpaw_engine::net::destination(self.request.kind);
-        let mut data = base(v, request_data(id, &self.request, kind, self.started));
+        let mut data = base(
+            v,
+            request_data(id, &self.request, kind, self.started, &self.store_cookies),
+        );
         data["navigation"] = json!(self.navigation);
         if self.navigation.is_some() {
             data["request"]["initiatorType"] = V::Null;
@@ -673,9 +693,18 @@ impl Connection {
         match (method, item.phase) {
             ("network.failRequest", BEFORE | RESPONSE) => fail = true,
             ("network.continueRequest", BEFORE) => {
-                let replace = changes.cookies.is_some();
+                let names = changes.cookies.as_ref().map(|pairs| {
+                    pairs
+                        .iter()
+                        .filter_map(|pair| pair.split_once('=').map(|(name, _)| name.to_owned()))
+                        .collect::<BTreeSet<_>>()
+                });
                 changes.request(&mut item.request)?;
-                item.replace_cookies = replace;
+                if let Some(names) = names {
+                    item.replace_cookies = true;
+                    item.store_cookies
+                        .retain(|c| c["name"].as_str().is_some_and(|s| names.contains(s)));
+                }
             }
             ("network.provideResponse" | "network.continueResponse", AUTH)
                 if p.get("credentials").is_none()
@@ -868,7 +897,7 @@ impl Connection {
         let elapsed = |time: std::time::Instant| {
             time.saturating_duration_since(o.started).as_secs_f64() * 1000.
         };
-        let mut params = base(v, request_data(&id, &req, o.destination, start));
+        let mut params = base(v, request_data(&id, &req, o.destination, start, &[]));
         params["timestamp"] = start.into();
         params["redirectCount"] = o.hop.into();
         if matches!(o.destination, "Document" | "Main") {
@@ -952,12 +981,35 @@ impl Connection {
             if self.settings.get(v, "cache") == "bypass" {
                 extra.push(("Cache-Control".into(), "no-cache".into()));
             }
-            if rules.is_empty() && extra.is_empty() {
+            // The passive transport log contains only caller-supplied
+            // headers. Observe requests to cookie-bearing hosts before
+            // dispatch so the credentials mode and pre-response jar are
+            // still available. Do not retain a reference to the client
+            // in its own interceptor.
+            let mut cookie_domains = BTreeSet::new();
+            if [BEFORE, RESPONSE, AUTH, "responseCompleted", "fetchError"]
+                .iter()
+                .any(|phase| self.listening(v, phase))
+                && let crate::page::Content::Live(page) = &tab.content
+            {
+                for c in page.net().client().cookies().entries() {
+                    cookie_domains.insert(c.domain);
+                }
+            }
+            if rules.is_empty() && extra.is_empty() && cookie_domains.is_empty() {
                 log.set_interceptor(None);
             } else {
                 let all = !extra.is_empty();
                 log.set_interceptor(Some(std::sync::Arc::new(move |_, url| {
-                    all || Url::parse(url).is_ok_and(|u| rules.iter().any(|r| r.matches(&u)))
+                    all || Url::parse(url).is_ok_and(|u| {
+                        rules.iter().any(|r| r.matches(&u))
+                            || u.host_str().is_some_and(|host| {
+                                cookie_domains.iter().any(|d| {
+                                    host == d
+                                        || host.strip_suffix(d).is_some_and(|s| s.ends_with('.'))
+                                })
+                            })
+                    })
                 })));
             }
             for o in log.take() {
@@ -990,8 +1042,10 @@ impl Connection {
                         .retain(|(name, _)| !name.eq_ignore_ascii_case(k));
                     request.headers.push((k.clone(), value.clone()));
                 }
+                let store_cookies = store_cookies(page, &request);
                 let id = b.id("request-");
                 let held = Paused {
+                    store_cookies,
                     navigation: None,
                     replace_cookies: false,
                     started: timestamp(),
@@ -1055,6 +1109,7 @@ impl Connection {
             }
         }
         let held = Paused {
+            store_cookies: store_cookies(b.tab_mut()?.live()?, &request),
             navigation: Some(nav.to_owned()),
             started: timestamp(),
             replace_cookies: false,

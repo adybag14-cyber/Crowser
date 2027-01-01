@@ -42,7 +42,7 @@ fn criteria(filter: &V) -> Result<V> {
     Ok(result)
 }
 
-fn set(jar: &CookieJar, c: &V) -> Result<()> {
+fn prepare(c: &V) -> Result<(Url, String)> {
     attributes(c)?;
     let name = string(c, "name")?;
     let domain = string(c, "domain")?;
@@ -79,43 +79,64 @@ fn set(jar: &CookieJar, c: &V) -> Result<()> {
     if let Some(expiry) = expiry {
         let age =
             (expiry as i64 - time::OffsetDateTime::now_utc().unix_timestamp()).min(400 * 86400);
-        if age <= 0 {
-            jar.delete(name, Some(host), Some(path), None);
-            return Ok(());
-        }
-        raw.push_str(&format!("; Max-Age={age}"));
+        raw.push_str(&format!("; Max-Age={}", age.max(0)));
     }
+    Ok((url, raw))
+}
+
+fn verify(jar: &CookieJar, c: &V, url: &Url) -> Result<()> {
+    let name = string(c, "name")?;
+    let host = url.host_str().ok_or_else(|| invalid("domain"))?;
+    let path = optional(c, "path")?.unwrap_or("/");
+    let value = bytes(&c["value"])?;
+    if let Some(n) = c.get("expiry")
+        && uint(n, "expiry")? as i64 <= time::OffsetDateTime::now_utc().unix_timestamp()
+    {
+        return Ok(());
+    }
+    if !jar.entries().iter().any(|e| {
+        e.name == name
+            && e.value.as_bytes() == value
+            && e.path == path
+            && e.domain.eq_ignore_ascii_case(host)
+    }) {
+        return Err(fault("unable to set cookie", "Cookie rejected by store"));
+    }
+    Ok(())
+}
+
+fn set(jar: &CookieJar, c: &V) -> Result<()> {
+    let (url, raw) = prepare(c)?;
+    let failed = || fault("unable to set cookie", "Cookie rejected by store");
     let mut headers = http::HeaderMap::new();
     headers.insert(
         http::header::SET_COOKIE,
         http::HeaderValue::from_bytes(raw.as_bytes()).map_err(|_| failed())?,
     );
     jar.store_response(&url, &headers);
-    if !jar
-        .entries()
-        .iter()
-        .any(|e| e.name == name && e.value == value && e.domain.eq_ignore_ascii_case(host))
-    {
-        return Err(failed());
+    verify(jar, c, &url)
+}
+
+pub(super) fn cookie(c: &catpaw_net::cookies::CookieEntry) -> V {
+    let domain = if c.host_only {
+        c.domain.clone()
+    } else {
+        format!(".{}", c.domain)
+    };
+    let mut entry = json!({"name":c.name,"value":wire_bytes(c.value.as_bytes()),"domain":domain,
+            "size":c.name.len()+c.value.len(),"path":c.path,"secure":c.secure,"httpOnly":c.http_only,
+            "sameSite":c.same_site.as_deref().unwrap_or("none").to_ascii_lowercase()});
+    if let Some(n) = c.expires {
+        entry["expiry"] = n.into();
     }
-    Ok(())
+    entry
 }
 
 fn query(jar: &CookieJar, filter: &V, remove: bool) -> Result<Vec<V>> {
     let wanted = criteria(filter)?;
     let mut matches = Vec::new();
     for c in jar.entries() {
-        let domain = if c.host_only {
-            c.domain.clone()
-        } else {
-            format!(".{}", c.domain)
-        };
-        let mut entry = json!({"name":c.name,"value":wire_bytes(c.value.as_bytes()),"domain":domain,
-            "size":c.name.len()+c.value.len(),"path":c.path,"secure":c.secure,"httpOnly":c.http_only,
-            "sameSite":c.same_site.as_deref().unwrap_or("none").to_ascii_lowercase()});
-        if let Some(n) = c.expires {
-            entry["expiry"] = n.into();
-        }
+        let entry = cookie(&c);
         if wanted
             .as_object()
             .unwrap()
@@ -204,6 +225,107 @@ impl Connection {
             b.contexts.get_mut(group).unwrap().jar = Some(data);
         }
         Ok(result)
+    }
+}
+
+/// Classic exposes only cookies associated with the active document.
+pub(in crate::driver) fn classic(
+    b: &mut Browser,
+    method: &str,
+    name: Option<&str>,
+    p: &V,
+) -> Result<V> {
+    let page = b.tab_mut()?.live()?;
+    let url = page
+        .url_of(page.current_frame())
+        .ok_or_else(|| fault("no such window", "Missing document"))?;
+    let jar = page.net().client().cookies();
+    let http = matches!(url.scheme(), "http" | "https");
+    if method == "POST" {
+        let mut c = p["cookie"].clone();
+        string(&c, "name")?;
+        let value = string(&c, "value")?.to_owned();
+        let site = match optional(&c, "sameSite")? {
+            Some(s @ ("Strict" | "Lax" | "None")) => Some(s.to_ascii_lowercase()),
+            Some(_) => return Err(invalid("sameSite")),
+            None => None,
+        };
+        if let Some(site) = site {
+            c["sameSite"] = site.into();
+        }
+        attributes(&c)?;
+        if let Some(expiry) = c.get("expiry") {
+            uint(expiry, "expiry")?;
+        }
+        let bad_domain = || {
+            fault(
+                "invalid cookie domain",
+                "Cookie domain does not match document",
+            )
+        };
+        let host = url.host_str().filter(|_| http).ok_or_else(bad_domain)?;
+        if let Some(domain) = optional(&c, "domain")? {
+            let domain = domain.strip_prefix('.').unwrap_or(domain);
+            if !host.eq_ignore_ascii_case(domain) {
+                return Err(bad_domain());
+            }
+            c["domain"] = if url.domain().is_some() {
+                format!(".{host}").into()
+            } else {
+                host.into()
+            };
+        } else {
+            c["domain"] = host.into();
+        }
+        c["value"] = wire_bytes(value.as_bytes());
+        let (_, raw) = prepare(&c)?;
+        let values = json!([raw]);
+        let rejected = |_: anyhow::Error| fault("unable to set cookie", "Cookie rejected by store");
+        if page.current_frame().0 == 0 {
+            b.set_cookies(&values).map_err(rejected)?;
+        } else {
+            crate::net::add_cookies(jar, &url, &values).map_err(rejected)?;
+            b.sync();
+        }
+        verify(b.tab_mut()?.live()?.net().client().cookies(), &c, &url)?;
+        return Ok(V::Null);
+    }
+    let name = name.map(|s| percent_encoding::percent_decode_str(s).decode_utf8_lossy());
+    let mut values = Vec::new();
+    if http {
+        let mut matches = jar.entries_for(std::slice::from_ref(&url));
+        matches.sort_by_key(|c| std::cmp::Reverse(c.path.len()));
+        for c in matches {
+            if name.as_deref().is_some_and(|n| n != c.name) {
+                continue;
+            }
+            if method == "DELETE" {
+                jar.delete(&c.name, Some(&c.domain), Some(&c.path), Some(&url));
+                continue;
+            }
+            let domain = if c.host_only {
+                c.domain
+            } else {
+                format!(".{}", c.domain)
+            };
+            let mut value = json!({"name":c.name, "value":c.value, "path":c.path, "domain":domain,
+                "secure":c.secure, "httpOnly":c.http_only, "sameSite":c.same_site.as_deref().unwrap_or("Lax")});
+            if let Some(expiry) = c.expires {
+                value["expiry"] = expiry.into();
+            }
+            values.push(value);
+        }
+    }
+    if method == "DELETE" {
+        b.sync();
+        Ok(V::Null)
+    } else if name.is_some() {
+        values
+            .into_iter()
+            .next()
+            .ok_or_else(|| fault("no such cookie", "Cookie not found"))
+    } else {
+        Ok(V::Array(values))
     }
 }
 

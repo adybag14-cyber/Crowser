@@ -104,9 +104,9 @@
       }
       case "date": {
         if(typeof v!=="string")invalid("date");
-        const d=new date(v);
-        if(!Num.isFinite(d.getTime()))invalid("date");
-        return d;
+        // Rust validates the string format before dispatch. TimeClip
+        // can still yield an Invalid Date for a well-formed value.
+        return new date(v);
       }
       case "regexp":
         if(!record(v)||typeof v.pattern!=="string"||(has(v,"flags")&&typeof v.flags!=="string"))invalid("regexp");

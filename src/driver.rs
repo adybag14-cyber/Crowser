@@ -1,7 +1,9 @@
 //! WebDriver Classic and BiDi project a shared browser session onto two transports.
 mod capabilities;
+mod elements;
 mod protocol;
 mod remote;
+mod webauthn;
 use crate::{
     browser::{Browser, name_of, role_of},
     job::Job,
@@ -30,14 +32,56 @@ impl Navigation {
     fn run(self, browser: &mut Browser) -> Result<()> {
         match self {
             Self::Goto(url) => browser.goto(&url, None),
-            Self::Travel(delta) => browser.travel(delta),
+            Self::Travel(0) => browser.travel(0),
+            Self::Travel(delta) => {
+                if traverse_live(browser, delta as i64)? {
+                    return Ok(());
+                }
+                let history = browser.navigation_history();
+                let index = history["currentIndex"].as_i64().unwrap_or(0) + delta as i64;
+                if index >= 0
+                    && (index as usize) < history["entries"].as_array().map_or(0, Vec::len)
+                {
+                    browser.move_to(index as usize)?;
+                }
+                Ok(())
+            }
         }
     }
+}
+
+// The live engine owns joint session history (including subframes). The
+// browser's navigation list additionally contains previous top-level loads.
+fn traverse_live(b: &mut Browser, delta: i64) -> Result<bool> {
+    let Ok(delta) = i32::try_from(delta) else {
+        return Ok(false);
+    };
+    let tab = b.tab_mut()?;
+    let page = tab.live()?;
+    let snapshot = |page: &catpaw_engine::Page| {
+        page.frames()
+            .into_iter()
+            .map(|frame| {
+                let entry = page
+                    .frame_state(frame.id)
+                    .map(|state| (state.epoch, state.document_history().index));
+                (frame.id, frame.url, entry)
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = snapshot(page);
+    page.traverse_history(delta)?;
+    let changed = snapshot(page) != before;
+    tab.url = page.url();
+    Ok(changed)
 }
 
 pub(crate) struct Session {
     timeouts: V,
     prompt_behavior: V,
+    authenticators: webauthn::Store,
+    frame: Option<catpaw_engine::FrameId>,
+    gpc: bool,
     strict_files: bool,
     defer_loads: bool,
     pending: Option<Navigation>,
@@ -50,6 +94,9 @@ impl Default for Session {
         Self {
             timeouts: json!({"implicit":0,"pageLoad":300000,"script":30000}),
             prompt_behavior: "dismiss and notify".into(),
+            authenticators: webauthn::Store::default(),
+            frame: None,
+            gpc: false,
             strict_files: false,
             defer_loads: false,
             pending: None,
@@ -61,6 +108,7 @@ impl Default for Session {
 
 impl Session {
     fn navigate(&mut self, browser: &mut Browser, nav: Navigation) -> Result<()> {
+        self.frame = None;
         if self.defer_loads {
             self.pending = Some(nav);
             return Ok(());
@@ -68,12 +116,15 @@ impl Session {
         if self.timeouts["pageLoad"] == 0 {
             bail!("timeout: page load timeout is zero");
         }
-        nav.run(browser)
+        nav.run(browser)?;
+        self.connection.restore_display(browser)
     }
 
     pub(crate) fn finish_pending(&mut self, browser: &mut Browser) {
         if let Some(nav) = self.pending.take() {
-            let _ = nav.run(browser);
+            let _ = nav
+                .run(browser)
+                .and_then(|_| self.connection.restore_display(browser));
         }
     }
 }
@@ -120,12 +171,22 @@ pub fn request(state: &State, r: &Request) -> Result<Response> {
         let result = actor.call(move |tools| {
             tools.webdriver.timeouts = options["timeouts"].clone();
             tools.webdriver.prompt_behavior = options["unhandledPromptBehavior"].clone();
+            // Browser::goto attaches the context's permission store to
+            // observed pages, including Classic-only sessions.
+            tools.browser.config.observe_http = true;
             if options.get("webSocketUrl").is_some() {
                 protocol::initialize(&mut tools.browser);
             }
             // Session creation is independent of the requested navigation timeout.
             if let Err(error) = tools.browser.ensure_tab() {
                 return fail("session not created", &error.to_string());
+            }
+            if let Err(e) = tools
+                .webdriver
+                .connection
+                .restore_display(&mut tools.browser)
+            {
+                return fail("session not created", &e.to_string());
             }
             tools.webdriver.strict_files = options["strictFileInteractability"] == true;
             tools.webdriver.defer_loads = options["pageLoadStrategy"] == "none";
@@ -173,8 +234,19 @@ pub fn request(state: &State, r: &Request) -> Result<Response> {
             let msg = e.to_string();
             let (s, code) = if let Some(code) = protocol::fault_code(&e) {
                 let status = match code {
-                    "move target out of bounds" | "timeout" => 500,
-                    "no such element" | "no such node" | "no such frame" => 404,
+                    "move target out of bounds"
+                    | "timeout"
+                    | "unable to set cookie"
+                    | "unable to capture screen"
+                    | "unsupported operation"
+                    | "unknown error" => 500,
+                    "no such element"
+                    | "no such node"
+                    | "no such frame"
+                    | "unknown command"
+                    | "stale element reference"
+                    | "no such cookie"
+                    | "no such window" => 404,
                     _ => 400,
                 };
                 (status, code)
@@ -258,30 +330,41 @@ fn locate(
     browser.tab()?.with_frame_dom(|dom| {
         let root = node.unwrap_or_else(|| dom.document());
         match by {
-            "css selector" | "tag name" => {
+            "css selector" => {
                 ensure!(
                     catpaw_style::Selectors::parse(value).is_some(),
                     "invalid selector"
                 );
                 Ok(read::all(dom, root, value))
             }
-            "id" | "name" => Ok(read::all(dom, root, &format!("[{by}={}]", quote(value)))),
-            "class name" => Ok(read::all(dom, root, &format!("[class~={}]", quote(value)))),
+            "tag name" => Ok(dom
+                .descendants(root)
+                .filter(|&id| {
+                    dom.element(id).is_some_and(|el| {
+                        value == "*"
+                            || if el.is_html() && !dom.document_data().is_xml {
+                                tag(dom, id).eq_ignore_ascii_case(value)
+                            } else {
+                                tag(dom, id) == value
+                            }
+                    })
+                })
+                .collect()),
             "xpath" => {
-                let expr = xpath::compile(value).map_err(|e| anyhow!("{e}"))?;
+                let expr = xpath::compile(value).map_err(|e| anyhow!("invalid selector: {e}"))?;
                 let xpath::Value::Nodes(nodes) =
                     xpath::evaluate(dom, &expr, root, &Default::default())
-                        .map_err(|e| anyhow!("{e}"))?
+                        .map_err(|e| anyhow!("invalid selector: {e}"))?
                 else {
-                    bail!("expected node set")
+                    bail!("invalid selector: expected node set")
                 };
-                Ok(nodes
+                nodes
                     .into_iter()
-                    .filter_map(|n| match n {
-                        xpath::XNode::Node(id) if dom.is_element(id) => Some(id),
-                        _ => None,
+                    .map(|n| match n {
+                        xpath::XNode::Node(id) if dom.is_element(id) => Ok(id),
+                        _ => bail!("invalid selector: expected elements"),
                     })
-                    .collect())
+                    .collect()
             }
             _ => bail!("unknown selector strategy"),
         }
@@ -356,6 +439,9 @@ fn classic(tools: &mut Tools, method: &str, path: &str, p: &V) -> Result<V> {
     let b = &mut tools.browser;
     let parts: Vec<_> = path.split('/').collect();
     let s = |k: &str| p[k].as_str().unwrap_or_default();
+    if let ["webauthn", "authenticator", tail @ ..] = parts.as_slice() {
+        return tools.webdriver.authenticators.command(b, method, tail, p);
+    }
     let needs_window = !matches!(
         (method, parts.as_slice()),
         ("POST", ["window"]) | (_, ["window", "handles"]) | (_, ["timeouts"])
@@ -363,14 +449,62 @@ fn classic(tools: &mut Tools, method: &str, path: &str, p: &V) -> Result<V> {
     if needs_window && b.current.is_empty() {
         bail!("no such window: the current window is closed");
     }
+    // The engine falls back to the parent when an iframe is removed. Classic
+    // must remember the discarded selection until an explicit switch.
+    let needs_frame = !matches!(
+        (method, parts.as_slice()),
+        (
+            _,
+            ["window", ..]
+                | ["alert", _]
+                | ["title"]
+                | ["screenshot"]
+                | ["print"]
+                | ["back"]
+                | ["forward"]
+                | ["frame", "parent"]
+        ) | ("POST", ["url"])
+    ) && !(path == "frame" && p["id"].is_null());
+    if needs_window
+        && needs_frame
+        && let Some(id) = tools.webdriver.frame
+    {
+        b.tab_mut()?
+            .live()?
+            .select_inspector_frame(id)
+            .context("no such window: frame was discarded")?;
+    }
     if needs_window && !matches!(parts.as_slice(), ["alert", _]) {
         handle_prompts(
             b,
             &tools.webdriver.prompt_behavior,
-            !matches!(parts.as_slice(), ["window"]),
+            !(method == "GET" && path == "window"),
         )?;
     }
     match (method, parts.as_slice()) {
+        ("GET" | "POST", ["privacy"]) => {
+            if method == "POST" {
+                tools.webdriver.gpc = p["gpc"].as_bool().ok_or_else(|| protocol::invalid("gpc"))?;
+            }
+            return Ok(json!({"gpc":tools.webdriver.gpc}));
+        }
+        ("POST", ["permissions"]) => {
+            let mut options = p.clone();
+            let page = b.tab_mut()?.live()?;
+            options["origin"] = page
+                .url_of(page.current_frame())
+                .context("no such window: missing document")?
+                .origin()
+                .ascii_serialization()
+                .into();
+            let group = b.group();
+            options["userContext"] = if group.is_empty() {
+                "default".into()
+            } else {
+                group.into()
+            };
+            protocol::permission(b, &options)?;
+        }
         ("POST", ["url"]) => {
             let url = p["url"]
                 .as_str()
@@ -385,10 +519,14 @@ fn classic(tools: &mut Tools, method: &str, path: &str, p: &V) -> Result<V> {
         }
         ("GET", ["url"]) => return Ok(b.tab()?.url.as_str().into()),
         (_, ["title"]) => return Ok(b.tab()?.title().into()),
-        (_, ["source"]) => {
-            return b
-                .tab()?
-                .with_frame_dom(|dom| read::html(dom, &b.config).map(Into::into));
+        ("GET", ["source"]) => {
+            let source = b.tab()?.with_frame_dom(|dom| {
+                dom.children(dom.document())
+                    .find(|&n| dom.is_element(n))
+                    .map(|n| catpaw_dom::to_html(dom, n, false))
+                    .unwrap_or_default()
+            });
+            return Ok(source.into());
         }
         (_, ["back"]) => tools.webdriver.navigate(b, Navigation::Travel(-1))?,
         (_, ["forward"]) => tools.webdriver.navigate(b, Navigation::Travel(1))?,
@@ -405,7 +543,17 @@ fn classic(tools: &mut Tools, method: &str, path: &str, p: &V) -> Result<V> {
                 .as_str()
                 .context("invalid argument: handle must be a string")?;
             b.switch(handle).context("no such window: unknown handle")?;
-            b.tab_mut()?.live()?.select_top_frame();
+            tools.webdriver.frame = None;
+            let root = b.root_frame();
+            b.tab_mut()?.live()?.select_inspector_frame(root)?;
+            if let Some(device) = b.devices.get(handle) {
+                if let Some(w) = device["width"].as_u64() {
+                    b.config.width = w as u32;
+                }
+                if let Some(h) = device["height"].as_u64() {
+                    b.config.height = h as u32;
+                }
+            }
         }
         ("DELETE", ["window"]) => {
             b.close(&b.current.clone())?;
@@ -419,29 +567,32 @@ fn classic(tools: &mut Tools, method: &str, path: &str, p: &V) -> Result<V> {
                 p["type"].is_null() || p["type"].is_string(),
                 "invalid argument: type must be a string or null"
             );
-            let previous = b.current.clone();
-            let id = b.create("about:blank", "")?;
-            b.switch(&previous)?;
-            return Ok(json!({"handle":id,"type":"tab"}));
+            return tools.webdriver.connection.new_window(b, p);
         }
-        (_, ["window", "rect" | "maximize" | "minimize" | "fullscreen"]) => {
-            let w = p["width"]
-                .as_u64()
-                .unwrap_or(b.config.width as u64)
-                .clamp(1, 8000) as u32;
-            let h = p["height"]
-                .as_u64()
-                .unwrap_or(b.config.height as u64)
-                .clamp(1, 8000) as u32;
-            b.config.width = w;
-            b.config.height = h;
-            return Ok(json!({"width":w,"height":h,"x":0,"y":0}));
+        ("GET", ["window", action @ "rect"])
+        | (
+            "POST",
+            [
+                "window",
+                action @ ("rect" | "maximize" | "minimize" | "fullscreen"),
+            ],
+        ) => {
+            return tools
+                .webdriver
+                .connection
+                .classic_window(b, method, action, p);
         }
         (_, ["element", "active"]) => {
             let node = {
                 let t = b.tab_mut()?.live()?;
-                agent::focused(t.state())
-                    .or_else(|| read::first(&t.dom(), t.dom().document(), "body"))
+                let state = t
+                    .frame_state(t.current_frame())
+                    .context("no such window: closed frame")?;
+                agent::focused(state)
+                    .or_else(|| {
+                        let dom = state.dom.borrow();
+                        read::first(&dom, dom.document(), "body")
+                    })
                     .context("no_such_element: no body")?
             };
             return Ok(element(&b.bind(node)));
@@ -497,57 +648,47 @@ fn classic(tools: &mut Tools, method: &str, path: &str, p: &V) -> Result<V> {
             return Ok(STANDARD.encode(b.tab()?.snapshot(&b.config)?.bytes).into());
         }
         ("POST", ["print"]) => return Ok(protocol::capture::print(b, p)?.into()),
-        (_, ["frame", "parent"]) => {
-            b.tab_mut()?.live()?.select_parent_frame();
+        ("POST", ["frame", "parent"]) => {
+            let root = b.root_frame();
+            let page = b.tab_mut()?.live()?;
+            if let Some(frame) = tools.webdriver.frame.take()
+                && page.frame_state(frame).is_some()
+            {
+                page.select_inspector_frame(frame)?;
+                let parent = page.select_parent_frame();
+                tools.webdriver.frame = (parent != root).then_some(parent);
+            } else {
+                page.select_inspector_frame(root)?;
+            }
         }
         ("POST", ["frame"]) => {
             let frame = p.get("id").context("invalid argument: missing frame id")?;
-            if frame.is_null() {
-                b.tab_mut()?.live()?.select_top_frame()
+            let root = b.root_frame();
+            let target = if frame.is_null() {
+                root
+            } else if let Some(id) = frame[ELEMENT].as_str() {
+                let node = b.node(id)?;
+                let page = b.tab_mut()?.live()?;
+                page.frames()
+                    .iter()
+                    .find(|f| f.parent == Some(page.current_frame()) && f.element == Some(node))
+                    .map(|f| f.id)
+                    .context("no such frame: expected a live frame element")?
             } else {
-                let sel = if let Some(id) = p["id"][ELEMENT].as_str() {
-                    b.selector(id)?
-                } else {
-                    let index = frame
-                        .as_u64()
-                        .filter(|i| *i <= u16::MAX as u64)
-                        .context("invalid argument: frame index must be an unsigned short")?;
-                    let nodes = locate(b, None, "css selector", "iframe,frame")?;
-                    let n = *nodes
-                        .get(index as usize)
-                        .context("no such frame: unknown index")?;
-                    b.tab()?.with_frame_dom(|d| crate::browser::path(d, n))
-                };
-                b.tab_mut()?
-                    .live()?
-                    .select_frame(&sel)
-                    .context("no such frame: not a live frame")?;
-            }
+                let index = u16::try_from(protocol::uint(frame, "frame index")?)
+                    .map_err(|_| protocol::invalid("frame index"))?;
+                *remote::child_frames(b)?
+                    .get(index as usize)
+                    .context("no such frame: unknown index")?
+            };
+            b.tab_mut()?
+                .live()?
+                .select_inspector_frame(target)
+                .context("no such frame: closed")?;
+            tools.webdriver.frame = (target != root).then_some(target);
         }
-        ("GET", ["cookie"]) => return b.cookie_list(),
-        ("GET", ["cookie", name]) => {
-            return b
-                .cookie_list()?
-                .as_array()
-                .and_then(|a| a.iter().find(|v| v["name"] == *name))
-                .cloned()
-                .context("no_such_element: cookie");
-        }
-        ("POST", ["cookie"]) => b.set_cookies(&json!([p["cookie"]]))?,
-        ("DELETE", ["cookie", ..]) => {
-            let values = b.cookie_list()?;
-            b.tab_mut()?.live()?.net().client().cookies().clear();
-            if let Some(name) = parts.get(1) {
-                b.set_cookies(&V::Array(
-                    values
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .filter(|v| v["name"] != *name)
-                        .cloned()
-                        .collect(),
-                ))?
-            }
+        ("GET" | "DELETE", ["cookie"] | ["cookie", _]) | ("POST", ["cookie"]) => {
+            return protocol::storage::classic(b, method, parts.get(1).copied(), p);
         }
         (_, ["element", id, command, tail @ ..]) => {
             let node = b.node(id)?;
@@ -560,8 +701,9 @@ fn classic(tools: &mut Tools, method: &str, path: &str, p: &V) -> Result<V> {
             };
             match *command {
                 "text"
-                    if b.tab()?
-                        .with_frame_dom(|d| d.containing_shadow_root(node).is_some()) =>
+                    if tools.webdriver.frame.is_some()
+                        || b.tab()?
+                            .with_frame_dom(|d| d.containing_shadow_root(node).is_some()) =>
                 {
                     return remote::read_element(b, node, "el.innerText ?? el.textContent");
                 }
@@ -569,7 +711,9 @@ fn classic(tools: &mut Tools, method: &str, path: &str, p: &V) -> Result<V> {
                 "name" => return Ok(b.tab()?.with_frame_dom(|d| tag(d, node).into())),
                 "computedrole" => return Ok(b.tab()?.with_frame_dom(|d| role_of(d, node).into())),
                 "computedlabel" => return Ok(b.tab()?.with_frame_dom(|d| name_of(d, node).into())),
-                "attribute" => return Ok(b.tab()?.with_frame_dom(|d| json!(d.attr(node, k)))),
+                "attribute" => {
+                    return Ok(b.tab()?.with_frame_dom(|d| elements::attribute(d, node, k)));
+                }
                 "property" => {
                     return remote::read_element(b, node, &format!("{expr}[{}]", quote(k)));
                 }
@@ -589,7 +733,11 @@ fn classic(tools: &mut Tools, method: &str, path: &str, p: &V) -> Result<V> {
                         ),
                     );
                 }
-                "enabled" => return remote::read_element(b, node, &format!("!{expr}.disabled")),
+                "enabled" => {
+                    return Ok(b
+                        .tab()?
+                        .with_frame_dom(|d| elements::enabled(d, node).into()));
+                }
                 "selected" => {
                     return remote::read_element(
                         b,
@@ -602,85 +750,52 @@ fn classic(tools: &mut Tools, method: &str, path: &str, p: &V) -> Result<V> {
                         b,
                         node,
                         &format!(
-                            "(r=>({{x:r.x,y:r.y,width:r.width,height:r.height}}))({expr}.getBoundingClientRect())"
+                            "(r=>({{x:r.x+scrollX,y:r.y+scrollY,width:r.width,height:r.height}}))({expr}.getBoundingClientRect())"
                         ),
                     );
                 }
-                "click" => {
-                    let page = b.tab_mut()?.live()?;
-                    page.input_in(page.current_frame(), |cx| input::click_element(cx, node))?;
-                }
-                "clear" => {
-                    let page = b.tab_mut()?.live()?;
-                    page.input_in(page.current_frame(), |cx| input::fill(cx, node, ""))?;
-                }
-                "value" => {
-                    ensure!(p["text"].is_string(), "invalid argument: expected text");
-                    if tools.webdriver.strict_files
-                        && b.tab()?.with_frame_dom(|d| {
-                            tag(d, node) == "input"
-                                && d.attr(node, "type")
-                                    .is_some_and(|t| t.eq_ignore_ascii_case("file"))
-                        })
-                    {
-                        let visible = remote::read_element(
-                            b,
-                            node,
-                            "!el.disabled&&el.getClientRects().length>0&&getComputedStyle(el).visibility==='visible'",
-                        )?;
-                        ensure!(visible == true, "element not interactable: file input");
-                    }
-                    let page = b.tab_mut()?.live()?;
-                    page.input_in(page.current_frame(), |cx| input::focus(cx, node))?;
-                    for c in s("text").chars() {
-                        let ch = c.to_string();
-                        if key(&ch) != ch {
-                            page.press(key(&ch))?
-                        } else {
-                            page.type_text(&ch)?
-                        }
-                    }
-                }
-                "screenshot" => return Ok(STANDARD.encode(b.tab()?.snapshot(&j)?.bytes).into()),
+                "click" => elements::click(b, node)?,
+                "clear" => elements::clear(b, node)?,
+                "value" => elements::send_keys(
+                    b,
+                    node,
+                    protocol::string(p, "text")?,
+                    tools.webdriver.strict_files,
+                )?,
+                "screenshot" => return protocol::capture::element(b, node),
                 _ => bail!("unsupported: element command"),
             }
         }
         ("POST", ["actions"]) => tools.webdriver.inputs.classic(b, p)?,
         ("DELETE", ["actions"]) => tools.webdriver.inputs.release(b)?,
-        (_, ["alert", cmd]) => {
+        ("GET", ["alert", cmd @ "text"])
+        | ("POST", ["alert", cmd @ ("text" | "accept" | "dismiss")]) => {
+            let text = (*cmd == "text" && method == "POST")
+                .then(|| protocol::string(p, "text"))
+                .transpose()?;
             let page = b.tab_mut()?.live()?;
-            let dialog = page
-                .state()
-                .dialogs
-                .borrow()
-                .last()
-                .cloned()
+            let mut dialogs = page.state().dialogs.borrow_mut();
+            let dialog = dialogs
+                .last_mut()
                 .context("no such alert: no dialog open")?;
-            if *cmd == "text" && method == "GET" {
-                return Ok(dialog.message.into());
+            if let Some(text) = text {
+                ensure!(
+                    dialog.kind == "prompt",
+                    "element not interactable: dialog has no text field"
+                );
+                // Keep edits on this prompt so a BiDi client can accept it
+                // without supplying a second copy of the text.
+                dialog.answer = catpaw_engine::DialogAnswer::Text(text.to_owned());
+            } else if *cmd == "text" {
+                return Ok(dialog.message.clone().into());
+            } else {
+                dialogs.pop();
             }
-            page.state().dialogs.borrow_mut().pop();
         }
         _ => bail!("unsupported: WebDriver command {path}"),
     }
     b.sync();
     Ok(V::Null)
-}
-fn bidi_cmd(t: &mut Tools, name: &str, p: &V) -> Result<V> {
-    let b = &mut t.browser;
-    if !name.starts_with("browsingContext.")
-        && let Some(id) = p["context"].as_str().or(p["target"]["context"].as_str())
-    {
-        b.switch(id)?
-    }
-    match name {
-        "storage.getCookies" => Ok(json!({"cookies":b.cookie_list()?,"partitionKey":{}})),
-        "storage.deleteCookies" => {
-            b.tab_mut()?.live()?.net().client().cookies().clear();
-            Ok(json!({"partitionKey":{}}))
-        }
-        _ => bail!("unsupported: {name}"),
-    }
 }
 pub fn bidi(state: &State, r: &Request, socket: WebSocket<TcpStream>) -> Result<()> {
     protocol::serve(state, r, socket)

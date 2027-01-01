@@ -1,13 +1,17 @@
 //! WebDriver BiDi dispatch on the browser's owning thread.
 pub(super) mod actions;
+mod bluetooth;
 pub(super) mod capture;
 mod emulation;
+pub(super) use emulation::permission;
 mod events;
 mod network;
 mod nodes;
+pub(super) use nodes::read_files;
 mod preload;
 mod script;
-mod storage;
+pub(super) mod storage;
+mod window;
 use super::{Browser, DriverSession, Request, State, Tools, capabilities};
 use anyhow::{Result, ensure};
 use catpaw_engine::FrameId;
@@ -26,7 +30,7 @@ impl std::fmt::Display for Fault {
     }
 }
 impl std::error::Error for Fault {}
-fn fault(code: &'static str, message: impl Into<String>) -> anyhow::Error {
+pub(super) fn fault(code: &'static str, message: impl Into<String>) -> anyhow::Error {
     Fault(code, message.into()).into()
 }
 pub(super) fn fault_code(err: &anyhow::Error) -> Option<&'static str> {
@@ -43,7 +47,7 @@ pub(super) fn fault_code(err: &anyhow::Error) -> Option<&'static str> {
     }
     err.downcast_ref::<Fault>().map(|f| f.0)
 }
-fn invalid(name: &str) -> anyhow::Error {
+pub(super) fn invalid(name: &str) -> anyhow::Error {
     fault("invalid argument", format!("Invalid {name}"))
 }
 fn no_context(id: &str) -> anyhow::Error {
@@ -52,20 +56,20 @@ fn no_context(id: &str) -> anyhow::Error {
 fn no_user(id: &str) -> anyhow::Error {
     fault("no such user context", format!("No user context {id}"))
 }
-fn string<'a>(p: &'a V, field: &str) -> Result<&'a str> {
+pub(super) fn string<'a>(p: &'a V, field: &str) -> Result<&'a str> {
     p[field].as_str().ok_or_else(|| invalid(field))
 }
-fn optional<'a>(p: &'a V, field: &str) -> Result<Option<&'a str>> {
+pub(super) fn optional<'a>(p: &'a V, field: &str) -> Result<Option<&'a str>> {
     p.get(field)
         .map(|v| v.as_str().ok_or_else(|| invalid(field)))
         .transpose()
 }
-fn flag(p: &V, field: &str, default: bool) -> Result<bool> {
+pub(super) fn flag(p: &V, field: &str, default: bool) -> Result<bool> {
     p.get(field)
         .map_or(Ok(default), |v| v.as_bool().ok_or_else(|| invalid(field)))
 }
 const MAX_SAFE: u64 = (1 << 53) - 1;
-fn uint(value: &V, name: &str) -> Result<u64> {
+pub(super) fn uint(value: &V, name: &str) -> Result<u64> {
     value
         .as_f64()
         .filter(|n| (0.0..=MAX_SAFE as f64).contains(n) && n.fract() == 0.0)
@@ -117,13 +121,20 @@ fn wire_bytes(value: &[u8]) -> V {
 #[derive(Default)]
 pub(super) struct Connection {
     windows: BTreeMap<String, Window>,
+    focused: String,
+    foreground: BTreeMap<String, String>,
+    visibility: BTreeMap<String, (u64, bool, bool)>,
+    default_viewport: Option<(u32, u32, f32)>,
     tab_window: BTreeMap<String, String>,
     preferences: BTreeMap<String, V>,
     subscriptions: BTreeMap<String, Subscription>,
     events: Vec<V>,
     initialized: bool,
+    recorded_history: BTreeSet<String>,
+    history_serial: u64,
     settings: emulation::Settings,
     prompts: BTreeMap<String, u64>,
+    adapters: BTreeMap<String, u64>,
     network: network::Network,
     pending_script: Option<script::Pending>,
     waiting: Vec<(V, script::Pending)>,
@@ -135,6 +146,8 @@ pub(super) struct Connection {
 
 #[derive(Clone)]
 struct Window {
+    screen: (u32, u32),
+    restore: Option<(i64, i64, u32, u32)>,
     state: String,
     x: i64,
     y: i64,
@@ -146,6 +159,8 @@ impl Window {
     fn new(b: &Browser) -> Self {
         Self {
             state: "normal".to_string(),
+            screen: (b.config.width.max(1280), b.config.height.max(720)),
+            restore: None,
             x: 0,
             y: 0,
             width: b.config.width,
@@ -192,7 +207,7 @@ impl View {
     fn realm_info(&self) -> V {
         let origin = url::Url::parse(&self.url)
             .map_or_else(|_| "null".into(), |url| url.origin().ascii_serialization());
-        json!({"type":"window","context":self.id,"origin":origin,"realm":self.realm()})
+        json!({"type":"window","context":self.id,"origin":origin,"realm":self.realm(),"userContext":self.user})
     }
     fn describe(&self, views: &[View], depth: u64, root: bool) -> V {
         let mut entry = json!({"context":self.id,"userContext":self.user,"clientWindow":self.window,
@@ -413,7 +428,7 @@ impl Connection {
                 Ok(json!({}))
             }
             "browser.getClientWindows" => {
-                let active = self.tab_window.get(&b.current);
+                let active = self.tab_window.get(&self.focused);
                 let windows: Vec<_> = self
                     .windows
                     .iter()
@@ -437,29 +452,12 @@ impl Connection {
                         uint(n, k)?;
                     }
                 }
-                let win = self
-                    .windows
-                    .get_mut(id)
-                    .ok_or_else(|| fault("no such window", "Unknown client window"))?;
-                win.state = state.to_string();
-                if state == "normal" {
-                    if let Some(x) = p["x"].as_i64() {
-                        win.x = x;
-                    }
-                    if let Some(y) = p["y"].as_i64() {
-                        win.y = y;
-                    }
-                    if let Some(w) = p["width"].as_u64() {
-                        win.width = w.clamp(1, 8000) as u32;
-                    }
-                    if let Some(h) = p["height"].as_u64() {
-                        win.height = h.clamp(1, 8000) as u32;
-                    }
-                    for item in views.iter().filter(|v| v.window == id && v.frame.0 == 0) {
-                        viewport(b, &item.tab, Some((win.width, win.height)), None)?;
-                    }
-                }
-                Ok(win.describe(id, self.tab_window.get(&b.current).is_some_and(|s| s == id)))
+                self.update_window(b, views, id, state, false, p)?;
+                let win = &self.windows[id];
+                Ok(win.describe(
+                    id,
+                    self.tab_window.get(&self.focused).is_some_and(|s| s == id),
+                ))
             }
             _ => Err(fault("unknown command", name)),
         }
@@ -679,7 +677,14 @@ impl Connection {
             return Err(invalid("referenceContext"));
         }
         let prior = b.current.clone();
-        let owner = reference.map_or(&prior, |view| &view.tab);
+        let owner = reference.map_or(
+            if self.focused.is_empty() {
+                &prior
+            } else {
+                &self.focused
+            },
+            |view| &view.tab,
+        );
         let window = if kind == "tab" {
             self.tab_window.get(owner).cloned()
         } else {
@@ -706,13 +711,15 @@ impl Connection {
         }
         if background && !prior.is_empty() {
             b.switch(&prior)?;
+        } else {
+            self.focused = id.clone();
         }
         Ok(json!({"context":id,"userContext":user_id}))
     }
 
     fn set_viewport(&mut self, b: &mut Browser, p: &V, views: &[View]) -> Result<V> {
         let size = match p.get("viewport") {
-            Some(V::Null) => Some((1280, 720)),
+            Some(V::Null) => self.default_viewport.map(|(w, h, _)| (w, h)),
             Some(v) => {
                 let width = uint(&v["width"], "width")?;
                 let height = uint(&v["height"], "height")?;
@@ -725,7 +732,7 @@ impl Connection {
         };
         let scale = match p.get("devicePixelRatio") {
             None => None,
-            Some(V::Null) => Some(1.0),
+            Some(V::Null) => self.default_viewport.map(|(_, _, s)| s),
             Some(n) => Some(
                 n.as_f64()
                     .filter(|v| v.is_finite() && *v > 0.0 && *v <= 8.0)
@@ -822,6 +829,7 @@ impl Connection {
                     return Err(invalid("context"));
                 }
                 item.select(b)?;
+                self.focused = item.tab.clone();
                 Ok(json!({}))
             }
             "browsingContext.close" => {
@@ -916,7 +924,8 @@ impl Connection {
                 let ready = b
                     .tab_mut()?
                     .live()?
-                    .state()
+                    .frame_state(item.frame)
+                    .ok_or_else(|| no_context(&item.id))?
                     .document_state
                     .borrow()
                     .ready_state;
@@ -935,12 +944,15 @@ impl Connection {
             "browsingContext.traverseHistory" => {
                 let delta = sint(&p["delta"], "delta")?;
                 if delta == 0 {
-                    return Err(invalid("delta"));
+                    return Ok(json!({}));
                 }
                 if !top {
                     return Err(invalid("context"));
                 }
                 item.select(b)?;
+                if super::traverse_live(b, delta)? {
+                    return Ok(json!({}));
+                }
                 let history = b.navigation_history();
                 let index = history["currentIndex"].as_i64().unwrap_or(0) + delta;
                 if index < 0 || index >= history["entries"].as_array().map_or(0, Vec::len) as i64 {
@@ -949,10 +961,7 @@ impl Connection {
                 b.move_to(index as usize)?;
                 Ok(json!({}))
             }
-            _ => {
-                item.select(b)?;
-                super::bidi_cmd(t, method, p)
-            }
+            _ => Err(fault("unknown command", method)),
         }
     }
 }
@@ -962,12 +971,22 @@ impl Connection {
         if !self.initialized {
             initialize(&mut t.browser);
             t.browser.ensure_tab()?;
+            self.focused = t.browser.current.clone();
+            self.default_viewport = Some((
+                t.browser.config.width,
+                t.browser.config.height,
+                t.browser.config.scale,
+            ));
             self.initialized = true;
         }
+        self.recorded_history.clear();
         let views = self.views(&t.browser);
         let result = match method {
             "session.subscribe" | "session.unsubscribe" => {
                 self.subscribe(&mut t.browser, p, &views, method == "session.unsubscribe")
+            }
+            _ if method.starts_with("bluetooth.") => {
+                self.bluetooth(&mut t.browser, method, p, &views)
             }
             _ if method.starts_with("network.") => {
                 self.network_command(&mut t.browser, method, p, &views)
@@ -1034,10 +1053,13 @@ impl Connection {
             }
             _ if method.starts_with("browser.") => self.browser(&mut t.browser, method, p, &views),
             _ if method.starts_with("browsingContext.") => self.contexts(t, method, p, &views),
-            _ => super::bidi_cmd(t, method, p),
+            _ => Err(fault("unknown command", method)),
         };
         let after = self.views(&t.browser);
+        self.adapters
+            .retain(|id, epoch| after.iter().any(|v| v.id == *id && v.epoch == *epoch));
         self.network_events(&mut t.browser, &after);
+        self.sync_focus(&mut t.browser, &after);
         self.settings.refresh(&mut t.browser, &views, &after);
         self.changes(&views, &after);
         self.sandboxes
@@ -1165,6 +1187,9 @@ pub(super) fn serve(state: &State, r: &Request, mut socket: WebSocket<TcpStream>
             let method = method.to_owned();
             let output = actor.call(move |t| {
                 let mut connection = std::mem::take(&mut t.webdriver.connection);
+                // Addressing a BiDi context must not switch the Classic
+                // session's selected window or reset its current frame.
+                let classic_window = (!standalone).then(|| t.browser.current.clone());
                 let result = connection.command(t, &method, &params);
                 if let Some(nav) = connection.deferred_navigation.take() {
                     connection.navigation_replies.insert(nav, id);
@@ -1175,6 +1200,16 @@ pub(super) fn serve(state: &State, r: &Request, mut socket: WebSocket<TcpStream>
                 }
                 // Header overrides can release a fetch in the same turn.
                 connection.poll_scripts(&mut t.browser);
+                if let Some(tab) = classic_window {
+                    if t.browser.switch(&tab).is_err() {
+                        // The selected window may have been closed via BiDi.
+                        t.browser.current.clear();
+                    } else if let Some(frame) = t.webdriver.frame
+                        && let Ok(page) = t.browser.tab_mut().and_then(crate::page::Tab::live)
+                    {
+                        let _ = page.select_inspector_frame(frame);
+                    }
+                }
                 let messages = std::mem::take(&mut connection.events);
                 t.webdriver.connection = connection;
                 V::Array(messages)

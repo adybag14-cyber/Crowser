@@ -146,40 +146,7 @@ impl Connection {
                 .then_some(n)
             })
             .ok_or_else(unable)?;
-        if files.len() > 256 || (!files.is_empty() && !b.contexts[&b.group()].files) {
-            return Err(unable());
-        }
-        let mut selected = Vec::new();
-        let mut left = 32_000_000;
-        for path in files {
-            let path = Path::new(path.as_str().unwrap());
-            if !path.is_absolute() || !path.is_file() {
-                return Err(unable());
-            }
-            let name = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .ok_or_else(unable)?;
-            let file = std::fs::File::open(path).map_err(|_| unable())?;
-            if !file
-                .metadata()
-                .is_ok_and(|m| m.is_file() && m.len() <= left)
-            {
-                return Err(unable());
-            }
-            let mut data = Vec::new();
-            file.take(left + 1)
-                .read_to_end(&mut data)
-                .map_err(|_| unable())?;
-            left = left.checked_sub(data.len() as u64).ok_or_else(unable)?;
-            let mime = match path.extension().and_then(|s| s.to_str()) {
-                Some("txt") => "text/plain",
-                Some("png") => "image/png",
-                Some("jpg" | "jpeg") => "image/jpeg",
-                _ => "",
-            };
-            selected.push((name.to_owned(), mime.to_owned(), data));
-        }
+        let selected = read_files(b, files)?;
         let page = b.tab_mut()?.live()?;
         page.input_in(item.frame, |cx| {
             catpaw_web::input::choose_files(cx, node, selected)
@@ -187,4 +154,50 @@ impl Connection {
         .map_err(|_| unable())?;
         Ok(json!({}))
     }
+}
+
+type Upload = (String, String, Vec<u8>);
+
+pub(in crate::driver) fn read_files(b: &Browser, files: &[V]) -> Result<Vec<Upload>> {
+    let unable = || {
+        fault(
+            "unable to set file input",
+            "File unavailable or exceeds upload limit",
+        )
+    };
+    if files.len() > 256 || (!files.is_empty() && !b.contexts[&b.group()].files) {
+        return Err(unable());
+    }
+    let mut selected = Vec::new();
+    let mut left = 32_000_000;
+    for path in files {
+        let path = Path::new(path.as_str().unwrap());
+        if !path.is_absolute() || !path.is_file() {
+            return Err(unable());
+        }
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(unable)?;
+        let file = std::fs::File::open(path).map_err(|_| unable())?;
+        if !file
+            .metadata()
+            .is_ok_and(|m| m.is_file() && m.len() <= left)
+        {
+            return Err(unable());
+        }
+        let mut data = Vec::new();
+        file.take(left + 1)
+            .read_to_end(&mut data)
+            .map_err(|_| unable())?;
+        left = left.checked_sub(data.len() as u64).ok_or_else(unable)?;
+        let mime = match path.extension().and_then(|s| s.to_str()) {
+            Some("txt") => "text/plain",
+            Some("png") => "image/png",
+            Some("jpg" | "jpeg") => "image/jpeg",
+            _ => "",
+        };
+        selected.push((name.to_owned(), mime.to_owned(), data));
+    }
+    Ok(selected)
 }

@@ -125,6 +125,43 @@ fn image_limit(bounds: &V, name: &str) -> Result<u32> {
     }
 }
 
+pub(in crate::driver) fn element(b: &mut Browser, node: catpaw_dom::NodeId) -> Result<V> {
+    crate::driver::elements::scroll(b, node)?;
+    let j = b.config.clone();
+    let page = b.tab_mut()?.live()?;
+    let frame = page.current_frame();
+    let state = page
+        .frame_state(frame)
+        .ok_or_else(|| fault("no such window", "Closed frame"))?;
+    let empty = || fault("unable to capture screen", "Empty element rectangle");
+    let (x, y, w, h) = catpaw_web::agent::element_rect(state, node).ok_or_else(empty)?;
+    if w <= 0. || h <= 0. {
+        return Err(empty());
+    }
+    let img = if frame.0 == 0 {
+        crate::capture::paint(b.tab()?, &j, None)?
+    } else {
+        image::load_from_memory(&page.screenshot_of(frame, false).ok_or_else(empty)?)?.to_rgba8()
+    };
+    let scale = if frame.0 == 0 { j.scale } else { 1. };
+    let left = (x * scale).floor() as u32;
+    let top = (y * scale).floor() as u32;
+    // Truncate the clipped size, independently of the subpixel origin.
+    let right = left
+        .saturating_add(((w + x.min(0.)) * scale) as u32)
+        .min(img.width());
+    let bottom = top
+        .saturating_add(((h + y.min(0.)) * scale) as u32)
+        .min(img.height());
+    if right <= left || bottom <= top {
+        return Err(empty());
+    }
+    let crop = image::imageops::crop_imm(&img, left, top, right - left, bottom - top).to_image();
+    Ok(STANDARD
+        .encode(crate::capture::encode_shot(crop, &j)?.bytes)
+        .into())
+}
+
 impl Connection {
     pub(super) fn screenshot(
         &mut self,
@@ -202,9 +239,25 @@ impl Connection {
         }
         // Crop the actual image, intersecting the clip with the captured viewport.
         // Keep the element size in CSS pixels until the device scale is applied.
-        let mut image = crate::capture::paint(b.tab()?, &j, None)?;
+        let mut image = if item.frame.0 == 0 {
+            crate::capture::paint(b.tab()?, &j, None)?
+        } else {
+            let bytes = b
+                .tab_mut()?
+                .live()?
+                .screenshot_of(item.frame, j.full_page)
+                .ok_or_else(|| super::no_context(&item.id))?;
+            j.scale = 1.;
+            image::load_from_memory(&bytes)?.to_rgba8()
+        };
         if let Some((mut x, mut y, w, h)) = bounds {
-            let scroll = b.tab_mut()?.live()?.state().document_state.borrow();
+            let scroll = b
+                .tab_mut()?
+                .live()?
+                .frame_state(item.frame)
+                .ok_or_else(|| super::no_context(&item.id))?
+                .document_state
+                .borrow();
             if j.full_page && p["clip"]["type"] == "element" {
                 x += scroll.scroll_x;
                 y += scroll.scroll_y;
