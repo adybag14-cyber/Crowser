@@ -402,6 +402,17 @@ impl SharedShape {
             .has_enumerable_string(self.property_count() as usize)
     }
 
+    /// Only inspect the prefix belonging to this shape. Descendants may
+    /// have appended further descriptors to the same property table.
+    pub(super) fn has_default_data_slots(&self, len: usize) -> bool {
+        let defaults =
+            SlotAttributes::WRITABLE | SlotAttributes::ENUMERABLE | SlotAttributes::CONFIGURABLE;
+        self.property_count() as usize == len
+            && self.property_table().inner().borrow().keys[..len]
+                .iter()
+                .all(|(_, slot)| slot.attributes == defaults)
+    }
+
     /// Gets all keys first strings then symbols in creation order.
     pub(crate) fn keys(&self) -> Vec<PropertyKey> {
         let property_table = self.property_table().inner().borrow();

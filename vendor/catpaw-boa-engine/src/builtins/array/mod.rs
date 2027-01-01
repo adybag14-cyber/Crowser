@@ -842,6 +842,55 @@ impl Array {
         obj.get(k, context)
     }
 
+    /// Copy a contiguous range of own data elements into the private
+    /// result of ArraySpeciesCreate. Do this after argument conversions,
+    /// species lookup and (for concat) each @@isConcatSpreadable lookup.
+    /// Holes, accessors and user-created results need the per-index path.
+    fn copy_dense_range(
+        source: &JsObject,
+        result: &JsObject,
+        start: u64,
+        end: u64,
+        offset: u64,
+    ) -> bool {
+        if !source.is_array()
+            || end > u64::from(u32::MAX)
+            || start >= end
+            || offset + (end - start) > u64::from(u32::MAX)
+        {
+            return false;
+        }
+        let source = source.borrow();
+        let mut result = result.borrow_mut();
+        let props = result.properties_mut();
+        let range = start as usize..end as usize;
+        macro_rules! copy {
+            ($src:expr, $kind:ident) => {{
+                let Some(values) = $src.get(range) else {
+                    return false;
+                };
+                if offset == 0 {
+                    props.indexed_properties =
+                        IndexedProperties::$kind(values.iter().cloned().collect());
+                } else if let IndexedProperties::$kind(dst) = &mut props.indexed_properties
+                    && dst.len() == offset as usize
+                {
+                    dst.extend(values.iter().cloned());
+                } else {
+                    return false;
+                }
+            }};
+        }
+        match &source.properties().indexed_properties {
+            IndexedProperties::DenseI32(v) => copy!(v, DenseI32),
+            IndexedProperties::DenseF64(v) => copy!(v, DenseF64),
+            IndexedProperties::DenseElement(v) => copy!(v, DenseElement),
+            _ => return false,
+        }
+        props.storage[0] = (offset + (end - start)).into();
+        true
+    }
+
     /// `Array.prototype.concat(...arguments)`
     ///
     /// When the concat method is called with zero or more arguments, it returns an
@@ -862,7 +911,7 @@ impl Array {
         // 1. Let O be ? ToObject(this value).
         let obj = this.to_object(context)?;
         // 2. Let A be ? ArraySpeciesCreate(O, 0).
-        let arr = Self::array_species_create(&obj, 0, context)?;
+        let (arr, private) = Self::species_result(&obj, 0, context)?;
         // 3. Let n be 0.
         let mut n = 0;
         // 4. Prepend O to items.
@@ -885,6 +934,10 @@ impl Array {
                             "length + number of arguments exceeds the max safe integer limit",
                         )
                         .into());
+                }
+                if private && Self::copy_dense_range(&item, &arr, 0, len, n) {
+                    n += len;
+                    continue;
                 }
                 // iv. Repeat, while k < len,
                 for k in 0..len {
@@ -2331,7 +2384,11 @@ impl Array {
         let count = final_.saturating_sub(k);
 
         // 12. Let A be ? ArraySpeciesCreate(O, count).
-        let a = Self::array_species_create(&o, count, context)?;
+        let (a, private) = Self::species_result(&o, count, context)?;
+        if private && Self::copy_dense_range(&o, &a, k, final_, 0) {
+            // The intrinsic result already has its final writable length.
+            return Ok(a.into());
+        }
 
         // 13. Let n be 0.
         let mut n: u64 = 0;

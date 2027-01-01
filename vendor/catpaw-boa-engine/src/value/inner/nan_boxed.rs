@@ -869,6 +869,17 @@ impl NanBoxedValue {
 impl Drop for NanBoxedValue {
     #[inline(always)]
     fn drop(&mut self) {
+        // Tags C..F are the only ones that own a handle. Keep the
+        // common primitive case to a single mask test at the call site.
+        if self.value() & bits::MASK_OBJECT == bits::MASK_OBJECT {
+            self.drop_handle();
+        }
+    }
+}
+
+impl NanBoxedValue {
+    #[inline(never)]
+    fn drop_handle(&mut self) {
         match self.value() & bits::MASK_KIND {
             bits::MASK_OBJECT => {
                 unsafe { ManuallyDrop::into_inner(self.as_object_unchecked()) };

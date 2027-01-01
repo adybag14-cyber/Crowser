@@ -17,7 +17,8 @@ use crate::{
     Context,
     vm::{completion_record::CompletionRecord, completion_record::IntoCompletionRecord},
 };
-use args::{Argument, read};
+pub(super) use args::Argument;
+use args::read;
 use std::ops::ControlFlow;
 use thin_vec::ThinVec;
 
@@ -690,7 +691,7 @@ fn checked_return(context: &mut Context, pc: usize) -> ControlFlow<CompletionRec
 /// argument, constructor or pending deadline poll keeps the normal setup.
 #[cfg(not(any(feature = "trace", feature = "fuzz", feature = "native-backtrace")))]
 #[inline]
-fn start_parameters(context: &mut Context, frame: &mut crate::vm::CallFrame) {
+fn start_parameters(vm: &mut super::Vm, frame: &mut crate::vm::CallFrame, left: &mut u32) {
     use crate::vm::{CallFrame, CallFrameFlags};
     let supplied = frame.argument_count as usize;
     let code = &frame.code_block;
@@ -712,13 +713,11 @@ fn start_parameters(context: &mut Context, frame: &mut crate::vm::CallFrame) {
         }
         _ => return,
     };
-    if context.deadline.is_some() {
-        if context.deadline_countdown == 0 {
-            return;
-        }
-        context.deadline_countdown -= 1;
+    if *left == 0 {
+        return;
     }
-    let stack = &mut context.vm.stack.stack;
+    *left -= 1;
+    let stack = &mut vm.stack.stack;
     let start = stack.len() - supplied;
     stack.resize_with(
         start + code.register_count as usize,
@@ -737,36 +736,28 @@ fn start_parameters(context: &mut Context, frame: &mut crate::vm::CallFrame) {
     frame.pc = width;
 }
 
-/// Common JS-to-JS entry for a compiled function whose bindings all
-/// fit in its own registers. Prepare the identical frame while borrowing
-/// the existing operands, then end every borrow before growing the stack.
-/// A miss must leave the PC, receiver, arguments and return value intact.
-#[cfg(not(any(feature = "trace", feature = "fuzz", feature = "native-backtrace")))]
-#[inline]
-fn enter_register_call(context: &mut Context, pc: usize) -> bool {
-    let caller = context.vm.frame();
-    let Some(&count) = caller.code_block.bytecode.bytes.get(pc + 1) else {
-        return false;
-    };
-    if count >= 254 {
-        return false;
-    }
-    enter_stacked_call(context, usize::from(count), (pc + 2) as u32)
-}
-
 /// Named invokes already advanced their PC and stacked the live receiver.
 /// Reuse the register-frame setup without another lookup of the method.
 #[cfg(not(any(feature = "trace", feature = "fuzz", feature = "native-backtrace")))]
 #[inline]
-fn enter_stacked_call(context: &mut Context, argc: usize, next_pc: u32) -> bool {
+pub(super) fn enter_stacked_call(
+    vm: &mut super::Vm,
+    argc: usize,
+    next_pc: u32,
+    left: &mut u32,
+) -> bool {
     use crate::{
         builtins::function::{OrdinaryFunction, ThisMode},
         vm::{CallFrame, CallFrameFlags},
     };
-    if context.vm.journal.is_some() {
+    if vm.journal.is_some()
+        || (vm.frames.len() - 1).saturating_add(vm.host_call_depth)
+            >= vm.runtime_limits.recursion_limit()
+        || vm.stack.stack.len() >= vm.runtime_limits.stack_size_limit()
+    {
         return false;
     }
-    let stack = &context.vm.stack;
+    let stack = &vm.stack;
     let target = stack.calling_convention_get_function(argc);
     let Some((mut frame, substitute_global)) = target
         .with_object(|object| {
@@ -807,18 +798,13 @@ fn enter_stacked_call(context: &mut Context, argc: usize, next_pc: u32) -> bool 
     else {
         return false;
     };
-    if context.check_runtime_limits().is_err() {
-        return false;
-    }
     if substitute_global {
-        context
-            .vm
-            .stack
+        vm.stack
             .calling_convention_set_this(argc, frame.realm.global_this().clone().into());
     }
-    start_parameters(context, &mut frame);
-    context.vm.frame_mut().pc = next_pc;
-    context.vm.push_frame(frame);
+    start_parameters(vm, &mut frame, left);
+    vm.frame_mut().pc = next_pc;
+    vm.push_frame(frame);
     true
 }
 
@@ -828,10 +814,15 @@ fn enter_stacked_call(context: &mut Context, argc: usize, next_pc: u32) -> bool 
 /// defer to the ordinary return path.
 #[cfg(not(any(feature = "trace", feature = "fuzz", feature = "native-backtrace")))]
 #[inline]
-fn transfer_return(context: &mut Context, pc: usize, accumulator: bool) -> bool {
-    let frames = &context.vm.frames;
+pub(super) fn transfer_return(
+    vm: &mut super::Vm,
+    pc: usize,
+    accumulator: bool,
+    left: &mut u32,
+) -> bool {
+    let frames = &vm.frames;
     let depth = frames.len();
-    if depth < 2 || context.vm.journal.is_some() {
+    if depth < 2 || vm.journal.is_some() {
         return false;
     }
     let callee = &frames[depth - 1];
@@ -873,15 +864,13 @@ fn transfer_return(context: &mut Context, pc: usize, accumulator: bool) -> bool 
     // The first opcode has already been charged. Consume the remaining
     // instructions only if no poll would normally fall inside this run.
     let charge = if accumulator { 3 } else { 2 };
-    if context.deadline.is_some() {
-        if context.deadline_countdown < charge {
-            return false;
-        }
-        context.deadline_countdown -= charge;
+    if *left < charge {
+        return false;
     }
+    *left -= charge;
     let fp = callee.frame_pointer();
-    let old = context.vm.take_return_value();
-    let stack = &mut context.vm.stack.stack;
+    let old = vm.take_return_value();
+    let stack = &mut vm.stack.stack;
     if let Some(dst) = dst {
         stack[dst] = if let Some(src) = src {
             std::mem::take(&mut stack[src])
@@ -890,9 +879,9 @@ fn transfer_return(context: &mut Context, pc: usize, accumulator: bool) -> bool 
         };
     }
     stack.truncate(fp);
-    context.vm.shadow_stack.pop();
-    context.vm.frames.truncate(depth - 1);
-    context.vm.frame_mut().pc += width;
+    vm.shadow_stack.pop();
+    vm.frames.truncate(depth - 1);
+    vm.frame_mut().pc += width;
     true
 }
 
@@ -906,14 +895,6 @@ pub(crate) fn dispatch_sync(
     op: Opcode,
 ) -> ControlFlow<CompletionRecord> {
     match op {
-        #[cfg(not(any(feature = "trace", feature = "fuzz", feature = "native-backtrace")))]
-        Opcode::Call if enter_register_call(context, pc) => ControlFlow::Continue(()),
-        #[cfg(not(any(feature = "trace", feature = "fuzz", feature = "native-backtrace")))]
-        Opcode::SetAccumulator | Opcode::CheckReturn
-            if transfer_return(context, pc, op == Opcode::SetAccumulator) =>
-        {
-            ControlFlow::Continue(())
-        }
         Opcode::Move => {
             handle_move(context, pc)?;
             while let Some(pc) = follow(context, Opcode::Move) {
@@ -2786,7 +2767,7 @@ mod entry_tests {
                 .stack
                 .stack
                 .extend([JsValue::undefined(), target.into(), 17.into(), 29.into()]);
-            start_parameters(ctx, &mut frame);
+            start_parameters(&mut ctx.vm, &mut frame, &mut 1);
             assert!(
                 frame.registers_already_pushed(),
                 "{src} {:?}",

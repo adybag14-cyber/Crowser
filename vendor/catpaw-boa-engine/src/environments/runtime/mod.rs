@@ -456,6 +456,15 @@ impl Context {
         frame: &crate::vm::CallFrame,
         locator: &BindingLocator,
     ) -> Option<JsValue> {
+        Self::frame_environment(frame, locator)?.get(locator.binding_index())
+    }
+
+    /// Resolve only declarative slots whose compile-time position still holds.
+    #[inline]
+    pub(crate) fn frame_environment<'a>(
+        frame: &'a crate::vm::CallFrame,
+        locator: &BindingLocator,
+    ) -> Option<&'a DeclarativeEnvironment> {
         let global = frame.realm.environment();
         let current = frame.environments.current_declarative_ref(global)?;
         if current.with() || current.poisoned() {
@@ -464,13 +473,13 @@ impl Context {
         let slot = locator.binding_index();
         match locator.scope() {
             BindingLocatorScope::GlobalObject => None,
-            BindingLocatorScope::GlobalDeclarative => global.get(slot),
+            BindingLocatorScope::GlobalDeclarative => Some(global),
             BindingLocatorScope::Stack(index) => {
                 let env = frame.environments.get(index as usize)?.as_declarative()?;
                 if env.is_deleted_binding(slot) {
                     return None;
                 }
-                env.get(slot)
+                Some(env)
             }
         }
     }

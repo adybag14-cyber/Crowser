@@ -15,12 +15,18 @@ pub(crate) struct StoreNewArray;
 impl StoreNewArray {
     #[inline(always)]
     pub(crate) fn operation(array: RegisterOperand, context: &mut Context) {
-        let value = context
+        let value = Self::create(context.realm());
+        context.vm.set_register(array.into(), value);
+    }
+
+    #[inline]
+    pub(crate) fn create(realm: &crate::realm::Realm) -> JsValue {
+        realm
             .intrinsics()
             .templates()
             .array()
-            .create(Array, Vec::from([JsValue::new(0)]));
-        context.vm.set_register(array.into(), value.into());
+            .create(Array, [JsValue::new(0)])
+            .into()
     }
 }
 

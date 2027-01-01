@@ -719,6 +719,12 @@ impl JsValue {
         if let (Some(x), Some(y)) = (self.as_number_cheap(), other.as_number_cheap()) {
             return Some(Self::new(x + y));
         }
+        self.add_string_fast(other)
+    }
+
+    // Keep the string formatting buffers out of the numeric hot path.
+    #[inline(never)]
+    fn add_string_fast(&self, other: &Self) -> Option<Self> {
         if let Some(a) = self.as_string() {
             if let Some(b) = other.as_string() {
                 if a.len().saturating_add(b.len()) < (1 << 28) {
