@@ -408,6 +408,19 @@ pub(crate) fn text_split(
     });
 }
 
+// Attr lives outside the node arena. Its boundary tree consists of a
+// single node of length zero, which can never be an insertion parent.
+// Use an empty, detached character-data node for those tree operations.
+// Only the binding knows the corresponding platform object.
+impl Web {
+    pub fn attribute_range_root(cx: &Cx<'_>, document: NodeId) -> NodeId {
+        let mut dom = cx.dom_mut();
+        let root = dom.create_comment("");
+        dom.adopt_subtree(root, document);
+        root
+    }
+}
+
 // ------------------------------------------------------------- boundaries
 
 fn check_boundary(cx: &Cx<'_>, node: NodeId, offset: u32) -> Fallible<()> {

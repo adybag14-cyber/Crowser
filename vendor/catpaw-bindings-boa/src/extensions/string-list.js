@@ -2,7 +2,7 @@
   "use strict";
   const data=new WeakMap(), saved=new WeakMap(), key={};
   class DOMStringList {
-    constructor(token, entries) {
+    constructor(token = undefined, entries = undefined) {
       if (token!==key) throw new TypeError("Illegal constructor");
       data.set(this,entries);
       entries.forEach((value,index)=>Object.defineProperty(this,index,{value,enumerable:true,configurable:true}));
@@ -17,8 +17,8 @@
       return data.get(this).includes(String(value));
     }
     [Symbol.iterator]() {return data.get(this)[Symbol.iterator]();}
-    get [Symbol.toStringTag]() {return "DOMStringList";}
   }
+  Object.defineProperty(DOMStringList.prototype, Symbol.toStringTag, {value:"DOMStringList",configurable:true});
   for(const prop of ["item","contains","length"]) Object.defineProperty(DOMStringList.prototype,prop,{enumerable:true});
   return {DOMStringList, get(location,entries) {
     const active=entries!==null, existing=saved.get(location);

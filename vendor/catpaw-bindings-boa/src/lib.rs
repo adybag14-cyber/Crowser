@@ -341,6 +341,8 @@ impl BoaPage {
             json_parse: export("jsonParse")?,
             json_stringify: export("jsonStringify")?,
         });
+        host::install_extensions(&mut context, realm)
+            .map_err(|e| format!("failed to install DOM extensions: {e}"))?;
         rt::exception_constants(&mut context, &runtime)
             .map_err(|e| format!("DOM exception constants: {e}"))?;
         // `globalThis` must be the global object scripts see as `window`

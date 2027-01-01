@@ -425,8 +425,9 @@
   for (const Type of [SVGAnimatedLength,SVGAnimatedAngle,SVGAnimatedRect,SVGAnimatedPreserveAspectRatio,
                       SVGAnimatedLengthList,SVGAnimatedNumberList]) {
     for (const key of ["baseVal","animVal"])
-      Object.defineProperty(Type.prototype,key,{enumerable:true,configurable:true,
-        get() { return state(this)[key]; }});
+      Object.defineProperties(Type.prototype,Object.getOwnPropertyDescriptors({
+        get [key]() { return state(this)[key]; }
+      }));
   }
   function build(el,key) {
     const tag = el.localName;
@@ -457,9 +458,20 @@
     SVGAnimatedLengthList, SVGAnimatedNumberList};
   for (const [name, Type] of Object.entries(api)) {
     Object.defineProperty(Type.prototype,Symbol.toStringTag,{value:name,configurable:true});
+    for (const key of Object.getOwnPropertyNames(Type.prototype)) {
+      if (key !== "constructor") Object.defineProperty(Type.prototype,key,{enumerable:true});
+    }
   }
   return Object.assign(api,{
     SVGMatrix:DOMMatrix,
+    animated(el,key,type,name,initial) {
+      const d = {el,name,initial};
+      if (type === "Length" || type === "PreserveAspectRatio") return build(el,key);
+      if (type === "NumberList") return make(SVGAnimatedNumberList,{
+        baseVal:list(SVGNumberList,SVGNumber,d),
+        animVal:list(SVGNumberList,SVGNumber,{...d,readonly:true})
+      });
+    },
     reflect(key) {
       let map = wrappers.get(this);
       if (!map) wrappers.set(this,map = Object.create(null));
